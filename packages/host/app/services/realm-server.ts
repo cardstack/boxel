@@ -706,6 +706,28 @@ export default class RealmServerService
     }
   }
 
+  // Whether a realm is served by this host's own realm server, judged by the
+  // origin of its resolved URL. The single-realm-server mode keeps only these
+  // entries from account data it shares with another stack. Anything that
+  // can't be parsed as a realm URL counts as foreign.
+  isOnOwnRealmServer(realmURL: string): boolean {
+    let origin: string;
+    try {
+      origin = new URL(
+        resolvedRealmURLHref(
+          this.network.virtualNetwork,
+          ensureTrailingSlash(realmURL),
+        ),
+      ).origin;
+    } catch {
+      return false;
+    }
+    return (
+      this.normalizeRealmServerURL(origin) ===
+      this.normalizeRealmServerURL(this.url.href)
+    );
+  }
+
   private normalizeRealmServerURL(url: string): string {
     let normalizedURL = ensureTrailingSlash(url);
     if (isTesting()) {

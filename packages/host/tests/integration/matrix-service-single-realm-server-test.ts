@@ -5,8 +5,11 @@ import { module, test } from 'qunit';
 
 import { baseRealm, ensureTrailingSlash, ri } from '@cardstack/runtime-common';
 import {
+  APP_BOXEL_CATALOG_REALMS_EVENT_TYPE,
+  APP_BOXEL_DASHBOARD_EVENT_TYPE,
   APP_BOXEL_REALMS_EVENT_TYPE,
   APP_BOXEL_REALM_SERVERS_EVENT_TYPE,
+  APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
 } from '@cardstack/runtime-common/matrix-constants';
 
 import ENV from '@cardstack/host/config/environment';
@@ -36,6 +39,7 @@ const testRealmServerURL = ensureTrailingSlash(ENV.realmServerURL);
 type AccountDataWrite = { type: string; content: unknown };
 type WritableClient = {
   setAccountData(type: string, content: unknown): Promise<unknown>;
+  setAccountDataRaw(type: string, content: unknown): Promise<unknown>;
 };
 
 // Records every account-data write the host makes from here on. The spy sits
@@ -46,6 +50,7 @@ function recordAccountDataWrites(matrixService: MatrixService) {
   let client = (matrixService as unknown as { client: WritableClient }).client;
   let proto = Object.getPrototypeOf(client) as WritableClient;
   let original = proto.setAccountData;
+  let originalRaw = proto.setAccountDataRaw;
   let writes: AccountDataWrite[] = [];
   proto.setAccountData = function (
     this: WritableClient,
@@ -54,6 +59,14 @@ function recordAccountDataWrites(matrixService: MatrixService) {
   ) {
     writes.push({ type, content });
     return original.call(this, type, content);
+  };
+  proto.setAccountDataRaw = function (
+    this: WritableClient,
+    type: string,
+    content: unknown,
+  ) {
+    writes.push({ type, content });
+    return originalRaw.call(this, type, content);
   };
   return {
     writes,
@@ -65,6 +78,7 @@ function recordAccountDataWrites(matrixService: MatrixService) {
       ),
     restore: () => {
       proto.setAccountData = original;
+      proto.setAccountDataRaw = originalRaw;
     },
   };
 }
@@ -75,6 +89,12 @@ function realmListWrites(writes: AccountDataWrite[]) {
       type === APP_BOXEL_REALMS_EVENT_TYPE ||
       type === APP_BOXEL_REALM_SERVERS_EVENT_TYPE,
   );
+}
+
+// Every write of an `app.boxel.*` key: everything the host shares with the
+// other stack except `m.direct`, the standard Matrix DM mapping.
+function sharedKeyWrites(writes: AccountDataWrite[]) {
+  return writes.filter(({ type }) => type.startsWith('app.boxel.'));
 }
 
 async function boot(
@@ -335,6 +355,206 @@ module(
         mockMatrixUtils.getActiveRealmServers(),
         [],
         'app.boxel.realm-servers stays unset',
+      );
+    });
+  },
+);
+
+// The other keys the host keeps in account data: the Catalogs picks and the
+// favorites name realms, so only this host's own entries are kept; the
+// dashboard state and the system card are ignored, and start from defaults.
+// Under the flag none of them is written; changes hold for the session.
+const ownCatalogRealmURL = `${new URL(testRealmURL).origin}/someone/public/`;
+const foreignSystemCardId = `${foreignRealmServerURL}someone/system-card`;
+
+module(
+  'Integration | matrix-service | single realm server: catalogs, favorites, dashboard, system card',
+  function (hooks) {
+    setupRenderingTest(hooks);
+    setupLocalIndexing(hooks);
+
+    let mockMatrixUtils = setupMockMatrix(hooks, {
+      loggedInAs: '@testuser:localhost',
+      activeRealms: [testRealmURL],
+      activeRealmServers: [testRealmServerURL],
+      catalogRealms: [ownCatalogRealmURL, foreignRealmURL],
+      workspaceFavorites: [testRealmURL, foreignRealmURL],
+      dashboardState: { onboardingDismissed: true, agent: 'codex' },
+      systemCardAccountData: { id: foreignSystemCardId },
+    });
+
+    let recorder: ReturnType<typeof recordAccountDataWrites> | undefined;
+    hooks.afterEach(function () {
+      recorder?.restore();
+      recorder = undefined;
+    });
+
+    test('with the flag on, boot keeps only own-server catalogs and favorites', async function (assert) {
+      recorder = await boot(mockMatrixUtils, { single: true });
+      let matrixService = getService('matrix-service') as MatrixService;
+      let realmServer = getService('realm-server') as RealmServerService;
+
+      assert.true(matrixService.isLoggedIn, 'the user is logged in');
+      assert.deepEqual(
+        realmServer.userCatalogPicks,
+        [ownCatalogRealmURL],
+        'the foreign catalog is dropped',
+      );
+      assert.deepEqual(
+        matrixService.workspaceFavorites,
+        [testRealmURL],
+        'the foreign favorite is dropped',
+      );
+      assert.deepEqual(
+        await matrixService.getWorkspaceFavorites(),
+        [testRealmURL],
+        'the favorites read is the session list',
+      );
+    });
+
+    test('with the flag on, the dashboard and system card start from defaults', async function (assert) {
+      recorder = await boot(mockMatrixUtils, { single: true });
+      let matrixService = getService('matrix-service') as MatrixService;
+      assert.deepEqual(
+        matrixService.dashboardState,
+        {},
+        "the other stack's dashboard state is ignored",
+      );
+      assert.strictEqual(
+        (matrixService as unknown as { _userChoiceId?: string })._userChoiceId,
+        undefined,
+        "the other stack's system card choice is ignored",
+      );
+    });
+
+    test('with the flag on, nothing writes an app.boxel key', async function (assert) {
+      recorder = await boot(mockMatrixUtils, { single: true });
+      let matrixService = getService('matrix-service') as MatrixService;
+      let realmServer = getService('realm-server') as RealmServerService;
+
+      await matrixService.addWorkspaceFavorite(ownCatalogRealmURL);
+      await matrixService.removeWorkspaceFavorite(testRealmURL);
+      await matrixService.setUserCatalogRealms([]);
+      await matrixService.updateDashboardState({ openedCard: true });
+      await matrixService.updateDashboardState((stored) => ({
+        agentSetup: { claude: (stored.agentSetup?.claude ?? 0) + 1 },
+      }));
+      await matrixService.setUserSystemCard(undefined);
+      await settled();
+
+      assert.deepEqual(
+        sharedKeyWrites(recorder.writes),
+        [],
+        'no app.boxel.* account-data write at boot or after',
+      );
+      assert.deepEqual(
+        matrixService.workspaceFavorites,
+        [ownCatalogRealmURL],
+        'favorites changed for the session',
+      );
+      assert.deepEqual(
+        realmServer.userCatalogPicks,
+        [],
+        'catalog picks changed for the session',
+      );
+      assert.deepEqual(
+        matrixService.dashboardState,
+        { openedCard: true, agentSetup: { claude: 1 } },
+        'dashboard state changed for the session',
+      );
+    });
+
+    test("with the flag on, the other stack's writes to these keys change nothing", async function (assert) {
+      recorder = await boot(mockMatrixUtils, { single: true });
+      let matrixService = getService('matrix-service') as MatrixService;
+      let realmServer = getService('realm-server') as RealmServerService;
+
+      await recorder.writeAsOtherStack(APP_BOXEL_CATALOG_REALMS_EVENT_TYPE, {
+        realms: [foreignRealmURL],
+      });
+      await recorder.writeAsOtherStack(APP_BOXEL_DASHBOARD_EVENT_TYPE, {
+        onboardingDismissed: true,
+      });
+      await recorder.writeAsOtherStack(APP_BOXEL_SYSTEM_CARD_EVENT_TYPE, {
+        id: foreignSystemCardId,
+      });
+      await settled();
+
+      assert.true(matrixService.isLoggedIn, 'the user is still logged in');
+      assert.deepEqual(
+        realmServer.userCatalogPicks,
+        [ownCatalogRealmURL],
+        'catalog picks unchanged',
+      );
+      assert.deepEqual(
+        matrixService.dashboardState,
+        {},
+        'dashboard state unchanged',
+      );
+      assert.strictEqual(
+        (matrixService as unknown as { _userChoiceId?: string })._userChoiceId,
+        undefined,
+        'system card choice unchanged',
+      );
+    });
+  },
+);
+
+// Flag off, the same keys are read as stored and written as before. No system
+// card here: the normal host would load the stored card, and a foreign one
+// can't be fetched in tests.
+module(
+  'Integration | matrix-service | single realm server off: catalogs, favorites, dashboard',
+  function (hooks) {
+    setupRenderingTest(hooks);
+    setupLocalIndexing(hooks);
+
+    let mockMatrixUtils = setupMockMatrix(hooks, {
+      loggedInAs: '@testuser:localhost',
+      activeRealms: [testRealmURL],
+      activeRealmServers: [testRealmServerURL],
+      catalogRealms: [ownCatalogRealmURL, foreignRealmURL],
+      workspaceFavorites: [testRealmURL, foreignRealmURL],
+      dashboardState: { onboardingDismissed: true, agent: 'codex' },
+    });
+
+    let recorder: ReturnType<typeof recordAccountDataWrites> | undefined;
+    hooks.afterEach(function () {
+      recorder?.restore();
+      recorder = undefined;
+    });
+
+    test('with the flag off, boot reads these keys as stored (control)', async function (assert) {
+      recorder = await boot(mockMatrixUtils, { single: false });
+      let matrixService = getService('matrix-service') as MatrixService;
+      let realmServer = getService('realm-server') as RealmServerService;
+      assert.deepEqual(
+        realmServer.userCatalogPicks,
+        [ownCatalogRealmURL, foreignRealmURL],
+        'every stored catalog is kept',
+      );
+      assert.deepEqual(
+        matrixService.workspaceFavorites,
+        [testRealmURL, foreignRealmURL],
+        'every stored favorite is kept',
+      );
+      assert.deepEqual(
+        matrixService.dashboardState,
+        { onboardingDismissed: true, agent: 'codex' },
+        'the stored dashboard state is read',
+      );
+    });
+
+    test('with the flag off, a favorite change writes its key (control)', async function (assert) {
+      recorder = await boot(mockMatrixUtils, { single: false });
+      let matrixService = getService('matrix-service') as MatrixService;
+      await matrixService.addWorkspaceFavorite(ownCatalogRealmURL);
+      assert.deepEqual(
+        sharedKeyWrites(recorder.writes)
+          .map(({ type }) => type)
+          .filter((type) => type === 'app.boxel.workspace-favorites'),
+        ['app.boxel.workspace-favorites'],
+        'the normal host persists the favorite',
       );
     });
   },

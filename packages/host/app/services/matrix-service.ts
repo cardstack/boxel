@@ -581,17 +581,32 @@ export default class MatrixService extends Service {
               break;
             }
             case APP_BOXEL_SYSTEM_CARD_EVENT_TYPE:
+              // In single-realm-server mode this key is another stack's; the
+              // session's choice is applied directly (setUserSystemCard).
+              if (this.singleRealmServer) {
+                break;
+              }
               await this.setSystemCard(e.event.content.id);
               break;
             // Keeps the Catalogs section in step when another tab or device
             // changes which public realms the user added to it.
             case APP_BOXEL_CATALOG_REALMS_EVENT_TYPE:
+              // In single-realm-server mode the picks live in memory for the
+              // session; another stack's writes don't replace them.
+              if (this.singleRealmServer) {
+                break;
+              }
               this.realmServer.setUserCatalogRealmIdentifiers(
                 (e.event.content.realms as string[] | undefined) ?? [],
               );
               break;
             // Onboarding and agent setup progress follow the user across tabs.
             case APP_BOXEL_DASHBOARD_EVENT_TYPE: {
+              // In single-realm-server mode the state lives in memory for the
+              // session; another stack's writes don't replace it.
+              if (this.singleRealmServer) {
+                break;
+              }
               // The echo of this tab's own write is already shown. When a
               // later write of this tab has been shown since, the echo is
               // stale and would step the state back until the later echo
@@ -1266,6 +1281,9 @@ export default class MatrixService extends Service {
   }
 
   public async getWorkspaceFavorites(): Promise<string[]> {
+    if (this.singleRealmServer) {
+      return this.workspaceFavorites;
+    }
     let { favorites = [] } =
       ((await this.client.getAccountDataFromServer(
         APP_BOXEL_WORKSPACE_FAVORITES_EVENT_TYPE,
@@ -1274,6 +1292,13 @@ export default class MatrixService extends Service {
   }
 
   public async addWorkspaceFavorite(realmURL: string): Promise<void> {
+    // In single-realm-server mode favorites change for this session only.
+    if (this.singleRealmServer) {
+      if (!this.workspaceFavorites.includes(realmURL)) {
+        this.workspaceFavorites = [...this.workspaceFavorites, realmURL];
+      }
+      return;
+    }
     let { favorites = [] } =
       ((await this.client.getAccountDataFromServer(
         APP_BOXEL_WORKSPACE_FAVORITES_EVENT_TYPE,
@@ -1290,6 +1315,12 @@ export default class MatrixService extends Service {
   }
 
   public async removeWorkspaceFavorite(realmURL: string): Promise<void> {
+    if (this.singleRealmServer) {
+      this.workspaceFavorites = this.workspaceFavorites.filter(
+        (url) => url !== realmURL,
+      );
+      return;
+    }
     let { favorites = [] } =
       ((await this.client.getAccountDataFromServer(
         APP_BOXEL_WORKSPACE_FAVORITES_EVENT_TYPE,
@@ -1339,6 +1370,16 @@ export default class MatrixService extends Service {
           stored: AppBoxelDashboardContent,
         ) => Partial<AppBoxelDashboardContent>),
   ): Promise<void> {
+    // In single-realm-server mode the dashboard state changes for this
+    // session only, starting from the defaults.
+    if (this.singleRealmServer) {
+      let changes =
+        typeof change === 'function' ? change(this.dashboardState) : change;
+      this.dashboardState = parseDashboardContent(
+        mergeDashboardContent(this.dashboardState, changes),
+      );
+      return;
+    }
     let session = this.dashboardSession;
     let userId = this._client?.getUserId();
     // The client of the session this write was queued in, or nothing once that
@@ -1415,6 +1456,11 @@ export default class MatrixService extends Service {
   // Replaces the public realms the user added to the Catalogs section of their
   // dashboard.
   public async setUserCatalogRealms(realmURLs: string[]): Promise<void> {
+    // In single-realm-server mode the picks change for this session only.
+    if (this.singleRealmServer) {
+      this.realmServer.setUserCatalogRealmIdentifiers(realmURLs);
+      return;
+    }
     await this.client.setAccountData(APP_BOXEL_CATALOG_REALMS_EVENT_TYPE, {
       realms: realmURLs,
     });
@@ -1538,9 +1584,18 @@ export default class MatrixService extends Service {
           ) as Promise<{ realms: string[] } | null>,
           this.fetchDashboardStateAtBoot(),
         ]);
-        this.workspaceFavorites = favoritesData?.favorites ?? [];
+        // In single-realm-server mode these keys are shared with another
+        // stack: keep only favorites on this host's own realm server, and
+        // start the dashboard from its defaults.
+        this.workspaceFavorites = this.singleRealmServer
+          ? (favoritesData?.favorites ?? []).filter((url) =>
+              this.realmServer.isOnOwnRealmServer(url),
+            )
+          : (favoritesData?.favorites ?? []);
         if (this.dashboardState === dashboardStateBeforeRead) {
-          this.dashboardState = parseDashboardContent(dashboardData);
+          this.dashboardState = parseDashboardContent(
+            this.singleRealmServer ? null : dashboardData,
+          );
         }
 
         // Boot assembles the realm list from trusted servers via
@@ -1668,8 +1723,14 @@ export default class MatrixService extends Service {
         ]);
         // After both lists above, so a realm the user added as a catalog that
         // is also a server catalog or one of their own realms is listed once.
+        // In single-realm-server mode, only catalogs on this host's own realm
+        // server.
         this.realmServer.setUserCatalogRealmIdentifiers(
-          catalogRealmsData?.realms ?? [],
+          this.singleRealmServer
+            ? (catalogRealmsData?.realms ?? []).filter((url) =>
+                this.realmServer.isOnOwnRealmServer(url),
+              )
+            : (catalogRealmsData?.realms ?? []),
         );
         this.adoptUnlistedFavoritesAsCatalogs().catch((err) =>
           console.error(
@@ -1727,9 +1788,13 @@ export default class MatrixService extends Service {
         await this.client.startClient({ slidingSync: this.slidingSync });
         if (isTesting())
           console.warn('[start-phase] getAccountData(systemCard)');
-        let systemCardAccountData = (await this.client.getAccountDataFromServer(
-          APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
-        )) as { id?: string } | null;
+        // In single-realm-server mode the stored choice may name another
+        // stack's card, so start from the default.
+        let systemCardAccountData = this.singleRealmServer
+          ? null
+          : ((await this.client.getAccountDataFromServer(
+              APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
+            )) as { id?: string } | null);
         if (isTesting()) console.warn('[start-phase] setSystemCard');
         await this.setSystemCard(systemCardAccountData?.id);
         if (noRealmsLoggedIn) {
@@ -3887,6 +3952,12 @@ export default class MatrixService extends Service {
   };
 
   async setUserSystemCard(systemCardId: string | undefined) {
+    // In single-realm-server mode the choice holds for this session only, and
+    // applies directly rather than through the account-data echo.
+    if (this.singleRealmServer) {
+      await this.setSystemCard(systemCardId);
+      return;
+    }
     // This sets the users account data for their preferred system card
     // If there is none, we fall back to the default
     await this.client.setAccountData(APP_BOXEL_SYSTEM_CARD_EVENT_TYPE, {
