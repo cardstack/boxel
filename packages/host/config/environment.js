@@ -104,6 +104,21 @@ function environmentDefaults() {
 module.exports = function (environment) {
   let defaults = environmentDefaults();
   let skipCatalog = process.env.SKIP_CATALOG === 'true';
+  // BOXEL_SINGLE_REALM_SERVER=true builds a host for a test stack that runs
+  // its own realm server but shares a Matrix server with another stack (the
+  // Railway "lattice" stack signs staging users in against staging's Synapse).
+  // A user's realm lists live in their Matrix account data
+  // (`app.boxel.realm-servers` and the legacy `app.boxel.realms`), so both
+  // stacks' hosts read the same lists. In this mode the host assembles the
+  // user's realms only from its own realm server (`_realm-auth`), ignores
+  // every entry in both keys instead of asserting that each trusted server is
+  // its own (which logs the user out), and never writes either key, so the
+  // other stack's sessions are left as they were. Unset or false is the
+  // normal host. Only the lattice host image sets it (railway-host.Dockerfile).
+  let singleRealmServer = process.env.BOXEL_SINGLE_REALM_SERVER ?? 'false';
+  if (!['true', 'false'].includes(singleRealmServer)) {
+    throw new Error('BOXEL_SINGLE_REALM_SERVER must be true or false');
+  }
 
   const ENV = {
     modulePrefix: '@cardstack/host',
@@ -114,6 +129,8 @@ module.exports = function (environment) {
     // overwrites this at serve time from its REALM_SENTRY_ENVIRONMENT; the
     // default covers local dev where the host isn't served through it.
     hostedEnvironment: 'local',
+    // See BOXEL_SINGLE_REALM_SERVER above.
+    singleRealmServer: singleRealmServer === 'true',
     rootURL: '/',
     locationType: 'history',
     EmberENV: {

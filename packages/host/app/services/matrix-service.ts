@@ -519,6 +519,11 @@ export default class MatrixService extends Service {
           switch (e.event.type) {
             case APP_BOXEL_REALMS_EVENT_TYPE: {
               let legacyRealms = e.event.content.realms as string[];
+              // In single-realm-server mode the list is another stack's, so
+              // it never drives this host's realms.
+              if (this.singleRealmServer) {
+                break;
+              }
               // When `app.boxel.realm-servers` is the source of truth,
               // ignore the realm-list payload here — otherwise the
               // initial-sync re-emission of this event would overwrite the
@@ -537,6 +542,11 @@ export default class MatrixService extends Service {
               break;
             }
             case APP_BOXEL_REALM_SERVERS_EVENT_TYPE: {
+              // In single-realm-server mode the trusted servers are another
+              // stack's; this host only ever asks its own realm server.
+              if (this.singleRealmServer) {
+                break;
+              }
               // A session that booted from the legacy `app.boxel.realms` list
               // stays on the legacy path for the lifetime of this instance
               // (see `bootedFromLegacyRealmsList` in start()). The boot-time
@@ -1072,6 +1082,15 @@ export default class MatrixService extends Service {
   // start()->provision path.
   autoProvisionPersonalRealm = ENV.hostedEnvironment !== 'local';
 
+  // The single-realm-server mode (BOXEL_SINGLE_REALM_SERVER, see
+  // config/environment.js), for a test stack that shares a Matrix server with
+  // another stack and so shares the user's realm-list account data with it.
+  // When on, the user's realms are assembled only from this host's own realm
+  // server, every entry in `app.boxel.realm-servers` and `app.boxel.realms` is
+  // ignored, and neither key is ever written. A settable field (not a getter)
+  // so a test can flip it on.
+  singleRealmServer = ENV.singleRealmServer === true;
+
   // Fire-and-forget wrapper so boot doesn't block on realm creation and so a
   // re-entrant start() never launches a second one. `dropTask` also lets a test
   // await settled() for the provisioning to finish.
@@ -1137,6 +1156,17 @@ export default class MatrixService extends Service {
   }
 
   public async appendRealmToAccountData(realmURLString: string) {
+    if (this.singleRealmServer) {
+      // Never write the shared legacy list in single-realm-server mode; the
+      // realm comes back from this host's own realm server on every boot.
+      await this.realmServer.setAvailableRealmIdentifiers([
+        ...new Set([
+          ri(realmURLString),
+          ...this.realmServer.userRealmIdentifiers,
+        ]),
+      ]);
+      return;
+    }
     let { realms = [] } =
       ((await this.client.getAccountDataFromServer(
         APP_BOXEL_REALMS_EVENT_TYPE,
@@ -1164,6 +1194,15 @@ export default class MatrixService extends Service {
   }
 
   public async removeRealmFromAccountData(realmURLString: string) {
+    if (this.singleRealmServer) {
+      // Never write the shared legacy list in single-realm-server mode.
+      await this.realmServer.setAvailableRealmIdentifiers(
+        this.realmServer.userRealmIdentifiers.filter(
+          (realmIdentifier) => realmIdentifier !== ri(realmURLString),
+        ),
+      );
+      return;
+    }
     let { realms = [] } =
       ((await this.client.getAccountDataFromServer(
         APP_BOXEL_REALMS_EVENT_TYPE,
@@ -1193,6 +1232,12 @@ export default class MatrixService extends Service {
   public async setRealmServersInAccountData(
     realmServers: string[],
   ): Promise<void> {
+    // Never write the shared trusted-servers list in single-realm-server mode.
+    // Covers the lazy migration, the login-time seed, and
+    // append/removeRealmServer.
+    if (this.singleRealmServer) {
+      return;
+    }
     await this.client.setAccountData(APP_BOXEL_REALM_SERVERS_EVENT_TYPE, {
       realmServers,
     });
@@ -1505,7 +1550,14 @@ export default class MatrixService extends Service {
         // `app.boxel.realm-servers` still boot. Remove the fallback once
         // the lazy migration that populates `app.boxel.realm-servers` has
         // run on all active accounts.
-        let trustedServers = realmServersData?.realmServers ?? [];
+        // In single-realm-server mode both keys belong to the stack this host
+        // shares a Matrix server with: assemble from this host's own realm
+        // server only, so no foreign entry reaches `assertOwnRealmServer`, and
+        // skip the keyless seed, the legacy fallback, and the lazy migration
+        // below.
+        let trustedServers = this.singleRealmServer
+          ? [this.realmServer.url.href]
+          : (realmServersData?.realmServers ?? []);
         // An account registered straight on Synapse (shared-secret batch
         // creation) never goes through host sign-up, so it has neither
         // account-data key — yet it may already hold realm permissions. With
@@ -1520,7 +1572,7 @@ export default class MatrixService extends Service {
         // stays on the legacy path where account-data updates (including
         // foreign realm URLs the trusted path can't serve) still drive its list.
         let seededOwnRealmServer = false;
-        if (trustedServers.length === 0) {
+        if (!this.singleRealmServer && trustedServers.length === 0) {
           let seedRealmsData = (await this.client.getAccountDataFromServer(
             APP_BOXEL_REALMS_EVENT_TYPE,
           )) as { realms: string[] } | null;
@@ -1954,7 +2006,9 @@ export default class MatrixService extends Service {
       return;
     }
     try {
-      let realmServers = await this.getRealmServersFromAccountData();
+      let realmServers = this.singleRealmServer
+        ? [this.realmServer.url.href]
+        : await this.getRealmServersFromAccountData();
       if (realmServers.length === 0) {
         // No persisted trusted-servers entry (e.g. the login-time seed write
         // was lost): fall back to this host's own realm server so a live grant
