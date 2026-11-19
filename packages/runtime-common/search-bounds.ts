@@ -1,3 +1,8 @@
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from './definition-not-ready.ts';
 import { logger } from './log.ts';
 import type { Query } from './query.ts';
 
@@ -565,17 +570,29 @@ export function assembledLinkResourceBudget(): number {
   return maxAssembledLinkResources;
 }
 
-// The HTTP statuses a bound violation maps to. 408 for the time budget so a
-// client reads it as "took too long — narrow the query / retry".
+// The HTTP statuses a search refusal maps to. 408 for the time budget so a
+// client reads it as "took too long — narrow the query / retry"; 503 for a
+// definition the search could not read (`DefinitionNotReadyError`).
 export type SearchBoundStatus = 400 | 408 | 503;
 
 export class SearchBoundError extends Error {
   status: SearchBoundStatus;
+  // Set on a refusal a client recognizes by its code rather than its status
+  // (`definition-not-ready`); a query the bounds reject has none.
   code: string | undefined;
-  constructor(status: SearchBoundStatus, message: string, code?: string) {
+  title: string;
+  // Set on a refusal the caller should retry; sent as `Retry-After`.
+  retryAfterSeconds: number | undefined;
+  constructor(
+    status: SearchBoundStatus,
+    message: string,
+    opts: { code?: string; title?: string; retryAfterSeconds?: number } = {},
+  ) {
     super(message);
     this.status = status;
-    this.code = code;
+    this.code = opts.code;
+    this.title = opts.title ?? 'Invalid Query';
+    this.retryAfterSeconds = opts.retryAfterSeconds;
     this.name = 'SearchBoundError';
   }
 }
@@ -583,18 +600,25 @@ export class SearchBoundError extends Error {
 // A search that needs a type's definition and could not read it: its module's
 // prerender timed out or its server was unavailable, or a cached row records
 // that it did. Nothing about the type's cards follows from that, so the search
-// is refused as retryable (503, `definitions-unavailable`, with `Retry-After`)
-// rather than answered `ok, 0`, and — being a rejection — is never cached.
-// The time budget keeps its own 408.
-export const DEFINITIONS_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
-export class DefinitionsUnavailableError extends SearchBoundError {
-  readonly retryAfterSeconds = DEFINITIONS_UNAVAILABLE_RETRY_AFTER_SECONDS;
-  constructor(what: string, opts?: { cause?: unknown }) {
+// is refused as retryable, the way the card operations refuse a definition
+// still being rendered (a `definition-not-ready` 503 with `Retry-After`),
+// rather than answered `ok, 0`. Being a rejection, it is never cached.
+export class DefinitionNotReadyError extends SearchBoundError {
+  codeRef: { module: string; name: string };
+  constructor(
+    codeRef: { module: string; name: string },
+    opts?: { cause?: unknown },
+  ) {
     super(
       503,
-      `the definition of ${what} is still loading; retry the search shortly`,
-      'definitions-unavailable',
+      `the definition of ${codeRef.name} in "${codeRef.module}" could not be read just now; retry the search shortly`,
+      {
+        code: DEFINITION_NOT_READY_CODE,
+        title: DEFINITION_NOT_READY_TITLE,
+        retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
+      },
     );
+    this.codeRef = codeRef;
     if (opts?.cause !== undefined) {
       (this as any).cause = opts.cause;
     }
@@ -602,10 +626,10 @@ export class DefinitionsUnavailableError extends SearchBoundError {
   }
 }
 
-export function isDefinitionsUnavailableError(
+export function isDefinitionNotReadyError(
   e: unknown,
-): e is DefinitionsUnavailableError {
-  return e instanceof DefinitionsUnavailableError;
+): e is DefinitionNotReadyError {
+  return e instanceof DefinitionNotReadyError;
 }
 
 // The card `@context` caps hold on the item leg only, so a genuinely large or

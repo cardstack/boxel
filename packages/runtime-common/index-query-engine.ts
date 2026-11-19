@@ -93,7 +93,7 @@ import {
   isTransientDefinitionLookupError,
   type DefinitionLookup,
 } from './definition-lookup.ts';
-import { DefinitionsUnavailableError } from './search-bounds.ts';
+import { DefinitionNotReadyError } from './search-bounds.ts';
 import type { FileMetaResource } from './resource-types.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 import type { RequestTimings } from './request-timings.ts';
@@ -1322,10 +1322,7 @@ export class IndexQueryEngine {
       // cards": answering `ok, 0` there is a confident empty page for a type
       // that may have thousands. It is refused as retryable instead.
       if (isTransientDefinitionLookupError(error)) {
-        throw new DefinitionsUnavailableError(
-          `${error.codeRef.name} in "${error.codeRef.module}"`,
-          { cause: error },
-        );
+        throw new DefinitionNotReadyError(error.codeRef, { cause: error });
       }
       if (isFilterRefersToNonexistentTypeError(error)) {
         return {

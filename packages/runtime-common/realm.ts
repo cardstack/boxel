@@ -56,13 +56,16 @@ import { withoutQueueClaim } from './jobs/queue-claim.ts';
 import { settledBy } from './settled-by.ts';
 import type { RealmVisibility } from './realm-visibility.ts';
 import type { SearchOpts } from './search-utils.ts';
-import { buildSearchErrorBody, SearchRequestError } from './search-utils.ts';
+import {
+  buildSearchErrorBody,
+  searchErrorHeaders,
+  SearchRequestError,
+} from './search-utils.ts';
 import {
   applyServerSearchPageBound,
   assembledLinkResourceBudget,
   runWithSearchTimeBudget,
   SearchBoundError,
-  isDefinitionsUnavailableError,
 } from './search-bounds.ts';
 import {
   LinkShapePolicy,
@@ -21500,16 +21503,14 @@ export class Realm {
       if (e instanceof SearchBoundError) {
         return createResponse({
           body: JSON.stringify(
-            buildSearchErrorBody(e.message, e.status, e.code),
+            buildSearchErrorBody(e.message, e.status, {
+              code: e.code,
+              title: e.title,
+            }),
           ),
           init: {
             status: e.status,
-            headers: {
-              'content-type': SupportedMimeType.CardJson,
-              ...(isDefinitionsUnavailableError(e)
-                ? { 'Retry-After': String(e.retryAfterSeconds) }
-                : {}),
-            },
+            headers: searchErrorHeaders(e.retryAfterSeconds),
           },
           requestContext,
         });

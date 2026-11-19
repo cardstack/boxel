@@ -4,6 +4,7 @@ import { basename } from 'path';
 import {
   CachingDefinitionLookup,
   IndexQueryEngine,
+  isFilterRefersToNonexistentTypeError,
   isTransientDefinitionLookupError,
   internalKeyFor,
   logger,
@@ -19,6 +20,7 @@ import {
   type Prerenderer,
   type Reader,
   rri,
+  TRANSIENT_MODULE_FAILURE_LIMIT,
   VirtualNetwork,
 } from '@cardstack/runtime-common';
 import {
@@ -1585,6 +1587,205 @@ module(basename(import.meta.filename), function () {
         calls,
         2,
         'prerenderModule not called again — healthy entry is cached',
+      );
+    });
+
+    // A lookup over a module whose prerender answers per `outcome()`: a render
+    // timeout, an ordinary module error, or the definition.
+    function lookupOver(
+      outcome: () => 'timeout' | 'error' | 'ok',
+      onPrerender: () => void,
+    ) {
+      let prerenderer: Prerenderer = {
+        async prerenderVisit() {
+          throw new Error('Not implemented in mock');
+        },
+        async runCommand() {
+          throw new Error('Not implemented in mock');
+        },
+        async prerenderModule(args: ModulePrerenderArgs) {
+          onPrerender();
+          let kind = outcome();
+          if (kind === 'ok') {
+            return buildModuleResponse(args.url, 'Flaky', []);
+          }
+          return buildModuleResponse(args.url, 'Flaky', [], {
+            type: 'module-error',
+            error: {
+              id: args.url,
+              ...(kind === 'timeout'
+                ? {
+                    message: 'Render timeout after 30000ms',
+                    status: 504,
+                    title: 'Render timeout',
+                  }
+                : {
+                    message: 'module threw while loading',
+                    status: 500,
+                    title: 'Module error',
+                  }),
+              deps: [],
+              additionalErrors: null,
+            },
+          });
+        },
+      };
+      let lookup = new CachingDefinitionLookup(
+        dbAdapter,
+        prerenderer,
+        virtualNetwork,
+        testCreatePrerenderAuth,
+      );
+      lookup.registerRealm({
+        url: realmURL,
+        async getRealmOwnerUserId() {
+          return testUserId;
+        },
+        async visibility() {
+          return 'private';
+        },
+      });
+      return lookup;
+    }
+
+    async function ageModuleRow(moduleURL: string, ms: number) {
+      await dbAdapter.execute(
+        `UPDATE modules SET created_at = $1 WHERE url = $2`,
+        { bind: [Date.now() - ms, moduleURL] },
+      );
+    }
+
+    async function consecutiveTransientFailures(moduleURL: string) {
+      let [row] = (await dbAdapter.execute(
+        `SELECT error_doc FROM modules WHERE url = $1`,
+        { bind: [moduleURL] },
+      )) as { error_doc: ErrorEntry | string | null }[];
+      let errorDoc =
+        typeof row?.error_doc === 'string'
+          ? (JSON.parse(row.error_doc) as ErrorEntry)
+          : row?.error_doc;
+      return errorDoc?.error.consecutiveTransientFailures;
+    }
+
+    test('a timed-out module is rendered again after the retry interval, an ordinary module error only after the error TTL', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let moduleURL = `${realmURL}flaky.gts`;
+      let ref = { module: rri(moduleURL), name: 'Flaky' };
+      let kind: 'timeout' | 'error' | 'ok' = 'timeout';
+      let calls = 0;
+      let lookup = lookupOver(
+        () => kind,
+        () => calls++,
+      );
+
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) => isTransientDefinitionLookupError(e),
+        'the timeout is a transient failure',
+      );
+      // Older than the 5 s a refused caller is told to wait, younger than the
+      // 30 s error TTL.
+      await ageModuleRow(moduleURL, 6_000);
+      kind = 'error';
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) =>
+          isFilterRefersToNonexistentTypeError(e) &&
+          !isTransientDefinitionLookupError(e),
+        'the timeout row expired and the module was rendered again',
+      );
+      assert.strictEqual(calls, 2, 'rendered again after the retry interval');
+
+      await ageModuleRow(moduleURL, 6_000);
+      kind = 'ok';
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) => isFilterRefersToNonexistentTypeError(e),
+        'an ordinary module error is still fresh after the retry interval',
+      );
+      assert.strictEqual(calls, 2, 'not rendered again within the error TTL');
+
+      await ageModuleRow(moduleURL, 31_000);
+      let definition = await lookup.lookupDefinition(ref);
+      assert.strictEqual(definition.displayName, 'Flaky');
+      assert.strictEqual(calls, 3, 'rendered again after the error TTL');
+    });
+
+    test('a module whose renders keep timing out stops being transient past the limit', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let moduleURL = `${realmURL}flaky.gts`;
+      let ref = { module: rri(moduleURL), name: 'Flaky' };
+      let calls = 0;
+      let lookup = lookupOver(
+        () => 'timeout',
+        () => calls++,
+      );
+
+      for (let n = 1; n <= TRANSIENT_MODULE_FAILURE_LIMIT; n++) {
+        await assert.rejects(
+          lookup.lookupDefinition(ref),
+          (e: any) => isTransientDefinitionLookupError(e),
+          `timeout ${n} is a transient failure`,
+        );
+        assert.strictEqual(
+          await consecutiveTransientFailures(moduleURL),
+          n,
+          `the row counts ${n} timeouts in a row`,
+        );
+        await ageModuleRow(moduleURL, 6_000);
+      }
+
+      await assert.rejects(
+        lookup.lookupDefinition(ref),
+        (e: any) =>
+          isFilterRefersToNonexistentTypeError(e) &&
+          !isTransientDefinitionLookupError(e),
+        'the timeout past the limit is an ordinary failure',
+      );
+      assert.strictEqual(calls, TRANSIENT_MODULE_FAILURE_LIMIT + 1);
+
+      await ageModuleRow(moduleURL, 6_000);
+      await assert.rejects(lookup.lookupDefinition(ref));
+      assert.strictEqual(
+        calls,
+        TRANSIENT_MODULE_FAILURE_LIMIT + 1,
+        'past the limit the row lasts the error TTL, so the module is not rendered again after the retry interval',
+      );
+    });
+
+    test('a module error of another kind between timeouts starts the count again', async function (assert) {
+      await dbAdapter.execute('DELETE FROM modules');
+      let moduleURL = `${realmURL}flaky.gts`;
+      let ref = { module: rri(moduleURL), name: 'Flaky' };
+      let kind: 'timeout' | 'error' | 'ok' = 'timeout';
+      let lookup = lookupOver(
+        () => kind,
+        () => {},
+      );
+
+      await assert.rejects(lookup.lookupDefinition(ref));
+      await ageModuleRow(moduleURL, 6_000);
+      await assert.rejects(lookup.lookupDefinition(ref));
+      assert.strictEqual(await consecutiveTransientFailures(moduleURL), 2);
+
+      kind = 'error';
+      await ageModuleRow(moduleURL, 6_000);
+      await assert.rejects(lookup.lookupDefinition(ref));
+      assert.strictEqual(
+        await consecutiveTransientFailures(moduleURL),
+        undefined,
+        'an ordinary module error carries no count',
+      );
+
+      kind = 'timeout';
+      await ageModuleRow(moduleURL, 31_000);
+      await assert.rejects(lookup.lookupDefinition(ref), (e: any) =>
+        isTransientDefinitionLookupError(e),
+      );
+      assert.strictEqual(
+        await consecutiveTransientFailures(moduleURL),
+        1,
+        'the next timeout starts a new count',
       );
     });
 

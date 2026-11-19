@@ -3,7 +3,7 @@ import { ensureTrailingSlash } from './paths.ts';
 import type { Query } from './query.ts';
 import type { RequestTimings } from './request-timings.ts';
 import { SupportedMimeType } from './router.ts';
-import { isDefinitionsUnavailableError } from './search-bounds.ts';
+import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 
@@ -263,7 +263,7 @@ export async function fanOutRealmSearch<R extends { url?: string }, Doc>(
   // whole is the retryable refusal, not an empty merge.
   if (results.length > 0 && results.every((r) => r.status === 'rejected')) {
     let unavailable = results.find(
-      (r) => r.status === 'rejected' && isDefinitionsUnavailableError(r.reason),
+      (r) => r.status === 'rejected' && isDefinitionNotReadyError(r.reason),
     ) as PromiseRejectedResult | undefined;
     if (unavailable) {
       throw unavailable.reason;
@@ -278,41 +278,45 @@ export type SearchErrorBody = {
   errors: { status: string; title: string; message: string; code?: string }[];
 };
 
+// `code` and `title` name a refusal the client acts on rather than a query it
+// should fix (a 503 `definition-not-ready`); a query error leaves both unset.
 export function buildSearchErrorBody(
   message: string,
   status = 400,
-  code?: string,
+  opts: { code?: string; title?: string } = {},
 ): SearchErrorBody {
   return {
     errors: [
       {
         status: String(status),
-        title: status === 503 ? 'Definitions Unavailable' : 'Invalid Query',
+        title: opts.title ?? 'Invalid Query',
         message,
-        ...(code ? { code } : {}),
+        ...(opts.code ? { code: opts.code } : {}),
       },
     ],
   };
 }
 
-// `retryAfterSeconds` sets `Retry-After`, for a refusal the caller should
-// retry (a 503 `definitions-unavailable`).
+// The headers of a search refusal. `retryAfterSeconds` sets `Retry-After`, for
+// a refusal the caller should retry (a 503 `definition-not-ready`).
+export function searchErrorHeaders(
+  retryAfterSeconds?: number,
+): Record<string, string> {
+  return {
+    'content-type': SupportedMimeType.CardJson,
+    ...(retryAfterSeconds !== undefined
+      ? { 'Retry-After': String(retryAfterSeconds) }
+      : {}),
+  };
+}
+
 export function buildSearchErrorResponse(
   message: string,
   status = 400,
-  code?: string,
-  retryAfterSeconds?: number,
+  opts: { code?: string; title?: string; retryAfterSeconds?: number } = {},
 ): Response {
   return new Response(
-    JSON.stringify(buildSearchErrorBody(message, status, code)),
-    {
-      status,
-      headers: {
-        'content-type': SupportedMimeType.CardJson,
-        ...(retryAfterSeconds !== undefined
-          ? { 'Retry-After': String(retryAfterSeconds) }
-          : {}),
-      },
-    },
+    JSON.stringify(buildSearchErrorBody(message, status, opts)),
+    { status, headers: searchErrorHeaders(opts.retryAfterSeconds) },
   );
 }

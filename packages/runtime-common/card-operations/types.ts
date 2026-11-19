@@ -12,6 +12,11 @@ import type {
   SearchEntryWireQuery,
 } from '../search-entry.ts';
 import { CAPABILITY_CHECK_CAP } from './capability-wire.ts';
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from '../definition-not-ready.ts';
 import type { OperationDiagnostics, PolicyRoute } from './telemetry.ts';
 import {
   PRERENDERED_HTML_FORMATS,
@@ -1911,11 +1916,7 @@ export async function unresolvableAsUndefined<T>(
   }
 }
 
-// How long a caller turned away over a definition that is still being built is
-// told to wait before it tries again. A definition render that misses the
-// cache takes a few seconds; longer than that and the caller is only waiting
-// on the queue.
-export const DEFINITION_RETRY_AFTER_SECONDS = 5;
+export { DEFINITION_RETRY_AFTER_SECONDS };
 
 // A refusal over a type definition the realm is still rendering: a miss in its
 // definition cache whose render is queued behind other work and did not finish
@@ -1931,8 +1932,8 @@ export function definitionNotReady(
   return new OperationFailure({
     ...(id ? { id } : {}),
     status: 503,
-    code: 'definition-not-ready',
-    title: 'Definition not ready',
+    code: DEFINITION_NOT_READY_CODE,
+    title: DEFINITION_NOT_READY_TITLE,
     detail: `the definition of ${JSON.stringify(codeRef)} ${reason}; retry shortly`,
     meta: { retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS },
   });

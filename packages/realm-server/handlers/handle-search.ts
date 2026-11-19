@@ -18,7 +18,6 @@ import {
   runWithSearchTimeBudget,
   sanitizeConsumingRealmHeader,
   SearchBoundError,
-  isDefinitionsUnavailableError,
   SearchRequestError,
   searchEntryRealms,
   sanitizeLoggingCorrelationId,
@@ -1005,12 +1004,11 @@ export default function handleSearch(opts: {
       if (e instanceof SearchBoundError) {
         await setContextResponse(
           ctxt,
-          buildSearchErrorResponse(
-            e.message,
-            e.status,
-            e.code,
-            isDefinitionsUnavailableError(e) ? e.retryAfterSeconds : undefined,
-          ),
+          buildSearchErrorResponse(e.message, e.status, {
+            code: e.code,
+            title: e.title,
+            retryAfterSeconds: e.retryAfterSeconds,
+          }),
         );
         emitTelemetry();
         return;
