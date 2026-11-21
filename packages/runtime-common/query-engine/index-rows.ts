@@ -47,7 +47,9 @@ import type {
 } from './types.ts';
 import {
   type RealmMetaValue,
+  type StoredHostRoutes,
   normalizeRealmMetaValue,
+  storedHostRoutes,
 } from '../index-structure.ts';
 import { type SerializedError, renderErrorSummary } from '../error.ts';
 import stringify from 'safe-stable-stringify';
@@ -726,6 +728,22 @@ export abstract class IndexRows extends EngineCore {
     ] as Expression)) as { value: unknown }[];
 
     return normalizeRealmMetaValue(results[0]?.value);
+  }
+
+  // The validated host routes the realm's current index stored, or undefined
+  // for an index written before the index stored them.
+  async fetchHostRoutes(realmURL: URL): Promise<StoredHostRoutes | undefined> {
+    let results = (await this.query([
+      `SELECT rm.value
+       FROM realm_meta rm
+       JOIN realm_generations rg
+         ON rg.realm_url = rm.realm_url
+        AND rg.current_generation = rm.generation
+       WHERE`,
+      ...every([['rm.realm_url =', param(realmURL.href)]]),
+      `LIMIT 1`,
+    ] as Expression)) as { value: unknown }[];
+    return storedHostRoutes(results[0]?.value);
   }
 }
 

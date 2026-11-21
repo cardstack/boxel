@@ -40,7 +40,7 @@ import { dbAdapterQuerier } from './expression.ts';
 import { trimExecutableExtension } from './executable-extensions.ts';
 import type { DefinitionLookup } from './definition-lookup.ts';
 import { internalKeyFor } from './index.ts';
-import { IndexQueryEngine } from './index-query-engine.ts';
+import { indexQueryEngineFor } from './query-engine/engine-choice.ts';
 import { ri, type RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
@@ -111,7 +111,8 @@ export async function syncAutomationsAfterIndex({
     undefined,
     virtualNetwork,
   );
-  let engine = new IndexQueryEngine(
+  let engine = indexQueryEngineFor(
+    'automations',
     dbAdapter,
     definitionLookup,
     virtualNetwork,
@@ -177,7 +178,8 @@ export function automationTouchedBy({
 }): (automationId: RealmResourceIdentifier) => Promise<boolean> {
   let touchedFiles = new Set(touched);
   let touchedCards = new Set(touched.map((url) => url.replace(/\.json$/, '')));
-  let engine = new IndexQueryEngine(
+  let engine = indexQueryEngineFor(
+    'automations',
     dbAdapter,
     definitionLookup,
     virtualNetwork,
