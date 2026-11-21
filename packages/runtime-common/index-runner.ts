@@ -1,3 +1,4 @@
+import { logFileSource, type LogFileSource } from './log-line-index.ts';
 import { ignore, type Ignore } from './ignore.ts';
 import {
   cardForVectorSidecar,
@@ -430,7 +431,10 @@ export class IndexRunner {
       current.realmURL,
       current.#virtualNetwork,
       current.#jobInfo,
-      { readVectorSidecar: current.#readVectorSidecar },
+      {
+        readVectorSidecar: current.#readVectorSidecar,
+        readLogFile: current.#readLogFile,
+      },
     );
     let setupMs = Date.now() - setupStart;
     // Announce the job at kickoff — before invalidation discovery and
@@ -697,7 +701,10 @@ export class IndexRunner {
       current.realmURL,
       current.#virtualNetwork,
       current.#jobInfo,
-      { readVectorSidecar: current.#readVectorSidecar },
+      {
+        readVectorSidecar: current.#readVectorSidecar,
+        readLogFile: current.#readLogFile,
+      },
     );
     let setupMs = Date.now() - setupStart;
     // Announce the job at kickoff — before invalidation — so the
@@ -1499,6 +1506,25 @@ export class IndexRunner {
     this.#shouldResetStoreForNextRender = false;
     return true;
   }
+
+  // A log file's bytes, by range, for its line rows (`log-line-index.ts`):
+  // a pass reads only what was appended since the log was last indexed. A
+  // reader that can't read a range is read whole.
+  #readLogFile: LogFileSource = {
+    read: async (url: string, start: number, end?: number) => {
+      if (this.#reader.readRange) {
+        return await this.#reader.readRange(new URL(url), start, end);
+      }
+      let ref = await this.#reader.readFile(new URL(url));
+      return ref
+        ? await logFileSource(async () => ({ content: ref.content })).read(
+            url,
+            start,
+            end,
+          )
+        : undefined;
+    },
+  };
 
   // A card's vector sidecar, read by the card's URL.
   #readVectorSidecar = async (cardURL: string) => {
