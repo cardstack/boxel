@@ -30,6 +30,7 @@ import {
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { settlePrerenderHtmlJobs } from './helpers/indexing.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+import { setupPolicyStoreDifferential } from './helpers/policy-store-differential.ts';
 import { randomBytes } from 'node:crypto';
 import { sha256Hex } from '../lib/oauth-provider/objects.ts';
 import { oauthIssuer } from '../lib/oauth-provider/registry.ts';
@@ -246,6 +247,7 @@ interface EntryBody {
 }
 
 module(basename(import.meta.filename), function (hooks) {
+  setupPolicyStoreDifferential(hooks);
   let education: Realm;
   let org: Realm;
   let notices: Realm;
