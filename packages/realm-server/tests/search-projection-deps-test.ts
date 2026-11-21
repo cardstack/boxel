@@ -6,7 +6,10 @@ import type { PgAdapter } from '@cardstack/postgres';
 import {
   IndexQueryEngine,
   VirtualNetwork,
+  query,
+  syncValueStoreLiveness,
   type DefinitionLookup,
+  type Expression,
 } from '@cardstack/runtime-common';
 
 import { setupDB } from './helpers/index.ts';
@@ -216,6 +219,19 @@ module(basename(import.meta.filename), function () {
         );
         await seedInstances(dbAdapter);
         await seedFile(dbAdapter);
+        // Rows written straight to the index: the value store follows them
+        // as the writer's swap would.
+        await syncValueStoreLiveness(
+          {
+            dbAdapter,
+            query: (e: Expression) => query(dbAdapter, e),
+          },
+          realmURL,
+          Array.from(
+            { length: instanceCount },
+            (_, i) => `${realmURL}case-${i + 1}.json`,
+          ),
+        );
         await dbAdapter.execute('ANALYZE boxel_index');
         await dbAdapter.execute('ANALYZE prerendered_html');
       },
