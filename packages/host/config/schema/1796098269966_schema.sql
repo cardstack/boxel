@@ -51,6 +51,13 @@
    host_shell_generation INTEGER,
    source_content_hash TEXT,
    relationship_deps BLOB,
+   search_tsv,
+   pattern_text TEXT,
+   rank_tsv,
+   search_title TEXT,
+   title_sort TEXT,
+   search_keys BLOB,
+   search_text_fp TEXT,
    PRIMARY KEY ( url, realm_url, type ) 
 );
 
@@ -79,6 +86,7 @@
    job_id INTEGER,
    staging_id TEXT NOT NULL,
    relationship_deps BLOB,
+   search_keys BLOB,
    PRIMARY KEY ( realm_url, staging_id, url, type ) 
 );
 
@@ -162,6 +170,7 @@
    rendered_at,
    diagnostics BLOB,
    captures BLOB,
+   markdown_tsv,
    rendered_against_url TEXT,
    PRIMARY KEY ( url, realm_url, type ) 
 );
