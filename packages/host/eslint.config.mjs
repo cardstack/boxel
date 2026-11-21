@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { defineConfig, globalIgnores } from 'eslint/config';
 
 import {
+  BXL_SQL_IMPORT_RULE,
   CLOUD_PROVIDER_SDK_RULE,
   DATA_TEST_SELECTORS,
   ESLINT_10_RECOMMENDED_OFF,
@@ -134,6 +135,14 @@ export default defineConfig([
     },
   },
   {
+    // BXL's SQL push-down stays out of the browser
+    // (eslint/bxl-sql-imports.cjs).
+    files: ['app/**/*'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': BXL_SQL_IMPORT_RULE,
+    },
+  },
+  {
     // Disallow `data-test-*` CSS/DOM selectors in app code. ember-test-selectors
     // strips these attributes in production, so selectors like
     // `querySelector('[data-test-foo]')` silently break outside of tests.
@@ -195,6 +204,16 @@ export default defineConfig([
       // A CommonJS module may define its own binding named like a global,
       // as `config/fastboot.js` defines `btoa`.
       'no-redeclare': ['error', { builtinGlobals: false }],
+    },
+  },
+  // A node ESM script that CI runs (test-web-assets.yaml), linted as the
+  // module it is.
+  {
+    files: ['scripts/check-bundle-server-only.mjs'],
+    extends: [n.configs['flat/recommended-module']],
+    languageOptions: { globals: globals.node },
+    rules: {
+      'n/no-process-exit': 'off',
     },
   },
   // node ESM files — `.mts` so Node and the type-checker agree they are
