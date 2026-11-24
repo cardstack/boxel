@@ -275,7 +275,16 @@ export interface LatticeHost {
   // Resolves when the index passes now queued or running have landed.
   // Undefined when there are none.
   indexing?(): Promise<void> | undefined;
+  // Waits, for a bounded time, until no index job of the realm is queued or
+  // running in any process, and answers whether that came true. Unlike
+  // `indexing`, this sees a pass an earlier process queued before it
+  // stopped.
+  indexJobsSettled?(): Promise<boolean>;
 }
+
+// How many bounded waits for the realm's index jobs a starting Lattice makes
+// before it stops waiting for them.
+const RECOVERY_WAITS = 20;
 
 // A change whose effect the index does not show yet, held until the card's
 // index pass has landed.
@@ -293,6 +302,8 @@ export class Lattice {
   // Changes waiting for their cards' index passes.
   #awaitingIndex = new Set<Promise<void>>();
   #refresher: Refresher | undefined;
+  #stopped = false;
+  #recovering = false;
   // Called with each write's outcome, once its rows are patched and the
   // fields that refresh at once are current.
   observer: ((outcome: WriteOutcome) => void) | undefined;
@@ -331,9 +342,53 @@ export class Lattice {
     await this.refresher?.reconcile();
   }
 
+  // Stops this Lattice for good: its timers, and whatever it was holding
+  // for an index pass. For a realm that is going away. Nothing it held is
+  // lost, because none of it lives only here: the next Lattice for the realm
+  // finds what is due in the watch rows and what moved in the index.
+  stop(): void {
+    this.#stopped = true;
+    this.#refresher?.stop();
+  }
+
+  // What a Lattice does once, when it is first used: picks up what an
+  // earlier one for this realm left unfinished when its process stopped.
+  // Fields that were due are still marked, and the reconcile that the first
+  // use runs gives them their timers or runs them. A change that was being
+  // held for an index pass left no mark, so once the index jobs that were
+  // queued then have landed the watch rows are reconciled again, which marks
+  // every field computed before the index last moved for the type its rule
+  // queries. Held like a change waiting for a pass: `settled()` waits for it
+  // only when no pass is still to land.
+  #recover(): void {
+    let settledJobs = this.#host.indexJobsSettled;
+    if (this.#recovering || !settledJobs || !this.refresher) {
+      return;
+    }
+    this.#recovering = true;
+    let done = (async () => {
+      for (let n = 0; n < RECOVERY_WAITS && !this.#stopped; n++) {
+        if (await settledJobs.call(this.#host)) {
+          break;
+        }
+      }
+      if (!this.#stopped) {
+        await this.refresher?.landed();
+      }
+    })().catch((error: unknown) =>
+      this.#host.logError(
+        `Lattice could not pick up what was left unfinished in ${this.#host.realmURL}`,
+        error,
+      ),
+    );
+    this.#awaitingIndex.add(done);
+    void done.finally(() => this.#awaitingIndex.delete(done));
+  }
+
   // Takes up an index pass that no write handed over, or the realm's start.
   // `settled()` waits for it. Never rejects.
   indexLanded(scope?: LandedScope): Promise<void> {
+    this.#recover();
     let run: Promise<undefined> = (
       this.refresher?.landed(scope) ?? Promise.resolve()
     ).then(
@@ -460,6 +515,7 @@ export class Lattice {
     write?: WriteContext,
     indexed?: Promise<void>,
   ): Promise<WriteOutcome | undefined> {
+    this.#recover();
     let run = this.onWrite(cards, write, indexed).then(
       (outcome) => {
         this.observer?.(outcome);
@@ -530,7 +586,7 @@ export class Lattice {
 
   async #landed(parked: Parked[]): Promise<void> {
     let refresher = this.refresher;
-    if (!refresher) {
+    if (!refresher || this.#stopped) {
       return;
     }
     let rows = await indexedCards(

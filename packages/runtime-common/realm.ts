@@ -22420,6 +22420,12 @@ export class Realm {
         return { cards, total: meta.page.total };
       },
       indexing: () => this.incrementalIndexing(),
+      indexJobsSettled: () =>
+        awaitRealmIndexSettled(this.#dbAdapter, this.url, {
+          jobTypes: CONTENT_MOVING_INDEX_JOB_TYPES,
+          timeoutMs: 30_000,
+          pollIntervalMs: 500,
+        }),
       broadcast: () => this.clearRealmIndexCachesAndBroadcast(),
       announce: ({ urls, generation, types, write }) => {
         // Spelled as a pass spells the cards it invalidated.
@@ -22509,10 +22515,14 @@ export class Realm {
     }));
   }
 
-  // Stops Lattice's timers. For a realm that is going away.
+  // Stops this realm's Lattice and lets go of it, as the process stopping
+  // would. The next use builds another, which picks up from the watch rows
+  // and the index.
   stopLattice(): void {
     this.#latticeRegistry?.stop();
-    this.#lattice?.refresher?.stop();
+    this.#latticeRegistry = undefined;
+    this.#lattice?.stop();
+    this.#lattice = undefined;
   }
 
   // The card the realm's `realm.json` names as its policy, or undefined for a

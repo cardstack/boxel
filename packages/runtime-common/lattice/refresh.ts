@@ -149,6 +149,7 @@ export class Refresher {
   // timer while it is in here, and is looked at again when the drain ends.
   #draining = new Map<string, number>();
   #heldTimers = new Set<string>();
+  #stopped = false;
   #working = new Set<Promise<unknown>>();
   // False runs each step as it arrives, beside whatever is already running,
   // as two processes would. For tests of that.
@@ -171,8 +172,10 @@ export class Refresher {
     }
   }
 
-  // Stops every timer. For a realm that is shutting down.
+  // Stops every timer, and every step not yet begun. For a realm that is
+  // shutting down.
   stop(): void {
+    this.#stopped = true;
     for (let timer of this.#timers.values()) {
       clearTimeout(timer);
     }
@@ -181,7 +184,9 @@ export class Refresher {
 
   // Runs `work` after everything queued before it. Never rejects the queue.
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
-    let run = this.serial ? this.#queue.then(work) : work();
+    let begin = () =>
+      this.#stopped ? (Promise.resolve(undefined) as Promise<T>) : work();
+    let run = this.serial ? this.#queue.then(begin) : begin();
     if (this.serial) {
       this.#queue = run.catch(() => undefined);
     }
@@ -539,7 +544,7 @@ export class Refresher {
   // One timer a rule: the first mark starts it and every mark until it fires
   // rides it, so a burst is one refresh and its last change is in it.
   #timer(ruleId: string, ms: number): void {
-    if (this.#timers.has(ruleId)) {
+    if (this.#timers.has(ruleId) || this.#stopped) {
       return;
     }
     if (this.#draining.has(ruleId)) {

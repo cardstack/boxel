@@ -1845,6 +1845,84 @@ async function stamp(stack: Stack, id: string, name: string): Promise<number> {
   return found.stamp;
 }
 
+// The realm's Lattice stops in the middle of its work, as its process
+// stopping would, and another takes over. What the first one held in memory
+// (changes waiting for an index pass, a period's timer) is found again from
+// the watch rows and the index.
+module(`${basename(import.meta.filename)} a restart`, function (hooks) {
+  let runner = transforms({ explode: false });
+  let stack = setupStack(
+    hooks,
+    'http://127.0.0.1:4461/refresh-restart/',
+    true,
+    {
+      ...world('http://127.0.0.1:4461/refresh-restart/'),
+      transforms: runner,
+    },
+  );
+  let value = (id: string, name: string) =>
+    watch(stack, id, name).then((w) => w.value);
+
+  test('a Lattice that stops while holding changes for their index passes loses none of them', async function (assert) {
+    await open(stack);
+    await allCurrent(stack, runner, assert, 'to begin with');
+    let before = {
+      a: (await value('Team/a', 'players')) as number,
+      b: (await value('Team/b', 'players')) as number,
+      population: (await value('League/east', 'population')) as number,
+    };
+
+    // No pass can land. A new card and a removed one are held for theirs,
+    // and a save marks the fields that wait for their period.
+    shut(stack);
+    await atomic(stack, [
+      {
+        op: 'add',
+        href: 'Player/300.json',
+        data: playerDoc({ name: 'Late', team: 'a', points: 7, active: true }),
+      },
+    ]);
+    // A removal answers when its pass has landed, so it is not waited for.
+    let removing = remove(stack, 'Player/7');
+    await save(
+      stack,
+      'Player/2',
+      { attributes: { active: false } },
+      { type: 'Player' },
+    );
+    await until('the three writes to reach Lattice', async () => {
+      await settle(stack);
+      return (await watch(stack, 'League/east', 'population')).pending;
+    });
+    assert.strictEqual(await value('Team/a', 'players'), before.a, 'held');
+    assert.strictEqual(await value('Team/b', 'players'), before.b, 'held');
+
+    // The Lattice stops with all of that in hand, and another starts as a
+    // realm's does when its process comes up.
+    let stopped = stack.realm.lattice;
+    stack.realm.stopLattice();
+    let started = stack.realm.lattice;
+    assert.notStrictEqual(started, stopped, 'a new Lattice');
+    started.transforms = runner;
+    void started.indexLanded();
+
+    await open(stack);
+    await removing;
+    await until('the new Lattice to pick up what was held', async () => {
+      await settle(stack);
+      return (await value('Team/a', 'players')) === before.a + 1;
+    });
+    assert.strictEqual(await value('Team/b', 'players'), before.b - 1);
+    await allCurrent(stack, runner, assert, 'after the restart');
+    assert.strictEqual(
+      await value('League/east', 'population'),
+      before.population - 1,
+      'the period field that was due when the first one stopped ran',
+    );
+    assert.strictEqual(stopped.refresher!.timers, 0);
+  });
+});
+
 // A scripted run of random saves, moves, creates, deletes and team changes.
 // The seed is printed by its callers, and `LATTICE_ORACLE_SEED` sets it, so a
 // failing run can be run again. Each write is decided when it is asked for
@@ -1947,6 +2025,8 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     await bounded(lattice.reconcile(), 'the first reconcile');
     let counters = lattice.refresher!.counters;
     let queriesBefore = counters.queries;
+    // What the first Lattice counted before it stopped.
+    let earlier: typeof counters | undefined;
 
     let script = randomWrites(stack);
     let { counts } = script;
@@ -1961,6 +2041,16 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
       // For a stretch one transform throws, so some refreshes fail. A failed
       // field keeps its value and is not due, and nothing else is held up.
       state.explode = step >= 60 && step < 100;
+      // Part way, the realm's Lattice stops as its process would, with
+      // whatever it holds for passes still to land, and another starts.
+      if (step === 150) {
+        earlier = { ...counters };
+        stack.realm.stopLattice();
+        lattice = stack.realm.lattice;
+        lattice.transforms = runner;
+        void lattice.indexLanded();
+        counters = lattice.refresher!.counters;
+      }
       let write = script.next();
       let timed = write.timed;
       await write.run();
@@ -2021,7 +2111,9 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     assert.deepEqual(all.failed, [], 'and a read ran each failed field again');
     assert.strictEqual((await lattice.status()).errored, 0);
 
-    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${counters.queries - queriesBefore} refresh queries, ${counters.stored} values stored in ${counters.valueCommits} commits; left asleep ${counters.byInterest} by interest, ${counters.byThreshold} by threshold, woken ${counters.woken}; ${counters.failed} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a save's answer to its at-once owners being current (${toCurrent.length} saves, max ${Math.max(...toCurrent).toFixed(1)} ms)`;
+    let sum = (name: keyof typeof counters) =>
+      counters[name] + (earlier?.[name] ?? 0);
+    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}, one restart; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${sum('queries') - queriesBefore} refresh queries, ${sum('stored')} values stored in ${sum('valueCommits')} commits; left asleep ${sum('byInterest')} by interest, ${sum('byThreshold')} by threshold, woken ${sum('woken')}; ${sum('failed')} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a save's answer to its at-once owners being current (${toCurrent.length} saves, max ${Math.max(...toCurrent).toFixed(1)} ms)`;
     console.log(line);
     assert.ok(true, line);
   });
