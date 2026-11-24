@@ -47,6 +47,45 @@ export interface ChangeFact {
   // and wakes every owner its keys reach without testing the filter or the
   // page.
   oldUnseen?: true;
+  // Changed fields the card's index row does not hold yet as the write left
+  // them: the row patch could not write them, and the card's index pass
+  // will. A rule that reads one is not matched against this change. It is
+  // matched when the pass has landed, by the change that names the fields
+  // in `landed`.
+  unwritten?: string[];
+  // Set for a change held for its card's index pass only because of these
+  // fields. Every rule that reads none of them was matched at the write.
+  landed?: string[];
+}
+
+// Whether a change is this rule's to match now, as a change to a card the
+// rule queries: not while a field the rule reads is still to be written by
+// the card's pass, and not again for a rule that was matched at the write.
+export function matchedNow(rule: ServerRule, fact: ChangeFact): boolean {
+  if (!fact.unwritten && !fact.landed) {
+    return true;
+  }
+  let reads = new Set(
+    [
+      ...rule.readsPaths,
+      ...rule.joinKeys.map((k) => k.queriedPath),
+      ...(rule.sort ? [rule.sort.by] : []),
+    ].map(top),
+  );
+  if (fact.unwritten?.some((name) => reads.has(name))) {
+    return false;
+  }
+  return !fact.landed || fact.landed.some((name) => reads.has(name));
+}
+
+// The same for a change to a card that owns the rule's field: not while a
+// field the owner's key or transform reads is still to be written.
+export function ownerReadNow(rule: ServerRule, fact: ChangeFact): boolean {
+  if (!fact.unwritten) {
+    return true;
+  }
+  let reads = new Set([...rule.ownerPaths, ...rule.ownerReads].map(top));
+  return !fact.unwritten.some((name) => reads.has(name));
 }
 
 const top = (path: string) => path.split('.')[0];

@@ -25,6 +25,8 @@ import type { RuleTransformRunner } from './transform.ts';
 import {
   changedKeys,
   filterNeedsOwner,
+  matchedNow,
+  ownerReadNow,
   interested,
   docOfCard,
   ownerKey,
@@ -535,6 +537,7 @@ export class Refresher {
           (fact) =>
             fact.new &&
             fact.types.includes(rule.ownerType) &&
+            ownerReadNow(rule, fact) &&
             (fact.kind === 'create' ||
               (fact.kind === 'update' &&
                 fact.changed.some((name) => reads.has(name)))),
@@ -566,7 +569,10 @@ export class Refresher {
     let waiting = new Set<string>();
     for (let rule of rules.values()) {
       let hits = facts.filter(
-        (fact) => fact.types.includes(rule.queriedType!) && touches(rule, fact),
+        (fact) =>
+          fact.types.includes(rule.queriedType!) &&
+          touches(rule, fact) &&
+          matchedNow(rule, fact),
       );
       if (hits.length === 0) {
         continue;

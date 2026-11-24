@@ -1931,6 +1931,45 @@ module(
       await allRight(assert);
     });
 
+    test('a write with a field the row patch cannot write is matched at once by the rules that do not read that field, and when its pass lands by the ones that do', async function (assert) {
+      // Match 6 names players 2, 3 and 4, and is of another season than
+      // the scorers, so its season comes too. An emptied number has no form
+      // the patch can write: the round waits for the pass.
+      shut(stack);
+      let visits = stack.hold.visits;
+      await match(6, {
+        season: '2031',
+        round: null,
+        lines: [line(2, 60), line(3, 61), line(4, 62)],
+      });
+      await settle(stack);
+      assert.strictEqual(stack.hold.visits, visits, 'no pass has run');
+      assert.deepEqual(
+        ran('scored'),
+        ['Scorer/2', 'Scorer/3', 'Scorer/4'],
+        'the rule that reads the season and the lines ran from the patched row',
+      );
+      assert.deepEqual(
+        ran('rounds'),
+        [],
+        'the rule that reads the round waits for the pass',
+      );
+      assert.strictEqual(
+        (await watch(stack, 'Scorer/2', 'scored')).value,
+        await expected(stack, runner, 'Scorer/2', 'scored'),
+      );
+
+      queries.length = 0;
+      await open(stack);
+      assert.deepEqual(
+        ran('rounds'),
+        ['Scorer/2', 'Scorer/3', 'Scorer/4'],
+        'which the rule that reads the round then follows',
+      );
+      assert.deepEqual(ran('scored'), [], 'and no rule a second time');
+      await allRight(assert);
+    });
+
     test('every key the card reaches is taken when the change is not one of items alone', function (assert) {
       let rule = (over: Record<string, unknown> = {}) =>
         ({

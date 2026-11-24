@@ -383,6 +383,10 @@ interface Parked {
   types: string[];
   changed: string[];
   old?: Doc;
+  // Given for a change held only for these fields, which the row patch
+  // could not write. The rules that read none of them were matched at the
+  // write.
+  landed?: string[];
 }
 
 export class Lattice {
@@ -1094,6 +1098,7 @@ export class Lattice {
           ...(entry.old ? { old: entry.old } : {}),
           new: row.doc,
           oldUnseen: true,
+          ...(entry.landed ? { landed: entry.landed } : {}),
         });
       }
     }
@@ -1568,29 +1573,37 @@ export class Lattice {
       // The fields a rule reads that the row does not hold as the document
       // has them: of the changed ones for a patched row, of all of them for
       // a row just built.
-      let unwritten = (
-        created ? (built[n].whole?.leftOut ?? []) : card.leftOut
-      ).some((left) => read.has(left.field));
+      let unwritten = (created ? (built[n].whole?.leftOut ?? []) : card.leftOut)
+        .map((left) => left.field)
+        .filter((name) => read.has(name));
       if (card.kind === 'delete') {
         if (row?.outcome === 'removed') {
           facts.push({ ...entry, kind: 'delete' });
         } else {
           parked.push({ ...entry, kind: 'delete' });
         }
-      } else if (
-        (!held && !created) ||
-        unwritten ||
-        row?.outcome === 'superseded'
-      ) {
+      } else if ((!held && !created) || row?.outcome === 'superseded') {
         parked.push({ ...entry, kind: old ? 'update' : 'create' });
       } else {
+        // The row holds everything the write stored, but for the fields the
+        // patch could not write. The rules that read none of those are
+        // matched now. The ones that read one wait for the card's pass, and
+        // are the only ones matched when it lands.
         facts.push({
           ...entry,
           kind: old ? 'update' : 'create',
           new: created
             ? (built[n].patch.create!.searchDoc as Doc)
             : { ...held, ...written },
+          ...(unwritten.length > 0 ? { unwritten } : {}),
         });
+        if (unwritten.length > 0) {
+          parked.push({
+            ...entry,
+            kind: old ? 'update' : 'create',
+            landed: unwritten,
+          });
+        }
       }
     }
     await this.refresher!.changed(
