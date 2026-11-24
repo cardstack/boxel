@@ -45,9 +45,9 @@ export interface PendingPass {
 
 // Whether one written card's index row holds everything the write stored.
 // A field the patch left to the pass counts against it, unless the write
-// left that field empty and the document it replaced held it empty too: the
-// pass then builds the row's form of it from nothing, as before, and brings
-// nothing new. A client that sends every field of the card, including ones
+// left that field empty (or without it) and the document it replaced held it
+// empty too (or not at all): the pass then builds the row's form of it from
+// nothing, as before, and brings nothing new. A client that sends every field of the card, including ones
 // it never set, writes such fields on every save (the `cardInfo` every card
 // has, with its markdown notes, is one).
 export function rowIsRight(
@@ -62,10 +62,9 @@ export function rowIsRight(
     card.leftOut.every(
       ({ field }) =>
         card.after !== undefined &&
-        // Only a field the new document itself names: a computed one is
-        // never in it, and the pass decides its form however it was before.
-        (field in (card.after.attributes ?? {}) ||
-          linksOf(card.after, field).length > 0) &&
+        // Only a field one of the two documents names: a computed one is in
+        // neither, and the pass decides its form however it was before.
+        (names(card.after, field) || names(card.before, field)) &&
         emptyIn(card.before, field) &&
         emptyIn(card.after, field),
     ) &&
@@ -90,6 +89,12 @@ function emptyIn(fields: FieldsOf | undefined, field: string): boolean {
   return (
     isNothing(fields?.attributes?.[field]) &&
     links.every(([, value]) => isNothing(value))
+  );
+}
+
+function names(fields: FieldsOf | undefined, field: string): boolean {
+  return (
+    field in (fields?.attributes ?? {}) || linksOf(fields, field).length > 0
   );
 }
 

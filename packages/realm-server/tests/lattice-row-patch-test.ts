@@ -23,6 +23,7 @@ import {
   compoundDefinitions,
   storedValues,
 } from '@cardstack/runtime-common/lattice/stored-values';
+import { rowIsRight } from '@cardstack/runtime-common/lattice/read-gate';
 import {
   WAIT_MS,
   bounded,
@@ -1068,6 +1069,56 @@ module(
     });
   },
 );
+
+module(`${basename(import.meta.filename)} read gate`, function () {
+  test('a field left to the pass that is empty or missing in both documents leaves the row right, and one that held something does not', function (assert) {
+    let emptyInfo = {
+      attributes: { title: 'Played', cardInfo: { name: null, notes: null } },
+      relationships: { 'cardInfo.theme': { links: { self: null } } },
+    };
+    let left = [{ field: 'cardInfo', reason: 'a markdown leaf' }];
+    assert.true(
+      rowIsRight({
+        row: 'patched',
+        leftOut: left,
+        before: {},
+        after: emptyInfo,
+      }),
+      'sent empty where the file had nothing',
+    );
+    assert.true(
+      rowIsRight({
+        row: 'patched',
+        leftOut: left,
+        before: emptyInfo,
+        after: { attributes: { title: 'Reset' } },
+      }),
+      'left out of a document that replaced one where it was empty',
+    );
+    assert.false(
+      rowIsRight({
+        row: 'patched',
+        leftOut: left,
+        before: { attributes: { cardInfo: { notes: 'Kept by hand' } } },
+        after: { attributes: { title: 'Reset' } },
+      }),
+      'taken away where it held something',
+    );
+    assert.false(
+      rowIsRight({
+        row: 'patched',
+        leftOut: [{ field: 'label', reason: 'an empty number' }],
+        before: {},
+        after: emptyInfo,
+      }),
+      'a computed field neither document names',
+    );
+    assert.false(
+      rowIsRight({ row: 'patched', leftOut: left }),
+      'without the documents every left-out field counts',
+    );
+  });
+});
 
 module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
   let stack = setupStack(hooks, 'http://127.0.0.1:4461/row-patch-off/', false);
