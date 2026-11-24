@@ -1233,11 +1233,15 @@ export class Lattice {
     let stored: FilledValue[] = [];
     let expressions = new Map<string, Record<string, unknown>>();
     let leftToRender = new Set<string>();
+    let began = performance.now();
+    let prepared = 0;
     let result = await this.#host.patchRows([], {
       prepare: async (run) => {
+        let preparing = performance.now();
         stored = await storeValues(run, this.#host.realmURL, values);
         leftToRender.clear();
         expressions = await this.#expressionsOver(run, stored, leftToRender);
+        prepared = since(preparing);
         let byOwner = new Map<string, Record<string, unknown>>();
         for (let value of stored) {
           let fields = byOwner.get(value.ownerUrl) ?? {};
@@ -1256,8 +1260,17 @@ export class Lattice {
         }));
       },
     });
+    let committedMs = since(began);
     if (result.committed) {
+      let broadcasting = performance.now();
       await this.#host.broadcast();
+      profileMark('store.committed', {
+        values: values.length,
+        commitMs: committedMs,
+        prepareMs: prepared,
+        lockWaitMs: result.commitLockWaitMs,
+        broadcastMs: since(broadcasting),
+      });
       // One event for every owner this commit filled.
       this.#announce(result);
       let changed = result.rows
@@ -1518,7 +1531,9 @@ export class Lattice {
     if (result.committed) {
       // The index writer sends nothing itself, so this is what makes the
       // other replicas drop what they cached of the patched rows.
+      let broadcasting = performance.now();
       await this.#host.broadcast();
+      profileMark('write.broadcast', { ms: since(broadcasting) });
       // And this is what makes an open browser reload them. It names the
       // write's request, so the writer's own tab keeps what it is typing.
       this.#announce(
