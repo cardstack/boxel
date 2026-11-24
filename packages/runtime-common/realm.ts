@@ -670,6 +670,7 @@ import { ruleTransforms } from './lattice/transform.ts';
 import { renderOwnersAgain } from './lattice/render-source.ts';
 import { runOn } from './lattice/watches.ts';
 import { LATTICE_BEHIND_HEADER, asksForFresh } from './lattice/read.ts';
+import { rowsAlreadyRight } from './lattice/read-gate.ts';
 import { cardStatusDocument, realmStatusDocument } from './lattice/status.ts';
 import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
@@ -4900,6 +4901,8 @@ export class Realm {
       runIndexing?: RunIndexing | null;
       // See `IncrementalIndexOptions.latticeHandled`.
       latticeHandled?: boolean;
+      // See `IncrementalIndexOptions.latticeRowsRight`.
+      latticeRowsRight?: Promise<boolean>;
     },
   ): Promise<
     IndexPassResult & { deferredPrerenderHtml?: DeferredPrerenderHtml }
@@ -4933,6 +4936,9 @@ export class Realm {
         : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       ...(opts?.latticeHandled ? { latticeHandled: true } : {}),
+      ...(opts?.latticeRowsRight
+        ? { latticeRowsRight: opts.latticeRowsRight }
+        : {}),
       onEnqueued: () => stageCursor?.mark('enqueue'),
       onDeferredPrerenderHtml: (deferred) => {
         deferredPrerenderHtml = deferred;
@@ -5009,6 +5015,8 @@ export class Realm {
       readsOwnWrite?: boolean;
       // See `IncrementalIndexOptions.latticeHandled`.
       latticeHandled?: boolean;
+      // See `IncrementalIndexOptions.latticeRowsRight`.
+      latticeRowsRight?: Promise<boolean>;
       onSettled?: (
         invalidations: string[],
         meta: IncrementalIndexMeta,
@@ -5041,6 +5049,9 @@ export class Realm {
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
       ...(opts?.latticeHandled ? { latticeHandled: true } : {}),
+      ...(opts?.latticeRowsRight
+        ? { latticeRowsRight: opts.latticeRowsRight }
+        : {}),
       onInvalidation: async (invalidatedURLs: URL[], meta) => {
         await this.clearRealmIndexCachesAndBroadcast();
         await this.touchSourceRealmUpdatedAt();
@@ -6312,6 +6323,19 @@ export class Realm {
     let latticeWritten = 0;
     let latticeHandles = (changes: IndexChange[]) =>
       latticeWritten > 0 && latticeWritten === changes.length;
+    // Settled by Lattice once it has patched this write's cards into their
+    // index rows: true when every row holds what the write stored. A card read
+    // does not wait for a pass of exactly those cards once this says true.
+    let latticeRowsRight: Deferred<boolean> | undefined;
+    let latticeHandled = (changes: IndexChange[]) =>
+      latticeHandles(changes)
+        ? {
+            latticeHandled: true,
+            ...(latticeRowsRight
+              ? { latticeRowsRight: latticeRowsRight.promise }
+              : {}),
+          }
+        : {};
     let latticeCapture = (await this.latticeEnabled())
       ? new WriteCapture()
       : undefined;
@@ -6400,7 +6424,7 @@ export class Realm {
         // The write answers from the index once this lands, so it cannot be
         // settled by a pass that read the file before these bytes did.
         readsOwnWrite: true,
-        ...(latticeHandles(changes) ? { latticeHandled: true } : {}),
+        ...latticeHandled(changes),
         ...(stageCursor ? { stageCursor } : {}),
         ...(opts?.deferPrerenderHtml ? { deferPrerenderHtml: true } : {}),
         // Handed over either way: a pass that renders folds this into the job
@@ -6959,6 +6983,7 @@ export class Realm {
       if (written.length > 0) {
         latticePass = new Deferred<void>();
         latticeWritten = written.length;
+        let rowsRight = (latticeRowsRight = new Deferred<boolean>());
         // A card of a type the realm has not held before may bring rules.
         this.#ruleRegistry.saw(written.map((card) => card.type));
         // Not awaited: the write has what it asked for, and this never delays
@@ -6971,6 +6996,7 @@ export class Realm {
             realmEvents: broadcastRealmEvents,
           },
           latticePass.promise,
+          (right) => rowsRight.fulfill(right),
         );
       }
     }
@@ -7106,7 +7132,7 @@ export class Realm {
             // the index once this pass lands, so it cannot be settled by a
             // pass that read the file before these bytes did.
             ...(latticePass ? { readsOwnWrite: true } : {}),
-            ...(latticeHandles(changes) ? { latticeHandled: true } : {}),
+            ...latticeHandled(changes),
             ...(carried.length ? { carriedPrerenderHtmlChanges: carried } : {}),
             modulesWithoutSchemaChange: [...modulesWithoutSchemaChange],
             runIndexing: carriedRunIndexing,
@@ -18768,7 +18794,9 @@ export class Realm {
   // Every read that arrives while incremental indexing is pending emits one
   // `realm:read-index-gate` key=value line (`outcome=` skipped-prerender /
   // skipped-not-writer / settled / budget-expired, with `waitMs=` and the
-  // requester principal on the waited outcomes) — the skipped outcomes count
+  // requester principal on the waited outcomes; with Lattice on also
+  // skipped-lattice-patched, see `lattice/read-gate.ts`) — the skipped
+  // outcomes count
   // reads an unscoped gate would have parked, the waited ones measure what
   // the requester-scoped hold actually costs. Steady-state reads (nothing
   // pending) emit nothing. budget-expired logs at warn; the rest at info.
@@ -18814,6 +18842,26 @@ export class Realm {
       scope = 'all';
     }
     let waitStartedAt = Date.now();
+    // With Lattice on, a pass whose write has been patched into the index
+    // rows in full holds no read: the rows already hold what was written. A
+    // pass that is not Lattice's, or whose patch left something to it, holds
+    // the read as it does with Lattice off.
+    if (
+      (requester !== undefined || this.#landingsAfterAnswer.size === 0) &&
+      (await this.latticeEnabled()) &&
+      (await rowsAlreadyRight(
+        this.#realmIndexUpdater.pendingIncrementalPasses(requester),
+        waitStartedAt + this.#readIndexDrainBudgetMs,
+      ))
+    ) {
+      emit(
+        'info',
+        'skipped-lattice-patched',
+        ` scope=${scope} waitMs=${Date.now() - waitStartedAt}` +
+          (requester !== undefined ? ` user=${requester}` : ''),
+      );
+      return;
+    }
     let settled = await settledBy(
       pending,
       waitStartedAt + this.#readIndexDrainBudgetMs,

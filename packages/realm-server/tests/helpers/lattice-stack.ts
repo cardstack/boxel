@@ -519,11 +519,11 @@ export function replica(
 export function route(stack: Stack, choose: () => Lattice): () => void {
   let own = stack.realm.lattice;
   let start = own.start;
-  own.start = (cards, write, indexed) => {
+  own.start = (cards, write, indexed, patched) => {
     let target = choose();
     return target === own
-      ? start.call(own, cards, write, indexed)
-      : target.start(cards, write, indexed);
+      ? start.call(own, cards, write, indexed, patched)
+      : target.start(cards, write, indexed, patched);
   };
   return () => {
     own.start = start;
@@ -559,7 +559,11 @@ export async function save(
     attributes?: Record<string, unknown>;
     relationships?: Record<string, unknown>;
   },
-  opts: { waitForIndex?: boolean; type?: string } = {},
+  opts: {
+    waitForIndex?: boolean;
+    type?: string;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<void> {
   let response = await bounded(
     stack.realm.handle(
@@ -569,6 +573,7 @@ export async function save(
           Accept: SupportedMimeType.CardJson,
           'Content-Type': SupportedMimeType.CardJson,
           ...(opts.waitForIndex ? {} : { [SKIP_INDEX_WAIT_HEADER]: 'true' }),
+          ...opts.headers,
         },
         body: JSON.stringify({
           data: {

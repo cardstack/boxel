@@ -84,6 +84,10 @@ export interface IncrementalIndexOptions {
   // so the landing is not reported as one Lattice has yet to hear of. See
   // `RealmIndexUpdater.onPassLanded`.
   latticeHandled?: boolean;
+  // For such a pass: resolves once Lattice has patched the write's cards into
+  // their index rows, true when every row holds what the write stored. A card
+  // read does not wait for a pass that says true. See `lattice/read-gate.ts`.
+  latticeRowsRight?: Promise<boolean>;
   clientRequestId?: string | null;
   // Recorded on this caller's entry in the job so whichever caller announces
   // a shared pass can say what each writer authored. See CoalescedCaller.
@@ -144,6 +148,8 @@ type IncrementalPass = PendingPass & {
   jobType: 'incremental-index';
   initiatedBy?: string;
   affectsStaging?: boolean;
+  // See `IncrementalIndexOptions.latticeRowsRight`.
+  latticeRowsRight?: Promise<boolean>;
 };
 
 export class RealmIndexUpdater {
@@ -408,6 +414,22 @@ export class RealmIndexUpdater {
     return Promise.all(pending).then(() => undefined);
   }
 
+  // The incremental passes `incrementalIndexingInitiatedBy(user)` awaits, or
+  // with no user every one in flight, each with what Lattice says of the
+  // write behind it. For the read gate of a realm with Lattice on.
+  pendingIncrementalPasses(
+    user?: string,
+  ): { landed: Promise<void>; rowsRight?: Promise<boolean> }[] {
+    return [...this.#incrementalIndexingDeferreds.entries()]
+      .filter(
+        ([, { initiatedBy }]) => user === undefined || initiatedBy === user,
+      )
+      .map(([deferred, { latticeRowsRight }]) => ({
+        landed: deferred.promise,
+        ...(latticeRowsRight ? { rowsRight: latticeRowsRight } : {}),
+      }));
+  }
+
   // Awaits only the incremental passes that can move what a staging
   // write resolves — the slice of `incrementalIndexing()` a write about to
   // stage is actually exposed to. Returns undefined when nothing qualifying
@@ -617,6 +639,9 @@ export class RealmIndexUpdater {
       fileCount: changes.length,
       firstFile: changes[0]?.url.href,
       initiatedBy: opts?.initiatedBy ?? undefined,
+      ...(opts?.latticeHandled && opts.latticeRowsRight
+        ? { latticeRowsRight: opts.latticeRowsRight }
+        : {}),
       // A removal counts the same as a write: a module that is gone changes
       // what resolves just as surely as one whose bytes moved.
       affectsStaging: changes.some(
@@ -791,6 +816,7 @@ export class RealmIndexUpdater {
       | 'modulesWithoutSchemaChange'
       | 'runIndexing'
       | 'latticeHandled'
+      | 'latticeRowsRight'
     >,
   ): Promise<void> {
     let { settled } = await this.enqueueChanges(changes, opts);

@@ -14,6 +14,7 @@ import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   closeTestPgAdapter,
+  createJWT,
   createTestPgAdapter,
   prepareTestDB,
 } from './helpers/index.ts';
@@ -177,6 +178,65 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       'the row is as it was',
     );
     assert.strictEqual(await realmGeneration(stack), generation);
+  });
+
+  test("a write with a field the patch leaves to the pass holds its writer's read until the pass, and one patched in full does not", async function (assert) {
+    let headers = {
+      Authorization: `Bearer ${createJWT(stack.realm, '@writer:localhost', ['read', 'write'])}`,
+    };
+    let get = async (id: string) => {
+      let response = await bounded(
+        stack.realm.handle(
+          new Request(`${stack.realmURL}${id}`, {
+            headers: { Accept: SupportedMimeType.CardJson, ...headers },
+          }),
+        ),
+        `the GET of ${id} to answer`,
+      );
+      return (await response!.json()).data.attributes;
+    };
+    let held = async (work: Promise<unknown>, ms: number) => {
+      let timer: ReturnType<typeof setTimeout>;
+      let waited = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), ms);
+      });
+      try {
+        return await Promise.race([work.then(() => false), waited]);
+      } finally {
+        clearTimeout(timer!);
+      }
+    };
+
+    shut(stack);
+    await save(
+      stack,
+      'Thing/6',
+      { attributes: { title: 'In full' } },
+      { headers },
+    );
+    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    let full = get('Thing/6');
+    assert.false(await held(full, 2_000), 'a patched write holds no read');
+    assert.strictEqual((await full).title, 'In full');
+    await open(stack);
+
+    shut(stack);
+    await save(
+      stack,
+      'Thing/6',
+      { attributes: { due: '2027-03-03', title: 'With a date' } },
+      { headers },
+    );
+    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    let reading = get('Thing/6');
+    assert.true(await held(reading, 750), 'the read is held for the pass');
+    // Another card is held too, as it is with Lattice off: the writer has a
+    // write in flight that the index does not show in full.
+    let other = get('Thing/7');
+    assert.true(await held(other, 250), 'and so is a read of another card');
+    await open(stack);
+    assert.strictEqual((await reading).due, '2027-03-03');
+    await other;
   });
 
   test('a field of a type outside the allowlist is not patched, and a link to one card is patched by id', async function (assert) {

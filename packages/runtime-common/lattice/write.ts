@@ -22,6 +22,7 @@ import type { Doc } from './kernel.ts';
 import { ruleTransforms, type RuleTransformRunner } from './transform.ts';
 import { fieldsRulesRead, type ChangeFact } from './match.ts';
 import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
+import { rowIsRight } from './read-gate.ts';
 import { Refresher, type LandedScope, type LatticeStatus } from './refresh.ts';
 import { resolveRuleType, ruleTypeRef, type ServerRule } from './rules.ts';
 import { cardFieldStatus, type CardFieldStatus } from './status.ts';
@@ -526,14 +527,18 @@ export class Lattice {
     cards: WrittenCard[],
     write?: WriteContext,
     indexed?: Promise<void>,
+    patched?: (rowsRight: boolean) => void,
   ): Promise<WriteOutcome | undefined> {
     this.#recover();
-    let run = this.onWrite(cards, write, indexed).then(
+    let run = this.onWrite(cards, write, indexed, patched).then(
       (outcome) => {
         this.observer?.(outcome);
         return outcome;
       },
       (error: unknown) => {
+        // Nothing can be said for the rows, so the write's reads wait for
+        // its pass. A second call after the patch said its piece is ignored.
+        patched?.(false);
         this.#host.logError(
           `Lattice could not patch the index rows of ${cards.map((c) => c.url).join(', ')} in ${this.#host.realmURL}; their index pass will build them`,
           error,
@@ -683,11 +688,15 @@ export class Lattice {
   // Puts the stored fields a write changed into its cards' index rows, as one
   // commit, then announces it. `write` is the request the cards came from,
   // when there is one, and `indexed` resolves when the write's own index
-  // pass has landed.
+  // pass has landed. `patched` is called once the patch has committed and
+  // this replica has dropped what it cached of the rows, before anything is
+  // refreshed: with true when every card's row now holds what the write
+  // stored, which is when a read of one no longer needs the pass.
   async onWrite(
     cards: WrittenCard[],
     write?: WriteContext,
     indexed?: Promise<void>,
+    patched?: (rowsRight: boolean) => void,
   ): Promise<WriteOutcome> {
     let rules = await this.#rules();
     // What the rules read of a card, so the patch hands back the card as it
@@ -850,6 +859,19 @@ export class Lattice {
         };
       }),
     };
+    patched?.(
+      outcome.cards.every((card, n) =>
+        rowIsRight({
+          row: card.row,
+          // A row just built holds the whole document, so every field the
+          // build left out counts, not only the changed ones.
+          leftOut:
+            card.row === 'created'
+              ? (built[n].whole?.leftOut ?? card.leftOut)
+              : card.leftOut,
+        }),
+      ),
+    );
     if (!rules) {
       return outcome;
     }

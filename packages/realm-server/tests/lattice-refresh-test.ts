@@ -20,6 +20,7 @@ import {
 import type { ServerRule } from '@cardstack/runtime-common/lattice/rules';
 import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
 import type { IncrementalIndexEventContent } from '@cardstack/base/matrix-event';
+import { createJWT } from './helpers/index.ts';
 import {
   bounded,
   field,
@@ -488,6 +489,7 @@ async function saveAs(
   requestId: string,
   id: string,
   attributes: Record<string, unknown>,
+  headers: Record<string, string> = {},
 ): Promise<void> {
   let response = await bounded(
     stack.realm.handle(
@@ -498,6 +500,7 @@ async function saveAs(
           'Content-Type': SupportedMimeType.CardJson,
           'X-Boxel-Client-Request-Id': requestId,
           [SKIP_INDEX_WAIT_HEADER]: 'true',
+          ...headers,
         },
         body: JSON.stringify({ data: playerDoc(attributes) }),
       }),
@@ -508,6 +511,30 @@ async function saveAs(
     throw new Error(`PATCH of ${id} answered ${response?.status}`);
   }
   await response.text();
+}
+
+// A signed-in user's session, so their reads are held to their own writes'
+// index passes. A request with no credentials is never held.
+function signedIn(stack: Stack): Record<string, string> {
+  return {
+    Authorization: `Bearer ${createJWT(stack.realm, '@writer:localhost', ['read', 'write'])}`,
+  };
+}
+
+// Whether `work` is still running after `ms`.
+async function stillRunningAfter(
+  work: Promise<unknown>,
+  ms: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout>;
+  let waited = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(true), ms);
+  });
+  try {
+    return await Promise.race([work.then(() => false), waited]);
+  } finally {
+    clearTimeout(timer!);
+  }
 }
 
 async function settle(stack: Stack): Promise<void> {
@@ -1253,6 +1280,64 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     }
   });
 
+  test('with its index pass held open, the writer reads the owner and the written card at once, and the events have been sent', async function (assert) {
+    let auth = signedIn(stack);
+    let before = (await read(stack, 'Team/a')).attributes.summary;
+    stack.events.length = 0;
+    shut(stack);
+    await saveAs(stack, 'instance:gate', 'Player/1', { points: 9000 }, auth);
+    await settle(stack);
+    assert.ok(stack.realm.incrementalIndexing(), 'the pass is held');
+
+    let started = Date.now();
+    let owner = await read(stack, 'Team/a', auth);
+    let written = await read(stack, 'Player/1', auth);
+    let took = Date.now() - started;
+    assert.ok(stack.realm.incrementalIndexing(), 'the pass is still held');
+    assert.ok(took < 2_000, `neither read waited for the pass (${took}ms)`);
+    assert.strictEqual(written.attributes.points, 9000);
+    assert.notDeepEqual(owner.attributes.summary, before);
+    assert.strictEqual(owner.attributes.summary.best, 9000);
+    await right(assert, 'Team/a', 'summary');
+
+    // The events a tab reloads on went out with the commits, not the pass.
+    let sent = reloads(stack).map((event) => event.invalidations);
+    assert.ok(
+      sent.some((urls) => urls.includes(`${stack.realmURL}Player/1`)),
+      'the written card was announced',
+    );
+    assert.ok(
+      sent.some((urls) => urls.includes(`${stack.realmURL}Team/a`)),
+      'the owner was announced',
+    );
+
+    // From a save's answer to a read of the owner returning the new value,
+    // with every pass still held.
+    let times: number[] = [];
+    for (let n = 1; n <= 15; n++) {
+      await saveAs(
+        stack,
+        `instance:gate-${n}`,
+        'Player/1',
+        { points: 9000 + n },
+        auth,
+      );
+      let answered = performance.now();
+      await until('the owner to read as refreshed', async () => {
+        let { attributes } = await read(stack, 'Team/a', auth);
+        return attributes.summary.best === 9000 + n;
+      });
+      times.push(performance.now() - answered);
+    }
+    console.log(
+      `# LATTICE save answer to owner read, pass held: median ${median(times).toFixed(1)}ms over ${times.length} saves (min ${Math.min(...times).toFixed(1)}, max ${Math.max(...times).toFixed(1)})`,
+    );
+    assert.ok(stack.realm.incrementalIndexing(), 'the passes are still held');
+    await open(stack);
+    await player(1, { points: 10 });
+    await open(stack);
+  });
+
   test('a field that waits for a read is stale in a plain GET and current in one that asks for fresh', async function (assert) {
     let fresh = { 'x-boxel-lattice-fresh': 'true' };
     let east = `${stack.realmURL}League/east.json`;
@@ -1471,6 +1556,16 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
 
     assert.strictEqual((await statusOf(stack)).status, 404);
     assert.strictEqual((await statusOf(stack, '?url=League/east')).status, 404);
+  });
+
+  test("a writer's read waits for the write's index pass", async function (assert) {
+    let auth = signedIn(stack);
+    shut(stack);
+    await saveAs(stack, 'instance:off-gate', 'Player/3', { points: 55 }, auth);
+    let reading = read(stack, 'Player/3', auth);
+    assert.true(await stillRunningAfter(reading, 750), 'the read is held');
+    await open(stack);
+    assert.strictEqual((await reading).attributes.points, 55);
   });
 });
 

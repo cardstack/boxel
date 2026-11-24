@@ -1,0 +1,79 @@
+// Whether a card read has to wait for the index passes its requester's
+// writes are behind.
+//
+// Without Lattice, a writer's next read waits for the pass that indexes the
+// write, because until then the index row holds what the card held before.
+// With Lattice, the stored fields a write changed are put into the row as
+// soon as the write is durable, and the owners whose rules read the card are
+// refreshed from there. So once that patch has committed the rows already
+// hold what was written, and the pass has only the card's computed fields
+// and its HTML left to bring. A read does not wait for those.
+//
+// A write Lattice could not patch in full still holds its reads for the
+// pass: one a later write overtook, one whose row records a failed pass or
+// could not be built, and one that changed a field the patch leaves to the
+// pass.
+
+import type { CardWriteOutcome } from './write.ts';
+
+// One index pass a read might wait for.
+export interface PendingPass {
+  // Resolves when the pass has landed or failed.
+  landed: Promise<void>;
+  // Given for a pass whose every change is a card its write handed to
+  // Lattice. Resolves once the write's patch has committed or failed: true
+  // when every card's row holds what the write stored.
+  rowsRight?: Promise<boolean>;
+}
+
+// Whether one written card's index row holds everything the write stored.
+export function rowIsRight(
+  card: Pick<CardWriteOutcome, 'row' | 'leftOut'>,
+): boolean {
+  return (
+    card.leftOut.length === 0 &&
+    (card.row === 'patched' ||
+      card.row === 'unchanged' ||
+      card.row === 'created' ||
+      card.row === 'removed')
+  );
+}
+
+// True when none of these passes needs waiting for: each is either landed or
+// behind a write whose rows Lattice has patched in full. False when one is
+// not Lattice's, when a patch left something to its pass, or when a patch has
+// not said either way by `deadline` (milliseconds since the epoch).
+export async function rowsAlreadyRight(
+  passes: PendingPass[],
+  deadline: number,
+): Promise<boolean> {
+  if (passes.some((pass) => !pass.rowsRight)) {
+    return false;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let late = new Promise<boolean>((resolve) => {
+    timer = setTimeout(
+      () => resolve(false),
+      Math.max(0, deadline - Date.now()),
+    );
+  });
+  try {
+    let each = await Promise.race([
+      Promise.all(
+        passes.map((pass) =>
+          Promise.race([
+            pass.rowsRight!.catch(() => false),
+            pass.landed.then(
+              () => true,
+              () => true,
+            ),
+          ]),
+        ),
+      ),
+      late.then(() => [false]),
+    ]);
+    return each.every(Boolean);
+  } finally {
+    clearTimeout(timer);
+  }
+}
