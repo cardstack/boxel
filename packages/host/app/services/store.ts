@@ -65,6 +65,7 @@ import {
   SupportedMimeType,
   RealmPaths,
   type CardAPIForMatching,
+  type DerivedAnnotation,
   clearReplacedArrayFieldMeta,
   type ElementForScope,
   type InstanceForReadType,
@@ -3348,11 +3349,37 @@ export default class StoreService extends Service implements StoreInterface {
       'removed' in event && Array.isArray(event.removed)
         ? new Set(event.removed)
         : undefined;
+    let derivedStates =
+      'derivedStates' in event &&
+      event.derivedStates !== null &&
+      typeof event.derivedStates === 'object'
+        ? event.derivedStates
+        : undefined;
     let reloadsTriggered = 0;
     for (let invalidation of invalidations) {
       if (hasExecutableExtension(invalidation)) {
         // Executable modules have no card instance to reload here; when an
         // already-loaded one changed, the coalesced rebuild handled it.
+        continue;
+      }
+      // Only the state of the card's derived fields moved: the card held is
+      // still what the index has, so its fields' annotations change and
+      // nothing is read. The values follow in an event of their own, which
+      // reads the card. See `IncrementalIndexEventContent.derivedStates`.
+      let states = derivedStates?.[invalidation];
+      if (states && typeof states === 'object') {
+        if (this.peek(invalidation)) {
+          for (let [field, state] of Object.entries(states)) {
+            if (state && typeof state === 'object') {
+              setAnnotation(
+                invalidation,
+                field,
+                'derived',
+                state as DerivedAnnotation,
+              );
+            }
+          }
+        }
         continue;
       }
       let fileMetaInstance =

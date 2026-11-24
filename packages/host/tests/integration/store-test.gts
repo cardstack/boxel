@@ -27,6 +27,7 @@ import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import {
+  annotationsFor,
   CardError,
   isCardInstance,
   isFileDefInstance,
@@ -5703,6 +5704,50 @@ module('Integration | Store', function (hooks) {
         undefined,
         'and the store has let go of it',
       );
+    } finally {
+      reads?.stop();
+      events.restore();
+    }
+  });
+
+  test('an event that carries the state of derived fields sets their annotations on a card the store holds, and does not read it', async function (assert) {
+    let url = `${testRealmURL}Person/due`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    try {
+      await writePerson('Person/due.json', 'Due');
+      let { versions: _versions, ...event } = await events.nextEventFor(url);
+      storeService.addReference(url);
+      await storeService.flush();
+      assert.strictEqual(annotationsFor(url, 'name').derived, undefined);
+
+      reads = countCardReads('Person/due');
+      // As the realm sends it when a field becomes due and no row moved.
+      events.deliver({
+        ...event,
+        clientRequestId: null,
+        invalidatedTypes: [],
+        generation: event.generation! + 1,
+        derivedStates: { [url]: { name: { pending: true, lag: '5s' } } },
+      } as RealmEventContent);
+      await settled();
+      assert.strictEqual(reads.count, 0, 'the card is not read');
+      assert.deepEqual(
+        annotationsFor(url, 'name').derived,
+        { pending: true, lag: '5s' },
+        "the field's derived annotation is the state the event carried",
+      );
+      assert.true(annotationsFor(url, 'name').status.pending);
+
+      // An event of the same kind without states for the card reads it.
+      events.deliver({
+        ...event,
+        clientRequestId: null,
+        invalidatedTypes: [],
+        generation: event.generation! + 2,
+      } as RealmEventContent);
+      await settled();
+      assert.strictEqual(reads.count, 1, 'one without states reads the card');
     } finally {
       reads?.stop();
       events.restore();

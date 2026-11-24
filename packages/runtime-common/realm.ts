@@ -1752,6 +1752,33 @@ function boundedInvalidatedTypes(invalidatedTypes: string[] | undefined): {
   return { invalidatedTypes };
 }
 
+// `derivedStates` on the event, for the cards it names, when it encodes to
+// no more than this; absent otherwise. Dropped whole for the reason
+// `versions` is: a subscriber reads a card the map leaves out, as it did
+// before the member existed, so a trimmed map would only make it read some.
+const MAX_BROADCAST_DERIVED_STATES_BYTES = 16 * 1024;
+
+function boundedDerivedStates(
+  derivedStates: Record<string, Record<string, unknown>> | undefined,
+  invalidations: string[],
+): { derivedStates?: Record<string, Record<string, unknown>> } {
+  if (derivedStates === undefined) {
+    return {};
+  }
+  let named = new Set(invalidations);
+  let kept = Object.fromEntries(
+    Object.entries(derivedStates).filter(([url]) => named.has(url)),
+  );
+  if (
+    Object.keys(kept).length === 0 ||
+    new TextEncoder().encode(JSON.stringify(kept)).length >
+      MAX_BROADCAST_DERIVED_STATES_BYTES
+  ) {
+    return {};
+  }
+  return { derivedStates: kept };
+}
+
 // What the whole event may encode to, not what this one member may.
 //
 // A per-member budget is the wrong instrument here, and measuring one in
@@ -5138,6 +5165,8 @@ export class Realm {
       atRowCommit?: true;
       // See `IncrementalIndexEventContent.removed`.
       removed?: string[];
+      // See `IncrementalIndexEventContent.derivedStates`.
+      derivedStates?: Record<string, Record<string, unknown>>;
     },
   ): void {
     // A pass indexed alongside other publishes is announced once, by the
@@ -5207,6 +5236,7 @@ export class Realm {
         : {}),
       ...boundedInvalidatedTypes(opts?.invalidatedTypes),
       ...(opts?.atRowCommit ? { atRowCommit: true as const } : {}),
+      ...boundedDerivedStates(opts?.derivedStates, invalidations),
       realmURL: this.url,
     };
     let coalescedWrites = coalescedWritesFor(passes, invalidations);
@@ -22820,13 +22850,23 @@ export class Realm {
           generation,
         }),
       indexAgain: (ownerUrls) => this.#latticeIndexAgain(ownerUrls),
-      announce: ({ urls, generation, types, removed, write }) => {
+      announce: ({ urls, generation, types, removed, write, states }) => {
         // Spelled as a pass spells the cards it invalidated.
         let invalidations = urls.map((url) => url.replace(/\.json$/, ''));
         this.broadcastIncrementalInvalidationEvent(invalidations, {
           generation,
           invalidatedTypes: types,
           atRowCommit: true,
+          ...(states
+            ? {
+                derivedStates: Object.fromEntries(
+                  Object.entries(states).map(([url, fields]) => [
+                    url.replace(/\.json$/, ''),
+                    fields,
+                  ]),
+                ),
+              }
+            : {}),
           ...(removed
             ? { removed: removed.map((url) => url.replace(/\.json$/, '')) }
             : {}),

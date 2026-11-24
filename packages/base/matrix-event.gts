@@ -604,6 +604,15 @@ export interface IncrementalIndexEventContent {
   // a card. Absent when no row was removed, and dropped whole when the event
   // would not fit with it, in which case each card is read to find it gone.
   removed?: string[];
+  // Sent when no index row moved and only the state of the fields the realm
+  // derives did: a field became due, or stopped being behind. Each named
+  // card's field states as they now stand, by card, then by field, in the
+  // form of the fields' `derived` annotations. A subscriber holding such a
+  // card sets those annotations and does not read it: the card it holds is
+  // what the index has, and the values follow in an event of their own. A
+  // card the event names that is not in the map is read as usual. Dropped
+  // whole when it would not fit.
+  derivedStates?: Record<string, Record<string, unknown>>;
   realmURL: string;
 }
 

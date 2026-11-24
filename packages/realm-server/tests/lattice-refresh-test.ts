@@ -1382,11 +1382,29 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     await settle(stack);
     let all = reloads(stack);
     // An owner with a field that waits is named once more, when the save
-    // makes that field due. No row moved for it, so the event names no types.
+    // makes that field due. No row moved for it, so the event names no types,
+    // and it carries the owner's field states, so a tab changes the fields'
+    // annotations and does not read the owner.
     let due = all.filter((event) => event.invalidatedTypes?.length === 0);
     assert.strictEqual(due.length, 1, 'one event for the fields newly due');
     assert.deepEqual(due[0].invalidations, [`${stack.realmURL}Team/${team}`]);
-    assert.false('clientRequestId' in due[0], 'every tab reloads the owner');
+    assert.false('clientRequestId' in due[0], 'every tab hears of the owner');
+    let states = due[0].derivedStates?.[`${stack.realmURL}Team/${team}`] as
+      | Record<string, { pending: boolean; lag: string }>
+      | undefined;
+    assert.ok(states, "the event carries the owner's field states");
+    assert.true(
+      Object.values(states ?? {}).some(
+        (state) => state.pending && state.lag !== 'immediate',
+      ),
+      `a field that waits is pending in them: ${JSON.stringify(states)}`,
+    );
+    assert.true(
+      all
+        .filter((event) => !due.includes(event))
+        .every((event) => event.derivedStates === undefined),
+      'an event of a commit carries no states: its cards are read',
+    );
     let sent = all.filter((event) => !due.includes(event));
     let committed = stack.patchCalls
       .slice(commits)

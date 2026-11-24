@@ -316,6 +316,10 @@ export interface Announcement {
   // Given for a write's own cards. Absent for cards whose fields a rule
   // filled: nobody sent those, so every tab holding one reloads it.
   write?: WriteContext;
+  // Given when no index row moved and only the state of derived fields did:
+  // each named card's field states, by the card's file URL. A tab takes them
+  // as the fields' `derived` annotations and does not read the card.
+  states?: Record<string, FieldStates>;
 }
 
 // What Lattice needs of the realm it runs in.
@@ -720,17 +724,26 @@ export class Lattice {
   }
 
   // Names owners whose fields have just become due and wait: for a period,
-  // for a read, or for the rule above them. No index row moved, so no commit
-  // announces them, and a browser holding one would go on showing it as up to
-  // date until the refresh lands. The event is the one an index pass sends,
-  // at the realm's generation as it stands, which is past the generation of
-  // any row a tab holds for these owners (the change that made them due
-  // committed first), so each tab reads the owner again and finds
-  // `meta.lattice` saying what is pending. It names no types: nothing a
-  // search matches on has changed.
+  // for a read, or for the rule above them, or whose fields have just stopped
+  // being behind. No index row moved, so no commit announces them, and a
+  // browser holding one would go on showing it as it was until the refresh
+  // lands. The event carries each owner's field states as they now stand, so
+  // a tab changes the fields' annotations and reads nothing: the card it
+  // holds is still the card the index has, and the read that brings the new
+  // values is caused by the event the values commit sends. An owner with no
+  // states (its watches are gone) is named without any, and a tab reads it
+  // again. It names no types: nothing a search matches on has changed.
   async #announceDue(run: Run, ownerUrls: string[]): Promise<void> {
-    let generation = await currentGeneration(run, this.#host.realmURL);
-    this.#host.announce({ urls: ownerUrls, generation, types: [] });
+    let [generation, states] = await Promise.all([
+      currentGeneration(run, this.#host.realmURL),
+      this.fieldStatesOf(ownerUrls),
+    ]);
+    this.#host.announce({
+      urls: ownerUrls,
+      generation,
+      types: [],
+      ...(states.size > 0 ? { states: Object.fromEntries(states) } : {}),
+    });
   }
 
   // How many fields are watched, how many are due, how many last failed, and
