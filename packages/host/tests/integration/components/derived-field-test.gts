@@ -2,6 +2,7 @@ import type { RenderingTestContext } from '@ember/test-helpers';
 
 import { createCache, getValue } from '@glimmer/tracking/primitives/cache';
 
+import BooleanField from '@cardstack/base/boolean';
 import * as CardAPI from '@cardstack/base/card-api';
 import {
   annotations,
@@ -16,6 +17,7 @@ import {
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
+import { expression, fx, jq, prepareBxl } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
@@ -203,6 +205,71 @@ module('Integration | derived fields', function (hooks) {
     assert.false('computeVia' in defs.shout, 'a computed keeps its function');
     assert.false('computeVia' in defs.plain);
     assert.false(defs.plain.isComputed);
+  });
+
+  test('an entry of the class-level spelling that names a field no rule can fill is recorded as refused', async function (assert) {
+    let { Older, TodoList } = await cards();
+    let recorded = getFieldDefinitions(
+      CardAPI,
+      Older as unknown as typeof CardDef,
+    );
+    assert.deepEqual(Object.keys(recorded.derivedRefused!), ['shout']);
+    assert.strictEqual(recorded.derivedRefused!.shout.code, 'field-type');
+    assert.false(
+      'derivedRefused' in
+        getFieldDefinitions(CardAPI, TodoList as unknown as typeof CardDef),
+    );
+  });
+
+  test('a computed made by expression() records its program, and the recorded program gives what the card computes', async function (assert) {
+    await cards();
+    class Line extends CardDef {
+      @field name = contains(StringField);
+      @field price = contains(NumberField);
+      @field qty = contains(NumberField);
+      @field total = contains(NumberField, {
+        computeVia: expression('ROUND(.price * .qty, 2)'),
+      });
+      @field label = contains(StringField, {
+        computeVia: expression(fx`Name & " x" & Qty`),
+      });
+      @field slash = contains(StringField, {
+        computeVia: expression(jq`"\(.name)/\(.qty)"`),
+      });
+      @field large = contains(BooleanField, {
+        computeVia: expression('.total > 100'),
+      });
+      @field shout = contains(StringField, {
+        computeVia: function (this: Line) {
+          return `${this.name}!`;
+        },
+      });
+    }
+    let defs = fieldDefs(Line as unknown as typeof CardDef);
+    assert.deepEqual(defs.total.computeVia, {
+      expression: 'ROUND(.price * .qty, 2)',
+      compiled: 'ROUND(.price * .qty; 2)',
+    });
+    assert.strictEqual(defs.label.computeVia.expression, 'Name & " x" & Qty');
+    assert.true(defs.total.isComputed);
+    assert.false('computeVia' in defs.shout, 'a function is not recorded');
+    assert.false('computeVia' in defs.price);
+
+    // The realm server runs the recorded program over the card's stored
+    // fields, each result going into the input for the next. The card
+    // computes the same fields itself, as it does in a render.
+    let stored = { name: 'Bolt M8', price: 33.335, qty: 7 };
+    let line = new Line(stored);
+    let input: Record<string, unknown> = { ...stored };
+    for (let name of ['total', 'label', 'slash', 'large']) {
+      let value = prepareBxl(defs[name].computeVia.compiled, {
+        readableSyntax: false,
+      }).evaluate(input).value;
+      input[name] = value;
+      assert.strictEqual(value, (line as any)[name], name);
+    }
+    assert.strictEqual(line.total, 233.35);
+    assert.true(line.large);
   });
 
   test('a derived field holds what the document carries, is never set and is left out of a save', async function (assert) {
