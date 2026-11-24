@@ -667,6 +667,8 @@ import { loadRealmRules } from './lattice/registry.ts';
 import type { LoweredRealmRules } from './lattice/rules.ts';
 import { Lattice, WriteCapture } from './lattice/write.ts';
 import { runOn } from './lattice/watches.ts';
+import { LATTICE_BEHIND_HEADER, asksForFresh } from './lattice/read.ts';
+import { cardStatusDocument, realmStatusDocument } from './lattice/status.ts';
 import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
 import { IndexQueryEngine } from './index-query-engine.ts';
@@ -1379,10 +1381,10 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   is consulted and no projection it declares narrows what they serve. A
 //   caller a grant admits reads the card through the card+json read or the
 //   search, which resolve the read through the gate.
-// - `_types`, `_mtimes`, `_publishability` and `_indexing-errors` answer for
-//   the whole realm at once: every type it holds, every file's modification
-//   time, and every card's indexing state. A grant reaches a card, not the
-//   realm.
+// - `_types`, `_mtimes`, `_publishability`, `_indexing-errors` and
+//   `_lattice-status` answer for the whole realm at once: every type it
+//   holds, every file's modification time, every card's indexing state, and
+//   how its filled fields stand. A grant reaches a card, not the realm.
 // - `_dependencies`, `_card-dependencies` and `_lint` analyze the realm's
 //   modules for code mode, which a caller works in only with the realm's own
 //   read.
@@ -4006,6 +4008,12 @@ export class Realm {
         '/_indexing-errors',
         SupportedMimeType.JSONAPI,
         this.indexingErrors.bind(this),
+        ACL_ONLY,
+      )
+      .get(
+        '/_lattice-status',
+        SupportedMimeType.JSONAPI,
+        this.latticeStatus.bind(this),
         ACL_ONLY,
       )
       .get(
@@ -6924,7 +6932,11 @@ export class Realm {
       if (written.length > 0) {
         // Not awaited: the write has what it asked for, and this never delays
         // its answer. `latticeSettled()` waits for it.
-        void this.lattice.start(written);
+        void this.lattice.start(written, {
+          clientRequestId,
+          ...(clientAuthored ? { clientAuthored } : {}),
+          realmEvents: broadcastRealmEvents,
+        });
       }
     }
     if (policyShareAudit) {
@@ -19008,6 +19020,92 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
+    let behind = await this.#latticeFreshRead(request, requestContext);
+    let response = await this.getCardAsIndexed(request, requestContext);
+    if (behind) {
+      response.headers.set(LATTICE_BEHIND_HEADER, 'true');
+    }
+    return response;
+  }
+
+  // For a card read that asks for its filled fields to be current, in a realm
+  // with Lattice on: refreshes them before the read, for up to the budget.
+  // Answers whether the read that follows is behind. Any other read is not
+  // touched.
+  async #latticeFreshRead(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<boolean> {
+    if (!asksForFresh(request) || !(await this.latticeEnabled())) {
+      return false;
+    }
+    // A caller the realm's ACL declined is not given work to start.
+    if (this.#coarseDeclined(requestContext) === 'all') {
+      return false;
+    }
+    let localPath = this.paths.local(new URL(request.url));
+    if (localPath.endsWith('.json')) {
+      // Answered with a redirect to the card's own URL, which is read next.
+      return false;
+    }
+    let { behind } = await this.lattice.freshRead(
+      `${this.paths.fileURL(localPath || 'index').href}.json`,
+    );
+    return behind;
+  }
+
+  // What Lattice keeps for a realm that turns it on: how many fields are
+  // watched, due and failed, for each rule how long its longest-waiting field
+  // has been due, and the rules that were refused. With `?url=<card>`, each
+  // rule field of that one card.
+  private async latticeStatus(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    let rules = await this.latticeRules();
+    if (!rules) {
+      return notFound(request, requestContext);
+    }
+    let respond = (body: unknown) =>
+      createResponse({
+        body: JSON.stringify(body, null, 2),
+        init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+        requestContext,
+      });
+    let asked = new URL(request.url).searchParams.get('url');
+    if (asked === null) {
+      return respond(
+        realmStatusDocument(
+          this.url,
+          await this.lattice.status(),
+          rules.refused,
+        ),
+      );
+    }
+    let card: URL | undefined;
+    try {
+      card = new URL(asked, this.url);
+    } catch {
+      card = undefined;
+    }
+    if (!card || !this.paths.inRealm(card)) {
+      return badRequest({
+        message: `\`url\` must name a card of ${this.url}`,
+        requestContext,
+      });
+    }
+    let id = card.href.replace(/\.json$/, '');
+    let fields = await this.lattice.cardStatus(`${id}.json`);
+    if (!fields) {
+      return notFound(request, requestContext);
+    }
+    return respond(cardStatusDocument(id, fields));
+  }
+
+  private async getCardAsIndexed(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
     // Read-your-writes: wait (scoped, bounded) on the requester's own
     // in-flight incremental indexing before reading the card from the
     // index. See drainRequestersOwnIndexing.
@@ -22267,6 +22365,26 @@ export class Realm {
       },
       indexing: () => this.incrementalIndexing(),
       broadcast: () => this.clearRealmIndexCachesAndBroadcast(),
+      announce: ({ urls, generation, types, write }) => {
+        // Spelled as a pass spells the cards it invalidated.
+        let invalidations = urls.map((url) => url.replace(/\.json$/, ''));
+        this.broadcastIncrementalInvalidationEvent(invalidations, {
+          generation,
+          invalidatedTypes: types,
+          ...(write
+            ? {
+                clientRequestId: write.clientRequestId,
+                ...(write.clientAuthored
+                  ? {
+                      clientAuthored: write.clientAuthored.filter((url) =>
+                        invalidations.includes(url),
+                      ),
+                    }
+                  : {}),
+              }
+            : {}),
+        });
+      },
       logError: (message, error) =>
         this.#log.error(`${message}: ${stringifyErrorForLog(error)}`),
     }));

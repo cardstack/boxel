@@ -16,6 +16,7 @@ import {
   type TransformRunner,
 } from '@cardstack/runtime-common/lattice/kernel';
 import type { ServerRule } from '@cardstack/runtime-common/lattice/rules';
+import type { IncrementalIndexEventContent } from '@cardstack/base/matrix-event';
 import {
   bounded,
   field,
@@ -45,6 +46,7 @@ function world(realmURL: string): World {
     field(cards, {
       isPrimitive: false,
       type: many ? 'containsMany' : 'contains',
+      fieldOrCard: { module: rri(cards), name: 'Compound' },
     });
   let define = (
     name: string,
@@ -64,6 +66,15 @@ function world(realmURL: string): World {
   let ofTeam = { eq: { team: '$this.key' } };
   let ofLeague = { eq: { league: '$this.key' } };
   let byName = {
+    // What a field holding rows or an object is declared as. A card read
+    // looks it up.
+    Compound: {
+      type: 'field-def',
+      codeRef: { module: rri(cards), name: 'Compound' },
+      displayName: 'Compound',
+      fields: {},
+      fieldDefs: {},
+    } as Definition,
     Player: define('Player', {
       name: string(),
       team: string(),
@@ -409,6 +420,75 @@ async function remove(stack: Stack, id: string): Promise<void> {
   if (!response || response.status !== 204) {
     throw new Error(`DELETE of ${id} answered ${response?.status}`);
   }
+}
+
+// A GET of a card as a browser makes it.
+async function read(
+  stack: Stack,
+  id: string,
+  headers: Record<string, string> = {},
+): Promise<{ response: Response; attributes: Record<string, any> }> {
+  let response = await bounded(
+    stack.realm.handle(
+      new Request(`${stack.realmURL}${id}`, {
+        headers: { Accept: SupportedMimeType.CardJson, ...headers },
+      }),
+    ),
+    `the GET of ${id} to answer`,
+  );
+  if (!response || response.status !== 200) {
+    throw new Error(`GET of ${id} answered ${response?.status}`);
+  }
+  return { response, attributes: (await response.json()).data.attributes };
+}
+
+async function statusOf(stack: Stack, search = ''): Promise<Response> {
+  return (await bounded(
+    stack.realm.handle(
+      new Request(`${stack.realmURL}_lattice-status${search}`, {
+        headers: { Accept: SupportedMimeType.JSONAPI },
+      }),
+    ),
+    'the status to answer',
+  ))!;
+}
+
+// The events that tell subscribers which cards to reload.
+function reloads(stack: Stack): IncrementalIndexEventContent[] {
+  return stack.events.filter(
+    (event): event is IncrementalIndexEventContent =>
+      event.eventName === 'index' &&
+      event.indexType === 'incremental' &&
+      !('realmWide' in event),
+  );
+}
+
+// A PATCH that names its request, as a tab's auto-save does.
+async function saveAs(
+  stack: Stack,
+  requestId: string,
+  id: string,
+  attributes: Record<string, unknown>,
+): Promise<void> {
+  let response = await bounded(
+    stack.realm.handle(
+      new Request(`${stack.realmURL}${id}`, {
+        method: 'PATCH',
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          'Content-Type': SupportedMimeType.CardJson,
+          'X-Boxel-Client-Request-Id': requestId,
+          [SKIP_INDEX_WAIT_HEADER]: 'true',
+        },
+        body: JSON.stringify({ data: playerDoc(attributes) }),
+      }),
+    ),
+    `the PATCH of ${id} to answer`,
+  );
+  if (!response || response.status !== 200) {
+    throw new Error(`PATCH of ${id} answered ${response?.status}`);
+  }
+  await response.text();
 }
 
 async function settle(stack: Stack): Promise<void> {
@@ -872,6 +952,267 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(ran('top', 'Team/a'), 1);
     await right(assert, 'Team/a', 'top');
   });
+  test('a save sends subscribers one event for each commit: its own card under its request id, and the owners it refreshed', async function (assert) {
+    let team = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Player/2.json'),
+    )!.doc.team as string;
+    let before = (await value(`Team/${team}`, 'summary')) as { best: number };
+    // The pass is held, so every event seen is one Lattice sent.
+    shut(stack);
+    stack.events.length = 0;
+    let commits = stack.patchCalls.length;
+    await saveAs(stack, 'instance:delivery-test', 'Player/2', {
+      points: before.best + 100,
+    });
+    await settle(stack);
+    let sent = reloads(stack);
+    let committed = stack.patchCalls
+      .slice(commits)
+      .filter(
+        (call) =>
+          call.result.committed &&
+          call.result.rows.some((row) => row.outcome === 'patched'),
+      );
+    assert.strictEqual(sent.length, committed.length, 'one event a commit');
+    assert.deepEqual(
+      sent.map((event) => event.generation),
+      committed.map((call) => call.result.generation),
+      'each under its commit generation',
+    );
+
+    let own = sent.filter((event) =>
+      event.invalidations.includes(`${stack.realmURL}Player/2`),
+    );
+    assert.strictEqual(own.length, 1, 'one event names the written card');
+    assert.deepEqual(own[0].invalidations, [`${stack.realmURL}Player/2`]);
+    assert.strictEqual(own[0].clientRequestId, 'instance:delivery-test');
+
+    let owner = sent.filter((event) =>
+      event.invalidations.includes(`${stack.realmURL}Team/${team}`),
+    );
+    assert.strictEqual(owner.length, 1, 'one event names the owner');
+    assert.false(
+      'clientRequestId' in owner[0],
+      'nobody sent the owner, so every tab reloads it',
+    );
+    assert.true(
+      owner[0].invalidatedTypes!.includes(`${stack.realmURL}cards/Team`),
+    );
+    assert.strictEqual(owner[0].realmURL, stack.realmURL);
+    assert.false(
+      sent.some((event) =>
+        event.invalidations.some((url) => url.endsWith('.json')),
+      ),
+      'cards are spelled as a pass spells them',
+    );
+
+    // The pass then sends its own, as it always has.
+    await open(stack);
+    let pass = reloads(stack).slice(sent.length);
+    assert.strictEqual(pass.length, 1);
+    assert.true(pass[0].invalidations.includes(`${stack.realmURL}Player/2`));
+    assert.strictEqual(pass[0].clientRequestId, 'instance:delivery-test');
+  });
+
+  test('a plain GET of an owner returns its filled values, before and after its index pass', async function (assert) {
+    let team = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Player/3.json'),
+    )!.doc.team as string;
+    let other = team === 'a' ? 'b' : 'a';
+    shut(stack);
+    await player(3, { team: other });
+    await settle(stack);
+    for (let id of [`Team/${team}`, `Team/${other}`]) {
+      let { attributes } = await read(stack, id);
+      for (let name of ['players', 'activePoints', 'top', 'summary']) {
+        assert.deepEqual(
+          attributes[name],
+          await value(id, name),
+          `${id}.${name} is in the read`,
+        );
+        await right(assert, id, name);
+      }
+    }
+    // A pass over the owner builds its row from the file, which holds none
+    // of them.
+    let league = (await indexed(stack)).find((r) =>
+      r.url.endsWith(`Team/${other}.json`),
+    )!.doc.league as string;
+    for (let to of [league === 'east' ? 'west' : 'east', league]) {
+      await save(
+        stack,
+        `Team/${other}`,
+        { attributes: { league: to } },
+        { type: 'Team' },
+      );
+      await open(stack);
+      let { attributes } = await read(stack, `Team/${other}`);
+      assert.strictEqual(attributes.league, to);
+      for (let name of ['players', 'top']) {
+        assert.deepEqual(attributes[name], await value(`Team/${other}`, name));
+        await right(assert, `Team/${other}`, name);
+      }
+    }
+  });
+
+  test('a field that waits for a read is stale in a plain GET and current in one that asks for fresh', async function (assert) {
+    let fresh = { 'x-boxel-lattice-fresh': 'true' };
+    let east = `${stack.realmURL}League/east.json`;
+    let lattice = stack.realm.lattice;
+    await bounded(lattice.readFresh(east, ['lazy']), 'the read');
+    let was = (await value('League/east', 'lazy')) as number;
+    let teams = (await indexed(stack)).filter(
+      (r) => r.url.includes('/Team/') && r.doc.league === 'east',
+    );
+    let mover = (await indexed(stack)).find(
+      (r) =>
+        r.url.includes('/Player/') &&
+        teams.some((t) => t.doc.key === r.doc.team),
+    )!;
+    let id = mover.url.slice(stack.realmURL.length).replace(/\.json$/, '');
+    let flip = async (active: boolean) => {
+      await save(stack, id, { attributes: { active } }, { type: 'Player' });
+      await settle(stack);
+    };
+    let step = mover.doc.active ? -1 : 1;
+    await flip(!mover.doc.active);
+
+    let plain = await read(stack, 'League/east');
+    assert.strictEqual(plain.attributes.lazy, was, 'stale without the header');
+    assert.strictEqual(
+      plain.response.headers.get('x-boxel-lattice-behind'),
+      null,
+    );
+
+    let asked = await read(stack, 'League/east', fresh);
+    assert.strictEqual(asked.attributes.lazy, was + step, 'current with it');
+    assert.strictEqual(
+      asked.response.headers.get('x-boxel-lattice-behind'),
+      null,
+    );
+    assert.false((await watch(stack, 'League/east', 'lazy')).pending);
+    await right(assert, 'League/east', 'lazy');
+    assert.notStrictEqual(
+      asked.response.headers.get('etag'),
+      plain.response.headers.get('etag'),
+      'under a validator of its own',
+    );
+
+    // A refresh that outlasts the budget: the read answers with what is kept
+    // and says so.
+    await flip(Boolean(mover.doc.active));
+    lattice.freshReadBudgetMs = 0;
+    try {
+      let late = await read(stack, 'League/east', fresh);
+      assert.strictEqual(late.attributes.lazy, was + step, 'what was there');
+      assert.strictEqual(
+        late.response.headers.get('x-boxel-lattice-behind'),
+        'true',
+      );
+    } finally {
+      lattice.freshReadBudgetMs = 5000;
+    }
+    // The refresh it started carries on, and the next read finds its result.
+    let next = await read(stack, 'League/east', fresh);
+    assert.strictEqual(next.attributes.lazy, was);
+    assert.strictEqual(
+      next.response.headers.get('x-boxel-lattice-behind'),
+      null,
+    );
+  });
+
+  test('the status route answers for the realm and for one card', async function (assert) {
+    assert.deepEqual(
+      stack.realm
+        .routeDescriptions()
+        .filter((route) => route.path === '/_lattice-status')
+        .map((route) => [route.method, route.mimeType, route.aclOnly]),
+      [['GET', SupportedMimeType.JSONAPI, true]],
+      'read by whoever the ACL lets read the realm',
+    );
+    let response = await statusOf(stack);
+    assert.strictEqual(response.status, 200);
+    let { data } = await response.json();
+    assert.strictEqual(data.type, 'lattice-status');
+    assert.strictEqual(data.id, stack.realmURL);
+    assert.deepEqual(data.attributes, {
+      ...(await stack.realm.lattice.status()),
+      refused: (await stack.realm.latticeRules())!.refused,
+    });
+    assert.strictEqual(data.attributes.watches, (await watches(stack)).length);
+    assert.deepEqual(
+      Object.keys(data.attributes.rules).sort(),
+      [...(await rulesOf(stack)).keys()].sort(),
+    );
+
+    // A field whose last run failed.
+    let teamD = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Team/d.json'),
+    )!;
+    state.explode = true;
+    try {
+      await save(
+        stack,
+        'Team/d',
+        {
+          attributes: { league: teamD.doc.league === 'east' ? 'west' : 'east' },
+        },
+        { type: 'Team' },
+      );
+      await settle(stack);
+      for (let url of ['League/east', `${stack.realmURL}League/east.json`]) {
+        let one = await statusOf(stack, `?url=${encodeURIComponent(url)}`);
+        assert.strictEqual(one.status, 200);
+        let card = (await one.json()).data;
+        assert.strictEqual(card.type, 'lattice-card-status');
+        assert.strictEqual(card.id, `${stack.realmURL}League/east`);
+        let fields = card.attributes.fields as any[];
+        assert.deepEqual(
+          fields.map((f) => [f.field, f.lag, f.watched]),
+          [
+            ['checked', 'zero', true],
+            ['lazy', 'read', true],
+            ['population', 'period', true],
+            ['standings', 'zero', true],
+          ],
+        );
+        let by = Object.fromEntries(fields.map((f) => [f.field, f]));
+        assert.true(by.checked.pending);
+        assert.deepEqual(by.checked.lastError, { message: 'boom' });
+        assert.strictEqual(typeof by.checked.pendingSince, 'number');
+        assert.false(by.standings.pending);
+        assert.strictEqual(by.standings.lastError, null);
+        assert.strictEqual(typeof by.standings.lastRunAt, 'number');
+        assert.strictEqual(by.standings.pendingSince, null);
+        assert.strictEqual(
+          by.standings.ruleId,
+          `${stack.realmURL}cards/League.standings`,
+        );
+      }
+      let whole = (await (await statusOf(stack)).json()).data.attributes;
+      assert.strictEqual(whole.errored, 2);
+    } finally {
+      state.explode = false;
+    }
+    await save(
+      stack,
+      'Team/d',
+      { attributes: { league: teamD.doc.league } },
+      { type: 'Team' },
+    );
+    await settle(stack);
+
+    // A card with no rules has no fields, and one that is not there is not
+    // found.
+    let plain = await statusOf(stack, '?url=Player/5');
+    assert.deepEqual((await plain.json()).data.attributes.fields, []);
+    assert.strictEqual((await statusOf(stack, '?url=Team/nobody')).status, 404);
+    assert.strictEqual(
+      (await statusOf(stack, '?url=http%3A%2F%2Felsewhere.test%2FTeam%2Fa'))
+        .status,
+      400,
+    );
+  });
 });
 
 module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
@@ -908,6 +1249,27 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
       r.url.endsWith('Team/a.json'),
     )!;
     assert.strictEqual(row.doc.players, undefined, 'nothing was filled');
+  });
+  test('a save sends the one event its index pass sends, a read ignores the fresh header, and there is no status', async function (assert) {
+    stack.events.length = 0;
+    await saveAs(stack, 'instance:off', 'Player/2', { points: 77 });
+    await open(stack);
+    let sent = reloads(stack);
+    assert.strictEqual(sent.length, 1, 'the pass, and nothing else');
+    assert.deepEqual(sent[0].invalidations, [`${stack.realmURL}Player/2`]);
+    assert.strictEqual(sent[0].clientRequestId, 'instance:off');
+    assert.strictEqual(stack.patchCalls.length, 0);
+
+    let { response, attributes } = await read(stack, 'League/east', {
+      'x-boxel-lattice-fresh': 'true',
+    });
+    assert.strictEqual(attributes.lazy, undefined);
+    assert.strictEqual(response.headers.get('x-boxel-lattice-behind'), null);
+    assert.deepEqual(await watches(stack), []);
+    assert.strictEqual(stack.realm.lattice.refresher!.counters.queries, 0);
+
+    assert.strictEqual((await statusOf(stack)).status, 404);
+    assert.strictEqual((await statusOf(stack, '?url=League/east')).status, 404);
   });
 });
 

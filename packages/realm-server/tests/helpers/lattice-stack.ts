@@ -15,6 +15,7 @@ import {
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
+import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import type {
   WriteOutcome,
   WrittenCard,
@@ -284,6 +285,9 @@ export interface Stack {
   realmURL: string;
   // The patch commits made through the index writer since the module began.
   patchCalls: { patches: number; result: PatchRowsResult }[];
+  // Every realm event the realm sent its subscribers since the module began.
+  // Nothing is delivered: this stands in for the rooms.
+  events: RealmEventContent[];
 }
 
 export function setupStack(
@@ -296,6 +300,7 @@ export function setupStack(
     realmURL,
     hold: { shut: undefined, visits: 0, seen: [] },
     patchCalls: [],
+    events: [],
   } as unknown as Stack;
   let original = IndexWriter.prototype.patchRows;
 
@@ -315,7 +320,7 @@ export function setupStack(
         }
         return result;
       };
-      ({ realm: stack.realm } = await createRealm({
+      let created = await createRealm({
         dir: dirSync().name,
         realmURL,
         permissions: { '*': ['read', 'write'] },
@@ -350,7 +355,11 @@ export function setupStack(
                 ),
               }),
         },
-      }));
+      });
+      stack.realm = created.realm;
+      created.adapter.broadcastRealmEvent = async (event) => {
+        stack.events.push(event);
+      };
       await bounded(stack.realm.start(), 'the realm to start');
       // The realm reads its rules from the definitions its modules were
       // cached with. No module is rendered here, so the types that declare

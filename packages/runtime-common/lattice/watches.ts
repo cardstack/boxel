@@ -620,3 +620,47 @@ export async function rulesWatching(
   ] as Expression);
   return rows.map((row) => row.rule_id as string);
 }
+
+// One of an owner's fields as it is kept: whether it is due, when it last
+// ran, and why its last run failed.
+export interface FieldStatus {
+  field: string;
+  ruleId: string;
+  // Whether a refresh has ever left a value for the field.
+  computed: boolean;
+  // When the field became due, in milliseconds since the epoch. Null when it
+  // is current.
+  pendingSince: number | null;
+  lastRunAt: number | null;
+  lastError: unknown;
+}
+
+// What is kept for each of an owner's fields.
+export async function ownerStatus(
+  run: Run,
+  realmURL: string,
+  ownerUrl: string,
+): Promise<FieldStatus[]> {
+  let rows = await run([
+    `SELECT w.field, w.rule_id,
+            w.computed_generation IS NOT NULL AS computed,
+            (EXTRACT(EPOCH FROM w.pending_since) * 1000)::float8
+              AS pending_since,
+            (EXTRACT(EPOCH FROM w.last_run_at) * 1000)::float8 AS last_run_at,
+            w.last_error
+       FROM lattice_watches w
+      WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.owner_url =`,
+    param(ownerUrl),
+    `ORDER BY w.field`,
+  ] as Expression);
+  return rows.map((row) => ({
+    field: row.field as string,
+    ruleId: row.rule_id as string,
+    computed: Boolean(row.computed),
+    pendingSince: row.pending_since == null ? null : Number(row.pending_since),
+    lastRunAt: row.last_run_at == null ? null : Number(row.last_run_at),
+    lastError: row.last_error ?? null,
+  }));
+}

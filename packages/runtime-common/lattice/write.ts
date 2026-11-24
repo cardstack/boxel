@@ -20,8 +20,10 @@ import type { Query } from '../query.ts';
 import type { CardResource } from '../resource-types.ts';
 import type { Doc, TransformRunner } from './kernel.ts';
 import { fieldsRulesRead, type ChangeFact } from './match.ts';
+import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
 import { Refresher, type LatticeStatus } from './refresh.ts';
 import { resolveRuleType, ruleTypeRef, type ServerRule } from './rules.ts';
+import { cardFieldStatus, type CardFieldStatus } from './status.ts';
 import {
   relationshipName,
   storedValues,
@@ -30,6 +32,7 @@ import {
 } from './stored-values.ts';
 import {
   indexedCards,
+  ownerStatus,
   removeOwners,
   storeValues,
   type FilledValue,
@@ -219,6 +222,31 @@ export interface WriteOutcome {
   cards: CardWriteOutcome[];
 }
 
+// What Lattice knows of the request behind a write, for the event that
+// announces the write's own cards.
+export interface WriteContext {
+  // The id the writer's client gave its request. A tab that recognizes it
+  // keeps what it holds of the cards it sent and does not reload them over
+  // what is being typed.
+  clientRequestId: string | null;
+  // Which cards the client supplied the content of, as the write named them.
+  clientAuthored?: string[];
+  // False for a writer that asked for no realm events.
+  realmEvents: boolean;
+}
+
+// Index rows one commit changed, to be announced to the realm's subscribers.
+export interface Announcement {
+  // The cards' file URLs.
+  urls: string[];
+  generation: number;
+  // The types of every row named, as the rows list them.
+  types: string[];
+  // Given for a write's own cards. Absent for cards whose fields a rule
+  // filled: nobody sent those, so every tab holding one reloads it.
+  write?: WriteContext;
+}
+
 // What Lattice needs of the realm it runs in.
 export interface LatticeHost {
   realmURL: string;
@@ -235,6 +263,9 @@ export interface LatticeHost {
   run: Run | undefined;
   // Tells this replica and the others that index rows moved.
   broadcast(): Promise<void>;
+  // Tells the realm's subscribers which cards' index rows a commit changed,
+  // with the event an index pass sends, so an open browser reloads them.
+  announce(change: Announcement): void;
   logError(message: string, error: unknown): void;
   // The realm's lowered rules, by id. Without this, or with no rules, a
   // write patches its rows and nothing is refreshed.
@@ -268,6 +299,8 @@ export class Lattice {
   // Runs a rule's transform. Until one is given, a rule with a transform
   // fails its refresh and keeps the value it had.
   transforms: TransformRunner | undefined;
+  // How long a read that asks for current fields waits for their refresh.
+  freshReadBudgetMs = FRESH_READ_BUDGET_MS;
 
   constructor(host: LatticeHost) {
     this.#host = host;
@@ -307,6 +340,69 @@ export class Lattice {
     return (await this.refresher?.readFresh(ownerUrl, fields)) ?? {};
   }
 
+  // For a read that asks for an owner's fields to be current: refreshes them
+  // and waits, up to the budget. Answers whether the read is behind, which
+  // it is when the refresh was still running at the budget or failed.
+  async freshRead(ownerUrl: string): Promise<{ behind: boolean }> {
+    let refresher = this.refresher;
+    if (!refresher) {
+      return { behind: false };
+    }
+    return await refreshedWithin(
+      () => refresher.readFresh(ownerUrl),
+      this.freshReadBudgetMs,
+      (message, error) =>
+        this.#host.logError(
+          `${message} (${ownerUrl} in ${this.#host.realmURL})`,
+          error,
+        ),
+    );
+  }
+
+  // Each rule field of one card: whether it is due, when it last ran and why
+  // its last run failed. Undefined for a card with no index row and nothing
+  // kept.
+  async cardStatus(ownerUrl: string): Promise<CardFieldStatus[] | undefined> {
+    let { run, realmURL } = this.#host;
+    let rules = await this.#rules();
+    if (!run) {
+      return undefined;
+    }
+    let [kept, rows] = await Promise.all([
+      ownerStatus(run, realmURL, ownerUrl),
+      indexedCards(run, realmURL, [ownerUrl]),
+    ]);
+    let row = rows.get(ownerUrl);
+    if (!row && kept.length === 0) {
+      return undefined;
+    }
+    return cardFieldStatus(rules?.values() ?? [], row?.types ?? [], kept);
+  }
+
+  // Announces the rows of a commit that were changed, as one event.
+  #announce(result: PatchRowsResult, write?: WriteContext): void {
+    if (!result.committed || write?.realmEvents === false) {
+      return;
+    }
+    let changed = result.rows.filter((row) => row.outcome === 'patched');
+    if (changed.length === 0) {
+      return;
+    }
+    try {
+      this.#host.announce({
+        urls: changed.map((row) => row.url),
+        generation: result.generation,
+        types: [...new Set(changed.flatMap((row) => row.types))],
+        ...(write ? { write } : {}),
+      });
+    } catch (error) {
+      this.#host.logError(
+        `Lattice could not announce the index rows it changed in ${this.#host.realmURL}`,
+        error,
+      );
+    }
+  }
+
   // How many fields are watched, how many are due, how many last failed, and
   // for each rule how long its longest-waiting field has been due.
   async status(): Promise<LatticeStatus> {
@@ -339,8 +435,11 @@ export class Lattice {
 
   // Starts `onWrite` without waiting for it, and keeps hold of it so
   // `settled()` can. Never rejects.
-  start(cards: WrittenCard[]): Promise<WriteOutcome | undefined> {
-    let run = this.onWrite(cards).then(
+  start(
+    cards: WrittenCard[],
+    write?: WriteContext,
+  ): Promise<WriteOutcome | undefined> {
+    let run = this.onWrite(cards, write).then(
       (outcome) => {
         this.observer?.(outcome);
         return outcome;
@@ -472,13 +571,19 @@ export class Lattice {
     });
     if (result.committed) {
       await this.#host.broadcast();
+      // One event for every owner this commit filled.
+      this.#announce(result);
     }
     return { stored, result };
   }
 
   // Puts the stored fields a write changed into its cards' index rows, as one
-  // commit, then announces it.
-  async onWrite(cards: WrittenCard[]): Promise<WriteOutcome> {
+  // commit, then announces it. `write` is the request the cards came from,
+  // when there is one.
+  async onWrite(
+    cards: WrittenCard[],
+    write?: WriteContext,
+  ): Promise<WriteOutcome> {
     let rules = await this.#rules();
     // What the rules read of a card, so the patch hands back the card as it
     // was and matching can test both versions.
@@ -567,6 +672,12 @@ export class Lattice {
       // The index writer sends nothing itself, so this is what makes the
       // other replicas drop what they cached of the patched rows.
       await this.#host.broadcast();
+      // And this is what makes an open browser reload them. It names the
+      // write's request, so the writer's own tab keeps what it is typing.
+      this.#announce(
+        result,
+        write ?? { clientRequestId: null, realmEvents: true },
+      );
     }
     let rows = new Map(result.rows.map((row) => [row.url, row]));
     let outcome: WriteOutcome = {

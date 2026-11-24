@@ -4119,8 +4119,13 @@ export class Batch {
                 END,
                 generation =`,
         param(this.commitGeneration),
-        `, indexed_at =`,
-        param(unixTime(new Date().getTime())),
+        // In milliseconds, as a pass stamps it, and always past what the row
+        // held: a card read's validator and the response cache are keyed on
+        // this, so two patches of one row in the same millisecond must not
+        // leave it where it was.
+        `, indexed_at = GREATEST(`,
+        param(Date.now()),
+        `::bigint, COALESCE(i.indexed_at, 0) + 1)`,
         `, last_modified = COALESCE(p.last_modified, i.last_modified)
            FROM jsonb_to_recordset(`,
         param(
