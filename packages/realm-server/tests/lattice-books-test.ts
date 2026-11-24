@@ -1,17 +1,22 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import { performance } from 'perf_hooks';
 import {
+  SKIP_INDEX_WAIT_HEADER,
   SupportedMimeType,
   rri,
   type Definition,
 } from '@cardstack/runtime-common';
 import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
+import { createJWT } from './helpers/index.ts';
 import {
   bounded,
   field,
+  open,
   save,
   setupStack,
+  shut,
   withDerived,
   type DerivedDeclarations,
   type Stack,
@@ -56,7 +61,12 @@ function world(realmURL: string): World {
     lag,
   });
   let byName = {
-    Entry: define('Entry', { account: string(), amount: number() }),
+    Entry: define('Entry', {
+      account: string(),
+      amount: number(),
+      // No plain field, so a write of it is left to the card's index pass.
+      booked: field('@cardstack/base/date'),
+    }),
     Account: define(
       'Account',
       { key: string(), statement: string(), balance: number() },
@@ -163,6 +173,54 @@ async function settle(stack: Stack): Promise<void> {
   await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
 }
 
+// Creates an entry with a field that is no plain one, as a card a browser
+// tab saves has (the host adds `cardInfo` on a card's first save): the patch
+// leaves it to the card's index pass. Answers the new card's id.
+async function create(
+  stack: Stack,
+  account: string,
+  amount: number,
+  headers: Record<string, string> = {},
+): Promise<string> {
+  let response = await bounded(
+    stack.realm.handle(
+      new Request(stack.realmURL, {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.CardJson,
+          'Content-Type': SupportedMimeType.CardJson,
+          [SKIP_INDEX_WAIT_HEADER]: 'true',
+          ...headers,
+        },
+        body: JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {
+              account,
+              amount,
+              booked: '2026-04-01',
+            },
+            meta: {
+              adoptsFrom: { module: `${stack.realmURL}cards`, name: 'Entry' },
+            },
+          },
+        }),
+      }),
+    ),
+    'the POST to answer',
+  );
+  if (response?.status !== 201) {
+    throw new Error(`POST answered ${response?.status}`);
+  }
+  return (await response.json()).data.id.slice(stack.realmURL.length);
+}
+
+const median = (values: number[]) => {
+  let sorted = [...values].sort((a, b) => a - b);
+  let mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+};
+
 async function post(stack: Stack, id: string, amount: number): Promise<void> {
   await save(stack, id, { attributes: { amount } }, { type: 'Entry' });
   await settle(stack);
@@ -240,6 +298,52 @@ module(
       );
       status = await stack.realm.lattice.status();
       assert.deepEqual([status.pending, status.behind], [0, 0]);
+    });
+
+    test("a create holds no read of the card that reads it, and holds its writer's read of the new card only", async function (assert) {
+      await settle(stack);
+      let headers = {
+        Authorization: `Bearer ${createJWT(stack.realm, '@writer:localhost', ['read', 'write'])}`,
+      };
+      let balance = async () =>
+        (await read(stack, 'Account/cash-apr', headers)).attributes.balance;
+      let was = (await balance()) as number;
+      let times: number[] = [];
+      // Every index pass is held, so a read that waited for one would not
+      // answer.
+      shut(stack);
+      for (let n = 1; n <= 9; n++) {
+        await create(stack, 'cash-apr', 1, headers);
+        let answered = performance.now();
+        while ((await balance()) !== was + n) {
+          if (performance.now() - answered > 10_000) {
+            throw new Error('the account did not read the new entry');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        times.push(performance.now() - answered);
+      }
+      assert.strictEqual(
+        await balance(),
+        was + 9,
+        'the account holds every entry, with every pass still held',
+      );
+      console.log(
+        `# LATTICE create answer to owner GET with the new value, pass held: median ${median(times).toFixed(1)}ms over ${times.length} creates (min ${Math.min(...times).toFixed(1)}, max ${Math.max(...times).toFixed(1)})`,
+      );
+      let id = await create(stack, 'cash-apr', 1, headers);
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      let own = read(stack, id, headers);
+      let waited = await Promise.race([
+        own.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 500)),
+      ]);
+      assert.true(
+        waited,
+        'the new card itself, with a member its row does not hold yet, waits for its pass',
+      );
+      await open(stack);
+      await own;
     });
   },
 );

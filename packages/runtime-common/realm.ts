@@ -670,7 +670,7 @@ import { ruleTransforms } from './lattice/transform.ts';
 import { renderOwnersAgain } from './lattice/render-source.ts';
 import { runOn } from './lattice/watches.ts';
 import { asksForFresh } from './lattice/read.ts';
-import { rowsAlreadyRight } from './lattice/read-gate.ts';
+import { passesHolding, rowsAlreadyRight } from './lattice/read-gate.ts';
 import {
   readWithFieldStates,
   type FieldStates,
@@ -3434,6 +3434,10 @@ export class Realm {
   #latticeSent = new Map<string, unknown>();
   // Index landings Lattice has been told of and has not finished with.
   #latticeLandings = new Set<Promise<void>>();
+  // Owners waiting to be indexed again, and the loop that indexes them. See
+  // `#latticeIndexAgain`.
+  #latticeIndexWaiting = new Set<string>();
+  #latticeIndexingAgain: Promise<void> | undefined;
   // One line per card read that arrives while incremental indexing is
   // pending — see drainRequestersOwnIndexing for the outcome grammar.
   #readGateLog = logger('realm:read-index-gate');
@@ -18845,6 +18849,9 @@ export class Realm {
   private async drainRequestersOwnIndexing(
     request: Request,
     requestContext: RequestContext,
+    // Given for a read of one card: the card. With Lattice on, such a read
+    // is not held for a write of another card.
+    card?: URL,
   ): Promise<void> {
     let anyPending = this.incrementalIndexing();
     if (!anyPending) {
@@ -18890,19 +18897,33 @@ export class Realm {
     // the read as it does with Lattice off.
     if (
       (requester !== undefined || this.#landingsAfterAnswer.size === 0) &&
-      (await this.latticeEnabled()) &&
-      (await rowsAlreadyRight(
-        this.#realmIndexUpdater.pendingIncrementalPasses(requester),
-        waitStartedAt + this.#readIndexDrainBudgetMs,
-      ))
+      (await this.latticeEnabled())
     ) {
-      emit(
-        'info',
-        'skipped-lattice-patched',
-        ` scope=${scope} waitMs=${Date.now() - waitStartedAt}` +
-          (requester !== undefined ? ` user=${requester}` : ''),
-      );
-      return;
+      let passes = this.#realmIndexUpdater.pendingIncrementalPasses(requester);
+      // A read of one card waits only for the passes that can change what it
+      // reads of that card. See `passesHolding`.
+      let holding = card ? passesHolding(passes, card.href) : passes;
+      if (
+        await rowsAlreadyRight(
+          holding,
+          waitStartedAt + this.#readIndexDrainBudgetMs,
+        )
+      ) {
+        emit(
+          'info',
+          holding.length < passes.length
+            ? 'skipped-lattice-other-card'
+            : 'skipped-lattice-patched',
+          ` scope=${scope} waitMs=${Date.now() - waitStartedAt}` +
+            (requester !== undefined ? ` user=${requester}` : ''),
+        );
+        return;
+      }
+      if (holding.length < passes.length) {
+        pending = Promise.all(holding.map((pass) => pass.landed)).then(
+          () => undefined,
+        );
+      }
     }
     let settled = await settledBy(
       pending,
@@ -18966,7 +18987,11 @@ export class Realm {
     // Read-your-writes, as on the `GET`: a validator computed off an index the
     // requester's own write has not reached yet would 304 their next `GET`
     // against state they just superseded.
-    await this.drainRequestersOwnIndexing(request, requestContext);
+    await this.drainRequestersOwnIndexing(
+      request,
+      requestContext,
+      new URL(request.url),
+    );
     let requestedLocalPath = this.paths.local(new URL(request.url));
     if (requestedLocalPath.endsWith('.json')) {
       // The canonical extension-less URL is the only one that ever carries a
@@ -19282,7 +19307,11 @@ export class Realm {
     // Read-your-writes: wait (scoped, bounded) on the requester's own
     // in-flight incremental indexing before reading the card from the
     // index. See drainRequestersOwnIndexing.
-    await this.drainRequestersOwnIndexing(request, requestContext);
+    await this.drainRequestersOwnIndexing(
+      request,
+      requestContext,
+      new URL(request.url),
+    );
     let requestedLocalPath = this.paths.local(new URL(request.url));
     let requestedHadJsonExtension = requestedLocalPath.endsWith('.json');
     // `.json` requests always 302 to the canonical no-extension URL,

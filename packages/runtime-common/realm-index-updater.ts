@@ -150,6 +150,8 @@ type IncrementalPass = PendingPass & {
   affectsStaging?: boolean;
   // See `IncrementalIndexOptions.latticeRowsRight`.
   latticeRowsRight?: Promise<boolean>;
+  // The files the pass was asked to index.
+  urls: string[];
 };
 
 export class RealmIndexUpdater {
@@ -419,13 +421,14 @@ export class RealmIndexUpdater {
   // write behind it. For the read gate of a realm with Lattice on.
   pendingIncrementalPasses(
     user?: string,
-  ): { landed: Promise<void>; rowsRight?: Promise<boolean> }[] {
+  ): { landed: Promise<void>; rowsRight?: Promise<boolean>; urls: string[] }[] {
     return [...this.#incrementalIndexingDeferreds.entries()]
       .filter(
         ([, { initiatedBy }]) => user === undefined || initiatedBy === user,
       )
-      .map(([deferred, { latticeRowsRight }]) => ({
+      .map(([deferred, { latticeRowsRight, urls }]) => ({
         landed: deferred.promise,
+        urls,
         ...(latticeRowsRight ? { rowsRight: latticeRowsRight } : {}),
       }));
   }
@@ -638,6 +641,7 @@ export class RealmIndexUpdater {
       registeredAt: Date.now(),
       fileCount: changes.length,
       firstFile: changes[0]?.url.href,
+      urls: changes.map(({ url }) => url.href),
       initiatedBy: opts?.initiatedBy ?? undefined,
       ...(opts?.latticeHandled && opts.latticeRowsRight
         ? { latticeRowsRight: opts.latticeRowsRight }

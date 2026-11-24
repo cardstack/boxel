@@ -9,12 +9,29 @@
 // hold what was written, and the pass has only the card's computed fields
 // and its HTML left to bring. A read does not wait for those.
 //
-// A write Lattice could not patch in full still holds its reads for the
-// pass: one a later write overtook, one whose row records a failed pass or
-// could not be built, and one that changed a field the patch leaves to the
-// pass.
+// A write Lattice could not patch in full still holds the reads of the cards
+// it wrote for the pass: one a later write overtook, one whose row records a
+// failed pass or could not be built, and one that changed a field the patch
+// leaves to the pass. It holds no read of any other card.
 
 import type { CardWriteOutcome } from './write.ts';
+
+// The passes a read of one card might wait for. A pass behind a write
+// Lattice took holds nothing but the cards that write changed: an owner
+// whose derived field reads the written card is refreshed from the patched
+// row, not by that pass, so its read has nothing to wait for there. A pass
+// that is not Lattice's holds every read, as it does with Lattice off.
+export function passesHolding<Pass extends PendingPass & { urls: string[] }>(
+  passes: Pass[],
+  cardURL: string,
+): Pass[] {
+  let card = cardURL.replace(/\.json$/, '');
+  return passes.filter(
+    (pass) =>
+      !pass.rowsRight ||
+      pass.urls.some((url) => url.replace(/\.json$/, '') === card),
+  );
+}
 
 // One index pass a read might wait for.
 export interface PendingPass {

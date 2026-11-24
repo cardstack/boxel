@@ -180,7 +180,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(await realmGeneration(stack), generation);
   });
 
-  test("a write with a field the patch leaves to the pass holds its writer's read until the pass, and one patched in full does not", async function (assert) {
+  test("a write with a field the patch leaves to the pass holds its writer's read of that card until the pass and no read of another, and one patched in full holds none", async function (assert) {
     let headers = {
       Authorization: `Bearer ${createJWT(stack.realm, '@writer:localhost', ['read', 'write'])}`,
     };
@@ -230,13 +230,14 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
     let reading = get('Thing/6');
     assert.true(await held(reading, 750), 'the read is held for the pass');
-    // Another card is held too, as it is with Lattice off: the writer has a
-    // write in flight that the index does not show in full.
+    // Another card is not: the pass brings nothing a read of it shows.
     let other = get('Thing/7');
-    assert.true(await held(other, 250), 'and so is a read of another card');
+    assert.false(
+      await held(other, 2_000),
+      'a read of another card is not held for it',
+    );
     await open(stack);
     assert.strictEqual((await reading).due, '2027-03-03');
-    await other;
   });
 
   test('a field of a type outside the allowlist is not patched, and a link to one card is patched by id', async function (assert) {
