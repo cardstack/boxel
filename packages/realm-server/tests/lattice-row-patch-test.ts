@@ -286,6 +286,80 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual((await reading).due, '2027-03-03');
   });
 
+  test('a field the patch leaves to the pass holds no read when the write left it empty and the document it replaced had nothing for it', async function (assert) {
+    let headers = {
+      Authorization: `Bearer ${createJWT(stack.realm, '@writer:localhost', ['read', 'write'])}`,
+    };
+    let get = (id: string) =>
+      bounded(
+        stack.realm.handle(
+          new Request(`${stack.realmURL}${id}`, {
+            headers: { Accept: SupportedMimeType.CardJson, ...headers },
+          }),
+        ),
+        `the GET of ${id} to answer`,
+      ).then(async (response) => (await response!.json()).data.attributes);
+    let held = async (work: Promise<unknown>, ms: number) => {
+      let timer: ReturnType<typeof setTimeout>;
+      let waited = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), ms);
+      });
+      try {
+        return await Promise.race([work.then(() => false), waited]);
+      } finally {
+        clearTimeout(timer!);
+      }
+    };
+    // A card whose file has no date at all.
+    let { due: _due, ...withoutDue } = thing(19).data.attributes;
+    await stack.realm.write(
+      'Thing/19.json',
+      JSON.stringify({ data: { ...thing(19).data, attributes: withoutDue } }),
+    );
+
+    // A client that sends every field sends the date it never set as null,
+    // and a date is a field the patch leaves to the pass.
+    shut(stack);
+    let [outcome] = await outcomesOf(stack, () =>
+      save(
+        stack,
+        'Thing/19',
+        { attributes: { title: 'Sent whole', due: null } },
+        { headers },
+      ),
+    );
+    assert.deepEqual(
+      outcome.cards[0].leftOut.map((left) => left.field),
+      ['due'],
+      'the date is left to the pass',
+    );
+    let reading = get('Thing/19');
+    assert.false(await held(reading, 2_000), 'the read is not held');
+    assert.strictEqual((await reading).title, 'Sent whole');
+    await open(stack);
+
+    // A date that was set and is now emptied still holds it: the row has a
+    // date the pass takes away.
+    await save(
+      stack,
+      'Thing/19',
+      { attributes: { due: '2027-04-04' } },
+      { waitForIndex: true },
+    );
+    shut(stack);
+    await save(
+      stack,
+      'Thing/19',
+      { attributes: { title: 'Date taken away', due: null } },
+      { headers },
+    );
+    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    let emptied = get('Thing/19');
+    assert.true(await held(emptied, 750), 'the read is held for the pass');
+    await open(stack);
+    assert.strictEqual((await emptied).due, null);
+  });
+
   test('a field of a type outside the allowlist is not patched, and a link to one card is patched by id', async function (assert) {
     shut(stack);
     let [outcome] = await outcomesOf(stack, () =>

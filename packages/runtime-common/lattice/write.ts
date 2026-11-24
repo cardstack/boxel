@@ -1572,6 +1572,9 @@ export class Lattice {
             card.row === 'created'
               ? (built[n].whole?.leftOut ?? card.leftOut)
               : card.leftOut,
+          before: built[n].card.before,
+          after:
+            built[n].card.kind === 'delete' ? undefined : built[n].card.fields,
         }),
       ),
     );

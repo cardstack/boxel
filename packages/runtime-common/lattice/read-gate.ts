@@ -44,16 +44,72 @@ export interface PendingPass {
 }
 
 // Whether one written card's index row holds everything the write stored.
+// A field the patch left to the pass counts against it, unless the write
+// left that field empty and the document it replaced held it empty too: the
+// pass then builds the row's form of it from nothing, as before, and brings
+// nothing new. A client that sends every field of the card, including ones
+// it never set, writes such fields on every save (the `cardInfo` every card
+// has, with its markdown notes, is one).
 export function rowIsRight(
-  card: Pick<CardWriteOutcome, 'row' | 'leftOut'>,
+  card: Pick<CardWriteOutcome, 'row' | 'leftOut'> & {
+    // The fields of the document the write replaced, and of the one it
+    // left. Without them every left-out field counts.
+    before?: FieldsOf;
+    after?: FieldsOf;
+  },
 ): boolean {
   return (
-    card.leftOut.length === 0 &&
+    card.leftOut.every(
+      ({ field }) =>
+        card.after !== undefined &&
+        // Only a field the new document itself names: a computed one is
+        // never in it, and the pass decides its form however it was before.
+        (field in (card.after.attributes ?? {}) ||
+          linksOf(card.after, field).length > 0) &&
+        emptyIn(card.before, field) &&
+        emptyIn(card.after, field),
+    ) &&
     (card.row === 'patched' ||
       card.row === 'unchanged' ||
       card.row === 'created' ||
       card.row === 'removed')
   );
+}
+
+// The parts of a card document the read gate looks at.
+export interface FieldsOf {
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, unknown>;
+}
+
+// Whether a document holds nothing for `field`: no key, null, or a compound
+// or link whose every part is nothing. A list is not empty here, because an
+// empty list and a missing one have different forms in a row.
+function emptyIn(fields: FieldsOf | undefined, field: string): boolean {
+  let links = linksOf(fields, field);
+  return (
+    isNothing(fields?.attributes?.[field]) &&
+    links.every(([, value]) => isNothing(value))
+  );
+}
+
+function linksOf(
+  fields: FieldsOf | undefined,
+  field: string,
+): [string, unknown][] {
+  return Object.entries(fields?.relationships ?? {}).filter(
+    ([key]) => key === field || key.startsWith(`${field}.`),
+  );
+}
+
+function isNothing(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return true;
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  return Object.values(value as Record<string, unknown>).every(isNothing);
 }
 
 // True when none of these passes needs waiting for: each is either landed or
