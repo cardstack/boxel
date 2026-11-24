@@ -16,6 +16,7 @@
 //
 // A transform that hits a limit fails for its owner alone, with the reason.
 
+import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import {
   TRANSFORM_INPUT_LIMIT_BYTES,
@@ -40,7 +41,13 @@ import {
 const GRACE_MS = 250;
 // How long a new thread is given to load the evaluator before its first job.
 const START_MS = 10_000;
-const DEFAULT_THREADS = 2;
+// Threads are started as jobs wait for them, up to half the machine's
+// parallelism, at least two and at most eight. A level of refreshes hands
+// over one transform an owner at once, and two threads made the transforms
+// of a game's sixty owners wait on each other longer than they ran.
+export function defaultThreads(parallelism = availableParallelism()): number {
+  return Math.min(8, Math.max(2, Math.floor(parallelism / 2)));
+}
 
 export class TransformError extends Error {
   phase: TransformFailure['phase'];
@@ -78,9 +85,14 @@ export class TransformPool {
   ended = 0;
 
   constructor(
-    size = Number(process.env.LATTICE_TRANSFORM_THREADS) || DEFAULT_THREADS,
+    size = Number(process.env.LATTICE_TRANSFORM_THREADS) || defaultThreads(),
   ) {
     this.#size = Math.max(1, Math.floor(size));
+  }
+
+  // How many threads the pool runs at most.
+  get size(): number {
+    return this.#size;
   }
 
   // The value the transform gives for these rows and this owner. Rejects with

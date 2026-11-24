@@ -10,6 +10,7 @@ import { ruleTransforms } from '@cardstack/runtime-common/lattice/transform';
 import type { TransformError } from '../lattice/transform-pool.ts';
 import {
   TransformPool,
+  defaultThreads,
   installTransformPool,
   removeTransformPool,
 } from '../lattice/transform-pool.ts';
@@ -337,6 +338,22 @@ module(`${basename(import.meta.filename)} the pool`, function (hooks) {
     }
     throw new Error('the transform gave a value');
   };
+
+  test("the pool's threads are half the machine's parallelism, at least two and at most eight", async function (assert) {
+    assert.strictEqual(defaultThreads(1), 2);
+    assert.strictEqual(defaultThreads(4), 2);
+    assert.strictEqual(defaultThreads(10), 5);
+    assert.strictEqual(defaultThreads(18), 8);
+    assert.strictEqual(defaultThreads(64), 8);
+    let sized = new TransformPool();
+    let expected =
+      Number(process.env.LATTICE_TRANSFORM_THREADS) || defaultThreads();
+    try {
+      assert.strictEqual(sized.size, expected);
+    } finally {
+      await sized.close();
+    }
+  });
 
   test('rows over the size limit are refused before anything runs', async function (assert) {
     let rows = Array.from({ length: 11_000 }, (_, n) => ({
