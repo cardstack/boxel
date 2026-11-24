@@ -23,6 +23,9 @@ export interface FieldState {
   // Why the last refresh failed, when it did. The field keeps the value it
   // had.
   error?: string;
+  // A save wrote the field's value over the computed one. The field holds
+  // what was written and is not filled until a save clears it.
+  overridden?: true;
 }
 
 export type FieldStates = Record<string, FieldState>;
@@ -60,9 +63,10 @@ export function fieldStates(
     }
     let message = (status.lastError as { message?: unknown } | null)?.message;
     states[status.field] = {
-      pending: status.pendingSince !== null,
+      pending: status.pendingSince !== null && !status.overridden,
       lag: lagOf(rule),
       ...(status.lastError ? { error: String(message ?? 'failed') } : {}),
+      ...(status.overridden ? { overridden: true as const } : {}),
     };
   }
   return Object.keys(states).length > 0 ? states : undefined;

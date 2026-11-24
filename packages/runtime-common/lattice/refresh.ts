@@ -337,6 +337,24 @@ export class Refresher {
     });
   }
 
+  // Takes up fields of these rules that were made due from outside a change:
+  // each rule is given its timer or runs now, by its lag.
+  due(ruleIds: string[]): Promise<void> {
+    return this.#enqueue(async () => {
+      let rules = await this.#rules();
+      if (!rules) {
+        return;
+      }
+      for (let id of ruleIds) {
+        let rule = rules.get(id);
+        if (rule) {
+          this.#marked(rules, rule);
+        }
+      }
+      await this.#drain(rules, {});
+    });
+  }
+
   // Brings an owner's fields up to date now, whatever their lag, after first
   // bringing up every field they read, lowest level first. Returns the
   // owner's filled values.

@@ -107,6 +107,8 @@ export async function storeValues(
              OR w.computed_generation < v.computed_generation
              OR (w.computed_generation = v.computed_generation
                  AND ${unmoved}))
+        -- A field a save wrote over keeps what was written.
+        AND w.overridden IS NOT TRUE
      RETURNING w.owner_url, w.field`,
   ] as Expression)) as { owner_url: string; field: string }[];
   // A field with no watch yet gets one, current. Not for an owner whose row
@@ -340,7 +342,10 @@ export async function upsertOwners(
             rule_id = EXCLUDED.rule_id,
             fingerprint = EXCLUDED.fingerprint,
             key_value = EXCLUDED.key_value,
-            pending_since = COALESCE(lattice_watches.pending_since, now()),
+            pending_since = CASE
+              WHEN lattice_watches.overridden THEN NULL
+              ELSE COALESCE(lattice_watches.pending_since, now())
+            END,
             marked_generation = GREATEST(
               COALESCE(lattice_watches.marked_generation, 0),
               EXCLUDED.marked_generation),
@@ -360,7 +365,12 @@ const realmGeneration = `(SELECT g.current_generation FROM realm_generations g
 // one that arrives while it is reading, from this process or another, stays:
 // a mark with a later stamp was caused by a commit the refresh may not have
 // read, and one with the same stamp by a commit it certainly did.
-const marked = `pending_since = COALESCE(w.pending_since, now()),
+//
+// A field a save wrote over is not filled, so no mark makes it due.
+const marked = `pending_since = CASE
+     WHEN w.overridden THEN NULL
+     ELSE COALESCE(w.pending_since, now())
+   END,
    marked_generation =
      GREATEST(COALESCE(w.marked_generation, 0), ${realmGeneration})`;
 
@@ -645,7 +655,8 @@ export async function markBehind(
 ): Promise<number> {
   let rows = await run([
     mark,
-    `WHERE w.pending_since IS NULL AND w.realm_url =`,
+    `WHERE w.pending_since IS NULL AND w.overridden IS NOT TRUE
+       AND w.realm_url =`,
     param(realmURL),
     `AND w.rule_id =`,
     param(rule.id),
@@ -856,6 +867,9 @@ export interface FieldStatus {
   pendingSince: number | null;
   lastRunAt: number | null;
   lastError: unknown;
+  // A save wrote the field's value over the computed one, and it is not
+  // being filled.
+  overridden: boolean;
 }
 
 // What is kept for each of an owner's fields.
@@ -870,7 +884,7 @@ export async function ownerStatus(
             (EXTRACT(EPOCH FROM w.pending_since) * 1000)::float8
               AS pending_since,
             (EXTRACT(EPOCH FROM w.last_run_at) * 1000)::float8 AS last_run_at,
-            w.last_error
+            w.last_error, w.overridden
        FROM lattice_watches w
       WHERE w.realm_url =`,
     param(realmURL),
@@ -889,5 +903,132 @@ export async function ownerStatus(
     lastError: row.last_error
       ? { message: (row.last_error as { message?: unknown }).message ?? null }
       : null,
+    overridden: Boolean(row.overridden),
   }));
+}
+
+// -- a save that writes a derived field ---------------------------------------
+
+// What is kept for one field of an owner, for comparing a written value with.
+export interface HeldField {
+  value: unknown;
+  // A refresh, or a save, has left the field a value.
+  computed: boolean;
+  overridden: boolean;
+}
+
+export async function heldFields(
+  run: Run,
+  realmURL: string,
+  ownerUrl: string,
+): Promise<Map<string, HeldField>> {
+  let rows = await run([
+    `SELECT w.field, w.value, w.overridden,
+            w.computed_generation IS NOT NULL AS computed
+       FROM lattice_watches w
+      WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.owner_url =`,
+    param(ownerUrl),
+    // Held until the commit ends, so a refresh storing a value for the same
+    // field waits and then finds the field written over.
+    `FOR UPDATE`,
+  ] as Expression);
+  return new Map(
+    rows.map((row) => [
+      String(row.field),
+      {
+        value: row.value ?? null,
+        computed: Boolean(row.computed),
+        overridden: Boolean(row.overridden),
+      },
+    ]),
+  );
+}
+
+export interface WrittenValue {
+  ownerUrl: string;
+  field: string;
+  ruleId: string;
+  fingerprint: string;
+  value: unknown;
+}
+
+// Keeps values a save wrote over the computed ones. Each becomes its field's
+// value, the field is marked as written over, and it is no longer due. The
+// value is filed under the realm's generation as it is now, so a refresh that
+// read before the save cannot count as later.
+export async function overrideValues(
+  run: Run,
+  realmURL: string,
+  values: WrittenValue[],
+): Promise<void> {
+  if (values.length === 0) {
+    return;
+  }
+  await run([
+    `INSERT INTO lattice_watches
+       (realm_url, owner_url, field, rule_id, fingerprint, value,
+        computed_generation, pending_since, last_run_at, last_error,
+        threshold, overridden)
+     SELECT`,
+    param(realmURL),
+    `, v.owner_url, v.field, v.rule_id, v.fingerprint, v.value,
+        COALESCE((SELECT g.current_generation FROM realm_generations g
+                   WHERE g.realm_url =`,
+    param(realmURL),
+    `), 0), NULL, NULL, NULL, NULL, true
+       FROM jsonb_to_recordset(`,
+    param(
+      JSON.stringify(
+        values.map((v) => ({
+          owner_url: v.ownerUrl,
+          field: v.field,
+          rule_id: v.ruleId,
+          fingerprint: v.fingerprint,
+          value: v.value ?? null,
+        })),
+      ),
+    ),
+    `::jsonb) AS v(owner_url text, field text, rule_id text,
+                   fingerprint text, value jsonb)
+     ON CONFLICT (owner_url, field) DO UPDATE
+        SET value = EXCLUDED.value,
+            computed_generation = GREATEST(
+              COALESCE(lattice_watches.computed_generation, 0),
+              EXCLUDED.computed_generation),
+            pending_since = NULL,
+            last_error = NULL,
+            threshold = NULL,
+            overridden = true`,
+  ] as Expression);
+}
+
+// Takes the mark off fields a save cleared, and makes each due: it is filled
+// again from here on. The field keeps the written value until its refresh
+// lands. Returns the fields that were written over.
+export async function resumeFields(
+  run: Run,
+  realmURL: string,
+  ownerUrl: string,
+  fields: string[],
+): Promise<string[]> {
+  if (fields.length === 0) {
+    return [];
+  }
+  let rows = await run([
+    `UPDATE lattice_watches w
+        SET overridden = false,
+            pending_since = now(),
+            marked_generation =
+              GREATEST(COALESCE(w.marked_generation, 0), ${realmGeneration})
+      WHERE w.overridden AND w.realm_url =`,
+    param(realmURL),
+    `AND w.owner_url =`,
+    param(ownerUrl),
+    `AND w.field IN`,
+    ...urlList(fields),
+    `RETURNING w.field`,
+  ] as Expression);
+  return rows.map((row) => String(row.field));
 }

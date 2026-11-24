@@ -1468,6 +1468,43 @@ export default class StoreService extends Service implements StoreInterface {
     this.notifyCardInvalidationSubscribers(id);
   }
 
+  // Writes a derived field on purpose. A derived field is the realm's to
+  // fill, so no ordinary save sends it and assigning to it does nothing. This
+  // is the one call that does send it: a PATCH that names the field and
+  // nothing else. The realm compares the value with the one it holds. A
+  // different value is kept and the field stops being filled, the same value
+  // changes nothing, and `null` has the realm fill the field again. The card
+  // is not changed here: the realm's event for it brings the new value and
+  // the field's `derived` annotation.
+  async writeDerivedField(
+    id: string,
+    field: string,
+    value: unknown,
+  ): Promise<void> {
+    if (this.renderContextBlocksPersistence()) {
+      return;
+    }
+    // eslint-disable-next-line ember/classic-decorator-no-classic-methods
+    let instance = await this.get(id);
+    if (!instance || !isCardInstance(instance) || !instance.id) {
+      return;
+    }
+    let doc = await this.cardService.serializeCard(instance, {
+      omitQueryFields: true,
+    });
+    await this.cardService.fetchJSON(instance.id, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { [field]: value ?? null },
+          meta: { adoptsFrom: doc.data.meta.adoptsFrom },
+        },
+      }),
+      headers: { 'Content-Type': SupportedMimeType.CardJson },
+    });
+  }
+
   async patch(
     id: string,
     patch: PatchData,

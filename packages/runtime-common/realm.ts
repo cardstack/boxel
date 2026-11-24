@@ -3425,6 +3425,11 @@ export class Realm {
   // What Lattice does after a write, for a realm that turns it on (see
   // `lattice/write.ts`). Built on first use.
   #lattice: Lattice | undefined;
+  // Card documents as a batch handed them over to be serialized for their
+  // files, by file URL, until the commit that writes each file takes it. A
+  // batch that never commits leaves its entry, so the map is emptied when it
+  // grows large.
+  #latticeSent = new Map<string, unknown>();
   // Index landings Lattice has been told of and has not finished with.
   #latticeLandings = new Set<Promise<void>>();
   // One line per card read that arrives while incremental indexing is
@@ -6529,6 +6534,14 @@ export class Realm {
           urls = [];
         }
 
+        if (latticeCapture && currentWriteType === 'instance') {
+          let sent = this.#latticeSent.get(url.href);
+          if (sent !== undefined) {
+            this.#latticeSent.delete(url.href);
+            latticeCapture.sent({ url: url.href, data: sent });
+          }
+        }
+
         // The document this write stores, when the write re-serializes a card.
         // The unchanged-file check below compares a stored card with it by
         // JSON value rather than by bytes.
@@ -6537,6 +6550,9 @@ export class Realm {
           try {
             let doc = JSON.parse(content);
             if (isCardResource(doc.data) && options?.serializeFile) {
+              // Before the computed fields are left out of the file: a value
+              // sent for a derived field is seen here or nowhere.
+              latticeCapture?.sent({ url: url.href, data: doc.data });
               serializedCard = await this.fileSerialization(
                 { data: merge(doc.data, { meta: { realmURL: this.url } }) },
                 url,
@@ -6983,6 +6999,7 @@ export class Realm {
     // passes happen to be in flight.
     let latticePass: Deferred<void> | undefined;
     if (latticeCapture) {
+      let latticeStarted: Promise<unknown> | undefined;
       let written = latticeCapture.cards(results);
       if (written.length > 0) {
         latticePass = new Deferred<void>();
@@ -6992,7 +7009,7 @@ export class Realm {
         this.#ruleRegistry.saw(written.map((card) => card.type));
         // Not awaited: the write has what it asked for, and this never delays
         // its answer. `latticeSettled()` waits for it.
-        void this.lattice.start(
+        latticeStarted = this.lattice.start(
           written,
           {
             clientRequestId,
@@ -7002,6 +7019,12 @@ export class Realm {
           latticePass.promise,
           (right) => rowsRight.fulfill(right),
         );
+      }
+      // The values this write sent for derived fields, taken up after its
+      // own cards are patched. Not awaited either.
+      let sent = latticeCapture.sentCards();
+      if (sent.length > 0) {
+        void this.lattice.overrides(sent, latticeStarted);
       }
     }
     let latticePassLanded = () => latticePass?.fulfill();
@@ -9810,8 +9833,17 @@ export class Realm {
         },
         commitUnlocked: (batch, options) =>
           this._commitBatchUnlocked(batch, options),
-        serializeCard: (doc, relativeTo) =>
-          this.fileSerialization(doc, relativeTo),
+        serializeCard: async (doc, relativeTo) => {
+          // Kept for the commit that writes this file: a value sent for a
+          // derived field is in the document here and not in the file.
+          if (await this.latticeEnabled()) {
+            if (this.#latticeSent.size >= 1000) {
+              this.#latticeSent.clear();
+            }
+            this.#latticeSent.set(relativeTo.href, doc.data);
+          }
+          return await this.fileSerialization(doc, relativeTo);
+        },
         codeRefKey: (codeRef, relativeTo) =>
           internalKeyFor(codeRef, relativeTo, this.#virtualNetwork),
         resolveModuleId: (moduleId, relativeTo) =>

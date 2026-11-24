@@ -18,7 +18,8 @@ import type {
 } from '../index-writer.ts';
 import type { Query } from '../query.ts';
 import type { CardResource } from '../resource-types.ts';
-import type { Doc } from './kernel.ts';
+import { same, type Doc } from './kernel.ts';
+import { plainTypeOf } from './plain-fields.ts';
 import {
   derivedFieldsRead,
   expressionPlan,
@@ -43,13 +44,17 @@ import {
 } from './stored-values.ts';
 import {
   currentGeneration,
+  heldFields,
   indexedCards,
+  overrideValues,
   ownerStatus,
   removeOwners,
+  resumeFields,
   storeValues,
   valuesFor,
   type FilledValue,
   type Run,
+  type WrittenValue,
 } from './watches.ts';
 
 // One card file a write changed.
@@ -137,11 +142,44 @@ export function changedFields(
   return { attributes: attributes.sort(), relationships: relationships.sort() };
 }
 
+// A card a write carried attribute values for, as the client sent them and
+// before the realm left the computed ones out of the file. Only the values
+// the stored file did not already hold: those are the ones this write gave.
+export interface SentCard {
+  url: string;
+  type: string | undefined;
+  attributes: Record<string, unknown>;
+}
+
 // Collects the cards a write changes while it is being committed. The stored
 // document is handed over before the write replaces or removes it, because
 // that is the last moment it can be read.
 export class WriteCapture {
   #cards: WrittenCard[] = [];
+  #sent = new Map<string, SentCard>();
+
+  // The card document a write carries, before it is serialized for its
+  // file. A computed field has no place in the file, so this is the only
+  // moment a value sent for a derived field can be seen.
+  sent(args: { url: string; data: unknown }): void {
+    let data = args.data as
+      | { attributes?: unknown; meta?: { adoptsFrom?: unknown } }
+      | undefined;
+    let attributes = plainObject(data?.attributes);
+    if (Object.keys(attributes).length === 0) {
+      return;
+    }
+    this.#sent.set(args.url, {
+      url: args.url,
+      type: resolveRuleType(data?.meta?.adoptsFrom, args.url),
+      attributes: { ...attributes },
+    });
+  }
+
+  // The cards this write carried values for.
+  sentCards(): SentCard[] {
+    return [...this.#sent.values()];
+  }
 
   wrote(args: {
     url: string;
@@ -155,6 +193,16 @@ export class WriteCapture {
       return;
     }
     let stored = cardData(args.stored);
+    // A value the stored file held already was merged in from it, not sent.
+    let sent = this.#sent.get(args.url);
+    if (sent && stored) {
+      let held = plainObject(stored.attributes);
+      for (let name of Object.keys(sent.attributes)) {
+        if (name in held && isEqual(held[name], sent.attributes[name])) {
+          delete sent.attributes[name];
+        }
+      }
+    }
     let changed = changedFields(stored, next);
     if (changed.attributes.length + changed.relationships.length === 0) {
       return;
@@ -559,6 +607,222 @@ export class Lattice {
         error,
       );
       return undefined;
+    }
+  }
+
+  // Takes up the values a write sent for derived fields, once `after` (the
+  // write's own patch) is done. `settled()` waits for it. Never rejects.
+  overrides(sent: SentCard[], after?: Promise<unknown>): Promise<void> {
+    let run: Promise<undefined> = Promise.resolve(after)
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .then(() => this.#override(sent))
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          this.#host.logError(
+            `Lattice could not take up the derived fields written to ${sent.map((c) => c.url).join(', ')} in ${this.#host.realmURL}`,
+            error,
+          );
+          return undefined;
+        },
+      );
+    this.#settling.add(run);
+    void run.finally(() => this.#settling.delete(run));
+    return run.then(() => undefined);
+  }
+
+  // One rule for a value written to a field the server fills. A value that
+  // differs from the one held is kept as the field's value, and the field is
+  // marked as written over and is not filled. The value held, or none,
+  // changes nothing. An empty value takes the mark off, and the field is due.
+  //
+  // The comparison is with what the server holds when the save lands, so a
+  // person, an agent and a script are treated alike.
+  async #override(sent: SentCard[]): Promise<void> {
+    let rules = await this.#rules();
+    let run = this.#host.run;
+    if (!rules || !run || this.#stopped) {
+      return;
+    }
+    let written: { url: string; rule: ServerRule; value: unknown }[] = [];
+    // Nearly every save carries none, and is done here.
+    let filled = new Set([...rules.values()].map((rule) => rule.field));
+    for (let card of sent) {
+      if (
+        card.type === undefined ||
+        !Object.keys(card.attributes).some((name) => filled.has(name))
+      ) {
+        continue;
+      }
+      let ref = ruleTypeRef(card.type);
+      let entry = await (
+        this.#host.lookupDefinitionEntry
+          ? this.#host.lookupDefinitionEntry(ref)
+          : this.#host
+              .lookupDefinition(ref)
+              .then((definition) =>
+                definition ? { definition, types: [card.type!] } : undefined,
+              )
+      ).catch(() => undefined);
+      let types = entry?.types ?? [card.type];
+      for (let rule of rules.values()) {
+        if (
+          !types.includes(rule.ownerType) ||
+          !Object.prototype.hasOwnProperty.call(card.attributes, rule.field)
+        ) {
+          continue;
+        }
+        let value = card.attributes[rule.field] ?? null;
+        // A plain field holds a value of its own kind and no other.
+        let id = entry?.definition.fields[rule.field];
+        let kind =
+          id === undefined
+            ? undefined
+            : plainTypeOf(entry!.definition.fieldDefs[id]);
+        if (value !== null && kind && typeof value !== kind) {
+          this.#host.logError(
+            `Lattice left ${rule.field} of ${card.url} as it was`,
+            `a save wrote a value that is not a ${kind}`,
+          );
+          continue;
+        }
+        written.push({ url: card.url, rule, value });
+      }
+    }
+    if (written.length === 0) {
+      return;
+    }
+
+    // What a written value does, against what is held for its field.
+    let effect = (
+      field:
+        | { value: unknown; computed: boolean; overridden: boolean }
+        | undefined,
+      value: unknown,
+    ): 'clear' | 'keep' | undefined =>
+      value === null
+        ? field?.overridden
+          ? 'clear'
+          : undefined
+        : !field?.computed || !same(field.value as Doc, value as Doc)
+          ? 'keep'
+          : undefined;
+    // Most often the value written is the one held, and no commit is opened.
+    let any = false;
+    for (let url of new Set(written.map((w) => w.url))) {
+      let held = await heldFields(run, this.#host.realmURL, url);
+      any ||= written.some(
+        (w) => w.url === url && effect(held.get(w.rule.field), w.value),
+      );
+    }
+    if (!any) {
+      return;
+    }
+
+    let kept: (WrittenValue & { old: unknown })[] = [];
+    let resumed: { url: string; rule: ServerRule }[] = [];
+    let owners = new Map<string, { types: string[]; doc: Doc }>();
+    let expressions = new Map<string, Record<string, unknown>>();
+    let result = await this.#host.patchRows([], {
+      prepare: async (run) => {
+        kept = [];
+        resumed = [];
+        let urls = [...new Set(written.map((w) => w.url))];
+        for (let url of urls) {
+          let held = await heldFields(run, this.#host.realmURL, url);
+          let cleared: string[] = [];
+          for (let { rule, value } of written.filter((w) => w.url === url)) {
+            let field = held.get(rule.field);
+            let does = effect(field, value);
+            if (does === 'clear') {
+              cleared.push(rule.field);
+            } else if (does === 'keep') {
+              kept.push({
+                ownerUrl: url,
+                field: rule.field,
+                ruleId: rule.id,
+                fingerprint: rule.fingerprint,
+                value,
+                old: field?.value ?? null,
+              });
+            }
+          }
+          let done = new Set(
+            await resumeFields(run, this.#host.realmURL, url, cleared),
+          );
+          resumed.push(
+            ...written.filter((w) => w.url === url && done.has(w.rule.field)),
+          );
+        }
+        await overrideValues(run, this.#host.realmURL, kept);
+        for (let [url, row] of await indexedCards(
+          run,
+          this.#host.realmURL,
+          urls,
+        )) {
+          owners.set(url, { types: row.types, doc: row.doc });
+        }
+        expressions = await this.#expressionsOver(run, kept);
+        let byOwner = new Map<string, Record<string, unknown>>();
+        for (let value of kept) {
+          let fields = byOwner.get(value.ownerUrl) ?? {};
+          fields[value.field] = value.value;
+          byOwner.set(value.ownerUrl, fields);
+        }
+        for (let [ownerUrl, evaluated] of expressions) {
+          Object.assign(byOwner.get(ownerUrl)!, evaluated);
+        }
+        return [...byOwner].map(([url, fields]) => ({
+          url,
+          searchDoc: fields,
+          attributes: fields,
+          readBack: Object.keys(fields),
+          visited: false as const,
+        }));
+      },
+    });
+    if (result.committed) {
+      await this.#host.broadcast();
+      this.#announce(result);
+      await this.#host
+        .renderAgain?.(
+          result.rows
+            .filter((row) => row.outcome === 'patched')
+            .map((row) => row.url),
+          result.generation,
+        )
+        .catch((error) =>
+          this.#host.logError('asking for owners to be rendered again', error),
+        );
+    }
+    // The rules that read a field written over follow it as they follow a
+    // refresh of it.
+    let facts: ChangeFact[] = [];
+    for (let value of kept) {
+      let owner = owners.get(value.ownerUrl);
+      if (!owner) {
+        continue;
+      }
+      let evaluated = expressions.get(value.ownerUrl) ?? {};
+      facts.push({
+        url: value.ownerUrl,
+        types: owner.types,
+        kind: 'refresh',
+        changed: [value.field, ...Object.keys(evaluated)],
+        old: { ...owner.doc, [value.field]: value.old },
+        new: { ...owner.doc, ...evaluated, [value.field]: value.value },
+      });
+    }
+    if (facts.length > 0) {
+      await this.refresher!.changed(facts);
+    }
+    if (resumed.length > 0) {
+      // No index row moved, so nothing else tells a tab the field is due.
+      await this.#announceDue(run, [...new Set(resumed.map((r) => r.url))]);
+      await this.refresher!.due([...new Set(resumed.map((r) => r.rule.id))]);
     }
   }
 
