@@ -1,0 +1,695 @@
+// What makes filled values move.
+//
+// When a card changes, the owners whose rules read it are found and marked
+// due. A drain then runs each due owner's query against the index and stores
+// the values that moved. A stored value is itself a change to its owner card,
+// so the rules that read that field are matched in turn, lowest level first,
+// until nothing is due at once.
+//
+// Everything here runs one step at a time, in the order the changes arrived:
+// a refresh never reads while a mark for the same realm is being decided, so
+// a mark cannot be lost to a refresh that read just before it. That holds for
+// one process. Two processes refreshing one realm would need the watch to
+// record the generation of its last mark.
+
+import type { PatchRowsResult } from '../index-writer.ts';
+import type { Query } from '../query.ts';
+import type { CardResource } from '../resource-types.ts';
+import { get, same } from './kernel.ts';
+import type { Ctx, Doc, TransformRunner } from './kernel.ts';
+import {
+  filterNeedsOwner,
+  interested,
+  docOfCard,
+  ownerKey,
+  ownerOfKey,
+  reachedKeys,
+  reachesPage,
+  refreshQuery,
+  selected,
+  touches,
+  type ChangeFact,
+} from './match.ts';
+import type { ServerRule } from './rules.ts';
+import {
+  candidates,
+  currentGeneration,
+  markChangedRule,
+  markKeys,
+  markOwners,
+  markRule,
+  ownersWithout,
+  pendingWatches,
+  removeOwners,
+  rulesWatching,
+  settleWatches,
+  upsertOwners,
+  valuesFor,
+  watchStatus,
+  type FilledValue,
+  type RuleStatus,
+  type Run,
+  type Settled,
+  type WatchRow,
+} from './watches.ts';
+
+// How many owners' queries run at once.
+const QUERIES_AT_ONCE = 8;
+const MS_PER_DAY = 86_400_000;
+
+export interface RefreshHost {
+  realmURL: string;
+  run: Run;
+  // The realm's lowered rules, by id. Undefined when it has none to read.
+  rules(): Promise<Map<string, ServerRule> | undefined>;
+  // The realm's own search over its index.
+  search(query: Query): Promise<{ cards: CardResource[]; total: number }>;
+  storeFilled(
+    values: FilledValue[],
+  ): Promise<{ stored: FilledValue[]; result: PatchRowsResult }>;
+  transforms(): TransformRunner | undefined;
+  logError(message: string, error: unknown): void;
+}
+
+export interface RefreshCounters {
+  // Searches run for refreshes.
+  queries: number;
+  // Owner fields a refresh was run for, whether or not a search was needed.
+  refreshes: number;
+  // Commits that stored filled values.
+  valueCommits: number;
+  // Values stored because they moved.
+  stored: number;
+  // Refreshes that failed.
+  failed: number;
+  // Changes that passed the key test and woke an owner, and those left asleep
+  // by the filter or by the threshold.
+  woken: number;
+  byInterest: number;
+  byThreshold: number;
+}
+
+export interface LatticeStatus {
+  watches: number;
+  pending: number;
+  errored: number;
+  rules: Record<string, RuleStatus>;
+}
+
+interface DrainOptions {
+  // Rules whose due fields run in this drain whatever their lag: a period
+  // that has passed, or what a read asked for.
+  run?: Set<string>;
+  // For these rules, only this owner's field runs.
+  only?: Map<string, string>;
+}
+
+type Rules = Map<string, ServerRule>;
+
+export class Refresher {
+  counters: RefreshCounters = {
+    queries: 0,
+    refreshes: 0,
+    valueCommits: 0,
+    stored: 0,
+    failed: 0,
+    woken: 0,
+    byInterest: 0,
+    byThreshold: 0,
+  };
+  // Called as each refresh search starts, with the rule and the owner.
+  onQuery: ((ruleId: string, ownerUrl: string) => void) | undefined;
+  // Today as a day number. Replaceable so a test can move the date.
+  today: () => number = () => Math.floor(Date.now() / MS_PER_DAY);
+
+  #host: RefreshHost;
+  #queue: Promise<unknown> = Promise.resolve();
+  // What the watch rows were last reconciled against: every rule's id and
+  // fingerprint. When the rules differ from this, the rows are reconciled.
+  #reconciled: string | undefined;
+  #timers = new Map<string, ReturnType<typeof setTimeout>>();
+  // While a drain runs: the rules whose due fields it runs for every owner.
+  // A mark on one of them needs no timer, because this drain refreshes it.
+  #draining: Set<string> | undefined;
+  #working = new Set<Promise<unknown>>();
+
+  constructor(host: RefreshHost) {
+    this.#host = host;
+  }
+
+  // How many period timers are waiting to fire.
+  get timers(): number {
+    return this.#timers.size;
+  }
+
+  // Resolves once no step is running or queued. A period that has not passed
+  // yet is not waited for.
+  async settled(): Promise<void> {
+    while (this.#working.size > 0) {
+      await Promise.all([...this.#working]);
+    }
+  }
+
+  // Stops every timer. For a realm that is shutting down.
+  stop(): void {
+    for (let timer of this.#timers.values()) {
+      clearTimeout(timer);
+    }
+    this.#timers.clear();
+  }
+
+  // Runs `work` after everything queued before it. Never rejects the queue.
+  #enqueue<T>(work: () => Promise<T>): Promise<T> {
+    let run = this.#queue.then(work);
+    this.#queue = run.catch(() => undefined);
+    this.#working.add(run);
+    let done = () => this.#working.delete(run);
+    run.then(done, done);
+    return run;
+  }
+
+  // The rules that read cards, with the watch rows brought in line with them
+  // when the rules are new to this process or have changed.
+  async #rules(): Promise<Rules | undefined> {
+    let all = await this.#host.rules();
+    if (!all || all.size === 0) {
+      return undefined;
+    }
+    // A rule over a log is refreshed by appends, which this does not handle.
+    let rules: Rules = new Map(
+      [...all].filter(([, rule]) => rule.source === 'cards'),
+    );
+    if (rules.size === 0) {
+      return undefined;
+    }
+    let signature = [...rules.values()]
+      .map((rule) => `${rule.id}\n${rule.fingerprint}`)
+      .sort()
+      .join('\n');
+    if (signature !== this.#reconciled) {
+      await this.#reconcile(rules);
+      this.#reconciled = signature;
+    }
+    return rules;
+  }
+
+  // Brings the watch rows in line with the rules and the index: a watch
+  // computed under an older version of its rule is due again, and an indexed
+  // owner with no watch gets one. Two statements a rule, then one insert.
+  async #reconcile(rules: Rules): Promise<void> {
+    let { run, realmURL } = this.#host;
+    for (let rule of rules.values()) {
+      await markChangedRule(run, realmURL, rule);
+      let owners = await ownersWithout(
+        run,
+        realmURL,
+        rule.ownerType,
+        rule.field,
+      );
+      await upsertOwners(
+        run,
+        realmURL,
+        rule,
+        owners.map((owner) => ({
+          url: owner.url,
+          key: ownerKey(rule, owner.doc),
+        })),
+      );
+    }
+    // Whatever is due, from now or from before this process began, is given
+    // its timer. Fields that refresh at once run in the drain that follows.
+    for (let [id, status] of await watchStatus(run, realmURL)) {
+      let rule = rules.get(id);
+      if (rule && status.pending > 0) {
+        this.#marked(rules, rule);
+      }
+    }
+  }
+
+  // Reconciles the watch rows now, whether or not the rules changed, and runs
+  // what is due at once.
+  reconcile(): Promise<void> {
+    return this.#enqueue(async () => {
+      this.#reconciled = undefined;
+      let rules = await this.#rules();
+      if (rules) {
+        await this.#drain(rules, {});
+      }
+    });
+  }
+
+  // Takes the changes of one write: marks the owners they concern and runs
+  // what is due at once. `removed` are cards that no longer exist.
+  changed(facts: ChangeFact[], removed: string[] = []): Promise<void> {
+    return this.#enqueue(async () => {
+      let rules = await this.#rules();
+      if (!rules) {
+        return;
+      }
+      // Again, inside the queue: a refresh in flight when the card was
+      // deleted may have stored a value for it since.
+      await removeOwners(this.#host.run, removed);
+      await this.#owners(rules, facts);
+      await this.#match(rules, facts);
+      await this.#drain(rules, {});
+    });
+  }
+
+  // Brings an owner's fields up to date now, whatever their lag, after first
+  // bringing up every field they read, lowest level first. Returns the
+  // owner's filled values.
+  readFresh(
+    ownerUrl: string,
+    fields?: string[],
+  ): Promise<Record<string, unknown>> {
+    return this.#enqueue(async () => {
+      let { run, realmURL } = this.#host;
+      let rules = await this.#rules();
+      if (rules) {
+        let watching = new Set(await rulesWatching(run, ownerUrl));
+        let tops = [...rules.values()].filter(
+          (rule) =>
+            watching.has(rule.id) && (!fields || fields.includes(rule.field)),
+        );
+        let beneath = new Set<string>();
+        let walk = (rule: ServerRule) => {
+          for (let id of rule.reads) {
+            let lower = rules!.get(id);
+            if (lower && !beneath.has(id)) {
+              beneath.add(id);
+              walk(lower);
+            }
+          }
+        };
+        tops.forEach(walk);
+        let only = new Map<string, string>();
+        for (let rule of tops) {
+          if (!beneath.has(rule.id)) {
+            only.set(rule.id, ownerUrl);
+          }
+        }
+        await this.#drain(rules, {
+          run: new Set([...beneath, ...tops.map((rule) => rule.id)]),
+          only,
+        });
+      }
+      let values = (await valuesFor(run, realmURL, [ownerUrl])).get(ownerUrl);
+      return Object.fromEntries(
+        Object.entries(values ?? {}).filter(
+          ([field]) => !fields || fields.includes(field),
+        ),
+      );
+    });
+  }
+
+  async status(): Promise<LatticeStatus> {
+    let rules = await watchStatus(this.#host.run, this.#host.realmURL);
+    let total = { watches: 0, pending: 0, errored: 0 };
+    for (let status of rules.values()) {
+      total.watches += status.watches;
+      total.pending += status.pending;
+      total.errored += status.errored;
+    }
+    return { ...total, rules: Object.fromEntries(rules) };
+  }
+
+  // -- owners ---------------------------------------------------------------
+
+  // A card of a type that has rules owns a watch for each. It gets them when
+  // it is first indexed, and a change to a field its key or its transform
+  // reads moves the key and makes the field due.
+  async #owners(rules: Rules, facts: ChangeFact[]): Promise<void> {
+    for (let rule of rules.values()) {
+      let reads = new Set(
+        [...rule.ownerPaths, ...rule.ownerReads].map((p) => p.split('.')[0]),
+      );
+      let owners = facts
+        .filter(
+          (fact) =>
+            fact.new &&
+            fact.types.includes(rule.ownerType) &&
+            (fact.kind === 'create' ||
+              (fact.kind === 'update' &&
+                fact.changed.some((name) => reads.has(name)))),
+        )
+        .map((fact) => ({ url: fact.url, key: ownerKey(rule, fact.new) }));
+      if (
+        (await upsertOwners(
+          this.#host.run,
+          this.#host.realmURL,
+          rule,
+          owners,
+        )) > 0
+      ) {
+        this.#marked(rules, rule);
+      }
+    }
+  }
+
+  // -- matching -------------------------------------------------------------
+
+  // Marks the owners each change concerns: by key, then by interest, then by
+  // threshold. One statement a rule, or a read and a write for a rule whose
+  // test needs each owner's own values.
+  async #match(rules: Rules, facts: ChangeFact[]): Promise<void> {
+    let { run, realmURL } = this.#host;
+    let today = this.today();
+    for (let rule of rules.values()) {
+      let hits = facts.filter(
+        (fact) => fact.types.includes(rule.queriedType!) && touches(rule, fact),
+      );
+      if (hits.length === 0) {
+        continue;
+      }
+      let keyed = rule.joinKeys.length > 0;
+      let perOwner =
+        (rule.limit !== undefined && !!rule.sort) ||
+        (!!rule.filter && !rule.usesToday && filterNeedsOwner(rule));
+      let keysOf = (fact: ChangeFact) => [
+        ...new Set([
+          ...reachedKeys(rule, fact.old),
+          ...reachedKeys(rule, fact.new),
+        ]),
+      ];
+      let marked = 0;
+
+      if (!perOwner) {
+        if (!keyed) {
+          // The filter binds nothing of the owner, so one test stands for
+          // every owner.
+          let wake = hits.some((fact) => interested(rule, {}, fact, today));
+          this.counters[wake ? 'woken' : 'byInterest'] += hits.length;
+          if (wake) {
+            marked = await markRule(run, realmURL, rule.id);
+          }
+        } else {
+          let keys = new Set<string>();
+          for (let fact of hits) {
+            for (let key of keysOf(fact)) {
+              if (interested(rule, ownerOfKey(rule, key), fact, today)) {
+                keys.add(key);
+                this.counters.woken++;
+              } else {
+                this.counters.byInterest++;
+              }
+            }
+          }
+          marked = await markKeys(run, realmURL, rule.id, [...keys]);
+        }
+      } else {
+        let byFact = hits.map((fact) => ({
+          fact,
+          keys: keyed ? new Set(keysOf(fact)) : undefined,
+        }));
+        let watches = await candidates(
+          run,
+          realmURL,
+          rule.id,
+          keyed ? [...new Set(byFact.flatMap((f) => [...f.keys!]))] : undefined,
+        );
+        let wake: string[] = [];
+        for (let watch of watches) {
+          let woken = false;
+          for (let { fact, keys } of byFact) {
+            if (keys && !keys.has(watch.keyValue ?? '')) {
+              continue;
+            }
+            // An owner whose row cannot be read is woken, as the kernel
+            // wakes one it cannot test.
+            if (!watch.ownerDoc) {
+              woken = true;
+            } else if (!interested(rule, watch.ownerDoc, fact, today)) {
+              this.counters.byInterest++;
+            } else if (!reachesPage(rule, watch, fact)) {
+              this.counters.byThreshold++;
+            } else {
+              woken = true;
+            }
+            if (woken) {
+              this.counters.woken++;
+              break;
+            }
+          }
+          if (woken) {
+            wake.push(watch.ownerUrl);
+          }
+        }
+        marked = await markOwners(run, realmURL, rule.id, wake);
+      }
+      if (marked > 0) {
+        this.#marked(rules, rule);
+      }
+    }
+  }
+
+  // A rule has fields newly due. One that refreshes at once runs in the drain
+  // that follows. One with a period is given its timer. A downstream field is
+  // not refreshed for its own sake: it makes each rule that reads it due to
+  // pull it, by that reader's lag.
+  #marked(rules: Rules, rule: ServerRule, seen = new Set<string>()): void {
+    if (seen.has(rule.id)) {
+      return;
+    }
+    seen.add(rule.id);
+    if (rule.lag.kind === 'period') {
+      this.#timer(rule.id, rule.lag.ms);
+    } else if (rule.lag.kind === 'downstream') {
+      for (let reader of rules.values()) {
+        if (reader.reads.includes(rule.id)) {
+          this.#marked(rules, reader, seen);
+        }
+      }
+    }
+  }
+
+  // One timer a rule: the first mark starts it and every mark until it fires
+  // rides it, so a burst is one refresh and its last change is in it.
+  #timer(ruleId: string, ms: number): void {
+    if (this.#timers.has(ruleId) || this.#draining?.has(ruleId)) {
+      return;
+    }
+    let timer = setTimeout(() => {
+      this.#timers.delete(ruleId);
+      this.#enqueue(async () => {
+        let rules = await this.#rules();
+        if (rules) {
+          await this.#drain(rules, { run: new Set([ruleId]) });
+        }
+      }).catch((error: unknown) =>
+        this.#host.logError(
+          `Lattice could not refresh ${ruleId} in ${this.#host.realmURL} when its period passed`,
+          error,
+        ),
+      );
+    }, ms);
+    timer.unref?.();
+    this.#timers.set(ruleId, timer);
+  }
+
+  // -- refresh --------------------------------------------------------------
+
+  // Runs everything that is due, lowest level first, each field once. The
+  // values one level produces are stored in one commit, and then matched as
+  // changes, which is what makes the level above due.
+  async #drain(rules: Rules, options: DrainOptions): Promise<void> {
+    // The rules whose due fields run here: those that refresh at once, those
+    // asked for, and each downstream rule that one of them reads.
+    let active = new Set<string>(options.run ?? []);
+    for (let rule of rules.values()) {
+      if (rule.lag.kind === 'zero') {
+        active.add(rule.id);
+      }
+    }
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (let reader of rules.values()) {
+        if (!active.has(reader.id)) {
+          continue;
+        }
+        for (let id of reader.reads) {
+          if (rules.get(id)?.lag.kind === 'downstream' && !active.has(id)) {
+            active.add(id);
+            grew = true;
+          }
+        }
+      }
+    }
+
+    this.#draining = new Set(
+      [...active].filter((ruleId) => !options.only?.has(ruleId)),
+    );
+    try {
+      await this.#rounds(rules, active, options);
+    } finally {
+      this.#draining = undefined;
+    }
+  }
+
+  async #rounds(
+    rules: Rules,
+    active: Set<string>,
+    options: DrainOptions,
+  ): Promise<void> {
+    let { run, realmURL } = this.#host;
+    let done = new Set<string>();
+    let id = (watch: WatchRow) => `${watch.ownerUrl}\n${watch.field}`;
+    // Each round runs one level, and a level's values can only make higher
+    // levels due, so the rounds are bounded by the number of levels.
+    for (let round = 0; round <= rules.size; round++) {
+      let due = (await pendingWatches(run, realmURL, [...active])).filter(
+        (watch) => {
+          let rule = rules.get(watch.ruleId);
+          let only = options.only?.get(watch.ruleId);
+          return (
+            rule !== undefined &&
+            rule.field === watch.field &&
+            !done.has(id(watch)) &&
+            (only === undefined || only === watch.ownerUrl)
+          );
+        },
+      );
+      if (due.length === 0) {
+        return;
+      }
+      let level = Math.min(...due.map((w) => rules.get(w.ruleId)!.level));
+      let batch = due.filter((w) => rules.get(w.ruleId)!.level === level);
+      let generation = await currentGeneration(run, realmURL);
+
+      let values: FilledValue[] = [];
+      let settled: Settled[] = [];
+      let moved = new Map<string, { watch: WatchRow; value: unknown }>();
+      await inBatches(batch, QUERIES_AT_ONCE, async (watch) => {
+        done.add(id(watch));
+        let rule = rules.get(watch.ruleId)!;
+        // An owner with no readable row is left due. It is picked up when
+        // its row is.
+        if (!watch.ownerDoc) {
+          return;
+        }
+        this.counters.refreshes++;
+        try {
+          let { value, threshold } = await this.#evaluate(rule, watch);
+          if (watch.computed && same(watch.value, value)) {
+            settled.push({
+              ownerUrl: watch.ownerUrl,
+              field: watch.field,
+              clear: true,
+              generation,
+              threshold,
+              error: null,
+            });
+          } else {
+            values.push({
+              ownerUrl: watch.ownerUrl,
+              field: watch.field,
+              ruleId: rule.id,
+              fingerprint: rule.fingerprint,
+              keyValue: watch.keyValue,
+              value,
+              computedGeneration: generation,
+              threshold,
+            });
+            moved.set(id(watch), { watch, value });
+          }
+        } catch (error) {
+          this.counters.failed++;
+          settled.push({
+            ownerUrl: watch.ownerUrl,
+            field: watch.field,
+            clear: false,
+            generation: null,
+            threshold: null,
+            error: { message: String((error as Error)?.message ?? error) },
+          });
+        }
+      });
+
+      let facts: ChangeFact[] = [];
+      if (values.length > 0) {
+        let { stored } = await this.#host.storeFilled(values);
+        this.counters.valueCommits++;
+        this.counters.stored += stored.length;
+        for (let value of stored) {
+          let { watch } = moved.get(`${value.ownerUrl}\n${value.field}`)!;
+          facts.push({
+            url: watch.ownerUrl,
+            types: watch.ownerTypes,
+            kind: 'refresh',
+            changed: [watch.field],
+            old: { ...watch.ownerDoc, [watch.field]: watch.value },
+            new: { ...watch.ownerDoc, [watch.field]: value.value ?? null },
+          });
+        }
+      }
+      await settleWatches(run, settled);
+      if (facts.length > 0) {
+        await this.#match(rules, facts);
+      }
+    }
+  }
+
+  // What a rule gives for one owner, read from the index as it is now.
+  async #evaluate(
+    rule: ServerRule,
+    watch: WatchRow,
+  ): Promise<{
+    value: unknown;
+    threshold: { score: unknown; members: number } | null;
+  }> {
+    let owner = watch.ownerDoc as Doc;
+    if (rule.ownerPaths.some((path) => get(owner, path) == null)) {
+      return { value: null, threshold: null };
+    }
+    let runner = this.#host.transforms();
+    if (rule.transform !== undefined && !runner) {
+      throw new Error(
+        'the rule has a transform and this realm has nothing to run transforms with',
+      );
+    }
+    let today = this.today();
+    this.counters.queries++;
+    this.onQuery?.(rule.id, watch.ownerUrl);
+    let { cards, total } = await this.#host.search(
+      refreshQuery(rule, owner, today),
+    );
+    let docs = cards.map(docOfCard);
+    let threshold =
+      rule.limit !== undefined && rule.sort
+        ? {
+            score: docs.length
+              ? (get(docs[docs.length - 1], rule.sort.by) ?? null)
+              : null,
+            members: docs.length,
+          }
+        : null;
+    if (rule.transform === undefined) {
+      return {
+        value: rule.limit === undefined ? total : docs.length,
+        threshold,
+      };
+    }
+    let ctx: Ctx = {
+      today: () => today,
+      // Reading a linked card from a transform comes with the transform
+      // runner that knows how to load one.
+      link: () => undefined,
+    };
+    let value = await runner!(rule.transform, selected(rule, docs), owner, ctx);
+    return { value: value ?? null, threshold };
+  }
+}
+
+async function inBatches<T>(
+  items: T[],
+  atOnce: number,
+  work: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(atOnce, items.length) }, async () => {
+      while (next < items.length) {
+        await work(items[next++]);
+      }
+    }),
+  );
+}

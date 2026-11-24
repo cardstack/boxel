@@ -83,10 +83,20 @@ export function definitions(realmURL: string) {
   return { cards, byName: { Person: person, Thing: thing } as const };
 }
 
-export function lookupFor(realmURL: string): DefinitionLookup {
-  let { cards, byName } = definitions(realmURL);
+// The card types a stack knows and the files its realm starts with. Given
+// none, a stack has the `Thing` and `Person` types above.
+export interface World {
+  byName: Record<string, Definition>;
+  fileSystem: Record<string, unknown>;
+}
+
+export function lookupFor(
+  realmURL: string,
+  byName: Record<string, Definition> = definitions(realmURL).byName,
+): DefinitionLookup {
+  let { cards } = definitions(realmURL);
   let find = (ref: ResolvedCodeRef) =>
-    (byName as Record<string, Definition>)[ref.name];
+    ref.module.replace(/\.gts$/, '') === cards ? byName[ref.name] : undefined;
   const lookup = {
     async lookupDefinition(ref: ResolvedCodeRef) {
       let found = find(ref);
@@ -118,6 +128,10 @@ export function lookupFor(realmURL: string): DefinitionLookup {
     async clearRealmDefinitions() {},
     async clearAllDefinitions() {},
     registerRealm() {},
+    // The definitions never change, so the realm keeps the rules it read.
+    definitionGeneration() {
+      return 0;
+    },
     async getCachedDefinitions() {
       return undefined;
     },
@@ -276,6 +290,7 @@ export function setupStack(
   hooks: NestedHooks,
   realmURL: string,
   lattice: boolean,
+  world?: World,
 ): Stack {
   let stack = {
     realmURL,
@@ -310,23 +325,71 @@ export function setupStack(
         dbAdapter: adapter,
         withWorker: true,
         prerenderer: standInPrerenderer(realmURL, stack.hold),
-        definitionLookup: lookupFor(realmURL),
+        definitionLookup: lookupFor(realmURL, world?.byName),
         fileSystem: {
           'realm.json': realmConfigCardJSON({
             name: 'Lattice row patch',
             config: lattice ? { lattice: true } : {},
           }),
-          'cards.gts': `export class Thing {} export class Person {}`,
-          'Person/1.json': person('Ada'),
-          'Person/2.json': person('Grace'),
-          ...Object.fromEntries(
-            Array.from({ length: 21 }, (_, n) => [`Thing/${n}.json`, thing(n)]),
-          ),
+          ...(world
+            ? {
+                'cards.gts': Object.keys(world.byName)
+                  .map((name) => `export class ${name} {}`)
+                  .join(' '),
+                ...world.fileSystem,
+              }
+            : {
+                'cards.gts': `export class Thing {} export class Person {}`,
+                'Person/1.json': person('Ada'),
+                'Person/2.json': person('Grace'),
+                ...Object.fromEntries(
+                  Array.from({ length: 21 }, (_, n) => [
+                    `Thing/${n}.json`,
+                    thing(n),
+                  ]),
+                ),
+              }),
         },
       }));
       await bounded(stack.realm.start(), 'the realm to start');
+      // The realm reads its rules from the definitions its modules were
+      // cached with. No module is rendered here, so the types that declare
+      // rules are put there directly.
+      let declaring = Object.entries(world?.byName ?? {}).filter(
+        ([, definition]) => definition.latticeRules !== undefined,
+      );
+      if (declaring.length > 0) {
+        let cards = `${realmURL}cards`;
+        await adapter.execute(
+          `INSERT INTO modules (url, cache_scope, auth_user_id, resolved_realm_url, definitions, deps, created_at)
+           VALUES ($1, 'public', '', $2, $3::jsonb, '[]'::jsonb, $4)`,
+          {
+            bind: [
+              `${cards}.gts`,
+              realmURL,
+              JSON.stringify(
+                Object.fromEntries(
+                  declaring.map(([name, definition]) => [
+                    `${cards}/${name}`,
+                    {
+                      type: 'definition',
+                      moduleURL: cards,
+                      types: [],
+                      definition,
+                    },
+                  ]),
+                ),
+              ),
+              Date.now(),
+            ],
+          },
+        );
+      }
     },
     after: async () => {
+      // A period that has not passed would otherwise fire into a database
+      // that is gone.
+      stack.realm?.lattice.refresher?.stop();
       IndexWriter.prototype.patchRows = original;
     },
   });
@@ -365,7 +428,7 @@ export async function save(
     attributes?: Record<string, unknown>;
     relationships?: Record<string, unknown>;
   },
-  opts: { waitForIndex?: boolean } = {},
+  opts: { waitForIndex?: boolean; type?: string } = {},
 ): Promise<void> {
   let response = await bounded(
     stack.realm.handle(
@@ -381,7 +444,10 @@ export async function save(
             type: 'card',
             ...resource,
             meta: {
-              adoptsFrom: { module: rri('../cards'), name: 'Thing' },
+              adoptsFrom: {
+                module: rri('../cards'),
+                name: opts.type ?? 'Thing',
+              },
             },
           },
         }),

@@ -32,6 +32,9 @@ export interface FilledValue {
   value: unknown;
   // The realm generation the value was computed at.
   computedGeneration: number;
+  // For a rule with a sort and a limit: where the page this value was read
+  // from ended. Left out, the stored one is cleared.
+  threshold?: { score: unknown; members: number } | null;
 }
 
 // Records the values, and clears what marked their fields as due. A field
@@ -48,11 +51,11 @@ export async function storeValues(
   let stored = (await run([
     `INSERT INTO lattice_watches
        (realm_url, owner_url, field, rule_id, fingerprint, key_value, value,
-        computed_generation, pending_since, last_run_at, last_error)
+        computed_generation, pending_since, last_run_at, last_error, threshold)
      SELECT`,
     param(realmURL),
     `, v.owner_url, v.field, v.rule_id, v.fingerprint, v.key_value, v.value,
-        v.computed_generation, NULL, now(), NULL
+        v.computed_generation, NULL, now(), NULL, v.threshold
        FROM jsonb_to_recordset(`,
     param(
       JSON.stringify(
@@ -64,11 +67,13 @@ export async function storeValues(
           key_value: v.keyValue,
           value: v.value ?? null,
           computed_generation: v.computedGeneration,
+          threshold: v.threshold ?? null,
         })),
       ),
     ),
     `::jsonb) AS v(owner_url text, field text, rule_id text, fingerprint text,
-                   key_value text, value jsonb, computed_generation bigint)
+                   key_value text, value jsonb, computed_generation bigint,
+                   threshold jsonb)
      ON CONFLICT (owner_url, field) DO UPDATE
         SET realm_url = EXCLUDED.realm_url,
             rule_id = EXCLUDED.rule_id,
@@ -78,7 +83,8 @@ export async function storeValues(
             computed_generation = EXCLUDED.computed_generation,
             pending_since = NULL,
             last_run_at = EXCLUDED.last_run_at,
-            last_error = NULL
+            last_error = NULL,
+            threshold = EXCLUDED.threshold
       WHERE lattice_watches.computed_generation IS NULL
          OR lattice_watches.computed_generation <= EXCLUDED.computed_generation
      RETURNING owner_url, field`,
@@ -206,4 +212,411 @@ export async function overlayStagedRows(
     `RETURNING p.url`,
   ] as Expression);
   return rows.length;
+}
+
+// ---------------------------------------------------------------------------
+// The watch rows themselves: one per owner card and rule. A watch holds the
+// owner's key for the rule, which is what a changed card is matched against,
+// and `pending_since`, which says the field is due a refresh.
+
+const urlList = (urls: string[]): Expression => [
+  `(SELECT jsonb_array_elements_text(`,
+  param(JSON.stringify(urls)),
+  `::jsonb))`,
+];
+
+const liveOwner = `i.url = w.owner_url AND i.realm_url = w.realm_url
+   AND i.type = 'instance' AND i.is_deleted IS NOT TRUE
+   AND i.has_error IS NOT TRUE`;
+
+export interface OwnerKey {
+  url: string;
+  key: string | null;
+}
+
+// Gives each owner a watch for the rule, or moves the watch it has to the
+// owner's new key, and marks it due either way. A moved key no longer
+// describes the page the threshold was taken from, so that goes.
+export async function upsertOwners(
+  run: Run,
+  realmURL: string,
+  rule: { id: string; field: string; fingerprint: string },
+  owners: OwnerKey[],
+): Promise<number> {
+  if (owners.length === 0) {
+    return 0;
+  }
+  let rows = await run([
+    `INSERT INTO lattice_watches
+       (realm_url, owner_url, field, rule_id, fingerprint, key_value,
+        pending_since)
+     SELECT`,
+    param(realmURL),
+    `, o.url,`,
+    param(rule.field),
+    `,`,
+    param(rule.id),
+    `,`,
+    param(rule.fingerprint),
+    `, o.key, now()
+       FROM jsonb_to_recordset(`,
+    param(JSON.stringify(owners)),
+    `::jsonb) AS o(url text, key text)
+     ON CONFLICT (owner_url, field) DO UPDATE
+        SET realm_url = EXCLUDED.realm_url,
+            rule_id = EXCLUDED.rule_id,
+            fingerprint = EXCLUDED.fingerprint,
+            key_value = EXCLUDED.key_value,
+            pending_since = COALESCE(lattice_watches.pending_since, now()),
+            threshold = NULL
+     RETURNING owner_url`,
+  ] as Expression);
+  return rows.length;
+}
+
+const mark = `UPDATE lattice_watches w
+                 SET pending_since = COALESCE(w.pending_since, now())`;
+
+// Marks the owners of a rule whose key is one of these. Returns how many.
+export async function markKeys(
+  run: Run,
+  realmURL: string,
+  ruleId: string,
+  keys: string[],
+): Promise<number> {
+  if (keys.length === 0) {
+    return 0;
+  }
+  let rows = await run([
+    mark,
+    `WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(ruleId),
+    `AND w.key_value IN`,
+    ...urlList(keys),
+    `RETURNING 1 AS marked`,
+  ] as Expression);
+  return rows.length;
+}
+
+// Marks every owner of a rule.
+export async function markRule(
+  run: Run,
+  realmURL: string,
+  ruleId: string,
+): Promise<number> {
+  let rows = await run([
+    mark,
+    `WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(ruleId),
+    `RETURNING 1 AS marked`,
+  ] as Expression);
+  return rows.length;
+}
+
+// Marks the named owners of a rule.
+export async function markOwners(
+  run: Run,
+  realmURL: string,
+  ruleId: string,
+  ownerUrls: string[],
+): Promise<number> {
+  if (ownerUrls.length === 0) {
+    return 0;
+  }
+  let rows = await run([
+    mark,
+    `WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(ruleId),
+    `AND w.owner_url IN`,
+    ...urlList(ownerUrls),
+    `RETURNING 1 AS marked`,
+  ] as Expression);
+  return rows.length;
+}
+
+export interface WatchRow {
+  ownerUrl: string;
+  field: string;
+  ruleId: string;
+  keyValue: string | null;
+  value: unknown;
+  computed: boolean;
+  pending: boolean;
+  threshold: { score: unknown; members: number } | null;
+  // The owner's index row. Null when it has none that can be read: not
+  // indexed yet, or its last pass failed.
+  ownerDoc: Record<string, any> | null;
+  ownerTypes: string[];
+}
+
+const watchColumns = `w.owner_url, w.field, w.rule_id, w.key_value, w.value,
+   w.computed_generation IS NOT NULL AS computed,
+   w.pending_since IS NOT NULL AS pending, w.threshold,
+   i.search_doc AS owner_doc, i.types AS owner_types`;
+
+function watchRow(row: Record<string, any>): WatchRow {
+  return {
+    ownerUrl: row.owner_url,
+    field: row.field,
+    ruleId: row.rule_id,
+    keyValue: row.key_value ?? null,
+    value: row.value ?? null,
+    computed: Boolean(row.computed),
+    pending: Boolean(row.pending),
+    threshold: row.threshold ?? null,
+    ownerDoc: row.owner_doc ?? null,
+    ownerTypes: row.owner_types ?? [],
+  };
+}
+
+// The owners of a rule a change could concern, with what deciding needs:
+// every owner, or the ones whose key is among `keys`.
+export async function candidates(
+  run: Run,
+  realmURL: string,
+  ruleId: string,
+  keys: string[] | undefined,
+): Promise<WatchRow[]> {
+  if (keys && keys.length === 0) {
+    return [];
+  }
+  let rows = await run([
+    `SELECT ${watchColumns}
+       FROM lattice_watches w
+       LEFT JOIN boxel_index i ON ${liveOwner}
+      WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(ruleId),
+    ...(keys ? [`AND w.key_value IN`, ...urlList(keys)] : []),
+  ] as Expression);
+  return rows.map(watchRow);
+}
+
+// The watches of these rules that are due, with their owners' index rows.
+export async function pendingWatches(
+  run: Run,
+  realmURL: string,
+  ruleIds: string[],
+): Promise<WatchRow[]> {
+  if (ruleIds.length === 0) {
+    return [];
+  }
+  let rows = await run([
+    `SELECT ${watchColumns}
+       FROM lattice_watches w
+       LEFT JOIN boxel_index i ON ${liveOwner}
+      WHERE w.pending_since IS NOT NULL AND w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id IN`,
+    ...urlList(ruleIds),
+    `ORDER BY w.owner_url, w.field`,
+  ] as Expression);
+  return rows.map(watchRow);
+}
+
+export interface Settled {
+  ownerUrl: string;
+  field: string;
+  // The refresh left the field current, so it is no longer due.
+  clear: boolean;
+  generation: number | null;
+  threshold: { score: unknown; members: number } | null;
+  error: unknown;
+}
+
+// Records refreshes that stored no value: one that found the value it already
+// had, and one that failed. A failure keeps the value and stays due.
+export async function settleWatches(
+  run: Run,
+  settled: Settled[],
+): Promise<void> {
+  if (settled.length === 0) {
+    return;
+  }
+  await run([
+    `UPDATE lattice_watches w
+        SET last_run_at = now(),
+            last_error = s.error,
+            threshold = s.threshold,
+            pending_since =
+              CASE WHEN s.clear THEN NULL ELSE w.pending_since END,
+            computed_generation = CASE
+              WHEN s.clear AND s.generation IS NOT NULL
+              THEN GREATEST(COALESCE(w.computed_generation, 0), s.generation)
+              ELSE w.computed_generation
+            END
+       FROM jsonb_to_recordset(`,
+    param(
+      JSON.stringify(
+        settled.map((s) => ({
+          owner_url: s.ownerUrl,
+          field: s.field,
+          clear: s.clear,
+          generation: s.generation,
+          threshold: s.threshold,
+          error: s.error ?? null,
+        })),
+      ),
+    ),
+    `::jsonb) AS s(owner_url text, field text, clear boolean,
+                   generation bigint, threshold jsonb, error jsonb)
+      WHERE w.owner_url = s.owner_url AND w.field = s.field`,
+  ] as Expression);
+}
+
+// A watch computed under another version of its rule is due again, and the
+// page its threshold describes is not this rule's.
+export async function markChangedRule(
+  run: Run,
+  realmURL: string,
+  rule: { id: string; fingerprint: string },
+): Promise<number> {
+  let rows = await run([
+    `UPDATE lattice_watches w
+        SET fingerprint =`,
+    param(rule.fingerprint),
+    `, pending_since = COALESCE(w.pending_since, now()), threshold = NULL
+      WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(rule.id),
+    `AND w.fingerprint <>`,
+    param(rule.fingerprint),
+    `RETURNING 1 AS marked`,
+  ] as Expression);
+  return rows.length;
+}
+
+// The indexed cards of a type that have no watch for a field yet.
+export async function ownersWithout(
+  run: Run,
+  realmURL: string,
+  ownerType: string,
+  field: string,
+): Promise<{ url: string; doc: Record<string, any> }[]> {
+  let rows = await run([
+    `SELECT i.url, i.search_doc AS doc
+       FROM boxel_index i
+      WHERE i.type = 'instance' AND i.is_deleted IS NOT TRUE
+        AND i.has_error IS NOT TRUE AND i.realm_url =`,
+    param(realmURL),
+    `AND COALESCE(i.types, '[]'::jsonb) @>`,
+    param(JSON.stringify([ownerType])),
+    `::jsonb
+        AND NOT EXISTS (
+          SELECT 1 FROM lattice_watches w
+           WHERE w.owner_url = i.url AND w.field =`,
+    param(field),
+    `)`,
+  ] as Expression);
+  return rows.map((row) => ({
+    url: row.url as string,
+    doc: (row.doc as Record<string, any>) ?? {},
+  }));
+}
+
+export interface IndexedCard {
+  url: string;
+  types: string[];
+  doc: Record<string, any>;
+}
+
+// The live, readable index rows of these cards.
+export async function indexedCards(
+  run: Run,
+  realmURL: string,
+  urls: string[],
+): Promise<Map<string, IndexedCard>> {
+  let found = new Map<string, IndexedCard>();
+  if (urls.length === 0) {
+    return found;
+  }
+  let rows = await run([
+    `SELECT i.url, i.types, i.search_doc AS doc
+       FROM boxel_index i
+      WHERE i.type = 'instance' AND i.is_deleted IS NOT TRUE
+        AND i.has_error IS NOT TRUE AND i.realm_url =`,
+    param(realmURL),
+    `AND i.url IN`,
+    ...urlList(urls),
+  ] as Expression);
+  for (let row of rows) {
+    found.set(row.url as string, {
+      url: row.url as string,
+      types: (row.types as string[]) ?? [],
+      doc: (row.doc as Record<string, any>) ?? {},
+    });
+  }
+  return found;
+}
+
+export async function currentGeneration(
+  run: Run,
+  realmURL: string,
+): Promise<number> {
+  let [row] = await run([
+    `SELECT current_generation::int AS generation FROM realm_generations
+      WHERE realm_url =`,
+    param(realmURL),
+  ] as Expression);
+  return Number(row?.generation ?? 0);
+}
+
+export interface RuleStatus {
+  watches: number;
+  pending: number;
+  errored: number;
+  // When the rule's longest-waiting field was marked, in milliseconds since
+  // the epoch. Null when none is due.
+  oldestPending: number | null;
+}
+
+// How many watches each rule has, how many are due and how many last failed.
+export async function watchStatus(
+  run: Run,
+  realmURL: string,
+): Promise<Map<string, RuleStatus>> {
+  let rows = await run([
+    `SELECT w.rule_id,
+            COUNT(*)::int AS watches,
+            COUNT(w.pending_since)::int AS pending,
+            COUNT(w.last_error)::int AS errored,
+            (EXTRACT(EPOCH FROM MIN(w.pending_since)) * 1000)::float8
+              AS oldest_pending
+       FROM lattice_watches w
+      WHERE w.realm_url =`,
+    param(realmURL),
+    `GROUP BY w.rule_id`,
+  ] as Expression);
+  return new Map(
+    rows.map((row) => [
+      row.rule_id as string,
+      {
+        watches: Number(row.watches),
+        pending: Number(row.pending),
+        errored: Number(row.errored),
+        oldestPending:
+          row.oldest_pending == null ? null : Number(row.oldest_pending),
+      },
+    ]),
+  );
+}
+
+// The rules an owner has watches for.
+export async function rulesWatching(
+  run: Run,
+  ownerUrl: string,
+): Promise<string[]> {
+  let rows = await run([
+    `SELECT w.rule_id FROM lattice_watches w WHERE w.owner_url =`,
+    param(ownerUrl),
+  ] as Expression);
+  return rows.map((row) => row.rule_id as string);
 }

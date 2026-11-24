@@ -669,6 +669,7 @@ import { Lattice, WriteCapture } from './lattice/write.ts';
 import { runOn } from './lattice/watches.ts';
 import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
+import { IndexQueryEngine } from './index-query-engine.ts';
 import type { InstanceOrError } from './index-query-engine.ts';
 import {
   REALM_IGNORE_FILES,
@@ -22255,6 +22256,16 @@ export class Realm {
           opts,
         ),
       run: this.#dbAdapter.kind === 'pg' ? runOn(this.#dbAdapter) : undefined,
+      rules: async () => (await this.latticeRules())?.rules,
+      search: async (query) => {
+        let { cards, meta } = await new IndexQueryEngine(
+          this.#dbAdapter,
+          this.#definitionLookup,
+          this.#virtualNetwork,
+        ).searchCards(new URL(this.url), query);
+        return { cards, total: meta.page.total };
+      },
+      indexing: () => this.incrementalIndexing(),
       broadcast: () => this.clearRealmIndexCachesAndBroadcast(),
       logError: (message, error) =>
         this.#log.error(`${message}: ${stringifyErrorForLog(error)}`),

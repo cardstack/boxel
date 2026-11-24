@@ -16,7 +16,12 @@ import type {
   PatchRowsResult,
   RowPatch,
 } from '../index-writer.ts';
-import { resolveRuleType, ruleTypeRef } from './rules.ts';
+import type { Query } from '../query.ts';
+import type { CardResource } from '../resource-types.ts';
+import type { Doc, TransformRunner } from './kernel.ts';
+import { fieldsRulesRead, type ChangeFact } from './match.ts';
+import { Refresher, type LatticeStatus } from './refresh.ts';
+import { resolveRuleType, ruleTypeRef, type ServerRule } from './rules.ts';
 import {
   relationshipName,
   storedValues,
@@ -24,6 +29,7 @@ import {
   type ChangedFields,
 } from './stored-values.ts';
 import {
+  indexedCards,
   removeOwners,
   storeValues,
   type FilledValue,
@@ -43,6 +49,9 @@ export interface WrittenCard {
   changed: ChangedFields;
   // The fields of the document the write left. Empty for a delete.
   fields: CardFields;
+  // The fields of the document the write replaced or removed. Absent for a
+  // create.
+  before?: CardFields;
   // The content hash and modification time of the file the write left.
   contentHash?: string;
   lastModified?: number;
@@ -141,6 +150,7 @@ export class WriteCapture {
       type: resolveRuleType(next.meta?.adoptsFrom, args.url),
       changed,
       fields: fieldsOf(next),
+      ...(stored ? { before: fieldsOf(stored) } : {}),
       contentHash: args.contentHash,
     });
   }
@@ -161,6 +171,7 @@ export class WriteCapture {
       type: resolveRuleType(stored.meta?.adoptsFrom, args.url),
       changed: changedFields(stored, undefined),
       fields: {},
+      before: fieldsOf(stored),
     });
   }
 
@@ -225,17 +236,105 @@ export interface LatticeHost {
   // Tells this replica and the others that index rows moved.
   broadcast(): Promise<void>;
   logError(message: string, error: unknown): void;
+  // The realm's lowered rules, by id. Without this, or with no rules, a
+  // write patches its rows and nothing is refreshed.
+  rules?(): Promise<Map<string, ServerRule> | undefined>;
+  // The realm's own search over its index, which a refresh reads through.
+  search?(query: Query): Promise<{ cards: CardResource[]; total: number }>;
+  // Resolves when the index passes now queued or running have landed.
+  // Undefined when there are none.
+  indexing?(): Promise<void> | undefined;
+}
+
+// A change whose effect the index does not show yet, held until the card's
+// index pass has landed.
+interface Parked {
+  url: string;
+  kind: 'create' | 'update' | 'delete';
+  types: string[];
+  changed: string[];
+  old?: Doc;
 }
 
 export class Lattice {
   #host: LatticeHost;
   #settling = new Set<Promise<WriteOutcome | undefined>>();
-  // Called with each write's outcome. Nothing in the realm consumes an
-  // outcome yet.
+  // Changes waiting for their cards' index passes.
+  #awaitingIndex = new Set<Promise<void>>();
+  #refresher: Refresher | undefined;
+  // Called with each write's outcome, once its rows are patched and the
+  // fields that refresh at once are current.
   observer: ((outcome: WriteOutcome) => void) | undefined;
+  // Runs a rule's transform. Until one is given, a rule with a transform
+  // fails its refresh and keeps the value it had.
+  transforms: TransformRunner | undefined;
 
   constructor(host: LatticeHost) {
     this.#host = host;
+  }
+
+  // What refreshes filled values, or undefined where the realm cannot: no
+  // table for the values, or no search to read through.
+  get refresher(): Refresher | undefined {
+    let { run, rules, search } = this.#host;
+    if (!run || !rules || !search) {
+      return undefined;
+    }
+    return (this.#refresher ??= new Refresher({
+      realmURL: this.#host.realmURL,
+      run,
+      rules: () => rules.call(this.#host),
+      search: (query) => search.call(this.#host, query),
+      storeFilled: (values) => this.storeFilled(values),
+      transforms: () => this.transforms,
+      logError: (message, error) => this.#host.logError(message, error),
+    }));
+  }
+
+  // Gives every indexed owner its watches and runs what is due at once. A
+  // write does this on its own the first time; this is for a realm that
+  // wants its fields filled before anything is written.
+  async reconcile(): Promise<void> {
+    await this.refresher?.reconcile();
+  }
+
+  // Brings an owner's fields up to date now, whatever their lag, with
+  // everything they read brought up first. Returns the owner's filled values.
+  async readFresh(
+    ownerUrl: string,
+    fields?: string[],
+  ): Promise<Record<string, unknown>> {
+    return (await this.refresher?.readFresh(ownerUrl, fields)) ?? {};
+  }
+
+  // How many fields are watched, how many are due, how many last failed, and
+  // for each rule how long its longest-waiting field has been due.
+  async status(): Promise<LatticeStatus> {
+    return (
+      (await this.refresher?.status()) ?? {
+        watches: 0,
+        pending: 0,
+        errored: 0,
+        rules: {},
+      }
+    );
+  }
+
+  // The realm's rules that read cards, or undefined when there are none.
+  async #rules(): Promise<Map<string, ServerRule> | undefined> {
+    if (!this.refresher) {
+      return undefined;
+    }
+    try {
+      let rules = await this.#host.rules!();
+      return rules && rules.size > 0 ? rules : undefined;
+    } catch (error) {
+      this.#host.logError(
+        `Lattice could not read the rules of ${this.#host.realmURL}`,
+        error,
+      );
+      return undefined;
+    }
   }
 
   // Starts `onWrite` without waiting for it, and keeps hold of it so
@@ -259,11 +358,89 @@ export class Lattice {
     return run;
   }
 
-  // Resolves once every write started so far has been handled.
+  // Resolves once every write started so far has been handled: its rows
+  // patched, and the fields that refresh at once current. A change that waits
+  // for an index pass is waited for only when no pass is still to land, so a
+  // caller holding a pass back is not held with it. A period that has not
+  // passed is never waited for.
   async settled(): Promise<void> {
-    while (this.#settling.size > 0) {
-      await Promise.all([...this.#settling]);
+    for (;;) {
+      if (this.#settling.size > 0) {
+        await Promise.all([...this.#settling]);
+      } else if (this.#awaitingIndex.size > 0 && !this.#host.indexing?.()) {
+        await Promise.all([...this.#awaitingIndex]);
+      } else {
+        await this.#refresher?.settled();
+        if (
+          this.#settling.size === 0 &&
+          (this.#awaitingIndex.size === 0 || this.#host.indexing?.())
+        ) {
+          return;
+        }
+      }
     }
+  }
+
+  // Holds changes until the index passes now in flight have landed, then
+  // matches each against the index as it then is.
+  #park(parked: Parked[]): void {
+    if (parked.length === 0) {
+      return;
+    }
+    let landed = this.#host.indexing?.() ?? Promise.resolve();
+    let done = landed
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .then(() => this.#landed(parked))
+      .catch((error: unknown) =>
+        this.#host.logError(
+          `Lattice could not match ${parked.map((p) => p.url).join(', ')} in ${this.#host.realmURL} after their index pass`,
+          error,
+        ),
+      );
+    this.#awaitingIndex.add(done);
+    void done.finally(() => this.#awaitingIndex.delete(done));
+  }
+
+  async #landed(parked: Parked[]): Promise<void> {
+    let refresher = this.refresher;
+    if (!refresher) {
+      return;
+    }
+    let rows = await indexedCards(
+      this.#host.run!,
+      this.#host.realmURL,
+      parked.filter((p) => p.kind !== 'delete').map((p) => p.url),
+    );
+    let facts: ChangeFact[] = [];
+    for (let entry of parked) {
+      let row = rows.get(entry.url);
+      if (entry.kind === 'delete' || !row) {
+        // A card with no readable row is in no search, so if it was in one
+        // before it has left it.
+        if (entry.old) {
+          facts.push({
+            url: entry.url,
+            types: entry.types,
+            kind: 'delete',
+            changed: [],
+            old: entry.old,
+          });
+        }
+      } else {
+        facts.push({
+          url: entry.url,
+          types: row.types,
+          kind: entry.old ? 'update' : 'create',
+          changed: entry.changed,
+          ...(entry.old ? { old: entry.old } : {}),
+          new: row.doc,
+        });
+      }
+    }
+    await refresher.changed(facts);
   }
 
   // Keeps values rules have filled, and puts them into their owners' index
@@ -302,6 +479,13 @@ export class Lattice {
   // Puts the stored fields a write changed into its cards' index rows, as one
   // commit, then announces it.
   async onWrite(cards: WrittenCard[]): Promise<WriteOutcome> {
+    let rules = await this.#rules();
+    // What the rules read of a card, so the patch hands back the card as it
+    // was and matching can test both versions.
+    let ruleFields = rules ? fieldsRulesRead(rules.values()) : [];
+    let readBack = (changedPaths: string[]) => [
+      ...new Set([...changedPaths, ...ruleFields]),
+    ];
     let definitions = new Map<string, Promise<Definition | undefined>>();
     let definitionOf = (type: string | undefined) => {
       if (type === undefined) {
@@ -323,14 +507,29 @@ export class Lattice {
           ...card.changed.attributes,
           ...card.changed.relationships,
         ];
+        // The changed fields as the replaced document held them. The row is
+        // read back too, but a pass that landed first has already put the
+        // new values there.
+        let before = card.before
+          ? storedValues(
+              await definitionOf(card.type),
+              card.before,
+              card.changed,
+              card.url.replace(/\.json$/, ''),
+            ).searchDoc
+          : {};
         if (card.kind === 'delete') {
           // Nothing is written to a deleted card's row: its pass removes it.
           // The row is still read, for what it held.
           return {
             card,
             changedPaths,
+            before,
             values: undefined,
-            patch: { url: card.url, readBack: changedPaths } as RowPatch,
+            patch: {
+              url: card.url,
+              readBack: readBack(changedPaths),
+            } as RowPatch,
           };
         }
         let values = storedValues(
@@ -341,7 +540,7 @@ export class Lattice {
         );
         let patch: RowPatch = {
           url: card.url,
-          readBack: changedPaths,
+          readBack: readBack(changedPaths),
           searchDoc: values.searchDoc,
           attributes: values.attributes,
           relationships: values.relationships,
@@ -352,7 +551,7 @@ export class Lattice {
             ? { source: { path: card.path, contentHash: card.contentHash } }
             : {}),
         };
-        return { card, changedPaths, values, patch };
+        return { card, changedPaths, before, values, patch };
       }),
     );
 
@@ -370,22 +569,81 @@ export class Lattice {
       await this.#host.broadcast();
     }
     let rows = new Map(result.rows.map((row) => [row.url, row]));
-    return {
+    let outcome: WriteOutcome = {
       generation: result.generation,
       committed: result.committed,
       cards: built.map(({ card, changedPaths, values }) => {
         let row = rows.get(card.url);
+        let old = row?.old ?? {};
         return {
           url: card.url,
           kind: card.kind,
           type: card.type,
           changedPaths,
-          oldValues: row?.old ?? {},
+          oldValues: Object.fromEntries(
+            changedPaths.filter((path) => path in old).map((p) => [p, old[p]]),
+          ),
           newValues: values?.searchDoc ?? {},
           leftOut: values?.leftOut ?? [],
           row: row?.outcome ?? 'missing',
         };
       }),
     };
+    if (!rules) {
+      return outcome;
+    }
+
+    // What each write changed, for the rules that read its card. A change
+    // the index already shows is matched now. One it does not show yet is
+    // held until the card's pass has landed: a card with no row, a deleted
+    // card whose row is still there, and a field the patch could not write
+    // that a rule reads. A refresh that ran before then would read the index
+    // without the change and leave the field wrong.
+    let read = new Set(ruleFields);
+    let facts: ChangeFact[] = [];
+    let parked: Parked[] = [];
+    for (let [n, card] of outcome.cards.entries()) {
+      let row = rows.get(card.url);
+      let held =
+        row && row.outcome !== 'missing' && row.outcome !== 'errored'
+          ? (row.old as Doc)
+          : undefined;
+      let before = built[n].before as Doc;
+      let old =
+        card.kind !== 'create' && (held || Object.keys(before).length > 0)
+          ? { ...held, ...before }
+          : undefined;
+      let written = built[n].values?.searchDoc ?? {};
+      // The card's type and every type above it, as its row lists them. A
+      // card with no row yet is known by its own type alone until it has one.
+      let types = row?.types.length
+        ? row.types
+        : card.type !== undefined
+          ? [card.type]
+          : [];
+      let entry = {
+        url: card.url,
+        types,
+        changed: card.changedPaths,
+        ...(old ? { old } : {}),
+      };
+      if (card.kind === 'delete') {
+        parked.push({ ...entry, kind: 'delete' });
+      } else if (!held || card.leftOut.some((left) => read.has(left.field))) {
+        parked.push({ ...entry, kind: old ? 'update' : 'create' });
+      } else {
+        facts.push({
+          ...entry,
+          kind: old ? 'update' : 'create',
+          new: { ...held, ...written },
+        });
+      }
+    }
+    await this.refresher!.changed(
+      facts,
+      cards.filter((card) => card.kind === 'delete').map((card) => card.url),
+    );
+    this.#park(parked);
+    return outcome;
   }
 }
