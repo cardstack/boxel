@@ -28,6 +28,10 @@ import {
 } from '@cardstack/runtime-common/write-size-validation';
 
 import LimitedSet from '../lib/limited-set';
+
+// How long a card document a write's answer brought waits for the reload it
+// is for.
+const WRITE_DOCS_KEPT_MS = 3000;
 import { unavailableReadRetryDelayMs } from '../lib/retry-after';
 
 import type EnvironmentService from './environment-service';
@@ -394,8 +398,11 @@ export default class CardService extends Service {
   // at once, the answer comes when the write's at-once refreshes are done,
   // well before the same events arrive by the realm event stream, and its
   // events are relayed as those would be: the store and the live searches
-  // take them up, and the copies that arrive later are dropped. A write that
-  // could move no derived field carries no header and costs nothing more.
+  // take them up, and the copies that arrive later are dropped. The answer
+  // carries the cards the refreshes moved, read as this tab would read them,
+  // so the reloads those events start take their documents from it rather
+  // than each reading its card. A write that could move no derived field
+  // carries no header and costs nothing more.
   #followWriteEvents(response: Response) {
     // The realm's `WRITE_EVENTS_HEADER`.
     let at = response.ok ? response.headers.get('X-Boxel-Derived-Write') : null;
@@ -410,9 +417,17 @@ export default class CardService extends Service {
         if (!answer.ok) {
           return;
         }
-        let events = (await answer.json())?.data?.attributes?.events;
+        let attributes = (await answer.json())?.data?.attributes;
+        let events = attributes?.events;
         if (!Array.isArray(events)) {
           return;
+        }
+        let until = Date.now() + WRITE_DOCS_KEPT_MS;
+        for (let [url, doc] of Object.entries(attributes.cards ?? {})) {
+          this.#writeDocs.set(url.replace(/\.json$/, ''), {
+            doc: doc as CardDocument,
+            until,
+          });
         }
         for (let event of events as RealmEventContent[]) {
           this.messageService.relayRealmEvent(event);
@@ -422,6 +437,33 @@ export default class CardService extends Service {
         console.warn('could not read the events of a write', error);
       }
     })();
+  }
+
+  // Card documents a write's answer brought, by card URL, for the reloads the
+  // write's events start. Each is taken once, and only for a short while.
+  #writeDocs = new Map<string, { doc: CardDocument; until: number }>();
+
+  // The document a write's answer brought for this card, if one is waiting:
+  // what a read of the card would answer just now. Taken, it is gone.
+  takeWriteDoc(id: string): CardDocument | undefined {
+    if (this.#writeDocs.size === 0) {
+      return undefined;
+    }
+    let now = Date.now();
+    for (let [url, held] of this.#writeDocs) {
+      if (held.until < now) {
+        this.#writeDocs.delete(url);
+      }
+    }
+    let url: string;
+    try {
+      url = this.network.virtualNetwork.toURL(id).href.replace(/\.json$/, '');
+    } catch {
+      return undefined;
+    }
+    let held = this.#writeDocs.get(url);
+    this.#writeDocs.delete(url);
+    return held?.doc;
   }
 
   // Identifiers stay in the form the caller holds them in until a request is

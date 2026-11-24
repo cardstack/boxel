@@ -1927,6 +1927,10 @@ export function incrementalCompletionThatFits(
   return realmWideCompletion(content);
 }
 
+// At most this many cards a write's refreshes moved are read for its writer
+// along with the write's events. The rest the writer reads as usual.
+const LATTICE_WRITE_CARDS_READ = 100;
+
 // The versions a shared pass's announcer may report: those of the cards no
 // other writer in the pass changed.
 //
@@ -19528,12 +19532,56 @@ export class Realm {
     if (!events) {
       return notFound(request, requestContext);
     }
+    // The cards whose rows the refreshes moved, read now as the writer's tab
+    // would read each of them on hearing its event, so the tab reads none of
+    // them itself. Read as the writer, under its own credentials. A card that
+    // does not read cleanly is left out, and the tab reads it as usual.
+    let named = new Set<string>();
+    for (let event of events as IncrementalIndexEventContent[]) {
+      if (
+        event.clientRequestId === requestId ||
+        event.derivedStates ||
+        !Array.isArray(event.invalidations)
+      ) {
+        continue;
+      }
+      let removed = new Set(event.removed ?? []);
+      for (let url of event.invalidations) {
+        if (!removed.has(url) && !hasExecutableExtension(url)) {
+          named.add(url);
+        }
+      }
+    }
+    let cards: Record<string, unknown> = {};
+    let authorization = request.headers.get('Authorization');
+    await Promise.all(
+      [...named].slice(0, LATTICE_WRITE_CARDS_READ).map(async (url) => {
+        try {
+          let read = await this.internalHandle(
+            new Request(url, {
+              headers: {
+                Accept: SupportedMimeType.CardJson,
+                ...(authorization ? { Authorization: authorization } : {}),
+              },
+            }),
+            false,
+          );
+          if (read.status === 200) {
+            cards[url] = JSON.parse(await read.text());
+          }
+        } catch (error) {
+          this.#log.debug(
+            `Lattice did not read ${maskLoggedURL(url)} for its writer: ${stringifyErrorForLog(error)}`,
+          );
+        }
+      }),
+    );
     return createResponse({
       body: JSON.stringify({
         data: {
           type: 'lattice-write',
           id: requestId,
-          attributes: { events },
+          attributes: { events, cards },
         },
       }),
       init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },

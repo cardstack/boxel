@@ -1577,8 +1577,18 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       'the events to answer',
     ))!;
     assert.strictEqual(answer.status, 200);
-    let events = JSON.parse(await answer.text()).data.attributes
-      .events as IncrementalIndexEventContent[];
+    let attributes = JSON.parse(await answer.text()).data.attributes;
+    let events = attributes.events as IncrementalIndexEventContent[];
+    assert.strictEqual(
+      attributes.cards[`${stack.realmURL}Team/${team}`]?.data?.attributes
+        ?.summary?.best,
+      before.best + 50,
+      'the owner the refresh moved comes with the events, as a read gives it',
+    );
+    assert.false(
+      `${stack.realmURL}Player/3` in attributes.cards,
+      'the written card does not: its writer holds it',
+    );
     assert.strictEqual(
       ((await value(`Team/${team}`, 'summary')) as { best: number }).best,
       before.best + 50,

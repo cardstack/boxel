@@ -5871,10 +5871,15 @@ export default class StoreService extends Service implements StoreInterface {
       // if a save acknowledges them while it is in flight: the realm may have
       // answered the read before that save wrote.
       let pinnedAtRead = this.#pinnedFields(instance);
-      let incomingDoc: SingleCardDocument = (await this.cardService.fetchJSON(
+      // A write this tab made may have brought the card already, read just
+      // after the commit the event that started this reload announces.
+      let incomingDoc: SingleCardDocument = (this.cardService.takeWriteDoc(
         instance.id,
-        undefined,
-      )) as SingleCardDocument;
+      ) ??
+        (await this.cardService.fetchJSON(
+          instance.id,
+          undefined,
+        ))) as SingleCardDocument;
       // The realm has indexed the card, so whatever this reload makes of it
       // is the indexed state.
       this.#builtFromSource.delete(instance[localIdSymbol]);
