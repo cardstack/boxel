@@ -3344,6 +3344,10 @@ export default class StoreService extends Service implements StoreInterface {
     invalidations: string[],
   ): number {
     let versions = 'versions' in event ? event.versions : undefined;
+    let removed =
+      'removed' in event && Array.isArray(event.removed)
+        ? new Set(event.removed)
+        : undefined;
     let reloadsTriggered = 0;
     for (let invalidation of invalidations) {
       if (hasExecutableExtension(invalidation)) {
@@ -3366,6 +3370,27 @@ export default class StoreService extends Service implements StoreInterface {
 
       let instance = this.peekError(invalidation) ?? this.peek(invalidation);
       if (instance) {
+        // A card the event says its commit removed, held from before that
+        // commit, is let go of here. Reading it would only find it gone, one
+        // request for each card of a batch, ahead of the reads the page is
+        // waiting for. A card held with no generation, or from a later one
+        // (made again at the same id since), takes the usual path below.
+        let heldGeneration = isCardInstance(instance)
+          ? instance[meta]?.generation
+          : undefined;
+        if (
+          isCardInstance(instance) &&
+          removed?.has(invalidation) &&
+          typeof event.generation === 'number' &&
+          typeof heldGeneration === 'number' &&
+          heldGeneration < event.generation
+        ) {
+          realmEventsLogger.debug(
+            `letting go of ${invalidation} because the event says its commit removed it`,
+          );
+          this.letGoOfRemovedTask.perform(instance);
+          continue;
+        }
         if (isCardInstance(instance)) {
           // The invalidation id is the canonical remote id for this card. When
           // the server has just assigned a remote id to a locally-created
@@ -3981,6 +4006,51 @@ export default class StoreService extends Service implements StoreInterface {
     }
   });
 
+  // Lets go of a card the realm no longer has.
+  async #letGoOfDeleted(instance: CardDef) {
+    await this.stopAutoSaving(instance);
+    // Snapshot the consumers BEFORE removing the deleted instance from
+    // the store. `consumersOf` walks the loaded cards and reads their
+    // linksTo refs — every consumer that has the now-deleted card in
+    // its bucket needs its slot rewritten to a link-not-found sentinel
+    // so the placeholder render takes over the slot without a
+    // navigation. Without this, the consumer's render stays stale on
+    // the now-orphaned card object until something else forces a
+    // re-render.
+    let api = await this.cardService.getAPI();
+    let consumers = this.store.consumersOf(api, instance);
+    this.store.delete(instance.id);
+    for (let consumer of consumers) {
+      api.notifyLinksToTargetDeleted(consumer, instance.id);
+    }
+    // Notify direct-reference holders after the local eviction so their
+    // re-evaluation does not return the cached pre-delete instance.
+    // (The server is already gone: a reload answered 404, or the realm's
+    // event said the card was removed.)
+    this.notifyCardInvalidationSubscribers(instance.id);
+  }
+
+  // Lets go of a card an index event says its commit removed, without the
+  // read that would find it gone. The test waiter is what lets `settled()`
+  // after a realm event cover it.
+  private letGoOfRemovedTask = task(async (instance: CardDef) => {
+    let token = waiter.beginAsync(
+      undefined,
+      `let go of removed card ${instance.id}`,
+    );
+    let identityEpoch = this.#identityEpoch;
+    try {
+      if (
+        this.#identityEpoch === identityEpoch &&
+        this.store.getCard(instance.id) === instance
+      ) {
+        await this.#letGoOfDeleted(instance);
+      }
+    } finally {
+      waiter.endAsync(token);
+    }
+  });
+
   private reloadTask = task(
     async (
       instance: CardDef,
@@ -4081,25 +4151,7 @@ export default class StoreService extends Service implements StoreInterface {
           );
         }
         if (isDelete) {
-          await this.stopAutoSaving(instance);
-          // Snapshot the consumers BEFORE removing the deleted instance from
-          // the store. `consumersOf` walks the loaded cards and reads their
-          // linksTo refs — every consumer that has the now-deleted card in
-          // its bucket needs its slot rewritten to a link-not-found sentinel
-          // so the placeholder render takes over the slot without a
-          // navigation. Without this, the consumer's render stays stale on
-          // the now-orphaned card object until something else forces a
-          // re-render.
-          let api = await this.cardService.getAPI();
-          let consumers = this.store.consumersOf(api, instance);
-          this.store.delete(instance.id);
-          for (let consumer of consumers) {
-            api.notifyLinksToTargetDeleted(consumer, instance.id);
-          }
-          // Notify direct-reference holders after the local eviction so their
-          // re-evaluation does not return the cached pre-delete instance.
-          // (The server is already gone — we got here from a 404 reload.)
-          this.notifyCardInvalidationSubscribers(instance.id);
+          await this.#letGoOfDeleted(instance);
         }
       } finally {
         // Released only if it is still this reload's: a newer event may have

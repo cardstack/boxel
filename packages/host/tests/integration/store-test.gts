@@ -5663,6 +5663,52 @@ module('Integration | Store', function (hooks) {
     }
   });
 
+  test('a card an event says its commit removed is let go of without being read', async function (assert) {
+    let url = `${testRealmURL}Person/leaving`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    try {
+      await writePerson('Person/leaving.json', 'Leaving');
+      let { versions: _versions, ...event } = await events.nextEventFor(url);
+      storeService.addReference(url);
+      await storeService.flush();
+      assert.true(isCardInstance(storeService.peek(url)), 'the card is held');
+
+      // The same card named at a later generation, first as changed and then
+      // as removed.
+      let later = {
+        ...event,
+        generation: event.generation! + 1,
+        atRowCommit: true,
+      } as RealmEventContent;
+      reads = countCardReads('Person/leaving');
+      events.deliver(later);
+      await settled();
+      assert.strictEqual(reads.count, 1, 'an event that names it reads it');
+      assert.true(isCardInstance(storeService.peek(url)), 'and it stays');
+
+      events.deliver({
+        ...later,
+        generation: event.generation! + 2,
+        removed: [url],
+      } as RealmEventContent);
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        1,
+        'an event that says it was removed does not read it',
+      );
+      assert.strictEqual(
+        storeService.peek(url),
+        undefined,
+        'and the store has let go of it',
+      );
+    } finally {
+      reads?.stop();
+      events.restore();
+    }
+  });
+
   test('events naming a card while its reload is out are answered by one more read', async function (assert) {
     let url = `${testRealmURL}Person/burst`;
     let events = interceptRealmEvents();

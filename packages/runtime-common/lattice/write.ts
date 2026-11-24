@@ -305,6 +305,8 @@ export interface Announcement {
   generation: number;
   // The types of every row named, as the rows list them.
   types: string[];
+  // Those of `urls` whose rows the commit removed.
+  removed?: string[];
   // Given for a write's own cards. Absent for cards whose fields a rule
   // filled: nobody sent those, so every tab holding one reloads it.
   write?: WriteContext;
@@ -604,6 +606,13 @@ export class Lattice {
         urls: changed.map((row) => row.url),
         generation: result.generation,
         types: [...new Set(changed.flatMap((row) => row.types))],
+        ...(changed.some((row) => row.outcome === 'removed')
+          ? {
+              removed: changed
+                .filter((row) => row.outcome === 'removed')
+                .map((row) => row.url),
+            }
+          : {}),
         ...(write ? { write } : {}),
       });
     } catch (error) {

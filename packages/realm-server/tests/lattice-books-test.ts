@@ -533,7 +533,11 @@ module(
             !('realmWide' in event) &&
             event.atRowCommit === true &&
             event.invalidations.some((url) => urls.includes(url)),
-        ) as { invalidations: string[]; invalidatedTypes?: string[] }[];
+        ) as {
+          invalidations: string[];
+          invalidatedTypes?: string[];
+          removed?: string[];
+        }[];
       let entryType = `${stack.realmURL}cards/Entry`;
       let visits = stack.hold.visits;
 
@@ -560,6 +564,11 @@ module(
       await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
       assert.strictEqual(stack.hold.visits, visits, 'no visit has run');
       assert.strictEqual(atCommit().length, 1, 'the adds are announced once');
+      assert.strictEqual(
+        atCommit()[0]?.removed,
+        undefined,
+        'with no card said to be removed',
+      );
       assert.deepEqual(
         atCommit()[0]
           ?.invalidations.filter((url) => urls.includes(url))
@@ -592,6 +601,11 @@ module(
         atCommit().length,
         1,
         'the removals are announced once',
+      );
+      assert.deepEqual(
+        [...(atCommit()[0]?.removed ?? [])].sort(),
+        urls,
+        'and the event says which cards were removed, so a tab lets go of them unread',
       );
       assert.deepEqual(
         atCommit()[0]

@@ -598,6 +598,12 @@ export interface IncrementalIndexEventContent {
   // exists to fold a pass's event and the render events after it into one
   // search, and this event comes before all of them.
   atRowCommit?: true;
+  // Which of `invalidations` name cards whose index rows the commit removed,
+  // on an `atRowCommit` event. A subscriber holding one lets go of it without
+  // reading it: the read would answer that the card is not there, one request
+  // a card. Absent when no row was removed, and dropped whole when the event
+  // would not fit with it, in which case each card is read to find it gone.
+  removed?: string[];
   realmURL: string;
 }
 

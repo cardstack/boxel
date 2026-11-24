@@ -5134,6 +5134,8 @@ export class Realm {
       recipients?: string[];
       // See `IncrementalIndexEventContent.atRowCommit`.
       atRowCommit?: true;
+      // See `IncrementalIndexEventContent.removed`.
+      removed?: string[];
     },
   ): void {
     // A pass indexed alongside other publishes is announced once, by the
@@ -5238,7 +5240,14 @@ export class Realm {
       versions = versionsOnlyThisWriterChanged(passes, versions);
       content = this.#withCoalescedWrites(content, coalescedWrites);
     }
-    this.broadcastRealmEvent(withVersionsIfItFits(content, versions), delivery);
+    content = withVersionsIfItFits(content, versions);
+    if (opts?.removed?.length) {
+      let withRemoved = { ...content, removed: opts.removed };
+      if (encodedSize(withRemoved) <= MAX_EVENT_CONTENT_BYTES) {
+        content = withRemoved;
+      }
+    }
+    this.broadcastRealmEvent(content, delivery);
   }
 
   // `coalescedWrites` on a shared pass's event, as much of it as fits.
@@ -22798,13 +22807,16 @@ export class Realm {
           generation,
         }),
       indexAgain: (ownerUrls) => this.#latticeIndexAgain(ownerUrls),
-      announce: ({ urls, generation, types, write }) => {
+      announce: ({ urls, generation, types, removed, write }) => {
         // Spelled as a pass spells the cards it invalidated.
         let invalidations = urls.map((url) => url.replace(/\.json$/, ''));
         this.broadcastIncrementalInvalidationEvent(invalidations, {
           generation,
           invalidatedTypes: types,
           atRowCommit: true,
+          ...(removed
+            ? { removed: removed.map((url) => url.replace(/\.json$/, '')) }
+            : {}),
           ...(write
             ? {
                 clientRequestId: write.clientRequestId,
