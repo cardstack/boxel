@@ -889,6 +889,20 @@ export async function ownerStatus(
   realmURL: string,
   ownerUrl: string,
 ): Promise<FieldStatus[]> {
+  return (await ownersStatus(run, realmURL, [ownerUrl])).get(ownerUrl) ?? [];
+}
+
+// What is kept for each field of each of these owners, in one statement. An
+// owner with nothing kept is not in the answer.
+export async function ownersStatus(
+  run: Run,
+  realmURL: string,
+  ownerUrls: string[],
+): Promise<Map<string, FieldStatus[]>> {
+  let found = new Map<string, FieldStatus[]>();
+  if (ownerUrls.length === 0) {
+    return found;
+  }
   let rows = await run([
     `SELECT w.field, w.rule_id,
             w.computed_generation IS NOT NULL AS computed,
@@ -896,15 +910,25 @@ export async function ownerStatus(
               AS pending_since,
             (EXTRACT(EPOCH FROM w.last_run_at) * 1000)::float8 AS last_run_at,
             w.last_error, w.overridden,
-            w.behind_since IS NOT NULL AS behind
+            w.behind_since IS NOT NULL AS behind, w.owner_url
        FROM lattice_watches w
       WHERE w.realm_url =`,
     param(realmURL),
-    `AND w.owner_url =`,
-    param(ownerUrl),
+    `AND w.owner_url IN`,
+    ...urlList(ownerUrls),
     `ORDER BY w.field`,
   ] as Expression);
-  return rows.map((row) => ({
+  for (let row of rows) {
+    let owner = String(row.owner_url);
+    let kept = found.get(owner) ?? [];
+    kept.push(fieldStatus(row));
+    found.set(owner, kept);
+  }
+  return found;
+}
+
+function fieldStatus(row: Record<string, unknown>): FieldStatus {
+  return {
     field: row.field as string,
     ruleId: row.rule_id as string,
     computed: Boolean(row.computed),
@@ -917,7 +941,7 @@ export async function ownerStatus(
       : null,
     overridden: Boolean(row.overridden),
     behind: Boolean(row.behind),
-  }));
+  };
 }
 
 // -- behind -------------------------------------------------------------------

@@ -116,6 +116,40 @@ function untagged(ifNoneMatch: string, tag: string): string | undefined {
   return kept.length > 0 ? kept.join(', ') : undefined;
 }
 
+// A card resource with its field states in its `meta.annotations`, for a
+// field the resource carries. One it does not carry (a sparse fieldset, a
+// field a policy withholds) gets no state. The resource is not changed.
+export function withFieldStates<Resource extends { meta?: any }>(
+  resource: Resource & { attributes?: Record<string, unknown> },
+  states: FieldStates,
+): Resource {
+  let shown = Object.entries(states).filter(
+    ([field]) => resource.attributes && field in resource.attributes,
+  );
+  if (shown.length === 0) {
+    return resource;
+  }
+  let carried = resource.meta?.annotations;
+  return {
+    ...resource,
+    meta: {
+      ...resource.meta,
+      annotations: {
+        ...carried,
+        fields: {
+          ...carried?.fields,
+          ...Object.fromEntries(
+            shown.map(([field, derived]) => [
+              field,
+              { ...carried?.fields?.[field], derived },
+            ]),
+          ),
+        },
+      },
+    },
+  };
+}
+
 // Runs a card read and puts the card's field states into the document it
 // answers with. Anything but the card document (a redirect, an error, a 304)
 // keeps its body.
@@ -123,8 +157,13 @@ export async function readWithFieldStates(
   states: FieldStates,
   request: Request,
   read: (request: Request) => Promise<Response>,
+  // Annotations of the card itself that this one response carries, such as
+  // what a fresh read did.
+  card?: Record<string, unknown>,
 ): Promise<Response> {
-  let tag = stateTag(states);
+  let tag = card
+    ? `${stateTag(states)}-${stateTag(card as unknown as FieldStates)}`
+    : stateTag(states);
   let inner = request;
   let ifNoneMatch = request.headers.get('if-none-match');
   if (ifNoneMatch !== null) {
@@ -159,6 +198,7 @@ export async function readWithFieldStates(
         ...data.meta,
         annotations: {
           ...carried,
+          ...(card ? { card: { ...carried?.card, ...card } } : {}),
           fields: {
             ...carried?.fields,
             ...Object.fromEntries(

@@ -364,11 +364,21 @@ export class Refresher {
   // Brings an owner's fields up to date now, whatever their lag, after first
   // bringing up every field they read, lowest level first. Returns the
   // owner's filled values.
-  readFresh(
+  async readFresh(
     ownerUrl: string,
     fields?: string[],
   ): Promise<Record<string, unknown>> {
+    return (await this.readFreshCounted(ownerUrl, fields)).values;
+  }
+
+  // The same, answering also how many fields a refresh was run for: the
+  // owner's and those beneath them.
+  readFreshCounted(
+    ownerUrl: string,
+    fields?: string[],
+  ): Promise<{ values: Record<string, unknown>; refreshed: number }> {
     return this.#enqueue(async () => {
+      let ranBefore = this.counters.refreshes;
       let { run, realmURL } = this.#host;
       let rules = await this.#rules();
       if (rules) {
@@ -424,11 +434,14 @@ export class Refresher {
         }
       }
       let values = (await valuesFor(run, realmURL, [ownerUrl])).get(ownerUrl);
-      return Object.fromEntries(
-        Object.entries(values ?? {}).filter(
-          ([field]) => !fields || fields.includes(field),
+      return {
+        values: Object.fromEntries(
+          Object.entries(values ?? {}).filter(
+            ([field]) => !fields || fields.includes(field),
+          ),
         ),
-      );
+        refreshed: this.counters.refreshes - ranBefore,
+      };
     });
   }
 

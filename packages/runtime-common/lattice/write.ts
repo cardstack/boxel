@@ -49,6 +49,7 @@ import {
   indexedCards,
   overrideValues,
   ownerStatus,
+  ownersStatus,
   removeOwners,
   resumeFields,
   storeValues,
@@ -497,12 +498,17 @@ export class Lattice {
   // For a read that asks for an owner's fields to be current: waits for the
   // writes already in hand, refreshes the fields and waits, up to the budget. Answers whether the read is behind, which
   // it is when the refresh was still running at the budget or failed.
-  async freshRead(ownerUrl: string): Promise<{ behind: boolean }> {
+  // `refreshed` is how many fields a refresh was run for, the card's own and
+  // those beneath them, when the refresh finished within the budget.
+  async freshRead(
+    ownerUrl: string,
+  ): Promise<{ behind: boolean; refreshed?: number }> {
     let refresher = this.refresher;
     if (!refresher) {
-      return { behind: false };
+      return { behind: false, refreshed: 0 };
     }
-    return await refreshedWithin(
+    let refreshed: number | undefined;
+    let { behind } = await refreshedWithin(
       async () => {
         // A write this realm has answered may not have reached the refresher
         // yet: its rows are still being patched, or its change waits for its
@@ -510,7 +516,7 @@ export class Lattice {
         // So the read first waits for what is in hand as it arrives, within
         // the same budget, and nothing that arrives after.
         await Promise.allSettled([...this.#settling, ...this.#awaitingIndex]);
-        return await refresher.readFresh(ownerUrl);
+        refreshed = (await refresher.readFreshCounted(ownerUrl)).refreshed;
       },
       this.freshReadBudgetMs,
       (message, error) =>
@@ -519,6 +525,7 @@ export class Lattice {
           error,
         ),
     );
+    return { behind, ...(behind ? {} : { refreshed }) };
   }
 
   // Each rule field of one card: whether it is due, when it last ran and why
@@ -554,6 +561,24 @@ export class Lattice {
       rules.values(),
       await ownerStatus(run, realmURL, ownerUrl),
     );
+  }
+
+  // The same for a page of cards, in one query: the states of each card that
+  // has a watch, by the card's file URL. Empty when the realm has no rules.
+  async fieldStatesOf(ownerUrls: string[]): Promise<Map<string, FieldStates>> {
+    let { run, realmURL } = this.#host;
+    let found = new Map<string, FieldStates>();
+    let rules = await this.#rules();
+    if (!run || !rules || rules.size === 0 || ownerUrls.length === 0) {
+      return found;
+    }
+    for (let [ownerUrl, kept] of await ownersStatus(run, realmURL, ownerUrls)) {
+      let states = fieldStates(rules.values(), kept);
+      if (states) {
+        found.set(ownerUrl, states);
+      }
+    }
+    return found;
   }
 
   // Announces the rows of a commit that were changed, as one event.

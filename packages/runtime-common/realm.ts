@@ -673,6 +673,7 @@ import { asksForFresh } from './lattice/read.ts';
 import { passesHolding, rowsAlreadyRight } from './lattice/read-gate.ts';
 import {
   readWithFieldStates,
+  withFieldStates,
   type FieldStates,
 } from './lattice/field-state.ts';
 import { realmStatusDocument } from './lattice/status.ts';
@@ -19192,7 +19193,8 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let behind = await this.#latticeFreshRead(request, requestContext);
+    let fresh = await this.#latticeFreshRead(request, requestContext);
+    let behind = fresh?.behind === true;
     // With Lattice on, a card that has derived fields says how each stands
     // in its document's `meta.annotations`. See `lattice/field-state.ts`.
     let states = await this.#latticeFieldStates(request, requestContext);
@@ -19208,36 +19210,47 @@ export class Realm {
       );
     }
     return states
-      ? await readWithFieldStates(states, request, (inner) =>
-          this.getCardAsIndexed(inner, requestContext),
+      ? await readWithFieldStates(
+          states,
+          request,
+          (inner) => this.getCardAsIndexed(inner, requestContext),
+          // A fresh read says what it did, on this response only: how many
+          // fields it ran a refresh for, or that the budget ran out first.
+          fresh
+            ? {
+                freshRead:
+                  fresh.refreshed === undefined
+                    ? { refreshed: 0, late: true }
+                    : { refreshed: fresh.refreshed },
+              }
+            : undefined,
         )
       : await this.getCardAsIndexed(request, requestContext);
   }
 
   // For a card read that asks for its filled fields to be current, in a realm
   // with Lattice on: refreshes them before the read, for up to the budget.
-  // Answers whether the read that follows is behind. Any other read is not
-  // touched.
+  // Answers whether the read that follows is behind and how many fields were
+  // refreshed, or undefined for any other read, which is not touched.
   async #latticeFreshRead(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<boolean> {
+  ): Promise<{ behind: boolean; refreshed?: number } | undefined> {
     if (!asksForFresh(request) || !(await this.latticeEnabled())) {
-      return false;
+      return undefined;
     }
     // A caller the realm's ACL declined is not given work to start.
     if (this.#coarseDeclined(requestContext) === 'all') {
-      return false;
+      return undefined;
     }
     let localPath = this.paths.local(new URL(request.url));
     if (localPath.endsWith('.json')) {
       // Answered with a redirect to the card's own URL, which is read next.
-      return false;
+      return undefined;
     }
-    let { behind } = await this.lattice.freshRead(
+    return await this.lattice.freshRead(
       `${this.paths.fileURL(localPath || 'index').href}.json`,
     );
-    return behind;
   }
 
   // The state of each rule field of the card a read names, in a realm with
@@ -20338,10 +20351,68 @@ export class Realm {
       ...(opts?.timings ? { timings: opts.timings } : {}),
       ...(opts?.signal ? { signal: opts.signal } : {}),
     };
-    return await this.#realmIndexQueryEngine.searchEntries(
+    let doc = await this.#realmIndexQueryEngine.searchEntries(
       searchEntryQuery,
       engineOpts,
     );
+    // A render resolves each result from its own file, so its search is
+    // left as it is.
+    return opts?.omitIncluded || opts?.cacheOnlyDefinitions
+      ? doc
+      : await this.#latticeAnnotatePage(doc);
+  }
+
+  // With Lattice on, each card of a search's page says how its derived fields
+  // stand, as its own read does: one lookup for the whole page. A realm with
+  // the switch off, or a page none of whose cards has a derived field, is
+  // answered as it was.
+  async #latticeAnnotatePage(
+    doc: EntryCollectionDocument,
+  ): Promise<EntryCollectionDocument> {
+    try {
+      if (!(await this.latticeEnabled())) {
+        return doc;
+      }
+      let ownerOf = (resource: { type?: unknown; id?: unknown }) => {
+        if (resource.type !== 'card' || typeof resource.id !== 'string') {
+          return undefined;
+        }
+        try {
+          let href = this.#virtualNetwork.toURLHref(resource.id);
+          return href.startsWith(this.url) ? `${href}.json` : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      let cards = [...doc.data, ...(doc.included ?? [])];
+      let owners = [
+        ...new Set(cards.map(ownerOf).filter((url) => url !== undefined)),
+      ];
+      if (owners.length === 0) {
+        return doc;
+      }
+      let states = await this.lattice.fieldStatesOf(owners);
+      if (states.size === 0) {
+        return doc;
+      }
+      let annotate = <Resource extends { type?: unknown; id?: unknown }>(
+        resource: Resource,
+      ): Resource => {
+        let kept = states.get(ownerOf(resource) ?? '');
+        return kept ? withFieldStates(resource as any, kept) : resource;
+      };
+      return {
+        ...doc,
+        data: doc.data.map(annotate),
+        ...(doc.included ? { included: doc.included.map(annotate) } : {}),
+      };
+    } catch (error) {
+      // The page is still answered, without the states.
+      this.#log.error(
+        `Lattice could not read the field states of a search page of ${this.url}: ${stringifyErrorForLog(error)}`,
+      );
+      return doc;
+    }
   }
 
   // Whether a search would answer with at least one row, asked of the index

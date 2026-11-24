@@ -9,6 +9,7 @@ import {
   type Definition,
 } from '@cardstack/runtime-common';
 import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
+import { parseSearchEntryQueryFromPayload } from '@cardstack/runtime-common/search-entry';
 import { createJWT } from './helpers/index.ts';
 import {
   bounded,
@@ -361,6 +362,88 @@ module(
         );
       }
       await settle(stack);
+    });
+
+    test('a fresh read says how many fields it refreshed, on that response only', async function (assert) {
+      await settle(stack);
+      await read(stack, 'Year/2026', FRESH);
+      await post(stack, 'Entry/2', 6);
+      let fresh = await read(stack, 'Year/2026', FRESH);
+      assert.deepEqual(
+        fresh.annotations.card?.freshRead,
+        { refreshed: 3 },
+        'the statement, the quarter and the year were refreshed',
+      );
+      let again = await read(stack, 'Year/2026', FRESH);
+      assert.deepEqual(
+        again.annotations.card?.freshRead,
+        { refreshed: 0 },
+        'with nothing due, a second one refreshes nothing and says so',
+      );
+      let plain = await read(stack, 'Year/2026');
+      assert.strictEqual(
+        plain.annotations.card,
+        undefined,
+        'a read that did not ask says nothing of it',
+      );
+    });
+
+    test("a search's page carries each card's field states, from one lookup", async function (assert) {
+      await settle(stack);
+      await read(stack, 'Year/2026', FRESH);
+      await post(stack, 'Entry/1', 40);
+      let search = (name: string) =>
+        bounded(
+          stack.realm.searchEntries(
+            parseSearchEntryQueryFromPayload({
+              filter: {
+                'item.on': { module: `${stack.realmURL}cards`, name },
+              },
+              fields: { entry: ['item'] },
+            }),
+          ),
+          `the search over ${name}`,
+        );
+      let lookups = 0;
+      let execute = stack.dbAdapter.execute.bind(stack.dbAdapter);
+      stack.dbAdapter.execute = (async (sql: string, opts?: any) => {
+        if (sql.includes('lattice_watches')) {
+          lookups++;
+        }
+        return await execute(sql, opts);
+      }) as typeof stack.dbAdapter.execute;
+      let quarters, entries;
+      try {
+        quarters = await search('Quarter');
+        assert.strictEqual(lookups, 1, 'one lookup for the page');
+        lookups = 0;
+        entries = await search('Entry');
+        assert.strictEqual(lookups, 1, 'and one for a page with none');
+      } finally {
+        stack.dbAdapter.execute = execute;
+      }
+      let cards = [...quarters.data, ...(quarters.included ?? [])].filter(
+        (resource: any) => resource.type === 'card',
+      ) as any[];
+      let derived = Object.fromEntries(
+        cards.map((card) => [
+          card.id.slice(stack.realmURL.length),
+          card.meta?.annotations?.fields?.figures?.derived,
+        ]),
+      );
+      assert.deepEqual(
+        derived,
+        {
+          'Quarter/q1': { pending: false, behind: true, lag: 'on-read' },
+          'Quarter/q2': { pending: false, lag: 'on-read' },
+        },
+        'each quarter of the page says how its derived field stands',
+      );
+      assert.false(
+        JSON.stringify(entries).includes('annotations'),
+        'a page of cards with no derived field is answered as it was',
+      );
+      await read(stack, 'Year/2026', FRESH);
     });
 
     test('a create and a delete are announced with the card and its types when the patch commits, before any index pass', async function (assert) {
