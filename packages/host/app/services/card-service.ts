@@ -524,6 +524,9 @@ export default class CardService extends Service {
       // announces nothing to its subscribers, so no open tab resets its loader
       // for a change its user did not ask for (see `REALM_EVENTS_HEADER`).
       realmEvents?: boolean;
+      // Answer once the request's own index pass has landed, and not as soon
+      // as its files are stored.
+      waitForIndex?: boolean;
     },
   ) {
     let realmURL = this.toURL(realm);
@@ -542,19 +545,22 @@ export default class CardService extends Service {
     if (opts?.clientRequestId) {
       this.clientRequestIds.add(opts.clientRequestId);
     }
-    let response = await this.sendWrite(`${realmURL.href}_atomic`, {
-      method: 'POST',
-      headers: {
-        Accept: SupportedMimeType.JSONAPI,
-        ...(opts?.clientRequestId
-          ? { 'X-Boxel-Client-Request-Id': opts.clientRequestId }
-          : {}),
-        ...(opts?.realmEvents === false
-          ? { [REALM_EVENTS_HEADER]: 'none' }
-          : {}),
+    let response = await this.sendWrite(
+      `${realmURL.href}_atomic${opts?.waitForIndex ? '?waitForIndex=true' : ''}`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.JSONAPI,
+          ...(opts?.clientRequestId
+            ? { 'X-Boxel-Client-Request-Id': opts.clientRequestId }
+            : {}),
+          ...(opts?.realmEvents === false
+            ? { [REALM_EVENTS_HEADER]: 'none' }
+            : {}),
+        },
+        body: JSON.stringify(doc),
       },
-      body: JSON.stringify(doc),
-    });
+    );
     return response.json();
   }
 

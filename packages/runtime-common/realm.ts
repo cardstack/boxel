@@ -737,7 +737,7 @@ import type {
   AtomicOperationResult,
   AtomicPayloadValidationError,
 } from './atomic-document.ts';
-import { filterAtomicOperations } from './atomic-document.ts';
+import { atomicRemovals, filterAtomicOperations } from './atomic-document.ts';
 import {
   isFilterRefersToNonexistentTypeError,
   type DefinitionLookup,
@@ -7605,6 +7605,20 @@ export class Realm {
         ...(path.endsWith('.json') && text !== undefined ? { text } : {}),
       });
     }
+    // A `remove` is judged as the removal of the file it names, the way the
+    // card+source DELETE of that file is.
+    for (let operation of atomicRemovals(operations)) {
+      try {
+        writes.push({
+          path: this.paths.local(
+            new URL(this.#resolveAtomicHref(operation.href), this.paths.url),
+          ),
+          removal: true,
+        });
+      } catch {
+        continue;
+      }
+    }
     return writes;
   }
 
@@ -7640,7 +7654,10 @@ export class Realm {
   // cannot name is one no lock of its would exclude anyone from.
   #atomicWritePaths(operations: AtomicOperation[]): LocalPath[] {
     let paths = new Set<LocalPath>();
-    for (let operation of filterAtomicOperations(operations)) {
+    for (let operation of [
+      ...filterAtomicOperations(operations),
+      ...atomicRemovals(operations),
+    ]) {
       if (!operation.href) {
         continue;
       }
@@ -7664,7 +7681,9 @@ export class Realm {
     await Promise.all(
       operations.map(async (operation) => {
         if (
-          (operation.op !== 'add' && operation.op !== 'update') ||
+          (operation.op !== 'add' &&
+            operation.op !== 'update' &&
+            operation.op !== 'remove') ||
           !operation.href
         ) {
           return;
@@ -7705,7 +7724,10 @@ export class Realm {
             detail: `Resource ${operation.href} already exists`,
             status: 409,
           });
-        } else if (operation.op === 'update' && !exists) {
+        } else if (
+          (operation.op === 'update' || operation.op === 'remove') &&
+          !exists
+        ) {
           errors.push({
             title: 'Resource does not exist',
             detail: `Resource ${operation.href} does not exist`,
@@ -7730,14 +7752,44 @@ export class Realm {
       });
       return errors;
     }
+    let named = new Map<string, string>();
     for (let operation of operations) {
-      if (operation.op !== 'add' && operation.op !== 'update') {
-        let detail = `You tried to use an unsupported operation type: '${operation.op}'. Only 'add' and 'update' operations are currently supported`;
+      if (
+        operation.op !== 'add' &&
+        operation.op !== 'update' &&
+        operation.op !== 'remove'
+      ) {
+        let detail = `You tried to use an unsupported operation type: '${operation.op}'. Only 'add', 'update' and 'remove' operations are currently supported`;
         errors.push({
           title,
           detail,
           status: 422,
         });
+      }
+      // A `remove` names a file and carries nothing to write there.
+      if (operation.op === 'remove' && operation.data != null) {
+        errors.push({
+          title,
+          detail: `A 'remove' operation must not contain 'data'`,
+          status: 400,
+        });
+      }
+      // One request cannot both write a file and remove it: the writes land
+      // before the removals, so the order the request listed them in would
+      // not be the order they took effect in.
+      if (typeof operation.href === 'string') {
+        let other = named.get(operation.href);
+        if (
+          other !== undefined &&
+          (other === 'remove') !== (operation.op === 'remove')
+        ) {
+          errors.push({
+            title,
+            detail: `Request both writes and removes '${operation.href}'`,
+            status: 400,
+          });
+        }
+        named.set(operation.href, operation.op);
       }
       if (!operation.href) {
         let detail = `Request operation must contain 'href' property`;
@@ -7851,7 +7903,9 @@ export class Realm {
     let waitForIndex =
       new URL(request.url).searchParams.get('waitForIndex') === 'true';
     let operations = filterAtomicOperations(atomicOperations);
+    let removals = atomicRemovals(atomicOperations);
     let files = new Map<LocalPath, string>();
+    let deletes: LocalPath[] = [];
     let screen = async (): Promise<Response | undefined> => {
       try {
         await admission.locked();
@@ -7872,6 +7926,41 @@ export class Realm {
       }
 
       files = new Map<LocalPath, string>();
+      // The precheck above has refused a `remove` of a path that holds
+      // nothing, under the locks this turn holds. A directory is refused
+      // here: a `remove` takes away one file.
+      for (let operation of removals) {
+        let path = this.paths.local(
+          new URL(this.#resolveAtomicHref(operation.href), this.paths.url),
+        );
+        if (!(await this.#adapter.openFile(path))) {
+          return createResponse({
+            body: JSON.stringify({
+              errors: [
+                {
+                  title: 'Resource does not exist',
+                  detail: `Resource ${operation.href} is not a file`,
+                  status: 404,
+                },
+              ],
+            }),
+            init: {
+              status: 404,
+              headers: { 'content-type': SupportedMimeType.JSONAPI },
+            },
+            requestContext,
+          });
+        }
+      }
+      deletes = [
+        ...new Set(
+          removals.map((operation) =>
+            this.paths.local(
+              new URL(this.#resolveAtomicHref(operation.href), this.paths.url),
+            ),
+          ),
+        ),
+      ];
 
       for (let operation of operations) {
         let resource = operation.data;
@@ -7951,10 +8040,10 @@ export class Realm {
     };
     return await this.#withFileWriteLocksAfterDrain(
       atomicWritePaths,
-      () => waitForIndex && files.size > 0,
+      () => waitForIndex && (files.size > 0 || deletes.length > 0),
       async () => {
         let writeResults: FileWriteResult[] = [];
-        if (files.size > 0) {
+        if (files.size > 0 || deletes.length > 0) {
           try {
             // /_atomic returns once writes are durable, not once they are
             // indexed. Callers that need indexed state must drain via
@@ -7970,18 +8059,25 @@ export class Realm {
             // currentWriteType === 'instance'` gate is always awaited,
             // so an instance's fileSerialization sees its module already
             // indexed.
-            writeResults = await this._batchWriteUnlocked(files, {
-              clientRequestId: request.headers.get('X-Boxel-Client-Request-Id'),
-              serializeFile: true,
-              waitForIndex,
-              initiatingUser: requestContext.authenticatedUser ?? null,
-              history: writeContextFromHeaders(request.headers),
-              broadcastRealmEvents: !realmEventsSuppressed(request),
-              policyAudit: policyAuditOptionsFor(
-                request,
-                requestContext.authenticatedUser,
-              ),
-            });
+            // One commit for the writes and the removals together: one index
+            // job and one index event for the whole request.
+            ({ writes: writeResults } = await this._commitBatchUnlocked(
+              { writes: files, deletes },
+              {
+                clientRequestId: request.headers.get(
+                  'X-Boxel-Client-Request-Id',
+                ),
+                serializeFile: true,
+                waitForIndex,
+                initiatingUser: requestContext.authenticatedUser ?? null,
+                history: writeContextFromHeaders(request.headers),
+                broadcastRealmEvents: !realmEventsSuppressed(request),
+                policyAudit: policyAuditOptionsFor(
+                  request,
+                  requestContext.authenticatedUser,
+                ),
+              },
+            ));
           } catch (e: any) {
             if (e instanceof CardError) {
               return responseWithError(e, requestContext);
@@ -8032,6 +8128,17 @@ export class Realm {
             },
           }),
         );
+        // The removals after the writes, which is the order they landed in.
+        for (let path of deletes) {
+          results.push({
+            data: {
+              id: this.#virtualNetwork.unresolveURL(
+                this.paths.fileURL(path).href,
+              ),
+            },
+            meta: { removed: true },
+          });
+        }
         return createResponse({
           body: JSON.stringify({ 'atomic:results': results }, null, 2),
           init: {
@@ -14269,6 +14376,15 @@ export class Realm {
         },
         requestContext,
       });
+    // A run stages what it writes and may remove nothing.
+    let removals = atomicRemovals(operations);
+    if (removals.length > 0) {
+      return refuse(
+        403,
+        'Forbidden',
+        `an automation run may not remove ${removals.map((operation) => operation.href).join(', ')}`,
+      );
+    }
     // Under the realm's write locks on every path the request names, as a
     // run's batch stages, so a batch's read-merge-write of one of these files
     // can't straddle this write.

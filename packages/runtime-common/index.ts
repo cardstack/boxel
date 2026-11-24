@@ -2389,6 +2389,18 @@ export interface Store {
   // `skipIndexWait` answers once the removal is durable rather than once it is
   // indexed, with the same trade `CreateOptions.skipIndexWait` describes.
   delete(id: string, opts?: { skipIndexWait?: boolean }): Promise<void>;
+  // Creates many cards in one request to the realm, all or nothing, and
+  // resolves to their ids in the order given. A document that carries an `id`
+  // is created there; one that does not gets an id under its type's name.
+  // No instance is made: a live search over the type brings the new cards,
+  // and `get` reads one. `skipIndexWait` is as on `add`.
+  addMany(
+    docs: LooseSingleCardDocument[],
+    opts: { realm: string; skipIndexWait?: boolean },
+  ): Promise<string[]>;
+  // Deletes many cards of one realm in one request, all or nothing.
+  // `skipIndexWait` is as on `delete`.
+  deleteMany(ids: string[], opts?: { skipIndexWait?: boolean }): Promise<void>;
   patch(
     id: string,
     patchData: PatchData,

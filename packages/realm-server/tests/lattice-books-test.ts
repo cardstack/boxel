@@ -495,5 +495,134 @@ module(
       );
       await open(stack);
     });
+
+    test('one atomic request that adds cards, and one that removes them, is each one commit announced in one event', async function (assert) {
+      await settle(stack);
+      let atomic = async (operations: unknown[]) => {
+        let response = await bounded(
+          stack.realm.handle(
+            new Request(`${stack.realmURL}_atomic`, {
+              method: 'POST',
+              headers: {
+                Accept: SupportedMimeType.JSONAPI,
+                'Content-Type': SupportedMimeType.JSONAPI,
+              },
+              body: JSON.stringify({ 'atomic:operations': operations }),
+            }),
+          ),
+          'the atomic request to answer',
+        );
+        return {
+          status: response?.status,
+          body: (await response?.json()) as {
+            'atomic:results'?: {
+              data: { id: string };
+              meta: { removed?: true };
+            }[];
+          },
+        };
+      };
+      let ids = ['Entry/batch-1', 'Entry/batch-2', 'Entry/batch-3'];
+      let urls = ids.map((id) => `${stack.realmURL}${id}`);
+      // The events sent as rows committed that name any of the three cards.
+      let atCommit = () =>
+        stack.events.filter(
+          (event) =>
+            event.eventName === 'index' &&
+            event.indexType === 'incremental' &&
+            !('realmWide' in event) &&
+            event.atRowCommit === true &&
+            event.invalidations.some((url) => urls.includes(url)),
+        ) as { invalidations: string[]; invalidatedTypes?: string[] }[];
+      let entryType = `${stack.realmURL}cards/Entry`;
+      let visits = stack.hold.visits;
+
+      shut(stack);
+      stack.events.length = 0;
+      let added = await atomic(
+        ids.map((id) => ({
+          op: 'add',
+          href: `${id}.json`,
+          data: {
+            type: 'card',
+            attributes: {
+              account: 'cash-apr',
+              amount: 1,
+              booked: '2026-04-01',
+            },
+            meta: {
+              adoptsFrom: { module: `${stack.realmURL}cards`, name: 'Entry' },
+            },
+          },
+        })),
+      );
+      assert.strictEqual(added.status, 201);
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      assert.strictEqual(stack.hold.visits, visits, 'no visit has run');
+      assert.strictEqual(atCommit().length, 1, 'the adds are announced once');
+      assert.deepEqual(
+        atCommit()[0]
+          ?.invalidations.filter((url) => urls.includes(url))
+          .sort(),
+        urls,
+        'in an event that names all three',
+      );
+      assert.true(atCommit()[0]?.invalidatedTypes?.includes(entryType));
+      await open(stack);
+      await settle(stack);
+
+      shut(stack);
+      stack.events.length = 0;
+      visits = stack.hold.visits;
+      let removed = await atomic(
+        ids.map((id) => ({ op: 'remove', href: `${id}.json` })),
+      );
+      assert.strictEqual(removed.status, 201);
+      assert.deepEqual(
+        removed.body['atomic:results'],
+        urls.map((url) => ({
+          data: { id: `${url}.json` },
+          meta: { removed: true },
+        })),
+        'each removal is reported',
+      );
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      assert.strictEqual(stack.hold.visits, visits, 'no visit has run');
+      assert.strictEqual(
+        atCommit().length,
+        1,
+        'the removals are announced once',
+      );
+      assert.deepEqual(
+        atCommit()[0]
+          ?.invalidations.filter((url) => urls.includes(url))
+          .sort(),
+        urls,
+        'in an event that names all three',
+      );
+      assert.true(atCommit()[0]?.invalidatedTypes?.includes(entryType));
+      await open(stack);
+      await settle(stack);
+      for (let id of ids) {
+        let response = await bounded(
+          stack.realm.handle(
+            new Request(`${stack.realmURL}${id}`, {
+              headers: { Accept: SupportedMimeType.CardJson },
+            }),
+          ),
+          `the GET of ${id} to answer`,
+        );
+        assert.strictEqual(response?.status, 404, `${id} is gone`);
+      }
+
+      let missing = await atomic([
+        { op: 'remove', href: 'Entry/batch-1.json' },
+      ]);
+      assert.strictEqual(
+        missing.status,
+        404,
+        'a remove of a card that is not there is refused',
+      );
+    });
   },
 );

@@ -18,6 +18,7 @@ import { isEqual } from 'lodash-es';
 import { merge, mergeWith } from 'lodash-es';
 
 import { TrackedObject, TrackedMap, TrackedSet } from 'tracked-built-ins';
+import { v4 as uuidv4 } from 'uuid';
 
 import {
   baseFileRef,
@@ -107,6 +108,7 @@ import {
   type VirtualNetwork,
   X_BOXEL_LINK_SHAPE_HEADER,
 } from '@cardstack/runtime-common';
+import type { AtomicOperation } from '@cardstack/runtime-common/atomic-document';
 
 import CardStore, {
   currentRenderScope,
@@ -341,6 +343,8 @@ const CARD_FACING_STORE_METHODS: ReadonlySet<string> = new Set([
   'peekError',
   'get',
   'delete',
+  'addMany',
+  'deleteMany',
   'patch',
   'search',
   'getSaveState',
@@ -1466,6 +1470,116 @@ export default class StoreService extends Service implements StoreInterface {
     // re-evaluate by calling `store.get(id)`, which is cache-first and would
     // otherwise refetch the still-extant file and miss the deletion.
     this.notifyCardInvalidationSubscribers(id);
+  }
+
+  // Creates many cards with one `_atomic` request, where `add` makes one
+  // round trip a card. The realm commits them together and sends one index
+  // event for all of them. No instance is made here: a live search over the
+  // type hydrates the new cards from its own result, and `get` reads one.
+  async addMany(
+    docs: LooseSingleCardDocument[],
+    opts: { realm: string; skipIndexWait?: boolean },
+  ): Promise<string[]> {
+    if (docs.length === 0 || this.renderContextBlocksPersistence()) {
+      return [];
+    }
+    let realmHref = asURL(opts.realm, this.network.virtualNetwork);
+    let operations: AtomicOperation[] = docs.map((doc) => {
+      let { id, lid, ...data } = doc.data as LooseCardResource & {
+        id?: string;
+        lid?: string;
+      };
+      let adoptsFrom = data.meta.adoptsFrom;
+      let directory = 'name' in adoptsFrom ? adoptsFrom.name : 'cards';
+      let href = id
+        ? new URL(asURL(id, this.network.virtualNetwork), realmHref).href
+        : new URL(
+            `${encodeURIComponent(directory)}/${lid ?? uuidv4()}`,
+            realmHref,
+          ).href;
+      return {
+        op: 'add' as const,
+        href: href.endsWith('.json') ? href : `${href}.json`,
+        data: { ...data, type: 'card' },
+      };
+    });
+    let result = await this.cardService.executeAtomicOperations(
+      operations,
+      new URL(realmHref),
+      { waitForIndex: !opts.skipIndexWait },
+    );
+    return this.#atomicResultIds(result, 'add');
+  }
+
+  // Deletes many cards with one `_atomic` request. Each card leaves the store
+  // first, as `delete` has it leave, so the realm's event for the batch names
+  // nothing this tab still holds.
+  async deleteMany(
+    ids: string[],
+    opts?: { skipIndexWait?: boolean },
+  ): Promise<void> {
+    ids = [
+      ...new Set(
+        ids.map((id) => asURL(id, this.network.virtualNetwork)).filter(Boolean),
+      ),
+    ];
+    if (ids.length === 0 || this.renderContextBlocksPersistence()) {
+      return;
+    }
+    let realmURL = this.realm.realmOf(rri(ids[0]));
+    if (!realmURL) {
+      throw new Error(`cannot delete ${ids[0]}: it is in no known realm`);
+    }
+    let realmHref = asURL(realmURL, this.network.virtualNetwork);
+    let outside = ids.find((id) => !id.startsWith(realmHref));
+    if (outside) {
+      throw new Error(
+        `cannot delete ${outside} with cards of ${realmHref}: one request deletes from one realm`,
+      );
+    }
+    let api = await this.cardService.getAPI();
+    for (let id of ids) {
+      let instance = this.store.getCard(id);
+      let consumers = instance ? this.store.consumersOf(api, instance) : [];
+      this.unsubscribeFromInstance(id);
+      this.store.delete(id);
+      for (let consumer of consumers) {
+        api.notifyLinksToTargetDeleted(consumer, id);
+      }
+    }
+    let result = await this.cardService.executeAtomicOperations(
+      ids.map((id) => ({
+        op: 'remove' as const,
+        href: id.endsWith('.json') ? id : `${id}.json`,
+      })),
+      new URL(realmHref),
+      { waitForIndex: !opts?.skipIndexWait },
+    );
+    this.#atomicResultIds(result, 'remove');
+    for (let id of ids) {
+      this.notifyCardInvalidationSubscribers(id);
+    }
+  }
+
+  // The ids an `_atomic` answer reports, without the `.json` of the files
+  // they name. Throws with the realm's own words when it refused the request.
+  #atomicResultIds(result: unknown, what: 'add' | 'remove'): string[] {
+    let { 'atomic:results': results, errors } = (result ?? {}) as {
+      'atomic:results'?: { data?: { id?: string } }[];
+      errors?: { title?: string; detail?: string }[];
+    };
+    if (!Array.isArray(results)) {
+      let reason = (errors ?? [])
+        .map((error) => error.detail ?? error.title)
+        .filter(Boolean)
+        .join('; ');
+      throw new Error(
+        `the realm refused to ${what} the cards${reason ? `: ${reason}` : ''}`,
+      );
+    }
+    return results.map((entry) =>
+      (entry.data?.id ?? '').replace(/\.json$/, ''),
+    );
   }
 
   // Writes a derived field on purpose. A derived field is the realm's to

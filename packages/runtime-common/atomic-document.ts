@@ -29,6 +29,8 @@ export interface AtomicOperationResult {
   meta?: {
     href?: string; //local path
     created?: number | null;
+    // Set on the result of a `remove`: the file at this id is gone.
+    removed?: true;
   };
 }
 
@@ -48,4 +50,12 @@ export function createAtomicDocument(
   return {
     'atomic:operations': operations,
   };
+}
+
+// The operations of an atomic request that remove a file. A `remove` names
+// the file by `href` and carries no `data`.
+export function atomicRemovals(
+  operations: AtomicOperation[],
+): AtomicOperation[] {
+  return operations.filter((op) => op.op === 'remove');
 }
