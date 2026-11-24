@@ -5108,6 +5108,7 @@ export default class StoreService extends Service implements StoreInterface {
         withLocalResourcesIncluded: true,
         omitQueryFields: true,
       });
+      this.#leaveRuleFieldsOut(instance, doc);
       let pendingCreates = (doc.included ?? []).flatMap((resource) => {
         let pending =
           !resource.id && 'lid' in resource && resource.lid
@@ -5125,6 +5126,24 @@ export default class StoreService extends Service implements StoreInterface {
         };
       }
       await Promise.all(pendingCreates);
+    }
+  }
+
+  // A field a Lattice rule fills is the realm's to write, so a save does not
+  // send it. The card's last read names those fields (`meta.lattice`). What
+  // the instance holds for one is what that read brought, which a save would
+  // otherwise put into the card's source: a value the rule has since moved
+  // on from, and a changed field the realm cannot put in the index row at
+  // the write, which makes the writer's next reads wait for the index pass.
+  // A PATCH keeps what the realm has for an attribute it does not name.
+  #leaveRuleFieldsOut(instance: CardDef, doc: LooseSingleCardDocument) {
+    let states = instance[meta]?.lattice;
+    let attributes = doc.data.attributes;
+    if (!states || !attributes || !doc.data.id) {
+      return;
+    }
+    for (let name of Object.keys(states)) {
+      delete attributes[name];
     }
   }
 
