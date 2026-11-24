@@ -1,4 +1,4 @@
-import { flatten } from 'lodash-es';
+import { flatten, isEqual } from 'lodash-es';
 import {
   type CardResource,
   type JobInfo,
@@ -81,6 +81,24 @@ function textArrayElement(value: string): string {
   return `"${value.replace(/["\\]/g, (c) => `\\${c}`)}"`;
 }
 
+// Whether a search doc already holds the value a patch would merge in. A link
+// is patched as its id alone, and a row built by a pass may hold the linked
+// card's fields beside the id, so a link is compared by id.
+function holdsStoredValue(held: unknown, value: unknown): boolean {
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    isEqual(Object.keys(value), ['id'])
+  ) {
+    return (
+      held !== null &&
+      typeof held === 'object' &&
+      (held as { id?: unknown }).id === (value as { id: unknown }).id
+    );
+  }
+  return isEqual(held ?? null, value ?? null);
+}
+
 export class IndexWriter {
   #dbAdapter: DBAdapter;
   constructor(dbAdapter: DBAdapter) {
@@ -111,6 +129,17 @@ export class IndexWriter {
     return query(this.#dbAdapter, expression, coerceTypes);
   }
 
+  // Merges a few stored fields into live index rows, as one small commit with
+  // no staging and no render (see `Batch.patchRows`).
+  async patchRows(
+    realmURL: URL,
+    virtualNetwork: VirtualNetwork,
+    patches: RowPatch[],
+  ): Promise<PatchRowsResult> {
+    let batch = await this.createBatch(realmURL, virtualNetwork);
+    return await batch.patchRows(patches);
+  }
+
   async isNewIndex(realm: URL): Promise<boolean> {
     let [row] = (await this.#query([
       'SELECT current_generation FROM realm_generations WHERE realm_url =',
@@ -118,6 +147,46 @@ export class IndexWriter {
     ])) as Pick<RealmGenerationsTable, 'current_generation'>[];
     return !row;
   }
+}
+
+// Fields to merge into one live instance row, in the forms the row holds them.
+export interface RowPatch {
+  // The row's URL: the card's file URL.
+  url: string;
+  // Merged into `search_doc`, key by key.
+  searchDoc?: Record<string, unknown>;
+  // Merged into the `attributes` and `relationships` of `pristine_doc`.
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, unknown>;
+  lastModified?: number;
+  // The file this patch was built from. Given, the row's content is left
+  // alone unless `realm_file_meta` still names these bytes for the path:
+  // another hash there means a later write is durable, and its own patch or
+  // its pass carries what the row should hold.
+  source?: { path: string; contentHash: string };
+  // Search-doc keys whose values from before the patch the caller wants back.
+  readBack?: string[];
+}
+
+export interface PatchedRow {
+  url: string;
+  // patched: the fields were merged in. unchanged: the row held them already,
+  // or the patch carried none. superseded: a later write is durable. errored:
+  // the row records a failed pass and was left alone. missing: the URL has no
+  // live instance row, which a card has until its first index pass.
+  outcome: 'patched' | 'unchanged' | 'superseded' | 'errored' | 'missing';
+  types: string[];
+  // The `readBack` keys as the row held them before this commit.
+  old: Record<string, unknown>;
+}
+
+export interface PatchRowsResult {
+  // The generation the patch committed under, or the realm's current
+  // generation when no row changed and nothing was committed.
+  generation: number;
+  committed: boolean;
+  rows: PatchedRow[];
+  commitLockWaitMs: number;
 }
 
 export type IndexEntry = InstanceEntry | IndexErrorEntry | FileEntry;
@@ -3861,6 +3930,209 @@ export class Batch {
         valueExpressions,
       ),
     ]);
+  }
+
+  // Merges stored fields into live instance rows: one commit, with no staging
+  // and no render. It is how a value known without rendering reaches the index
+  // ahead of the card's index pass.
+  //
+  // It is a commit like a pass's. It takes the realm's commit lock and the
+  // next generation, stamps the rows and the watermarks of their types with
+  // it, and records itself in the commit ledger with the URLs it patched, so
+  // a pass in flight that visited one of those cards finds a peer commit and
+  // visits the card again.
+  //
+  // What it leaves out is what makes a small commit grow with the realm: the
+  // per-type summary and the count of index entries. A patch never changes a
+  // row's type and never adds or removes a row, so the summary is carried to
+  // the new generation as it stands and nothing is counted.
+  //
+  // Patches of one card can reach the commit lock in either order, so a patch
+  // that names its source never writes over a later write (see
+  // `RowPatch.source`). A row that already holds the patch's values is left
+  // exactly as it is. Every row's old values are returned either way.
+  //
+  // Many rows are one commit. When no row changes, nothing is committed and
+  // the generation stays where it was. Postgres only: on SQLite this does
+  // nothing and reports the current generation.
+  async patchRows(patches: RowPatch[]): Promise<PatchRowsResult> {
+    let nothing = (): PatchRowsResult => ({
+      generation: this.#baseGeneration,
+      committed: false,
+      rows: [],
+      commitLockWaitMs: 0,
+    });
+    if (this.#dbAdapter.kind !== 'pg' || patches.length === 0) {
+      return nothing();
+    }
+    // One patch a URL. A later one in the list wins.
+    let byUrl = new Map(patches.map((patch) => [patch.url, patch]));
+    let result = nothing();
+    // Set on every run of the transaction; a run that a deadlock rolled back
+    // is overwritten by the one that commits.
+    await this.#commit(async () => {
+      let commitLockWaitMs = await this.allocateCommitGeneration();
+      let current = this.commitGeneration - 1;
+      // The patch reads its rows under the lock, so it starts from the
+      // generation committed just before it.
+      this.#baseGeneration = current;
+      let held = (await this.#query([
+        `SELECT i.url, i.types, i.has_error, m.content_hash AS file_hash,
+                (SELECT jsonb_object_agg(k, i.search_doc -> k)
+                   FROM jsonb_array_elements_text(p.keys) AS k) AS held
+           FROM jsonb_to_recordset(`,
+        param(
+          JSON.stringify(
+            [...byUrl.values()].map((patch) => ({
+              url: patch.url,
+              path: patch.source?.path ?? null,
+              keys: [
+                ...new Set([
+                  ...(patch.readBack ?? []),
+                  ...Object.keys(patch.searchDoc ?? {}),
+                ]),
+              ],
+            })),
+          ),
+        ),
+        `::jsonb) AS p(url text, path text, keys jsonb)
+           JOIN boxel_index i ON i.url = p.url
+           LEFT JOIN realm_file_meta m
+             ON m.realm_url = i.realm_url AND m.file_path = p.path
+          WHERE i.realm_url =`,
+        param(this.realmURL.href),
+        `AND i.type = 'instance' AND i.is_deleted IS NOT TRUE
+          ORDER BY i.url
+            FOR UPDATE OF i`,
+      ] as Expression)) as unknown as {
+        url: string;
+        types: string[] | null;
+        has_error: boolean | null;
+        file_hash: string | null;
+        held: Record<string, unknown> | null;
+      }[];
+
+      let rows: PatchedRow[] = [];
+      let toWrite: RowPatch[] = [];
+      for (let row of held) {
+        let patch = byUrl.get(row.url)!;
+        let was = row.held ?? {};
+        let merged = patch.searchDoc ?? {};
+        let outcome: PatchedRow['outcome'];
+        if (row.has_error) {
+          outcome = 'errored';
+        } else if (patch.source && row.file_hash !== patch.source.contentHash) {
+          outcome = 'superseded';
+        } else if (
+          Object.entries(merged).every(([key, value]) =>
+            holdsStoredValue(was[key], value),
+          )
+        ) {
+          outcome = 'unchanged';
+        } else {
+          outcome = 'patched';
+          toWrite.push(patch);
+        }
+        rows.push({
+          url: row.url,
+          outcome,
+          types: row.types ?? [],
+          old: Object.fromEntries(
+            (patch.readBack ?? []).map((key) => [key, was[key] ?? null]),
+          ),
+        });
+      }
+      let found = new Set(held.map((row) => row.url));
+      for (let patch of byUrl.values()) {
+        if (!found.has(patch.url)) {
+          rows.push({ url: patch.url, outcome: 'missing', types: [], old: {} });
+        }
+      }
+      if (toWrite.length === 0) {
+        result = {
+          generation: current,
+          committed: false,
+          rows,
+          commitLockWaitMs,
+        };
+        return;
+      }
+
+      await this.#query([
+        `UPDATE boxel_index i
+            SET search_doc = COALESCE(i.search_doc, '{}'::jsonb) || p.search,
+                pristine_doc = CASE
+                  WHEN i.pristine_doc IS NULL THEN NULL
+                  ELSE i.pristine_doc
+                    || jsonb_build_object(
+                         'attributes',
+                         COALESCE(i.pristine_doc -> 'attributes', '{}'::jsonb)
+                           || p.attributes)
+                    || CASE
+                         WHEN p.relationships = '{}'::jsonb THEN '{}'::jsonb
+                         ELSE jsonb_build_object(
+                           'relationships',
+                           COALESCE(i.pristine_doc -> 'relationships', '{}'::jsonb)
+                             || p.relationships)
+                       END
+                END,
+                generation =`,
+        param(this.commitGeneration),
+        `, indexed_at =`,
+        param(unixTime(new Date().getTime())),
+        `, last_modified = COALESCE(p.last_modified, i.last_modified)
+           FROM jsonb_to_recordset(`,
+        param(
+          JSON.stringify(
+            toWrite.map((patch) => ({
+              url: patch.url,
+              search: patch.searchDoc ?? {},
+              attributes: patch.attributes ?? {},
+              relationships: patch.relationships ?? {},
+              last_modified: patch.lastModified ?? null,
+            })),
+          ),
+        ),
+        `::jsonb) AS p(url text, search jsonb, attributes jsonb,
+                       relationships jsonb, last_modified bigint)
+          WHERE i.url = p.url AND i.type = 'instance' AND i.realm_url =`,
+        param(this.realmURL.href),
+      ] as Expression);
+
+      let written = new Set(toWrite.map((patch) => patch.url));
+      await this.stampTypeGenerations({
+        types: [
+          ...new Set(
+            rows.filter((row) => written.has(row.url)).flatMap((r) => r.types),
+          ),
+        ],
+        channels: { index: true },
+      });
+      // The realm's type summary is read at its current generation, so it
+      // moves with the generation, unchanged.
+      await this.#query([
+        'UPDATE realm_meta SET generation =',
+        param(this.commitGeneration),
+        'WHERE',
+        ...every([
+          ['realm_url =', param(this.realmURL.href)],
+          ['generation =', param(current)],
+        ]),
+      ] as Expression);
+      this.#invalidations = written;
+      await this.recordCommit();
+      await this.publishGeneration();
+      result = {
+        generation: this.commitGeneration,
+        committed: true,
+        rows,
+        commitLockWaitMs,
+      };
+    });
+    if (result.committed) {
+      this.#committedGeneration = result.generation;
+    }
+    return result;
   }
 
   // `column` is one of `urls`. On Postgres that is one array parameter however

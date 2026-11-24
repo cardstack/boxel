@@ -665,6 +665,8 @@ import { RealmIndexQueryEngine } from './realm-index-query-engine.ts';
 import { latticeEnabled } from './lattice/flag.ts';
 import { loadRealmRules } from './lattice/registry.ts';
 import type { LoweredRealmRules } from './lattice/rules.ts';
+import { Lattice, WriteCapture } from './lattice/write.ts';
+import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
 import type { InstanceOrError } from './index-query-engine.ts';
 import {
@@ -3412,6 +3414,9 @@ export class Realm {
   // broadcast. The updater's own record of the pass ends when the pass lands,
   // which is before that broadcast, so `incrementalIndexing()` folds these in.
   #landingsAfterAnswer = new Set<Promise<void>>();
+  // What Lattice does after a write, for a realm that turns it on (see
+  // `lattice/write.ts`). Built on first use.
+  #lattice: Lattice | undefined;
   // One line per card read that arrives while incremental indexing is
   // pending — see drainRequestersOwnIndexing for the outcome grammar.
   #readGateLog = logger('realm:read-index-gate');
@@ -6273,6 +6278,11 @@ export class Realm {
     // Audited once the drain has settled what the realm resolves against and
     // before any byte is written, so a refusal leaves the realm as it was.
     let policyShareAudit = await this.#auditPolicyWrite(files, options);
+    // The cards this commit changes, for a realm with Lattice on. Undefined
+    // otherwise, and every use below is skipped.
+    let latticeCapture = (await this.latticeEnabled())
+      ? new WriteCapture()
+      : undefined;
     let urls: URL[] = [];
     // Collect write results for all files we wrote
     let results: {
@@ -6607,6 +6617,22 @@ export class Realm {
         let contentSize = isStagedFile(content)
           ? content.size
           : computeContentSize(content);
+        if (
+          latticeCapture &&
+          currentWriteType === 'instance' &&
+          typeof content === 'string'
+        ) {
+          latticeCapture.wrote({
+            url: url.href,
+            path,
+            stored: isNewFile
+              ? undefined
+              : (await readFileAsText(path, (p) => this.#adapter.openFile(p)))
+                  ?.content,
+            next: content,
+            contentHash,
+          });
+        }
         // Read before the write replaces the bytes it compares against.
         if (
           currentWriteType === 'module' &&
@@ -6795,6 +6821,15 @@ export class Realm {
       for (let path of deletes) {
         let url = this.paths.fileURL(path);
         announceIndexing(url);
+        if (latticeCapture && path.endsWith('.json')) {
+          latticeCapture.removed({
+            url: url.href,
+            path,
+            stored: (
+              await readFileAsText(path, (p) => this.#adapter.openFile(p))
+            )?.content,
+          });
+        }
         await this.trackOwnWrite(path, { isDelete: true });
         await this.#adapter.remove(path);
         this.invalidateCache(path);
@@ -6882,6 +6917,14 @@ export class Realm {
     // its card, whichever pass runs first and whether or not the queue merged
     // the two.
     options?.onDurable?.();
+    if (latticeCapture) {
+      let written = latticeCapture.cards(results);
+      if (written.length > 0) {
+        // Not awaited: the write has what it asked for, and this never delays
+        // its answer. `latticeSettled()` waits for it.
+        void this.lattice.start(written);
+      }
+    }
     if (policyShareAudit) {
       await this.#notifyPolicyShareAudit(
         policyShareAudit,
@@ -22194,6 +22237,31 @@ export class Realm {
   // point asks first, so a realm without the setting does what it always did.
   async latticeEnabled(): Promise<boolean> {
     return latticeEnabled((await this.#parsedRealmInfo()).config);
+  }
+
+  // What Lattice does after a write to this realm. Only a realm with Lattice
+  // on reaches it from the write path.
+  get lattice(): Lattice {
+    return (this.#lattice ??= new Lattice({
+      realmURL: this.url,
+      lookupDefinition: (ref) =>
+        this.#definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
+      patchRows: (patches) =>
+        new IndexWriter(this.#dbAdapter).patchRows(
+          new URL(this.url),
+          this.#virtualNetwork,
+          patches,
+        ),
+      broadcast: () => this.clearRealmIndexCachesAndBroadcast(),
+      logError: (message, error) =>
+        this.#log.error(`${message}: ${stringifyErrorForLog(error)}`),
+    }));
+  }
+
+  // Resolves once Lattice has handled every write made so far. Tests await it
+  // where they await `incrementalIndexing()`.
+  async latticeSettled(): Promise<void> {
+    await this.#lattice?.settled();
   }
 
   // The rules this realm's card types declare, lowered, with the ones that
