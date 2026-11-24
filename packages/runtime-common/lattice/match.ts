@@ -37,6 +37,16 @@ export interface ChangeFact {
   // no `new`.
   old?: Doc;
   new?: Doc;
+  // Set for a change that was held for its card's index pass. `old` is then
+  // the card as its file held it before the write, which is not always what
+  // the index held just before the pass: a later write to the same card may
+  // have patched the row in between, so the row passed through a state made
+  // of the old value of this write's fields and the new value of that
+  // write's. A refresh may have read the card in that state, and neither
+  // `old` nor `new` describes it. So such a change is matched by key alone,
+  // and wakes every owner its keys reach without testing the filter or the
+  // page.
+  oldUnseen?: true;
 }
 
 const top = (path: string) => path.split('.')[0];
@@ -138,7 +148,7 @@ export function interested(
 ): boolean {
   // A filter on the date is trusted only for the day a field was computed
   // on, which this does not track, so such a rule is always woken.
-  if (!rule.filter || rule.usesToday) {
+  if (!rule.filter || rule.usesToday || fact.oldUnseen) {
     return true;
   }
   // An owner with an empty value where the filter binds one reads nothing.
@@ -162,7 +172,12 @@ export function reachesPage(
   },
   fact: ChangeFact,
 ): boolean {
-  if (rule.limit === undefined || !rule.sort || !watch.threshold) {
+  if (
+    rule.limit === undefined ||
+    !rule.sort ||
+    !watch.threshold ||
+    fact.oldUnseen
+  ) {
     return true;
   }
   // While a change is pending the page may have moved past the mark.

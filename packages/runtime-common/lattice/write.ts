@@ -640,6 +640,7 @@ export class Lattice {
             kind: 'delete',
             changed: [],
             old: entry.old,
+            oldUnseen: true,
           });
         }
       } else {
@@ -650,6 +651,7 @@ export class Lattice {
           changed: entry.changed,
           ...(entry.old ? { old: entry.old } : {}),
           new: row.doc,
+          oldUnseen: true,
         });
       }
     }

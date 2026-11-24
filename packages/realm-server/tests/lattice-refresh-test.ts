@@ -1154,6 +1154,52 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     await open(stack);
   });
 
+  test('a held move of a card that a later save brought into a filter takes it out of the owner it was read under', async function (assert) {
+    await player(6, { team: 'a', active: false });
+    await open(stack);
+    let points = (await row(stack, 'Player/6')).search_doc.points as number;
+    assert.true(points > 0, 'the card adds to a sum');
+    let before = {
+      a: (await value('Team/a', 'activePoints')) as number,
+      d: (await value('Team/d', 'activePoints')) as number,
+    };
+    // A move and then a save that makes the card pass the filter, both
+    // durable, with neither handed to Lattice yet and no pass able to land.
+    shut(stack);
+    let [move, activate] = await withheld(stack, async () => {
+      await player(6, { team: 'd' });
+      await player(6, { active: true });
+    });
+    // The later write's patch commits first, onto a row that still holds the
+    // old team. So the index shows the card active in the team it has left,
+    // which is a state neither write's own before and after describe.
+    let lattice = stack.realm.lattice;
+    await bounded(lattice.onWrite(activate), 'the later write');
+    let moved = await bounded(lattice.onWrite(move), 'the earlier write');
+    assert.strictEqual(moved.cards[0].row, 'superseded');
+    await settle(stack);
+    assert.strictEqual(
+      await value('Team/a', 'activePoints'),
+      before.a + points,
+      'counted where the index shows it',
+    );
+
+    // The pass moves the row. The held move is matched then, and has to wake
+    // the team the card was counted under although the card, as the move's
+    // write found it, was not active there.
+    await open(stack);
+    assert.strictEqual((await row(stack, 'Player/6')).search_doc.team, 'd');
+    assert.strictEqual(await value('Team/a', 'activePoints'), before.a);
+    assert.strictEqual(
+      await value('Team/d', 'activePoints'),
+      before.d + points,
+    );
+    assert.false((await watch(stack, 'Team/a', 'activePoints')).pending);
+    assert.deepEqual((await compare(stack, runner)).wrong, []);
+    await player(6, { team: 'a', active: false });
+    await open(stack);
+  });
+
   test('a new owner gets its watches when its pass lands, a moved key is followed, and a deleted owner loses them', async function (assert) {
     await atomic(stack, [
       {
