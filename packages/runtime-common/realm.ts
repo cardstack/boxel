@@ -3403,6 +3403,8 @@ export class Realm {
   #policyCache: RealmPolicyCache;
   // Finds and keeps the realm's lowered rules. Built on first use.
   #latticeRegistry: RuleRegistry | undefined;
+  // The last reading of the realm's switch; see `latticeEnabled()`.
+  #latticeSwitch: boolean | undefined;
   #policyTypeKey: string | undefined;
   #automationTypeKey: string | undefined;
   #operationCore: OperationCore | undefined;
@@ -9945,6 +9947,10 @@ export class Realm {
       await this.#loadIgnoreRules();
     }
 
+    // Read the realm's switch before anything is served, so no write has to
+    // wait for the first reading while it holds its file locks (see
+    // `latticeEnabled()`). A failed read leaves it for the first caller.
+    await this.latticeEnabled().catch(() => {});
     // A realm that is indexed and never written to still has fields to fill.
     this.#latticeIndexLanded();
     this.#perfLog.debug(
@@ -22502,8 +22508,27 @@ export class Realm {
 
   // Whether this realm's `realm.json` turns Lattice on. Every Lattice entry
   // point asks first, so a realm without the setting does what it always did.
+  //
+  // The write path asks while it holds a pooled connection for its file
+  // locks, and the parse behind the answer is one read shared by every caller
+  // and dropped at every index swap. A writer waiting on a parse another
+  // caller started has nothing of its own queued at the pool, so a pool held
+  // entirely by such writers is never seen as stuck and never recovers. So
+  // once the switch has been read, a caller that finds the parse dropped is
+  // answered with the last reading and the parse runs again behind it. A
+  // change to the switch is seen by the first call after that parse lands.
   async latticeEnabled(): Promise<boolean> {
-    return latticeEnabled((await this.#parsedRealmInfo()).config);
+    if (this.#cachedRealmConfig) {
+      return (this.#latticeSwitch = latticeEnabled(this.#cachedRealmConfig));
+    }
+    let reading = this.#parsedRealmInfo().then(
+      ({ config }) => (this.#latticeSwitch = latticeEnabled(config)),
+    );
+    if (this.#latticeSwitch === undefined) {
+      return await reading;
+    }
+    reading.catch(() => {});
+    return this.#latticeSwitch;
   }
 
   // What Lattice does after a write to this realm. Only a realm with Lattice
