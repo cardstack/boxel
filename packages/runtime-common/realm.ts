@@ -665,7 +665,7 @@ import { RealmIndexQueryEngine } from './realm-index-query-engine.ts';
 import { latticeEnabled } from './lattice/flag.ts';
 import { RuleRegistry } from './lattice/registry.ts';
 import type { LoweredRealmRules } from './lattice/rules.ts';
-import { Lattice, WriteCapture } from './lattice/write.ts';
+import { Lattice, WRITE_EVENTS_HEADER, WriteCapture } from './lattice/write.ts';
 import { ruleTransforms } from './lattice/transform.ts';
 import { renderOwnersAgain } from './lattice/render-source.ts';
 import { runOn } from './lattice/watches.ts';
@@ -4070,6 +4070,12 @@ export class Realm {
         ACL_ONLY,
       )
       .get(
+        '/_lattice-write',
+        SupportedMimeType.JSONAPI,
+        this.latticeWriteEvents.bind(this),
+        ACL_ONLY,
+      )
+      .get(
         '/_card-dependencies',
         SupportedMimeType.CardDependencies,
         this.getCardDependencies.bind(this),
@@ -5168,7 +5174,8 @@ export class Realm {
       // See `IncrementalIndexEventContent.derivedStates`.
       derivedStates?: Record<string, Record<string, unknown>>;
     },
-  ): void {
+    // Answers the event it sent, or undefined when it sent none.
+  ): RealmEventContent | undefined {
     // A pass indexed alongside other publishes is announced once, by the
     // caller its `SharedIndexPass` names, on behalf of every writer it
     // indexed. This broadcast stands down only when every pass behind it is
@@ -5185,7 +5192,7 @@ export class Realm {
       this.#log.debug(
         `not broadcasting index event for ${this.url} (request ${opts?.clientRequestId ?? 'none'}): the writer asked for no realm events`,
       );
-      return;
+      return undefined;
     }
     if (
       passes.length > 0 &&
@@ -5194,7 +5201,7 @@ export class Realm {
       this.#log.debug(
         `not broadcasting index event for ${this.url} (request ${opts?.clientRequestId ?? 'none'}): another caller of the same pass announces it`,
       );
-      return;
+      return undefined;
     }
     // Narrowed to what the pass actually invalidated. A writer names the cards
     // it wrote; whether a given one reached this event depends on what the
@@ -5265,7 +5272,7 @@ export class Realm {
       let { event, warning } = realmWideCompletion(content, coalescedWrites);
       this.#log.warn(`index event for ${this.url} ${warning}`);
       this.broadcastRealmEvent(event, delivery);
-      return;
+      return event;
     }
     let versions = opts?.versions;
     if (coalescedWrites) {
@@ -5280,6 +5287,7 @@ export class Realm {
       }
     }
     this.broadcastRealmEvent(content, delivery);
+    return content;
   }
 
   // `coalescedWrites` on a shared pass's event, as much of it as fits.
@@ -7060,12 +7068,22 @@ export class Realm {
         this.#ruleRegistry.saw(written.map((card) => card.type));
         // Not awaited: the write has what it asked for, and this never delays
         // its answer. `latticeSettled()` waits for it.
+        // A writer that named its request may ask for the events of its
+        // write before they reach it as realm events, when the write could
+        // move a derived field. See `latticeWriteEvents`.
+        let followUp =
+          clientRequestId &&
+          broadcastRealmEvents &&
+          (await this.lattice.mayMove(written))
+            ? clientRequestId
+            : undefined;
         latticeStarted = this.lattice.start(
           written,
           {
             clientRequestId,
             ...(clientAuthored ? { clientAuthored } : {}),
             realmEvents: broadcastRealmEvents,
+            ...(followUp ? { followUp } : {}),
           },
           latticePass.promise,
           (right) => rowsRight.fulfill(right),
@@ -10172,7 +10190,26 @@ export class Realm {
     if (carriesRunToken(request.headers.get('Authorization'))) {
       return await this.handleAutomation(request);
     }
-    return await this.internalHandle(request, false);
+    let response = await this.internalHandle(request, false);
+    // A write that keeps its events for its writer says where to ask for
+    // them. Only a realm with Lattice on keeps any.
+    let requestId = request.headers.get('X-Boxel-Client-Request-Id');
+    if (
+      requestId &&
+      request.method !== 'GET' &&
+      this.#lattice?.keepsWriteEvents(requestId)
+    ) {
+      try {
+        response.headers.set(
+          WRITE_EVENTS_HEADER,
+          `${this.url}_lattice-write?request=${encodeURIComponent(requestId)}`,
+        );
+      } catch {
+        // A response whose headers cannot change goes without it, and its
+        // writer hears of the write by its realm events.
+      }
+    }
+    return response;
   };
 
   // Handles a call an automation run makes: a request carrying the run's
@@ -19473,6 +19510,37 @@ export class Realm {
     );
   }
 
+  // The index events a write caused, for its writer, once the write's patch
+  // and its at-once refreshes are done (at most two seconds): the same
+  // events the realm sends its subscribers, handed to the tab that wrote so
+  // it need not wait for them to arrive by its realm events. Named by the
+  // request id the writer gave the write, and found only for a write that
+  // said where to ask.
+  private async latticeWriteEvents(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    let requestId = new URL(request.url).searchParams.get('request');
+    let events =
+      requestId && this.#lattice
+        ? await this.#lattice.writeEvents(requestId)
+        : undefined;
+    if (!events) {
+      return notFound(request, requestContext);
+    }
+    return createResponse({
+      body: JSON.stringify({
+        data: {
+          type: 'lattice-write',
+          id: requestId,
+          attributes: { events },
+        },
+      }),
+      init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+      requestContext,
+    });
+  }
+
   private async getCardAsIndexed(
     request: Request,
     requestContext: RequestContext,
@@ -22853,7 +22921,7 @@ export class Realm {
       announce: ({ urls, generation, types, removed, write, states }) => {
         // Spelled as a pass spells the cards it invalidated.
         let invalidations = urls.map((url) => url.replace(/\.json$/, ''));
-        this.broadcastIncrementalInvalidationEvent(invalidations, {
+        return this.broadcastIncrementalInvalidationEvent(invalidations, {
           generation,
           invalidatedTypes: types,
           atRowCommit: true,

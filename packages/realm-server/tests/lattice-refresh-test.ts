@@ -1536,6 +1536,108 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(pass[0].clientRequestId, 'instance:delivery-test');
   });
 
+  test("a writer that names its request can ask for its write's events, which are the ones the realm sent, once its at-once refreshes are done", async function (assert) {
+    let team = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Player/3.json'),
+    )!.doc.team as string;
+    let before = (await value(`Team/${team}`, 'summary')) as { best: number };
+    shut(stack);
+    stack.events.length = 0;
+    let response = (await bounded(
+      stack.realm.handle(
+        new Request(`${stack.realmURL}Player/3`, {
+          method: 'PATCH',
+          headers: {
+            Accept: SupportedMimeType.CardJson,
+            'Content-Type': SupportedMimeType.CardJson,
+            'X-Boxel-Client-Request-Id': 'instance:follow-up-test',
+            [SKIP_INDEX_WAIT_HEADER]: 'true',
+          },
+          body: JSON.stringify({
+            data: playerDoc({ points: before.best + 50 }),
+          }),
+        }),
+      ),
+      'the PATCH to answer',
+    ))!;
+    assert.strictEqual(response.status, 200);
+    await response.text();
+    let at = response.headers.get('X-Boxel-Derived-Write');
+    assert.strictEqual(
+      at,
+      `${stack.realmURL}_lattice-write?request=${encodeURIComponent('instance:follow-up-test')}`,
+      'the write says where to ask',
+    );
+    // Asked before Lattice has settled: the answer waits for the write's
+    // at-once refreshes.
+    let answer = (await bounded(
+      stack.realm.handle(
+        new Request(at!, { headers: { Accept: SupportedMimeType.JSONAPI } }),
+      ),
+      'the events to answer',
+    ))!;
+    assert.strictEqual(answer.status, 200);
+    let events = JSON.parse(await answer.text()).data.attributes
+      .events as IncrementalIndexEventContent[];
+    assert.strictEqual(
+      ((await value(`Team/${team}`, 'summary')) as { best: number }).best,
+      before.best + 50,
+      'the at-once field was current when the answer came',
+    );
+    let sent = reloads(stack);
+    assert.true(
+      events.length >= 2,
+      `the patch and a refresh: ${events.length}`,
+    );
+    assert.deepEqual(
+      events,
+      sent.slice(0, events.length),
+      'the events are the ones the realm sent, in order',
+    );
+    assert.strictEqual(events[0].clientRequestId, 'instance:follow-up-test');
+    assert.true(
+      events.some((event) =>
+        event.invalidations.includes(`${stack.realmURL}Team/${team}`),
+      ),
+      'the owner the write moved is named',
+    );
+    // Asked for once: a second ask finds nothing.
+    let again = (await stack.realm.handle(
+      new Request(at!, { headers: { Accept: SupportedMimeType.JSONAPI } }),
+    ))!;
+    assert.strictEqual(again.status, 404);
+    await again.text();
+    await settle(stack);
+
+    // A write without a request id, and one of a field no rule reads, keep
+    // nothing.
+    stack.events.length = 0;
+    await player(3, { points: before.best + 51 });
+    assert.false(
+      stack.realm.lattice.keepsWriteEvents(''),
+      'no request id, nothing kept',
+    );
+    let player3 = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Player/3.json'),
+    )!;
+    assert.false(
+      await stack.realm.lattice.mayMove([
+        {
+          url: player3.url,
+          path: 'Player/3.json',
+          kind: 'update',
+          type: [...(await rulesOf(stack)).values()].find((rule) =>
+            rule.queriedType?.endsWith('/Player'),
+          )!.queriedType,
+          changed: { attributes: ['nickname'], relationships: [] },
+          fields: { attributes: {}, relationships: {} },
+        } as any,
+      ]),
+      'a change to a field no rule reads moves nothing',
+    );
+    await settle(stack);
+  });
+
   test('a plain GET of an owner returns its filled values, before and after its index pass', async function (assert) {
     let team = (await indexed(stack)).find((r) =>
       r.url.endsWith('Player/3.json'),
@@ -1766,7 +1868,13 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(again.response.headers.get('etag'), etag);
 
     // A field becoming due moves no index row. The read says so anyway, and
-    // the validator given out before no longer matches.
+    // the validator given out before no longer matches. A period an earlier
+    // test began is let pass first, or it would refresh the field before it
+    // is read.
+    await until('no period to be running', async () => {
+      await settle(stack);
+      return stack.realm.lattice.refresher!.timers === 0;
+    });
     let active = (await read(stack, 'Player/2')).attributes.active;
     await player(2, { active: !active });
     await settle(stack);

@@ -45,6 +45,7 @@ import type {
   Field,
   SerializeOpts,
 } from '@cardstack/base/card-api';
+import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import type * as Searchable from '@cardstack/base/searchable';
 
 export type CardSaveSubscriber = (
@@ -371,6 +372,7 @@ export default class CardService extends Service {
   ): Promise<Response> {
     let response = await this.network.authedFetch(url, init);
     if (response.status !== 409) {
+      this.#followWriteEvents(response);
       return response;
     }
     let audit = policyShareAuditFromErrorBody(
@@ -385,6 +387,41 @@ export default class CardService extends Service {
     let headers = new Headers(init.headers);
     headers.set(POLICY_AUDIT_CONFIRMATION_HEADER, audit.confirmation);
     return await this.network.authedFetch(url, { ...init, headers });
+  }
+
+  // A realm with derived fields can keep the index events a write caused for
+  // the tab that wrote, and says so with a header naming where to ask. Asked
+  // at once, the answer comes when the write's at-once refreshes are done,
+  // well before the same events arrive by the realm event stream, and its
+  // events are relayed as those would be: the store and the live searches
+  // take them up, and the copies that arrive later are dropped. A write that
+  // could move no derived field carries no header and costs nothing more.
+  #followWriteEvents(response: Response) {
+    // The realm's `WRITE_EVENTS_HEADER`.
+    let at = response.ok ? response.headers.get('X-Boxel-Derived-Write') : null;
+    if (!at) {
+      return;
+    }
+    void (async () => {
+      try {
+        let answer = await this.network.authedFetch(at, {
+          headers: { Accept: SupportedMimeType.JSONAPI },
+        });
+        if (!answer.ok) {
+          return;
+        }
+        let events = (await answer.json())?.data?.attributes?.events;
+        if (!Array.isArray(events)) {
+          return;
+        }
+        for (let event of events as RealmEventContent[]) {
+          this.messageService.relayRealmEvent(event);
+        }
+      } catch (error) {
+        // The same events arrive by the realm event stream.
+        console.warn('could not read the events of a write', error);
+      }
+    })();
   }
 
   // Identifiers stay in the form the caller holds them in until a request is

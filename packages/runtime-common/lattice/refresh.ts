@@ -182,7 +182,7 @@ export class Refresher {
   #host: RefreshHost;
   #queue: Promise<unknown> = Promise.resolve();
   // The changes handed over and not yet matched, in the order they came.
-  #arrived: { facts: ChangeFact[]; removed: string[] }[] = [];
+  #arrived: { facts: ChangeFact[]; removed: string[]; tag?: object }[] = [];
   // When the last change came, and the one before it.
   #lastArrival = 0;
   // What the level now running has spent, for the profile marks.
@@ -408,8 +408,16 @@ export class Refresher {
   // queued for a change another step took finds nothing left to do, and it
   // runs after that step, so its caller is still answered only once the
   // change's owners are current.
-  changed(facts: ChangeFact[], removed: string[] = []): Promise<void> {
-    let own = { facts, removed };
+  //
+  // `tag`, when given, stands for the write the change came from: while the
+  // step that takes the change runs, it is among `stepTags`, so what the step
+  // announces can be kept for that write's writer.
+  changed(
+    facts: ChangeFact[],
+    removed: string[] = [],
+    tag?: object,
+  ): Promise<void> {
+    let own = { facts, removed, tag };
     this.#arrived.push(own);
     this.#arrivalBefore = this.#lastArrival;
     this.#lastArrival = Date.now();
@@ -433,41 +441,62 @@ export class Refresher {
       if (!rules) {
         return;
       }
-      // One change that cannot be matched does not keep the others from
-      // being matched, or what is due from being refreshed.
-      let failed: unknown[] = [];
-      let stepStart = performance.now();
-      for (let change of taken) {
-        try {
-          // Again, inside the queue: a refresh in flight when the card was
-          // deleted may have stored a value for it since.
-          await removeOwners(this.#host.run, change.removed);
-          await this.#owners(rules, change.facts);
-        } catch (error) {
-          failed.push(error);
-        }
-      }
-      let ownersMs = since(stepStart);
+      this.#stepTags = taken.flatMap((change) =>
+        change.tag ? [change.tag] : [],
+      );
       try {
-        await this.#match(
-          rules,
-          taken.flatMap((change) => change.facts),
-        );
+        await this.#step(rules, taken);
+      } finally {
+        this.#stepTags = [];
+      }
+    });
+  }
+
+  // The tags of the changes the step now running took. Empty outside such a
+  // step, as for a period's refresh.
+  get stepTags(): object[] {
+    return this.#stepTags;
+  }
+  #stepTags: object[] = [];
+
+  async #step(
+    rules: Rules,
+    taken: { facts: ChangeFact[]; removed: string[] }[],
+  ): Promise<void> {
+    // One change that cannot be matched does not keep the others from
+    // being matched, or what is due from being refreshed.
+    let failed: unknown[] = [];
+    let stepStart = performance.now();
+    for (let change of taken) {
+      try {
+        // Again, inside the queue: a refresh in flight when the card was
+        // deleted may have stored a value for it since.
+        await removeOwners(this.#host.run, change.removed);
+        await this.#owners(rules, change.facts);
       } catch (error) {
         failed.push(error);
       }
-      profileMark('step.matched', {
-        changes: taken.length,
-        facts: taken.reduce((n, change) => n + change.facts.length, 0),
-        ownersMs,
-        matchMs: since(stepStart) - ownersMs,
-      });
-      await this.#drain(rules, {});
-      profileMark('step.drained', { ms: since(stepStart) });
-      if (failed.length > 0) {
-        throw failed[0];
-      }
+    }
+    let ownersMs = since(stepStart);
+    try {
+      await this.#match(
+        rules,
+        taken.flatMap((change) => change.facts),
+      );
+    } catch (error) {
+      failed.push(error);
+    }
+    profileMark('step.matched', {
+      changes: taken.length,
+      facts: taken.reduce((n, change) => n + change.facts.length, 0),
+      ownersMs,
+      matchMs: since(stepStart) - ownersMs,
     });
+    await this.#drain(rules, {});
+    profileMark('step.drained', { ms: since(stepStart) });
+    if (failed.length > 0) {
+      throw failed[0];
+    }
   }
 
   // Takes up fields of these rules that were made due from outside a change:

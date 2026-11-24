@@ -302,7 +302,29 @@ export interface WriteContext {
   clientAuthored?: string[];
   // False for a writer that asked for no realm events.
   realmEvents: boolean;
+  // Given when the writer may ask for the events of its write before its
+  // realm events reach it: the name it asks under, which is its request id.
+  // The events the write's patch and its at-once refreshes send are then
+  // kept for it, for a while. See `Lattice.writeEvents`.
+  followUp?: string;
 }
+
+// The events one write caused, kept for its writer: the write's own patch,
+// and what the refreshes that took its changes announced.
+interface WriteRecord {
+  events: unknown[];
+  // The write's handling: its patch and its at-once refreshes.
+  done?: Promise<unknown>;
+  // Announcements begun for the write and not yet sent.
+  sending: Set<Promise<unknown>>;
+}
+
+// The response header of a write that keeps its events for its writer: the
+// URL to ask for them at.
+export const WRITE_EVENTS_HEADER = 'X-Boxel-Derived-Write';
+
+// How long the events of a write are kept for its writer to ask for.
+const WRITE_EVENTS_KEPT_MS = 30_000;
 
 // Index rows one commit changed, to be announced to the realm's subscribers.
 export interface Announcement {
@@ -355,7 +377,9 @@ export interface LatticeHost {
   indexAgain?(ownerUrls: string[]): void;
   // Tells the realm's subscribers which cards' index rows a commit changed,
   // with the event an index pass sends, so an open browser reloads them.
-  announce(change: Announcement): void;
+  // Answers the event it sent, if it sent one, so the event can be handed to
+  // the writer too.
+  announce(change: Announcement): unknown;
   logError(message: string, error: unknown): void;
   // The realm's lowered rules, by id. Without this, or with no rules, a
   // write patches its rows and nothing is refreshed.
@@ -423,6 +447,9 @@ export class Lattice {
   #followUps = new Map<string, { index: boolean; generation: number }>();
   #followUpTimer: ReturnType<typeof setTimeout> | undefined;
   #followingUp = new Set<Promise<void>>();
+  // The events of recent writes whose writers may ask for them, by the
+  // request id they ask under.
+  #writeRecords = new Map<string, WriteRecord>();
 
   constructor(host: LatticeHost) {
     this.#host = host;
@@ -701,8 +728,15 @@ export class Lattice {
     if (changed.length === 0) {
       return;
     }
+    // The writes this commit belongs to: the write itself, for its patch,
+    // or the writes whose changes the refresh now running took.
+    let records = write?.followUp
+      ? [this.#writeRecords.get(write.followUp)].filter(
+          (record): record is WriteRecord => record !== undefined,
+        )
+      : this.#recordsNow();
     try {
-      this.#host.announce({
+      let sent = this.#host.announce({
         urls: changed.map((row) => row.url),
         generation: result.generation,
         types: [...new Set(changed.flatMap((row) => row.types))],
@@ -715,6 +749,9 @@ export class Lattice {
           : {}),
         ...(write ? { write } : {}),
       });
+      if (sent !== undefined) {
+        records.forEach((record) => record.events.push(sent));
+      }
     } catch (error) {
       this.#host.logError(
         `Lattice could not announce the index rows it changed in ${this.#host.realmURL}`,
@@ -741,20 +778,116 @@ export class Lattice {
   // was not.
   #announcing: Promise<void> = Promise.resolve();
   #announceDue(run: Run, ownerUrls: string[]): Promise<void> {
+    let records = this.#recordsNow();
     let turn = this.#announcing.then(async () => {
       let [generation, states] = await Promise.all([
         currentGeneration(run, this.#host.realmURL),
         this.fieldStatesOf(ownerUrls),
       ]);
-      this.#host.announce({
+      let sent = this.#host.announce({
         urls: ownerUrls,
         generation,
         types: [],
         ...(states.size > 0 ? { states: Object.fromEntries(states) } : {}),
       });
+      if (sent !== undefined) {
+        records.forEach((record) => record.events.push(sent));
+      }
     });
     this.#announcing = turn.catch(() => undefined);
+    for (let record of records) {
+      record.sending.add(turn);
+      let done = () => record.sending.delete(turn);
+      turn.then(done, done);
+    }
     return turn;
+  }
+
+  // The writes whose changes the refresh now running took.
+  #recordsNow(): WriteRecord[] {
+    return (this.#refresher?.stepTags ?? []) as WriteRecord[];
+  }
+
+  // Whether a write of these cards could move a derived field: a card of a
+  // type some rule reads or owns, created or deleted, or with a changed field
+  // some rule reads. Errs toward yes. A writer is told to ask for its write's
+  // events only when this says yes, so a save that concerns no rule costs
+  // nothing more.
+  async mayMove(cards: WrittenCard[]): Promise<boolean> {
+    let rules = await this.#rules();
+    if (!rules || cards.length === 0) {
+      return false;
+    }
+    let typesRead = new Set(
+      [...rules.values()].flatMap((rule) => [
+        rule.ownerType,
+        ...(rule.queriedType ? [rule.queriedType] : []),
+      ]),
+    );
+    let read = new Set(fieldsRulesRead(rules.values()));
+    for (let card of cards) {
+      if (card.type === undefined) {
+        return true;
+      }
+      let types: string[];
+      try {
+        types = (
+          await this.#host.lookupDefinitionEntry?.(ruleTypeRef(card.type))
+        )?.types ?? [card.type];
+      } catch {
+        return true;
+      }
+      if (!types.some((type) => typesRead.has(type))) {
+        continue;
+      }
+      if (
+        card.kind !== 'update' ||
+        [...card.changed.attributes, ...card.changed.relationships].some(
+          (path) => read.has(path.split('.')[0]),
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Whether a write under this request id keeps its events for its writer.
+  keepsWriteEvents(requestId: string): boolean {
+    return this.#writeRecords.has(requestId);
+  }
+
+  // The events a write caused, for its writer, once the write's patch and
+  // its at-once refreshes are done or `budgetMs` has passed: the write's own
+  // index event and those of the refreshes that took its changes. Undefined
+  // for a request id no write here kept events for. A change held for the
+  // card's index pass is not waited for: its events reach the writer as they
+  // reach everyone.
+  async writeEvents(
+    requestId: string,
+    budgetMs = 2000,
+  ): Promise<unknown[] | undefined> {
+    let record = this.#writeRecords.get(requestId);
+    if (!record) {
+      return undefined;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let budget = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, budgetMs);
+    });
+    let handled = (async () => {
+      await Promise.allSettled([record.done]);
+      while (record.sending.size > 0) {
+        await Promise.allSettled([...record.sending]);
+      }
+    })();
+    try {
+      await Promise.race([handled, budget]);
+    } finally {
+      clearTimeout(timer);
+    }
+    this.#writeRecords.delete(requestId);
+    return [...record.events];
   }
 
   // How many fields are watched, how many are due, how many last failed, and
@@ -1016,6 +1149,18 @@ export class Lattice {
     patched?: (rowsRight: boolean) => void,
   ): Promise<WriteOutcome | undefined> {
     this.#recover();
+    let record: WriteRecord | undefined;
+    if (write?.followUp) {
+      let id = write.followUp;
+      record = { events: [], sending: new Set() };
+      this.#writeRecords.set(id, record);
+      let forget = setTimeout(() => {
+        if (this.#writeRecords.get(id) === record) {
+          this.#writeRecords.delete(id);
+        }
+      }, WRITE_EVENTS_KEPT_MS);
+      forget.unref?.();
+    }
     let run = this.onWrite(cards, write, indexed, patched).then(
       (outcome) => {
         this.observer?.(outcome);
@@ -1032,6 +1177,9 @@ export class Lattice {
         return undefined;
       },
     );
+    if (record) {
+      record.done = run;
+    }
     this.#settling.add(run);
     void run.finally(() => this.#settling.delete(run));
     return run;
@@ -1702,6 +1850,7 @@ export class Lattice {
     await this.refresher!.changed(
       facts,
       cards.filter((card) => card.kind === 'delete').map((card) => card.url),
+      write?.followUp ? this.#writeRecords.get(write.followUp) : undefined,
     );
     profileMark('write.refreshed', { ms: since(handed) });
     this.#park(parked, indexed);
