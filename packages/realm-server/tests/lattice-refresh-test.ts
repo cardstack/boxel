@@ -1403,6 +1403,13 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
 
     let asked = await read(stack, 'League/east', fresh);
     assert.strictEqual(asked.attributes.lazy, was + step, 'current with it');
+    assert.true(
+      (asked.response.headers.get('access-control-expose-headers') ?? '')
+        .toLowerCase()
+        .split(',')
+        .includes('x-boxel-lattice-behind'),
+      'a browser on another origin can read whether the answer is behind',
+    );
     assert.strictEqual(
       asked.response.headers.get('x-boxel-lattice-behind'),
       null,
