@@ -611,108 +611,122 @@ export class Refresher {
     // Owners with a field these changes made due that waits: for its period,
     // for a read, or for the rule above it.
     let waiting = new Set<string>();
-    for (let rule of rules.values()) {
-      let hits = facts.filter(
-        (fact) =>
-          fact.types.includes(rule.queriedType!) &&
-          touches(rule, fact) &&
-          matchedNow(rule, fact),
-      );
-      if (hits.length === 0) {
-        continue;
-      }
-      let keyed = rule.joinKeys.length > 0;
-      let perOwner =
-        (rule.limit !== undefined && !!rule.sort) ||
-        (!!rule.filter && !rule.usesToday && filterNeedsOwner(rule));
-      // The keys a change reaches: every one the card holds, as it was or
-      // as it is, or only those whose own items of a list changed.
-      let keysOf = (fact: ChangeFact) => {
-        let reached = [
-          ...new Set([
-            ...reachedKeys(rule, fact.old),
-            ...reachedKeys(rule, fact.new),
-          ]),
-        ];
-        let own = changedKeys(rule, fact);
-        if (!own) {
-          return reached;
+    let newlyDue: { rule: ServerRule; ownerUrls: string[] }[] = [];
+    // Each rule's marks are rows of its own, so the rules are marked side by
+    // side rather than one database round trip after another.
+    await Promise.all(
+      [...rules.values()].map(async (rule) => {
+        let hits = facts.filter(
+          (fact) =>
+            fact.types.includes(rule.queriedType!) &&
+            touches(rule, fact) &&
+            matchedNow(rule, fact),
+        );
+        if (hits.length === 0) {
+          return;
         }
-        this.counters.byItems += reached.length - own.length;
-        return own;
-      };
-      let marked = nothingMarked;
-
-      if (!perOwner) {
-        if (!keyed) {
-          // The filter binds nothing of the owner, so one test stands for
-          // every owner.
-          let wake = hits.some((fact) => interested(rule, {}, fact, today));
-          this.counters[wake ? 'woken' : 'byInterest'] += hits.length;
-          if (wake) {
-            marked = await markRule(run, realmURL, rule.id);
+        let keyed = rule.joinKeys.length > 0;
+        let perOwner =
+          (rule.limit !== undefined && !!rule.sort) ||
+          (!!rule.filter && !rule.usesToday && filterNeedsOwner(rule));
+        // The keys a change reaches: every one the card holds, as it was or
+        // as it is, or only those whose own items of a list changed.
+        let keysOf = (fact: ChangeFact) => {
+          let reached = [
+            ...new Set([
+              ...reachedKeys(rule, fact.old),
+              ...reachedKeys(rule, fact.new),
+            ]),
+          ];
+          let own = changedKeys(rule, fact);
+          if (!own) {
+            return reached;
           }
-        } else {
-          let keys = new Set<string>();
-          for (let fact of hits) {
-            for (let key of keysOf(fact)) {
-              if (interested(rule, ownerOfKey(rule, key), fact, today)) {
-                keys.add(key);
-                this.counters.woken++;
-              } else {
-                this.counters.byInterest++;
+          this.counters.byItems += reached.length - own.length;
+          return own;
+        };
+        let marked = nothingMarked;
+
+        if (!perOwner) {
+          if (!keyed) {
+            // The filter binds nothing of the owner, so one test stands for
+            // every owner.
+            let wake = hits.some((fact) => interested(rule, {}, fact, today));
+            this.counters[wake ? 'woken' : 'byInterest'] += hits.length;
+            if (wake) {
+              marked = await markRule(run, realmURL, rule.id);
+            }
+          } else {
+            let keys = new Set<string>();
+            for (let fact of hits) {
+              for (let key of keysOf(fact)) {
+                if (interested(rule, ownerOfKey(rule, key), fact, today)) {
+                  keys.add(key);
+                  this.counters.woken++;
+                } else {
+                  this.counters.byInterest++;
+                }
               }
             }
+            marked = await markKeys(run, realmURL, rule.id, [...keys]);
           }
-          marked = await markKeys(run, realmURL, rule.id, [...keys]);
-        }
-      } else {
-        let byFact = hits.map((fact) => ({
-          fact,
-          keys: keyed ? new Set(keysOf(fact)) : undefined,
-        }));
-        let watches = await candidates(
-          run,
-          realmURL,
-          rule.id,
-          keyed ? [...new Set(byFact.flatMap((f) => [...f.keys!]))] : undefined,
-        );
-        let wake: string[] = [];
-        for (let watch of watches) {
-          let woken = false;
-          for (let { fact, keys } of byFact) {
-            if (keys && !keys.has(watch.keyValue ?? '')) {
-              continue;
-            }
-            // An owner whose row cannot be read is woken, as the kernel
-            // wakes one it cannot test.
-            if (!watch.ownerDoc) {
-              woken = true;
-            } else if (!interested(rule, watch.ownerDoc, fact, today)) {
-              this.counters.byInterest++;
-            } else if (!reachesPage(rule, watch, fact)) {
-              this.counters.byThreshold++;
-            } else {
-              woken = true;
+        } else {
+          let byFact = hits.map((fact) => ({
+            fact,
+            keys: keyed ? new Set(keysOf(fact)) : undefined,
+          }));
+          let watches = await candidates(
+            run,
+            realmURL,
+            rule.id,
+            keyed
+              ? [...new Set(byFact.flatMap((f) => [...f.keys!]))]
+              : undefined,
+          );
+          let wake: string[] = [];
+          for (let watch of watches) {
+            let woken = false;
+            for (let { fact, keys } of byFact) {
+              if (keys && !keys.has(watch.keyValue ?? '')) {
+                continue;
+              }
+              // An owner whose row cannot be read is woken, as the kernel
+              // wakes one it cannot test.
+              if (!watch.ownerDoc) {
+                woken = true;
+              } else if (!interested(rule, watch.ownerDoc, fact, today)) {
+                this.counters.byInterest++;
+              } else if (!reachesPage(rule, watch, fact)) {
+                this.counters.byThreshold++;
+              } else {
+                woken = true;
+              }
+              if (woken) {
+                this.counters.woken++;
+                break;
+              }
             }
             if (woken) {
-              this.counters.woken++;
-              break;
+              wake.push(watch.ownerUrl);
             }
           }
-          if (woken) {
-            wake.push(watch.ownerUrl);
-          }
+          marked = await markOwners(run, realmURL, rule.id, wake);
         }
-        marked = await markOwners(run, realmURL, rule.id, wake);
-      }
-      if (marked.marked > 0) {
-        this.#marked(rules, rule);
-      }
-      if (rule.lag.kind !== 'zero') {
-        marked.newlyDue.forEach((url) => waiting.add(url));
-      }
-      (await this.#behind(rules, rule, marked.newlyDue)).forEach((url) =>
+        if (marked.marked > 0) {
+          this.#marked(rules, rule);
+        }
+        if (rule.lag.kind !== 'zero') {
+          marked.newlyDue.forEach((url) => waiting.add(url));
+        }
+        if (marked.newlyDue.length > 0) {
+          newlyDue.push({ rule, ownerUrls: marked.newlyDue });
+        }
+      }),
+    );
+    // The fields behind them are marked one rule after another: two rules
+    // can be read by the same field, whose rows are then marked once.
+    for (let { rule, ownerUrls } of newlyDue) {
+      (await this.#behind(rules, rule, ownerUrls)).forEach((url) =>
         waiting.add(url),
       );
     }
