@@ -277,6 +277,7 @@ module(
         'the realm counts one field due and two behind',
       );
 
+      stack.events.length = 0;
       year = await read(stack, 'Year/2026', FRESH);
       assert.deepEqual(
         [
@@ -287,6 +288,37 @@ module(
         [122, false, undefined],
         'a fresh read of the year brings it up and it is behind nothing',
       );
+      await settle(stack);
+      // The last event naming each card after the read leaves a tab that
+      // holds it not behind: either it carries the card's states, and they
+      // say so, or it is a commit of the card's values, and the tab reads it.
+      let lastWord = (id: string) =>
+        stack.events
+          .filter((event) =>
+            (
+              (event as { invalidations?: string[] }).invalidations ?? []
+            ).includes(`${stack.realmURL}${id}`),
+          )
+          .map(
+            (event) =>
+              (event as { derivedStates?: any }).derivedStates?.[
+                `${stack.realmURL}${id}`
+              ] ?? 'read',
+          )
+          .at(-1);
+      for (let [id, field] of [
+        ['Year/2026', 'ytd'],
+        ['Quarter/q1', 'figures'],
+      ]) {
+        let word = lastWord(id);
+        let behindNothing =
+          word === 'read' ||
+          (word?.[field]?.pending === false && !word?.[field]?.behind);
+        assert.true(
+          behindNothing,
+          `the last event naming ${id} leaves it behind nothing: ${JSON.stringify(word)}`,
+        );
+      }
       quarter = await read(stack, 'Quarter/q1');
       assert.deepEqual(
         [

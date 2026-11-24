@@ -541,9 +541,12 @@ export class Refresher {
           },
           asOf,
         );
-        let others = caughtUp.filter((url) => url !== ownerUrl);
-        if (others.length > 0 && this.#host.announceDue) {
-          await this.#host.announceDue(others);
+        // The owner is named too: another tab holding it shows it as behind
+        // until it hears otherwise, and a refresh that found its value
+        // unchanged commits nothing that would tell it. The event carries the
+        // states, so no tab reads the card for it.
+        if (caughtUp.length > 0 && this.#host.announceDue) {
+          await this.#host.announceDue(caughtUp);
         }
       }
       let values = (await valuesFor(run, realmURL, [ownerUrl])).get(ownerUrl);

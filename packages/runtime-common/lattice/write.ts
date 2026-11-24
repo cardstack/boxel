@@ -733,17 +733,28 @@ export class Lattice {
   // values is caused by the event the values commit sends. An owner with no
   // states (its watches are gone) is named without any, and a tab reads it
   // again. It names no types: nothing a search matches on has changed.
-  async #announceDue(run: Run, ownerUrls: string[]): Promise<void> {
-    let [generation, states] = await Promise.all([
-      currentGeneration(run, this.#host.realmURL),
-      this.fieldStatesOf(ownerUrls),
-    ]);
-    this.#host.announce({
-      urls: ownerUrls,
-      generation,
-      types: [],
-      ...(states.size > 0 ? { states: Object.fromEntries(states) } : {}),
+  //
+  // These are sent one after another, each reading the states when its turn
+  // comes. Two read side by side could be sent in the other order, and a tab
+  // would keep the older states: an owner announced as due by a refresh that
+  // was still matching, after the read that brought it up to date said it
+  // was not.
+  #announcing: Promise<void> = Promise.resolve();
+  #announceDue(run: Run, ownerUrls: string[]): Promise<void> {
+    let turn = this.#announcing.then(async () => {
+      let [generation, states] = await Promise.all([
+        currentGeneration(run, this.#host.realmURL),
+        this.fieldStatesOf(ownerUrls),
+      ]);
+      this.#host.announce({
+        urls: ownerUrls,
+        generation,
+        types: [],
+        ...(states.size > 0 ? { states: Object.fromEntries(states) } : {}),
+      });
     });
+    this.#announcing = turn.catch(() => undefined);
+    return turn;
   }
 
   // How many fields are watched, how many are due, how many last failed, and
