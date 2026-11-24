@@ -3637,7 +3637,17 @@ export default class StoreService extends Service implements StoreInterface {
     }
     try {
       let results = await Promise.all(
-        [...remoteIds].map((id) => this.getCardInstance({ idOrDoc: id })),
+        [...remoteIds].map(async (id) => {
+          // An error kept across the reset is read again, not answered from
+          // what was kept: the code change this rebuild is for may be what
+          // fixes it, and a cached read would hand the old error back
+          // without asking the realm.
+          if (this.peekError(id)) {
+            await this.loadInstanceTask.perform(id);
+            return this.peek(id);
+          }
+          return await this.getCardInstance({ idOrDoc: id });
+        }),
       );
       // A failed read resolves to an error document rather than rejecting.
       let count = results.filter(
