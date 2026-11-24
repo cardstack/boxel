@@ -5623,6 +5623,114 @@ module('Integration | Store', function (hooks) {
     }
   });
 
+  test('a card a search delivered is not read again for an event at the generation the search read', async function (assert) {
+    let url = `${testRealmURL}Person/found`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    try {
+      // The store hears nothing of the write: the card reaches it through
+      // the search alone.
+      await writePerson('Person/found.json', 'Found By Search');
+      let event = await events.nextEventFor(url);
+      let results = await storeService.search(
+        {
+          filter: {
+            on: { module: testRRI('person'), name: 'Person' },
+            eq: { name: 'Found By Search' },
+          },
+        },
+        [testRealmURL],
+      );
+      assert.strictEqual(results.length, 1, 'the search found the card');
+      assert.true(
+        isCardInstance(storeService.peek(url)),
+        'and the store holds an instance made from its result',
+      );
+
+      // Without `versions`, so the generation is what answers.
+      let { versions: _versions, ...onGeneration } = event;
+      reads = countCardReads('Person/found');
+      events.deliver(onGeneration as RealmEventContent);
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        0,
+        'the event that announced the row the search read does not read the card again',
+      );
+    } finally {
+      reads?.stop();
+      events.restore();
+    }
+  });
+
+  test('events naming a card while its reload is out are answered by one more read', async function (assert) {
+    let url = `${testRealmURL}Person/burst`;
+    let events = interceptRealmEvents();
+    let cardService = getService('card-service') as any;
+    let originalFetchJSON = cardService.fetchJSON.bind(cardService);
+    let reads = 0;
+    let firstReadOut = new Deferred<void>();
+    let letReadsThrough = new Deferred<void>();
+    try {
+      await writePerson('Person/burst.json', 'Burst');
+      await events.nextEventFor(url);
+      storeService.addReference(url);
+      await storeService.flush();
+
+      await writePerson('Person/burst.json', 'Burst Again');
+      let { versions: _versions, ...event } = await events.nextEventFor(url);
+      let generation = event.generation!;
+
+      cardService.fetchJSON = async (fetchUrl: string | URL, args?: any) => {
+        if (
+          String(fetchUrl).includes('Person/burst') &&
+          (args?.method ?? 'GET') === 'GET'
+        ) {
+          reads++;
+          firstReadOut.fulfill();
+          await letReadsThrough.promise;
+        }
+        return originalFetchJSON(fetchUrl, args);
+      };
+
+      events.deliver(event as RealmEventContent);
+      await firstReadOut.promise;
+      // Three more events for the same card, each at a higher generation, as
+      // a card that depends on many changed cards gets them.
+      for (let later of [1, 2, 3]) {
+        events.deliver({
+          ...event,
+          generation: generation + later,
+        } as RealmEventContent);
+      }
+      assert.strictEqual(reads, 1, 'no second read starts while one is out');
+
+      letReadsThrough.fulfill();
+      await settled();
+      assert.strictEqual(
+        reads,
+        2,
+        'the three events that waited are answered by one read, not one each',
+      );
+      assert.strictEqual(
+        (storeService.peek(url) as any).name,
+        'Burst Again',
+        'and the store holds what the realm has',
+      );
+
+      events.deliver({
+        ...event,
+        generation: generation + 4,
+      } as RealmEventContent);
+      await settled();
+      assert.strictEqual(reads, 3, 'an event after the burst reloads as usual');
+    } finally {
+      letReadsThrough.fulfill();
+      delete cardService.fetchJSON;
+      events.restore();
+    }
+  });
+
   test('a duplicate arriving while the first reload is still in flight is coalesced into it', async function (assert) {
     // The rules read the instance, and an instance does not reflect a reload
     // until that reload returns — so a second delivery inside that window is

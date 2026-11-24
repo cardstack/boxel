@@ -299,6 +299,10 @@ export type SearchThrottleLane = 'card' | 'query-field';
 // already answered. Both members are optional because both are optional on the
 // event, and an absent one is no information rather than a claim.
 type ReloadTarget = { generation?: number; version?: string };
+// See `StoreService.#eventReloads`.
+type EventReload = {
+  waiting?: { invalidation: string; target: ReloadTarget | undefined };
+};
 type DependencyTrackingOptions = {
   dependencyTrackingContext?: RuntimeDependencyTrackingContext;
 };
@@ -467,6 +471,18 @@ export default class StoreService extends Service implements StoreInterface {
   // when that reload settles, whatever it settles into. A reload that fails
   // leaves nothing behind, so the next event retries.
   #reloadTargets: Map<string, ReloadTarget> = new Map();
+  // The reload an index event started for a card and that is still out, by
+  // the card's local id, with the one event waiting behind it. A change to
+  // many cards reaches a card that depends on them as a run of events a few
+  // milliseconds apart, each at a higher generation than the last, and a
+  // reload per event would put that many reads of the one card on the wire at
+  // once, every one but the last answering with state the next replaces. So
+  // one read is out at a time: an event that arrives meanwhile waits, a later
+  // one takes its place, and when the read settles the card is read once more
+  // unless what came back is already at or past what the waiting event
+  // announced. The last event is always answered, by that read or the one
+  // before it.
+  #eventReloads: Map<string, EventReload> = new Map();
   // The fields of an instance the user has edited that the realm has not yet
   // acknowledged, each stamped with the `#localEditSeq` of its latest edit.
   // A reload merges server state into the instance around these fields, so an
@@ -677,6 +693,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.inflightCardCreates = new Map();
     this.inflightCardLoads = new Map();
     this.#reloadTargets = new Map();
+    this.#eventReloads = new Map();
     this.inflightSearch = new Map();
     this.#liveSearches.clear();
     this.searchCache = new Map();
@@ -730,6 +747,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.inflightGetFileMeta = new Map();
     this.inflightCardLoads = new Map();
     this.#reloadTargets = new Map();
+    this.#eventReloads = new Map();
     this.inflightSearch = new Map();
     // `inflightCardMutations` and `inflightCardCreates` are deliberately kept:
     // a render context blocks persistence, so there is nothing of this job's
@@ -772,6 +790,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.inflightCardCreates = new Map();
     this.inflightCardLoads = new Map();
     this.#reloadTargets = new Map();
+    this.#eventReloads = new Map();
     this.inflightSearch = new Map();
     this.#liveSearches.clear();
     this.searchCache = new Map();
@@ -3119,6 +3138,69 @@ export default class StoreService extends Service implements StoreInterface {
     }
   };
 
+  // Starts the reload an index event asked for, as the one read of the card
+  // that is out. See `#eventReloads`.
+  #startEventReload(instance: CardDef, target: ReloadTarget | undefined) {
+    let localId = instance[localIdSymbol];
+    let reload: EventReload = {};
+    this.#eventReloads.set(localId, reload);
+    this.reloadTask.perform(instance, target, {
+      onSettled: () => this.#eventReloadSettled(localId, reload),
+    });
+  }
+
+  // The read of a card an index event started has settled: answer the event
+  // that waited behind it, if there is one and the read did not already.
+  #eventReloadSettled(localId: string, reload: EventReload) {
+    if (this.#eventReloads.get(localId) !== reload) {
+      // A reset replaced the map while the read was out, and what it was
+      // waiting to do belonged to the cards that reset let go of.
+      return;
+    }
+    this.#eventReloads.delete(localId);
+    let { waiting } = reload;
+    if (!waiting || isDestroying(this) || isDestroyed(this)) {
+      return;
+    }
+    let { invalidation, target } = waiting;
+    let release = () => {
+      if (target && this.#reloadTargets.get(localId) === target) {
+        this.#reloadTargets.delete(localId);
+      }
+    };
+    let held = this.peekError(invalidation) ?? this.peek(invalidation);
+    if (!held) {
+      // The read found the card gone.
+      release();
+      return;
+    }
+    if (!isCardInstance(held)) {
+      release();
+      this.loadInstanceTask.perform(invalidation);
+      return;
+    }
+    let generation = held[meta]?.generation;
+    if (
+      (typeof target?.generation === 'number' &&
+        typeof generation === 'number' &&
+        target.generation <= generation) ||
+      (target?.version !== undefined && target.version === held[meta]?.version)
+    ) {
+      realmEventsLogger.debug(
+        `not reloading ${invalidation} again: the read that was out brought what the waiting event announced`,
+      );
+      release();
+      return;
+    }
+    if (target && held[localIdSymbol] !== localId) {
+      // The read replaced the instance with one of another type, under its
+      // own local id, which is where the rules look for what is incoming.
+      release();
+      this.#reloadTargets.set(held[localIdSymbol], target);
+    }
+    this.#startEventReload(held, target);
+  }
+
   // Whether a card named by a pass that indexed several publishes has to be
   // re-read. The pass is announced once for all of them, so the event's own
   // `clientRequestId` names just one writer; the rule the single-writer event
@@ -3382,7 +3464,15 @@ export default class StoreService extends Service implements StoreInterface {
               };
               this.#reloadTargets.set(instance[localIdSymbol], target);
             }
-            this.reloadTask.perform(instance, target);
+            let reloading = this.#eventReloads.get(instance[localIdSymbol]);
+            if (reloading) {
+              realmEventsLogger.debug(
+                `reload of ${invalidation} waits for the one already out`,
+              );
+              reloading.waiting = { invalidation, target };
+            } else {
+              this.#startEventReload(instance, target);
+            }
             reloadsTriggered++;
           } else {
             // One line per skip, naming the rule that decided it.
@@ -3895,7 +3985,11 @@ export default class StoreService extends Service implements StoreInterface {
     async (
       instance: CardDef,
       reloadTarget?: ReloadTarget,
-      opts?: { afterTurnAway?: true },
+      opts?: {
+        afterTurnAway?: true;
+        // Called once the reload is over, however it ended.
+        onSettled?: () => void;
+      },
     ) => {
       let reloadTracker = this.startTrackingCardLoad(instance.id);
       let maybeReloadedInstance: CardDef | CardErrorJSONAPI | undefined;
@@ -4015,6 +4109,9 @@ export default class StoreService extends Service implements StoreInterface {
         if (reloadTarget && this.#reloadTargets.get(localId) === reloadTarget) {
           this.#reloadTargets.delete(localId);
         }
+        // Before the tracker below lets go, so a read that follows this one
+        // is tracked from the moment this one ends.
+        opts?.onSettled?.();
         this.finishTrackingCardLoad(instance.id, reloadTracker);
       }
     },
