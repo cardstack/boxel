@@ -6,11 +6,15 @@
 // so the rules that read that field are matched in turn, lowest level first,
 // until nothing is due at once.
 //
-// Everything here runs one step at a time, in the order the changes arrived:
-// a refresh never reads while a mark for the same realm is being decided, so
-// a mark cannot be lost to a refresh that read just before it. That holds for
-// one process. Two processes refreshing one realm would need the watch to
-// record the generation of its last mark.
+// A mark that arrives while a refresh is reading is not lost to it, because
+// the table says so: each mark is stamped with the realm's generation, a
+// refresh notes the stamp before it reads, and it clears the mark only if the
+// stamp has not moved, in the statement that stores the value (see
+// `watches.ts`). That holds for any number of processes refreshing one realm.
+//
+// Within one process the steps also run one at a time, in the order the
+// changes arrived. Nothing depends on that for being right. It keeps two
+// drains from running the same owner's query twice.
 
 import type { PatchRowsResult } from '../index-writer.ts';
 import type { Query } from '../query.ts';
@@ -140,10 +144,15 @@ export class Refresher {
   // How many times the watch rows have been reconciled.
   #reconciles = 0;
   #timers = new Map<string, ReturnType<typeof setTimeout>>();
-  // While a drain runs: the rules whose due fields it runs for every owner.
-  // A mark on one of them needs no timer, because this drain refreshes it.
-  #draining: Set<string> | undefined;
+  // The rules whose due fields a drain now running refreshes for every owner,
+  // with how many such drains there are. A mark on one of them starts no
+  // timer while it is in here, and is looked at again when the drain ends.
+  #draining = new Map<string, number>();
+  #heldTimers = new Set<string>();
   #working = new Set<Promise<unknown>>();
+  // False runs each step as it arrives, beside whatever is already running,
+  // as two processes would. For tests of that.
+  serial = true;
 
   constructor(host: RefreshHost) {
     this.#host = host;
@@ -172,8 +181,10 @@ export class Refresher {
 
   // Runs `work` after everything queued before it. Never rejects the queue.
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
-    let run = this.#queue.then(work);
-    this.#queue = run.catch(() => undefined);
+    let run = this.serial ? this.#queue.then(work) : work();
+    if (this.serial) {
+      this.#queue = run.catch(() => undefined);
+    }
     this.#working.add(run);
     let done = () => this.#working.delete(run);
     run.then(done, done);
@@ -528,7 +539,11 @@ export class Refresher {
   // One timer a rule: the first mark starts it and every mark until it fires
   // rides it, so a burst is one refresh and its last change is in it.
   #timer(ruleId: string, ms: number): void {
-    if (this.#timers.has(ruleId) || this.#draining?.has(ruleId)) {
+    if (this.#timers.has(ruleId)) {
+      return;
+    }
+    if (this.#draining.has(ruleId)) {
+      this.#heldTimers.add(ruleId);
       return;
     }
     let timer = setTimeout(() => {
@@ -578,13 +593,35 @@ export class Refresher {
       }
     }
 
-    this.#draining = new Set(
-      [...active].filter((ruleId) => !options.only?.has(ruleId)),
-    );
+    let whole = [...active].filter((ruleId) => !options.only?.has(ruleId));
+    for (let ruleId of whole) {
+      this.#draining.set(ruleId, (this.#draining.get(ruleId) ?? 0) + 1);
+    }
     try {
       await this.#rounds(rules, active, options);
     } finally {
-      this.#draining = undefined;
+      for (let ruleId of whole) {
+        let left = (this.#draining.get(ruleId) ?? 1) - 1;
+        if (left > 0) {
+          this.#draining.set(ruleId, left);
+        } else {
+          this.#draining.delete(ruleId);
+        }
+      }
+    }
+    // A mark that arrived for a period rule while this drain was running it
+    // started no timer. If the drain had read past it, the field is still
+    // due, and its period starts now.
+    let held = [...this.#heldTimers].filter((id) => !this.#draining.has(id));
+    if (held.length > 0) {
+      held.forEach((id) => this.#heldTimers.delete(id));
+      let status = await watchStatus(this.#host.run, this.#host.realmURL);
+      for (let id of held) {
+        let rule = rules.get(id);
+        if (rule?.lag.kind === 'period' && (status.get(id)?.pending ?? 0) > 0) {
+          this.#timer(id, rule.lag.ms);
+        }
+      }
     }
   }
 
@@ -621,6 +658,9 @@ export class Refresher {
       let values: FilledValue[] = [];
       let settled: Settled[] = [];
       let moved = new Map<string, { watch: WatchRow; value: unknown }>();
+      // The refreshes that found the value the watch held when it was read
+      // as due, with what each would store.
+      let unchanged = new Map<string, FilledValue>();
       await inBatches(batch, QUERIES_AT_ONCE, async (watch) => {
         done.add(id(watch));
         let rule = rules.get(watch.ruleId)!;
@@ -632,7 +672,20 @@ export class Refresher {
         this.counters.refreshes++;
         try {
           let { value, threshold } = await this.#evaluate(rule, watch);
+          let filled: FilledValue = {
+            ownerUrl: watch.ownerUrl,
+            field: watch.field,
+            ruleId: rule.id,
+            fingerprint: rule.fingerprint,
+            keyValue: watch.keyValue,
+            value,
+            computedGeneration: generation,
+            threshold,
+            noted: watch.markedGeneration,
+          };
+          moved.set(id(watch), { watch, value });
           if (watch.computed && same(watch.value, value)) {
+            unchanged.set(id(watch), filled);
             settled.push({
               ownerUrl: watch.ownerUrl,
               field: watch.field,
@@ -640,19 +693,11 @@ export class Refresher {
               generation,
               threshold,
               error: null,
+              noted: watch.markedGeneration,
+              value: watch.value,
             });
           } else {
-            values.push({
-              ownerUrl: watch.ownerUrl,
-              field: watch.field,
-              ruleId: rule.id,
-              fingerprint: rule.fingerprint,
-              keyValue: watch.keyValue,
-              value,
-              computedGeneration: generation,
-              threshold,
-            });
-            moved.set(id(watch), { watch, value });
+            values.push(filled);
           }
         } catch (error) {
           // As the kernel does: the reason is kept, the value stays, and the
@@ -670,9 +715,20 @@ export class Refresher {
               message: String((error as Error)?.message ?? error),
               generation,
             },
+            noted: watch.markedGeneration,
           });
         }
       });
+
+      // A value another refresher stored since this one read the watch is
+      // not the value this refresh compared with, so "unchanged" no longer
+      // says the kept value is right. Those are stored like any other.
+      let applied = new Set(await settleWatches(run, settled));
+      for (let [key, filled] of unchanged) {
+        if (!applied.has(key)) {
+          values.push(filled);
+        }
+      }
 
       let facts: ChangeFact[] = [];
       if (values.length > 0) {
@@ -691,7 +747,6 @@ export class Refresher {
           });
         }
       }
-      await settleWatches(run, settled);
       if (facts.length > 0) {
         await this.#match(rules, facts);
       }

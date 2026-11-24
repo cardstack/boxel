@@ -7,6 +7,7 @@ import {
   SupportedMimeType,
   rri,
   type Definition,
+  type Query,
 } from '@cardstack/runtime-common';
 import {
   get,
@@ -22,6 +23,8 @@ import {
   bounded,
   field,
   open,
+  replica,
+  route,
   row,
   save,
   setupStack,
@@ -1647,6 +1650,286 @@ module(
   },
 );
 
+// Two realm server processes refreshing one realm: two Lattices, each with
+// its own refresher, over the same tables. Nothing orders a mark made by one
+// against a refresh running in the other, so only what the watch rows record
+// keeps a mark that arrives while a refresh is reading.
+module(`${basename(import.meta.filename)} two refreshers`, function (hooks) {
+  let runner = transforms({ explode: false });
+  let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-two/', true, {
+    ...world('http://127.0.0.1:4461/refresh-two/'),
+    transforms: runner,
+  });
+
+  test('a mark that arrives while another refresher is reading is not cleared by it', async function (assert) {
+    await open(stack);
+    let before = await watch(stack, 'Team/a', 'players');
+    let players = before.value as number;
+    // The search that counts team a's players, which each refresher below
+    // holds once.
+    let counts = (query: Query) =>
+      query.page?.size === 0 &&
+      JSON.stringify(query.filter).includes('"team":"a"');
+    let gate = () => {
+      let open!: () => void;
+      let reached!: () => void;
+      return {
+        opened: new Promise<void>((resolve) => (open = resolve)),
+        reached: new Promise<void>((resolve) => (reached = resolve)),
+        open: () => open(),
+        arrive: () => reached(),
+        used: false,
+      };
+    };
+    let one = gate();
+    let two = gate();
+    // The first reads the index and then holds what it read. The second
+    // waits before it reads.
+    let first = replica(stack, {
+      search: async (query, real) => {
+        let found = await real(query);
+        if (counts(query) && !one.used) {
+          one.used = true;
+          one.arrive();
+          await one.opened;
+        }
+        return found;
+      },
+    });
+    let second = replica(stack, {
+      search: async (query, real) => {
+        if (counts(query) && !two.used) {
+          two.used = true;
+          two.arrive();
+          await two.opened;
+        }
+        return await real(query);
+      },
+    });
+    let target = first;
+    let restore = route(stack, () => target);
+    try {
+      // The first refresher counts team a with player 1 gone, and holds it.
+      await save(
+        stack,
+        'Player/1',
+        { attributes: { team: 'nobody' } },
+        { type: 'Player' },
+      );
+      await bounded(one.reached, 'the first refresher to read');
+      let noted = await stamp(stack, 'Team/a', 'players');
+
+      // Another save takes player 2 out of team a. The second refresher
+      // marks team a and has not read yet.
+      target = second;
+      await save(
+        stack,
+        'Player/2',
+        { attributes: { team: 'nobody' } },
+        { type: 'Player' },
+      );
+      await bounded(two.reached, 'the second refresher to mark');
+      assert.true(
+        (await stamp(stack, 'Team/a', 'players')) > noted,
+        'the second mark carries a later generation',
+      );
+
+      // The first refresher stores what it read, which is one too many now.
+      one.open();
+      await bounded(first.settled(), 'the first refresher to settle');
+      let stale = await watch(stack, 'Team/a', 'players');
+      assert.strictEqual(stale.value, players - 1, 'the older read is stored');
+      assert.true(stale.pending, 'and the mark that arrived since is kept');
+
+      // The second refresher reads and leaves it right.
+      two.open();
+      await bounded(second.settled(), 'the second refresher to settle');
+      let fresh = await watch(stack, 'Team/a', 'players');
+      assert.strictEqual(fresh.value, players - 2);
+      assert.false(fresh.pending);
+    } finally {
+      one.open();
+      two.open();
+      restore();
+      first.refresher?.stop();
+      second.refresher?.stop();
+    }
+    await open(stack);
+    await allCurrent(stack, runner, assert, 'after both');
+  });
+
+  test('interleaved saves through two refreshers that queue nothing end equal to a from-scratch recompute', async function (assert) {
+    assert.timeout(5 * 60 * 1000);
+    await open(stack);
+    let own = stack.realm.lattice;
+    let other = replica(stack);
+    // Neither queues its steps, so drains overlap inside each as well as
+    // across the two.
+    own.refresher!.serial = false;
+    other.refresher!.serial = false;
+    let turn = 0;
+    let restore = route(stack, () => (turn++ % 2 === 0 ? own : other));
+    let script = randomWrites(stack);
+    console.log(`# LATTICE two refreshers seed ${script.seed}`);
+    let settleBoth = async () => {
+      await bounded(other.settled(), 'the other refresher to settle');
+      await settle(stack);
+      await bounded(other.settled(), 'the other refresher to settle');
+    };
+    const BURSTS = 40;
+    let written = 0;
+    try {
+      for (let burst = 0; burst < BURSTS; burst++) {
+        // Three writes at once, to three different cards.
+        let writes: ReturnType<typeof script.next>[] = [];
+        while (writes.length < 3) {
+          let write = script.next();
+          if (!writes.some((w) => w.card === write.card)) {
+            writes.push(write);
+          }
+        }
+        written += writes.length;
+        await Promise.all(writes.map((write) => write.run()));
+        // Most bursts are not waited for, so the next lands on top of this
+        // one's refreshes.
+        if (burst % 4 === 3) {
+          await settleBoth();
+        }
+        if (burst % 10 === 9) {
+          await open(stack);
+          await settleBoth();
+          let result = await compare(stack, runner);
+          assert.deepEqual(
+            result.wrong,
+            [],
+            `after ${burst + 1} bursts (seed ${script.seed})`,
+          );
+        }
+      }
+      await open(stack);
+      await settleBoth();
+      // Each refresher's period timer is its own.
+      await until('the period fields to be current', async () => {
+        await settleBoth();
+        return (await watches(stack)).every(
+          (w) => w.field !== 'population' || !w.pending,
+        );
+      });
+      let result = await compare(stack, runner);
+      assert.deepEqual(result.wrong, [], 'every field is right at the end');
+      assert.deepEqual(
+        result.pending.filter((w) => !waitsForRead(w)),
+        [],
+        'nothing that refreshes at once or by its period is left due',
+      );
+      let a = own.refresher!.counters;
+      let b = other.refresher!.counters;
+      let line = `# LATTICE two refreshers: seed ${script.seed}, ${written} writes in ${BURSTS} bursts ${JSON.stringify(script.counts)}; refresh queries ${a.queries} and ${b.queries}, values stored ${a.stored} and ${b.stored}; ${result.compared} fields compared at the end`;
+      console.log(line);
+      assert.ok(true, line);
+    } finally {
+      restore();
+      own.refresher!.serial = true;
+      other.refresher?.stop();
+    }
+  });
+});
+
+// The generation a watch's last mark was stamped with.
+async function stamp(stack: Stack, id: string, name: string): Promise<number> {
+  let [found] = (await stack.dbAdapter.execute(
+    `SELECT COALESCE(marked_generation, 0)::int AS stamp FROM lattice_watches
+      WHERE owner_url = $1 AND field = $2`,
+    { bind: [`${stack.realmURL}${id}.json`, name] },
+  )) as { stamp: number }[];
+  return found.stamp;
+}
+
+// A scripted run of random saves, moves, creates, deletes and team changes.
+// The seed is printed by its callers, and `LATTICE_ORACLE_SEED` sets it, so a
+// failing run can be run again. Each write is decided when it is asked for
+// and made when it is run, so a caller can run several at once.
+function randomWrites(stack: Stack) {
+  let seed = Number(process.env.LATTICE_ORACLE_SEED ?? 20261123);
+  let firstSeed = seed;
+  let random = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)];
+  let teams = ['a', 'b', 'c', 'd', 'nobody'];
+  let leagues = ['east', 'west'];
+  let players = Array.from({ length: 24 }, (_, i) => i + 1);
+  let next = 100;
+  let counts = { save: 0, move: 0, create: 0, delete: 0, team: 0 };
+  return {
+    seed: firstSeed,
+    counts,
+    // The card the write is to, whether its owners refresh at once without
+    // an index pass, and the write itself.
+    next(): { card: string; timed: boolean; run: () => Promise<void> } {
+      let roll = random();
+      if (roll < 0.5 && players.length > 0) {
+        counts.save++;
+        let card = `Player/${pick(players)}`;
+        let attributes =
+          random() < 0.7
+            ? { points: Math.floor(random() * 60) }
+            : { active: random() < 0.5 };
+        return {
+          card,
+          timed: true,
+          run: () => save(stack, card, { attributes }, { type: 'Player' }),
+        };
+      } else if (roll < 0.7 && players.length > 0) {
+        counts.move++;
+        let card = `Player/${pick(players)}`;
+        let attributes = { team: pick(teams) };
+        return {
+          card,
+          timed: true,
+          run: () => save(stack, card, { attributes }, { type: 'Player' }),
+        };
+      } else if (roll < 0.82) {
+        counts.create++;
+        let id = next++;
+        players.push(id);
+        let data = playerDoc({
+          name: `Player ${id}`,
+          team: pick(teams),
+          points: Math.floor(random() * 60),
+          active: random() < 0.8,
+        });
+        return {
+          card: `Player/${id}`,
+          timed: false,
+          run: () =>
+            atomic(stack, [{ op: 'add', href: `Player/${id}.json`, data }]),
+        };
+      } else if (roll < 0.92 && players.length > 4) {
+        counts.delete++;
+        let id = pick(players);
+        players.splice(players.indexOf(id), 1);
+        return {
+          card: `Player/${id}`,
+          timed: false,
+          run: () => remove(stack, `Player/${id}`),
+        };
+      }
+      counts.team++;
+      let card = `Team/${pick(['a', 'b', 'c', 'd'])}`;
+      let attributes = { league: pick(leagues) };
+      return {
+        card,
+        timed: true,
+        run: () => save(stack, card, { attributes }, { type: 'Team' }),
+      };
+    },
+  };
+}
+
 // The oracle: after a long run of random saves, moves, creates and deletes,
 // every field that is not due equals a from-scratch recompute over the index.
 module(`${basename(import.meta.filename)} oracle`, function (hooks) {
@@ -1665,23 +1948,11 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     let counters = lattice.refresher!.counters;
     let queriesBefore = counters.queries;
 
-    // The seed is printed, and `LATTICE_ORACLE_SEED` sets it, so a failing
-    // run can be run again.
-    let seed = Number(process.env.LATTICE_ORACLE_SEED ?? 20261123);
-    let firstSeed = seed;
+    let script = randomWrites(stack);
+    let { counts } = script;
+    let firstSeed = script.seed;
     console.log(`# LATTICE refresh oracle seed ${firstSeed}`);
-    let random = () => {
-      seed = (seed + 0x6d2b79f5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-    let pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)];
-    let teams = ['a', 'b', 'c', 'd', 'nobody'];
     let leagues = ['east', 'west'];
-    let players = Array.from({ length: 24 }, (_, i) => i + 1);
-    let next = 100;
-    let counts = { save: 0, move: 0, create: 0, delete: 0, team: 0 };
     let toCurrent: number[] = [];
     let checks = 0;
 
@@ -1690,62 +1961,9 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
       // For a stretch one transform throws, so some refreshes fail. A failed
       // field keeps its value and is not due, and nothing else is held up.
       state.explode = step >= 60 && step < 100;
-      let roll = random();
-      let timed = false;
-      if (roll < 0.5 && players.length > 0) {
-        counts.save++;
-        timed = true;
-        await save(
-          stack,
-          `Player/${pick(players)}`,
-          {
-            attributes:
-              random() < 0.7
-                ? { points: Math.floor(random() * 60) }
-                : { active: random() < 0.5 },
-          },
-          { type: 'Player' },
-        );
-      } else if (roll < 0.7 && players.length > 0) {
-        counts.move++;
-        timed = true;
-        await save(
-          stack,
-          `Player/${pick(players)}`,
-          { attributes: { team: pick(teams) } },
-          { type: 'Player' },
-        );
-      } else if (roll < 0.82) {
-        counts.create++;
-        let id = next++;
-        players.push(id);
-        await atomic(stack, [
-          {
-            op: 'add',
-            href: `Player/${id}.json`,
-            data: playerDoc({
-              name: `Player ${id}`,
-              team: pick(teams),
-              points: Math.floor(random() * 60),
-              active: random() < 0.8,
-            }),
-          },
-        ]);
-      } else if (roll < 0.92 && players.length > 4) {
-        counts.delete++;
-        let id = pick(players);
-        players.splice(players.indexOf(id), 1);
-        await remove(stack, `Player/${id}`);
-      } else {
-        counts.team++;
-        timed = true;
-        await save(
-          stack,
-          `Team/${pick(['a', 'b', 'c', 'd'])}`,
-          { attributes: { league: pick(leagues) } },
-          { type: 'Team' },
-        );
-      }
+      let write = script.next();
+      let timed = write.timed;
+      await write.run();
       let answered = performance.now();
       await settle(stack);
       if (timed) {

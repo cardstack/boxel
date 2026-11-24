@@ -16,10 +16,15 @@ import {
 } from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
-import type {
-  WriteOutcome,
-  WrittenCard,
+import {
+  Lattice,
+  type LatticeHost,
+  type WriteOutcome,
+  type WrittenCard,
 } from '@cardstack/runtime-common/lattice/write';
+import { runOn } from '@cardstack/runtime-common/lattice/watches';
+import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
+import type { Query } from '@cardstack/runtime-common/query';
 import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
 import { dirSync } from 'tmp';
 import { createRealm, realmConfigCardJSON, setupDB } from './index.ts';
@@ -327,6 +332,8 @@ export interface Stack {
   // Every realm event the realm sent its subscribers since the module began.
   // Nothing is delivered: this stands in for the rooms.
   events: RealmEventContent[];
+  virtualNetwork: VirtualNetwork;
+  definitionLookup: DefinitionLookup;
 }
 
 export function setupStack(
@@ -346,6 +353,12 @@ export function setupStack(
   setupDB(hooks, {
     before: async (adapter, publisher, runner) => {
       stack.dbAdapter = adapter;
+      stack.virtualNetwork = new VirtualNetwork();
+      stack.definitionLookup = lookupFor(
+        realmURL,
+        world?.byName,
+        world?.available,
+      );
       IndexWriter.prototype.patchRows = async function (
         this: IndexWriter,
         url,
@@ -363,13 +376,13 @@ export function setupStack(
         dir: dirSync().name,
         realmURL,
         permissions: { '*': ['read', 'write'] },
-        virtualNetwork: new VirtualNetwork(),
+        virtualNetwork: stack.virtualNetwork,
         publisher,
         runner,
         dbAdapter: adapter,
         withWorker: true,
         prerenderer: standInPrerenderer(realmURL, stack.hold),
-        definitionLookup: lookupFor(realmURL, world?.byName, world?.available),
+        definitionLookup: stack.definitionLookup,
         fileSystem: {
           'realm.json': realmConfigCardJSON({
             name: 'Lattice row patch',
@@ -415,6 +428,64 @@ export function setupStack(
     await open(stack);
   });
   return stack;
+}
+
+// A second Lattice over the stack's realm and database, as another realm
+// server process serving the same realm would hold: its own refresher, its
+// own queue and timers, the same tables. `search` stands in for its search
+// when a test wants to hold one.
+export type Search = NonNullable<LatticeHost['search']>;
+
+export function replica(
+  stack: Stack,
+  opts: { search?: (query: Query, real: Search) => ReturnType<Search> } = {},
+): Lattice {
+  let { realm, dbAdapter, virtualNetwork, definitionLookup } = stack;
+  let real: Search = async (query) => {
+    let { cards, meta } = await new IndexQueryEngine(
+      dbAdapter,
+      definitionLookup,
+      virtualNetwork,
+    ).searchCards(new URL(stack.realmURL), query);
+    return { cards, total: meta.page.total };
+  };
+  let lattice = new Lattice({
+    realmURL: stack.realmURL,
+    lookupDefinition: (ref) =>
+      definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
+    patchRows: (patches, patchOpts) =>
+      new IndexWriter(dbAdapter).patchRows(
+        new URL(stack.realmURL),
+        virtualNetwork,
+        patches,
+        patchOpts,
+      ),
+    run: runOn(dbAdapter),
+    rules: async () => (await realm.latticeRules())?.rules,
+    search: (query) => (opts.search ? opts.search(query, real) : real(query)),
+    indexing: () => realm.incrementalIndexing(),
+    broadcast: async () => {},
+    announce: () => {},
+    logError: (message, error) => console.error(message, error),
+  });
+  lattice.transforms = realm.lattice.transforms;
+  return lattice;
+}
+
+// Hands each write the realm makes to the Lattice `choose` answers with, in
+// place of the realm's own, until the returned function is called.
+export function route(stack: Stack, choose: () => Lattice): () => void {
+  let own = stack.realm.lattice;
+  let start = own.start;
+  own.start = (cards, write, indexed) => {
+    let target = choose();
+    return target === own
+      ? start.call(own, cards, write, indexed)
+      : target.start(cards, write, indexed);
+  };
+  return () => {
+    own.start = start;
+  };
 }
 
 // Holds every index pass until `open`.

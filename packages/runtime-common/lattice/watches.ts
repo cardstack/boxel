@@ -36,11 +36,18 @@ export interface FilledValue {
   // For a rule with a sort and a limit: where the page this value was read
   // from ended. Left out, the stored one is cleared.
   threshold?: { score: unknown; members: number } | null;
+  // The watch's `marked_generation` as the refresh found it before it read.
+  // The mark is cleared only if it is still that: a mark that arrived while
+  // the refresh was reading stays, and the field is refreshed again. Left
+  // out, the mark is cleared whatever it is.
+  noted?: number | null;
 }
 
-// Records the values, and clears what marked their fields as due. A field
-// that already holds a value computed at a later generation is left as it is.
-// Returns the values that were stored.
+// Records the values, and in the same statement clears what marked their
+// fields as due, for each field whose mark has not moved since the refresh
+// noted it. A field that already holds a value computed at a later generation
+// is left as it is, and so is one computed at the same generation when the
+// mark has moved. Returns the values that were stored.
 export async function storeValues(
   run: Run,
   realmURL: string,
@@ -49,15 +56,8 @@ export async function storeValues(
   if (values.length === 0) {
     return [];
   }
-  let stored = (await run([
-    `INSERT INTO lattice_watches
-       (realm_url, owner_url, field, rule_id, fingerprint, key_value, value,
-        computed_generation, pending_since, last_run_at, last_error, threshold)
-     SELECT`,
-    param(realmURL),
-    `, v.owner_url, v.field, v.rule_id, v.fingerprint, v.key_value, v.value,
-        v.computed_generation, NULL, now(), NULL, v.threshold
-       FROM jsonb_to_recordset(`,
+  let given: Expression = [
+    `jsonb_to_recordset(`,
     param(
       JSON.stringify(
         values.map((v) => ({
@@ -69,28 +69,63 @@ export async function storeValues(
           value: v.value ?? null,
           computed_generation: v.computedGeneration,
           threshold: v.threshold ?? null,
+          noted: v.noted ?? null,
+          any_mark: v.noted === undefined,
         })),
       ),
     ),
     `::jsonb) AS v(owner_url text, field text, rule_id text, fingerprint text,
                    key_value text, value jsonb, computed_generation bigint,
-                   threshold jsonb)
-     ON CONFLICT (owner_url, field) DO UPDATE
-        SET realm_url = EXCLUDED.realm_url,
-            rule_id = EXCLUDED.rule_id,
-            fingerprint = EXCLUDED.fingerprint,
-            key_value = EXCLUDED.key_value,
-            value = EXCLUDED.value,
-            computed_generation = EXCLUDED.computed_generation,
-            pending_since = NULL,
-            last_run_at = EXCLUDED.last_run_at,
+                   threshold jsonb, noted bigint, any_mark boolean)`,
+  ];
+  // Whether the watch's mark is the one the refresh noted before it read.
+  let unmoved = `(v.any_mark OR w.marked_generation IS NOT DISTINCT FROM v.noted)`;
+  let updated = (await run([
+    `UPDATE lattice_watches w
+        SET realm_url =`,
+    param(realmURL),
+    `,      rule_id = v.rule_id,
+            fingerprint = v.fingerprint,
+            key_value = v.key_value,
+            value = v.value,
+            computed_generation = v.computed_generation,
+            pending_since =
+              CASE WHEN ${unmoved} THEN NULL ELSE w.pending_since END,
+            last_run_at = now(),
             last_error = NULL,
-            threshold = EXCLUDED.threshold
-      WHERE lattice_watches.computed_generation IS NULL
-         OR lattice_watches.computed_generation <= EXCLUDED.computed_generation
+            -- A page read before a later mark is not the page as it is now.
+            threshold = CASE WHEN ${unmoved} THEN v.threshold END
+       FROM`,
+    ...given,
+    // The generation a refresh is filed under is read before its search, so
+    // of two filed under the same one either may have read later. Between
+    // those the mark decides: the one whose mark has moved read before a
+    // change that another refresh is coming for, and must not write over
+    // what that one stored.
+    `WHERE w.owner_url = v.owner_url AND w.field = v.field
+        AND (w.computed_generation IS NULL
+             OR w.computed_generation < v.computed_generation
+             OR (w.computed_generation = v.computed_generation
+                 AND ${unmoved}))
+     RETURNING w.owner_url, w.field`,
+  ] as Expression)) as { owner_url: string; field: string }[];
+  // A field with no watch yet gets one, current.
+  let inserted = (await run([
+    `INSERT INTO lattice_watches
+       (realm_url, owner_url, field, rule_id, fingerprint, key_value, value,
+        computed_generation, pending_since, last_run_at, last_error, threshold)
+     SELECT`,
+    param(realmURL),
+    `, v.owner_url, v.field, v.rule_id, v.fingerprint, v.key_value, v.value,
+        v.computed_generation, NULL, now(), NULL, v.threshold
+       FROM`,
+    ...given,
+    `ON CONFLICT (owner_url, field) DO NOTHING
      RETURNING owner_url, field`,
   ] as Expression)) as { owner_url: string; field: string }[];
-  let kept = new Set(stored.map((row) => `${row.owner_url}\n${row.field}`));
+  let kept = new Set(
+    [...updated, ...inserted].map((row) => `${row.owner_url}\n${row.field}`),
+  );
   return values.filter((v) => kept.has(`${v.ownerUrl}\n${v.field}`));
 }
 
@@ -250,7 +285,7 @@ export async function upsertOwners(
   let rows = await run([
     `INSERT INTO lattice_watches
        (realm_url, owner_url, field, rule_id, fingerprint, key_value,
-        pending_since)
+        pending_since, marked_generation)
      SELECT`,
     param(realmURL),
     `, o.url,`,
@@ -259,7 +294,11 @@ export async function upsertOwners(
     param(rule.id),
     `,`,
     param(rule.fingerprint),
-    `, o.key, now()
+    `, o.key, now(),
+        (SELECT g.current_generation FROM realm_generations g
+          WHERE g.realm_url =`,
+    param(realmURL),
+    `)
        FROM jsonb_to_recordset(`,
     param(JSON.stringify(owners)),
     `::jsonb) AS o(url text, key text)
@@ -269,14 +308,30 @@ export async function upsertOwners(
             fingerprint = EXCLUDED.fingerprint,
             key_value = EXCLUDED.key_value,
             pending_since = COALESCE(lattice_watches.pending_since, now()),
+            marked_generation = GREATEST(
+              COALESCE(lattice_watches.marked_generation, 0),
+              EXCLUDED.marked_generation),
             threshold = NULL
      RETURNING owner_url`,
   ] as Expression);
   return rows.length;
 }
 
-const mark = `UPDATE lattice_watches w
-                 SET pending_since = COALESCE(w.pending_since, now())`;
+// The generation the realm's index is at, as a mark records it.
+const realmGeneration = `(SELECT g.current_generation FROM realm_generations g
+                           WHERE g.realm_url = w.realm_url)`;
+
+// What a mark sets: the field is due, and the mark is stamped with the
+// realm's generation as it is now, which is at or past the commit that
+// caused the mark. A refresh clears only a mark it noted before it read, so
+// one that arrives while it is reading, from this process or another, stays:
+// a mark with a later stamp was caused by a commit the refresh may not have
+// read, and one with the same stamp by a commit it certainly did.
+const marked = `pending_since = COALESCE(w.pending_since, now()),
+   marked_generation =
+     GREATEST(COALESCE(w.marked_generation, 0), ${realmGeneration})`;
+
+const mark = `UPDATE lattice_watches w SET ${marked}`;
 
 // Marks the owners of a rule whose key is one of these. Returns how many.
 export async function markKeys(
@@ -354,11 +409,15 @@ export interface WatchRow {
   // indexed yet, or its last pass failed.
   ownerDoc: Record<string, any> | null;
   ownerTypes: string[];
+  // The stamp of the watch's last mark, which a refresh notes before it
+  // reads.
+  markedGeneration: number | null;
 }
 
 const watchColumns = `w.owner_url, w.field, w.rule_id, w.key_value, w.value,
    w.computed_generation IS NOT NULL AS computed,
    w.pending_since IS NOT NULL AS pending, w.threshold,
+   w.marked_generation,
    i.search_doc AS owner_doc, i.types AS owner_types`;
 
 function watchRow(row: Record<string, any>): WatchRow {
@@ -373,6 +432,8 @@ function watchRow(row: Record<string, any>): WatchRow {
     threshold: row.threshold ?? null,
     ownerDoc: row.owner_doc ?? null,
     ownerTypes: row.owner_types ?? [],
+    markedGeneration:
+      row.marked_generation == null ? null : Number(row.marked_generation),
   };
 }
 
@@ -430,25 +491,39 @@ export interface Settled {
   generation: number | null;
   threshold: { score: unknown; members: number } | null;
   error: unknown;
+  // See `FilledValue.noted`.
+  noted: number | null;
+  // For a refresh that found the value unchanged: the value it compared
+  // with. Given, the row is touched only if it still holds that value.
+  value?: unknown;
 }
 
 // Records refreshes that stored no value: one that found the value it already
 // had, and one that failed. A failure keeps the value and its reason, and is
 // no longer due.
+//
+// Returns the fields it recorded, as `<owner>\n<field>`. One left out held a
+// different value than the refresh compared with.
 export async function settleWatches(
   run: Run,
   settled: Settled[],
-): Promise<void> {
+): Promise<string[]> {
   if (settled.length === 0) {
-    return;
+    return [];
   }
-  await run([
+  let rows = await run([
     `UPDATE lattice_watches w
         SET last_run_at = now(),
             last_error = s.error,
-            threshold = s.threshold,
-            pending_since =
-              CASE WHEN s.clear THEN NULL ELSE w.pending_since END,
+            threshold = CASE
+              WHEN w.marked_generation IS NOT DISTINCT FROM s.noted
+              THEN s.threshold
+            END,
+            pending_since = CASE
+              WHEN s.clear AND w.marked_generation IS NOT DISTINCT FROM s.noted
+              THEN NULL
+              ELSE w.pending_since
+            END,
             computed_generation = CASE
               WHEN s.clear AND s.generation IS NOT NULL
               THEN GREATEST(COALESCE(w.computed_generation, 0), s.generation)
@@ -464,13 +539,22 @@ export async function settleWatches(
           generation: s.generation,
           threshold: s.threshold,
           error: s.error ?? null,
+          noted: s.noted,
+          compared: s.value !== undefined,
+          value: s.value ?? null,
         })),
       ),
     ),
     `::jsonb) AS s(owner_url text, field text, clear boolean,
-                   generation bigint, threshold jsonb, error jsonb)
-      WHERE w.owner_url = s.owner_url AND w.field = s.field`,
+                   generation bigint, threshold jsonb, error jsonb,
+                   noted bigint, compared boolean, value jsonb)
+      WHERE w.owner_url = s.owner_url AND w.field = s.field
+        AND (NOT s.compared
+             OR COALESCE(w.value, 'null'::jsonb)
+                = COALESCE(s.value, 'null'::jsonb))
+     RETURNING w.owner_url, w.field`,
   ] as Expression);
+  return rows.map((row) => `${row.owner_url}\n${row.field}`);
 }
 
 // A watch computed under another version of its rule is due again, and the
@@ -484,7 +568,7 @@ export async function markChangedRule(
     `UPDATE lattice_watches w
         SET fingerprint =`,
     param(rule.fingerprint),
-    `, pending_since = COALESCE(w.pending_since, now()), threshold = NULL
+    `, ${marked}, threshold = NULL
       WHERE w.realm_url =`,
     param(realmURL),
     `AND w.rule_id =`,
