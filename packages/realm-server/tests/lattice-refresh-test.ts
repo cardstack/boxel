@@ -3355,7 +3355,7 @@ module(
       await settle(stack);
     });
 
-    test('two fields of an owner with the same query are answered by one search, and both are right', async function (assert) {
+    test('the fields of every owner due in a level with the same filter are answered by one search, and all are right', async function (assert) {
       let counters = stack.realm.lattice.refresher!.counters;
       let before = { ...counters };
       // Match 1 names players 2, 3 and 4: each one's `scored` and
@@ -3368,8 +3368,10 @@ module(
       );
       await settle(stack);
       let shared = counters.sharedQueries - before.sharedQueries;
+      // Six refreshes of `scored` and `scoredAgain`, for three owners: one
+      // search. (`rounds` reads only the match's round, which is as it was.)
       assert.true(
-        shared >= 3,
+        shared >= 5,
         `${shared} refreshes were answered by a search another one ran`,
       );
       for (let n of [2, 3, 4]) {

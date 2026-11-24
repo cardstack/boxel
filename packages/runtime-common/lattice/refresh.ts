@@ -24,6 +24,7 @@ import type { Ctx, Doc } from './kernel.ts';
 import type { RuleTransformRunner } from './transform.ts';
 import { profileMark, profileTake, since } from './profile.ts';
 import type { LevelDefinitions } from './search-definitions.ts';
+import { ownRows, unionKey, unionOwner, unionQuery } from './union-search.ts';
 import {
   changedKeys,
   filterNeedsOwner,
@@ -976,7 +977,31 @@ export class Refresher {
       // The searches of this level, by query. Fields that ask the same
       // question of the index, of one owner or of several, are answered by
       // one search: they run in the same level, against the same index.
-      let searches: Searches = { found: new Map(), definitions: new Map() };
+      let searches: Searches = {
+        found: new Map(),
+        definitions: new Map(),
+        unions: new Map(),
+        today: this.today(),
+      };
+      // The owners of each rule searched once for many owners.
+      for (let watch of batch) {
+        let rule = rules.get(watch.ruleId)!;
+        let key = unionKey(rule);
+        if (
+          key === undefined ||
+          !watch.ownerDoc ||
+          rule.ownerPaths.some((path) => get(watch.ownerDoc!, path) == null) ||
+          !unionOwner(rule, watch.ownerDoc as Doc)
+        ) {
+          continue;
+        }
+        let union = searches.unions.get(key);
+        if (!union) {
+          union = { rule, owners: new Map() };
+          searches.unions.set(key, union);
+        }
+        union.owners.set(watch.ownerUrl, watch.ownerDoc as Doc);
+      }
       await inBatches(batch, atOnce, async (watch) => {
         done.add(id(watch));
         let rule = rules.get(watch.ruleId)!;
@@ -1125,22 +1150,51 @@ export class Refresher {
     this.onQuery?.(rule.id, watch.ownerUrl);
     let stats = this.#levelStats;
     let queryStart = performance.now();
-    let query = refreshQuery(rule, owner, today);
-    let key = JSON.stringify(query);
-    let search = searches.found.get(key);
-    if (!search) {
-      this.counters.queries++;
-      search = this.#host.search(query, searches.definitions);
-      searches.found.set(key, search);
+    let unionAt = unionKey(rule);
+    let union =
+      unionAt === undefined ? undefined : searches.unions.get(unionAt);
+    let docs: Doc[];
+    let total: number;
+    if (union && union.owners.size > 1 && union.owners.has(watch.ownerUrl)) {
+      // One search for the rows of every owner of the rule due in this
+      // level, sorted out here.
+      if (!union.rows) {
+        this.counters.queries++;
+        union.rows = this.#host
+          .search(
+            unionQuery(union.rule, [...union.owners.values()], searches.today),
+            searches.definitions,
+          )
+          .then(({ cards }) =>
+            cards.map((card) => {
+              let doc = docOfCard(card);
+              return { doc, row: doc };
+            }),
+          );
+      } else {
+        this.counters.sharedQueries++;
+      }
+      docs = ownRows(rule, await union.rows, owner, searches.today);
+      total = docs.length;
     } else {
-      this.counters.sharedQueries++;
+      let query = refreshQuery(rule, owner, today);
+      let key = JSON.stringify(query);
+      let search = searches.found.get(key);
+      if (!search) {
+        this.counters.queries++;
+        search = this.#host.search(query, searches.definitions);
+        searches.found.set(key, search);
+      } else {
+        this.counters.sharedQueries++;
+      }
+      let found = await search;
+      docs = found.cards.map(docOfCard);
+      total = found.total;
     }
-    let { cards, total } = await search;
     if (stats) {
       stats.queries++;
       stats.queryMs += since(queryStart);
     }
-    let docs = cards.map(docOfCard);
     let threshold =
       rule.limit !== undefined && rule.sort
         ? {
@@ -1177,6 +1231,17 @@ export class Refresher {
 interface Searches {
   found: Map<string, Promise<{ cards: CardResource[]; total: number }>>;
   definitions: LevelDefinitions;
+  // The rules searched once for all their owners due in the level, by
+  // `unionKey`, with the rows once searched.
+  unions: Map<
+    string,
+    {
+      rule: ServerRule;
+      owners: Map<string, Doc>;
+      rows?: Promise<{ doc: Doc; row: Doc }[]>;
+    }
+  >;
+  today: number;
 }
 
 // Runs `work` for every item, as many at once as `atOnce` says each time one
