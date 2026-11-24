@@ -94,6 +94,8 @@ export interface RefreshHost {
 }
 
 export interface RefreshCounters {
+  // Drains that found something due and refreshed it.
+  drains: number;
   // Searches run for refreshes.
   queries: number;
   // Owner fields a refresh was run for, whether or not a search was needed.
@@ -141,6 +143,7 @@ export interface LandedScope {
 
 export class Refresher {
   counters: RefreshCounters = {
+    drains: 0,
     queries: 0,
     refreshes: 0,
     valueCommits: 0,
@@ -158,6 +161,8 @@ export class Refresher {
 
   #host: RefreshHost;
   #queue: Promise<unknown> = Promise.resolve();
+  // The changes handed over and not yet matched, in the order they came.
+  #arrived: { facts: ChangeFact[]; removed: string[] }[] = [];
   // What the watch rows were last reconciled against: every rule's id and
   // fingerprint. When the rules differ from this, the rows are reconciled.
   #reconciled: string | undefined;
@@ -332,18 +337,62 @@ export class Refresher {
 
   // Takes the changes of one write: marks the owners they concern and runs
   // what is due at once. `removed` are cards that no longer exist.
+  //
+  // A step takes every change that has arrived by the time it starts, not
+  // only its own, and one drain refreshes what they all made due. So the
+  // writes that land while a drain is running are matched together when it
+  // ends and their owners are refreshed once, not once a write. The step
+  // queued for a change another step took finds nothing left to do, and it
+  // runs after that step, so its caller is still answered only once the
+  // change's owners are current.
   changed(facts: ChangeFact[], removed: string[] = []): Promise<void> {
+    let own = { facts, removed };
+    this.#arrived.push(own);
     return this.#enqueue(async () => {
-      let rules = await this.#rules();
+      // Without the queue each step runs beside the others, with its own
+      // change alone.
+      let taken = this.serial
+        ? this.#arrived.splice(0)
+        : this.#arrived.splice(this.#arrived.indexOf(own), 1);
+      if (taken.length === 0) {
+        return;
+      }
+      let rules: Rules | undefined;
+      try {
+        rules = await this.#rules();
+      } catch (error) {
+        // The steps queued for the other changes take them up themselves.
+        this.#arrived.unshift(...taken.filter((change) => change !== own));
+        throw error;
+      }
       if (!rules) {
         return;
       }
-      // Again, inside the queue: a refresh in flight when the card was
-      // deleted may have stored a value for it since.
-      await removeOwners(this.#host.run, removed);
-      await this.#owners(rules, facts);
-      await this.#match(rules, facts);
+      // One change that cannot be matched does not keep the others from
+      // being matched, or what is due from being refreshed.
+      let failed: unknown[] = [];
+      for (let change of taken) {
+        try {
+          // Again, inside the queue: a refresh in flight when the card was
+          // deleted may have stored a value for it since.
+          await removeOwners(this.#host.run, change.removed);
+          await this.#owners(rules, change.facts);
+        } catch (error) {
+          failed.push(error);
+        }
+      }
+      try {
+        await this.#match(
+          rules,
+          taken.flatMap((change) => change.facts),
+        );
+      } catch (error) {
+        failed.push(error);
+      }
       await this.#drain(rules, {});
+      if (failed.length > 0) {
+        throw failed[0];
+      }
     });
   }
 
@@ -843,6 +892,9 @@ export class Refresher {
       );
       if (due.length === 0) {
         return;
+      }
+      if (round === 0) {
+        this.counters.drains++;
       }
       let level = Math.min(...due.map((w) => rules.get(w.ruleId)!.level));
       let batch = due.filter((w) => rules.get(w.ruleId)!.level === level);

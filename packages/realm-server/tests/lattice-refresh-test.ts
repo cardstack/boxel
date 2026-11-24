@@ -2905,6 +2905,126 @@ function randomWrites(stack: Stack, lists = false) {
   };
 }
 
+// A burst: many writes sent a few at a time, while each refresh takes a
+// while. What is due when a drain starts is refreshed by that drain, so an
+// owner the burst touches many times is refreshed a few times, not once a
+// write.
+module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
+  let state = { explode: false };
+  let plain = transforms(state);
+  // Each transform takes this long, as a refresh over many rows does.
+  let slow = { ms: 0 };
+  let runner: TransformRunner = async (...args) => {
+    if (slow.ms > 0) {
+      await new Promise((resolve) => setTimeout(resolve, slow.ms));
+    }
+    return plain(...args);
+  };
+  const realmURL = 'http://127.0.0.1:4461/refresh-burst/';
+  let stack = setupStack(hooks, realmURL, true, {
+    ...world(realmURL, true),
+    transforms: runner,
+  });
+  const WRITES = 80;
+  const AT_ONCE = 20;
+
+  test(`${WRITES} writes sent ${AT_ONCE} at a time are refreshed by a few drains, each owner once a drain, and every field ends right`, async function (assert) {
+    assert.timeout(2 * 60 * 1000);
+    let lattice = stack.realm.lattice;
+    lattice.transforms = runner;
+    await bounded(lattice.reconcile(), 'the first reconcile');
+    await settle(stack);
+    await open(stack);
+    let refresher = lattice.refresher!;
+    let ran = new Map<string, number>();
+    refresher.onQuery = (ruleId, ownerUrl) =>
+      ran.set(
+        `${ruleId} ${ownerUrl}`,
+        (ran.get(`${ruleId} ${ownerUrl}`) ?? 0) + 1,
+      );
+    let before = { ...refresher.counters };
+    let commits = async () => {
+      let [found] = (await stack.dbAdapter.execute(
+        `SELECT count(*)::int AS n FROM realm_index_commits WHERE realm_url = $1`,
+        { bind: [stack.realmURL] },
+      )) as { n: number }[];
+      return found.n;
+    };
+    let commitsBefore = await commits();
+    let patchesBefore = stack.patchCalls.length;
+
+    // Every write changes one line of one of five matches, or one player's
+    // points, so the same few owners are due again and again.
+    let lines = new Map(
+      [1, 2, 3, 4, 5].map((n) => [
+        n,
+        [0, 1, 2].map((k) => line(((n + k) % 5) + 1, n * 10 + k)),
+      ]),
+    );
+    let writes = Array.from({ length: WRITES }, (_, i) => async () => {
+      if (i % 4 === 3) {
+        await save(
+          stack,
+          `Player/${(i % 24) + 1}`,
+          { attributes: { points: 100 + i } },
+          { type: 'Player' },
+        );
+        return;
+      }
+      let id = (i % 5) + 1;
+      let next = lines.get(id)!.map((item) => ({ ...item }));
+      next[i % 3].score = 100 + i;
+      lines.set(id, next);
+      await save(
+        stack,
+        `Match/${id}`,
+        { attributes: { lines: next } },
+        { type: 'Match' },
+      );
+    });
+    shut(stack);
+    slow.ms = 150;
+    let started = performance.now();
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: AT_ONCE }, async () => {
+        while (next < writes.length) {
+          await writes[next++]();
+        }
+      }),
+    );
+    let answered = performance.now() - started;
+    await settle(stack);
+    let current = performance.now() - started;
+    slow.ms = 0;
+
+    let now = refresher.counters;
+    let drains = now.drains - before.drains;
+    let queries = now.queries - before.queries;
+    let valueCommits = now.valueCommits - before.valueCommits;
+    let most = Math.max(0, ...ran.values());
+    let summary = `# LATTICE burst: ${WRITES} writes ${AT_ONCE} at a time answered in ${answered.toFixed(0)} ms; ${drains} drains, ${queries} refresh queries (the busiest field ${most}), ${valueCommits} values commits, ${(await commits()) - commitsBefore} index commits (${stack.patchCalls.length - patchesBefore} through the row patch), no pass run; every at-once field right ${current.toFixed(0)} ms after the first write was sent`;
+    console.log(summary);
+    assert.deepEqual(
+      (await compare(stack, plain)).wrong,
+      [],
+      'every field that is not due is right, with no pass run',
+    );
+    assert.true(drains <= WRITES / 4, `${drains} drains for ${WRITES} writes`);
+    assert.true(
+      most <= drains,
+      `no field was refreshed more often than once a drain: ${most} times in ${drains} drains`,
+    );
+    assert.true(
+      valueCommits <= drains * 3,
+      `${valueCommits} values commits in ${drains} drains: one a level`,
+    );
+    await open(stack);
+    assert.deepEqual((await compare(stack, plain)).wrong, []);
+    assert.ok(true, summary);
+  });
+});
+
 // The oracle: after a long run of random saves, moves, creates and deletes,
 // every field that is not due equals a from-scratch recompute over the index.
 module(`${basename(import.meta.filename)} oracle`, function (hooks) {
