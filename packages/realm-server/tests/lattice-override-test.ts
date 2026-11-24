@@ -62,6 +62,7 @@ function world(realmURL: string): World {
         board: string(),
         total: number(),
         count: number(),
+        slow: number(),
       },
       {
         total: {
@@ -70,6 +71,8 @@ function world(realmURL: string): World {
           lag: 0,
         },
         count: { query: ofList, lag: 0 },
+        // Refreshed at most once a minute, so it starts with no value.
+        slow: { query: ofList, lag: '60s' },
       },
     ),
     // Reads the lists' totals, so it follows a total that is written over.
@@ -281,6 +284,31 @@ module(basename(import.meta.filename), function (hooks) {
     await settle();
     assert.strictEqual(stack.patchCalls.length, commits);
     assert.false((await watch(stack, 'List/a', 'total')).overridden);
+  });
+
+  test('a field with no value yet says it was never computed, until its first refresh', async function (assert) {
+    let before = await read(stack, 'List/b');
+    assert.deepEqual(before.derived.slow, {
+      pending: true,
+      lag: '60s',
+      neverComputed: true,
+    });
+    assert.notStrictEqual(
+      typeof before.attributes.slow,
+      'number',
+      'it is empty',
+    );
+    assert.deepEqual(before.derived.count, {
+      pending: false,
+      lag: 'immediate',
+    });
+    await bounded(
+      stack.realm.lattice.readFresh(`${realmURL}List/b.json`),
+      'the fresh read',
+    );
+    let after = await read(stack, 'List/b');
+    assert.deepEqual(after.derived.slow, { pending: false, lag: '60s' });
+    assert.strictEqual(after.attributes.slow, 1);
   });
 
   test('a value of the wrong kind is not taken', async function (assert) {

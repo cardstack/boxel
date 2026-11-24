@@ -26,6 +26,9 @@ export interface FieldState {
   // A save wrote the field's value over the computed one. The field holds
   // what was written and is not filled until a save clears it.
   overridden?: true;
+  // The field has no value yet: nothing has been computed for it, and no
+  // save has written one. It reads as empty until its first refresh.
+  neverComputed?: true;
 }
 
 export type FieldStates = Record<string, FieldState>;
@@ -67,6 +70,7 @@ export function fieldStates(
       lag: lagOf(rule),
       ...(status.lastError ? { error: String(message ?? 'failed') } : {}),
       ...(status.overridden ? { overridden: true as const } : {}),
+      ...(status.computed ? {} : { neverComputed: true as const }),
     };
   }
   return Object.keys(states).length > 0 ? states : undefined;
