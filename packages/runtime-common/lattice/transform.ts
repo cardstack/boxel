@@ -19,6 +19,7 @@
 // realm server) installs what does the work.
 
 import type { Ctx, Doc, Json } from './kernel.ts';
+import type { InspectExpression, RunExpressions } from './expressions.ts';
 import type { LowerOptions } from './rules.ts';
 
 // How long one owner's transform may run.
@@ -45,6 +46,11 @@ export interface RuleTransforms {
   checkTransform: NonNullable<LowerOptions['checkTransform']>;
   // The owner fields the source reads through `$this`.
   ownerReads: NonNullable<LowerOptions['ownerReads']>;
+  // A card's same-card expressions (expressions.ts): what a program reads,
+  // and the evaluation. A runner without these computes none, and each such
+  // field is left to the render.
+  inspectExpression?: InspectExpression;
+  runExpressions?: RunExpressions;
 }
 
 // The program a transform source runs as. The input handed to it is

@@ -22,6 +22,13 @@ import type { Definition, FieldDefinition } from '../definitions.ts';
 import { trimExecutableExtension } from '../executable-extensions.ts';
 import { resolveRRIReference, rri } from '../realm-identifiers.ts';
 import { isInvalidDerived, type DerivedDeclaration } from './capture.ts';
+import {
+  derivedDeclarationOf,
+  derivedFieldsRead,
+  expressionPlan,
+  type InspectExpression,
+  type PlannedExpression,
+} from './expressions.ts';
 import { lowerSchema } from './kernel.ts';
 import { plainTypeOf } from './plain-fields.ts';
 import type {
@@ -85,7 +92,7 @@ const MESSAGES: Record<RuleRefusal, string> = {
   'field-type':
     'a derived field is a number, string or boolean field, one compound field, or a list of one',
   'reads-js-computed':
-    'the derived field reads a computed field, whose value the server cannot know without running card code',
+    'the derived field reads a computed field the server cannot evaluate: one computed by a function, or by an expression that reads anything but the string, number, boolean and derived fields of its own card. Its value is known only by running card code',
   'transform-profile': 'the transform uses something a transform may not',
   'transform-size': 'the transform is too large',
   'bad-lag':
@@ -173,8 +180,9 @@ function refOf(
 // What a rule may fill, read off the field's own declaration.
 function valueKind(field: FieldDefinition): FieldSpec['value'] {
   // A derived field is recorded as computed. One that is not derived is
-  // filled by card code and holds nothing a rule could fill.
-  if (field.isComputed && !field.computeVia) {
+  // filled by card code or by its own expression and holds nothing a rule
+  // could fill.
+  if (field.isComputed && !derivedDeclarationOf(field)) {
     return 'other';
   }
   if (field.type === 'contains') {
@@ -189,12 +197,16 @@ function valueKind(field: FieldDefinition): FieldSpec['value'] {
   return 'other';
 }
 
-function plainField(field: FieldDefinition): FieldSpec {
-  // Main records that a field is computed, not how. Until a computed's BXL
-  // source is captured the server cannot tell one it could evaluate from one
-  // it could not, so every computed is one a rule may not read.
-  if (field.isComputed) {
+function plainField(field: FieldDefinition, evaluated: boolean): FieldSpec {
+  // A computed the server evaluates at the write (expressions.ts) is in the
+  // card's index row when the write lands, so a rule reads it as it reads a
+  // stored field. Any other computed has a value only a render gives, and a
+  // rule may not read it.
+  if (field.isComputed && !evaluated) {
     return { kind: 'js' };
+  }
+  if (field.isComputed) {
+    return { kind: 'stored' };
   }
   let ref = refOf(field);
   if (ref && (field.type === 'linksTo' || field.type === 'linksToMany')) {
@@ -208,9 +220,9 @@ function plainField(field: FieldDefinition): FieldSpec {
 // What each derived field of a type was declared with, as recorded.
 export function derivedFieldsOf(
   definition: Definition,
-): NonNullable<FieldDefinition['computeVia']>[] {
+): (DerivedDeclaration | { invalid: string })[] {
   return Object.values(definition.fields).flatMap((id) => {
-    let derived = definition.fieldDefs[id]?.computeVia;
+    let derived = derivedDeclarationOf(definition.fieldDefs[id]);
     return derived === undefined ? [] : [derived];
   });
 }
@@ -248,6 +260,9 @@ export interface LowerOptions {
   checkTransform?: (source: string) => boolean;
   // The owner fields a transform reads through `$this`.
   ownerReads?: (source: string) => string[];
+  // What a same-card expression reads, for the ones the server evaluates.
+  // Without it none is evaluated and a rule may read no computed.
+  inspectExpression?: InspectExpression;
 }
 
 // Lower every rule the given types declare. `types` holds each type that
@@ -273,12 +288,16 @@ export function lowerRealmRules(
       message: detail ? `${MESSAGES[code]}: ${detail}` : MESSAGES[code],
     });
 
+  let plans = new Map<string, PlannedExpression[]>();
   for (let [key, { definition, realm }] of types) {
+    let plan = expressionPlan(definition, options.inspectExpression);
+    plans.set(key, plan);
+    let evaluated = new Set(plan.map((planned) => planned.field));
     let fields: Record<string, FieldSpec> = {};
     for (let [name, id] of Object.entries(definition.fields)) {
       let field = definition.fieldDefs[id];
       if (field) {
-        fields[name] = plainField(field);
+        fields[name] = plainField(field, evaluated.has(name));
       }
     }
     schema[key] = { realm, fields };
@@ -288,7 +307,7 @@ export function lowerRealmRules(
     let ownerModule = ruleTypeRef(key).module;
     for (let [field, id] of Object.entries(definition.fields)) {
       let fieldDef = definition.fieldDefs[id];
-      let derived = fieldDef?.computeVia;
+      let derived = derivedDeclarationOf(fieldDef);
       if (!fieldDef || derived === undefined) {
         continue;
       }
@@ -324,6 +343,73 @@ export function lowerRealmRules(
       .filter((key) => id.startsWith(`${key}.`))
       .sort((a, b) => b.length - a.length)[0];
     refuse(ownerType, id.slice(ownerType.length + 1), code);
+  }
+
+  // An expression that reads a derived field stands between that field's
+  // rule and any rule that reads the expression: when the lower rule's value
+  // moves, so does the expression, and the rule above is due. The kernel saw
+  // the expression as a stored field, so the link is added here, the levels
+  // are counted again, and a rule that reads its own value this way is
+  // refused as any other circle is.
+  let top = (path: string) => path.split('.')[0];
+  for (let rule of lowered.rules.values()) {
+    let through = (type: string | undefined, paths: string[]) => {
+      let definition = type === undefined ? undefined : types.get(type);
+      let plan = type === undefined ? undefined : plans.get(type);
+      if (!definition || !plan || plan.length === 0) {
+        return;
+      }
+      let planned = new Set(plan.map((p) => p.field));
+      let read = [...new Set(paths.map(top))].filter((n) => planned.has(n));
+      for (let field of derivedFieldsRead(definition.definition, plan, read)) {
+        let id = `${type}.${field}`;
+        if (lowered.rules.has(id) && !rule.reads.includes(id)) {
+          rule.reads.push(id);
+        }
+      }
+    };
+    through(rule.queriedType, [
+      ...rule.readsPaths,
+      ...rule.joinKeys.map((k) => k.queriedPath),
+      ...(rule.sort ? [rule.sort.by] : []),
+    ]);
+    through(rule.ownerType, [...rule.ownerPaths, ...rule.ownerReads]);
+  }
+  for (let circled = true; circled; ) {
+    circled = false;
+    let levels = new Map<string, number>();
+    let walking = new Set<string>();
+    let level = (id: string): number => {
+      let known = levels.get(id);
+      if (known !== undefined) {
+        return known;
+      }
+      let rule = lowered.rules.get(id);
+      if (!rule) {
+        return 0;
+      }
+      if (walking.has(id)) {
+        throw id;
+      }
+      walking.add(id);
+      let own = 1 + Math.max(0, ...rule.reads.map(level));
+      walking.delete(id);
+      levels.set(id, own);
+      return own;
+    };
+    try {
+      for (let rule of lowered.rules.values()) {
+        rule.level = level(rule.id);
+      }
+    } catch (id) {
+      let rule = lowered.rules.get(id as string)!;
+      lowered.rules.delete(rule.id);
+      for (let other of lowered.rules.values()) {
+        other.reads = other.reads.filter((read) => read !== rule.id);
+      }
+      refuse(rule.ownerType, rule.field, 'rule-cycle');
+      circled = true;
+    }
   }
 
   let rules = new Map<string, ServerRule>();

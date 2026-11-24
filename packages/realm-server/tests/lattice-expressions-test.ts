@@ -1,0 +1,547 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import { rri, type Definition } from '@cardstack/runtime-common';
+import { bxl, expression, fx, jq } from '@cardstack/bxl';
+import {
+  captureDerivedDeclaration,
+  captureExpression,
+} from '@cardstack/runtime-common/lattice/capture';
+import {
+  expressionPlan,
+  type PlannedExpression,
+} from '@cardstack/runtime-common/lattice/expressions';
+import { lowerRealmRules } from '@cardstack/runtime-common/lattice/rules';
+import {
+  bxlRuleTransforms,
+  installTransformPool,
+  removeTransformPool,
+} from '../lattice/transform-pool.ts';
+import { inspectExpression } from '../lattice/transform-bxl.ts';
+import {
+  bounded,
+  field,
+  open,
+  outcomesOf,
+  row,
+  save,
+  setupStack,
+  shut,
+  type World,
+} from './helpers/lattice-stack.ts';
+
+// A card's same-card expressions as the realm server computes them: at the
+// write, in a worker thread, from the program the field's definition records.
+// The realm, worker, index writer and search are the real ones. The stand-in
+// for a render computes the same fields with the compute functions
+// `expression()` makes, which are what a real render runs.
+
+const string = (over = {}) => field('@cardstack/base/string', over);
+const number = (over = {}) =>
+  field('@cardstack/base/number', { serializerName: 'number', ...over } as any);
+const boolean = (over = {}) =>
+  field('@cardstack/base/boolean', {
+    serializerName: 'boolean',
+    ...over,
+  } as any);
+
+// The computeds of each type, as their card code declares them.
+const COMPUTEDS: Record<string, Record<string, () => unknown>> = {
+  Item: {
+    total: expression('ROUND(.price * .qty, 2)'),
+    label: expression(fx`Name & " x" & Qty`),
+    slash: expression(jq`"\(.name)/\(.list)"`),
+    large: expression('.total > 100'),
+    // Reads the card whole, so what it reads cannot be listed.
+    width: expression('keys | length'),
+    // A plain function, whose value only card code gives.
+    secret: function (this: any) {
+      return `${this.name}!`;
+    },
+  },
+  List: {
+    doubled: expression('.sum * 2'),
+  },
+};
+
+function computedBy(
+  compute: () => unknown,
+  make: (over: object) => ReturnType<typeof field>,
+) {
+  let program = captureExpression(compute);
+  return make({
+    isComputed: true,
+    ...(program ? { computeVia: program } : {}),
+  });
+}
+
+function world(realmURL: string): World {
+  let cards = `${realmURL}cards`;
+  let define = (
+    name: string,
+    fields: Record<string, ReturnType<typeof field>>,
+  ): Definition => {
+    let names = Object.keys(fields);
+    return {
+      type: 'card-def',
+      codeRef: { module: rri(cards), name },
+      displayName: name,
+      fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
+      fieldDefs: Object.fromEntries(names.map((n, i) => [`f${i}`, fields[n]])),
+    };
+  };
+  let derived = (make: typeof number, declared: unknown) =>
+    make({
+      isComputed: true,
+      computeVia: captureDerivedDeclaration(declared, () => undefined),
+    });
+  let ofList = (select: string[], transform: string) => ({
+    query: { type: 'Item', filter: { eq: { list: '$this.key' } }, select },
+    transform,
+    lag: 0,
+  });
+  let item = COMPUTEDS.Item;
+  let byName = {
+    Item: define('Item', {
+      name: string(),
+      list: string(),
+      price: number(),
+      qty: number(),
+      total: computedBy(item.total, number),
+      label: computedBy(item.label, string),
+      slash: computedBy(item.slash, string),
+      large: computedBy(item.large, boolean),
+      width: computedBy(item.width, number),
+      secret: computedBy(item.secret, string),
+    }),
+    List: define('List', {
+      key: string(),
+      board: string(),
+      sum: derived(number, ofList(['total'], 'map(.total) | add')),
+      doubled: computedBy(COMPUTEDS.List.doubled, number),
+      // Counts the rows an expression says are large.
+      large: derived(number, {
+        query: {
+          type: 'Item',
+          filter: {
+            every: [{ eq: { list: '$this.key' } }, { eq: { large: true } }],
+          },
+        },
+        lag: 0,
+      }),
+      // Each of these reads a computed the server does not evaluate.
+      secrets: derived(number, ofList(['secret'], 'length')),
+      widths: derived(number, ofList(['width'], 'map(.width) | add')),
+    }),
+    Board: define('Board', {
+      key: string(),
+      // Reads an expression that reads a derived field.
+      grand: derived(number, {
+        query: {
+          type: 'List',
+          filter: { eq: { board: '$this.key' } },
+          select: ['doubled'],
+        },
+        transform: 'map(.doubled) | add',
+        lag: 0,
+      }),
+    }),
+  };
+  let card = (name: string, attributes: Record<string, unknown>) => ({
+    data: {
+      type: 'card' as const,
+      attributes,
+      meta: { adoptsFrom: { module: rri('../cards'), name } },
+    },
+  });
+  return {
+    byName,
+    fileSystem: {
+      'Board/x.json': card('Board', { key: 'x' }),
+      'List/a.json': card('List', { key: 'a', board: 'x' }),
+      'List/b.json': card('List', { key: 'b', board: 'x' }),
+      'Item/a1.json': card('Item', {
+        name: 'Nut',
+        list: 'a',
+        price: 1.25,
+        qty: 4,
+      }),
+      'Item/a2.json': card('Item', {
+        name: 'Bolt',
+        list: 'a',
+        price: 10,
+        qty: 3,
+      }),
+      'Item/b1.json': card('Item', {
+        name: 'Gear',
+        list: 'b',
+        price: 7,
+        qty: 1,
+      }),
+    },
+  };
+}
+
+// What a render gives for a card's computeds: each compute function run on
+// the document the render was handed, in declaration order.
+function rendered(type: string, attributes: Record<string, unknown>) {
+  let card: Record<string, unknown> = { ...attributes };
+  for (let [name, compute] of Object.entries(COMPUTEDS[type] ?? {})) {
+    card[name] = compute.call(card) ?? null;
+  }
+  return Object.fromEntries(
+    Object.keys(COMPUTEDS[type] ?? {}).map((name) => [name, card[name]]),
+  );
+}
+
+module(basename(import.meta.filename), function () {
+  module('what a definition records', function () {
+    test('a computed made by expression() is recorded with its program, in each spelling', function (assert) {
+      assert.deepEqual(captureExpression(expression('ROUND(.a * 2, 2)')), {
+        expression: 'ROUND(.a * 2, 2)',
+        compiled: 'ROUND(.a * 2; 2)',
+      });
+      assert.deepEqual(captureExpression(expression(fx`Price * Qty`)), {
+        expression: 'Price * Qty',
+        compiled: '.price * .qty',
+      });
+      assert.deepEqual(captureExpression(expression(jq`"\(.a)/\(.b)"`)), {
+        expression: '"\\(.a)/\\(.b)"',
+        compiled: '"\\(.a)/\\(.b)"',
+      });
+      assert.deepEqual(captureExpression(bxl('.a + 1')), {
+        expression: '.a + 1',
+        compiled: '.a + 1',
+      });
+    });
+
+    test('a computed that is a plain function is recorded with none', function (assert) {
+      assert.strictEqual(
+        captureExpression(function () {
+          return 1;
+        }),
+        undefined,
+      );
+      assert.strictEqual(captureExpression(undefined), undefined);
+      assert.false(
+        'computeVia' in
+          computedBy(function () {
+            return 1;
+          }, number),
+      );
+    });
+  });
+
+  module('which expressions the server computes', function () {
+    let { byName } = world('http://127.0.0.1:4462/expressions/');
+    let planned = (definition: Definition) =>
+      Object.fromEntries(
+        expressionPlan(definition, inspectExpression).map(
+          (p: PlannedExpression) => [p.field, p.reads],
+        ),
+      );
+
+    test('one that names the plain fields it reads is planned, after what it reads', function (assert) {
+      assert.deepEqual(planned(byName.Item), {
+        total: ['price', 'qty'],
+        label: ['name', 'qty'],
+        slash: ['list', 'name'],
+        large: ['total'],
+      });
+      assert.deepEqual(
+        expressionPlan(byName.Item, inspectExpression).map((p) => p.field),
+        ['total', 'label', 'slash', 'large'],
+      );
+      assert.deepEqual(planned(byName.List), { doubled: ['sum'] });
+    });
+
+    test('one that reads the card whole, the clock, a link or a list is not', function (assert) {
+      for (let source of [
+        'keys | length',
+        'to_entries',
+        '. as $card | $card.a',
+        '.[]',
+        'now',
+      ]) {
+        assert.strictEqual(inspectExpression(source), undefined, source);
+      }
+      let link = {
+        ...byName.Item,
+        fields: { owner: 'f0', ownerName: 'f1' },
+        fieldDefs: {
+          f0: {
+            type: 'linksTo',
+            isPrimitive: false,
+            isComputed: false,
+            fieldOrCard: byName.List.codeRef,
+          },
+          f1: computedBy(expression('.owner.key'), string),
+        },
+      } as Definition;
+      assert.deepEqual(planned(link), {});
+    });
+
+    test('with nothing to inspect a program, none is planned', function (assert) {
+      assert.deepEqual(expressionPlan(byName.Item, undefined), []);
+    });
+  });
+
+  module('lowering', function () {
+    let realmURL = 'http://127.0.0.1:4462/expressions/';
+    let { byName } = world(realmURL);
+    let types = new Map(
+      Object.entries(byName).map(([name, definition]) => [
+        `${realmURL}cards/${name}`,
+        { definition, realm: realmURL },
+      ]),
+    );
+    let key = (name: string) => `${realmURL}cards/${name}`;
+
+    test('a derived field may read an evaluated expression, and only a computed the server cannot evaluate is refused', function (assert) {
+      let { rules, refused } = lowerRealmRules(types, bxlRuleTransforms());
+      assert.deepEqual([...rules.keys()].sort(), [
+        `${key('Board')}.grand`,
+        `${key('List')}.large`,
+        `${key('List')}.sum`,
+      ]);
+      assert.deepEqual(
+        refused.map((r) => [r.field, r.code]),
+        [
+          ['secrets', 'reads-js-computed'],
+          ['widths', 'reads-js-computed'],
+        ],
+      );
+      assert.true(
+        refused[0].message.includes('computed by a function'),
+        refused[0].message,
+      );
+    });
+
+    test('a rule that reads an expression reads the derived field behind it', function (assert) {
+      let { rules } = lowerRealmRules(types, bxlRuleTransforms());
+      let grand = rules.get(`${key('Board')}.grand`)!;
+      assert.deepEqual(grand.reads, [`${key('List')}.sum`]);
+      assert.strictEqual(grand.level, 2);
+    });
+
+    test('without an inspector every computed is refused, as before', function (assert) {
+      let { checkTransform, ownerReads } = bxlRuleTransforms();
+      let { refused } = lowerRealmRules(types, { checkTransform, ownerReads });
+      assert.deepEqual(
+        refused.map((r) => r.field),
+        ['grand', 'large', 'secrets', 'sum', 'widths'],
+      );
+    });
+
+    test('a derived field that reads its own value through an expression is refused', function (assert) {
+      let list = byName.List;
+      let item = {
+        ...byName.Item,
+        fields: { ...byName.Item.fields, back: 'fb', twice: 'ft' },
+        fieldDefs: {
+          ...byName.Item.fieldDefs,
+          // An item's field filled from its list's sum, through an
+          // expression on the item that the list's sum then reads.
+          fb: number({
+            isComputed: true,
+            computeVia: captureDerivedDeclaration(
+              {
+                query: {
+                  type: 'List',
+                  filter: { eq: { key: '$this.list' } },
+                  select: ['sum'],
+                },
+                transform: 'map(.sum) | add',
+                lag: 0,
+              },
+              () => undefined,
+            ),
+          }),
+          ft: computedBy(expression('.back * 2'), number),
+        },
+      } as Definition;
+      let sumId = Object.entries(list.fields).find(([n]) => n === 'sum')![1];
+      let circled = {
+        ...list,
+        fieldDefs: {
+          ...list.fieldDefs,
+          [sumId]: number({
+            isComputed: true,
+            computeVia: captureDerivedDeclaration(
+              {
+                query: {
+                  type: 'Item',
+                  filter: { eq: { list: '$this.key' } },
+                  select: ['twice'],
+                },
+                transform: 'map(.twice) | add',
+                lag: 0,
+              },
+              () => undefined,
+            ),
+          }),
+        },
+      } as Definition;
+      let { refused } = lowerRealmRules(
+        new Map([
+          [key('Item'), { definition: item, realm: realmURL }],
+          [key('List'), { definition: circled, realm: realmURL }],
+        ]),
+        bxlRuleTransforms(),
+      );
+      assert.true(
+        refused.some((r) => r.code === 'rule-cycle'),
+        JSON.stringify(refused.map((r) => [r.field, r.code])),
+      );
+    });
+  });
+
+  module('in a realm', function (hooks) {
+    hooks.before(function () {
+      installTransformPool();
+    });
+    let realmURL = 'http://127.0.0.1:4462/expressions/';
+    let stack = setupStack(hooks, realmURL, true, world(realmURL));
+    // Before the realm starts, so its first index pass renders them too.
+    stack.hold.computed = rendered;
+    hooks.before(async function () {
+      await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    });
+    hooks.after(async function () {
+      await removeTransformPool();
+    });
+
+    let settle = () =>
+      bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    let item = (id: string, attributes: Record<string, unknown>) =>
+      save(stack, `Item/${id}`, { attributes }, { type: 'Item' });
+    let doc = async (id: string) => (await row(stack, id)).search_doc;
+
+    test('a write puts the expressions that read what it changed into the row, before any render', async function (assert) {
+      shut(stack);
+      let visits = stack.hold.visits;
+      let outcomes = await outcomesOf(stack, () =>
+        item('a1', { price: 2.5, qty: 5 }),
+      );
+      assert.strictEqual(stack.hold.visits, visits, 'nothing was rendered');
+      let found = await row(stack, 'Item/a1');
+      assert.strictEqual(found.search_doc.total, 12.5);
+      assert.strictEqual(found.search_doc.label, 'Nut x5');
+      assert.strictEqual(found.pristine_doc.attributes.total, 12.5);
+      assert.strictEqual(found.pristine_doc.attributes.label, 'Nut x5');
+      let [card] = outcomes[0].cards;
+      assert.deepEqual(
+        [...card.changedPaths].sort(),
+        ['label', 'large', 'price', 'qty', 'total'],
+        'the expressions that read a changed field count as changed, and no other',
+      );
+      assert.strictEqual(card.newValues.total, 12.5);
+      assert.strictEqual(card.row, 'patched');
+      assert.deepEqual(card.leftOut, []);
+    });
+
+    test('a render gives each expression the value the write stored', async function (assert) {
+      shut(stack);
+      await item('a2', { price: 33.335, qty: 7, name: 'Bolt M8' });
+      await settle();
+      let stored = await doc('Item/a2');
+      let render = rendered('Item', {
+        name: 'Bolt M8',
+        list: 'a',
+        price: 33.335,
+        qty: 7,
+      });
+      for (let name of ['total', 'label', 'slash', 'large']) {
+        assert.strictEqual(stored[name], render[name], name);
+      }
+      assert.strictEqual(stored.total, 233.35);
+      assert.true(stored.large);
+      // And the pass, which renders the card, leaves the row holding them.
+      let visits = stack.hold.visits;
+      await open(stack);
+      assert.true(stack.hold.visits > visits, 'the pass rendered the card');
+      let after = await doc('Item/a2');
+      for (let name of ['total', 'label', 'slash', 'large']) {
+        assert.strictEqual(after[name], stored[name], `${name} after the pass`);
+      }
+    });
+
+    test('a derived field reads an expression of the cards it queries, in its select and in its filter', async function (assert) {
+      await item('a1', { price: 2, qty: 3 });
+      await item('a2', { price: 60, qty: 2 });
+      await settle();
+      let list = await doc('List/a');
+      assert.strictEqual(list.sum, 126);
+      assert.strictEqual(list.large, 1);
+      shut(stack);
+      await item('a1', { price: 200 });
+      await settle();
+      list = await doc('List/a');
+      assert.strictEqual(list.sum, 720, 'before the item was rendered');
+      assert.strictEqual(list.large, 2);
+    });
+
+    test('an expression that reads a derived field is evaluated again in the commit that stores the field', async function (assert) {
+      await open(stack);
+      await item('b1', { price: 7, qty: 1 });
+      await settle();
+      let before = stack.patchCalls.length;
+      shut(stack);
+      await item('b1', { qty: 3 });
+      await settle();
+      let list = `${realmURL}List/b.json`;
+      let commits = stack.patchCalls
+        .slice(before)
+        .filter(({ result }) =>
+          result.rows.some((r) => r.url === list && r.outcome === 'patched'),
+        );
+      assert.strictEqual(commits.length, 1, 'one commit patched the list');
+      let found = await row(stack, 'List/b');
+      assert.strictEqual(found.search_doc.sum, 21);
+      assert.strictEqual(found.search_doc.doubled, 42);
+      assert.strictEqual(found.pristine_doc.attributes.doubled, 42);
+      assert.strictEqual(found.generation, commits[0].result.generation);
+      // And the rule that reads the expression follows it.
+      let board = await doc('Board/x');
+      let a = await doc('List/a');
+      assert.strictEqual(board.grand, a.doubled + 42);
+      // A render of the list, handed the stored sum, agrees.
+      assert.strictEqual(rendered('List', { sum: 21 }).doubled, 42);
+      await open(stack);
+      assert.strictEqual((await doc('List/b')).doubled, 42);
+    });
+
+    test('a new card is given its expressions with its row', async function (assert) {
+      shut(stack);
+      let response = await bounded(
+        stack.realm.handle(
+          new Request(realmURL, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/vnd.card+json',
+              'Content-Type': 'application/vnd.card+json',
+              'x-boxel-skip-index-wait': 'true',
+            },
+            body: JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { name: 'Cog', list: 'b', price: 4, qty: 2 },
+                meta: {
+                  adoptsFrom: { module: `${realmURL}cards`, name: 'Item' },
+                },
+              },
+            }),
+          }),
+        ),
+        'the POST to answer',
+      );
+      assert.strictEqual(response?.status, 201);
+      let id = (await response!.json()).data.id.slice(realmURL.length);
+      await settle();
+      let found = await row(stack, id);
+      assert.strictEqual(found.search_doc.total, 8);
+      assert.strictEqual(found.search_doc.label, 'Cog x2');
+      assert.false(found.search_doc.large);
+    });
+  });
+});

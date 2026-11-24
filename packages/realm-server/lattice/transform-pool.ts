@@ -25,7 +25,9 @@ import {
 } from '@cardstack/runtime-common/lattice/transform';
 import {
   checkTransform,
+  inspectExpression,
   ownerReads,
+  type ExpressionAnswer,
   type TransformFailure,
 } from './transform-bxl.ts';
 import type { TransformAnswer, TransformJob } from './transform-worker.ts';
@@ -91,12 +93,40 @@ export class TransformPool {
         ),
       );
     }
+    return this.#enqueue({ id: this.#nextId++, source, rows, self });
+  }
+
+  // What each of a card's expressions gives over the card's fields, run in
+  // the order given under the limits a transform runs under. Rejects with a
+  // `TransformError` when the thread gave nothing at all.
+  runExpressions(
+    expressions: { field: string; source: string }[],
+    input: Record<string, unknown>,
+  ): Promise<Record<string, ExpressionAnswer>> {
+    if (this.#closed) {
+      return Promise.reject(
+        new TransformError('evaluate', 'the transform pool is closed'),
+      );
+    }
+    let bytes = Buffer.byteLength(JSON.stringify(input));
+    if (bytes > TRANSFORM_INPUT_LIMIT_BYTES) {
+      return Promise.reject(
+        new TransformError(
+          'limit',
+          `the card's fields are ${bytes} bytes, over the limit of ${TRANSFORM_INPUT_LIMIT_BYTES}`,
+        ),
+      );
+    }
+    return this.#enqueue({
+      id: this.#nextId++,
+      expressions,
+      input,
+    }) as Promise<Record<string, ExpressionAnswer>>;
+  }
+
+  #enqueue(job: TransformJob): Promise<unknown> {
     return new Promise((resolve, reject) => {
-      this.#queue.push({
-        job: { id: this.#nextId++, source, rows, self },
-        resolve,
-        reject,
-      });
+      this.#queue.push({ job, resolve, reject });
       this.#dispatch();
     });
   }
@@ -227,6 +257,9 @@ export function bxlRuleTransforms(): RuleTransforms {
       >,
     checkTransform,
     ownerReads,
+    inspectExpression,
+    runExpressions: (expressions, input) =>
+      (pool ??= new TransformPool()).runExpressions(expressions, input),
   };
 }
 

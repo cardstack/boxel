@@ -261,6 +261,13 @@ export interface Hold {
     visitType: string;
     attributes: Record<string, unknown>;
   }[];
+  // Given, what a card's computed fields give over the document a visit was
+  // handed, as its card code would in a render. They go into the visit's
+  // serialization and search doc with the stored fields.
+  computed?: (
+    type: string,
+    attributes: Record<string, unknown>,
+  ) => Record<string, unknown>;
 }
 
 export function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
@@ -315,6 +322,10 @@ export function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
             return [key, self ? { id: new URL(self, id).href } : null];
           }),
         );
+        let computed = hold.computed?.(name, data.attributes ?? {});
+        if (computed) {
+          data = { ...data, attributes: { ...data.attributes, ...computed } };
+        }
         response.card = {
           serialized: { data: { ...data, id } },
           searchDoc: { ...(data.attributes ?? {}), ...links, id },

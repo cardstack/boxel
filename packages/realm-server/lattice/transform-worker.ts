@@ -5,14 +5,21 @@
 
 import { parentPort } from 'node:worker_threads';
 import { loadAllFormulaExtensions } from '@cardstack/bxl';
-import { evaluateTransform, type TransformResult } from './transform-bxl.ts';
+import {
+  evaluateExpressions,
+  evaluateTransform,
+  type TransformResult,
+} from './transform-bxl.ts';
 
-export interface TransformJob {
-  id: number;
-  source: string;
-  rows: unknown[];
-  self: unknown;
-}
+// A rule's transform over its rows, or a card's own expressions over its
+// fields.
+export type TransformJob =
+  | { id: number; source: string; rows: unknown[]; self: unknown }
+  | {
+      id: number;
+      expressions: { field: string; source: string }[];
+      input: Record<string, unknown>;
+    };
 
 export type TransformAnswer = { id: number } & TransformResult;
 
@@ -27,7 +34,10 @@ parentPort!.on('message', async (job: TransformJob) => {
   let result: TransformResult;
   try {
     await ready;
-    result = evaluateTransform(job.source, job.rows, job.self);
+    result =
+      'expressions' in job
+        ? { ok: true, value: evaluateExpressions(job.expressions, job.input) }
+        : evaluateTransform(job.source, job.rows, job.self);
   } catch (error) {
     result = {
       ok: false,

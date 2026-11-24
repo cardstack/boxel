@@ -73,9 +73,13 @@ export interface RefreshHost {
   rules(): Promise<Map<string, ServerRule> | undefined>;
   // The realm's own search over its index.
   search(query: Query): Promise<{ cards: CardResource[]; total: number }>;
-  storeFilled(
-    values: FilledValue[],
-  ): Promise<{ stored: FilledValue[]; result: PatchRowsResult }>;
+  storeFilled(values: FilledValue[]): Promise<{
+    stored: FilledValue[];
+    result: PatchRowsResult;
+    // What each owner's own expressions gave, for those that read a field
+    // stored here and were evaluated again in the same commit.
+    expressions?: Map<string, Record<string, unknown>>;
+  }>;
   transforms(): RuleTransformRunner | undefined;
   // Tells the realm's subscribers that these owners have fields newly due
   // that are not refreshed at once, so a card open in a browser can say so
@@ -797,18 +801,25 @@ export class Refresher {
 
       let facts: ChangeFact[] = [];
       if (values.length > 0) {
-        let { stored } = await this.#host.storeFilled(values);
+        let { stored, expressions } = await this.#host.storeFilled(values);
         this.counters.valueCommits++;
         this.counters.stored += stored.length;
         for (let value of stored) {
           let { watch } = moved.get(`${value.ownerUrl}\n${value.field}`)!;
+          // The owner's own expressions that read the field were evaluated
+          // again in the same commit, and moved with it.
+          let evaluated = expressions?.get(watch.ownerUrl) ?? {};
           facts.push({
             url: watch.ownerUrl,
             types: watch.ownerTypes,
             kind: 'refresh',
-            changed: [watch.field],
+            changed: [watch.field, ...Object.keys(evaluated)],
             old: { ...watch.ownerDoc, [watch.field]: watch.value },
-            new: { ...watch.ownerDoc, [watch.field]: value.value ?? null },
+            new: {
+              ...watch.ownerDoc,
+              ...evaluated,
+              [watch.field]: value.value ?? null,
+            },
           });
         }
       }

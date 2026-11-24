@@ -75,6 +75,51 @@ export function captureDerivedDeclaration(
   return JSON.parse(json) as DerivedDeclaration;
 }
 
+// What a field's definition records for a same-card expression: a computed
+// declared with `expression()` (or `bxl()`, `expr()`), whose compute function
+// carries its program as data. `expression` is the source as the author
+// wrote it, in whichever spelling (readable, `fx` or `jq`). `compiled` is the
+// same program in the one spelling the evaluator runs, which is what the
+// server evaluates, so it need not know which spelling the author used.
+export interface ExpressionDefinition {
+  expression: string;
+  compiled: string;
+}
+
+export function isExpressionDefinition(
+  recorded: unknown,
+): recorded is ExpressionDefinition {
+  return (
+    recorded !== null &&
+    typeof recorded === 'object' &&
+    typeof (recorded as { expression?: unknown }).expression === 'string' &&
+    typeof (recorded as { compiled?: unknown }).compiled === 'string'
+  );
+}
+
+// The program of a compute function made by `expression()`, or undefined for
+// any other function: one whose value only card code can give.
+export function captureExpression(
+  computeVia: unknown,
+): ExpressionDefinition | undefined {
+  if (typeof computeVia !== 'function') {
+    return undefined;
+  }
+  let program = (
+    computeVia as { bxl?: { source?: unknown; compiledSource?: unknown } }
+  ).bxl;
+  if (
+    !program ||
+    typeof program.source !== 'string' ||
+    typeof program.compiledSource !== 'string' ||
+    program.source.length + program.compiledSource.length >
+      MAX_DERIVED_DECLARATION_BYTES
+  ) {
+    return undefined;
+  }
+  return { expression: program.source, compiled: program.compiledSource };
+}
+
 // The spelling this replaced, read for one release: a class's
 // `static latticeRules`, an object of declarations keyed by field name. Each
 // entry is read as if it were that field's `computeVia`. Anything else on the

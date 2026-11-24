@@ -11,8 +11,10 @@ import {
 import type { OperationDefinition } from './card-operations/types.ts';
 import {
   captureDerivedDeclaration,
+  captureExpression,
   legacyClassDeclarations,
   type DerivedDefinition,
+  type ExpressionDefinition,
 } from './lattice/capture.ts';
 import type { SerializerName } from './serializers/index.ts';
 import type { FieldType, Searchable } from '@cardstack/base/card-api';
@@ -37,7 +39,11 @@ export interface FieldDefinition {
   // could not be copied. `isComputed` is true for such a field, so whatever
   // leaves a computed out of what a card stores leaves this out too. Omitted
   // for every other field, whose entry is unchanged.
-  computeVia?: DerivedDefinition;
+  //
+  // Present too for a computed declared with `expression()`: the program, as
+  // `{ expression, compiled }`. A computed that is a plain function has no
+  // member, as before.
+  computeVia?: DerivedDefinition | ExpressionDefinition;
 }
 
 // Which of the three `BaseDef` families a definition describes. A card has its
@@ -173,6 +179,12 @@ export function getFieldDefinitions(
     };
     if (declared !== undefined) {
       def.computeVia = captureDerivedDeclaration(declared, refOf);
+    } else {
+      // A computed declared with `expression()` carries its program as data.
+      let program = captureExpression(field.computeVia);
+      if (program) {
+        def.computeVia = program;
+      }
     }
     fields[fieldName] = intern(def);
   }

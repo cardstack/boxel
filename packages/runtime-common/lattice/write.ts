@@ -19,6 +19,14 @@ import type {
 import type { Query } from '../query.ts';
 import type { CardResource } from '../resource-types.ts';
 import type { Doc } from './kernel.ts';
+import {
+  derivedFieldsRead,
+  expressionPlan,
+  expressionValues,
+  expressionsReading,
+  type ExpressionValues,
+  type PlannedExpression,
+} from './expressions.ts';
 import { ruleTransforms, type RuleTransformRunner } from './transform.ts';
 import { fieldsRulesRead, type ChangeFact } from './match.ts';
 import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
@@ -39,6 +47,7 @@ import {
   ownerStatus,
   removeOwners,
   storeValues,
+  valuesFor,
   type FilledValue,
   type Run,
 } from './watches.ts';
@@ -674,23 +683,116 @@ export class Lattice {
     await refresher.changed(facts);
   }
 
+  // The same-card expressions of a type that this process computes, in the
+  // order they run. None where nothing here runs expressions.
+  #plan(definition: Definition | undefined): PlannedExpression[] {
+    let runner = ruleTransforms();
+    return runner?.runExpressions
+      ? expressionPlan(definition, runner.inspectExpression)
+      : [];
+  }
+
+  // What a card's expressions give over these fields. One that cannot be run
+  // is named and left to the card's index pass.
+  async #evaluate(
+    plan: PlannedExpression[],
+    fields: Doc,
+  ): Promise<ExpressionValues> {
+    return await expressionValues(
+      plan,
+      fields,
+      ruleTransforms()!.runExpressions!,
+    );
+  }
+
+  // The expressions of the owners these values were stored for that read one
+  // of the fields stored, evaluated over each owner's row with the new values
+  // in it. Keyed by owner. Runs on the commit's own connection, so the rows
+  // are the ones the commit patches.
+  async #expressionsOver(
+    run: Run,
+    stored: { ownerUrl: string; field: string; value: unknown }[],
+  ): Promise<Map<string, Record<string, unknown>>> {
+    let found = new Map<string, Record<string, unknown>>();
+    if (stored.length === 0 || !ruleTransforms()?.runExpressions) {
+      return found;
+    }
+    let byOwner = new Map<string, Record<string, unknown>>();
+    for (let value of stored) {
+      let fields = byOwner.get(value.ownerUrl) ?? {};
+      fields[value.field] = value.value ?? null;
+      byOwner.set(value.ownerUrl, fields);
+    }
+    let rows = await indexedCards(run, this.#host.realmURL, [
+      ...byOwner.keys(),
+    ]);
+    let definitions = new Map<string, Promise<Definition | undefined>>();
+    await Promise.all(
+      [...byOwner].map(async ([ownerUrl, fields]) => {
+        let row = rows.get(ownerUrl);
+        // The card's own type is the first its row lists.
+        let type = row?.types[0];
+        if (!row || type === undefined) {
+          return;
+        }
+        let held = definitions.get(type);
+        if (!held) {
+          held = this.#host
+            .lookupDefinition(ruleTypeRef(type))
+            .catch(() => undefined);
+          definitions.set(type, held);
+        }
+        let plan = expressionsReading(
+          this.#plan(await held),
+          Object.keys(fields),
+        );
+        if (plan.length === 0) {
+          return;
+        }
+        let { values, leftOut } = await this.#evaluate(plan, {
+          ...row.doc,
+          ...fields,
+        });
+        for (let left of leftOut) {
+          this.#host.logError(
+            `Lattice could not evaluate ${left.field} of ${ownerUrl}`,
+            left.reason,
+          );
+        }
+        if (Object.keys(values).length > 0) {
+          found.set(ownerUrl, values);
+        }
+      }),
+    );
+    return found;
+  }
+
   // Keeps values rules have filled, and puts them into their owners' index
-  // rows, in one commit. A value older than the one already kept for its
+  // rows, in one commit. The owner's own expressions that read a field
+  // stored here are evaluated again and go into the same commit: `expressions`
+  // holds what each owner's gave. A value older than the one already kept for its
   // field is dropped. The owners are left out of the commit's visited URLs:
   // a pass in flight has nothing to re-read, and carries the values forward
   // from where they are kept when it promotes the owner's row.
-  async storeFilled(
-    values: FilledValue[],
-  ): Promise<{ stored: FilledValue[]; result: PatchRowsResult }> {
+  async storeFilled(values: FilledValue[]): Promise<{
+    stored: FilledValue[];
+    result: PatchRowsResult;
+    expressions: Map<string, Record<string, unknown>>;
+  }> {
     let stored: FilledValue[] = [];
+    let expressions = new Map<string, Record<string, unknown>>();
     let result = await this.#host.patchRows([], {
       prepare: async (run) => {
         stored = await storeValues(run, this.#host.realmURL, values);
+        expressions = await this.#expressionsOver(run, stored);
         let byOwner = new Map<string, Record<string, unknown>>();
         for (let value of stored) {
           let fields = byOwner.get(value.ownerUrl) ?? {};
           fields[value.field] = value.value ?? null;
           byOwner.set(value.ownerUrl, fields);
+        }
+        for (let [ownerUrl, evaluated] of expressions) {
+          Object.assign(byOwner.get(ownerUrl)!, evaluated);
         }
         return [...byOwner].map(([url, fields]) => ({
           url,
@@ -716,7 +818,7 @@ export class Lattice {
           this.#host.logError('asking for owners to be rendered again', error),
         );
     }
-    return { stored, result };
+    return { stored, result, expressions };
   }
 
   // Puts the stored fields a write changed into its cards' index rows, as one
@@ -799,12 +901,58 @@ export class Lattice {
             } as RowPatch,
           };
         }
+        let definition = await definitionOf(card.type);
         let values = storedValues(
-          await definitionOf(card.type),
+          definition,
           card.fields,
           card.changed,
           card.url.replace(/\.json$/, ''),
         );
+        // The card's own expressions, over the document the write left and
+        // the derived values kept for the card. Those that read a field this
+        // write changed go into the patch with the stored fields, and count
+        // as changed for the rules that read them.
+        let plan = this.#plan(definition);
+        let evaluated: ExpressionValues = { values: {}, leftOut: [] };
+        if (plan.length > 0) {
+          let kept =
+            this.#host.run && derivedFieldsRead(definition!, plan).length > 0
+              ? (
+                  await valuesFor(this.#host.run, this.#host.realmURL, [
+                    card.url,
+                  ])
+                ).get(card.url)
+              : undefined;
+          evaluated = await this.#evaluate(plan, {
+            ...(card.fields.attributes as Doc),
+            ...kept,
+          });
+          // An empty number or boolean has a search-doc form the render
+          // decides, as it does for a stored one, so the pass fills it.
+          for (let { field, kind } of plan) {
+            if (kind !== 'string' && evaluated.values[field] === null) {
+              delete evaluated.values[field];
+              evaluated.leftOut.push({ field, reason: `an empty ${kind}` });
+            }
+          }
+          let moved = new Set(
+            (card.before
+              ? expressionsReading(plan, card.changed.attributes)
+              : plan
+            ).map((planned) => planned.field),
+          );
+          for (let field of moved) {
+            changedPaths.push(field);
+            if (field in evaluated.values) {
+              values.searchDoc[field] = evaluated.values[field];
+              values.attributes[field] = evaluated.values[field];
+              values.patched.push(field);
+            }
+          }
+          values.leftOut.push(
+            ...evaluated.leftOut.filter((left) => moved.has(left.field)),
+          );
+        }
         // The whole stored document in the same form, for a card with no row
         // to patch: the row is built from it. Only when the type's adoption
         // chain is known, which a row must list.
@@ -819,6 +967,11 @@ export class Lattice {
                 id,
               )
             : undefined;
+        if (whole) {
+          Object.assign(whole.searchDoc, evaluated.values);
+          Object.assign(whole.attributes, evaluated.values);
+          whole.leftOut.push(...evaluated.leftOut);
+        }
         let patch: RowPatch = {
           url: card.url,
           readBack: readBack(changedPaths),
