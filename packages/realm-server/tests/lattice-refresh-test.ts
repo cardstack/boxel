@@ -3302,3 +3302,87 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     assert.ok(true, line);
   });
 });
+
+// The lists world with a second field on each scorer that asks the index the
+// same question as `scored`.
+function worldSharingSearches(realmURL: string): World {
+  let made = world(realmURL, true);
+  let scorer = made.byName.Scorer;
+  let scored = {
+    query: {
+      type: 'Match',
+      filter: {
+        every: [
+          { eq: { 'lines.player': '$this.key' } },
+          { eq: { season: '$this.season' } },
+        ],
+      },
+      select: ['lines'],
+    },
+    transform: 'mine:score',
+    lag: 0 as const,
+  };
+  return {
+    ...made,
+    byName: {
+      ...made.byName,
+      Scorer: withDerived(
+        {
+          ...scorer,
+          fields: { ...scorer.fields, scoredAgain: 'scoredAgain' },
+          fieldDefs: { ...scorer.fieldDefs, scoredAgain: number() },
+        },
+        { scoredAgain: scored },
+      ),
+    },
+  };
+}
+
+// Fields of one level that ask the index the same question share one search.
+module(
+  `${basename(import.meta.filename)} searches shared in a level`,
+  function (hooks) {
+    let runner = transforms({ explode: false });
+    const realmURL = 'http://127.0.0.1:4461/refresh-shared/';
+    let stack = setupStack(hooks, realmURL, true, {
+      ...worldSharingSearches(realmURL),
+      transforms: runner,
+    });
+
+    hooks.before(async function () {
+      stack.realm.lattice.transforms = runner;
+      await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+      await settle(stack);
+    });
+
+    test('two fields of an owner with the same query are answered by one search, and both are right', async function (assert) {
+      let counters = stack.realm.lattice.refresher!.counters;
+      let before = { ...counters };
+      // Match 1 names players 2, 3 and 4: each one's `scored` and
+      // `scoredAgain` are due, with the same query.
+      await save(
+        stack,
+        'Match/1',
+        { attributes: { lines: [line(2, 11), line(3, 12), line(4, 13)] } },
+        { type: 'Match' },
+      );
+      await settle(stack);
+      let shared = counters.sharedQueries - before.sharedQueries;
+      assert.true(
+        shared >= 3,
+        `${shared} refreshes were answered by a search another one ran`,
+      );
+      for (let n of [2, 3, 4]) {
+        let id = `Scorer/${n}`;
+        let again = (await watch(stack, id, 'scoredAgain')).value;
+        assert.deepEqual(
+          again,
+          await expected(stack, runner, id, 'scored'),
+          `${id}.scoredAgain equals a from-scratch recompute`,
+        );
+        assert.deepEqual((await watch(stack, id, 'scored')).value, again);
+      }
+      assert.deepEqual((await compare(stack, runner)).wrong, []);
+    });
+  },
+);

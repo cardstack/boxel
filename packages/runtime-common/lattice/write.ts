@@ -22,6 +22,7 @@ import type { CardResource } from '../resource-types.ts';
 import { same, type Doc } from './kernel.ts';
 import { plainTypeOf } from './plain-fields.ts';
 import { profileMark, profiling, since } from './profile.ts';
+import type { LevelDefinitions } from './search-definitions.ts';
 import {
   computedsLeftToRender,
   derivedFieldsRead,
@@ -356,7 +357,10 @@ export interface LatticeHost {
   // write patches its rows and nothing is refreshed.
   rules?(): Promise<Map<string, ServerRule> | undefined>;
   // The realm's own search over its index, which a refresh reads through.
-  search?(query: Query): Promise<{ cards: CardResource[]; total: number }>;
+  search?(
+    query: Query,
+    definitions?: LevelDefinitions,
+  ): Promise<{ cards: CardResource[]; total: number }>;
   // Resolves when the index passes now queued or running have landed.
   // Undefined when there are none.
   indexing?(): Promise<void> | undefined;
@@ -431,7 +435,8 @@ export class Lattice {
       realmURL: this.#host.realmURL,
       run,
       rules: () => rules.call(this.#host),
-      search: (query) => search.call(this.#host, query),
+      search: (query, definitions) =>
+        search.call(this.#host, query, definitions),
       storeFilled: (values) => this.storeFilled(values),
       transforms: () => this.transforms ?? ruleTransforms()?.run,
       announceDue: (ownerUrls) => this.#announceDue(run, ownerUrls),

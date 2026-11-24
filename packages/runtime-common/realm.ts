@@ -678,6 +678,7 @@ import {
 } from './lattice/field-state.ts';
 import { realmStatusDocument } from './lattice/status.ts';
 import { profileAdd, profiling } from './lattice/profile.ts';
+import { levelDefinitionLookup } from './lattice/search-definitions.ts';
 import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
 import { IndexQueryEngine } from './index-query-engine.ts';
@@ -22782,12 +22783,14 @@ export class Realm {
         ),
       run: this.#dbAdapter.kind === 'pg' ? runOn(this.#dbAdapter) : undefined,
       rules: async () => (await this.latticeRules())?.rules,
-      search: async (query) => {
+      search: async (query, definitions) => {
         let timings = profiling ? new RequestTimings() : undefined;
         let started = performance.now();
         let { cards, meta } = await new IndexQueryEngine(
           this.#dbAdapter,
-          this.#definitionLookup,
+          definitions
+            ? levelDefinitionLookup(this.#definitionLookup, definitions)
+            : this.#definitionLookup,
           this.#virtualNetwork,
         ).searchCards(new URL(this.url), query, timings ? { timings } : {});
         if (timings) {

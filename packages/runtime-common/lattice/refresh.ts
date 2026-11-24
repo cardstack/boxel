@@ -23,6 +23,7 @@ import { get, same } from './kernel.ts';
 import type { Ctx, Doc } from './kernel.ts';
 import type { RuleTransformRunner } from './transform.ts';
 import { profileMark, profileTake, since } from './profile.ts';
+import type { LevelDefinitions } from './search-definitions.ts';
 import {
   changedKeys,
   filterNeedsOwner,
@@ -86,8 +87,12 @@ export interface RefreshHost {
   run: Run;
   // The realm's lowered rules, by id. Undefined when it has none to read.
   rules(): Promise<Map<string, ServerRule> | undefined>;
-  // The realm's own search over its index.
-  search(query: Query): Promise<{ cards: CardResource[]; total: number }>;
+  // The realm's own search over its index. The searches of one level share
+  // `definitions`, so each type's definition is looked up once a level.
+  search(
+    query: Query,
+    definitions?: LevelDefinitions,
+  ): Promise<{ cards: CardResource[]; total: number }>;
   storeFilled(values: FilledValue[]): Promise<{
     stored: FilledValue[];
     result: PatchRowsResult;
@@ -108,6 +113,8 @@ export interface RefreshCounters {
   drains: number;
   // Searches run for refreshes.
   queries: number;
+  // Refreshes answered by a search another refresh of the same level ran.
+  sharedQueries: number;
   // Owner fields a refresh was run for, whether or not a search was needed.
   refreshes: number;
   // Commits that stored filled values.
@@ -155,6 +162,7 @@ export class Refresher {
   counters: RefreshCounters = {
     drains: 0,
     queries: 0,
+    sharedQueries: 0,
     refreshes: 0,
     valueCommits: 0,
     stored: 0,
@@ -965,6 +973,10 @@ export class Refresher {
         this.#writesLanding()
           ? QUERIES_AT_ONCE_WHILE_WRITES_LAND
           : QUERIES_AT_ONCE;
+      // The searches of this level, by query. Fields that ask the same
+      // question of the index, of one owner or of several, are answered by
+      // one search: they run in the same level, against the same index.
+      let searches: Searches = { found: new Map(), definitions: new Map() };
       await inBatches(batch, atOnce, async (watch) => {
         done.add(id(watch));
         let rule = rules.get(watch.ruleId)!;
@@ -975,7 +987,11 @@ export class Refresher {
         }
         this.counters.refreshes++;
         try {
-          let { value, threshold } = await this.#evaluate(rule, watch);
+          let { value, threshold } = await this.#evaluate(
+            rule,
+            watch,
+            searches,
+          );
           let filled: FilledValue = {
             ownerUrl: watch.ownerUrl,
             field: watch.field,
@@ -1090,6 +1106,7 @@ export class Refresher {
   async #evaluate(
     rule: ServerRule,
     watch: WatchRow,
+    searches: Searches,
   ): Promise<{
     value: unknown;
     threshold: { score: unknown; members: number } | null;
@@ -1105,13 +1122,20 @@ export class Refresher {
       );
     }
     let today = this.today();
-    this.counters.queries++;
     this.onQuery?.(rule.id, watch.ownerUrl);
     let stats = this.#levelStats;
     let queryStart = performance.now();
-    let { cards, total } = await this.#host.search(
-      refreshQuery(rule, owner, today),
-    );
+    let query = refreshQuery(rule, owner, today);
+    let key = JSON.stringify(query);
+    let search = searches.found.get(key);
+    if (!search) {
+      this.counters.queries++;
+      search = this.#host.search(query, searches.definitions);
+      searches.found.set(key, search);
+    } else {
+      this.counters.sharedQueries++;
+    }
+    let { cards, total } = await search;
     if (stats) {
       stats.queries++;
       stats.queryMs += since(queryStart);
@@ -1146,6 +1170,13 @@ export class Refresher {
     }
     return { value: value ?? null, threshold };
   }
+}
+
+// One level's searches, by the query each answers, and the definitions they
+// looked up.
+interface Searches {
+  found: Map<string, Promise<{ cards: CardResource[]; total: number }>>;
+  definitions: LevelDefinitions;
 }
 
 // Runs `work` for every item, as many at once as `atOnce` says each time one
