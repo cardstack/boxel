@@ -433,7 +433,8 @@ export interface Settled {
 }
 
 // Records refreshes that stored no value: one that found the value it already
-// had, and one that failed. A failure keeps the value and stays due.
+// had, and one that failed. A failure keeps the value and its reason, and is
+// no longer due.
 export async function settleWatches(
   run: Run,
   settled: Settled[],
@@ -511,7 +512,10 @@ export async function markBehind(
     param(realmURL),
     `AND w.rule_id =`,
     param(rule.id),
-    `AND COALESCE(w.computed_generation, -1) < COALESCE((
+    // A failed run counts as a run: it read the index as it was then.
+    `AND GREATEST(COALESCE(w.computed_generation, -1),
+                  COALESCE((w.last_error ->> 'generation')::bigint, -1))
+         < COALESCE((
            SELECT MAX(t.index_generation) FROM realm_type_generations t
             WHERE t.realm_url =`,
     param(realmURL),
@@ -521,6 +525,28 @@ export async function markBehind(
     param(ALL_TYPES_KEY),
     `)), 0)
      RETURNING 1 AS marked`,
+  ] as Expression);
+  return rows.length;
+}
+
+// Marks the fields whose last refresh failed: the named fields of one owner,
+// and every owner's field of the named rules.
+export async function markFailed(
+  run: Run,
+  realmURL: string,
+  which: { ownerUrl: string; fields: string[]; ruleIds: string[] },
+): Promise<number> {
+  let rows = await run([
+    mark,
+    `WHERE w.last_error IS NOT NULL AND w.realm_url =`,
+    param(realmURL),
+    `AND ((w.owner_url =`,
+    param(which.ownerUrl),
+    `AND w.field IN`,
+    ...urlList(which.fields),
+    `) OR w.rule_id IN`,
+    ...urlList(which.ruleIds),
+    `) RETURNING 1 AS marked`,
   ] as Expression);
   return rows.length;
 }
@@ -721,6 +747,10 @@ export async function ownerStatus(
     computed: Boolean(row.computed),
     pendingSince: row.pending_since == null ? null : Number(row.pending_since),
     lastRunAt: row.last_run_at == null ? null : Number(row.last_run_at),
-    lastError: row.last_error ?? null,
+    // Without the generation the failure is filed under, which is for
+    // telling whether the index has moved since.
+    lastError: row.last_error
+      ? { message: (row.last_error as { message?: unknown }).message ?? null }
+      : null,
   }));
 }

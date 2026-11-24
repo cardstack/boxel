@@ -36,6 +36,7 @@ import {
   currentGeneration,
   markBehind,
   markChangedRule,
+  markFailed,
   markKeys,
   markOwners,
   markRule,
@@ -343,6 +344,13 @@ export class Refresher {
             only.set(rule.id, ownerUrl);
           }
         }
+        // A read is one of the things that runs a failed field again: the
+        // owner's own, and those of every rule beneath them.
+        await markFailed(run, realmURL, {
+          ownerUrl,
+          fields: tops.map((rule) => rule.field),
+          ruleIds: [...beneath],
+        });
         await this.#drain(rules, {
           run: new Set([...beneath, ...tops.map((rule) => rule.id)]),
           only,
@@ -647,14 +655,21 @@ export class Refresher {
             moved.set(id(watch), { watch, value });
           }
         } catch (error) {
+          // As the kernel does: the reason is kept, the value stays, and the
+          // field is no longer due. It runs again when a change matches it,
+          // when its rule changes, or when it is read. Left due, a rule that
+          // always fails would run on every save to the realm.
           this.counters.failed++;
           settled.push({
             ownerUrl: watch.ownerUrl,
             field: watch.field,
-            clear: false,
+            clear: true,
             generation: null,
             threshold: null,
-            error: { message: String((error as Error)?.message ?? error) },
+            error: {
+              message: String((error as Error)?.message ?? error),
+              generation,
+            },
           });
         }
       });

@@ -327,18 +327,25 @@ function recompute(
   );
 }
 
-// Compares every watch that is not due with a from-scratch recompute.
+// Compares every watch that is not due with a from-scratch recompute. A
+// watch whose last refresh failed keeps the value it had, so it is listed
+// and not compared.
 async function compare(
   stack: Stack,
   runner: TransformRunner,
-): Promise<{ compared: number; pending: Watch[]; wrong: string[] }> {
+): Promise<{
+  compared: number;
+  pending: Watch[];
+  failed: Watch[];
+  wrong: string[];
+}> {
   let rules = await rulesOf(stack);
   let rows = await indexed(stack);
   let byUrl = new Map(rows.map((row) => [row.url, row]));
   let all = await watches(stack);
   let wrong: string[] = [];
   let compared = 0;
-  for (let w of all.filter((w) => !w.pending)) {
+  for (let w of all.filter((w) => !w.pending && !w.last_error)) {
     let owner = byUrl.get(w.owner_url);
     let rule = rules.get(w.rule_id);
     if (!owner || !rule) {
@@ -357,7 +364,12 @@ async function compare(
       );
     }
   }
-  return { compared, pending: all.filter((w) => w.pending), wrong };
+  return {
+    compared,
+    pending: all.filter((w) => w.pending),
+    failed: all.filter((w) => w.last_error),
+    wrong,
+  };
 }
 
 async function expected(
@@ -817,8 +829,8 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     await settle(stack);
     for (let league of ['east', 'west']) {
       let checked = await watch(stack, `League/${league}`, 'checked');
-      assert.deepEqual(checked.last_error, { message: 'boom' });
-      assert.true(checked.pending, 'still due');
+      assert.strictEqual(checked.last_error?.message, 'boom');
+      assert.false(checked.pending, 'no longer due');
       await right(assert, `League/${league}`, 'standings');
     }
     assert.strictEqual(await value('League/east', 'checked'), before, 'kept');
@@ -830,21 +842,57 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(status.errored, 2);
     let rule = status.rules[`${stack.realmURL}cards/League.checked`];
     assert.deepEqual(
-      { watches: rule.watches, pending: rule.pending, errored: rule.errored },
-      { watches: 2, pending: 2, errored: 2 },
+      {
+        watches: rule.watches,
+        pending: rule.pending,
+        errored: rule.errored,
+        oldestPending: rule.oldestPending,
+      },
+      { watches: 2, pending: 0, errored: 2, oldestPending: null },
+      'the status shows them as failed and not as due',
     );
-    assert.strictEqual(typeof rule.oldestPending, 'number');
     assert.strictEqual(status.watches, (await watches(stack)).length);
 
-    // The next drain runs it again.
+    // A save that does not concern the failed field does not run it again,
+    // even once it would succeed.
     state.explode = false;
+    queries.length = 0;
     await player(1, { points: 12 });
     await settle(stack);
-    let checked = await watch(stack, 'League/east', 'checked');
-    assert.strictEqual(checked.value, 1);
-    assert.strictEqual(checked.last_error, null);
-    assert.false(checked.pending);
+    assert.strictEqual(ran('checked'), 0, 'no query was spent on it');
+    assert.strictEqual(
+      (await watch(stack, 'League/east', 'checked')).last_error?.message,
+      'boom',
+    );
+
+    // A read runs it again.
+    await bounded(
+      stack.realm.lattice.readFresh(`${stack.realmURL}League/east.json`),
+      'the read',
+    );
+    let east = await watch(stack, 'League/east', 'checked');
+    assert.strictEqual(east.value, 1);
+    assert.strictEqual(east.last_error, null);
+    assert.false(east.pending);
+    assert.strictEqual(
+      (await watch(stack, 'League/west', 'checked')).last_error?.message,
+      'boom',
+      'the other league was not read',
+    );
+
+    // And so does the next change that matches it.
+    await save(
+      stack,
+      'Team/b',
+      { attributes: { league: 'east' } },
+      { type: 'Team' },
+    );
+    await settle(stack);
+    let west = await watch(stack, 'League/west', 'checked');
+    assert.strictEqual(west.value, 2);
+    assert.strictEqual(west.last_error, null);
     assert.strictEqual((await stack.realm.lattice.status()).errored, 0);
+    assert.deepEqual((await compare(stack, runner)).wrong, []);
   });
 
   test('a rule with a transform and nothing to run it fails with a stored reason and keeps its value', async function (assert) {
@@ -858,7 +906,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       assert.true(
         /nothing to run transforms with/.test(sum.last_error!.message),
       );
-      assert.true(sum.pending);
+      assert.false(sum.pending);
       assert.strictEqual(ran('summary'), 0, 'no query was spent on it');
     } finally {
       stack.realm.lattice.transforms = runner;
@@ -1216,9 +1264,10 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
           ],
         );
         let by = Object.fromEntries(fields.map((f) => [f.field, f]));
-        assert.true(by.checked.pending);
+        assert.false(by.checked.pending, 'a failed field is not due');
         assert.deepEqual(by.checked.lastError, { message: 'boom' });
-        assert.strictEqual(typeof by.checked.pendingSince, 'number');
+        assert.strictEqual(by.checked.pendingSince, null);
+        assert.strictEqual(typeof by.checked.lastRunAt, 'number');
         assert.false(by.standings.pending);
         assert.strictEqual(by.standings.lastError, null);
         assert.strictEqual(typeof by.standings.lastRunAt, 'number');
@@ -1312,6 +1361,34 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
   });
 });
 
+// Fields that wait for a read, and the one only such a field reads, stay
+// due until something reads them.
+const waitsForRead = (w: Watch) => w.field === 'lazy' || w.field === 'quiet';
+
+// Waits for the period fields, then checks that every field is right and
+// that nothing which refreshes at once or by its period is left due.
+async function allCurrent(
+  stack: Stack,
+  runner: TransformRunner,
+  assert: Assert,
+  when: string,
+) {
+  await until(`the period fields to be current ${when}`, async () => {
+    await settle(stack);
+    return (await watches(stack)).every(
+      (w) => w.field !== 'population' || !w.pending,
+    );
+  });
+  let result = await compare(stack, runner);
+  assert.deepEqual(result.wrong, [], `every field is right ${when}`);
+  assert.deepEqual(
+    result.pending.filter((w) => !waitsForRead(w)),
+    [],
+    `nothing that refreshes at once or by its period is left due ${when}`,
+  );
+  return result;
+}
+
 // A realm that is indexed and never written to: nothing but the index pass
 // landing tells Lattice there is anything to fill.
 module(`${basename(import.meta.filename)} with no write`, function (hooks) {
@@ -1321,25 +1398,8 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
     transforms: runner,
   });
   let queries = 0;
-  // Fields that wait for a read, and the one only such a field reads, stay
-  // due until something reads them.
-  let waitsForRead = (w: Watch) => w.field === 'lazy' || w.field === 'quiet';
-  let current = async (assert: Assert, when: string) => {
-    await until(`the period fields to be current ${when}`, async () => {
-      await settle(stack);
-      return (await watches(stack)).every(
-        (w) => w.field !== 'population' || !w.pending,
-      );
-    });
-    let result = await compare(stack, runner);
-    assert.deepEqual(result.wrong, [], `every field is right ${when}`);
-    assert.deepEqual(
-      result.pending.filter((w) => !waitsForRead(w)),
-      [],
-      `nothing that refreshes at once or by its period is left due ${when}`,
-    );
-    return result;
-  };
+  let current = (assert: Assert, when: string) =>
+    allCurrent(stack, runner, assert, when);
   let onDisk = (path: string, attributes: Record<string, unknown>) =>
     writeFileSync(
       join(stack.realm.dir!, path),
@@ -1486,7 +1546,8 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
 // The oracle: after a long run of random saves, moves, creates and deletes,
 // every field that is not due equals a from-scratch recompute over the index.
 module(`${basename(import.meta.filename)} oracle`, function (hooks) {
-  let runner = transforms({ explode: false });
+  let state = { explode: false };
+  let runner = transforms(state);
   let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-oracle/', true, {
     ...world('http://127.0.0.1:4461/refresh-oracle/'),
     transforms: runner,
@@ -1520,7 +1581,11 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     let toCurrent: number[] = [];
     let checks = 0;
 
+    let failedDuring = 0;
     for (let step = 0; step < STEPS; step++) {
+      // For a stretch one transform throws, so some refreshes fail. A failed
+      // field keeps its value and is not due, and nothing else is held up.
+      state.explode = step >= 60 && step < 100;
       let roll = random();
       let timed = false;
       if (roll < 0.5 && players.length > 0) {
@@ -1587,6 +1652,12 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
         await open(stack);
         let result = await compare(stack, runner);
         checks++;
+        failedDuring = Math.max(failedDuring, result.failed.length);
+        assert.deepEqual(
+          result.failed.filter((w) => w.pending),
+          [],
+          'a failed field is not left due',
+        );
         assert.deepEqual(
           result.wrong,
           [],
@@ -1625,9 +1696,10 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     let all = await compare(stack, runner);
     assert.deepEqual(all.wrong, [], 'and every field, once all are current');
     assert.deepEqual(all.pending, [], 'nothing is left due');
+    assert.deepEqual(all.failed, [], 'and a read ran each failed field again');
     assert.strictEqual((await lattice.status()).errored, 0);
 
-    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${counters.queries - queriesBefore} refresh queries, ${counters.stored} values stored in ${counters.valueCommits} commits; left asleep ${counters.byInterest} by interest, ${counters.byThreshold} by threshold, woken ${counters.woken}; median ${median(toCurrent).toFixed(1)} ms from a save's answer to its at-once owners being current (${toCurrent.length} saves, max ${Math.max(...toCurrent).toFixed(1)} ms)`;
+    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${counters.queries - queriesBefore} refresh queries, ${counters.stored} values stored in ${counters.valueCommits} commits; left asleep ${counters.byInterest} by interest, ${counters.byThreshold} by threshold, woken ${counters.woken}; ${counters.failed} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a save's answer to its at-once owners being current (${toCurrent.length} saves, max ${Math.max(...toCurrent).toFixed(1)} ms)`;
     console.log(line);
     assert.ok(true, line);
   });
