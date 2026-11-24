@@ -1101,7 +1101,7 @@ export class RealmServer {
             // carries them cross-origin fails its preflight unless they are
             // allowed here.
             allowHeaders: [
-              'Accept, Authorization, Content-Type, If-Match, If-None-Match, If-Range, Range, X-Requested-With, X-Boxel-Client-Request-Id, X-Boxel-Policy-Audit-Confirmation, X-Boxel-Assume-User, X-HTTP-Method-Override, X-Boxel-Disable-Module-Cache, X-Filename, X-Boxel-During-Prerender, X-Boxel-Skip-Index-Wait, X-Boxel-Realm-Events, X-Boxel-Consuming-Realm, X-Boxel-Job-Id, X-Boxel-Job-Priority, X-Boxel-Logging-Correlation-Id, X-Boxel-Link-Shape, X-Grafana-Device-Id, X-Grafana-Action, MCP-Protocol-Version',
+              'Accept, Authorization, Content-Type, If-Match, If-None-Match, If-Range, Range, X-Requested-With, X-Boxel-Client-Request-Id, X-Boxel-Policy-Audit-Confirmation, X-Boxel-Assume-User, X-HTTP-Method-Override, X-Boxel-Disable-Module-Cache, X-Filename, X-Boxel-During-Prerender, X-Boxel-Skip-Index-Wait, X-Boxel-Lattice-Fresh, X-Boxel-Realm-Events, X-Boxel-Consuming-Realm, X-Boxel-Job-Id, X-Boxel-Job-Priority, X-Boxel-Logging-Correlation-Id, X-Boxel-Link-Shape, X-Grafana-Device-Id, X-Grafana-Action, MCP-Protocol-Version',
               ...WRITE_CONTEXT_HEADERS,
             ].join(', '),
             // Without an explicit expose list, @koa/cors only emits the
@@ -1121,11 +1121,15 @@ export class RealmServer {
             // `_federated-search` response (miss/join/hit); expose it so the
             // outcome is legible to a browser caller (host DevTools, client
             // telemetry), not just to server-side supertest/curl.
+            // X-Boxel-Lattice-Behind says a card read that asked for current
+            // filled fields (X-Boxel-Lattice-Fresh, allowed above) answered
+            // before their refresh finished, which a browser caller has to
+            // be able to read to know to ask again.
             // WWW-Authenticate carries an OAuth resource's challenge, naming
             // its metadata and scopes, which a browser-based OAuth client reads
             // to start or restart its flow.
             exposeHeaders:
-              'ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, WWW-Authenticate',
+              'ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, X-Boxel-Lattice-Behind, WWW-Authenticate',
             allowMethods: 'GET,HEAD,PUT,POST,DELETE,PATCH,OPTIONS,QUERY',
             // Cache the preflight response for 24 h. Without this @koa/cors
             // omits Access-Control-Max-Age and Chrome falls back to its
