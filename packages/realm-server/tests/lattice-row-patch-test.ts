@@ -5,10 +5,12 @@ import { performance } from 'perf_hooks';
 
 import {
   IndexWriter,
+  rri,
   SKIP_INDEX_WAIT_HEADER,
   SupportedMimeType,
   VirtualNetwork,
 } from '@cardstack/runtime-common';
+import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
   closeTestPgAdapter,
@@ -354,7 +356,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     );
   });
 
-  test('a POST makes a card with no row to patch, and a DELETE reports the stored fields and patches nothing', async function (assert) {
+  test('a POST builds the new card a row from its stored fields, a DELETE marks the row deleted, and the passes that follow leave what a pass alone would', async function (assert) {
     shut(stack);
     let generation = await realmGeneration(stack);
     let created: string | undefined;
@@ -393,7 +395,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(made.cards.length, 1);
     assert.strictEqual(made.cards[0].url, `${created}.json`);
     assert.strictEqual(made.cards[0].kind, 'create');
-    assert.strictEqual(made.cards[0].row, 'missing');
+    assert.strictEqual(made.cards[0].row, 'created');
     assert.deepEqual(made.cards[0].changedPaths, [
       'count',
       'done',
@@ -401,7 +403,41 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       'title',
       'owner',
     ]);
-    assert.false(made.committed);
+    assert.true(made.committed);
+    assert.strictEqual(await realmGeneration(stack), generation + 1);
+    // The row holds the stored fields this can give a search-doc form, and
+    // nothing a render would add. No pass has run.
+    let id = created!.slice(stack.realmURL.length);
+    let built = await whole(id);
+    assert.deepEqual(built.search_doc, {
+      id: created,
+      title: 'Thing 77',
+      count: 77,
+      done: false,
+      owner: { id: `${stack.realmURL}Person/1` },
+    });
+    assert.deepEqual(built.types, [`${stack.realmURL}cards/Thing`, cardDefKey]);
+    assert.deepEqual(built.pristine_doc.attributes, {
+      title: 'Thing 77',
+      count: 77,
+      done: false,
+    });
+    assert.strictEqual(built.pristine_doc.id, created);
+    assert.strictEqual(built.generation, generation + 1);
+    assert.false(Boolean(built.is_deleted));
+    assert.false(built.has_error);
+    assert.strictEqual(built.display_names, null, 'nothing rendered it');
+    assert.deepEqual(await found('Thing 77'), [created], 'a search finds it');
+    let [ledger] = (await stack.dbAdapter.execute(
+      `SELECT urls FROM realm_index_commits
+        WHERE realm_url = $1 AND generation = $2`,
+      { bind: [stack.realmURL, generation + 1] },
+    )) as { urls: string[] }[];
+    assert.deepEqual(
+      ledger?.urls,
+      [`${created}.json`],
+      'the ledger names the card, so a pass in flight visits it again',
+    );
 
     let before = await row(stack, 'Thing/20');
     let [removed] = await outcomesOf(stack, async () => {
@@ -418,7 +454,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
         throw new Error(`DELETE answered ${response?.status}`);
       }
     });
-    assert.false(removed.committed);
+    assert.true(removed.committed);
     assert.deepEqual(removed.cards, [
       {
         url: `${stack.realmURL}Thing/20.json`,
@@ -434,13 +470,75 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
         },
         newValues: {},
         leftOut: [],
-        row: 'unchanged',
+        row: 'removed',
       },
     ]);
-    assert.strictEqual(await realmGeneration(stack), generation, 'no commit');
+    assert.strictEqual(await realmGeneration(stack), generation + 2);
+    let gone = await whole('Thing/20');
+    assert.true(Boolean(gone.is_deleted), 'the row is marked deleted');
+    assert.strictEqual(gone.generation, generation + 2);
+    assert.deepEqual(await found(before.search_doc.title), [], 'and not found');
+
+    // The passes land. The new card's row is what a pass builds for any
+    // card: the same columns filled as one that was never built early.
+    await open(stack);
+    let after = await whole(id);
+    let other = await whole('Thing/1');
+    assert.deepEqual(after.search_doc, {
+      id: created,
+      title: 'Thing 77',
+      count: 77,
+      done: false,
+      due: '2026-01-01',
+      owner: { id: `${stack.realmURL}Person/1` },
+    });
+    assert.deepEqual(
+      Object.keys(after.search_doc).sort(),
+      Object.keys(other.search_doc).sort(),
+    );
+    assert.deepEqual(after.types, other.types);
+    assert.deepEqual(after.display_names, other.display_names);
+    assert.deepEqual(after.deps, other.deps);
+    assert.deepEqual(
+      Object.keys(after.pristine_doc).sort(),
+      Object.keys(other.pristine_doc).sort(),
+    );
+    assert.strictEqual(after.pristine_doc.attributes.due, '2026-01-01');
+    assert.true(after.generation > generation + 2, 'the pass committed');
+    let still = await whole('Thing/20');
+    assert.true(Boolean(still.is_deleted), 'the deleted card stays deleted');
   });
 
-  test('a new card has no row to patch, and is reported', async function (assert) {
+  // Every column of a card's instance row that the tests here look at.
+  async function whole(id: string) {
+    let [found] = (await stack.dbAdapter.execute(
+      `SELECT search_doc, pristine_doc, types, deps, display_names,
+              is_deleted, has_error, generation::int AS generation
+         FROM boxel_index WHERE url = $1 AND type = 'instance'`,
+      { bind: [`${stack.realmURL}${id}.json`] },
+    )) as any[];
+    if (!found) {
+      throw new Error(`no index row for ${id}`);
+    }
+    return found;
+  }
+
+  // The ids of the cards a search by title finds.
+  async function found(title: string): Promise<string[]> {
+    let { cards } = await new IndexQueryEngine(
+      stack.dbAdapter,
+      stack.definitionLookup,
+      stack.virtualNetwork,
+    ).searchCards(new URL(stack.realmURL), {
+      filter: {
+        on: { module: rri(`${stack.realmURL}cards`), name: 'Thing' },
+        eq: { title },
+      },
+    });
+    return cards.map((card) => String(card.id));
+  }
+
+  test("a new card in a batch is given its row by the batch's one commit", async function (assert) {
     shut(stack);
     let generation = await realmGeneration(stack);
     let [outcome] = await outcomesOf(stack, async () => {
@@ -464,9 +562,10 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       await response?.text();
     });
     assert.strictEqual(outcome.cards[0].kind, 'create');
-    assert.strictEqual(outcome.cards[0].row, 'missing');
-    assert.false(outcome.committed);
-    assert.strictEqual(await realmGeneration(stack), generation);
+    assert.strictEqual(outcome.cards[0].row, 'created');
+    assert.true(outcome.committed);
+    assert.strictEqual(await realmGeneration(stack), generation + 1);
+    assert.strictEqual((await row(stack, 'Thing/new')).search_doc.count, 99);
     await open(stack);
     assert.strictEqual((await row(stack, 'Thing/new')).search_doc.count, 99);
   });

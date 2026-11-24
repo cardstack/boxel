@@ -22402,6 +22402,12 @@ export class Realm {
       realmURL: this.url,
       lookupDefinition: (ref) =>
         this.#definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
+      lookupDefinitionEntry: async (ref) => {
+        let entry = await this.#definitionLookup.lookupDefinitionEntry(
+          ref as ResolvedCodeRef,
+        );
+        return { definition: entry.definition, types: entry.types };
+      },
       patchRows: (patches, opts) =>
         new IndexWriter(this.#dbAdapter).patchRows(
           new URL(this.url),

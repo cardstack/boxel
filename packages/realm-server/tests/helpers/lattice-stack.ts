@@ -453,6 +453,12 @@ export function replica(
     realmURL: stack.realmURL,
     lookupDefinition: (ref) =>
       definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
+    lookupDefinitionEntry: async (ref) => {
+      let entry = await definitionLookup.lookupDefinitionEntry(
+        ref as ResolvedCodeRef,
+      );
+      return { definition: entry.definition, types: entry.types };
+    },
     patchRows: (patches, patchOpts) =>
       new IndexWriter(dbAdapter).patchRows(
         new URL(stack.realmURL),

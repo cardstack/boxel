@@ -254,6 +254,13 @@ export interface LatticeHost {
     module: string;
     name: string;
   }): Promise<Definition | undefined>;
+  // A type's definition with its adoption chain: the type and every type
+  // above it, as an index row's `types` lists them. With this, a new card's
+  // row is built at the write. Without it, the card waits for its pass.
+  lookupDefinitionEntry?(ref: {
+    module: string;
+    name: string;
+  }): Promise<{ definition: Definition; types: string[] } | undefined>;
   patchRows(
     patches: RowPatch[],
     opts?: PatchRowsOptions,
@@ -674,20 +681,28 @@ export class Lattice {
     let readBack = (changedPaths: string[]) => [
       ...new Set([...changedPaths, ...ruleFields]),
     ];
-    let definitions = new Map<string, Promise<Definition | undefined>>();
-    let definitionOf = (type: string | undefined) => {
+    type Entry = { definition: Definition; types?: string[] } | undefined;
+    let entries = new Map<string, Promise<Entry>>();
+    let entryOf = (type: string | undefined): Promise<Entry> => {
       if (type === undefined) {
         return Promise.resolve(undefined);
       }
-      let held = definitions.get(type);
+      let held = entries.get(type);
       if (!held) {
-        held = this.#host
-          .lookupDefinition(ruleTypeRef(type))
-          .catch(() => undefined);
-        definitions.set(type, held);
+        let ref = ruleTypeRef(type);
+        held = (
+          this.#host.lookupDefinitionEntry
+            ? this.#host.lookupDefinitionEntry(ref)
+            : this.#host
+                .lookupDefinition(ref)
+                .then((definition) => (definition ? { definition } : undefined))
+        ).catch(() => undefined);
+        entries.set(type, held);
       }
       return held;
     };
+    let definitionOf = async (type: string | undefined) =>
+      (await entryOf(type))?.definition;
 
     let built = await Promise.all(
       cards.map(async (card) => {
@@ -709,16 +724,20 @@ export class Lattice {
             ).searchDoc
           : {};
         if (card.kind === 'delete') {
-          // Nothing is written to a deleted card's row: its pass removes it.
-          // The row is still read, for what it held.
+          // The card's row is marked deleted now, as its pass will mark it,
+          // so no search returns it in the meantime. It is read first, for
+          // what it held.
           return {
             card,
             changedPaths,
             before,
             values: undefined,
+            whole: undefined,
             patch: {
               url: card.url,
               readBack: readBack(changedPaths),
+              remove: true,
+              source: { path: card.path, contentHash: '' },
             } as RowPatch,
           };
         }
@@ -728,12 +747,43 @@ export class Lattice {
           card.changed,
           card.url.replace(/\.json$/, ''),
         );
+        // The whole stored document in the same form, for a card with no row
+        // to patch: the row is built from it. Only when the type's adoption
+        // chain is known, which a row must list.
+        let id = card.url.replace(/\.json$/, '');
+        let entry = await entryOf(card.type);
+        let whole =
+          entry?.types && card.type !== undefined
+            ? storedValues(
+                entry.definition,
+                card.fields,
+                changedFields(undefined, card.fields),
+                id,
+              )
+            : undefined;
         let patch: RowPatch = {
           url: card.url,
           readBack: readBack(changedPaths),
           searchDoc: values.searchDoc,
           attributes: values.attributes,
           relationships: values.relationships,
+          ...(whole
+            ? {
+                create: {
+                  types: entry!.types!,
+                  resource: {
+                    id,
+                    type: 'card',
+                    attributes: whole.attributes,
+                    ...(Object.keys(whole.relationships).length > 0
+                      ? { relationships: whole.relationships }
+                      : {}),
+                    meta: { adoptsFrom: ruleTypeRef(card.type!) },
+                  },
+                  searchDoc: { ...whole.searchDoc, id },
+                },
+              }
+            : {}),
           ...(card.lastModified !== undefined
             ? { lastModified: card.lastModified }
             : {}),
@@ -741,7 +791,7 @@ export class Lattice {
             ? { source: { path: card.path, contentHash: card.contentHash } }
             : {}),
         };
-        return { card, changedPaths, before, values, patch };
+        return { card, changedPaths, before, values, whole, patch };
       }),
     );
 
@@ -790,18 +840,24 @@ export class Lattice {
     }
 
     // What each write changed, for the rules that read its card. A change
-    // the index already shows is matched now. One it does not show yet is
-    // held until the card's pass has landed: a card with no row, a deleted
-    // card whose row is still there, and a field the patch could not write
-    // that a rule reads. A refresh that ran before then would read the index
-    // without the change and leave the field wrong.
+    // the index shows is matched now: a patched row, a row built for a new
+    // card, a row marked deleted. One it does not show yet is held until the
+    // card's pass has landed: a card whose row could not be built or marked,
+    // a row that records a failed pass, and a field the patch could not
+    // write that a rule reads. A refresh that ran before then would read the
+    // index without the change and leave the field wrong.
     let read = new Set(ruleFields);
     let facts: ChangeFact[] = [];
     let parked: Parked[] = [];
     for (let [n, card] of outcome.cards.entries()) {
       let row = rows.get(card.url);
+      let created = row?.outcome === 'created';
       let held =
-        row && row.outcome !== 'missing' && row.outcome !== 'errored'
+        row &&
+        !created &&
+        row.outcome !== 'missing' &&
+        row.outcome !== 'errored' &&
+        !(row.outcome === 'superseded' && row.types.length === 0)
           ? (row.old as Doc)
           : undefined;
       let before = built[n].before as Doc;
@@ -823,15 +879,27 @@ export class Lattice {
         changed: card.changedPaths,
         ...(old ? { old } : {}),
       };
+      // The fields a rule reads that the row does not hold as the document
+      // has them: of the changed ones for a patched row, of all of them for
+      // a row just built.
+      let unwritten = (
+        created ? (built[n].whole?.leftOut ?? []) : card.leftOut
+      ).some((left) => read.has(left.field));
       if (card.kind === 'delete') {
-        parked.push({ ...entry, kind: 'delete' });
-      } else if (!held || card.leftOut.some((left) => read.has(left.field))) {
+        if (row?.outcome === 'removed') {
+          facts.push({ ...entry, kind: 'delete' });
+        } else {
+          parked.push({ ...entry, kind: 'delete' });
+        }
+      } else if ((!held && !created) || unwritten) {
         parked.push({ ...entry, kind: old ? 'update' : 'create' });
       } else {
         facts.push({
           ...entry,
           kind: old ? 'update' : 'create',
-          new: { ...held, ...written },
+          new: created
+            ? (built[n].patch.create!.searchDoc as Doc)
+            : { ...held, ...written },
         });
       }
     }

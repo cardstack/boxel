@@ -178,6 +178,24 @@ export interface RowPatch {
   // which a pass carries forward from where it is kept instead. The commit
   // is recorded either way.
   visited?: false;
+  // What to build the card's row from when it has no live one: a card just
+  // created, whose first index pass has not landed. The row gets only what
+  // is given here, and the pass that follows replaces it in full. Needs
+  // `source`: the row is built only while `realm_file_meta` still names
+  // these bytes for the path.
+  create?: {
+    // The card's type and every type above it, as a row's `types` lists them.
+    types: string[];
+    // The card's document, which becomes `pristine_doc`.
+    resource: Record<string, unknown>;
+    // The whole `search_doc`.
+    searchDoc: Record<string, unknown>;
+  };
+  // True for a card whose file was removed: its live row is marked deleted,
+  // as a pass's tombstone marks it, so no search returns it. Needs
+  // `source.path`: the row is left alone if `realm_file_meta` names a file
+  // there again.
+  remove?: true;
 }
 
 export interface PatchRowsOptions {
@@ -196,8 +214,16 @@ export interface PatchedRow {
   // patched: the fields were merged in. unchanged: the row held them already,
   // or the patch carried none. superseded: a later write is durable. errored:
   // the row records a failed pass and was left alone. missing: the URL has no
-  // live instance row, which a card has until its first index pass.
-  outcome: 'patched' | 'unchanged' | 'superseded' | 'errored' | 'missing';
+  // live instance row and the patch gave nothing to build one from. created:
+  // it had none and one was built. removed: its row was marked deleted.
+  outcome:
+    | 'patched'
+    | 'unchanged'
+    | 'superseded'
+    | 'errored'
+    | 'missing'
+    | 'created'
+    | 'removed';
   types: string[];
   // The `readBack` keys as the row held them before this commit.
   old: Record<string, unknown>;
@@ -3966,9 +3992,11 @@ export class Batch {
   // visits the card again.
   //
   // What it leaves out is what makes a small commit grow with the realm: the
-  // per-type summary and the count of index entries. A patch never changes a
-  // row's type and never adds or removes a row, so the summary is carried to
-  // the new generation as it stands and nothing is counted.
+  // per-type summary and the count of index entries. The summary is carried
+  // to the new generation as it stands and nothing is counted. A patch that
+  // builds a new card's row or marks a removed card's row deleted leaves both
+  // off by that card until the card's own index pass, which follows every
+  // such write, counts again.
   //
   // Patches of one card can reach the commit lock in either order, so a patch
   // that names its source never writes over a later write (see
@@ -4059,12 +4087,19 @@ export class Batch {
 
       let rows: PatchedRow[] = [];
       let toWrite: RowPatch[] = [];
+      let toRemove: string[] = [];
       for (let row of held) {
         let patch = byUrl.get(row.url)!;
         let was = row.held ?? {};
         let merged = patch.searchDoc ?? {};
         let outcome: PatchedRow['outcome'];
-        if (row.has_error) {
+        if (patch.remove) {
+          // A file there again means a later write put the card back.
+          outcome = row.file_hash === null ? 'removed' : 'superseded';
+          if (outcome === 'removed') {
+            toRemove.push(row.url);
+          }
+        } else if (row.has_error) {
           outcome = 'errored';
         } else if (patch.source && row.file_hash !== patch.source.contentHash) {
           outcome = 'superseded';
@@ -4088,12 +4123,49 @@ export class Batch {
         });
       }
       let found = new Set(held.map((row) => row.url));
-      for (let patch of byUrl.values()) {
-        if (!found.has(patch.url)) {
-          rows.push({ url: patch.url, outcome: 'missing', types: [], old: {} });
+      // The cards with no live row that a patch can build one for, while the
+      // file the patch was built from is still the one on record.
+      let buildable = [...byUrl.values()].filter(
+        (patch) => !found.has(patch.url) && patch.create && patch.source,
+      );
+      let onRecord = new Map<string, string | null>();
+      if (buildable.length > 0) {
+        let files = (await this.#query([
+          `SELECT m.file_path, m.content_hash FROM realm_file_meta m
+            WHERE m.realm_url =`,
+          param(this.realmURL.href),
+          `AND m.file_path IN (SELECT jsonb_array_elements_text(`,
+          param(JSON.stringify(buildable.map((patch) => patch.source!.path))),
+          `::jsonb))`,
+        ] as Expression)) as {
+          file_path: string;
+          content_hash: string | null;
+        }[];
+        for (let file of files) {
+          onRecord.set(file.file_path, file.content_hash);
         }
       }
-      if (toWrite.length === 0) {
+      let toCreate = buildable.filter(
+        (patch) =>
+          onRecord.get(patch.source!.path) === patch.source!.contentHash,
+      );
+      let creating = new Set(toCreate.map((patch) => patch.url));
+      for (let patch of byUrl.values()) {
+        if (found.has(patch.url)) {
+          continue;
+        }
+        rows.push({
+          url: patch.url,
+          outcome: creating.has(patch.url)
+            ? 'created'
+            : patch.create && patch.source
+              ? 'superseded'
+              : 'missing',
+          types: creating.has(patch.url) ? patch.create!.types : [],
+          old: {},
+        });
+      }
+      if (toWrite.length + toCreate.length + toRemove.length === 0) {
         result = {
           generation: current,
           committed: false,
@@ -4149,7 +4221,76 @@ export class Batch {
         param(this.realmURL.href),
       ] as Expression);
 
-      let written = new Set(toWrite.map((patch) => patch.url));
+      if (toCreate.length > 0) {
+        // A row with the columns a row must have and what the stored
+        // document says, and nothing a render would add. A card removed
+        // earlier still has its row, marked deleted, which this brings back.
+        await this.#query([
+          `INSERT INTO boxel_index
+             (url, file_alias, type, generation, realm_url, pristine_doc,
+              search_doc, types, indexed_at, is_deleted, last_modified,
+              resource_created_at, has_error, error_doc, deps)
+           SELECT c.url, c.file_alias, 'instance',`,
+          param(this.commitGeneration),
+          `,`,
+          param(this.realmURL.href),
+          `, c.pristine, c.search, c.types,`,
+          param(Date.now()),
+          `::bigint, FALSE, c.last_modified, c.last_modified, FALSE, NULL,
+                  '[]'::jsonb
+             FROM jsonb_to_recordset(`,
+          param(
+            JSON.stringify(
+              toCreate.map((patch) => ({
+                url: patch.url,
+                file_alias: trimExecutableExtension(rri(patch.url)).replace(
+                  /\.json$/,
+                  '',
+                ),
+                pristine: patch.create!.resource,
+                search: patch.create!.searchDoc,
+                types: patch.create!.types,
+                last_modified: patch.lastModified ?? null,
+              })),
+            ),
+          ),
+          `::jsonb) AS c(url text, file_alias text, pristine jsonb,
+                         search jsonb, types jsonb, last_modified bigint)
+           ON CONFLICT ON CONSTRAINT boxel_index_pkey DO UPDATE
+              SET file_alias = EXCLUDED.file_alias,
+                  generation = EXCLUDED.generation,
+                  pristine_doc = EXCLUDED.pristine_doc,
+                  search_doc = EXCLUDED.search_doc,
+                  types = EXCLUDED.types,
+                  indexed_at = EXCLUDED.indexed_at,
+                  is_deleted = FALSE,
+                  last_modified = EXCLUDED.last_modified,
+                  resource_created_at = EXCLUDED.resource_created_at,
+                  has_error = FALSE,
+                  error_doc = NULL,
+                  deps = EXCLUDED.deps
+            WHERE boxel_index.is_deleted = TRUE`,
+        ] as Expression);
+      }
+      if (toRemove.length > 0) {
+        await this.#query([
+          `UPDATE boxel_index i
+              SET is_deleted = TRUE, has_error = FALSE, error_doc = NULL,
+                  generation =`,
+          param(this.commitGeneration),
+          `WHERE i.type = 'instance' AND i.realm_url =`,
+          param(this.realmURL.href),
+          `AND i.url IN (SELECT jsonb_array_elements_text(`,
+          param(JSON.stringify(toRemove)),
+          `::jsonb))`,
+        ] as Expression);
+      }
+
+      let written = new Set([
+        ...toWrite.map((patch) => patch.url),
+        ...toCreate.map((patch) => patch.url),
+        ...toRemove,
+      ]);
       await this.stampTypeGenerations({
         types: [
           ...new Set(
@@ -4169,11 +4310,13 @@ export class Batch {
           ['generation =', param(current)],
         ]),
       ] as Expression);
-      this.#invalidations = new Set(
-        toWrite
+      this.#invalidations = new Set([
+        ...toWrite
           .filter((patch) => patch.visited !== false)
           .map((patch) => patch.url),
-      );
+        ...toCreate.map((patch) => patch.url),
+        ...toRemove,
+      ]);
       await this.recordCommit();
       await this.publishGeneration();
       result = {

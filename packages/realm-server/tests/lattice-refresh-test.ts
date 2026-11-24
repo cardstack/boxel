@@ -18,6 +18,7 @@ import {
   type TransformRunner,
 } from '@cardstack/runtime-common/lattice/kernel';
 import type { ServerRule } from '@cardstack/runtime-common/lattice/rules';
+import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
 import type { IncrementalIndexEventContent } from '@cardstack/base/matrix-event';
 import {
   bounded,
@@ -985,6 +986,76 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.deepEqual((await compare(stack, runner)).wrong, []);
   });
 
+  test('a new card is counted and a deleted one is not as soon as Lattice has settled, with no index pass', async function (assert) {
+    let before = {
+      players: (await value('Team/b', 'players')) as number,
+      top: (await value('Team/b', 'top')) as { name: string }[],
+    };
+    let named = async (name: string) =>
+      (
+        await new IndexQueryEngine(
+          stack.dbAdapter,
+          stack.definitionLookup,
+          stack.virtualNetwork,
+        ).searchCards(new URL(stack.realmURL), {
+          filter: {
+            on: { module: rri(`${stack.realmURL}cards`), name: 'Player' },
+            eq: { name },
+          },
+        })
+      ).cards.map((card) => card.attributes);
+    // No pass can land for as long as this test looks.
+    shut(stack);
+    let visits = stack.hold.visits;
+    await atomic(stack, [
+      {
+        op: 'add',
+        href: 'Player/130.json',
+        data: playerDoc({
+          name: 'Solo',
+          team: 'b',
+          points: 9999,
+          active: true,
+        }),
+      },
+    ]);
+    await settle(stack);
+    assert.strictEqual(stack.hold.visits, visits, 'no pass has run');
+    assert.strictEqual(await value('Team/b', 'players'), before.players + 1);
+    assert.strictEqual(
+      ((await value('Team/b', 'top')) as { name: string }[])[0].name,
+      'Solo',
+    );
+    for (let name of ['players', 'activePoints', 'top', 'summary']) {
+      await right(assert, 'Team/b', name);
+    }
+    assert.deepEqual(
+      await named('Solo'),
+      [{ name: 'Solo', team: 'b', points: 9999, active: true }],
+      'a search returns the row built at the write, with the stored fields',
+    );
+
+    // Saved again before any pass: the row built at the write is patched
+    // like any other.
+    await player(130, { points: 1 });
+    await settle(stack);
+    assert.deepEqual(await value('Team/b', 'top'), before.top);
+    await right(assert, 'Team/b', 'summary');
+
+    await remove(stack, 'Player/130');
+    await settle(stack);
+    assert.strictEqual(stack.hold.visits, visits, 'still no pass');
+    assert.strictEqual(await value('Team/b', 'players'), before.players);
+    for (let name of ['players', 'activePoints', 'top', 'summary']) {
+      await right(assert, 'Team/b', name);
+    }
+    assert.deepEqual(await named('Solo'), [], 'and a search no longer does');
+
+    await open(stack);
+    assert.deepEqual((await compare(stack, runner)).wrong, []);
+    assert.strictEqual(await value('Team/b', 'players'), before.players);
+  });
+
   test('a new owner gets its watches when its pass lands, a moved key is followed, and a deleted owner loses them', async function (assert) {
     await atomic(stack, [
       {
@@ -1904,42 +1975,42 @@ module(`${basename(import.meta.filename)} a restart`, function (hooks) {
   let value = (id: string, name: string) =>
     watch(stack, id, name).then((w) => w.value);
 
-  test('a Lattice that stops while holding changes for their index passes loses none of them', async function (assert) {
+  test('a Lattice that stops while holding a change for its index pass does not lose it', async function (assert) {
     await open(stack);
     await allCurrent(stack, runner, assert, 'to begin with');
     let before = {
-      a: (await value('Team/a', 'players')) as number,
-      b: (await value('Team/b', 'players')) as number,
+      activePoints: (await value('Team/a', 'activePoints')) as number,
       population: (await value('League/east', 'population')) as number,
     };
 
-    // No pass can land. A new card and a removed one are held for theirs,
-    // and a save marks the fields that wait for their period.
+    // No pass can land. Emptying a number is a change the row patch cannot
+    // write, so the fields that read it are held for the card's pass. A
+    // second save marks the fields that wait for their period.
     shut(stack);
-    await atomic(stack, [
-      {
-        op: 'add',
-        href: 'Player/300.json',
-        data: playerDoc({ name: 'Late', team: 'a', points: 7, active: true }),
-      },
-    ]);
-    // A removal answers when its pass has landed, so it is not waited for.
-    let removing = remove(stack, 'Player/7');
     await save(
       stack,
-      'Player/2',
+      'Player/3',
+      { attributes: { points: null } },
+      { type: 'Player' },
+    );
+    await save(
+      stack,
+      'Player/8',
       { attributes: { active: false } },
       { type: 'Player' },
     );
-    await until('the three writes to reach Lattice', async () => {
+    await until('the writes to reach Lattice', async () => {
       await settle(stack);
       return (await watch(stack, 'League/east', 'population')).pending;
     });
-    assert.strictEqual(await value('Team/a', 'players'), before.a, 'held');
-    assert.strictEqual(await value('Team/b', 'players'), before.b, 'held');
+    assert.strictEqual(
+      await value('Team/a', 'activePoints'),
+      before.activePoints,
+      'held: the index still shows the points',
+    );
 
-    // The Lattice stops with all of that in hand, and another starts as a
-    // realm's does when its process comes up.
+    // The Lattice stops with that in hand, and another starts as a realm's
+    // does when its process comes up.
     let stopped = stack.realm.lattice;
     stack.realm.stopLattice();
     let started = stack.realm.lattice;
@@ -1948,12 +2019,12 @@ module(`${basename(import.meta.filename)} a restart`, function (hooks) {
     void started.indexLanded();
 
     await open(stack);
-    await removing;
     await until('the new Lattice to pick up what was held', async () => {
       await settle(stack);
-      return (await value('Team/a', 'players')) === before.a + 1;
+      return (
+        (await value('Team/a', 'activePoints')) === before.activePoints - 30
+      );
     });
-    assert.strictEqual(await value('Team/b', 'players'), before.b - 1);
     await allCurrent(stack, runner, assert, 'after the restart');
     assert.strictEqual(
       await value('League/east', 'population'),
@@ -1986,9 +2057,14 @@ function randomWrites(stack: Stack) {
   return {
     seed: firstSeed,
     counts,
-    // The card the write is to, whether its owners refresh at once without
-    // an index pass, and the write itself.
-    next(): { card: string; timed: boolean; run: () => Promise<void> } {
+    // The card the write is to, what kind of write it is, whether its owners
+    // refresh at once without an index pass, and the write itself.
+    next(): {
+      card: string;
+      kind: keyof typeof counts;
+      timed: boolean;
+      run: () => Promise<void>;
+    } {
       let roll = random();
       if (roll < 0.5 && players.length > 0) {
         counts.save++;
@@ -1999,6 +2075,7 @@ function randomWrites(stack: Stack) {
             : { active: random() < 0.5 };
         return {
           card,
+          kind: 'save',
           timed: true,
           run: () => save(stack, card, { attributes }, { type: 'Player' }),
         };
@@ -2008,6 +2085,7 @@ function randomWrites(stack: Stack) {
         let attributes = { team: pick(teams) };
         return {
           card,
+          kind: 'move',
           timed: true,
           run: () => save(stack, card, { attributes }, { type: 'Player' }),
         };
@@ -2023,7 +2101,8 @@ function randomWrites(stack: Stack) {
         });
         return {
           card: `Player/${id}`,
-          timed: false,
+          kind: 'create',
+          timed: true,
           run: () =>
             atomic(stack, [{ op: 'add', href: `Player/${id}.json`, data }]),
         };
@@ -2033,7 +2112,8 @@ function randomWrites(stack: Stack) {
         players.splice(players.indexOf(id), 1);
         return {
           card: `Player/${id}`,
-          timed: false,
+          kind: 'delete',
+          timed: true,
           run: () => remove(stack, `Player/${id}`),
         };
       }
@@ -2042,6 +2122,7 @@ function randomWrites(stack: Stack) {
       let attributes = { league: pick(leagues) };
       return {
         card,
+        kind: 'team',
         timed: true,
         run: () => save(stack, card, { attributes }, { type: 'Team' }),
       };
@@ -2075,6 +2156,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     console.log(`# LATTICE refresh oracle seed ${firstSeed}`);
     let leagues = ['east', 'west'];
     let toCurrent: number[] = [];
+    let createToCurrent: number[] = [];
     let checks = 0;
 
     let failedDuring = 0;
@@ -2111,6 +2193,23 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
       await settle(stack);
       if (timed) {
         toCurrent.push(performance.now() - answered);
+      }
+      if (write.kind === 'create') {
+        createToCurrent.push(performance.now() - answered);
+      }
+      // With no pass awaited, every field that is not due is right already:
+      // a save's, a new card's and a deleted one's.
+      // The recompute runs the transforms too, and is not the one failing.
+      let exploding = state.explode;
+      state.explode = false;
+      let now = await compare(stack, runner);
+      state.explode = exploding;
+      if (now.wrong.length > 0) {
+        assert.deepEqual(
+          now.wrong,
+          [],
+          `straight after step ${step + 1}, a ${write.kind} of ${write.card}, with no pass awaited (seed ${firstSeed})`,
+        );
       }
       // Now and then, with every pass landed, the whole realm is checked.
       if (step % 40 === 39) {
@@ -2166,7 +2265,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
 
     let sum = (name: keyof typeof counters) =>
       counters[name] + (earlier?.[name] ?? 0);
-    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}, one restart; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${sum('queries') - queriesBefore} refresh queries, ${sum('stored')} values stored in ${sum('valueCommits')} commits; left asleep ${sum('byInterest')} by interest, ${sum('byThreshold')} by threshold, woken ${sum('woken')}; ${sum('failed')} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a save's answer to its at-once owners being current (${toCurrent.length} saves, max ${Math.max(...toCurrent).toFixed(1)} ms)`;
+    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}, one restart; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${sum('queries') - queriesBefore} refresh queries, ${sum('stored')} values stored in ${sum('valueCommits')} commits; left asleep ${sum('byInterest')} by interest, ${sum('byThreshold')} by threshold, woken ${sum('woken')}; ${sum('failed')} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a write's answer to its at-once owners being current (${toCurrent.length} writes, max ${Math.max(...toCurrent).toFixed(1)} ms); median ${median(createToCurrent).toFixed(1)} ms from a create's answer to its at-once owners being current (${createToCurrent.length} creates, max ${Math.max(...createToCurrent).toFixed(1)} ms); every step compared with no pass awaited`;
     console.log(line);
     assert.ok(true, line);
   });
