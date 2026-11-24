@@ -9947,12 +9947,12 @@ export class Realm {
       await this.#loadIgnoreRules();
     }
 
+    // A realm that is indexed and never written to still has fields to fill.
+    this.#latticeIndexLanded();
     // Read the realm's switch before anything is served, so no write has to
     // wait for the first reading while it holds its file locks (see
     // `latticeEnabled()`). A failed read leaves it for the first caller.
     await this.latticeEnabled().catch(() => {});
-    // A realm that is indexed and never written to still has fields to fill.
-    this.#latticeIndexLanded();
     this.#perfLog.debug(
       `realm server ${this.url} startup in ${Date.now() - startTime} ms`,
     );
