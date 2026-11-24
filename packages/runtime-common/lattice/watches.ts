@@ -91,6 +91,10 @@ export async function storeValues(
             computed_generation = v.computed_generation,
             pending_since =
               CASE WHEN ${unmoved} THEN NULL ELSE w.pending_since END,
+            -- A refresh is run after everything the field reads, so the
+            -- value it leaves is behind nothing it noted.
+            behind_since =
+              CASE WHEN ${unmoved} THEN NULL ELSE w.behind_since END,
             last_run_at = now(),
             last_error = NULL,
             -- A page read before a later mark is not the page as it is now.
@@ -807,6 +811,8 @@ export interface RuleStatus {
   watches: number;
   pending: number;
   errored: number;
+  // Fields that are not due themselves and read, at some depth, one that is.
+  behind: number;
   // When the rule's longest-waiting field was marked, in milliseconds since
   // the epoch. Null when none is due.
   oldestPending: number | null;
@@ -822,6 +828,8 @@ export async function watchStatus(
             COUNT(*)::int AS watches,
             COUNT(w.pending_since)::int AS pending,
             COUNT(w.last_error)::int AS errored,
+            (COUNT(*) FILTER (WHERE w.behind_since IS NOT NULL
+                                AND w.pending_since IS NULL))::int AS behind,
             (EXTRACT(EPOCH FROM MIN(w.pending_since)) * 1000)::float8
               AS oldest_pending
        FROM lattice_watches w
@@ -836,6 +844,7 @@ export async function watchStatus(
         watches: Number(row.watches),
         pending: Number(row.pending),
         errored: Number(row.errored),
+        behind: Number(row.behind),
         oldestPending:
           row.oldest_pending == null ? null : Number(row.oldest_pending),
       },
@@ -870,6 +879,8 @@ export interface FieldStatus {
   // A save wrote the field's value over the computed one, and it is not
   // being filled.
   overridden: boolean;
+  // A field this one reads, at some depth, is due and waits for a read.
+  behind: boolean;
 }
 
 // What is kept for each of an owner's fields.
@@ -884,7 +895,8 @@ export async function ownerStatus(
             (EXTRACT(EPOCH FROM w.pending_since) * 1000)::float8
               AS pending_since,
             (EXTRACT(EPOCH FROM w.last_run_at) * 1000)::float8 AS last_run_at,
-            w.last_error, w.overridden
+            w.last_error, w.overridden,
+            w.behind_since IS NOT NULL AS behind
        FROM lattice_watches w
       WHERE w.realm_url =`,
     param(realmURL),
@@ -904,7 +916,84 @@ export async function ownerStatus(
       ? { message: (row.last_error as { message?: unknown }).message ?? null }
       : null,
     overridden: Boolean(row.overridden),
+    behind: Boolean(row.behind),
   }));
+}
+
+// -- behind -------------------------------------------------------------------
+
+// Marks the owners of a rule behind: a field they read, at some depth, is
+// due and nothing will refresh it until it is read. Every owner of the rule,
+// or the ones whose key is among `keys`. Returns the owners it reached and
+// those that were not behind before. The time is always this statement's, so
+// a read that clears what it brought up to date leaves a later mark alone.
+export async function markBehindKeys(
+  run: Run,
+  realmURL: string,
+  ruleId: string,
+  keys: string[] | undefined,
+): Promise<{ owners: string[]; newly: string[] }> {
+  if (keys && keys.length === 0) {
+    return { owners: [], newly: [] };
+  }
+  let rows = await run([
+    `UPDATE lattice_watches w
+        SET behind_since = now()
+       FROM (SELECT o.owner_url, o.field, o.behind_since AS was
+               FROM lattice_watches o
+              WHERE o.realm_url =`,
+    param(realmURL),
+    `AND o.rule_id =`,
+    param(ruleId),
+    ...(keys ? [`AND o.key_value IN`, ...urlList(keys)] : []),
+    `AND o.overridden IS NOT TRUE
+              FOR UPDATE) o
+      WHERE w.owner_url = o.owner_url AND w.field = o.field
+     RETURNING w.owner_url, (o.was IS NULL) AS newly`,
+  ] as Expression);
+  return {
+    owners: [...new Set(rows.map((row) => String(row.owner_url)))],
+    newly: [
+      ...new Set(
+        rows.filter((row) => row.newly).map((row) => String(row.owner_url)),
+      ),
+    ],
+  };
+}
+
+// The database's clock, for telling a mark made before a read began from one
+// made while it ran.
+export async function databaseNow(run: Run): Promise<string> {
+  let [row] = await run([`SELECT now()::text AS now`] as Expression);
+  return String(row.now);
+}
+
+// Takes the behind mark off the fields a read has brought up to date: the
+// named fields of one owner and every field of the named rules, where the
+// field is not due and was marked no later than `asOf`. Returns the owners.
+export async function clearBehind(
+  run: Run,
+  realmURL: string,
+  which: { ownerUrl: string; fields: string[]; ruleIds: string[] },
+  asOf: string,
+): Promise<string[]> {
+  let rows = await run([
+    `UPDATE lattice_watches w
+        SET behind_since = NULL
+      WHERE w.behind_since IS NOT NULL AND w.pending_since IS NULL
+        AND w.behind_since <=`,
+    param(asOf),
+    `::timestamptz AND w.realm_url =`,
+    param(realmURL),
+    `AND ((w.owner_url =`,
+    param(which.ownerUrl),
+    `AND w.field IN`,
+    ...urlList(which.fields),
+    `) OR w.rule_id IN`,
+    ...urlList(which.ruleIds),
+    `) RETURNING w.owner_url`,
+  ] as Expression);
+  return [...new Set(rows.map((row) => String(row.owner_url)))];
 }
 
 // -- a save that writes a derived field ---------------------------------------

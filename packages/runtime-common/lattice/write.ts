@@ -588,6 +588,7 @@ export class Lattice {
         watches: 0,
         pending: 0,
         errored: 0,
+        behind: 0,
         rules: {},
       }
     );

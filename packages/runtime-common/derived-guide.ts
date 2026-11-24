@@ -22,6 +22,8 @@ import { annotationsFor, type DerivedAnnotation } from './annotations.ts';
 export interface DerivedFieldState {
   // The field is due a refresh, so its value may be behind.
   pending: boolean;
+  // A field it reads, at some depth, is due and waits for a read.
+  behind: boolean;
   // Its cadence, as an author writes it: 'immediate', a period such as
   // '5s', 'with-reader' or 'on-read'.
   lag: string;
@@ -42,6 +44,7 @@ export function derivedFieldState(
 ): DerivedFieldState {
   return Object.freeze({
     pending: Boolean(derived.pending),
+    behind: Boolean(derived.behind),
     lag: String(derived.lag),
     error: derived.error ?? null,
     overridden: Boolean(derived.overridden),
@@ -124,6 +127,9 @@ export function derivedGuideEntries(
   }
   if (state.pending) {
     pills.push({ label: 'updating', tone: 'pending' });
+  } else if (state.behind) {
+    // Not due itself: a field it reads is, and waits for a read.
+    pills.push({ label: 'behind', tone: 'pending' });
   } else if (!state.overridden) {
     pills.push({ label: cadence(state.lag), tone: 'neutral' });
   }
@@ -155,7 +161,7 @@ export function pendingWhereDue<Result extends object>(
   derived: DerivedContext,
 ): Result | (Result & { pending: true }) {
   for (let field of reads) {
-    if (derived[field]?.pending) {
+    if (derived[field]?.pending || derived[field]?.behind) {
       return { ...result, pending: true };
     }
   }

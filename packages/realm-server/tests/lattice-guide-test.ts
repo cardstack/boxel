@@ -64,6 +64,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(derivedContextFor(card), {
         total: {
           pending: false,
+          behind: false,
           lag: 'immediate',
           error: null,
           overridden: false,
@@ -71,6 +72,7 @@ module(basename(import.meta.filename), function (hooks) {
         },
         slow: {
           pending: true,
+          behind: false,
           lag: '5s',
           error: null,
           overridden: false,
@@ -78,6 +80,7 @@ module(basename(import.meta.filename), function (hooks) {
         },
         failed: {
           pending: false,
+          behind: false,
           lag: 'on-read',
           error: 'no rows',
           overridden: false,
@@ -85,6 +88,7 @@ module(basename(import.meta.filename), function (hooks) {
         },
         fixed: {
           pending: false,
+          behind: false,
           lag: 'immediate',
           error: null,
           overridden: true,
@@ -235,6 +239,12 @@ module(basename(import.meta.filename), function (hooks) {
         pills: [{ label: 'updating', tone: 'pending' }],
         constraints: [],
       });
+      assert.deepEqual(
+        derivedGuideEntries({ pending: false, behind: true, lag: 'on-read' })
+          .pills,
+        [{ label: 'behind', tone: 'pending' }],
+        'a field that reads a due field says it is behind',
+      );
       let pill = (lag: string) =>
         derivedGuideEntries({ pending: false, lag }).pills;
       assert.deepEqual(pill('immediate'), [{ label: 'live', tone: 'neutral' }]);

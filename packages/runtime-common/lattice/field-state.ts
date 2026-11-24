@@ -20,6 +20,9 @@ export interface FieldState {
   // once a period, when a field that reads it is refreshed, or when a read
   // asks for it.
   lag: 'immediate' | `${number}ms` | `${number}s` | 'with-reader' | 'on-read';
+  // A field this one reads, at some depth, is due and waits for a read, so
+  // the value read is old though nothing has made the field itself due.
+  behind?: true;
   // Why the last refresh failed, when it did. The field keeps the value it
   // had.
   error?: string;
@@ -68,6 +71,7 @@ export function fieldStates(
     states[status.field] = {
       pending: status.pendingSince !== null && !status.overridden,
       lag: lagOf(rule),
+      ...(status.behind && !status.overridden ? { behind: true as const } : {}),
       ...(status.lastError ? { error: String(message ?? 'failed') } : {}),
       ...(status.overridden ? { overridden: true as const } : {}),
       ...(status.computed ? {} : { neverComputed: true as const }),

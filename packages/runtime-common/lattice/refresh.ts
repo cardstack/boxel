@@ -38,8 +38,12 @@ import {
 import type { ServerRule } from './rules.ts';
 import {
   candidates,
+  clearBehind,
   currentGeneration,
+  databaseNow,
+  indexedCards,
   markBehind,
+  markBehindKeys,
   markChangedRule,
   markFailed,
   markKeys,
@@ -110,6 +114,8 @@ export interface LatticeStatus {
   watches: number;
   pending: number;
   errored: number;
+  // Fields not due themselves that read, at some depth, one that is.
+  behind: number;
   rules: Record<string, RuleStatus>;
 }
 
@@ -390,6 +396,7 @@ export class Refresher {
         }
         // A read is one of the things that runs a failed field again: the
         // owner's own, and those of every rule beneath them.
+        let asOf = await databaseNow(run);
         await markFailed(run, realmURL, {
           ownerUrl,
           fields: tops.map((rule) => rule.field),
@@ -399,6 +406,22 @@ export class Refresher {
           run: new Set([...beneath, ...tops.map((rule) => rule.id)]),
           only,
         });
+        // Everything beneath has run, so what was behind when the read began
+        // and is not due now is behind nothing.
+        let caughtUp = await clearBehind(
+          run,
+          realmURL,
+          {
+            ownerUrl,
+            fields: tops.map((rule) => rule.field),
+            ruleIds: [...beneath],
+          },
+          asOf,
+        );
+        let others = caughtUp.filter((url) => url !== ownerUrl);
+        if (others.length > 0 && this.#host.announceDue) {
+          await this.#host.announceDue(others);
+        }
       }
       let values = (await valuesFor(run, realmURL, [ownerUrl])).get(ownerUrl);
       return Object.fromEntries(
@@ -411,11 +434,12 @@ export class Refresher {
 
   async status(): Promise<LatticeStatus> {
     let rules = await watchStatus(this.#host.run, this.#host.realmURL);
-    let total = { watches: 0, pending: 0, errored: 0 };
+    let total = { watches: 0, pending: 0, errored: 0, behind: 0 };
     for (let status of rules.values()) {
       total.watches += status.watches;
       total.pending += status.pending;
       total.errored += status.errored;
+      total.behind += status.behind;
     }
     return { ...total, rules: Object.fromEntries(rules) };
   }
@@ -552,6 +576,9 @@ export class Refresher {
       if (rule.lag.kind !== 'zero') {
         marked.newlyDue.forEach((url) => waiting.add(url));
       }
+      (await this.#behind(rules, rule, marked.newlyDue)).forEach((url) =>
+        waiting.add(url),
+      );
     }
     if (waiting.size > 0 && this.#host.announceDue) {
       // Not waited for here, so the refreshes that run at once start no
@@ -568,6 +595,58 @@ export class Refresher {
       let done = () => this.#working.delete(sent);
       sent.then(done, done);
     }
+  }
+
+  // Fields of `rule` on these cards were just marked, due or behind, and
+  // nothing refreshes them until they are read. Each field that waits for a
+  // read and reads them is then behind, and so is each such field above it:
+  // the kernel's walk from a marked field to its readers, taken through the
+  // readers it leaves to the read. Marked here, once, so a read of a card
+  // finds it in the card's own watch row. Returns the owners newly behind.
+  async #behind(
+    rules: Rules,
+    rule: ServerRule,
+    ownerUrls: string[],
+    seen = new Set<string>(),
+  ): Promise<string[]> {
+    if (
+      ownerUrls.length === 0 ||
+      seen.has(rule.id) ||
+      (rule.lag.kind !== 'read' && rule.lag.kind !== 'downstream')
+    ) {
+      return [];
+    }
+    seen.add(rule.id);
+    let readers = [...rules.values()].filter(
+      (reader) => reader.lag.kind === 'read' && reader.reads.includes(rule.id),
+    );
+    if (readers.length === 0) {
+      return [];
+    }
+    let { run, realmURL } = this.#host;
+    let cards = await indexedCards(run, realmURL, ownerUrls);
+    let newly: string[] = [];
+    for (let reader of readers) {
+      let read = [...cards.values()].filter((card) =>
+        card.types.includes(reader.queriedType!),
+      );
+      if (read.length === 0) {
+        continue;
+      }
+      let marked = await markBehindKeys(
+        run,
+        realmURL,
+        reader.id,
+        reader.joinKeys.length > 0
+          ? [...new Set(read.flatMap((card) => reachedKeys(reader, card.doc)))]
+          : undefined,
+      );
+      newly.push(
+        ...marked.newly,
+        ...(await this.#behind(rules, reader, marked.newly, seen)),
+      );
+    }
+    return newly;
   }
 
   // A rule has fields newly due. One that refreshes at once runs in the drain

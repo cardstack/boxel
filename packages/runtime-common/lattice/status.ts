@@ -16,6 +16,9 @@ export interface CardFieldStatus {
   watched: boolean;
   // Whether the field is due a refresh. A field with nothing kept is.
   pending: boolean;
+  // Whether a field this one reads, at some depth, is due and waits for a
+  // read.
+  behind: boolean;
   // Milliseconds since the epoch, or null.
   pendingSince: number | null;
   lastRunAt: number | null;
@@ -42,6 +45,7 @@ export function cardFieldStatus(
       lag: rule.lag.kind,
       watched: status !== undefined,
       pending: status ? status.pendingSince !== null : true,
+      behind: status?.behind ?? false,
       pendingSince: status?.pendingSince ?? null,
       lastRunAt: status?.lastRunAt ?? null,
       lastError: status?.lastError ?? null,

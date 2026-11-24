@@ -34,6 +34,9 @@ export interface AnnotationActor {
 export interface DerivedAnnotation {
   // The field is due a refresh, so the value shown may be behind.
   pending: boolean;
+  // A field this one reads, at some depth, is due and waits for a read, so
+  // the value shown is old though the field itself is not due.
+  behind?: true;
   // How the field refreshes, as an author writes it: 'immediate', a period
   // such as '1s', 'with-reader' or 'on-read'.
   lag: string;
@@ -253,16 +256,17 @@ const SEVERITY = { error: 0, warning: 1, info: 2 };
 const PHASES: AnnotationStatus['phase'][] = ['pending', 'settled'];
 
 // The status of one subject. `derived` is the one kind here that takes part:
-// a field the server says is due is pending, and a failed refresh is an
+// a field the server says is due, or behind a field that is, is pending, and a failed refresh is an
 // issue beside the value the field kept.
 function statusOf(
   read: (kind: string) => unknown,
   field?: string,
 ): AnnotationStatus {
   let derived = read('derived') as DerivedAnnotation | undefined;
-  if (!derived?.pending && !derived?.error) {
+  if (!derived?.pending && !derived?.behind && !derived?.error) {
     return SETTLED;
   }
+  let pending = Boolean(derived.pending || derived.behind);
   let issues: AnnotationIssue[] = derived.error
     ? [
         {
@@ -274,8 +278,8 @@ function statusOf(
       ]
     : [];
   return Object.freeze({
-    phase: derived.pending ? 'pending' : 'settled',
-    pending: derived.pending,
+    phase: pending ? 'pending' : 'settled',
+    pending,
     valid: !issues.some((issue) => issue.severity === 'error'),
     issues: Object.freeze(issues),
   });
