@@ -15,6 +15,8 @@ import {
   setupStack,
   type Stack,
   type World,
+  withDerived,
+  type DerivedDeclarations,
 } from './helpers/lattice-stack.ts';
 
 // A type whose definition cannot be learned is not a type without rules. The
@@ -31,17 +33,21 @@ function world(realmURL: string, hidden: string[], invalidated: string[]) {
   let define = (
     name: string,
     fields: Record<string, ReturnType<typeof field>>,
-    latticeRules?: Definition['latticeRules'],
+    derived?: DerivedDeclarations,
   ): Definition => {
     let names = Object.keys(fields);
-    return {
-      type: 'card-def',
-      codeRef: { module: rri(cards), name },
-      displayName: name,
-      fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
-      fieldDefs: Object.fromEntries(names.map((n, i) => [`f${i}`, fields[n]])),
-      ...(latticeRules ? { latticeRules } : {}),
-    };
+    return withDerived(
+      {
+        type: 'card-def',
+        codeRef: { module: rri(cards), name },
+        displayName: name,
+        fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
+        fieldDefs: Object.fromEntries(
+          names.map((n, i) => [`f${i}`, fields[n]]),
+        ),
+      },
+      derived,
+    );
   };
   let card = (name: string, attributes: Record<string, unknown>) => ({
     data: {

@@ -1,9 +1,9 @@
 // How each rule field of a card stands, carried in the card's own read.
 //
-// A card whose fields are filled by rules says, under `meta.lattice` of its
-// card document, whether each such field is due a refresh, how its rule lags
-// and why its last refresh failed, so an app can show "updating" without a
-// second request. It comes from the card's watch rows, in one query, and a
+// A card with derived fields says, under `meta.annotations` of its card
+// document, whether each such field is due a refresh, how it lags and why its
+// last refresh failed, as the field's `derived` annotation, so an app can
+// show "updating" without a second request. It comes from the card's watch rows, in one query, and a
 // card with none is answered as it would be without Lattice.
 //
 // A field becoming due moves no index row, so the card's validator would not
@@ -16,9 +16,10 @@ import type { FieldStatus } from './watches.ts';
 export interface FieldState {
   // Whether the field is due a refresh, so the value read may be behind.
   pending: boolean;
-  // How the field's rule refreshes: at once, at most once a period, when a
-  // field that reads it is refreshed, or when a read asks for it.
-  lag: 'zero' | `${number}ms` | 'downstream' | 'read';
+  // How the field refreshes, in the form an author writes: at once, at most
+  // once a period, when a field that reads it is refreshed, or when a read
+  // asks for it.
+  lag: 'immediate' | `${number}ms` | `${number}s` | 'with-reader' | 'on-read';
   // Why the last refresh failed, when it did. The field keeps the value it
   // had.
   error?: string;
@@ -26,8 +27,19 @@ export interface FieldState {
 
 export type FieldStates = Record<string, FieldState>;
 
-function lagOf(rule: ServerRule): FieldState['lag'] {
-  return rule.lag.kind === 'period' ? `${rule.lag.ms}ms` : rule.lag.kind;
+export function lagOf(rule: ServerRule): FieldState['lag'] {
+  switch (rule.lag.kind) {
+    case 'zero':
+      return 'immediate';
+    case 'downstream':
+      return 'with-reader';
+    case 'read':
+      return 'on-read';
+    default:
+      return rule.lag.ms % 1000 === 0
+        ? `${rule.lag.ms / 1000}s`
+        : `${rule.lag.ms}ms`;
+  }
 }
 
 // The state of each field the card has a watch for, by field name. Undefined
@@ -71,7 +83,7 @@ export function stateTag(states: FieldStates): string {
   return (hash >>> 0).toString(36);
 }
 
-const marker = '-lattice.';
+const marker = '-annotations.';
 
 function tagged(etag: string, tag: string): string {
   return etag.endsWith('"') ? `${etag.slice(0, -1)}${marker}${tag}"` : etag;
@@ -130,7 +142,22 @@ export async function readWithFieldStates(
     let doc = JSON.parse(text);
     let data = doc?.data;
     if (data && typeof data === 'object' && !Array.isArray(data)) {
-      data.meta = { ...data.meta, lattice: states };
+      let carried = data.meta?.annotations;
+      data.meta = {
+        ...data.meta,
+        annotations: {
+          ...carried,
+          fields: {
+            ...carried?.fields,
+            ...Object.fromEntries(
+              Object.entries(states).map(([field, derived]) => [
+                field,
+                { ...carried?.fields?.[field], derived },
+              ]),
+            ),
+          },
+        },
+      };
       body = JSON.stringify(doc, null, 2);
     }
   } catch {

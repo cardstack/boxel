@@ -4,11 +4,16 @@ import {
   isFileDef,
   primitive,
   fieldSerializer,
+  isBaseDef,
   isResolvedCodeRef,
   type CodeRef,
 } from './index.ts';
 import type { OperationDefinition } from './card-operations/types.ts';
-import type { CapturedRules } from './lattice/capture.ts';
+import {
+  captureDerivedDeclaration,
+  legacyClassDeclarations,
+  type DerivedDefinition,
+} from './lattice/capture.ts';
 import type { SerializerName } from './serializers/index.ts';
 import type { FieldType, Searchable } from '@cardstack/base/card-api';
 import type { BaseDef } from '@cardstack/base/card-api';
@@ -27,6 +32,12 @@ export interface FieldDefinition {
   // and definition-build validation — not a pre-resolved plan. Persisted as
   // plain JSON in `modules.definitions`; omitted when the field declares none.
   searchable?: Searchable;
+  // Present for a derived field, one the realm server fills from a query: the
+  // `computeVia` object it was declared with, as plain data, or why that
+  // could not be copied. `isComputed` is true for such a field, so whatever
+  // leaves a computed out of what a card stores leaves this out too. Omitted
+  // for every other field, whose entry is unchanged.
+  computeVia?: DerivedDefinition;
 }
 
 // Which of the three `BaseDef` families a definition describes. A card has its
@@ -80,11 +91,6 @@ export interface Definition {
   // Omitted when the type declares no operations, which keeps the entry for
   // every other type unchanged.
   operations?: { [operationName: string]: OperationDefinition };
-  // The type's `static latticeRules`, copied as plain data when the module's
-  // definitions are built, or a sentence saying why it could not be copied.
-  // The realm server lowers it (`lattice/rules.ts`). Omitted when the type
-  // declares none, which keeps the entry for every other type unchanged.
-  latticeRules?: CapturedRules;
 }
 
 // Stable JSON serialization for content-keyed interning. Keys sorted at
@@ -128,8 +134,27 @@ export function getFieldDefinitions(
     return id;
   }
 
+  // A class the query of a derived field names, or a function answering it.
+  let refOf = (type: (...args: never[]) => unknown) => {
+    let ref = identifyCard(
+      isBaseDef(type) ? type : (type as () => typeof BaseDef)(),
+    );
+    return ref && isResolvedCodeRef(ref) ? ref : undefined;
+  };
+  let legacy = legacyClassDeclarations(cardDef);
+
   let immediateFields = api.getFields(cardDef, { includeComputeds: true });
   for (let [fieldName, field] of Object.entries(immediateFields)) {
+    // The field's own declaration, or the one the older class-level spelling
+    // gives a `contains` or `containsMany` field that has none.
+    let declared =
+      field.derived ??
+      (!field.computeVia &&
+      !field.queryDefinition &&
+      (field.fieldType === 'contains' || field.fieldType === 'containsMany') &&
+      Object.prototype.hasOwnProperty.call(legacy, fieldName)
+        ? legacy[fieldName]
+        : undefined);
     let isPrimitive = primitive in field.card;
     let queryDefinition = field.queryDefinition
       ? (JSON.parse(JSON.stringify(field.queryDefinition)) as Query) // ensure this is a plain object
@@ -137,7 +162,7 @@ export function getFieldDefinitions(
     let def: FieldDefinition = {
       type: field.fieldType,
       isPrimitive,
-      isComputed: Boolean(field.computeVia),
+      isComputed: Boolean(field.computeVia) || declared !== undefined,
       fieldOrCard: identifyCard(field.card)!,
       serializerName:
         fieldSerializer in field.card
@@ -146,6 +171,9 @@ export function getFieldDefinitions(
       query: queryDefinition,
       searchable: field.searchable,
     };
+    if (declared !== undefined) {
+      def.computeVia = captureDerivedDeclaration(declared, refOf);
+    }
     fields[fieldName] = intern(def);
   }
 

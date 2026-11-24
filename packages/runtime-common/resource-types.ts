@@ -10,7 +10,7 @@ import type {
 import type { VirtualNetwork } from './virtual-network.ts';
 import type { Query } from './query.ts';
 import type { CapturesMeta } from './capture-spec.ts';
-import type { FieldStates } from './lattice/field-state.ts';
+import type { DocumentAnnotations } from './annotations.ts';
 
 // Metadata for a query-based linksTo/linksToMany field on a FileDef subclass,
 // extracted during file prerendering so that file-meta responses can populate
@@ -118,11 +118,13 @@ export type CardResourceMeta = Meta & {
   // consumer falls through to the host error component (the terminal rung of
   // the resolution chain) and never deposits the resource into the Store.
   error?: ErrorEntry;
-  // How each field of the card that a Lattice rule fills stands, by field
-  // name (see `lattice/field-state.ts`). Stamped on a single-card `card+json`
-  // GET of a card that has such fields, in a realm with Lattice on. It
+  // What the realm server says of the card and its fields besides their
+  // values, as `{ card?: { [kind]: payload }, fields?: { [field]: { [kind]:
+  // payload } } }` (see `annotations.ts`). Today
+  // that is the `derived` kind, for a field the server fills from a query.
+  // Stamped on a single-card `card+json` GET and left out when empty. It
   // describes the read, not the card's source, and is never written back.
-  lattice?: FieldStates;
+  annotations?: DocumentAnnotations;
   // The index-data generation the row was written at (`boxel_index.generation`).
   // Stamped on a single-card `card+json` GET so a consumer can tell fresh index
   // data from stale. Additive — absent when the serialization did not come off

@@ -1,5 +1,6 @@
-// What a realm answers when asked how its filled fields stand: for the whole
-// realm, and for one card.
+// What a realm answers an operator who asks how its derived fields stand,
+// for the whole realm. A card's own read says how its fields stand, in its
+// document's `meta.annotations`.
 
 import type { LatticeStatus } from './refresh.ts';
 import type { RefusedRule, ServerRule, UnresolvedType } from './rules.ts';
@@ -66,16 +67,6 @@ export function realmStatusDocument(
       type: 'lattice-status',
       id: realmURL,
       attributes: { ...status, degraded, refused, unresolved },
-    },
-  };
-}
-
-export function cardStatusDocument(url: string, fields: CardFieldStatus[]) {
-  return {
-    data: {
-      type: 'lattice-card-status',
-      id: url,
-      attributes: { fields },
     },
   };
 }

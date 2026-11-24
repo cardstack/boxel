@@ -23,11 +23,39 @@ import {
   type WrittenCard,
 } from '@cardstack/runtime-common/lattice/write';
 import { runOn } from '@cardstack/runtime-common/lattice/watches';
+import { captureDerivedDeclaration } from '@cardstack/runtime-common/lattice/capture';
 import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
 import type { Query } from '@cardstack/runtime-common/query';
 import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
 import { dirSync } from 'tmp';
 import { createRealm, realmConfigCardJSON, setupDB } from './index.ts';
+
+// A hand-built definition with the named fields declared as derived fields,
+// each recorded the way the module route records a field's `computeVia`
+// object. A name the definition has no field for is left out, as a class has
+// no field to declare it on.
+export type DerivedDeclarations = Record<string, unknown>;
+export function withDerived(
+  definition: Definition,
+  declarations: DerivedDeclarations | undefined,
+): Definition {
+  if (!declarations) {
+    return definition;
+  }
+  let fieldDefs = { ...definition.fieldDefs };
+  for (let [name, declared] of Object.entries(declarations)) {
+    let id = definition.fields[name];
+    if (id === undefined) {
+      continue;
+    }
+    fieldDefs[id] = {
+      ...fieldDefs[id],
+      isComputed: true,
+      computeVia: captureDerivedDeclaration(declared, () => undefined),
+    };
+  }
+  return { ...definition, fieldDefs };
+}
 
 // A realm for the Lattice tests that need a real write path and index but no
 // rendering stack. The realm, worker, queue, index runner and index writer
@@ -422,7 +450,7 @@ export function setupStack(
         fileSystem: {
           'realm.json': realmConfigCardJSON({
             name: 'Lattice row patch',
-            config: lattice ? { lattice: true } : {},
+            config: lattice ? { derivedFields: true } : {},
           }),
           ...(world
             ? {

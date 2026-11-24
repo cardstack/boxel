@@ -52,6 +52,13 @@ import {
   isField,
   isFieldInstance,
   isRelationship,
+  annotationsFor,
+  changeNow,
+  installAnnotationTracking,
+  loadDocumentAnnotations,
+  setAnnotation,
+  type Annotations,
+  type CardAnnotations,
   loadCardDef,
   loadCardDocument,
   localId,
@@ -131,6 +138,7 @@ import { isSavedInstance } from './-private';
 import { untitledCardTitle } from './untitled-card-title';
 import type { ComponentLike } from '@glint/template';
 import { dropComputedTurnMemo } from './computed-turn-memo';
+import { TrackedWeakMap } from 'tracked-built-ins';
 import { initSharedState } from './shared-state';
 import DefaultFittedTemplate from './default-templates/fitted';
 import DefaultEmbeddedTemplate from './default-templates/embedded';
@@ -296,11 +304,106 @@ export const fieldDecorator = Symbol.for('cardstack-field-decorator');
 export const queryableValue = Symbol.for('cardstack-queryable-value');
 export const formatQuery = Symbol.for('cardstack-format-query');
 export const realmInfo = Symbol.for('cardstack-realm-info');
-// How each field of a card that a Lattice rule fills stands, by field name:
-// `card[latticeState]?.totals?.pending`. Undefined for a card with no such
-// field, or in a realm without Lattice. See the accessor on `CardDef`.
-export const latticeState = Symbol.for('cardstack-lattice-state');
 export const emptyValue = Symbol.for('cardstack-empty-value');
+
+// Annotations are read per field and per kind, so each has a tag of its own
+// here: reading one consumes its tag and a change writes it.
+const annotationTags = initSharedState(
+  'annotationTags',
+  () => new TrackedWeakMap<object, boolean>(),
+);
+installAnnotationTracking({
+  read(tag) {
+    annotationTags.get(tag);
+  },
+  write(tag) {
+    annotationTags.set(tag, true);
+  },
+});
+
+// What is true of a card, or of one of its fields, besides its value:
+// whether the server is still updating it, what changed it last, and
+// whatever other kinds are registered (`runtime-common/annotations.ts`).
+// Always an object, and `status.phase` is 'settled' for a subject with
+// nothing to say:
+//
+//   annotations(this.args.model, 'totals').status.pending
+//   annotations(this.args.model, 'totals').derived?.lag
+//   annotations(this.args.model).fields.status.pending
+//
+// With no field name it answers for the card itself, and its `fields` member
+// folds the status over the card's fields. Read-only, and tracked for each
+// subject and kind read.
+export function annotations(instance: BaseDef): CardAnnotations;
+export function annotations(instance: BaseDef, fieldName: string): Annotations;
+export function annotations(
+  instance: BaseDef,
+  fieldName?: string,
+): Annotations {
+  let key = annotationKey(instance);
+  return fieldName === undefined
+    ? annotationsFor(key)
+    : annotationsFor(key, fieldName);
+}
+
+// Whether a reload brought a field a value other than the one it had. Plain
+// values are compared as they are, a compound value or a list by what it
+// serializes to, and a link by the card it names.
+function fieldValueDiffers(field: Field, had: any, has: any): boolean {
+  if (had === has) {
+    return false;
+  }
+  let plain = (v: any) => v === null || typeof v !== 'object';
+  if (plain(had) && plain(has)) {
+    return true;
+  }
+  try {
+    if (field.fieldType === 'linksTo' || field.fieldType === 'linksToMany') {
+      let named = (v: any): unknown =>
+        Array.isArray(v) ? v.map(named) : (v?.id ?? v?.reference ?? null);
+      return JSON.stringify(named(had)) !== JSON.stringify(named(has));
+    }
+    let doc = { data: { type: 'card' } } as JSONAPISingleResourceDocument;
+    let written = (v: any) =>
+      JSON.stringify(field.serialize(v, doc, new Set(), undefined as any));
+    return written(had) !== written(has);
+  } catch {
+    // A value that cannot be compared is not reported as a change.
+    return false;
+  }
+}
+
+// Takes what a card document just loaded says of the card's fields: the
+// kinds the realm server writes (`meta.annotations`), and a `changes` entry
+// for each field the reload gave a different value. A realm's own render of
+// its cards keeps none of this.
+function noteLoadedDocument(
+  resource: { id?: string; meta?: any },
+  reloaded: string[] | undefined,
+) {
+  if (!resource.id || (globalThis as any).__boxelRenderContext) {
+    return;
+  }
+  let generation = resource.meta?.generation;
+  for (let fieldName of reloaded ?? []) {
+    setAnnotation(
+      resource.id,
+      fieldName,
+      'changes',
+      changeNow('server', typeof generation === 'number' ? { generation } : {}),
+    );
+  }
+  loadDocumentAnnotations(resource.id, resource.meta?.annotations);
+}
+
+// Annotations are kept by card id. A card not saved yet has its local id.
+function annotationKey(instance: BaseDef): string | undefined {
+  if (!_isCardInstance(instance)) {
+    return undefined;
+  }
+  let card = instance as CardDef;
+  return card.id ?? card[localId];
+}
 
 export type BaseInstanceType<T extends BaseDefConstructor> = T extends {
   [primitive]: infer P;
@@ -374,6 +477,54 @@ export type ByteStream = ReadableStream<Uint8Array> | Uint8Array;
 // make a link reached *through* that contained value searchable.
 export type Searchable = true | string | string[];
 
+// A field the realm server fills from a query over other cards, declared as
+// data in place of a `computeVia` function:
+//
+//   @field openCount = contains(NumberField, {
+//     computeVia: {
+//       query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
+//       transform: 'map(.points) | add',
+//       lag: '5s',
+//     },
+//   });
+//
+// The server reads the declaration from the field's definition and keeps the
+// value current. Nothing here evaluates it: in a tab and in a render the
+// field holds what the card's document carries for it.
+export interface DerivedFieldDeclaration {
+  query: {
+    // The queried card type: its class, a function returning the class (for
+    // one declared later in the module), the name it is exported under in
+    // this module, `'./module/Name'`, or `{ module, name }`.
+    type?: unknown;
+    [key: string]: unknown;
+  };
+  transform?: string;
+  // How far behind its sources the value may run: 0 keeps it current with
+  // each write, a period such as '5s' refreshes it at most that often,
+  // 'with-reader' refreshes it when a field that reads it is refreshed, and
+  // 'on-read' when a read asks for it.
+  lag?: 0 | 'with-reader' | 'on-read' | (string & {});
+  [key: string]: unknown;
+}
+
+// True for the object form of `computeVia`: a plain object with a `query`
+// object. A function, which is what every other form of `computeVia` is, is
+// never one.
+export function isDerivedFieldDeclaration(
+  computeVia: unknown,
+): computeVia is DerivedFieldDeclaration {
+  if (computeVia === null || typeof computeVia !== 'object') {
+    return false;
+  }
+  let proto = Object.getPrototypeOf(computeVia);
+  if (proto !== Object.prototype && proto !== null) {
+    return false;
+  }
+  let query = (computeVia as { query?: unknown }).query;
+  return query !== null && typeof query === 'object' && !Array.isArray(query);
+}
+
 interface Options {
   computeVia?: () => unknown;
   description?: string;
@@ -381,6 +532,23 @@ interface Options {
   searchable?: Searchable;
   // Optional: per-usage configuration provider merged with FieldDef-level configuration
   configuration?: ConfigurationInput<any>;
+}
+
+// What `contains` and `containsMany` take: `computeVia` may also be the
+// declaration of a derived field.
+interface ContainsOptions extends Omit<Options, 'computeVia'> {
+  computeVia?: (() => unknown) | DerivedFieldDeclaration;
+}
+
+// Splits a `computeVia` option into the function a computed runs and the
+// declaration of a derived field. Exactly one is set, or neither.
+function splitComputeVia(computeVia: ContainsOptions['computeVia']): {
+  computeVia: undefined | (() => unknown);
+  derived: undefined | DerivedFieldDeclaration;
+} {
+  return isDerivedFieldDeclaration(computeVia)
+    ? { computeVia: undefined, derived: computeVia }
+    : { computeVia, derived: undefined };
 }
 
 interface RelationshipOptions extends Options {
@@ -483,6 +651,7 @@ export interface CardContext<T extends CardDef = CardDef> {
 export interface FieldConstructor<T> {
   cardThunk: () => T;
   computeVia: undefined | (() => unknown);
+  derived?: DerivedFieldDeclaration;
   declaredCardThunk?: () => T;
   isPolymorphic?: true;
   searchable?: Searchable;
@@ -798,6 +967,10 @@ export interface Field<
   name: string;
   fieldType: FieldType;
   computeVia: undefined | (() => unknown);
+  // Set when the field is a derived one: the realm server fills it from this
+  // declaration. `computeVia` is then undefined and the field reads its value
+  // from the card's data, as a stored field does.
+  derived?: DerivedFieldDeclaration;
   // Optional per-usage configuration stored on the field descriptor
   configuration?: ConfigurationInput<any>;
   // Declarative relationship query definition, if provided
@@ -887,6 +1060,7 @@ class ContainsMany<FieldT extends FieldDefConstructor> implements Field<
   readonly fieldType = 'containsMany';
   private cardThunk: () => FieldT;
   readonly computeVia: undefined | (() => unknown);
+  readonly derived: undefined | DerivedFieldDeclaration;
   readonly name: string;
   readonly description: string | undefined;
   readonly isPolymorphic: undefined | true;
@@ -895,12 +1069,14 @@ class ContainsMany<FieldT extends FieldDefConstructor> implements Field<
   constructor({
     cardThunk,
     computeVia,
+    derived,
     name,
     isPolymorphic,
     searchable,
   }: FieldConstructor<FieldT>) {
     this.cardThunk = cardThunk;
     this.computeVia = computeVia;
+    this.derived = derived;
     this.name = name;
     this.isPolymorphic = isPolymorphic;
     this.searchable = searchable;
@@ -1214,6 +1390,7 @@ class Contains<CardT extends FieldDefConstructor> implements Field<CardT, any> {
   readonly fieldType = 'contains';
   private cardThunk: () => CardT;
   readonly computeVia: undefined | (() => unknown);
+  readonly derived: undefined | DerivedFieldDeclaration;
   readonly name: string;
   readonly description: string | undefined;
   readonly isPolymorphic: undefined | true;
@@ -1222,12 +1399,14 @@ class Contains<CardT extends FieldDefConstructor> implements Field<CardT, any> {
   constructor({
     cardThunk,
     computeVia,
+    derived,
     name,
     isPolymorphic,
     searchable,
   }: FieldConstructor<CardT>) {
     this.cardThunk = cardThunk;
     this.computeVia = computeVia;
+    this.derived = derived;
     this.name = name;
     this.isPolymorphic = isPolymorphic;
     this.searchable = searchable;
@@ -2689,14 +2868,16 @@ export const field = function (
 
 export function containsMany<FieldT extends FieldDefConstructor>(
   field: FieldT,
-  options?: Options,
+  options?: ContainsOptions,
 ): BaseInstanceType<FieldT>[] {
   return {
     setupField(fieldName: string, ownerPrototype: BaseDef) {
-      let { computeVia, searchable } = options ?? {};
+      let { searchable } = options ?? {};
+      let { computeVia, derived } = splitComputeVia(options?.computeVia);
       let instance = new ContainsMany({
         cardThunk: cardThunk(field, { fieldName, ownerPrototype }),
         computeVia,
+        derived,
         name: fieldName,
         searchable,
       });
@@ -2709,14 +2890,16 @@ export function containsMany<FieldT extends FieldDefConstructor>(
 
 export function contains<FieldT extends FieldDefConstructor>(
   field: FieldT,
-  options?: Options,
+  options?: ContainsOptions,
 ): BaseInstanceType<FieldT> {
   return {
     setupField(fieldName: string, ownerPrototype: BaseDef) {
-      let { computeVia, searchable } = options ?? {};
+      let { searchable } = options ?? {};
+      let { computeVia, derived } = splitComputeVia(options?.computeVia);
       let instance = new Contains({
         cardThunk: cardThunk(field, { fieldName, ownerPrototype }),
         computeVia,
+        derived,
         name: fieldName,
         searchable,
       });
@@ -4454,14 +4637,6 @@ export class CardDef extends BaseDef {
     return getCardMeta(this, 'realmInfo');
   }
 
-  // What the card's last read said of its rule fields (`meta.lattice`).
-  // Tracked: a template that reads it renders again when the card is
-  // reloaded, which is how the state arrives and how it changes.
-  get [latticeState]() {
-    entangleWithCardTracking(this);
-    return getCardMeta(this, 'lattice');
-  }
-
   get [realmURL](): URL | undefined {
     let realmURLString: string | undefined = getCardMeta(this, 'realmURL');
     return realmURLString ? new URL(realmURLString) : undefined;
@@ -5860,6 +6035,12 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       instance[isSavedInstance] = false;
     }
     let deserialized = getDataBucket(instance);
+    // The fields a reload of a saved card gives a different value, for its
+    // `changes` annotation. A first load changes nothing.
+    let reloaded: string[] | undefined =
+      wasSaved && resource.id != null && !isFieldInstance(instance)
+        ? []
+        : undefined;
 
     for (let [field, value] of values) {
       if (!field) {
@@ -5867,6 +6048,14 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       }
       if (field.name !== 'id' && keepField?.(field.name as string)) {
         continue;
+      }
+      if (
+        reloaded &&
+        field.name !== 'id' &&
+        deserialized.has(field.name as string) &&
+        fieldValueDiffers(field, deserialized.get(field.name as string), value)
+      ) {
+        reloaded.push(field.name as string);
       }
       if (field.name === 'id' && wasSaved && originalId !== value) {
         throw new Error(
@@ -5894,6 +6083,7 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
     // assign the realm meta before we compute as computeds may be relying on this
     if (!isFieldInstance(instance) && resource.id != null) {
       (instance as any)[meta] = resource.meta;
+      noteLoadedDocument(resource, reloaded);
     }
     if (realmURLString && isFieldInstance(instance)) {
       setRealmContextOnField(instance, realmURLString);
@@ -5970,9 +6160,10 @@ function makeDescriptor<
   descriptor.get = function (this: BaseInstanceType<CardT>) {
     return field.getter(this);
   };
-  if (field.computeVia) {
+  if (field.computeVia || field.derived) {
     descriptor.set = function () {
-      // computeds should just no-op when an assignment occurs
+      // computeds should just no-op when an assignment occurs, and so does a
+      // derived field: its value arrives in the card's document
     };
   } else {
     descriptor.set = function (this: BaseInstanceType<CardT>, value: any) {

@@ -14,7 +14,11 @@ import {
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 import { dirSync } from 'tmp';
-import { captureRuleDeclarations } from '@cardstack/runtime-common/lattice/capture';
+import {
+  captureDerivedDeclaration,
+  isInvalidDerived,
+  legacyClassDeclarations,
+} from '@cardstack/runtime-common/lattice/capture';
 import { latticeEnabled } from '@cardstack/runtime-common/lattice/flag';
 import {
   lowerRealmRules,
@@ -24,7 +28,11 @@ import {
 import { plainTypeOf } from '@cardstack/runtime-common/lattice/plain-fields';
 import { storedValues } from '@cardstack/runtime-common/lattice/stored-values';
 import { createRealm, realmConfigCardJSON, setupDB } from './helpers/index.ts';
-import { standInPrerenderer } from './helpers/lattice-stack.ts';
+import {
+  standInPrerenderer,
+  withDerived,
+  type DerivedDeclarations,
+} from './helpers/lattice-stack.ts';
 
 // Lowering works from stored definitions alone, so these tests build the
 // definitions by hand and need no realm, database or render.
@@ -55,23 +63,25 @@ const string = () => field('@cardstack/base/string');
 function definition(
   name: string,
   fields: Record<string, FieldDefinition>,
-  latticeRules?: Definition['latticeRules'],
+  derived?: DerivedDeclarations,
 ): [string, RuleType] {
   let names = Object.keys(fields);
   return [
     `${cards}/${name}`,
     {
       realm,
-      definition: {
-        type: 'card-def',
-        codeRef: { module: rri(cards), name },
-        displayName: name,
-        fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
-        fieldDefs: Object.fromEntries(
-          names.map((n, i) => [`f${i}`, fields[n]]),
-        ),
-        ...(latticeRules === undefined ? {} : { latticeRules }),
-      },
+      definition: withDerived(
+        {
+          type: 'card-def',
+          codeRef: { module: rri(cards), name },
+          displayName: name,
+          fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
+          fieldDefs: Object.fromEntries(
+            names.map((n, i) => [`f${i}`, fields[n]]),
+          ),
+        },
+        derived,
+      ),
     },
   ];
 }
@@ -86,7 +96,7 @@ const task = () =>
     }),
   });
 
-function lowerList(rules: Definition['latticeRules'], extra = {}) {
+function lowerList(rules: DerivedDeclarations, extra = {}) {
   return lowerRealmRules(
     new Map([
       task(),
@@ -184,28 +194,21 @@ module(basename(import.meta.filename), function () {
     });
 
     test('each refusal names the field and says why', function (assert) {
-      let result = lowerList(
-        {
-          missing: { query: { type: 'Task' } },
-          'summary.count': { query: { type: 'Task' } },
-          openCount: { query: { type: 'Nowhere' } },
-          total: { query: { type: 'Task' }, lag: 'soon' },
-          rows: { query: { type: 'Task', limit: 3 } },
-          listId: { query: { type: 'Task', filter: { eq: { label: 'x' } } } },
-          owner: 'not a rule',
-          computed: { query: { type: 'Task' } },
-        } as any,
-        { computed: field('@cardstack/base/number', { isComputed: true }) },
-      );
+      let result = lowerList({
+        openCount: { query: { type: 'Nowhere' } },
+        total: { query: { type: 'Task' }, lag: 'soon' },
+        rows: { query: { type: 'Task', limit: 3 } },
+        listId: { query: { type: 'Task', filter: { eq: { label: 'x' } } } },
+        summary: 'not a declaration',
+        owner: { query: { type: 'Task' } },
+      } as any);
       assert.deepEqual(codes(result), {
-        missing: 'unknown-field',
-        'summary.count': 'nested-field',
         openCount: 'unknown-type',
         total: 'bad-lag',
         rows: 'limit-without-sort',
         listId: 'reads-js-computed',
-        owner: 'bad-declaration',
-        computed: 'field-type',
+        summary: 'bad-declaration',
+        owner: 'field-type',
       });
       assert.strictEqual(result.rules.size, 0);
       for (let refused of result.refused) {
@@ -214,11 +217,13 @@ module(basename(import.meta.filename), function () {
       }
     });
 
-    test('a declaration that could not be copied is one refusal for the type', function (assert) {
-      let { refused } = lowerList('latticeRules is not plain data: cyclic');
+    test('a declaration that could not be copied is refused, and says why', function (assert) {
+      let cyclic: any = { query: { type: 'Task' } };
+      cyclic.self = cyclic;
+      let { refused } = lowerList({ openCount: cyclic });
       assert.strictEqual(refused.length, 1);
       assert.strictEqual(refused[0].code, 'bad-declaration');
-      assert.true(refused[0].message.includes('cyclic'));
+      assert.true(refused[0].message.includes('not plain data'));
     });
 
     test('a rule in another realm is refused', function (assert) {
@@ -354,25 +359,89 @@ module(basename(import.meta.filename), function () {
     });
 
     test('capture copies data and reports what it cannot copy', function (assert) {
-      assert.strictEqual(captureRuleDeclarations(undefined), undefined);
-      assert.strictEqual(captureRuleDeclarations({}), undefined);
-      let declared = { n: { query: { type: 'Task' }, run() {} } };
-      let copy = captureRuleDeclarations(declared);
-      assert.deepEqual(copy, { n: { query: { type: 'Task' } } });
-      assert.notStrictEqual((copy as any).n, declared.n);
-      assert.strictEqual(typeof captureRuleDeclarations([]), 'string');
-      let cyclic: any = {};
+      let none = () => undefined;
+      let declared = { query: { type: 'Task' }, lag: '5s', run() {} };
+      let copy = captureDerivedDeclaration(declared, none);
+      assert.deepEqual(copy, { query: { type: 'Task' }, lag: '5s' });
+      assert.notStrictEqual((copy as any).query, declared.query);
+      for (let bad of [undefined, null, 'x', [], {}, { query: [] }]) {
+        assert.true(isInvalidDerived(captureDerivedDeclaration(bad, none)));
+      }
+      let cyclic: any = { query: {} };
       cyclic.self = cyclic;
-      assert.strictEqual(typeof captureRuleDeclarations(cyclic), 'string');
+      assert.true(isInvalidDerived(captureDerivedDeclaration(cyclic, none)));
+      assert.true(
+        isInvalidDerived(
+          captureDerivedDeclaration(
+            { query: {}, transform: 'x'.repeat(70_000) },
+            none,
+          ),
+        ),
+      );
+    });
+
+    test('capture names a class the query gives as its type', function (assert) {
+      class Task {}
+      let ref = { module: `${cards}`, name: 'Task' };
+      assert.deepEqual(
+        captureDerivedDeclaration({ query: { type: Task } }, (type) =>
+          (type as unknown) === Task ? ref : undefined,
+        ),
+        { query: { type: ref } },
+      );
+      let unnamed = captureDerivedDeclaration(
+        { query: { type: Task } },
+        () => undefined,
+      );
+      assert.true(isInvalidDerived(unnamed));
+      // A class recorded this way lowers as the type it names.
+      let { rules } = lowerList({ openCount: { query: { type: ref } } });
       assert.strictEqual(
-        typeof captureRuleDeclarations({ n: 'x'.repeat(70_000) }),
-        'string',
+        rules.get(`${listKey}.openCount`)!.queriedType,
+        `${cards}/Task`,
+      );
+    });
+
+    test("the lags an author writes are the kernel's, under their public names", function (assert) {
+      let { rules, refused } = lowerList({
+        openCount: { query: { type: 'Task' }, lag: 'on-read' },
+        total: { query: { type: 'Task' }, lag: 'read' },
+      });
+      assert.deepEqual(refused, []);
+      assert.strictEqual(rules.get(`${listKey}.openCount`)!.lag.kind, 'read');
+      assert.strictEqual(rules.get(`${listKey}.total`)!.lag.kind, 'read');
+      let withReader = lowerList({
+        openCount: { query: { type: 'Task' }, lag: 'with-reader' },
+      });
+      assert.deepEqual(codes(withReader), { openCount: 'downstream-unread' });
+      assert.true(withReader.refused[0].message.includes('with-reader'));
+    });
+
+    test('the older class-level spelling is read as declarations by field name', function (assert) {
+      class Old {
+        static latticeRules = { n: { query: { type: 'Task' } } };
+      }
+      assert.deepEqual(legacyClassDeclarations(Old), {
+        n: { query: { type: 'Task' } },
+      });
+      assert.deepEqual(legacyClassDeclarations(class {}), {});
+      assert.deepEqual(
+        legacyClassDeclarations(
+          class {
+            static latticeRules = 'no';
+          },
+        ),
+        {},
       );
     });
 
     test('the flag is on only for an explicit true', function (assert) {
-      assert.true(latticeEnabled({ lattice: true }));
-      assert.false(latticeEnabled({ lattice: 'true' }));
+      assert.true(latticeEnabled({ derivedFields: true }));
+      assert.false(latticeEnabled({ derivedFields: 'true' }));
+      assert.true(
+        latticeEnabled({ lattice: true }),
+        'the spelling this replaced is still read',
+      );
       assert.false(latticeEnabled({}));
       assert.false(latticeEnabled(undefined));
     });
@@ -414,7 +483,6 @@ module(basename(import.meta.filename), function () {
                   },
                 },
                 total: { query: { type: 'Task' }, lag: 'whenever' },
-                missing: { query: { type: 'Task' } },
               },
             )[1],
           ),
@@ -482,7 +550,7 @@ module(basename(import.meta.filename), function () {
               fileSystem: {
                 'realm.json': realmConfigCardJSON({
                   name: 'Lattice rules',
-                  config: enabled ? { lattice: true } : {},
+                  config: enabled ? { derivedFields: true } : {},
                 }),
                 'cards.gts': `export class TodoList {} export class Task {}`,
                 // The one instance whose type declares rules. Nothing is an
@@ -512,7 +580,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(response!.status, 200);
           let findings = ((await response!.json()).data as any[]).filter(
-            (f) => f.type === 'rule-refused',
+            (f) => f.type === 'derived-field-refused',
           );
           if (enabled) {
             assert.deepEqual(
@@ -531,16 +599,13 @@ module(basename(import.meta.filename), function () {
             );
             assert.deepEqual(
               findings.map((f) => [f.attributes.field, f.attributes.code]),
-              [
-                ['missing', 'unknown-field'],
-                ['total', 'bad-lag'],
-              ],
+              [['total', 'bad-lag']],
             );
             assert.strictEqual(
               findings[0].attributes.url,
               `${cardsModule}/TodoList`,
             );
-            assert.ok(findings[1].attributes.message.includes('lag'));
+            assert.ok(findings[0].attributes.message.includes('lag'));
             assert.strictEqual(
               await dbAdapterCount(),
               0,

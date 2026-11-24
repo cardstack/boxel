@@ -233,7 +233,9 @@ export async function realmFillsValues(
     `AND url =`,
     param(config),
     `) d
-      WHERE d.pristine_doc #> '{attributes,config,lattice}' = 'true'::jsonb
+      WHERE d.pristine_doc #> '{attributes,config,derivedFields}' = 'true'::jsonb
+         -- The spelling this replaced, read for one release.
+         OR d.pristine_doc #> '{attributes,config,lattice}' = 'true'::jsonb
       LIMIT 1`,
   ] as Expression);
   return rows.length > 0;

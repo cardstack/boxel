@@ -1,17 +1,16 @@
-// Lowers the rules a realm's card types declare into what the write path and
-// the refresh read. The declaration is data on the class:
+// Lowers the derived fields a realm's card types declare into the rules the
+// write path and the refresh read. The declaration is data on the field:
 //
-//   static latticeRules = {
-//     openCount: {
-//       query: { type: 'Task', filter: { eq: { listId: '$this.listId' } } },
+//   @field openCount = contains(NumberField, {
+//     computeVia: {
+//       query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
 //       lag: 0,
 //     },
-//   };
+//   });
 //
-// The field it names is an ordinary declared field of the card. The rule is
-// what fills it. The module route copies the declaration onto the type's
-// definition (capture.ts) and this file does the rest from definitions alone,
-// with no card code loaded.
+// The module route copies the declaration onto the field's definition
+// (capture.ts) and this file does the rest from definitions alone, with no
+// card code loaded.
 //
 // The checks themselves are the kernel's `lowerSchema`. This file builds the
 // schema it reads from stored definitions, names types the way the index does,
@@ -22,6 +21,7 @@ import { baseRRI } from '../constants.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import { trimExecutableExtension } from '../executable-extensions.ts';
 import { resolveRRIReference, rri } from '../realm-identifiers.ts';
+import { isInvalidDerived, type DerivedDeclaration } from './capture.ts';
 import { lowerSchema } from './kernel.ts';
 import { plainTypeOf } from './plain-fields.ts';
 import type {
@@ -32,7 +32,7 @@ import type {
   Schema,
 } from './kernel.ts';
 
-export type RuleRefusal = Refusal | 'bad-declaration' | 'unknown-field';
+export type RuleRefusal = Refusal | 'bad-declaration';
 
 // A lowered rule as the server uses it.
 export interface ServerRule extends LoweredRule {
@@ -79,25 +79,27 @@ export interface RuleType {
 export const HELD_LAG_MS = 1000;
 
 const MESSAGES: Record<RuleRefusal, string> = {
-  'bad-declaration': 'the declaration is not a rule',
-  'unknown-field': 'the card type declares no field of this name',
-  'nested-field': 'a rule fills a top-level field, not a field inside another',
+  'bad-declaration': 'the computeVia object does not declare a derived field',
+  'nested-field':
+    'a derived field is a top-level field, not a field inside another',
   'field-type':
-    'a rule fills a stored number, string or boolean field, one compound field, or a list of one',
+    'a derived field is a number, string or boolean field, one compound field, or a list of one',
   'reads-js-computed':
-    'the rule reads a computed field, whose value the server cannot know without running card code',
+    'the derived field reads a computed field, whose value the server cannot know without running card code',
   'transform-profile': 'the transform uses something a transform may not',
   'transform-size': 'the transform is too large',
   'bad-lag':
-    'lag is 0, a period such as "5s", "downstream" or "read", and nothing else',
-  'select-required': 'a rule with a transform must name the fields it selects',
+    'lag is 0, a period such as "5s", "with-reader" or "on-read", and nothing else',
+  'select-required':
+    'a derived field with a transform must name the fields it selects',
   'downstream-unread':
-    'a downstream field is refreshed for its reader, and no rule reads this one',
-  'rule-cycle': 'the rule reads its own value through other rules',
-  'log-not-linked': 'the rule reads a log the card does not link to',
+    'a field with lag "with-reader" is refreshed for its reader, and no derived field reads this one',
+  'rule-cycle':
+    'the derived field reads its own value through other derived fields',
+  'log-not-linked': 'the derived field reads a log the card does not link to',
   'other-realm-unreadable': 'the queried type is in another realm',
   'undisclosed-aggregate':
-    'the queried type is restricted and the rule does not say it discloses it',
+    'the queried type is restricted and the derived field does not say it discloses it',
   'unknown-type': 'the queried type could not be found',
   'limit-without-sort': 'a limit needs a sort to say which rows it keeps',
   'bad-limit': 'limit is a whole number of at least 1',
@@ -116,9 +118,10 @@ export function ruleTypeRef(key: string): { module: string; name: string } {
   return { module: key.slice(0, at), name: key.slice(at + 1) };
 }
 
-// A rule names the type it queries as an export of the owner's own module
-// (`'Task'`), as a module and export relative to the owner's module
-// (`'./cards/Task'`), or as `{ module, name }`.
+// A declaration names the type it queries as an export of the owner's own
+// module (`'Task'`), as a module and export relative to the owner's module
+// (`'./cards/Task'`), or as `{ module, name }`, which is also what a class
+// written in the declaration was recorded as.
 export function resolveRuleType(
   declared: unknown,
   ownerModule: string,
@@ -169,7 +172,9 @@ function refOf(
 
 // What a rule may fill, read off the field's own declaration.
 function valueKind(field: FieldDefinition): FieldSpec['value'] {
-  if (field.isComputed) {
+  // A derived field is recorded as computed. One that is not derived is
+  // filled by card code and holds nothing a rule could fill.
+  if (field.isComputed && !field.computeVia) {
     return 'other';
   }
   if (field.type === 'contains') {
@@ -200,16 +205,42 @@ function plainField(field: FieldDefinition): FieldSpec {
   return { kind: 'stored' };
 }
 
-function isRuleDecl(raw: unknown): raw is RuleDecl {
-  let decl = raw as any;
-  return (
-    decl !== null &&
-    typeof decl === 'object' &&
-    decl.query !== null &&
-    typeof decl.query === 'object' &&
-    !Array.isArray(decl.query) &&
-    (decl.transform === undefined || typeof decl.transform === 'string')
-  );
+// What each derived field of a type was declared with, as recorded.
+export function derivedFieldsOf(
+  definition: Definition,
+): NonNullable<FieldDefinition['computeVia']>[] {
+  return Object.values(definition.fields).flatMap((id) => {
+    let derived = definition.fieldDefs[id]?.computeVia;
+    return derived === undefined ? [] : [derived];
+  });
+}
+
+// The lag an author writes, in the kernel's words. Its words for the two
+// lags that wait are `downstream` and `read`.
+const KERNEL_LAG: Record<string, string> = {
+  'with-reader': 'downstream',
+  'on-read': 'read',
+};
+
+// A recorded declaration as the kernel reads one, or undefined when it is not
+// one.
+function ruleDecl(derived: DerivedDeclaration): RuleDecl | undefined {
+  let { query, transform, lag } = derived;
+  if (
+    query === null ||
+    typeof query !== 'object' ||
+    Array.isArray(query) ||
+    (transform !== undefined && typeof transform !== 'string')
+  ) {
+    return undefined;
+  }
+  return {
+    ...derived,
+    query: { ...query },
+    ...(typeof lag === 'string' && KERNEL_LAG[lag]
+      ? { lag: KERNEL_LAG[lag] }
+      : {}),
+  } as RuleDecl;
 }
 
 export interface LowerOptions {
@@ -254,38 +285,32 @@ export function lowerRealmRules(
   }
 
   for (let [key, { definition }] of types) {
-    let declared = definition.latticeRules;
-    if (declared === undefined) {
-      continue;
-    }
-    if (typeof declared === 'string') {
-      refuse(key, '*', 'bad-declaration', declared);
-      continue;
-    }
     let ownerModule = ruleTypeRef(key).module;
-    for (let [field, raw] of Object.entries(declared)) {
-      if (!isRuleDecl(raw)) {
+    for (let [field, id] of Object.entries(definition.fields)) {
+      let fieldDef = definition.fieldDefs[id];
+      let derived = fieldDef?.computeVia;
+      if (!fieldDef || derived === undefined) {
+        continue;
+      }
+      if (isInvalidDerived(derived)) {
+        refuse(key, field, 'bad-declaration', derived.invalid);
+        continue;
+      }
+      let decl = ruleDecl(derived);
+      if (!decl) {
         refuse(key, field, 'bad-declaration', 'it needs a query object');
         continue;
       }
-      let decl: RuleDecl = { ...raw, query: { ...raw.query } };
       if (decl.query.type !== undefined) {
         // An unresolvable name is left as the kernel's `unknown-type`.
         decl.query.type =
           resolveRuleType(decl.query.type, ownerModule) ??
           `unresolved:${JSON.stringify(decl.query.type)}`;
       }
-      let top = field.split('.')[0];
-      let id = definition.fields[top];
-      let fieldDef = id === undefined ? undefined : definition.fieldDefs[id];
-      if (!fieldDef) {
-        refuse(key, field, 'unknown-field');
-        continue;
-      }
       schema[key].fields[field] = {
         kind: 'rule',
         rule: decl,
-        value: field === top ? valueKind(fieldDef) : 'other',
+        value: valueKind(fieldDef),
       };
     }
   }

@@ -34,6 +34,8 @@ import {
   withheld,
   type Stack,
   type World,
+  withDerived,
+  type DerivedDeclarations,
 } from './helpers/lattice-stack.ts';
 
 // Refresh: a save finds the owners whose rules read the saved card, re-runs
@@ -59,17 +61,21 @@ function world(realmURL: string): World {
   let define = (
     name: string,
     fields: Record<string, ReturnType<typeof field>>,
-    latticeRules?: Definition['latticeRules'],
+    derived?: DerivedDeclarations,
   ): Definition => {
     let names = Object.keys(fields);
-    return {
-      type: 'card-def',
-      codeRef: { module: rri(cards), name },
-      displayName: name,
-      fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
-      fieldDefs: Object.fromEntries(names.map((n, i) => [`f${i}`, fields[n]])),
-      ...(latticeRules ? { latticeRules } : {}),
-    };
+    return withDerived(
+      {
+        type: 'card-def',
+        codeRef: { module: rri(cards), name },
+        displayName: name,
+        fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
+        fieldDefs: Object.fromEntries(
+          names.map((n, i) => [`f${i}`, fields[n]]),
+        ),
+      },
+      derived,
+    );
   };
   let ofTeam = { eq: { team: '$this.key' } };
   let ofLeague = { eq: { league: '$this.key' } };
@@ -447,7 +453,12 @@ async function read(
   stack: Stack,
   id: string,
   headers: Record<string, string> = {},
-): Promise<{ response: Response; attributes: Record<string, any> }> {
+): Promise<{
+  response: Response;
+  attributes: Record<string, any>;
+  // The `derived` annotation of each field the document carries one for.
+  derived: Record<string, { pending: boolean; lag: string; error?: string }>;
+}> {
   let response = await bounded(
     stack.realm.handle(
       new Request(`${stack.realmURL}${id}`, {
@@ -459,7 +470,17 @@ async function read(
   if (!response || response.status !== 200) {
     throw new Error(`GET of ${id} answered ${response?.status}`);
   }
-  return { response, attributes: (await response.json()).data.attributes };
+  let { data } = await response.json();
+  let fields = (data.meta?.annotations?.fields ?? {}) as Record<string, any>;
+  return {
+    response,
+    attributes: data.attributes,
+    derived: Object.fromEntries(
+      Object.entries(fields).flatMap(([field, kinds]) =>
+        kinds.derived ? [[field, kinds.derived]] : [],
+      ),
+    ),
+  };
 }
 
 async function statusOf(stack: Stack, search = ''): Promise<Response> {
@@ -1426,7 +1447,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   });
 
   test('a field that waits for a read is stale in a plain GET and current in one that asks for fresh', async function (assert) {
-    let fresh = { 'x-boxel-lattice-fresh': 'true' };
+    let fresh = { 'x-boxel-fresh-read': 'true' };
     let east = `${stack.realmURL}League/east.json`;
     let lattice = stack.realm.lattice;
     await bounded(lattice.readFresh(east, ['lazy']), 'the read');
@@ -1449,23 +1470,19 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
 
     let plain = await read(stack, 'League/east');
     assert.strictEqual(plain.attributes.lazy, was, 'stale without the header');
-    assert.strictEqual(
-      plain.response.headers.get('x-boxel-lattice-behind'),
-      null,
+    assert.false(
+      plain.derived.lazy.pending,
+      'a change does not mark a field that waits for a read',
     );
 
     let asked = await read(stack, 'League/east', fresh);
     assert.strictEqual(asked.attributes.lazy, was + step, 'current with it');
-    assert.true(
-      (asked.response.headers.get('access-control-expose-headers') ?? '')
-        .toLowerCase()
-        .split(',')
-        .includes('x-boxel-lattice-behind'),
-      'a browser on another origin can read whether the answer is behind',
-    );
+    assert.false(asked.derived.lazy.pending, 'and the field is not due');
     assert.strictEqual(
-      asked.response.headers.get('x-boxel-lattice-behind'),
-      null,
+      (await read(stack, 'League/east', { 'x-boxel-lattice-fresh': 'true' }))
+        .attributes.lazy,
+      was + step,
+      'the header this replaced is still read',
     );
     assert.false((await watch(stack, 'League/east', 'lazy')).pending);
     await right(assert, 'League/east', 'lazy');
@@ -1482,20 +1499,14 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     try {
       let late = await read(stack, 'League/east', fresh);
       assert.strictEqual(late.attributes.lazy, was + step, 'what was there');
-      assert.strictEqual(
-        late.response.headers.get('x-boxel-lattice-behind'),
-        'true',
-      );
+      assert.true(late.derived.lazy.pending, 'and says it may be behind');
     } finally {
       lattice.freshReadBudgetMs = 5000;
     }
     // The refresh it started carries on, and the next read finds its result.
     let next = await read(stack, 'League/east', fresh);
     assert.strictEqual(next.attributes.lazy, was);
-    assert.strictEqual(
-      next.response.headers.get('x-boxel-lattice-behind'),
-      null,
-    );
+    assert.false(next.derived.lazy.pending);
   });
 
   test('a card read carries the state of each rule field, and a card without rules carries none', async function (assert) {
@@ -1522,26 +1533,33 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     });
 
     let team = await get('Team/a');
-    assert.deepEqual(team.meta.lattice, {
-      activePoints: { pending: false, lag: 'zero' },
-      players: { pending: false, lag: 'zero' },
-      quiet: { pending: false, lag: 'downstream' },
-      summary: { pending: false, lag: 'zero' },
-      top: { pending: false, lag: 'zero' },
-      total: { pending: false, lag: 'downstream' },
+    let derivedOf = (card: any) =>
+      Object.fromEntries(
+        Object.entries(card.meta.annotations.fields).map(
+          ([field, kinds]: [string, any]) => [field, kinds.derived],
+        ),
+      );
+    assert.strictEqual(team.meta.annotations.card, undefined);
+    assert.deepEqual(derivedOf(team), {
+      activePoints: { pending: false, lag: 'immediate' },
+      players: { pending: false, lag: 'immediate' },
+      quiet: { pending: false, lag: 'with-reader' },
+      summary: { pending: false, lag: 'immediate' },
+      top: { pending: false, lag: 'immediate' },
+      total: { pending: false, lag: 'with-reader' },
     });
     let league = await get('League/east');
-    assert.deepEqual(league.meta.lattice, {
-      checked: { pending: false, lag: 'zero' },
-      lazy: { pending: false, lag: 'read' },
+    assert.deepEqual(derivedOf(league), {
+      checked: { pending: false, lag: 'immediate' },
+      lazy: { pending: false, lag: 'on-read' },
       population: { pending: false, lag: '1500ms' },
-      standings: { pending: false, lag: 'zero' },
+      standings: { pending: false, lag: 'immediate' },
     });
     let plain = await get('Player/2');
-    assert.false('lattice' in plain.meta, 'a card with no rule fields');
+    assert.false('annotations' in plain.meta, 'a card with no rule fields');
     assert.deepEqual(
       Object.keys(league.meta)
-        .filter((key) => key !== 'lattice')
+        .filter((key) => key !== 'annotations')
         .sort(),
       Object.keys(plain.meta).sort(),
       'the rest of meta is what any card carries',
@@ -1566,7 +1584,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     let due = await get('League/east', { 'If-None-Match': etag });
     assert.strictEqual(due.response.status, 200);
     assert.notStrictEqual(due.response.headers.get('etag'), etag);
-    assert.deepEqual(due.meta.lattice.population, {
+    assert.deepEqual(due.meta.annotations.fields.population.derived, {
       pending: true,
       lag: '1500ms',
     });
@@ -1581,22 +1599,28 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     state.explode = true;
     try {
       await move(home === 'east' ? 'west' : 'east');
-      assert.deepEqual((await get('League/east')).meta.lattice.checked, {
-        pending: false,
-        lag: 'zero',
-        error: 'boom',
-      });
+      assert.deepEqual(
+        (await get('League/east')).meta.annotations.fields.checked.derived,
+        {
+          pending: false,
+          lag: 'immediate',
+          error: 'boom',
+        },
+      );
     } finally {
       state.explode = false;
     }
     await move(home);
-    assert.deepEqual((await get('League/east')).meta.lattice.checked, {
-      pending: false,
-      lag: 'zero',
-    });
+    assert.deepEqual(
+      (await get('League/east')).meta.annotations.fields.checked.derived,
+      {
+        pending: false,
+        lag: 'immediate',
+      },
+    );
   });
 
-  test('the status route answers for the realm and for one card', async function (assert) {
+  test('the status route answers for the realm, and not for one card', async function (assert) {
     assert.deepEqual(
       stack.realm
         .routeDescriptions()
@@ -1637,36 +1661,6 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
         { type: 'Team' },
       );
       await settle(stack);
-      for (let url of ['League/east', `${stack.realmURL}League/east.json`]) {
-        let one = await statusOf(stack, `?url=${encodeURIComponent(url)}`);
-        assert.strictEqual(one.status, 200);
-        let card = (await one.json()).data;
-        assert.strictEqual(card.type, 'lattice-card-status');
-        assert.strictEqual(card.id, `${stack.realmURL}League/east`);
-        let fields = card.attributes.fields as any[];
-        assert.deepEqual(
-          fields.map((f) => [f.field, f.lag, f.watched]),
-          [
-            ['checked', 'zero', true],
-            ['lazy', 'read', true],
-            ['population', 'period', true],
-            ['standings', 'zero', true],
-          ],
-        );
-        let by = Object.fromEntries(fields.map((f) => [f.field, f]));
-        assert.false(by.checked.pending, 'a failed field is not due');
-        assert.deepEqual(by.checked.lastError, { message: 'boom' });
-        assert.strictEqual(by.checked.pendingSince, null);
-        assert.strictEqual(typeof by.checked.lastRunAt, 'number');
-        assert.false(by.standings.pending);
-        assert.strictEqual(by.standings.lastError, null);
-        assert.strictEqual(typeof by.standings.lastRunAt, 'number');
-        assert.strictEqual(by.standings.pendingSince, null);
-        assert.strictEqual(
-          by.standings.ruleId,
-          `${stack.realmURL}cards/League.standings`,
-        );
-      }
       let whole = (await (await statusOf(stack)).json()).data.attributes;
       assert.strictEqual(whole.errored, 2);
     } finally {
@@ -1680,16 +1674,10 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     );
     await settle(stack);
 
-    // A card with no rules has no fields, and one that is not there is not
-    // found.
-    let plain = await statusOf(stack, '?url=Player/5');
-    assert.deepEqual((await plain.json()).data.attributes.fields, []);
-    assert.strictEqual((await statusOf(stack, '?url=Team/nobody')).status, 404);
-    assert.strictEqual(
-      (await statusOf(stack, '?url=http%3A%2F%2Felsewhere.test%2FTeam%2Fa'))
-        .status,
-      400,
-    );
+    // The route answers for the realm whatever card is named: a card's own
+    // read says how its fields stand.
+    let named = await statusOf(stack, '?url=League/east');
+    assert.strictEqual((await named.json()).data.type, 'lattice-status');
   });
 });
 
@@ -1738,11 +1726,10 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
     assert.strictEqual(sent[0].clientRequestId, 'instance:off');
     assert.strictEqual(stack.patchCalls.length, 0);
 
-    let { response, attributes } = await read(stack, 'League/east', {
-      'x-boxel-lattice-fresh': 'true',
+    let { attributes } = await read(stack, 'League/east', {
+      'x-boxel-fresh-read': 'true',
     });
     assert.strictEqual(attributes.lazy, undefined);
-    assert.strictEqual(response.headers.get('x-boxel-lattice-behind'), null);
     assert.deepEqual(await watches(stack), []);
     assert.strictEqual(stack.realm.lattice.refresher!.counters.queries, 0);
 
@@ -1844,8 +1831,7 @@ async function passOf(
   await settle(stack);
 }
 
-// The world above with one rule Lattice refuses: it names a field the type
-// does not declare.
+// The world above with one derived field Lattice refuses: its lag is not one.
 function worldWithRefusal(realmURL: string): World {
   let made = world(realmURL);
   let league = made.byName.League;
@@ -1853,13 +1839,14 @@ function worldWithRefusal(realmURL: string): World {
     ...made,
     byName: {
       ...made.byName,
-      League: {
-        ...league,
-        latticeRules: {
-          ...(league.latticeRules as Record<string, unknown>),
-          missing: { query: { type: 'Player' } },
+      League: withDerived(
+        {
+          ...league,
+          fields: { ...league.fields, missing: 'missing' },
+          fieldDefs: { ...league.fieldDefs, missing: number() },
         },
-      },
+        { missing: { query: { type: 'Player' }, lag: 'soon' } },
+      ),
     },
   };
 }
@@ -1875,7 +1862,7 @@ async function refusals(stack: Stack): Promise<string[]> {
     'the indexing errors to answer',
   );
   return ((await response!.json()).data as any[])
-    .filter((finding) => finding.type === 'rule-refused')
+    .filter((finding) => finding.type === 'derived-field-refused')
     .map((f) => `${f.attributes.field} ${f.attributes.code}`);
 }
 
@@ -1924,7 +1911,7 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
     assert.strictEqual(await moduleRows(stack), 0, 'no module was cached');
     assert.deepEqual(
       await refusals(stack),
-      ['missing unknown-field'],
+      ['missing bad-lag'],
       'the refused rule is reported',
     );
   });
@@ -2087,7 +2074,7 @@ module(
         'with no write made',
       );
       assert.true(result.compared >= 26, `${result.compared} fields compared`);
-      assert.deepEqual(await refusals(stack), ['missing unknown-field']);
+      assert.deepEqual(await refusals(stack), ['missing bad-lag']);
       assert.strictEqual(await moduleRows(stack), 0, 'no module was cached');
       let after = (await (await statusOf(stack)).json()).data.attributes;
       assert.deepEqual(

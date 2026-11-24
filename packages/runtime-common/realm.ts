@@ -669,13 +669,13 @@ import { Lattice, WriteCapture } from './lattice/write.ts';
 import { ruleTransforms } from './lattice/transform.ts';
 import { renderOwnersAgain } from './lattice/render-source.ts';
 import { runOn } from './lattice/watches.ts';
-import { LATTICE_BEHIND_HEADER, asksForFresh } from './lattice/read.ts';
+import { asksForFresh } from './lattice/read.ts';
 import { rowsAlreadyRight } from './lattice/read-gate.ts';
 import {
   readWithFieldStates,
   type FieldStates,
 } from './lattice/field-state.ts';
-import { cardStatusDocument, realmStatusDocument } from './lattice/status.ts';
+import { realmStatusDocument } from './lattice/status.ts';
 import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
 import { IndexQueryEngine } from './index-query-engine.ts';
@@ -965,12 +965,6 @@ export type RealmInfo = {
   // card and file-meta documents, and not `/_info`. `getRealmConfig()` is
   // where the operation runtime reads it.
   config?: Record<string, JsonValue>;
-  // Present, and true, for a realm with Lattice on (`config.lattice`). Served
-  // on `/_info` and in `meta.realmInfo`, unlike the config it comes from: the
-  // host reads it to save a card without waiting for its index pass, since
-  // Lattice has the fields the save moves right before that pass lands and
-  // the realm's index event brings them.
-  lattice?: true;
   // The card that holds the realm's policy, absent for a realm that has none.
   // Assigned by the file overlay and handed back apart from the served info
   // the way `config` is, for a reason of its own: the realm stamps its
@@ -19136,18 +19130,25 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Response> {
     let behind = await this.#latticeFreshRead(request, requestContext);
-    // With Lattice on, a card that has rule fields says how each stands in
-    // its document's `meta.lattice`. See `lattice/field-state.ts`.
+    // With Lattice on, a card that has derived fields says how each stands
+    // in its document's `meta.annotations`. See `lattice/field-state.ts`.
     let states = await this.#latticeFieldStates(request, requestContext);
-    let response = states
+    if (behind && states) {
+      // The read asked for current fields and their refresh did not finish
+      // in time. A field that waits for a read is not marked due by a
+      // change, so the document says here that it may be behind.
+      states = Object.fromEntries(
+        Object.entries(states).map(([field, state]) => [
+          field,
+          state.lag === 'on-read' ? { ...state, pending: true } : state,
+        ]),
+      );
+    }
+    return states
       ? await readWithFieldStates(states, request, (inner) =>
           this.getCardAsIndexed(inner, requestContext),
         )
       : await this.getCardAsIndexed(request, requestContext);
-    if (behind) {
-      response.headers.set(LATTICE_BEHIND_HEADER, 'true');
-    }
-    return response;
   }
 
   // For a card read that asks for its filled fields to be current, in a realm
@@ -19209,8 +19210,8 @@ export class Realm {
 
   // What Lattice keeps for a realm that turns it on: how many fields are
   // watched, due and failed, for each rule how long its longest-waiting field
-  // has been due, and the rules that were refused. With `?url=<card>`, each
-  // rule field of that one card.
+  // has been due, and the rules that were refused. For operators: a card's
+  // own read says how its fields stand.
   private async latticeStatus(
     request: Request,
     requestContext: RequestContext,
@@ -19225,36 +19226,15 @@ export class Realm {
         init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
         requestContext,
       });
-    let asked = new URL(request.url).searchParams.get('url');
-    if (asked === null) {
-      return respond(
-        realmStatusDocument(
-          this.url,
-          await this.lattice.status(),
-          rules.refused,
-          rules.unresolved ?? [],
-          rules.degraded === true,
-        ),
-      );
-    }
-    let card: URL | undefined;
-    try {
-      card = new URL(asked, this.url);
-    } catch {
-      card = undefined;
-    }
-    if (!card || !this.paths.inRealm(card)) {
-      return badRequest({
-        message: `\`url\` must name a card of ${this.url}`,
-        requestContext,
-      });
-    }
-    let id = card.href.replace(/\.json$/, '');
-    let fields = await this.lattice.cardStatus(`${id}.json`);
-    if (!fields) {
-      return notFound(request, requestContext);
-    }
-    return respond(cardStatusDocument(id, fields));
+    return respond(
+      realmStatusDocument(
+        this.url,
+        await this.lattice.status(),
+        rules.refused,
+        rules.unresolved ?? [],
+        rules.degraded === true,
+      ),
+    );
   }
 
   private async getCardAsIndexed(
@@ -21387,12 +21367,12 @@ export class Realm {
         transientRenderError: row.diagnostics?.transientRenderError ?? null,
       },
     }));
-    // A rule the realm's card types declare that Lattice refused. The field it
-    // names is never filled, so its reason belongs beside the other reasons
+    // A derived field the realm's card types declare that was refused. The
+    // field is never filled, so its reason belongs beside the other reasons
     // an index is not what its author meant.
     let refusedRules = (await this.latticeRules())?.refused ?? [];
     let ruleFindings = refusedRules.map((refused) => ({
-      type: 'rule-refused',
+      type: 'derived-field-refused',
       id: `rule::${refused.id}`,
       attributes: {
         url: refused.ownerType,
@@ -23247,12 +23227,6 @@ export class Realm {
     }
 
     let { config, policy, ...info } = realmInfo;
-    // The one thing of the config the served info says: that Lattice is on.
-    // A client holding it saves without waiting for the index, because the
-    // values its save moves reach it by the index event (see `RealmInfo`).
-    if (latticeEnabled(config)) {
-      info.lattice = true;
-    }
     return { info, config, policy };
   }
 

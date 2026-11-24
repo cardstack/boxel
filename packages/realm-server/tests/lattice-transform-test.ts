@@ -21,6 +21,8 @@ import {
   setupStack,
   type Stack,
   type World,
+  withDerived,
+  type DerivedDeclarations,
 } from './helpers/lattice-stack.ts';
 
 // A rule's transform as the realm server runs it: a BXL program over the
@@ -52,17 +54,21 @@ function world(realmURL: string): World {
   let define = (
     name: string,
     fields: Record<string, ReturnType<typeof field>>,
-    latticeRules?: Definition['latticeRules'],
+    derived?: DerivedDeclarations,
   ): Definition => {
     let names = Object.keys(fields);
-    return {
-      type: 'card-def',
-      codeRef: { module: rri(cards), name },
-      displayName: name,
-      fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
-      fieldDefs: Object.fromEntries(names.map((n, i) => [`f${i}`, fields[n]])),
-      ...(latticeRules ? { latticeRules } : {}),
-    };
+    return withDerived(
+      {
+        type: 'card-def',
+        codeRef: { module: rri(cards), name },
+        displayName: name,
+        fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
+        fieldDefs: Object.fromEntries(
+          names.map((n, i) => [`f${i}`, fields[n]]),
+        ),
+      },
+      derived,
+    );
   };
   let ofList = { eq: { list: '$this.key' } };
   let rule = (select: string[], transform: string) => ({
@@ -272,7 +278,7 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
     );
     assert.strictEqual(response?.status, 200);
     let refused = ((await response!.json()).data as any[])
-      .filter((entry) => entry.type === 'rule-refused')
+      .filter((entry) => entry.type === 'derived-field-refused')
       .map((entry) => [entry.attributes.field, entry.attributes.code]);
     assert.deepEqual(refused, [
       ['looping', 'transform-profile'],

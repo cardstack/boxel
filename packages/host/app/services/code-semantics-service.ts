@@ -280,6 +280,7 @@ export default class CodeSemanticsService extends Service {
           if (
             maybeField &&
             !maybeField.computeVia &&
+            !maybeField.derived &&
             !maybeField.queryDefinition
           ) {
             fields.push(fieldName);

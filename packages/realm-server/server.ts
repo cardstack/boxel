@@ -1121,15 +1121,11 @@ export class RealmServer {
             // `_federated-search` response (miss/join/hit); expose it so the
             // outcome is legible to a browser caller (host DevTools, client
             // telemetry), not just to server-side supertest/curl.
-            // X-Boxel-Lattice-Behind says a card read that asked for current
-            // filled fields (X-Boxel-Lattice-Fresh, allowed above) answered
-            // before their refresh finished, which a browser caller has to
-            // be able to read to know to ask again.
             // WWW-Authenticate carries an OAuth resource's challenge, naming
             // its metadata and scopes, which a browser-based OAuth client reads
             // to start or restart its flow.
             exposeHeaders:
-              'ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, X-Boxel-Lattice-Behind, WWW-Authenticate',
+              'ETag, Location, Retry-After, Content-Range, Accept-Ranges, Content-Length, Content-Disposition, X-Boxel-Live-Search-Cache, WWW-Authenticate',
             allowMethods: 'GET,HEAD,PUT,POST,DELETE,PATCH,OPTIONS,QUERY',
             // Cache the preflight response for 24 h. Without this @koa/cors
             // omits Access-Control-Max-Age and Chrome falls back to its

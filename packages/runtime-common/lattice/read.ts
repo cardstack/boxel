@@ -3,16 +3,21 @@
 // A field whose rule waits for a read is refreshed by nothing else, so a
 // reader that wants it current says so with a request header, and the realm
 // refreshes the card's fields, and everything they read, before it answers.
-// The wait is bounded: past the budget the read answers with what is kept and
-// says so in a response header. The refresh carries on and the next read
-// finds its result.
+// The wait is bounded: past the budget the read answers with what is kept,
+// and the fields still due say so in the document's `meta.annotations`
+// (`derived.pending`). The refresh carries on and the next read finds its
+// result.
 
-export const LATTICE_FRESH_HEADER = 'x-boxel-lattice-fresh';
-export const LATTICE_BEHIND_HEADER = 'x-boxel-lattice-behind';
+export const FRESH_READ_HEADER = 'x-boxel-fresh-read';
+// The spelling this replaced, read for one release.
+const LEGACY_FRESH_READ_HEADER = 'x-boxel-lattice-fresh';
 export const FRESH_READ_BUDGET_MS = 5000;
 
 export function asksForFresh(request: Request): boolean {
-  return request.headers.get(LATTICE_FRESH_HEADER)?.toLowerCase() === 'true';
+  return (
+    request.headers.get(FRESH_READ_HEADER)?.toLowerCase() === 'true' ||
+    request.headers.get(LEGACY_FRESH_READ_HEADER)?.toLowerCase() === 'true'
+  );
 }
 
 // Runs `refresh` and waits for it up to `budgetMs`. Answers whether the read

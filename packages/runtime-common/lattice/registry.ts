@@ -6,7 +6,12 @@ import type { DBAdapter, TypeCoercion } from '../db.ts';
 import type { Definition } from '../definitions.ts';
 import { param, query } from '../expression.ts';
 import { ensureTrailingSlash } from '../paths.ts';
-import { lowerRealmRules, resolveRuleType, ruleTypeRef } from './rules.ts';
+import {
+  derivedFieldsOf,
+  lowerRealmRules,
+  resolveRuleType,
+  ruleTypeRef,
+} from './rules.ts';
 import type {
   LoweredRealmRules,
   LowerOptions,
@@ -130,7 +135,7 @@ export async function loadRealmRules({
   await Promise.all(
     indexed.map(async (key) => {
       let definition = await definitionOf(key);
-      if (definition?.latticeRules !== undefined) {
+      if (definition && derivedFieldsOf(definition).length > 0) {
         types.set(key, { definition, realm: realmOf(key) });
       }
     }),
@@ -142,12 +147,8 @@ export async function loadRealmRules({
   // matter only if it declares some, and then it is already in the map.
   let wanted = new Set<string>();
   for (let [key, { definition }] of types) {
-    let declared = definition.latticeRules;
-    if (typeof declared !== 'object') {
-      continue;
-    }
-    for (let raw of Object.values(declared)) {
-      let type = (raw as any)?.query?.type;
+    for (let derived of derivedFieldsOf(definition)) {
+      let type = (derived as any)?.query?.type;
       let resolved =
         type === undefined
           ? undefined

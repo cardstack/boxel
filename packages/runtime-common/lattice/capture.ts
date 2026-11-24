@@ -1,32 +1,91 @@
-// What the module route records for a class that declares
-// `static latticeRules`: a plain copy of the declaration, or a sentence saying
-// why it could not be copied. Nothing is judged here. The realm server lowers
-// the copy (rules.ts), so a change to lowering needs no rebuild of the host and
+// What a field's definition records for a derived field: a plain copy of the
+// `computeVia` object the field was declared with, or a sentence saying why
+// it could not be copied. Nothing is judged here. The realm server lowers the
+// copy (rules.ts), so a change to lowering needs no rebuild of the host and
 // no re-render of the module.
 
-// A declaration is small: a handful of queries and transform sources.
-export const MAX_RULE_DECLARATION_BYTES = 64 * 1024;
+// A declaration is small: a query and a transform source.
+export const MAX_DERIVED_DECLARATION_BYTES = 64 * 1024;
 
-export type CapturedRules = Record<string, unknown> | string;
+export interface DerivedDeclaration {
+  // The query, with the type it names as `{ module, name }`, the name of an
+  // export of the owner's module, or `'./module/Name'`.
+  query: Record<string, unknown>;
+  transform?: string;
+  // As the author wrote it: 0, a period such as '5s', 'with-reader' or
+  // 'on-read'.
+  lag?: 0 | string;
+  // The queried type is restricted and the field discloses an aggregate of it.
+  discloses?: true;
+}
 
-export function captureRuleDeclarations(
+export type DerivedDefinition = DerivedDeclaration | { invalid: string };
+
+export function isInvalidDerived(
+  derived: DerivedDefinition,
+): derived is { invalid: string } {
+  return typeof (derived as { invalid?: unknown }).invalid === 'string';
+}
+
+// Copies a declaration as data. `refOf` names a class the query gives as its
+// type, or answers undefined for one no module exports.
+export function captureDerivedDeclaration(
   declared: unknown,
-): CapturedRules | undefined {
-  if (declared === undefined || declared === null) {
-    return undefined;
+  refOf: (
+    type: (...args: never[]) => unknown,
+  ) => { module: string; name: string } | undefined,
+): DerivedDefinition {
+  let decl = declared as { query?: unknown } | null;
+  let query = decl?.query as Record<string, unknown> | null | undefined;
+  if (
+    decl === null ||
+    typeof decl !== 'object' ||
+    Array.isArray(decl) ||
+    query === null ||
+    typeof query !== 'object' ||
+    Array.isArray(query)
+  ) {
+    return { invalid: 'computeVia needs a query object' };
   }
-  if (typeof declared !== 'object' || Array.isArray(declared)) {
-    return 'latticeRules is not an object of rules keyed by field name';
+  if (typeof query.type === 'function') {
+    let ref: { module: string; name: string } | undefined;
+    try {
+      ref = refOf(query.type as (...args: never[]) => unknown);
+    } catch {
+      ref = undefined;
+    }
+    if (!ref) {
+      return {
+        invalid: 'the queried type is a class that no module exports',
+      };
+    }
+    query = { ...query, type: { module: ref.module, name: ref.name } };
   }
   let json: string;
   try {
-    json = JSON.stringify(declared);
+    json = JSON.stringify({ ...decl, query });
   } catch (err: any) {
-    return `latticeRules is not plain data: ${err?.message ?? err}`;
+    return { invalid: `computeVia is not plain data: ${err?.message ?? err}` };
   }
-  if (json.length > MAX_RULE_DECLARATION_BYTES) {
-    return `latticeRules is larger than ${MAX_RULE_DECLARATION_BYTES} bytes`;
+  if (json.length > MAX_DERIVED_DECLARATION_BYTES) {
+    return {
+      invalid: `computeVia is larger than ${MAX_DERIVED_DECLARATION_BYTES} bytes`,
+    };
   }
-  let copy = JSON.parse(json) as Record<string, unknown>;
-  return Object.keys(copy).length === 0 ? undefined : copy;
+  return JSON.parse(json) as DerivedDeclaration;
+}
+
+// The spelling this replaced, read for one release: a class's
+// `static latticeRules`, an object of declarations keyed by field name. Each
+// entry is read as if it were that field's `computeVia`. Anything else on the
+// static is not a declaration and is ignored.
+export function legacyClassDeclarations(
+  cardClass: unknown,
+): Record<string, unknown> {
+  let declared = (cardClass as { latticeRules?: unknown } | null)?.latticeRules;
+  return declared !== null &&
+    typeof declared === 'object' &&
+    !Array.isArray(declared)
+    ? (declared as Record<string, unknown>)
+    : {};
 }

@@ -57,6 +57,10 @@ import {
   QUERY_FIELD_SEARCH_CONCURRENCY_CAP,
   SEARCH_CONCURRENCY_CAP,
   SKIP_INDEX_WAIT_HEADER,
+  annotationsFor,
+  changeNow,
+  fieldsWith,
+  setAnnotation,
   SupportedMimeType,
   RealmPaths,
   type CardAPIForMatching,
@@ -3903,7 +3907,14 @@ export default class StoreService extends Service implements StoreInterface {
       edits = new Map();
       this.#localEdits.set(instance, edits);
     }
-    edits.set(fieldName.split('.')[0], ++this.#localEditSeq);
+    let top = fieldName.split('.')[0];
+    edits.set(top, ++this.#localEditSeq);
+    // The field's `changes` annotation says the newest change was made here.
+    // A run of edits (typing) is one entry.
+    let key = instance.id ?? instance[localIdSymbol];
+    if (annotationsFor(key, top).changes[0]?.origin !== 'local') {
+      setAnnotation(key, top, 'changes', changeNow('local'));
+    }
   }
 
   // Clears the edits a successful save carried: those made before it
@@ -4868,16 +4879,6 @@ export default class StoreService extends Service implements StoreInterface {
     }
   }
 
-  // Whether a save to this realm skips the index wait when its caller did not
-  // say: it does in a realm with Lattice on. There the realm has the fields a
-  // save moves right as it stores the card, and its index event brings them to
-  // every tab holding one, so waiting for the card's own pass only holds the
-  // answer back. Read from the realm info the host already holds; until that
-  // has loaded the save waits, as it would anywhere else.
-  #savesWithoutIndexWait(realmHref: string | undefined): boolean {
-    return !!realmHref && this.realm.info(realmHref).lattice === true;
-  }
-
   private async saveCardDocument(
     doc: LooseSingleCardDocument,
     opts?: PersistOptions,
@@ -4914,9 +4915,7 @@ export default class StoreService extends Service implements StoreInterface {
           // index + serialized-echo response the header above asks for, but
           // driven by an explicit per-save option rather than the prerender
           // context. Defaults to waiting when unset.
-          ...((opts?.skipIndexWait ?? this.#savesWithoutIndexWait(opts?.realm))
-            ? { [SKIP_INDEX_WAIT_HEADER]: '1' }
-            : {}),
+          ...(opts?.skipIndexWait ? { [SKIP_INDEX_WAIT_HEADER]: '1' } : {}),
         },
         clientRequestId: opts?.clientRequestId,
       })
@@ -5108,7 +5107,7 @@ export default class StoreService extends Service implements StoreInterface {
         withLocalResourcesIncluded: true,
         omitQueryFields: true,
       });
-      this.#leaveRuleFieldsOut(instance, doc);
+      this.#leaveDerivedFieldsOut(doc);
       let pendingCreates = (doc.included ?? []).flatMap((resource) => {
         let pending =
           !resource.id && 'lid' in resource && resource.lid
@@ -5129,20 +5128,21 @@ export default class StoreService extends Service implements StoreInterface {
     }
   }
 
-  // A field a Lattice rule fills is the realm's to write, so a save does not
-  // send it. The card's last read names those fields (`meta.lattice`). What
+  // A derived field is the realm's to write, so a save does not send it. One
+  // declared with a `computeVia` object is already left out, as a computed
+  // is. This leaves out one declared the older way, on the class, which the
+  // tab knows only by the `derived` annotation its last read brought. What
   // the instance holds for one is what that read brought, which a save would
   // otherwise put into the card's source: a value the rule has since moved
   // on from, and a changed field the realm cannot put in the index row at
   // the write, which makes the writer's next reads wait for the index pass.
   // A PATCH keeps what the realm has for an attribute it does not name.
-  #leaveRuleFieldsOut(instance: CardDef, doc: LooseSingleCardDocument) {
-    let states = instance[meta]?.lattice;
+  #leaveDerivedFieldsOut(doc: LooseSingleCardDocument) {
     let attributes = doc.data.attributes;
-    if (!states || !attributes || !doc.data.id) {
+    if (!attributes || !doc.data.id) {
       return;
     }
-    for (let name of Object.keys(states)) {
+    for (let name of fieldsWith(doc.data.id, 'derived')) {
       delete attributes[name];
     }
   }
