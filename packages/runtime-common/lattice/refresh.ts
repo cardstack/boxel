@@ -599,12 +599,41 @@ export class Refresher {
       }
     }
 
+    // A field that waits for a read is still filled once without being asked,
+    // when its watch is first made: otherwise it is empty in every plain read
+    // until somebody asks for it fresh. So the rules that wait for a read
+    // run here too, for the watches that have never been computed and no
+    // others, and so do the downstream rules they read. After that the field
+    // is left to the reads that ask for it. The kernel this follows leaves
+    // such a field empty until its first read.
+    let first = new Set<string>();
+    for (let rule of rules.values()) {
+      if (rule.lag.kind === 'read' && !active.has(rule.id)) {
+        first.add(rule.id);
+      }
+    }
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (let id of [...first]) {
+        for (let lower of rules.get(id)!.reads) {
+          if (
+            rules.get(lower)?.lag.kind === 'downstream' &&
+            !active.has(lower) &&
+            !first.has(lower)
+          ) {
+            first.add(lower);
+            grew = true;
+          }
+        }
+      }
+    }
+
     let whole = [...active].filter((ruleId) => !options.only?.has(ruleId));
     for (let ruleId of whole) {
       this.#draining.set(ruleId, (this.#draining.get(ruleId) ?? 0) + 1);
     }
     try {
-      await this.#rounds(rules, active, options);
+      await this.#rounds(rules, active, options, first);
     } finally {
       for (let ruleId of whole) {
         let left = (this.#draining.get(ruleId) ?? 1) - 1;
@@ -635,14 +664,17 @@ export class Refresher {
     rules: Rules,
     active: Set<string>,
     options: DrainOptions,
+    // Rules that run only for the watches never computed.
+    first = new Set<string>(),
   ): Promise<void> {
     let { run, realmURL } = this.#host;
+    let ruleIds = [...active, ...first];
     let done = new Set<string>();
     let id = (watch: WatchRow) => `${watch.ownerUrl}\n${watch.field}`;
     // Each round runs one level, and a level's values can only make higher
     // levels due, so the rounds are bounded by the number of levels.
     for (let round = 0; round <= rules.size; round++) {
-      let due = (await pendingWatches(run, realmURL, [...active])).filter(
+      let due = (await pendingWatches(run, realmURL, ruleIds)).filter(
         (watch) => {
           let rule = rules.get(watch.ruleId);
           let only = options.only?.get(watch.ruleId);
@@ -650,7 +682,8 @@ export class Refresher {
             rule !== undefined &&
             rule.field === watch.field &&
             !done.has(id(watch)) &&
-            (only === undefined || only === watch.ownerUrl)
+            (only === undefined || only === watch.ownerUrl) &&
+            (!first.has(watch.ruleId) || !watch.computed)
           );
         },
       );

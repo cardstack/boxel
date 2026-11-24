@@ -602,7 +602,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     queries.length = 0;
   });
 
-  test('every indexed owner has a watch for each rule, and the fields that refresh at once are filled', async function (assert) {
+  test('every indexed owner has a watch for each rule, and the fields that refresh at once and the ones that wait for a read are filled', async function (assert) {
     let all = await watches(stack);
     assert.strictEqual(all.length, 4 * 6 + 2 * 4, 'a watch per owner and rule');
     assert.strictEqual(await value('Team/a', 'players'), 6);
@@ -626,11 +626,15 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       { key: 'a', total: 66 },
       { key: 'b', total: 57 },
     ]);
-    assert.true(
-      (await watch(stack, 'League/east', 'lazy')).pending,
-      'a field that waits for a read is left due',
-    );
-    assert.true((await watch(stack, 'Team/a', 'quiet')).pending);
+    // A field that waits for a read is filled once when its watch is made,
+    // with the downstream field it reads, so a plain read is not empty.
+    let lazy = await watch(stack, 'League/east', 'lazy');
+    assert.false(lazy.pending, 'filled without being asked');
+    assert.strictEqual(lazy.value, 10, 'the active players of teams a and b');
+    assert.strictEqual(await value('Team/a', 'quiet'), 5);
+    assert.false((await watch(stack, 'Team/a', 'quiet')).pending);
+    assert.strictEqual((await read(stack, 'League/east')).attributes.lazy, 10);
+    assert.strictEqual(ran('lazy'), 0, 'and not again by this test');
     let result = await compare(stack, runner);
     assert.deepEqual(result.wrong, []);
   });
