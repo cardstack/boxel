@@ -643,6 +643,10 @@ module(basename(import.meta.filename), function () {
         test(`rules are ${enabled ? 'lowered and refusals reported' : 'not read'}`, async function (assert) {
           assert.strictEqual(await realm.latticeEnabled(), enabled);
           let rules = await realm.latticeRules();
+          // The refresh the realm runs at start searches the queried type,
+          // and that search asks for the type's definition too. Count once
+          // it has finished, so the number does not depend on how far it got.
+          await realm.latticeSettled();
           let response = await realm.handle(
             new Request(`${realmURL}_indexing-errors`, {
               headers: { Accept: SupportedMimeType.JSONAPI },
@@ -659,13 +663,13 @@ module(basename(import.meta.filename), function () {
             );
             assert.strictEqual(
               lookups.filter((l) => l === `${cardsModule}/TodoList`).length,
-              1,
-              'the indexed type that declares rules was asked for once',
+              2,
+              'the indexed type that declares rules was asked for once to read its rules, and once by the refresh at start',
             );
             assert.strictEqual(
               lookups.filter((l) => l === `${cardsModule}/Task`).length,
-              1,
-              'and the type its rules query once, for the two askers',
+              2,
+              'and the type its rules query once for the two askers, and once by the search of the refresh at start',
             );
             assert.deepEqual(
               findings.map((f) => [f.attributes.field, f.attributes.code]),
