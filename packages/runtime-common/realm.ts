@@ -662,6 +662,9 @@ import { AliasCache } from './cache/alias-cache.ts';
 import { DirectoryViewRefresher } from './directory-view-refresher.ts';
 import { fetcher } from './fetcher.ts';
 import { RealmIndexQueryEngine } from './realm-index-query-engine.ts';
+import { latticeEnabled } from './lattice/flag.ts';
+import { loadRealmRules } from './lattice/registry.ts';
+import type { LoweredRealmRules } from './lattice/rules.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
 import type { InstanceOrError } from './index-query-engine.ts';
 import {
@@ -3385,6 +3388,11 @@ export class Realm {
   #realmIndexUpdater: RealmIndexUpdater;
   #realmIndexQueryEngine: RealmIndexQueryEngine;
   #policyCache: RealmPolicyCache;
+  // The realm's lowered rules, and the definition generation they were read
+  // at. Read again when a definition may have changed.
+  #latticeRules:
+    | { generation: number | undefined; rules: Promise<LoweredRealmRules> }
+    | undefined;
   #policyTypeKey: string | undefined;
   #automationTypeKey: string | undefined;
   #operationCore: OperationCore | undefined;
@@ -21081,7 +21089,22 @@ export class Realm {
         transientRenderError: row.diagnostics?.transientRenderError ?? null,
       },
     }));
-    let data = [...renderingFindings, ...doc.data];
+    // A rule the realm's card types declare that Lattice refused. The field it
+    // names is never filled, so its reason belongs beside the other reasons
+    // an index is not what its author meant.
+    let refusedRules = (await this.latticeRules())?.refused ?? [];
+    let ruleFindings = refusedRules.map((refused) => ({
+      type: 'rule-refused',
+      id: `rule::${refused.id}`,
+      attributes: {
+        url: refused.ownerType,
+        entryType: 'rule',
+        field: refused.field,
+        code: refused.code,
+        message: refused.message,
+      },
+    }));
+    let data = [...renderingFindings, ...ruleFindings, ...doc.data];
     let body = {
       data,
       meta: {
@@ -22165,6 +22188,47 @@ export class Realm {
   // and this is once per batch.
   async getRealmConfig(): Promise<Record<string, JsonValue>> {
     return structuredClone((await this.#parsedRealmInfo()).config);
+  }
+
+  // Whether this realm's `realm.json` turns Lattice on. Every Lattice entry
+  // point asks first, so a realm without the setting does what it always did.
+  async latticeEnabled(): Promise<boolean> {
+    return latticeEnabled((await this.#parsedRealmInfo()).config);
+  }
+
+  // The rules this realm's card types declare, lowered, with the ones that
+  // were refused and why. Undefined when Lattice is off for the realm. Kept
+  // until a definition may have changed. A lookup that offers no generation
+  // gives no such promise, so the rules are read afresh each time.
+  async latticeRules(): Promise<LoweredRealmRules | undefined> {
+    if (!(await this.latticeEnabled())) {
+      return undefined;
+    }
+    let generation = this.#definitionLookup.definitionGeneration?.();
+    let held = this.#latticeRules;
+    if (held && generation !== undefined && held.generation === generation) {
+      return await held.rules;
+    }
+    let rules = loadRealmRules({
+      realmURL: this.url,
+      dbAdapter: this.#dbAdapter,
+      lookupDefinition: async (ref) => {
+        try {
+          return await this.#definitionLookup.lookupDefinition(
+            ref as ResolvedCodeRef,
+          );
+        } catch {
+          return undefined;
+        }
+      },
+    });
+    this.#latticeRules = { generation, rules };
+    rules.catch(() => {
+      if (this.#latticeRules?.rules === rules) {
+        this.#latticeRules = undefined;
+      }
+    });
+    return await rules;
   }
 
   // The card the realm's `realm.json` names as its policy, or undefined for a

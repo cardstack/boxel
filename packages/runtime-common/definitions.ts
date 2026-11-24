@@ -8,6 +8,7 @@ import {
   type CodeRef,
 } from './index.ts';
 import type { OperationDefinition } from './card-operations/types.ts';
+import type { CapturedRules } from './lattice/capture.ts';
 import type { SerializerName } from './serializers/index.ts';
 import type { FieldType, Searchable } from '@cardstack/base/card-api';
 import type { BaseDef } from '@cardstack/base/card-api';
@@ -79,6 +80,11 @@ export interface Definition {
   // Omitted when the type declares no operations, which keeps the entry for
   // every other type unchanged.
   operations?: { [operationName: string]: OperationDefinition };
+  // The type's `static latticeRules`, copied as plain data when the module's
+  // definitions are built, or a sentence saying why it could not be copied.
+  // The realm server lowers it (`lattice/rules.ts`). Omitted when the type
+  // declares none, which keeps the entry for every other type unchanged.
+  latticeRules?: CapturedRules;
 }
 
 // Stable JSON serialization for content-keyed interning. Keys sorted at

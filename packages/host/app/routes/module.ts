@@ -47,12 +47,12 @@ import {
 // `@cardstack/bxl`, and the barrel deliberately carries only the lowered
 // shapes so no other package type-checks bxl's sources.
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
-
 import {
   serializableError,
   isCardErrorJSONAPI,
   type SerializedError,
 } from '@cardstack/runtime-common/error';
+import { captureRuleDeclarations } from '@cardstack/runtime-common/lattice/capture';
 
 import { makeDefinitionLookup } from '../lib/definition-lookup.ts';
 
@@ -594,6 +594,15 @@ async function makeDefinition(
     );
     if (operations) {
       definition.operations = operations;
+    }
+    // A class's `static latticeRules`, copied as data. The realm server lowers
+    // it. A subclass that declares none carries its parent's, as it carries
+    // its parent's fields.
+    let latticeRules = captureRuleDeclarations(
+      (def as unknown as { latticeRules?: unknown }).latticeRules,
+    );
+    if (latticeRules !== undefined) {
+      definition.latticeRules = latticeRules;
     }
     // A card and a file each have a URL and an ancestry a consumer can filter
     // on, so both record theirs. A field def has neither and records none.
