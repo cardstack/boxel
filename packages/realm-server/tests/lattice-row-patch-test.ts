@@ -325,22 +325,31 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(indexed.search_doc.title, 'Written');
     assert.strictEqual(indexed.pristine_doc.attributes.title, 'Written');
     assert.ok(indexed.generation > patched.generation, 'the pass committed');
+    // The second save's own pass follows the held one: with Lattice on a
+    // write is never settled by a pass that may have read the card before it.
+    let after = titles().slice(seenBefore - 1);
     assert.deepEqual(
-      titles().slice(seenBefore - 1),
+      after.slice(0, 2),
       ['Old', 'Written'],
-      'the pass that staged the old content visited the card once more, and no other pass did',
+      'the pass that staged the old content visited the card once more',
     );
-    let [job] = (await stack.dbAdapter.execute(
+    assert.true(
+      after.slice(2).every((title) => title === 'Written'),
+      'and no later visit read the old content',
+    );
+    let revisited = (await stack.dbAdapter.execute(
       `SELECT (result -> 'phaseTimings' ->> 'revisitCount')::int AS revisits,
               (result -> 'phaseTimings' ->> 'validationRounds')::int AS rounds
          FROM jobs
         WHERE job_type = 'incremental-index' AND status = 'resolved'
-          AND (result ->> 'generation')::int = $1`,
-      { bind: [indexed.generation] },
+          AND args ->> 'realmURL' = $1
+          AND (result ->> 'generation')::int > $2
+          AND (result -> 'phaseTimings' ->> 'revisitCount')::int > 0`,
+      { bind: [stack.realmURL, patched.generation] },
     )) as { revisits: number; rounds: number }[];
     assert.deepEqual(
-      job,
-      { revisits: 1, rounds: 1 },
+      revisited,
+      [{ revisits: 1, rounds: 1 }],
       'its commit found the patch as a peer commit and re-visited',
     );
   });

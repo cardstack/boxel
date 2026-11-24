@@ -21,6 +21,7 @@ import {
   bounded,
   field,
   open,
+  row,
   save,
   setupStack,
   shut,
@@ -895,6 +896,45 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.deepEqual((await compare(stack, runner)).wrong, []);
   });
 
+  test('a new card moved while its first pass is running, after that pass has read it, is counted where it moved to', async function (assert) {
+    let before = {
+      b: (await value('Team/b', 'players')) as number,
+      c: (await value('Team/c', 'players')) as number,
+    };
+    let url = `${stack.realmURL}Player/110.json`;
+    // The new card's pass reads the file and is then held.
+    shut(stack);
+    stack.hold.only = url;
+    await atomic(stack, [
+      {
+        op: 'add',
+        href: 'Player/110.json',
+        data: playerDoc({ name: 'Mover', team: 'b', points: 5, active: true }),
+      },
+    ]);
+    await until('the first pass to read the new card', async () =>
+      stack.hold.seen.some((seen) => seen.url === url),
+    );
+    // The move is written while that pass holds what it read.
+    await player(110, { team: 'c' });
+    await open(stack);
+    assert.strictEqual(
+      (await row(stack, 'Player/110')).search_doc.team,
+      'c',
+      'the index row holds the move',
+    );
+    assert.strictEqual(await value('Team/b', 'players'), before.b);
+    assert.strictEqual(await value('Team/c', 'players'), before.c + 1);
+    for (let team of ['Team/b', 'Team/c']) {
+      for (let name of ['players', 'activePoints', 'top', 'summary']) {
+        await right(assert, team, name);
+      }
+    }
+    await remove(stack, 'Player/110');
+    await open(stack);
+    assert.deepEqual((await compare(stack, runner)).wrong, []);
+  });
+
   test('a new owner gets its watches when its pass lands, a moved key is followed, and a deleted owner loses them', async function (assert) {
     await atomic(stack, [
       {
@@ -1293,8 +1333,11 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     let counters = lattice.refresher!.counters;
     let queriesBefore = counters.queries;
 
-    // A fixed seed, so a failure can be run again.
-    let seed = 20261123;
+    // The seed is printed, and `LATTICE_ORACLE_SEED` sets it, so a failing
+    // run can be run again.
+    let seed = Number(process.env.LATTICE_ORACLE_SEED ?? 20261123);
+    let firstSeed = seed;
+    console.log(`# LATTICE refresh oracle seed ${firstSeed}`);
     let random = () => {
       seed = (seed + 0x6d2b79f5) | 0;
       let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
@@ -1377,7 +1420,11 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
         await open(stack);
         let result = await compare(stack, runner);
         checks++;
-        assert.deepEqual(result.wrong, [], `after ${step + 1} steps`);
+        assert.deepEqual(
+          result.wrong,
+          [],
+          `after ${step + 1} steps (seed ${firstSeed})`,
+        );
       }
     }
 
@@ -1413,7 +1460,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     assert.deepEqual(all.pending, [], 'nothing is left due');
     assert.strictEqual((await lattice.status()).errored, 0);
 
-    let line = `# LATTICE refresh oracle: ${STEPS} steps ${JSON.stringify(counts)}; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${counters.queries - queriesBefore} refresh queries, ${counters.stored} values stored in ${counters.valueCommits} commits; left asleep ${counters.byInterest} by interest, ${counters.byThreshold} by threshold, woken ${counters.woken}; median ${median(toCurrent).toFixed(1)} ms from a save's answer to its at-once owners being current (${toCurrent.length} saves, max ${Math.max(...toCurrent).toFixed(1)} ms)`;
+    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${counters.queries - queriesBefore} refresh queries, ${counters.stored} values stored in ${counters.valueCommits} commits; left asleep ${counters.byInterest} by interest, ${counters.byThreshold} by threshold, woken ${counters.woken}; median ${median(toCurrent).toFixed(1)} ms from a save's answer to its at-once owners being current (${toCurrent.length} saves, max ${Math.max(...toCurrent).toFixed(1)} ms)`;
     console.log(line);
     assert.ok(true, line);
   });

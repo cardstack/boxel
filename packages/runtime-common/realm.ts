@@ -4995,6 +4995,8 @@ export class Realm {
       modulesWithoutSchemaChange?: string[];
       // See `IncrementalIndexOptions.runIndexing`.
       runIndexing?: RunIndexing | null;
+      // See `IncrementalIndexOptions.readsOwnWrite`.
+      readsOwnWrite?: boolean;
       onSettled?: (
         invalidations: string[],
         meta: IncrementalIndexMeta,
@@ -5025,6 +5027,7 @@ export class Realm {
         ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
         : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
+      ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
       onInvalidation: async (invalidatedURLs: URL[], meta) => {
         await this.clearRealmIndexCachesAndBroadcast();
         await this.touchSourceRealmUpdatedAt();
@@ -6927,18 +6930,28 @@ export class Realm {
     // its card, whichever pass runs first and whether or not the queue merged
     // the two.
     options?.onDurable?.();
+    // Fulfilled when this write's own index pass has landed or failed. A
+    // change Lattice holds for the pass waits for this, not for whichever
+    // passes happen to be in flight.
+    let latticePass: Deferred<void> | undefined;
     if (latticeCapture) {
       let written = latticeCapture.cards(results);
       if (written.length > 0) {
+        latticePass = new Deferred<void>();
         // Not awaited: the write has what it asked for, and this never delays
         // its answer. `latticeSettled()` waits for it.
-        void this.lattice.start(written, {
-          clientRequestId,
-          ...(clientAuthored ? { clientAuthored } : {}),
-          realmEvents: broadcastRealmEvents,
-        });
+        void this.lattice.start(
+          written,
+          {
+            clientRequestId,
+            ...(clientAuthored ? { clientAuthored } : {}),
+            realmEvents: broadcastRealmEvents,
+          },
+          latticePass.promise,
+        );
       }
     }
+    let latticePassLanded = () => latticePass?.fulfill();
     if (policyShareAudit) {
       await this.#notifyPolicyShareAudit(
         policyShareAudit,
@@ -6998,6 +7011,7 @@ export class Realm {
           // that ran before it.
           stageCursor?.mark('invalidate');
         })();
+        void landing.then(latticePassLanded, latticePassLanded);
         let budget = options?.indexWaitBudgetMs;
         if (budget === undefined || (await landsWithin(landing, budget))) {
           await landing;
@@ -7058,6 +7072,10 @@ export class Realm {
             ...(clientAuthored ? { clientAuthored } : {}),
             broadcastRealmEvents,
             initiatedBy: initiatingUser,
+            // With Lattice on, the write's held changes are matched against
+            // the index once this pass lands, so it cannot be settled by a
+            // pass that read the file before these bytes did.
+            ...(latticePass ? { readsOwnWrite: true } : {}),
             ...(carried.length ? { carriedPrerenderHtmlChanges: carried } : {}),
             modulesWithoutSchemaChange: [...modulesWithoutSchemaChange],
             runIndexing: carriedRunIndexing,
@@ -7091,13 +7109,18 @@ export class Realm {
               );
             },
           },
-        );
+        ).catch((error: unknown) => {
+          // Nothing was queued, so no pass is coming for Lattice to wait for.
+          latticePassLanded();
+          throw error;
+        });
         // The durable queue insert is all of the indexing this path waits
         // for; the worker, the invalidation and the broadcast run after the
         // caller has its answer, so they are nobody's latency and this write
         // reports no wait for them.
         stageCursor?.mark('enqueue');
         answeredAhead = true;
+        void settled.then(latticePassLanded, latticePassLanded);
         settled.catch((err: unknown) => {
           // Covers worker job rejection AND post-worker realm-side work
           // (onInvalidation / handleExecutableInvalidations / broadcast).
@@ -7109,6 +7132,7 @@ export class Realm {
         });
       }
     } else {
+      latticePassLanded();
       // Nothing changed on disk: every file's content was already what the
       // caller staged.
       //

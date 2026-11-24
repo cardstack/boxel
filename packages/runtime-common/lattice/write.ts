@@ -438,8 +438,9 @@ export class Lattice {
   start(
     cards: WrittenCard[],
     write?: WriteContext,
+    indexed?: Promise<void>,
   ): Promise<WriteOutcome | undefined> {
-    let run = this.onWrite(cards, write).then(
+    let run = this.onWrite(cards, write, indexed).then(
       (outcome) => {
         this.observer?.(outcome);
         return outcome;
@@ -480,13 +481,17 @@ export class Lattice {
     }
   }
 
-  // Holds changes until the index passes now in flight have landed, then
-  // matches each against the index as it then is.
-  #park(parked: Parked[]): void {
+  // Holds changes until their write's own index pass has landed, then matches
+  // each against the index as it then is. `indexed` is that pass. The passes
+  // in flight are not enough to wait for: the write's own may not have been
+  // queued yet, and one already running may have read the card before the
+  // write. Without `indexed`, a caller that started no pass of its own gets
+  // the passes now in flight.
+  #park(parked: Parked[], indexed?: Promise<void>): void {
     if (parked.length === 0) {
       return;
     }
-    let landed = this.#host.indexing?.() ?? Promise.resolve();
+    let landed = indexed ?? this.#host.indexing?.() ?? Promise.resolve();
     let done = landed
       .then(
         () => undefined,
@@ -579,10 +584,12 @@ export class Lattice {
 
   // Puts the stored fields a write changed into its cards' index rows, as one
   // commit, then announces it. `write` is the request the cards came from,
-  // when there is one.
+  // when there is one, and `indexed` resolves when the write's own index
+  // pass has landed.
   async onWrite(
     cards: WrittenCard[],
     write?: WriteContext,
+    indexed?: Promise<void>,
   ): Promise<WriteOutcome> {
     let rules = await this.#rules();
     // What the rules read of a card, so the patch hands back the card as it
@@ -612,14 +619,16 @@ export class Lattice {
           ...card.changed.attributes,
           ...card.changed.relationships,
         ];
-        // The changed fields as the replaced document held them. The row is
-        // read back too, but a pass that landed first has already put the
-        // new values there.
+        // Every stored field as the replaced document held it, not only the
+        // changed ones: a filter can test a field the write left alone, and
+        // a card with no row yet has nowhere else to say what it held. The
+        // row is read back too, but a pass that landed first has already put
+        // the new values there.
         let before = card.before
           ? storedValues(
               await definitionOf(card.type),
               card.before,
-              card.changed,
+              changedFields(card.before, undefined),
               card.url.replace(/\.json$/, ''),
             ).searchDoc
           : {};
@@ -754,7 +763,7 @@ export class Lattice {
       facts,
       cards.filter((card) => card.kind === 'delete').map((card) => card.url),
     );
-    this.#park(parked);
+    this.#park(parked, indexed);
     return outcome;
   }
 }
