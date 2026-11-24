@@ -2,7 +2,7 @@ import { registerDestructor } from '@ember/destroyable';
 import type Owner from '@ember/owner';
 import { getOwner } from '@ember/owner';
 import type RouterService from '@ember/routing/router-service';
-import { debounce } from '@ember/runloop';
+import { debounce, join } from '@ember/runloop';
 import Service, { service } from '@ember/service';
 import { buildWaiter } from '@ember/test-waiters';
 import { isTesting } from '@embroider/macros';
@@ -3367,9 +3367,38 @@ export default class MatrixService extends Service {
   };
 
   private onTimeline = (e: MatrixEvent) => {
+    if (e.getType() === APP_BOXEL_REALM_EVENT_TYPE) {
+      this.relayRealmEventNow(e);
+      return;
+    }
     this.timelineQueue.push({ event: e });
     debounce(this, this.drainTimeline, 100);
   };
+
+  // A realm event is handled as it arrives, not on the timeline's debounce.
+  // The debounce waits for 100 ms of quiet, so that a burst of room events
+  // (a sync's backlog, a streamed message and its edits, a sent message and
+  // its echo) is decrypted and added to its room in one drain. A realm event
+  // is in none of that: it is sent in the clear to a room that is not an AI
+  // room, belongs to no room timeline the app shows, and each one is acted on
+  // by itself. And a write sends several within 100 ms of each other (the
+  // pass starting, the file changing, the rows it moved), each of which
+  // pushed the wait back for all of them, so a card reloaded 100 ms after the
+  // last event of the burst rather than when the event naming it came in.
+  //
+  // Realm events keep their order: for a room that is not an AI room
+  // `processDecryptedEvent` reaches the relay without awaiting anything. An
+  // event whose type cannot be read yet (an encrypted one) takes the queue.
+  private relayRealmEventNow(e: MatrixEvent) {
+    let waiterToken = timelineDrainWaiter.beginAsync();
+    join(() => {
+      this.processDecryptedEvent(this.buildEventForProcessing(e))
+        .catch((error) =>
+          console.error('could not handle a realm event', error),
+        )
+        .finally(() => timelineDrainWaiter.endAsync(waiterToken));
+    });
+  }
 
   // ai-bot streams in-flight response previews as `app.boxel.response-stream`
   // to-device messages (see AI_BOT_STREAMING_MODE=to-device). The raw client is
