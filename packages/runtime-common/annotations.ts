@@ -563,6 +563,64 @@ export function clearCardAnnotations(cardId: string): void {
   }
 }
 
+// Lets go of a card altogether: what is kept for it and its fields, and the
+// entry itself. For whatever holds the cards (the host's store) to call when
+// it lets go of one, so this map does not outlive the cards it is about.
+// Every reader of the card is told, so one still there reads again and finds
+// nothing.
+export function dropCardAnnotations(cardId: string): void {
+  let card = cards.get(cardId);
+  if (!card) {
+    return;
+  }
+  clearCardAnnotations(cardId);
+  cards.delete(cardId);
+  // A reader that found nothing consumed only these, and the entry it read
+  // them from is gone.
+  for (let subject of [card.self, ...card.fields.values()]) {
+    tracking?.write(subject.any);
+  }
+  tracking?.write(card.fold);
+}
+
+// Lets go of every card. For a store that is reset.
+export function dropAllAnnotations(): void {
+  for (let cardId of [...cards.keys()]) {
+    dropCardAnnotations(cardId);
+  }
+}
+
+// How many cards anything is kept for.
+export function annotatedCards(): number {
+  return cards.size;
+}
+
+// Moves what is kept under one id to another, for a card whose id changed:
+// one saved for the first time, known until then by its local id. What the
+// new id already holds of a kind stays, since it is newer (the saved
+// document's own). The old id is let go of.
+export function carryCardAnnotations(fromId: string, toId: string): void {
+  let from = cards.get(fromId);
+  if (!from || fromId === toId) {
+    return;
+  }
+  let carry = (field: string | undefined, subject: Subject) => {
+    for (let [name, payload] of subject.kinds) {
+      let target = subjectOf(toId, field);
+      if (!target.kinds.has(name)) {
+        let was = target.kinds.size;
+        target.kinds.set(name, payload);
+        changed(toId, field, target, name, was);
+      }
+    }
+  };
+  carry(undefined, from.self);
+  for (let [field, subject] of from.fields) {
+    carry(field, subject);
+  }
+  dropCardAnnotations(fromId);
+}
+
 // What a card resource carries in `meta.annotations`: the payload of each
 // kind the realm server writes, for the card and for each field. What is
 // empty is left out.

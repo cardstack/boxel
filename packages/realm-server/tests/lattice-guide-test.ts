@@ -2,7 +2,11 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import {
-  clearCardAnnotations,
+  annotatedCards,
+  annotationsFor,
+  carryCardAnnotations,
+  dropAllAnnotations,
+  dropCardAnnotations,
   derivedContextFor,
   derivedGuideEntries,
   installAnnotationTracking,
@@ -18,6 +22,7 @@ import {
 
 module(basename(import.meta.filename), function (hooks) {
   let card = 'https://example.test/realm/List/1';
+  let local = 'local-id-1';
   let reads = new Set<object>();
   let writes = new Set<object>();
   hooks.before(function () {
@@ -27,12 +32,14 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
   hooks.beforeEach(function () {
-    clearCardAnnotations(card);
+    dropCardAnnotations(card);
+    dropCardAnnotations(local);
     reads.clear();
     writes.clear();
   });
   hooks.after(function () {
-    clearCardAnnotations(card);
+    dropCardAnnotations(card);
+    dropCardAnnotations(local);
     installAnnotationTracking({ read() {}, write() {} });
   });
   // Whether something written since the last read was read by it.
@@ -145,6 +152,80 @@ module(basename(import.meta.filename), function (hooks) {
         fields: { total: { derived: { pending: true, lag: 'immediate' } } },
       });
       assert.true(rerun());
+    });
+  });
+
+  module('how long annotations are kept', function () {
+    test('a card that is let go of takes its entry with it, and a reader is told', function (assert) {
+      let before = annotatedCards();
+      loadDocumentAnnotations(card, {
+        fields: { total: { derived: { pending: true, lag: '5s' } } },
+      });
+      assert.strictEqual(annotatedCards(), before + 1);
+      reads.clear();
+      writes.clear();
+      assert.true(annotationsFor(card, 'total').derived!.pending);
+      dropCardAnnotations(card);
+      assert.strictEqual(annotatedCards(), before, 'nothing is kept');
+      assert.true(rerun(), 'the reader runs again');
+      assert.strictEqual(annotationsFor(card, 'total').derived, undefined);
+      assert.deepEqual(derivedContextFor(card), {});
+      dropCardAnnotations(card);
+    });
+
+    test('a reader that found nothing is told when the card is let go of, and reads what comes after', function (assert) {
+      reads.clear();
+      writes.clear();
+      assert.strictEqual(annotationsFor(card, 'total').derived, undefined);
+      dropCardAnnotations(card);
+      assert.true(rerun());
+      reads.clear();
+      writes.clear();
+      assert.strictEqual(annotationsFor(card, 'total').derived, undefined);
+      setAnnotation(card, 'total', 'derived', { pending: true, lag: '5s' });
+      assert.true(rerun());
+    });
+
+    test('a card saved for the first time keeps what was kept under its local id', function (assert) {
+      let before = annotatedCards();
+      setAnnotation(local, 'title', 'changes', {
+        id: 'c1',
+        at: 1,
+        origin: 'local',
+      });
+      setAnnotation(local, 'total', 'derived', { pending: true, lag: '5s' });
+      // The saved document has already said how one field stands.
+      setAnnotation(card, 'total', 'derived', {
+        pending: false,
+        lag: '5s',
+      });
+      reads.clear();
+      writes.clear();
+      assert.deepEqual(annotationsFor(card, 'title').changes, []);
+      carryCardAnnotations(local, card);
+      assert.true(rerun(), 'a reader of the saved card runs again');
+      assert.deepEqual(
+        annotationsFor(card, 'title').changes.map((c) => c.id),
+        ['c1'],
+      );
+      assert.false(
+        annotationsFor(card, 'total').derived!.pending,
+        'what the saved card already holds stays',
+      );
+      assert.deepEqual(annotationsFor(local, 'title').changes, []);
+      dropCardAnnotations(local);
+      assert.strictEqual(annotatedCards(), before + 1, 'the local id is gone');
+      // Carrying again, or from an id nothing is kept for, does nothing.
+      carryCardAnnotations(local, card);
+      carryCardAnnotations(card, card);
+      assert.strictEqual(annotationsFor(card, 'title').changes.length, 1);
+    });
+
+    test('letting go of every card leaves nothing', function (assert) {
+      setAnnotation(card, 'total', 'derived', { pending: true, lag: '5s' });
+      setAnnotation(local, 'total', 'derived', { pending: true, lag: '5s' });
+      dropAllAnnotations();
+      assert.strictEqual(annotatedCards(), 0);
     });
   });
 
