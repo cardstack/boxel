@@ -11,8 +11,8 @@
 // Only an expression the server can be sure to compute as a render would is
 // planned here: one on a plain string, number or boolean field, that names
 // each field it reads, where each of those is a stored plain field, a derived
-// plain field, or another planned expression. Any other computed is left to
-// the render, as it always was.
+// field of any shape, or another planned expression. Any other computed is
+// left to the render, as it always was.
 //
 // This file has no evaluator in it. The process that can run one installs it
 // (transform.ts), and without one nothing is planned.
@@ -117,11 +117,16 @@ export function expressionPlan(
       return true;
     }
     let field = fieldOf(name);
-    if (!field || !plainContains(field)) {
+    if (!field) {
       return false;
     }
+    // A derived field is kept as plain data whatever its shape, so an
+    // expression may read into a compound one (`.figures.net`).
     let derived = derivedDeclarationOf(field);
-    return derived ? !isInvalidDerived(derived) : !field.isComputed;
+    if (derived) {
+      return !isInvalidDerived(derived);
+    }
+    return plainContains(field) !== undefined && !field.isComputed;
   };
   for (let dropped = true; dropped; ) {
     dropped = false;
@@ -168,6 +173,59 @@ export function expressionsReading(
     }
   }
   return reading;
+}
+
+// The computeds of a type that only a render gives a value, and whose value
+// may move when the named fields do: a plain function, whose reads nothing
+// records, an expression whose reads cannot be listed, and an expression
+// outside the plan that reads one of the fields, a planned expression that
+// reads one, or another computed listed here.
+export function computedsLeftToRender(
+  definition: Definition | undefined,
+  plan: PlannedExpression[],
+  inspect: InspectExpression | undefined,
+  changed: Iterable<string>,
+): string[] {
+  if (!definition) {
+    return [];
+  }
+  let planned = new Set(plan.map(({ field }) => field));
+  let moved = new Set([
+    ...changed,
+    ...expressionsReading(plan, changed).map(({ field }) => field),
+  ]);
+  let left = new Set<string>();
+  let candidates: { name: string; reads: string[] | undefined }[] = [];
+  for (let [name, id] of Object.entries(definition.fields)) {
+    let field = definition.fieldDefs[id];
+    if (
+      !field?.isComputed ||
+      planned.has(name) ||
+      derivedDeclarationOf(field)
+    ) {
+      continue;
+    }
+    let recorded = field.computeVia;
+    candidates.push({
+      name,
+      reads: isExpressionDefinition(recorded)
+        ? inspect?.(recorded.compiled)?.reads
+        : undefined,
+    });
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (let { name, reads } of candidates) {
+      if (
+        !left.has(name) &&
+        (!reads || reads.some((read) => moved.has(read) || left.has(read)))
+      ) {
+        left.add(name);
+        grew = true;
+      }
+    }
+  }
+  return [...left].sort();
 }
 
 // The derived fields of the card that the plan reads, straight or through

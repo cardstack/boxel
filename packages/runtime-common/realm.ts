@@ -22578,6 +22578,7 @@ export class Realm {
           ownerUrls,
           generation,
         }),
+      indexAgain: (ownerUrls) => this.#latticeIndexAgain(ownerUrls),
       announce: ({ urls, generation, types, write }) => {
         // Spelled as a pass spells the cards it invalidated.
         let invalidations = urls.map((url) => url.replace(/\.json$/, ''));
@@ -22610,6 +22611,50 @@ export class Realm {
       await Promise.all([...this.#latticeLandings]);
     }
     await this.#lattice?.settled();
+  }
+
+  // Indexes owners again whose derived values changed and whose type has a
+  // computed only a render gives a value. One pass runs at a time: owners
+  // asked for while it runs wait for the next, each once, so a burst of
+  // refreshes of one card is one more pass of it. The pass is nobody's
+  // write, so no read waits for it, and Lattice is not told of its landing:
+  // the stored fields it read are the ones Lattice already matched.
+  #latticeIndexAgain(ownerUrls: string[]): void {
+    for (let url of ownerUrls) {
+      this.#latticeIndexWaiting.add(url);
+    }
+    if (this.#latticeIndexingAgain || this.#latticeIndexWaiting.size === 0) {
+      return;
+    }
+    let running = (async () => {
+      while (this.#latticeIndexWaiting.size > 0) {
+        let urls = [...this.#latticeIndexWaiting];
+        this.#latticeIndexWaiting.clear();
+        try {
+          let { invalidations, generation, invalidatedTypes, sharedPass } =
+            await this.updateIndexAndCollectInvalidations(
+              urls.map((url) => ({
+                url: new URL(url),
+                operation: 'update' as const,
+              })),
+              { latticeHandled: true, latticeRowsRight: Promise.resolve(true) },
+            );
+          this.broadcastIncrementalInvalidationEvent(invalidations, {
+            generation,
+            invalidatedTypes,
+            passes: [sharedPass],
+          });
+        } catch (error) {
+          this.#log.error(
+            `Lattice could not index again ${urls.length} card(s) of ${this.url} whose derived values changed: ${stringifyErrorForLog(error)}`,
+          );
+        }
+      }
+    })();
+    this.#latticeIndexingAgain = running;
+    void running.finally(() => {
+      this.#latticeIndexingAgain = undefined;
+    });
   }
 
   // Tells Lattice the index moved without a write handing it the cards: the
@@ -22694,6 +22739,7 @@ export class Realm {
     this.#latticeRegistry = undefined;
     this.#lattice?.stop();
     this.#lattice = undefined;
+    this.#latticeIndexWaiting.clear();
   }
 
   // The card the realm's `realm.json` names as its policy, or undefined for a

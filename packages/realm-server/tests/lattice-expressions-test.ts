@@ -62,6 +62,14 @@ const COMPUTEDS: Record<string, Record<string, () => unknown>> = {
   List: {
     doubled: expression('.sum * 2'),
   },
+  Shelf: {
+    // Reads into a derived compound field.
+    best: expression('.summary.best'),
+    // A plain function over a derived field: only a render gives its value.
+    shout: function (this: any) {
+      return `${this.count ?? 0}!`;
+    },
+  },
 };
 
 function computedBy(
@@ -133,6 +141,35 @@ function world(realmURL: string): World {
       secrets: derived(number, ofList(['secret'], 'length')),
       widths: derived(number, ofList(['width'], 'map(.width) | add')),
     }),
+    // What a field holding an object is declared as.
+    Compound: {
+      type: 'field-def',
+      codeRef: { module: rri(cards), name: 'Compound' },
+      displayName: 'Compound',
+      fields: {},
+      fieldDefs: {},
+    } as Definition,
+    Shelf: define('Shelf', {
+      key: string(),
+      count: derived(number, {
+        query: { type: 'Item', filter: { eq: { list: '$this.key' } } },
+        lag: 0,
+      }),
+      summary: {
+        ...field(cards, {
+          isPrimitive: false,
+          type: 'contains',
+          fieldOrCard: { module: rri(cards), name: 'Compound' },
+        } as any),
+        isComputed: true,
+        computeVia: captureDerivedDeclaration(
+          ofList(['total'], '{ count: length, best: (map(.total) | max) }'),
+          () => undefined,
+        ),
+      },
+      best: computedBy(COMPUTEDS.Shelf.best, number),
+      shout: computedBy(COMPUTEDS.Shelf.shout, string),
+    }),
     Board: define('Board', {
       key: string(),
       // Reads an expression that reads a derived field.
@@ -160,6 +197,7 @@ function world(realmURL: string): World {
       'Board/x.json': card('Board', { key: 'x' }),
       'List/a.json': card('List', { key: 'a', board: 'x' }),
       'List/b.json': card('List', { key: 'b', board: 'x' }),
+      'Shelf/b.json': card('Shelf', { key: 'b' }),
       'Item/a1.json': card('Item', {
         name: 'Nut',
         list: 'a',
@@ -303,6 +341,8 @@ module(basename(import.meta.filename), function () {
         `${key('Board')}.grand`,
         `${key('List')}.large`,
         `${key('List')}.sum`,
+        `${key('Shelf')}.count`,
+        `${key('Shelf')}.summary`,
       ]);
       assert.deepEqual(
         refused.map((r) => [r.field, r.code]),
@@ -329,7 +369,7 @@ module(basename(import.meta.filename), function () {
       let { refused } = lowerRealmRules(types, { checkTransform, ownerReads });
       assert.deepEqual(
         refused.map((r) => r.field),
-        ['grand', 'large', 'secrets', 'sum', 'widths'],
+        ['grand', 'large', 'secrets', 'sum', 'widths', 'summary'],
       );
     });
 
@@ -509,6 +549,113 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(rendered('List', { sum: 21 }).doubled, 42);
       await open(stack);
       assert.strictEqual((await doc('List/b')).doubled, 42);
+    });
+
+    test('an expression that reads into a derived compound field is planned, and stored in the commit that stores the field', async function (assert) {
+      assert.deepEqual(
+        expressionPlan(world(realmURL).byName.Shelf, inspectExpression).map(
+          (p) => [p.field, p.reads],
+        ),
+        [['best', ['summary']]],
+        'the expression is one the server computes',
+      );
+      await open(stack);
+      await item('b1', { price: 7, qty: 1 });
+      await open(stack);
+      shut(stack);
+      await item('b1', { qty: 5 });
+      await settle();
+      let shelf = await row(stack, 'Shelf/b');
+      assert.strictEqual(
+        shelf.search_doc.summary.best,
+        35,
+        'the derived field holds the new figure, with every pass held',
+      );
+      assert.strictEqual(
+        shelf.search_doc.best,
+        35,
+        'and so does the expression that reads into it',
+      );
+      assert.strictEqual(shelf.pristine_doc.attributes.best, 35);
+      await open(stack);
+      assert.strictEqual((await doc('Shelf/b')).best, 35);
+    });
+
+    test('a card with a computed only a render gives is indexed again when a derived field it may read is stored, once for a burst', async function (assert) {
+      await open(stack);
+      let shelf = `${realmURL}Shelf/b.json`;
+      let again = async () => {
+        // The pass is asked for as the values are stored, and not waited for.
+        let end = Date.now() + 10_000;
+        while (
+          (await doc('Shelf/b')).shout !== `${(await doc('Shelf/b')).count}!`
+        ) {
+          if (Date.now() > end) {
+            throw new Error('the shelf was not indexed again');
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        await open(stack);
+      };
+      let post = (name: string) =>
+        bounded(
+          stack.realm.handle(
+            new Request(realmURL, {
+              method: 'POST',
+              headers: {
+                Accept: 'application/vnd.card+json',
+                'Content-Type': 'application/vnd.card+json',
+                'x-boxel-skip-index-wait': 'true',
+              },
+              body: JSON.stringify({
+                data: {
+                  type: 'card',
+                  attributes: { name, list: 'b', price: 1, qty: 1 },
+                  meta: {
+                    adoptsFrom: { module: `${realmURL}cards`, name: 'Item' },
+                  },
+                },
+              }),
+            }),
+          ),
+          'the POST to answer',
+        );
+      let was = (await doc('Shelf/b')).count as number;
+      await post('One');
+      await settle();
+      await again();
+      let found = await doc('Shelf/b');
+      assert.strictEqual(found.count, was + 1, 'the count moved');
+      assert.strictEqual(
+        found.shout,
+        `${was + 1}!`,
+        'and the function that reads it was computed again by a render',
+      );
+
+      // A burst: the first pass is held while four more values are stored.
+      stack.hold.rendered = [];
+      stack.hold.only = shelf;
+      shut(stack);
+      for (let n = 0; n < 5; n++) {
+        await post(`Burst ${n}`);
+        await settle();
+      }
+      let held = stack.hold.rendered.filter((r) => r.url === shelf).length;
+      await open(stack);
+      await again();
+      let visits = stack.hold.rendered.filter((r) => r.url === shelf);
+      stack.hold.rendered = undefined;
+      assert.strictEqual(
+        (await doc('Shelf/b')).shout,
+        `${was + 6}!`,
+        'the last value of the burst is the one rendered',
+      );
+      let passes = visits.filter((v) => v.visitType === 'index').length;
+      assert.strictEqual(held, 1, 'one pass of the shelf began and was held');
+      assert.true(
+        passes <= 2,
+        `five stored values indexed the shelf ${passes} times: the pass that was running and one more`,
+      );
     });
 
     test('a new card is given its expressions with its row', async function (assert) {

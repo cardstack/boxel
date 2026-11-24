@@ -21,6 +21,7 @@ import type { CardResource } from '../resource-types.ts';
 import { same, type Doc } from './kernel.ts';
 import { plainTypeOf } from './plain-fields.ts';
 import {
+  computedsLeftToRender,
   derivedFieldsRead,
   expressionPlan,
   expressionValues,
@@ -334,6 +335,11 @@ export interface LatticeHost {
   // Asks for these owners' HTML to be rendered again, after the commit at
   // `generation` gave their rows new values.
   renderAgain?(ownerUrls: string[], generation: number): Promise<void>;
+  // Asks for these owners to be indexed again: a computed of theirs that
+  // only a render gives a value may read a derived field whose kept value
+  // just changed. The pass renders their HTML too. Not waited for, and a
+  // card asked for many times while a pass is running is indexed once more.
+  indexAgain?(ownerUrls: string[]): void;
   // Tells the realm's subscribers which cards' index rows a commit changed,
   // with the event an index pass sends, so an open browser reloads them.
   announce(change: Announcement): void;
@@ -977,11 +983,15 @@ export class Lattice {
   async #expressionsOver(
     run: Run,
     stored: { ownerUrl: string; field: string; value: unknown }[],
+    // Filled with the owners that have a computed only a render gives a
+    // value and that may read one of the fields stored.
+    leftToRender?: Set<string>,
   ): Promise<Map<string, Record<string, unknown>>> {
     let found = new Map<string, Record<string, unknown>>();
-    if (stored.length === 0 || !ruleTransforms()?.runExpressions) {
+    if (stored.length === 0) {
       return found;
     }
+    let runs = Boolean(ruleTransforms()?.runExpressions);
     let byOwner = new Map<string, Record<string, unknown>>();
     for (let value of stored) {
       let fields = byOwner.get(value.ownerUrl) ?? {};
@@ -1007,10 +1017,19 @@ export class Lattice {
             .catch(() => undefined);
           definitions.set(type, held);
         }
-        let plan = expressionsReading(
-          this.#plan(await held),
-          Object.keys(fields),
-        );
+        let definition = await held;
+        let whole = this.#plan(definition);
+        if (
+          computedsLeftToRender(
+            definition,
+            whole,
+            runs ? ruleTransforms()!.inspectExpression : undefined,
+            Object.keys(fields),
+          ).length > 0
+        ) {
+          leftToRender?.add(ownerUrl);
+        }
+        let plan = expressionsReading(whole, Object.keys(fields));
         if (plan.length === 0) {
           return;
         }
@@ -1046,10 +1065,12 @@ export class Lattice {
   }> {
     let stored: FilledValue[] = [];
     let expressions = new Map<string, Record<string, unknown>>();
+    let leftToRender = new Set<string>();
     let result = await this.#host.patchRows([], {
       prepare: async (run) => {
         stored = await storeValues(run, this.#host.realmURL, values);
-        expressions = await this.#expressionsOver(run, stored);
+        leftToRender.clear();
+        expressions = await this.#expressionsOver(run, stored, leftToRender);
         let byOwner = new Map<string, Record<string, unknown>>();
         for (let value of stored) {
           let fields = byOwner.get(value.ownerUrl) ?? {};
@@ -1075,6 +1096,16 @@ export class Lattice {
       let changed = result.rows
         .filter((row) => row.outcome === 'patched')
         .map((row) => row.url);
+      // An owner with a computed only a render gives a value is indexed
+      // again, which renders its HTML as well. Where that cannot be asked
+      // for, its HTML is rendered as every other owner's is.
+      let again = this.#host.indexAgain
+        ? changed.filter((url) => leftToRender.has(url))
+        : [];
+      if (again.length > 0) {
+        this.#host.indexAgain!(again);
+        changed = changed.filter((url) => !leftToRender.has(url));
+      }
       // A render that cannot be asked for is not a failed refresh: the sweep
       // for stale HTML finds the owner later.
       await this.#host
