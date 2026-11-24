@@ -10,7 +10,6 @@ import {
   type Definition,
   type DefinitionLookup,
   type FieldDefinition,
-  type Prerenderer,
   type Realm,
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
@@ -23,6 +22,7 @@ import {
   type RuleType,
 } from '@cardstack/runtime-common/lattice/rules';
 import { createRealm, realmConfigCardJSON, setupDB } from './helpers/index.ts';
+import { standInPrerenderer } from './helpers/lattice-stack.ts';
 
 // Lowering works from stored definitions alone, so these tests build the
 // definitions by hand and need no realm, database or render.
@@ -314,10 +314,11 @@ module(basename(import.meta.filename), function () {
     });
   });
 
-  // The realm's own leg: the flag in `realm.json`, definitions read from the
-  // `modules` table as the module route stored them, and refusals answered by
-  // `_indexing-errors`. The definitions are written to the table directly and
-  // nothing is rendered, so the host's capture is not what is under test here.
+  // The realm's own leg: the flag in `realm.json`, the rule-declaring types
+  // found from the types the index lists, their definitions asked of the
+  // lookup, and refusals answered by `_indexing-errors`. No definition is
+  // cached anywhere and nothing is rendered, so the host's capture is not
+  // what is under test here.
   for (let enabled of [true, false]) {
     module(
       `Lattice rules: a realm with the flag ${enabled ? 'on' : 'off'}`,
@@ -328,30 +329,39 @@ module(basename(import.meta.filename), function () {
         let dbAdapter: DBAdapter;
         let lookups: string[] = [];
 
-        function stored(name: string, type: RuleType) {
-          return [
-            `${cardsModule}/${name}`,
-            {
-              type: 'definition',
-              moduleURL: cardsModule,
-              types: [],
-              definition: {
-                ...type.definition,
-                codeRef: { module: rri(cardsModule), name },
-              },
-            },
-          ];
+        function named(name: string, type: RuleType): Definition {
+          return {
+            ...type.definition,
+            codeRef: { module: rri(cardsModule), name },
+          };
         }
-        const taskDefinition = stored('Task', task()[1])[1] as {
-          definition: Definition;
+        const known: Record<string, Definition> = {
+          Task: named('Task', task()[1]),
+          TodoList: named(
+            'TodoList',
+            definition(
+              'TodoList',
+              { listId: string(), openCount: number(), total: number() },
+              {
+                openCount: {
+                  query: {
+                    type: 'Task',
+                    filter: { eq: { listId: '$this.listId' } },
+                  },
+                },
+                total: { query: { type: 'Task' }, lag: 'whenever' },
+                missing: { query: { type: 'Task' } },
+              },
+            )[1],
+          ),
         };
 
         function lookup(): DefinitionLookup {
           let self = {
             async lookupDefinition(ref: ResolvedCodeRef) {
               lookups.push(`${ref.module}/${ref.name}`);
-              if (ref.module === cardsModule && ref.name === 'Task') {
-                return taskDefinition.definition;
+              if (ref.module === cardsModule && known[ref.name]) {
+                return known[ref.name];
               }
               throw new Error(`no definition for ${JSON.stringify(ref)}`);
             },
@@ -387,19 +397,6 @@ module(basename(import.meta.filename), function () {
           return self;
         }
 
-        const noRenders = {
-          async prerenderVisit() {
-            throw new Error('this module renders nothing');
-          },
-          async prerenderModule() {
-            throw new Error('this module renders nothing');
-          },
-          async runCommand() {
-            throw new Error('this module runs no commands');
-          },
-          async releaseBatch() {},
-        } as unknown as Prerenderer;
-
         setupDB(hooks, {
           before: async (adapter, publisher, runner) => {
             dbAdapter = adapter;
@@ -412,47 +409,32 @@ module(basename(import.meta.filename), function () {
               runner,
               dbAdapter: adapter,
               withWorker: true,
-              prerenderer: noRenders,
+              prerenderer: standInPrerenderer(realmURL, {
+                shut: undefined,
+                visits: 0,
+                seen: [],
+              }),
               definitionLookup: lookup(),
               fileSystem: {
                 'realm.json': realmConfigCardJSON({
                   name: 'Lattice rules',
                   config: enabled ? { lattice: true } : {},
                 }),
+                'cards.gts': `export class TodoList {} export class Task {}`,
+                // The one instance whose type declares rules. Nothing is an
+                // instance of the type its rules query.
+                'TodoList/1.json': {
+                  data: {
+                    type: 'card',
+                    attributes: { listId: 'one' },
+                    meta: {
+                      adoptsFrom: { module: rri('../cards'), name: 'TodoList' },
+                    },
+                  },
+                },
               },
             }));
             await realm.start();
-            let definitions = Object.fromEntries([
-              stored(
-                'TodoList',
-                definition(
-                  'TodoList',
-                  { listId: string(), openCount: number(), total: number() },
-                  {
-                    openCount: {
-                      query: {
-                        type: 'Task',
-                        filter: { eq: { listId: '$this.listId' } },
-                      },
-                    },
-                    total: { query: { type: 'Task' }, lag: 'whenever' },
-                    missing: { query: { type: 'Task' } },
-                  },
-                )[1],
-              ),
-            ]);
-            await adapter.execute(
-              `INSERT INTO modules (url, cache_scope, auth_user_id, resolved_realm_url, definitions, deps, created_at)
-             VALUES ($1, 'public', '', $2, $3::jsonb, '[]'::jsonb, $4)`,
-              {
-                bind: [
-                  `${cardsModule}.gts`,
-                  realmURL,
-                  JSON.stringify(definitions),
-                  Date.now(),
-                ],
-              },
-            );
           },
         });
 
@@ -473,10 +455,15 @@ module(basename(import.meta.filename), function () {
               [...rules!.rules.keys()],
               [`${cardsModule}/TodoList.openCount`],
             );
-            assert.deepEqual(
-              lookups,
-              [`${cardsModule}/Task`],
-              'read once for the two askers',
+            assert.strictEqual(
+              lookups.filter((l) => l === `${cardsModule}/TodoList`).length,
+              1,
+              'the indexed type that declares rules was asked for once',
+            );
+            assert.strictEqual(
+              lookups.filter((l) => l === `${cardsModule}/Task`).length,
+              1,
+              'and the type its rules query once, for the two askers',
             );
             assert.deepEqual(
               findings.map((f) => [f.attributes.field, f.attributes.code]),
@@ -490,11 +477,24 @@ module(basename(import.meta.filename), function () {
               `${cardsModule}/TodoList`,
             );
             assert.ok(findings[1].attributes.message.includes('lag'));
-            assert.strictEqual(await dbAdapterCount(), 1);
+            assert.strictEqual(
+              await dbAdapterCount(),
+              0,
+              'no module row was read: none is cached',
+            );
+            assert.true(
+              rules!.unresolved!.every(
+                (u) => !u.type.startsWith(`${cardsModule}/T`),
+              ),
+            );
           } else {
             assert.strictEqual(rules, undefined);
             assert.deepEqual(findings, []);
-            assert.deepEqual(lookups, [], 'no definition is asked for');
+            assert.deepEqual(
+              lookups.filter((l) => l.startsWith(cardsModule)),
+              [],
+              'no definition of the realm is asked for',
+            );
           }
         });
 

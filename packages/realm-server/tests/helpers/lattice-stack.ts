@@ -92,15 +92,51 @@ export interface World {
   fileSystem: Record<string, unknown>;
   // What runs the rules' transforms, given to the realm before it starts.
   transforms?: TransformRunner;
+  // See `lookupFor`.
+  available?: () => boolean;
 }
 
 export function lookupFor(
   realmURL: string,
   byName: Record<string, Definition> = definitions(realmURL).byName,
+  // False while the realm's definitions cannot be had yet, as when their
+  // module is still being rendered.
+  available: () => boolean = () => true,
 ): DefinitionLookup {
   let { cards } = definitions(realmURL);
-  let find = (ref: ResolvedCodeRef) =>
-    ref.module.replace(/\.gts$/, '') === cards ? byName[ref.name] : undefined;
+  // The stand-in prerenderer files `realm.json` under this type.
+  let realmConfig: Definition = {
+    type: 'card-def',
+    codeRef: { module: rri(cards), name: 'RealmConfig' },
+    displayName: 'RealmConfig',
+    fields: {},
+    fieldDefs: {},
+  };
+  // Every card's row lists the base card type, which the real lookup knows.
+  let cardDef: Definition = {
+    type: 'card-def',
+    codeRef: {
+      module: rri('https://cardstack.com/base/card-api'),
+      name: 'CardDef',
+    },
+    displayName: 'Card',
+    fields: {},
+    fieldDefs: {},
+  };
+  let find = (ref: ResolvedCodeRef) => {
+    if (`${ref.module}/${ref.name}` === cardDefKey) {
+      return cardDef;
+    }
+    if (ref.module.replace(/\.gts$/, '') !== cards) {
+      return undefined;
+    }
+    if (!available()) {
+      throw new Error(`${ref.module} is not rendered yet`);
+    }
+    return (
+      byName[ref.name] ?? (ref.name === 'RealmConfig' ? realmConfig : undefined)
+    );
+  };
   const lookup = {
     async lookupDefinition(ref: ResolvedCodeRef) {
       let found = find(ref);
@@ -333,7 +369,7 @@ export function setupStack(
         dbAdapter: adapter,
         withWorker: true,
         prerenderer: standInPrerenderer(realmURL, stack.hold),
-        definitionLookup: lookupFor(realmURL, world?.byName),
+        definitionLookup: lookupFor(realmURL, world?.byName, world?.available),
         fileSystem: {
           'realm.json': realmConfigCardJSON({
             name: 'Lattice row patch',
@@ -366,46 +402,12 @@ export function setupStack(
       if (lattice && world?.transforms) {
         stack.realm.lattice.transforms = world.transforms;
       }
-      // The realm reads its rules from the definitions its modules were
-      // cached with. No module is rendered here, so the types that declare
-      // rules are put there directly, before the realm starts: its first
-      // index is what fills the fields of a realm nobody writes to.
-      let declaring = Object.entries(world?.byName ?? {}).filter(
-        ([, definition]) => definition.latticeRules !== undefined,
-      );
-      if (declaring.length > 0) {
-        let cards = `${realmURL}cards`;
-        await adapter.execute(
-          `INSERT INTO modules (url, cache_scope, auth_user_id, resolved_realm_url, definitions, deps, created_at)
-           VALUES ($1, 'public', '', $2, $3::jsonb, '[]'::jsonb, $4)`,
-          {
-            bind: [
-              `${cards}.gts`,
-              realmURL,
-              JSON.stringify(
-                Object.fromEntries(
-                  declaring.map(([name, definition]) => [
-                    `${cards}/${name}`,
-                    {
-                      type: 'definition',
-                      moduleURL: cards,
-                      types: [],
-                      definition,
-                    },
-                  ]),
-                ),
-              ),
-              Date.now(),
-            ],
-          },
-        );
-      }
       await bounded(stack.realm.start(), 'the realm to start');
     },
     after: async () => {
       // A period that has not passed would otherwise fire into a database
       // that is gone.
-      stack.realm?.lattice.refresher?.stop();
+      stack.realm?.stopLattice();
       IndexWriter.prototype.patchRows = original;
     },
   });

@@ -2,7 +2,7 @@
 // realm, and for one card.
 
 import type { LatticeStatus } from './refresh.ts';
-import type { RefusedRule, ServerRule } from './rules.ts';
+import type { RefusedRule, ServerRule, UnresolvedType } from './rules.ts';
 import type { FieldStatus } from './watches.ts';
 
 // One rule field of a card.
@@ -53,12 +53,15 @@ export function realmStatusDocument(
   realmURL: string,
   status: LatticeStatus,
   refused: RefusedRule[],
+  // The card types whose definitions could not be had, so whose rules are
+  // not known.
+  unresolved: UnresolvedType[] = [],
 ) {
   return {
     data: {
       type: 'lattice-status',
       id: realmURL,
-      attributes: { ...status, refused },
+      attributes: { ...status, refused, unresolved },
     },
   };
 }

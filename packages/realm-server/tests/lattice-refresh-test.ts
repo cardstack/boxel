@@ -1225,6 +1225,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.deepEqual(data.attributes, {
       ...(await stack.realm.lattice.status()),
       refused: (await stack.realm.latticeRules())!.refused,
+      unresolved: [],
     });
     assert.strictEqual(data.attributes.watches, (await watches(stack)).length);
     assert.deepEqual(
@@ -1389,12 +1390,57 @@ async function allCurrent(
   return result;
 }
 
+// The world above with one rule Lattice refuses: it names a field the type
+// does not declare.
+function worldWithRefusal(realmURL: string): World {
+  let made = world(realmURL);
+  let league = made.byName.League;
+  return {
+    ...made,
+    byName: {
+      ...made.byName,
+      League: {
+        ...league,
+        latticeRules: {
+          ...(league.latticeRules as Record<string, unknown>),
+          missing: { query: { type: 'Player' } },
+        },
+      },
+    },
+  };
+}
+
+// The refused rules `_indexing-errors` answers with, as `<field> <code>`.
+async function refusals(stack: Stack): Promise<string[]> {
+  let response = await bounded(
+    stack.realm.handle(
+      new Request(`${stack.realmURL}_indexing-errors`, {
+        headers: { Accept: SupportedMimeType.JSONAPI },
+      }),
+    ),
+    'the indexing errors to answer',
+  );
+  return ((await response!.json()).data as any[])
+    .filter((finding) => finding.type === 'rule-refused')
+    .map((f) => `${f.attributes.field} ${f.attributes.code}`);
+}
+
+async function moduleRows(stack: Stack): Promise<number> {
+  let [found] = (await stack.dbAdapter.execute(
+    `SELECT count(*)::int AS n FROM modules WHERE resolved_realm_url = $1`,
+    { bind: [stack.realmURL] },
+  )) as { n: number }[];
+  return found.n;
+}
+
 // A realm that is indexed and never written to: nothing but the index pass
-// landing tells Lattice there is anything to fill.
+// landing tells Lattice there is anything to fill. No definition is cached
+// anywhere: the lookup answers when it is asked, as the real one does, and
+// the rules are found from the types the index lists.
 module(`${basename(import.meta.filename)} with no write`, function (hooks) {
   let runner = transforms({ explode: false });
   let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-idle/', true, {
-    ...world('http://127.0.0.1:4461/refresh-idle/'),
+    ...worldWithRefusal('http://127.0.0.1:4461/refresh-idle/'),
     transforms: runner,
   });
   let queries = 0;
@@ -1439,6 +1485,12 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
     assert.true(result.compared >= 26, `${result.compared} fields compared`);
     assert.strictEqual((await value('Team/a', 'players')) as number, 6);
     assert.strictEqual((await stack.realm.lattice.status()).errored, 0);
+    assert.strictEqual(await moduleRows(stack), 0, 'no module was cached');
+    assert.deepEqual(
+      await refusals(stack),
+      ['missing unknown-field'],
+      'the refused rule is reported',
+    );
   });
 
   test('a landing that changes nothing runs no search', async function (assert) {
@@ -1542,6 +1594,58 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
     return watch(stack, id, name).then((w) => w.value);
   }
 });
+
+// The definitions cannot be had when the first index lands: the lookup fails
+// as it does while a module is still being rendered. The rules are looked for
+// again, and the fields are filled when they are found, with no write made.
+module(
+  `${basename(import.meta.filename)} with definitions that come late`,
+  function (hooks) {
+    let runner = transforms({ explode: false });
+    let ready = { yet: false };
+    let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-late/', true, {
+      ...worldWithRefusal('http://127.0.0.1:4461/refresh-late/'),
+      transforms: runner,
+      available: () => ready.yet,
+    });
+
+    test('fields are filled once the definitions can be had', async function (assert) {
+      await open(stack);
+      assert.deepEqual(await watches(stack), [], 'no rule is known yet');
+      assert.deepEqual(await refusals(stack), []);
+      let status = (await (await statusOf(stack)).json()).data.attributes;
+      assert.deepEqual(status.rules, {});
+      assert.true(
+        (status.unresolved as { type: string }[]).some(
+          (u) => u.type === `${stack.realmURL}cards/Team`,
+        ),
+        'the status names the types it could not look up',
+      );
+
+      ready.yet = true;
+      await until('the rules to be found and the fields filled', async () => {
+        await settle(stack);
+        return (await watches(stack)).length === 4 * 6 + 2 * 4;
+      });
+      let result = await allCurrent(
+        stack,
+        runner,
+        assert,
+        'with no write made',
+      );
+      assert.true(result.compared >= 26, `${result.compared} fields compared`);
+      assert.deepEqual(await refusals(stack), ['missing unknown-field']);
+      assert.strictEqual(await moduleRows(stack), 0, 'no module was cached');
+      let after = (await (await statusOf(stack)).json()).data.attributes;
+      assert.deepEqual(
+        (after.unresolved as { type: string }[]).filter((u) =>
+          u.type.startsWith(stack.realmURL),
+        ),
+        [],
+      );
+    });
+  },
+);
 
 // The oracle: after a long run of random saves, moves, creates and deletes,
 // every field that is not due equals a from-scratch recompute over the index.

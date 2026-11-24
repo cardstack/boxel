@@ -663,7 +663,7 @@ import { DirectoryViewRefresher } from './directory-view-refresher.ts';
 import { fetcher } from './fetcher.ts';
 import { RealmIndexQueryEngine } from './realm-index-query-engine.ts';
 import { latticeEnabled } from './lattice/flag.ts';
-import { loadRealmRules } from './lattice/registry.ts';
+import { RuleRegistry } from './lattice/registry.ts';
 import type { LoweredRealmRules } from './lattice/rules.ts';
 import { Lattice, WriteCapture } from './lattice/write.ts';
 import { runOn } from './lattice/watches.ts';
@@ -3394,11 +3394,8 @@ export class Realm {
   #realmIndexUpdater: RealmIndexUpdater;
   #realmIndexQueryEngine: RealmIndexQueryEngine;
   #policyCache: RealmPolicyCache;
-  // The realm's lowered rules, and the definition generation they were read
-  // at. Read again when a definition may have changed.
-  #latticeRules:
-    | { generation: number | undefined; rules: Promise<LoweredRealmRules> }
-    | undefined;
+  // Finds and keeps the realm's lowered rules. Built on first use.
+  #latticeRegistry: RuleRegistry | undefined;
   #policyTypeKey: string | undefined;
   #automationTypeKey: string | undefined;
   #operationCore: OperationCore | undefined;
@@ -6960,6 +6957,8 @@ export class Realm {
       if (written.length > 0) {
         latticePass = new Deferred<void>();
         latticeWritten = written.length;
+        // A card of a type the realm has not held before may bring rules.
+        this.#ruleRegistry.saw(written.map((card) => card.type));
         // Not awaited: the write has what it asked for, and this never delays
         // its answer. `latticeSettled()` waits for it.
         void this.lattice.start(
@@ -7001,6 +7000,13 @@ export class Realm {
       ...asUpdates(urls),
       ...deleteURLs.map((url) => ({ url, operation: 'delete' as const })),
     ];
+    if (
+      latticeCapture &&
+      changes.some(({ url }) => hasExecutableExtension(url.href))
+    ) {
+      // A module of the realm changed, and with it perhaps a rule.
+      this.#ruleRegistry.touch('modules');
+    }
     let ownChanges = [
       ...new Set([
         ...Object.keys(versions),
@@ -19128,6 +19134,7 @@ export class Realm {
           this.url,
           await this.lattice.status(),
           rules.refused,
+          rules.unresolved ?? [],
         ),
       );
     }
@@ -22458,6 +22465,14 @@ export class Realm {
   #latticeIndexLanded(scope?: { urls: string[]; types?: string[] }): void {
     let landing = (async () => {
       if (await this.latticeEnabled()) {
+        // The rules are found before anything is reconciled against them. A
+        // pass that touched a module, or names nothing, may have changed
+        // them; any other can only have brought a new type.
+        this.#ruleRegistry.touch(
+          scope && !scope.urls.some((url) => hasExecutableExtension(url))
+            ? 'types'
+            : 'modules',
+        );
         await this.lattice.indexLanded(scope);
       }
     })().catch((error: unknown) =>
@@ -22470,38 +22485,34 @@ export class Realm {
   }
 
   // The rules this realm's card types declare, lowered, with the ones that
-  // were refused and why. Undefined when Lattice is off for the realm. Kept
-  // until a definition may have changed. A lookup that offers no generation
-  // gives no such promise, so the rules are read afresh each time.
+  // were refused and why. Undefined when Lattice is off for the realm. Found
+  // from the types the index holds instances of, and kept until one of the
+  // things that can change them happens (see `RuleRegistry`).
   async latticeRules(): Promise<LoweredRealmRules | undefined> {
     if (!(await this.latticeEnabled())) {
       return undefined;
     }
-    let generation = this.#definitionLookup.definitionGeneration?.();
-    let held = this.#latticeRules;
-    if (held && generation !== undefined && held.generation === generation) {
-      return await held.rules;
-    }
-    let rules = loadRealmRules({
+    return await this.#ruleRegistry.rules();
+  }
+
+  get #ruleRegistry(): RuleRegistry {
+    return (this.#latticeRegistry ??= new RuleRegistry({
       realmURL: this.url,
       dbAdapter: this.#dbAdapter,
-      lookupDefinition: async (ref) => {
-        try {
-          return await this.#definitionLookup.lookupDefinition(
-            ref as ResolvedCodeRef,
-          );
-        } catch {
-          return undefined;
-        }
-      },
-    });
-    this.#latticeRules = { generation, rules };
-    rules.catch(() => {
-      if (this.#latticeRules?.rules === rules) {
-        this.#latticeRules = undefined;
-      }
-    });
-    return await rules;
+      lookupDefinition: (ref) =>
+        this.#definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
+      generation: () => this.#definitionLookup.definitionGeneration?.(),
+      // A definition that came late may bring rules with it.
+      onRetry: () => this.#latticeIndexLanded(),
+      logError: (message, error) =>
+        this.#log.error(`${message}: ${stringifyErrorForLog(error)}`),
+    }));
+  }
+
+  // Stops Lattice's timers. For a realm that is going away.
+  stopLattice(): void {
+    this.#latticeRegistry?.stop();
+    this.#lattice?.refresher?.stop();
   }
 
   // The card the realm's `realm.json` names as its policy, or undefined for a

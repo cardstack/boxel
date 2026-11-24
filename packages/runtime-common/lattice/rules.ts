@@ -49,9 +49,20 @@ export interface RefusedRule {
   message: string;
 }
 
+// A card type the realm has instances of whose definition could not be had,
+// so whether it declares rules is not known.
+export interface UnresolvedType {
+  type: string;
+  message: string;
+}
+
 export interface LoweredRealmRules {
   rules: Map<string, ServerRule>;
   refused: RefusedRule[];
+  // Set by the realm's registry: the types it could not look up, and every
+  // type it looked at.
+  unresolved?: UnresolvedType[];
+  types?: string[];
 }
 
 // One type as lowering sees it: its definition, and the realm it lives in.
