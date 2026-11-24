@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   formattedError,
   isJsonContentType,
+  Deferred,
   POLICY_AUDIT_CONFIRMATION_HEADER,
   policyShareAuditFromErrorBody,
   REALM_EVENTS_HEADER,
@@ -409,6 +410,13 @@ export default class CardService extends Service {
     if (!at) {
       return;
     }
+    let answered = new Deferred<void>();
+    // The realm's own events for it wait for the answer: it is
+    // `<realm>_lattice-write?...`.
+    let realmURL = at.slice(0, at.indexOf('_lattice-write'));
+    if (realmURL) {
+      this.messageService.holdRowCommits(realmURL, answered.promise);
+    }
     void (async () => {
       try {
         let answer = await this.network.authedFetch(at, {
@@ -430,11 +438,13 @@ export default class CardService extends Service {
           });
         }
         for (let event of events as RealmEventContent[]) {
-          this.messageService.relayRealmEvent(event);
+          this.messageService.relayAheadOfHold(event);
         }
       } catch (error) {
         // The same events arrive by the realm event stream.
         console.warn('could not read the events of a write', error);
+      } finally {
+        answered.fulfill();
       }
     })();
   }
