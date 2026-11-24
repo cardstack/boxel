@@ -82,6 +82,9 @@ const QUERIES_AT_ONCE = 8;
 // until they stop.
 const QUERIES_AT_ONCE_WHILE_WRITES_LAND = 2;
 const WRITES_LAND_FOR_MS = 250;
+// How many searches at most the owners of a rule searched together are split
+// into, at four owners or more each.
+const UNION_SEARCHES = 4;
 const MS_PER_DAY = 86_400_000;
 
 export interface RefreshHost {
@@ -1184,13 +1187,30 @@ export class Refresher {
     let docs: Doc[];
     let total: number;
     if (union && union.owners.size > 1 && union.owners.has(watch.ownerUrl)) {
-      // One search for the rows of every owner of the rule due in this
-      // level, sorted out here.
-      if (!union.rows) {
+      // One search for the rows of several owners of the rule due in this
+      // level, sorted out here. The owners are split into a few searches
+      // that run side by side: each owner's test adds to the time of the
+      // search it is in, so one search for many owners is slower than a few
+      // for a part of them each.
+      if (!union.chunks) {
+        let urls = [...union.owners.keys()];
+        let count = Math.min(UNION_SEARCHES, Math.ceil(urls.length / 4));
+        let size = Math.ceil(urls.length / count);
+        union.chunks = new Map(
+          urls.map((url, n) => [url, Math.floor(n / size)]),
+        );
+        union.rows = new Map();
+      }
+      let chunk = union.chunks.get(watch.ownerUrl)!;
+      let rows = union.rows!.get(chunk);
+      if (!rows) {
         this.counters.queries++;
-        union.rows = this.#host
+        let owners = [...union.owners]
+          .filter(([url]) => union.chunks!.get(url) === chunk)
+          .map(([, doc]) => doc);
+        rows = this.#host
           .search(
-            unionQuery(union.rule, [...union.owners.values()], searches.today),
+            unionQuery(union.rule, owners, searches.today),
             searches.definitions,
           )
           .then(({ cards }) =>
@@ -1199,10 +1219,11 @@ export class Refresher {
               return { doc, row: doc };
             }),
           );
+        union.rows!.set(chunk, rows);
       } else {
         this.counters.sharedQueries++;
       }
-      docs = ownRows(rule, await union.rows, owner, searches.today);
+      docs = ownRows(rule, await rows, owner, searches.today);
       total = docs.length;
     } else {
       let query = refreshQuery(rule, owner, today);
@@ -1276,7 +1297,9 @@ interface Searches {
     {
       rule: ServerRule;
       owners: Map<string, Doc>;
-      rows?: Promise<{ doc: Doc; row: Doc }[]>;
+      // Which of the searches each owner is in, and each search's rows.
+      chunks?: Map<string, number>;
+      rows?: Map<number, Promise<{ doc: Doc; row: Doc }[]>>;
     }
   >;
   today: number;
