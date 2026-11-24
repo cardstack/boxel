@@ -23,6 +23,7 @@ import { ruleTransforms, type RuleTransformRunner } from './transform.ts';
 import { fieldsRulesRead, type ChangeFact } from './match.ts';
 import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
 import { rowIsRight } from './read-gate.ts';
+import { fieldStates, type FieldStates } from './field-state.ts';
 import { Refresher, type LandedScope, type LatticeStatus } from './refresh.ts';
 import { resolveRuleType, ruleTypeRef, type ServerRule } from './rules.ts';
 import { cardFieldStatus, type CardFieldStatus } from './status.ts';
@@ -465,6 +466,21 @@ export class Lattice {
       return undefined;
     }
     return cardFieldStatus(rules?.values() ?? [], row?.types ?? [], kept);
+  }
+
+  // How each rule field of one card stands, for the card's own read: one
+  // query of its watch rows. Undefined when the realm has no rules to refresh
+  // or the card has no watch, and then nothing is added to the read.
+  async fieldStates(ownerUrl: string): Promise<FieldStates | undefined> {
+    let { run, realmURL } = this.#host;
+    let rules = await this.#rules();
+    if (!run || !rules) {
+      return undefined;
+    }
+    return fieldStates(
+      rules.values(),
+      await ownerStatus(run, realmURL, ownerUrl),
+    );
   }
 
   // Announces the rows of a commit that were changed, as one event.

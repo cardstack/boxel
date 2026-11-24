@@ -1,0 +1,149 @@
+// How each rule field of a card stands, carried in the card's own read.
+//
+// A card whose fields are filled by rules says, under `meta.lattice` of its
+// card document, whether each such field is due a refresh, how its rule lags
+// and why its last refresh failed, so an app can show "updating" without a
+// second request. It comes from the card's watch rows, in one query, and a
+// card with none is answered as it would be without Lattice.
+//
+// A field becoming due moves no index row, so the card's validator would not
+// move with it. The state is therefore folded into the ETag the read answers
+// with, and taken back out of a conditional request before it is compared.
+
+import type { ServerRule } from './rules.ts';
+import type { FieldStatus } from './watches.ts';
+
+export interface FieldState {
+  // Whether the field is due a refresh, so the value read may be behind.
+  pending: boolean;
+  // How the field's rule refreshes: at once, at most once a period, when a
+  // field that reads it is refreshed, or when a read asks for it.
+  lag: 'zero' | `${number}ms` | 'downstream' | 'read';
+  // Why the last refresh failed, when it did. The field keeps the value it
+  // had.
+  error?: string;
+}
+
+export type FieldStates = Record<string, FieldState>;
+
+function lagOf(rule: ServerRule): FieldState['lag'] {
+  return rule.lag.kind === 'period' ? `${rule.lag.ms}ms` : rule.lag.kind;
+}
+
+// The state of each field the card has a watch for, by field name. Undefined
+// when it has none under the rules as they are now.
+export function fieldStates(
+  rules: Iterable<ServerRule>,
+  kept: FieldStatus[],
+): FieldStates | undefined {
+  if (kept.length === 0) {
+    return undefined;
+  }
+  let byId = new Map([...rules].map((rule) => [rule.id, rule]));
+  let states: FieldStates = {};
+  for (let status of kept) {
+    let rule = byId.get(status.ruleId);
+    if (!rule || rule.field !== status.field) {
+      continue;
+    }
+    let message = (status.lastError as { message?: unknown } | null)?.message;
+    states[status.field] = {
+      pending: status.pendingSince !== null,
+      lag: lagOf(rule),
+      ...(status.lastError ? { error: String(message ?? 'failed') } : {}),
+    };
+  }
+  return Object.keys(states).length > 0 ? states : undefined;
+}
+
+// A short name for one set of states, to tell two of them apart.
+export function stateTag(states: FieldStates): string {
+  let text = JSON.stringify(
+    Object.keys(states)
+      .sort()
+      .map((field) => [field, states[field]]),
+  );
+  let hash = 0x811c9dc5;
+  for (let n = 0; n < text.length; n++) {
+    hash ^= text.charCodeAt(n);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+const marker = '-lattice.';
+
+function tagged(etag: string, tag: string): string {
+  return etag.endsWith('"') ? `${etag.slice(0, -1)}${marker}${tag}"` : etag;
+}
+
+// The validators of a conditional request that were given out under this
+// set of states, as the read beneath spells them. One given out under
+// another set names a document that differs, so it is dropped.
+function untagged(ifNoneMatch: string, tag: string): string | undefined {
+  let suffix = `${marker}${tag}"`;
+  let kept = ifNoneMatch
+    .split(',')
+    .map((candidate) => candidate.trim())
+    .filter((candidate) => candidate === '*' || candidate.endsWith(suffix))
+    .map((candidate) =>
+      candidate === '*' ? candidate : `${candidate.slice(0, -suffix.length)}"`,
+    );
+  return kept.length > 0 ? kept.join(', ') : undefined;
+}
+
+// Runs a card read and puts the card's field states into the document it
+// answers with. Anything but the card document (a redirect, an error, a 304)
+// keeps its body.
+export async function readWithFieldStates(
+  states: FieldStates,
+  request: Request,
+  read: (request: Request) => Promise<Response>,
+): Promise<Response> {
+  let tag = stateTag(states);
+  let inner = request;
+  let ifNoneMatch = request.headers.get('if-none-match');
+  if (ifNoneMatch !== null) {
+    let headers = new Headers(request.headers);
+    let own = untagged(ifNoneMatch, tag);
+    if (own) {
+      headers.set('if-none-match', own);
+    } else {
+      headers.delete('if-none-match');
+    }
+    inner = new Request(request, { headers });
+  }
+  let response = await read(inner);
+  let etag = response.headers.get('etag');
+  if (response.status === 304) {
+    if (etag) {
+      response.headers.set('etag', tagged(etag, tag));
+    }
+    return response;
+  }
+  if (response.status !== 200) {
+    return response;
+  }
+  let text = await response.text();
+  let body = text;
+  try {
+    let doc = JSON.parse(text);
+    let data = doc?.data;
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+      data.meta = { ...data.meta, lattice: states };
+      body = JSON.stringify(doc, null, 2);
+    }
+  } catch {
+    // Not a card document: answered as it was.
+  }
+  let headers = new Headers(response.headers);
+  headers.delete('content-length');
+  if (etag && body !== text) {
+    headers.set('etag', tagged(etag, tag));
+  }
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}

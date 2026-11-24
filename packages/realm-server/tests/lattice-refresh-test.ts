@@ -1445,6 +1445,104 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     );
   });
 
+  test('a card read carries the state of each rule field, and a card without rules carries none', async function (assert) {
+    let get = async (id: string, headers: Record<string, string> = {}) => {
+      let response = (await bounded(
+        stack.realm.handle(
+          new Request(`${stack.realmURL}${id}`, {
+            headers: { Accept: SupportedMimeType.CardJson, ...headers },
+          }),
+        ),
+        `the GET of ${id} to answer`,
+      ))!;
+      let meta =
+        response.status === 200 ? (await response.json()).data.meta : undefined;
+      return { response, meta };
+    };
+    await bounded(
+      stack.realm.lattice.readFresh(`${stack.realmURL}League/east.json`),
+      'the read',
+    );
+    await until('the period to pass', async () => {
+      await settle(stack);
+      return !(await watch(stack, 'League/east', 'population')).pending;
+    });
+
+    let team = await get('Team/a');
+    assert.deepEqual(team.meta.lattice, {
+      activePoints: { pending: false, lag: 'zero' },
+      players: { pending: false, lag: 'zero' },
+      quiet: { pending: false, lag: 'downstream' },
+      summary: { pending: false, lag: 'zero' },
+      top: { pending: false, lag: 'zero' },
+      total: { pending: false, lag: 'downstream' },
+    });
+    let league = await get('League/east');
+    assert.deepEqual(league.meta.lattice, {
+      checked: { pending: false, lag: 'zero' },
+      lazy: { pending: false, lag: 'read' },
+      population: { pending: false, lag: '1500ms' },
+      standings: { pending: false, lag: 'zero' },
+    });
+    let plain = await get('Player/2');
+    assert.false('lattice' in plain.meta, 'a card with no rule fields');
+    assert.deepEqual(
+      Object.keys(league.meta)
+        .filter((key) => key !== 'lattice')
+        .sort(),
+      Object.keys(plain.meta).sort(),
+      'the rest of meta is what any card carries',
+    );
+    assert.strictEqual(
+      typeof league.meta.generation,
+      typeof plain.meta.generation,
+    );
+
+    // The read revalidates while the states stand.
+    let etag = league.response.headers.get('etag')!;
+    assert.ok(etag, 'the read has a validator');
+    let again = await get('League/east', { 'If-None-Match': etag });
+    assert.strictEqual(again.response.status, 304);
+    assert.strictEqual(again.response.headers.get('etag'), etag);
+
+    // A field becoming due moves no index row. The read says so anyway, and
+    // the validator given out before no longer matches.
+    let active = (await read(stack, 'Player/2')).attributes.active;
+    await player(2, { active: !active });
+    await settle(stack);
+    let due = await get('League/east', { 'If-None-Match': etag });
+    assert.strictEqual(due.response.status, 200);
+    assert.notStrictEqual(due.response.headers.get('etag'), etag);
+    assert.deepEqual(due.meta.lattice.population, {
+      pending: true,
+      lag: '1500ms',
+    });
+    await player(2, { active });
+
+    // A failed refresh is named, until one succeeds.
+    let home = (await read(stack, 'Team/b')).attributes.league as string;
+    let move = async (league: string) => {
+      await save(stack, 'Team/b', { attributes: { league } }, { type: 'Team' });
+      await settle(stack);
+    };
+    state.explode = true;
+    try {
+      await move(home === 'east' ? 'west' : 'east');
+      assert.deepEqual((await get('League/east')).meta.lattice.checked, {
+        pending: false,
+        lag: 'zero',
+        error: 'boom',
+      });
+    } finally {
+      state.explode = false;
+    }
+    await move(home);
+    assert.deepEqual((await get('League/east')).meta.lattice.checked, {
+      pending: false,
+      lag: 'zero',
+    });
+  });
+
   test('the status route answers for the realm and for one card', async function (assert) {
     assert.deepEqual(
       stack.realm
@@ -1594,6 +1692,19 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
     assert.strictEqual(response.headers.get('x-boxel-lattice-behind'), null);
     assert.deepEqual(await watches(stack), []);
     assert.strictEqual(stack.realm.lattice.refresher!.counters.queries, 0);
+
+    let document = await bounded(
+      stack.realm.handle(
+        new Request(`${stack.realmURL}League/east`, {
+          headers: { Accept: SupportedMimeType.CardJson },
+        }),
+      ),
+      'the GET to answer',
+    );
+    assert.false(
+      'lattice' in (await document!.json()).data.meta,
+      'a read carries no field states',
+    );
 
     assert.strictEqual((await statusOf(stack)).status, 404);
     assert.strictEqual((await statusOf(stack, '?url=League/east')).status, 404);

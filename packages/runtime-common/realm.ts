@@ -671,6 +671,10 @@ import { renderOwnersAgain } from './lattice/render-source.ts';
 import { runOn } from './lattice/watches.ts';
 import { LATTICE_BEHIND_HEADER, asksForFresh } from './lattice/read.ts';
 import { rowsAlreadyRight } from './lattice/read-gate.ts';
+import {
+  readWithFieldStates,
+  type FieldStates,
+} from './lattice/field-state.ts';
 import { cardStatusDocument, realmStatusDocument } from './lattice/status.ts';
 import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
@@ -19126,7 +19130,14 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Response> {
     let behind = await this.#latticeFreshRead(request, requestContext);
-    let response = await this.getCardAsIndexed(request, requestContext);
+    // With Lattice on, a card that has rule fields says how each stands in
+    // its document's `meta.lattice`. See `lattice/field-state.ts`.
+    let states = await this.#latticeFieldStates(request, requestContext);
+    let response = states
+      ? await readWithFieldStates(states, request, (inner) =>
+          this.getCardAsIndexed(inner, requestContext),
+        )
+      : await this.getCardAsIndexed(request, requestContext);
     if (behind) {
       response.headers.set(LATTICE_BEHIND_HEADER, 'true');
     }
@@ -19157,6 +19168,37 @@ export class Realm {
       `${this.paths.fileURL(localPath || 'index').href}.json`,
     );
     return behind;
+  }
+
+  // The state of each rule field of the card a read names, in a realm with
+  // Lattice on. Undefined for any other read, which is then not touched.
+  async #latticeFieldStates(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<FieldStates | undefined> {
+    if (!(await this.latticeEnabled())) {
+      return undefined;
+    }
+    // A caller the realm's ACL declined reads what the policy shows them,
+    // which this does not know how to narrow.
+    if (this.#coarseDeclined(requestContext) !== 'none') {
+      return undefined;
+    }
+    let localPath = this.paths.local(new URL(request.url));
+    if (localPath.endsWith('.json')) {
+      return undefined;
+    }
+    try {
+      return await this.lattice.fieldStates(
+        `${this.paths.fileURL(localPath || 'index').href}.json`,
+      );
+    } catch (error) {
+      // The card is still read, without its states.
+      this.#log.error(
+        `Lattice could not read the field states of ${maskLoggedURL(request.url)}: ${stringifyErrorForLog(error)}`,
+      );
+      return undefined;
+    }
   }
 
   // What Lattice keeps for a realm that turns it on: how many fields are
