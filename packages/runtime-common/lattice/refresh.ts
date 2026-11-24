@@ -209,6 +209,12 @@ export class Refresher {
   // timer while it is in here, and is looked at again when the drain ends.
   #draining = new Map<string, number>();
   #heldTimers = new Set<string>();
+  // The fields an event has named as due, as owner and field, and that no
+  // event has named as settled since. A refresh that stores a new value
+  // commits it, and that commit's event tells a tab. One that finds the value
+  // unchanged, or fails, commits nothing, so the tab would keep showing the
+  // field as due; for those the refresher sends the owner's states again.
+  #announcedDue = new Set<string>();
   #stopped = false;
   #working = new Set<Promise<unknown>>();
   // False runs each step as it arrives, beside whatever is already running,
@@ -217,6 +223,14 @@ export class Refresher {
 
   constructor(host: RefreshHost) {
     this.#host = host;
+  }
+
+  // Notes fields an event has just named as due, so their settling is
+  // announced too.
+  noteAnnouncedDue(fields: { ownerUrl: string; field: string }[]): void {
+    for (let { ownerUrl, field } of fields) {
+      this.#announcedDue.add(`${ownerUrl}\n${field}`);
+    }
   }
 
   // How many period timers are waiting to fire.
@@ -723,7 +737,10 @@ export class Refresher {
           this.#marked(rules, rule);
         }
         if (rule.lag.kind !== 'zero') {
-          marked.newlyDue.forEach((url) => waiting.add(url));
+          marked.newlyDue.forEach((url) => {
+            waiting.add(url);
+            this.#announcedDue.add(`${url}\n${rule.field}`);
+          });
         }
         if (marked.newlyDue.length > 0) {
           newlyDue.push({ rule, ownerUrls: marked.newlyDue });
@@ -1103,6 +1120,26 @@ export class Refresher {
       // says the kept value is right. Those are stored like any other.
       let applied = new Set(await settleWatches(run, settled));
       let settleMs = since(settleStart);
+      // Fields an event named as due that settled here without a commit:
+      // unchanged, or failed. Their owners' states are sent again, so a tab
+      // stops showing them as due, or shows the error.
+      let quiet = new Set<string>();
+      for (let entry of settled) {
+        let key = `${entry.ownerUrl}\n${entry.field}`;
+        if (applied.has(key) && this.#announcedDue.delete(key)) {
+          quiet.add(entry.ownerUrl);
+        }
+      }
+      if (quiet.size > 0 && this.#host.announceDue) {
+        try {
+          await this.#host.announceDue([...quiet]);
+        } catch (error) {
+          this.#host.logError(
+            `Lattice could not announce the fields it settled in ${realmURL}`,
+            error,
+          );
+        }
+      }
       let storeStart = performance.now();
       for (let [key, filled] of unchanged) {
         if (!applied.has(key)) {
@@ -1116,6 +1153,7 @@ export class Refresher {
         this.counters.valueCommits++;
         this.counters.stored += stored.length;
         for (let value of stored) {
+          this.#announcedDue.delete(`${value.ownerUrl}\n${value.field}`);
           let { watch } = moved.get(`${value.ownerUrl}\n${value.field}`)!;
           // The owner's own expressions that read the field were evaluated
           // again in the same commit, and moved with it.

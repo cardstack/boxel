@@ -999,6 +999,9 @@ export class Lattice {
     }
     if (resumed.length > 0) {
       // No index row moved, so nothing else tells a tab the field is due.
+      this.refresher!.noteAnnouncedDue(
+        resumed.map((r) => ({ ownerUrl: r.url, field: r.rule.field })),
+      );
       await this.#announceDue(run, [...new Set(resumed.map((r) => r.url))]);
       await this.refresher!.due([...new Set(resumed.map((r) => r.rule.id))]);
     }

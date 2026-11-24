@@ -992,6 +992,88 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     await open(stack);
   });
 
+  test('a field named as due is named as settled when its refresh finds the value unchanged, and when it fails', async function (assert) {
+    let east = `${stack.realmURL}League/east`;
+    let statesIn = (event: IncrementalIndexEventContent) =>
+      event.derivedStates?.[east] as
+        | Record<string, { pending: boolean; error?: string }>
+        | undefined;
+    await until('the population to be current', async () => {
+      await settle(stack);
+      return (
+        !(await watch(stack, 'League/east', 'population')).pending &&
+        stack.realm.lattice.refresher!.timers === 0
+      );
+    });
+    let before = await value('League/east', 'population');
+    stack.events.length = 0;
+    // A player leaves the active list and comes back inside one period: the
+    // count is due, and when the period passes it finds the count it had.
+    let mover = (await indexed(stack)).find(
+      (r) => r.url.includes('/Player/') && r.doc.active === true,
+    )!;
+    let id = mover.url.slice(stack.realmURL.length).replace(/\.json$/, '');
+    await save(
+      stack,
+      id,
+      { attributes: { active: false } },
+      { type: 'Player' },
+    );
+    await save(stack, id, { attributes: { active: true } }, { type: 'Player' });
+    await settle(stack);
+    let named = () =>
+      reloads(stack)
+        .map(statesIn)
+        .filter((states) => states?.population !== undefined);
+    assert.true(
+      named().some((states) => states!.population.pending),
+      'an event named the count as due',
+    );
+    await until('the period to pass', async () => {
+      await settle(stack);
+      return !(await watch(stack, 'League/east', 'population')).pending;
+    });
+    await settle(stack);
+    assert.strictEqual(await value('League/east', 'population'), before);
+    let last = named().at(-1)!;
+    assert.false(
+      last.population.pending,
+      `a later event names it as settled: ${JSON.stringify(last)}`,
+    );
+
+    // A field named as due whose refresh fails is named with the error.
+    stack.realm.lattice.refresher!.noteAnnouncedDue([
+      { ownerUrl: `${east}.json`, field: 'checked' },
+    ]);
+    state.explode = true;
+    stack.events.length = 0;
+    try {
+      await save(
+        stack,
+        'Team/b',
+        { attributes: { league: 'west' } },
+        { type: 'Team' },
+      );
+      await settle(stack);
+    } finally {
+      state.explode = false;
+    }
+    let failed = reloads(stack)
+      .map(statesIn)
+      .filter((states) => states?.checked?.error !== undefined);
+    assert.strictEqual(failed.length, 1, 'one event names the failure');
+    assert.strictEqual(failed[0]!.checked.error, 'boom');
+    assert.false(failed[0]!.checked.pending);
+    // Put the team back, so the tests after this one start where they did.
+    await save(
+      stack,
+      'Team/b',
+      { attributes: { league: 'east' } },
+      { type: 'Team' },
+    );
+    await settle(stack);
+  });
+
   test('a failing transform leaves the value, records the error, and the other fields still refresh', async function (assert) {
     let before = await value('League/east', 'checked');
     assert.strictEqual(before, 2);
