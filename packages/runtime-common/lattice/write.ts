@@ -843,9 +843,12 @@ export class Lattice {
     // the index shows is matched now: a patched row, a row built for a new
     // card, a row marked deleted. One it does not show yet is held until the
     // card's pass has landed: a card whose row could not be built or marked,
-    // a row that records a failed pass, and a field the patch could not
-    // write that a rule reads. A refresh that ran before then would read the
-    // index without the change and leave the field wrong.
+    // a row that records a failed pass, a field the patch could not write
+    // that a rule reads, and a write whose patch found a later write to the
+    // card already on record. That later write's patch carries only its own
+    // fields, so until a pass reads the file the row may be without this
+    // write's. A refresh that ran before then would read the index without
+    // the change and leave the field wrong.
     let read = new Set(ruleFields);
     let facts: ChangeFact[] = [];
     let parked: Parked[] = [];
@@ -891,7 +894,11 @@ export class Lattice {
         } else {
           parked.push({ ...entry, kind: 'delete' });
         }
-      } else if ((!held && !created) || unwritten) {
+      } else if (
+        (!held && !created) ||
+        unwritten ||
+        row?.outcome === 'superseded'
+      ) {
         parked.push({ ...entry, kind: old ? 'update' : 'create' });
       } else {
         facts.push({

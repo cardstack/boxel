@@ -30,6 +30,7 @@ import {
   save,
   setupStack,
   shut,
+  withheld,
   type Stack,
   type World,
 } from './helpers/lattice-stack.ts';
@@ -1054,6 +1055,42 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     await open(stack);
     assert.deepEqual((await compare(stack, runner)).wrong, []);
     assert.strictEqual(await value('Team/b', 'players'), before.players);
+  });
+
+  test('two saves of one card whose patches commit in reverse order leave the owners right once the passes land', async function (assert) {
+    let before = {
+      a: (await value('Team/a', 'players')) as number,
+      d: (await value('Team/d', 'players')) as number,
+    };
+    // A move and then a save of another field, both durable, with neither
+    // handed to Lattice yet and no pass able to land.
+    shut(stack);
+    let [move, points] = await withheld(stack, async () => {
+      await player(3, { team: 'd' });
+      await player(3, { points: 31 });
+    });
+    // The later write's patch commits first. It carries only the points, so
+    // the row is patched without the move, and the move's own patch finds a
+    // later write on record and writes nothing.
+    let lattice = stack.realm.lattice;
+    await bounded(lattice.onWrite(points), 'the later write');
+    let moved = await bounded(lattice.onWrite(move), 'the earlier write');
+    assert.strictEqual(moved.cards[0].row, 'superseded');
+    await settle(stack);
+    assert.strictEqual((await row(stack, 'Player/3')).search_doc.team, 'a');
+    assert.strictEqual(
+      await value('Team/a', 'players'),
+      before.a,
+      'the move is held: the index does not show it yet',
+    );
+
+    await open(stack);
+    assert.strictEqual((await row(stack, 'Player/3')).search_doc.team, 'd');
+    assert.strictEqual(await value('Team/a', 'players'), before.a - 1);
+    assert.strictEqual(await value('Team/d', 'players'), before.d + 1);
+    assert.deepEqual((await compare(stack, runner)).wrong, []);
+    await player(3, { team: 'a', points: 30 });
+    await open(stack);
   });
 
   test('a new owner gets its watches when its pass lands, a moved key is followed, and a deleted owner loses them', async function (assert) {
@@ -2160,6 +2197,17 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     let checks = 0;
 
     let failedDuring = 0;
+    // The recompute runs the transforms too, and it is not the one that is
+    // made to fail.
+    let recomputed = async () => {
+      let exploding = state.explode;
+      state.explode = false;
+      try {
+        return await compare(stack, runner);
+      } finally {
+        state.explode = exploding;
+      }
+    };
     for (let step = 0; step < STEPS; step++) {
       // For a stretch one transform throws, so some refreshes fail. A failed
       // field keeps its value and is not due, and nothing else is held up.
@@ -2199,11 +2247,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
       }
       // With no pass awaited, every field that is not due is right already:
       // a save's, a new card's and a deleted one's.
-      // The recompute runs the transforms too, and is not the one failing.
-      let exploding = state.explode;
-      state.explode = false;
-      let now = await compare(stack, runner);
-      state.explode = exploding;
+      let now = await recomputed();
       if (now.wrong.length > 0) {
         assert.deepEqual(
           now.wrong,
@@ -2214,7 +2258,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
       // Now and then, with every pass landed, the whole realm is checked.
       if (step % 40 === 39) {
         await open(stack);
-        let result = await compare(stack, runner);
+        let result = await recomputed();
         checks++;
         failedDuring = Math.max(failedDuring, result.failed.length);
         assert.deepEqual(
