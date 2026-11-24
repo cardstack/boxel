@@ -1072,6 +1072,29 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       { type: 'Team' },
     );
     await settle(stack);
+
+    // A field that waits, made due before this process heard of it (as by
+    // the process before a restart), is named as settled when a read finds
+    // its value unchanged.
+    await bounded(
+      stack.realm.lattice.readFresh(`${east}.json`, ['lazy']),
+      'the first read',
+    );
+    await stack.dbAdapter.execute(
+      `UPDATE lattice_watches SET pending_since = now()
+        WHERE owner_url = $1 AND field = 'lazy'`,
+      { bind: [`${east}.json`] },
+    );
+    stack.events.length = 0;
+    await bounded(
+      stack.realm.lattice.readFresh(`${east}.json`, ['lazy']),
+      'the read',
+    );
+    let lazy = reloads(stack)
+      .map(statesIn)
+      .filter((states) => states?.lazy !== undefined);
+    assert.strictEqual(lazy.length, 1, 'one event names the settled field');
+    assert.false(lazy[0]!.lazy.pending);
   });
 
   test('a failing transform leaves the value, records the error, and the other fields still refresh', async function (assert) {

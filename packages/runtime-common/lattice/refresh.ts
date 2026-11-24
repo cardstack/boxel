@@ -1149,13 +1149,22 @@ export class Refresher {
       // says the kept value is right. Those are stored like any other.
       let applied = new Set(await settleWatches(run, settled));
       let settleMs = since(settleStart);
-      // Fields an event named as due that settled here without a commit:
+      // Fields a tab may hold as due that settled here without a commit:
       // unchanged, or failed. Their owners' states are sent again, so a tab
-      // stops showing them as due, or shows the error.
+      // stops showing them as due, or shows the error. A field that waits is
+      // shown as due from the moment it is marked, by an event or by the
+      // card's own read, so each one settled here is announced. One that
+      // refreshes at once is announced only when an event named it as due.
+      let waits = new Set(
+        batch
+          .filter((watch) => rules.get(watch.ruleId)?.lag.kind !== 'zero')
+          .map(id),
+      );
       let quiet = new Set<string>();
       for (let entry of settled) {
         let key = `${entry.ownerUrl}\n${entry.field}`;
-        if (applied.has(key) && this.#announcedDue.delete(key)) {
+        let named = this.#announcedDue.delete(key);
+        if (applied.has(key) && (named || waits.has(key))) {
           quiet.add(entry.ownerUrl);
         }
       }
