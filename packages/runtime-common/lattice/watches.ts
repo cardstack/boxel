@@ -364,15 +364,35 @@ const marked = `pending_since = COALESCE(w.pending_since, now()),
 
 const mark = `UPDATE lattice_watches w SET ${marked}`;
 
+// What a mark did: how many fields it reached, and the owners of those it
+// made due. One already due keeps the time it was first marked, so a field
+// whose time is this statement's own was not due before it.
+export interface Marked {
+  marked: number;
+  newlyDue: string[];
+}
+const returningMarked = `RETURNING w.owner_url, (w.pending_since = now()) AS newly`;
+function markedBy(rows: Record<string, unknown>[]): Marked {
+  return {
+    marked: rows.length,
+    newlyDue: [
+      ...new Set(
+        rows.filter((row) => row.newly).map((row) => String(row.owner_url)),
+      ),
+    ],
+  };
+}
+export const nothingMarked: Marked = { marked: 0, newlyDue: [] };
+
 // Marks the owners of a rule whose key is one of these. Returns how many.
 export async function markKeys(
   run: Run,
   realmURL: string,
   ruleId: string,
   keys: string[],
-): Promise<number> {
+): Promise<Marked> {
   if (keys.length === 0) {
-    return 0;
+    return nothingMarked;
   }
   let rows = await run([
     mark,
@@ -382,9 +402,9 @@ export async function markKeys(
     param(ruleId),
     `AND w.key_value IN`,
     ...urlList(keys),
-    `RETURNING 1 AS marked`,
+    returningMarked,
   ] as Expression);
-  return rows.length;
+  return markedBy(rows);
 }
 
 // Marks every owner of a rule.
@@ -392,16 +412,16 @@ export async function markRule(
   run: Run,
   realmURL: string,
   ruleId: string,
-): Promise<number> {
+): Promise<Marked> {
   let rows = await run([
     mark,
     `WHERE w.realm_url =`,
     param(realmURL),
     `AND w.rule_id =`,
     param(ruleId),
-    `RETURNING 1 AS marked`,
+    returningMarked,
   ] as Expression);
-  return rows.length;
+  return markedBy(rows);
 }
 
 // Marks the named owners of a rule.
@@ -410,9 +430,9 @@ export async function markOwners(
   realmURL: string,
   ruleId: string,
   ownerUrls: string[],
-): Promise<number> {
+): Promise<Marked> {
   if (ownerUrls.length === 0) {
-    return 0;
+    return nothingMarked;
   }
   let rows = await run([
     mark,
@@ -422,9 +442,9 @@ export async function markOwners(
     param(ruleId),
     `AND w.owner_url IN`,
     ...urlList(ownerUrls),
-    `RETURNING 1 AS marked`,
+    returningMarked,
   ] as Expression);
-  return rows.length;
+  return markedBy(rows);
 }
 
 export interface WatchRow {

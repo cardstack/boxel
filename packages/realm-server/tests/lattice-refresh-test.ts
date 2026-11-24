@@ -1270,7 +1270,14 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       points: before.best + 100,
     });
     await settle(stack);
-    let sent = reloads(stack);
+    let all = reloads(stack);
+    // An owner with a field that waits is named once more, when the save
+    // makes that field due. No row moved for it, so the event names no types.
+    let due = all.filter((event) => event.invalidatedTypes?.length === 0);
+    assert.strictEqual(due.length, 1, 'one event for the fields newly due');
+    assert.deepEqual(due[0].invalidations, [`${stack.realmURL}Team/${team}`]);
+    assert.false('clientRequestId' in due[0], 'every tab reloads the owner');
+    let sent = all.filter((event) => !due.includes(event));
     let committed = stack.patchCalls
       .slice(commits)
       .filter(
@@ -1313,7 +1320,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
 
     // The pass then sends its own, as it always has.
     await open(stack);
-    let pass = reloads(stack).slice(sent.length);
+    let pass = reloads(stack).slice(all.length);
     assert.strictEqual(pass.length, 1);
     assert.true(pass[0].invalidations.includes(`${stack.realmURL}Player/2`));
     assert.strictEqual(pass[0].clientRequestId, 'instance:delivery-test');

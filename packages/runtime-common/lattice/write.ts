@@ -34,6 +34,7 @@ import {
   type ChangedFields,
 } from './stored-values.ts';
 import {
+  currentGeneration,
   indexedCards,
   ownerStatus,
   removeOwners,
@@ -345,6 +346,7 @@ export class Lattice {
       search: (query) => search.call(this.#host, query),
       storeFilled: (values) => this.storeFilled(values),
       transforms: () => this.transforms ?? ruleTransforms()?.run,
+      announceDue: (ownerUrls) => this.#announceDue(run, ownerUrls),
       logError: (message, error) => this.#host.logError(message, error),
     }));
   }
@@ -505,6 +507,20 @@ export class Lattice {
         error,
       );
     }
+  }
+
+  // Names owners whose fields have just become due and wait: for a period,
+  // for a read, or for the rule above them. No index row moved, so no commit
+  // announces them, and a browser holding one would go on showing it as up to
+  // date until the refresh lands. The event is the one an index pass sends,
+  // at the realm's generation as it stands, which is past the generation of
+  // any row a tab holds for these owners (the change that made them due
+  // committed first), so each tab reads the owner again and finds
+  // `meta.lattice` saying what is pending. It names no types: nothing a
+  // search matches on has changed.
+  async #announceDue(run: Run, ownerUrls: string[]): Promise<void> {
+    let generation = await currentGeneration(run, this.#host.realmURL);
+    this.#host.announce({ urls: ownerUrls, generation, types: [] });
   }
 
   // How many fields are watched, how many are due, how many last failed, and

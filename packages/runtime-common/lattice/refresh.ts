@@ -45,6 +45,7 @@ import {
   markKeys,
   markOwners,
   markRule,
+  nothingMarked,
   ownersWatched,
   ownersWithout,
   pendingWatches,
@@ -76,6 +77,10 @@ export interface RefreshHost {
     values: FilledValue[],
   ): Promise<{ stored: FilledValue[]; result: PatchRowsResult }>;
   transforms(): RuleTransformRunner | undefined;
+  // Tells the realm's subscribers that these owners have fields newly due
+  // that are not refreshed at once, so a card open in a browser can say so
+  // while it waits.
+  announceDue?(ownerUrls: string[]): Promise<void>;
   logError(message: string, error: unknown): void;
 }
 
@@ -434,6 +439,9 @@ export class Refresher {
   async #match(rules: Rules, facts: ChangeFact[]): Promise<void> {
     let { run, realmURL } = this.#host;
     let today = this.today();
+    // Owners with a field these changes made due that waits: for its period,
+    // for a read, or for the rule above it.
+    let waiting = new Set<string>();
     for (let rule of rules.values()) {
       let hits = facts.filter(
         (fact) => fact.types.includes(rule.queriedType!) && touches(rule, fact),
@@ -451,7 +459,7 @@ export class Refresher {
           ...reachedKeys(rule, fact.new),
         ]),
       ];
-      let marked = 0;
+      let marked = nothingMarked;
 
       if (!perOwner) {
         if (!keyed) {
@@ -516,9 +524,22 @@ export class Refresher {
         }
         marked = await markOwners(run, realmURL, rule.id, wake);
       }
-      if (marked > 0) {
+      if (marked.marked > 0) {
         this.#marked(rules, rule);
       }
+      if (rule.lag.kind !== 'zero') {
+        marked.newlyDue.forEach((url) => waiting.add(url));
+      }
+    }
+    if (waiting.size > 0) {
+      await this.#host
+        .announceDue?.([...waiting])
+        .catch((error) =>
+          this.#host.logError(
+            `Lattice could not announce the fields newly due in ${realmURL}`,
+            error,
+          ),
+        );
     }
   }
 
