@@ -25,3 +25,19 @@ export function profileMark(
 export function since(start: number): number {
   return Math.round((performance.now() - start) * 10) / 10;
 }
+
+// Running totals a mark can take and reset, for time spent where the mark
+// cannot see it: inside the realm's search, for one.
+let totals: Record<string, number> = {};
+
+export function profileAdd(key: string, amount: number): void {
+  if (profiling) {
+    totals[key] = (totals[key] ?? 0) + amount;
+  }
+}
+
+export function profileTake(): Record<string, number> {
+  let taken = totals;
+  totals = {};
+  return taken;
+}

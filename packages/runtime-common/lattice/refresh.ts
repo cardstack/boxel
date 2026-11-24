@@ -22,7 +22,7 @@ import type { CardResource } from '../resource-types.ts';
 import { get, same } from './kernel.ts';
 import type { Ctx, Doc } from './kernel.ts';
 import type { RuleTransformRunner } from './transform.ts';
-import { profileMark, since } from './profile.ts';
+import { profileMark, profileTake, since } from './profile.ts';
 import {
   changedKeys,
   filterNeedsOwner,
@@ -1076,6 +1076,7 @@ export class Refresher {
         readMs,
         batchMs,
         ...level_,
+        ...profileTake(),
         settleMs,
         storeMs,
         stored: values.length,
