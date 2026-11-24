@@ -10,6 +10,7 @@
 // pass builds the row either way.
 
 import { isEqual } from 'lodash-es';
+import { cardDefComputedFields } from '../constants.ts';
 import type { Definition } from '../definitions.ts';
 import type {
   PatchRowsOptions,
@@ -369,6 +370,11 @@ export interface LatticeHost {
 // before it stops waiting for them.
 const RECOVERY_WAITS = 20;
 
+// How long an owner whose derived values were stored waits for what follows:
+// the render of its HTML, or its index pass. Every value stored for the
+// owner in that time is followed by the one render.
+export const FOLLOW_UP_WINDOW_MS = 2000;
+
 // A change whose effect the index does not show yet, held until the card's
 // index pass has landed.
 interface Parked {
@@ -396,6 +402,14 @@ export class Lattice {
   transforms: RuleTransformRunner | undefined;
   // How long a read that asks for current fields waits for their refresh.
   freshReadBudgetMs = FRESH_READ_BUDGET_MS;
+  // How long the owners whose derived values were stored are gathered before
+  // their renders are asked for.
+  followUpWindowMs = FOLLOW_UP_WINDOW_MS;
+  // The owners waiting for that, each with whether it needs an index pass
+  // and the generation of the last commit that gave it a value.
+  #followUps = new Map<string, { index: boolean; generation: number }>();
+  #followUpTimer: ReturnType<typeof setTimeout> | undefined;
+  #followingUp = new Set<Promise<void>>();
 
   constructor(host: LatticeHost) {
     this.#host = host;
@@ -434,6 +448,75 @@ export class Lattice {
   stop(): void {
     this.#stopped = true;
     this.#refresher?.stop();
+    if (this.#followUpTimer) {
+      clearTimeout(this.#followUpTimer);
+      this.#followUpTimer = undefined;
+    }
+    this.#followUps.clear();
+  }
+
+  // Notes owners whose derived values a commit at `generation` stored. What
+  // follows for each is one render: of its HTML alone, or an index pass when
+  // `index` says a computed of its type needs one. It is asked for when the
+  // window that the first owner opened closes, for every owner noted by
+  // then. So an owner whose fields are stored one after another, as the
+  // levels of a drain or the drains of a burst store them, is rendered once
+  // for all of them, and a bulk load is one request for renders, not one a
+  // commit.
+  #followUp(ownerUrls: string[], index: boolean, generation: number): void {
+    if (ownerUrls.length === 0 || this.#stopped) {
+      return;
+    }
+    for (let url of ownerUrls) {
+      let held = this.#followUps.get(url);
+      this.#followUps.set(url, {
+        index: index || (held?.index ?? false),
+        generation: Math.max(generation, held?.generation ?? 0),
+      });
+    }
+    if (!this.#followUpTimer) {
+      this.#followUpTimer = setTimeout(
+        () => void this.#followUpNow(),
+        this.followUpWindowMs,
+      );
+      this.#followUpTimer.unref?.();
+    }
+  }
+
+  // Asks now for the renders of every owner noted. Never rejects.
+  #followUpNow(): Promise<void> {
+    if (this.#followUpTimer) {
+      clearTimeout(this.#followUpTimer);
+      this.#followUpTimer = undefined;
+    }
+    let owners = [...this.#followUps];
+    this.#followUps.clear();
+    if (owners.length === 0 || this.#stopped) {
+      return Promise.resolve();
+    }
+    // An index pass renders the HTML as well. Where one cannot be asked
+    // for, the owner's HTML is rendered as every other owner's is.
+    let again = this.#host.indexAgain
+      ? owners.filter(([, owner]) => owner.index).map(([url]) => url)
+      : [];
+    let passed = new Set(again);
+    let html = owners.filter(([url]) => !passed.has(url));
+    let run = (async () => {
+      if (again.length > 0) {
+        this.#host.indexAgain!(again);
+      }
+      // A render that cannot be asked for is not a failed refresh: the
+      // sweep for stale HTML finds the owner later.
+      await this.#host.renderAgain?.(
+        html.map(([url]) => url),
+        Math.max(0, ...html.map(([, owner]) => owner.generation)),
+      );
+    })().catch((error: unknown) =>
+      this.#host.logError('asking for owners to be rendered again', error),
+    );
+    this.#followingUp.add(run);
+    void run.finally(() => this.#followingUp.delete(run));
+    return run;
   }
 
   // What a Lattice does once, when it is first used: picks up what an
@@ -921,7 +1004,8 @@ export class Lattice {
   // patched, and the fields that refresh at once current. A change that waits
   // for an index pass is waited for only when no pass is still to land, so a
   // caller holding a pass back is not held with it. A period that has not
-  // passed is never waited for.
+  // passed is never waited for. Nor is the window that gathers the owners to
+  // render again: a caller that waits here has their renders asked for now.
   async settled(): Promise<void> {
     for (;;) {
       if (this.#settling.size > 0) {
@@ -930,6 +1014,14 @@ export class Lattice {
         await Promise.all([...this.#awaitingIndex]);
       } else {
         await this.#refresher?.settled();
+        if (this.#followUps.size > 0) {
+          await this.#followUpNow();
+          continue;
+        }
+        if (this.#followingUp.size > 0) {
+          await Promise.all([...this.#followingUp]);
+          continue;
+        }
         if (
           this.#settling.size === 0 &&
           (this.#awaitingIndex.size === 0 || this.#host.indexing?.())
@@ -1073,13 +1165,16 @@ export class Lattice {
         }
         let definition = await held;
         let whole = this.#plan(definition);
+        // The computeds every card has from the base card type are left to
+        // the owner's next index pass: counting them would index every
+        // owner again for every value stored.
         if (
           computedsLeftToRender(
             definition,
             whole,
             runs ? ruleTransforms()!.inspectExpression : undefined,
             Object.keys(fields),
-          ).length > 0
+          ).some((name) => !cardDefComputedFields.includes(name))
         ) {
           leftToRender?.add(ownerUrl);
         }
@@ -1150,23 +1245,20 @@ export class Lattice {
       let changed = result.rows
         .filter((row) => row.outcome === 'patched')
         .map((row) => row.url);
-      // An owner with a computed only a render gives a value is indexed
-      // again, which renders its HTML as well. Where that cannot be asked
-      // for, its HTML is rendered as every other owner's is.
-      let again = this.#host.indexAgain
-        ? changed.filter((url) => leftToRender.has(url))
-        : [];
-      if (again.length > 0) {
-        this.#host.indexAgain!(again);
-        changed = changed.filter((url) => !leftToRender.has(url));
-      }
-      // A render that cannot be asked for is not a failed refresh: the sweep
-      // for stale HTML finds the owner later.
-      await this.#host
-        .renderAgain?.(changed, result.generation)
-        .catch((error) =>
-          this.#host.logError('asking for owners to be rendered again', error),
-        );
+      // What follows for each owner is one render, asked for when the
+      // window closes: an index pass for an owner whose type has a computed
+      // of its own that only a render gives a value, and its HTML alone for
+      // every other.
+      this.#followUp(
+        changed.filter((url) => leftToRender.has(url)),
+        true,
+        result.generation,
+      );
+      this.#followUp(
+        changed.filter((url) => !leftToRender.has(url)),
+        false,
+        result.generation,
+      );
     }
     return { stored, result, expressions };
   }

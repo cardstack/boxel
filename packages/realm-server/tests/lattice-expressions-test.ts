@@ -61,6 +61,10 @@ const COMPUTEDS: Record<string, Record<string, () => unknown>> = {
   },
   List: {
     doubled: expression('.sum * 2'),
+    // The base card type's own computed, overridden by a plain function.
+    cardTitle: function (this: any) {
+      return `List ${this.key}`;
+    },
   },
   Shelf: {
     // Reads into a derived compound field.
@@ -127,6 +131,7 @@ function world(realmURL: string): World {
       board: string(),
       sum: derived(number, ofList(['total'], 'map(.total) | add')),
       doubled: computedBy(COMPUTEDS.List.doubled, number),
+      cardTitle: computedBy(COMPUTEDS.List.cardTitle, string),
       // Counts the rows an expression says are large.
       large: derived(number, {
         query: {
@@ -456,6 +461,30 @@ module(basename(import.meta.filename), function () {
     let item = (id: string, attributes: Record<string, unknown>) =>
       save(stack, `Item/${id}`, { attributes }, { type: 'Item' });
     let doc = async (id: string) => (await row(stack, id)).search_doc;
+    // A new item of list b, which the shelf and the list of that key read.
+    let post = (name: string) =>
+      bounded(
+        stack.realm.handle(
+          new Request(realmURL, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/vnd.card+json',
+              'Content-Type': 'application/vnd.card+json',
+              'x-boxel-skip-index-wait': 'true',
+            },
+            body: JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { name, list: 'b', price: 1, qty: 1 },
+                meta: {
+                  adoptsFrom: { module: `${realmURL}cards`, name: 'Item' },
+                },
+              },
+            }),
+          }),
+        ),
+        'the POST to answer',
+      );
 
     test('a write puts the expressions that read what it changed into the row, before any render', async function (assert) {
       shut(stack);
@@ -597,29 +626,6 @@ module(basename(import.meta.filename), function () {
         }
         await open(stack);
       };
-      let post = (name: string) =>
-        bounded(
-          stack.realm.handle(
-            new Request(realmURL, {
-              method: 'POST',
-              headers: {
-                Accept: 'application/vnd.card+json',
-                'Content-Type': 'application/vnd.card+json',
-                'x-boxel-skip-index-wait': 'true',
-              },
-              body: JSON.stringify({
-                data: {
-                  type: 'card',
-                  attributes: { name, list: 'b', price: 1, qty: 1 },
-                  meta: {
-                    adoptsFrom: { module: `${realmURL}cards`, name: 'Item' },
-                  },
-                },
-              }),
-            }),
-          ),
-          'the POST to answer',
-        );
       let was = (await doc('Shelf/b')).count as number;
       await post('One');
       await settle();
@@ -656,6 +662,97 @@ module(basename(import.meta.filename), function () {
         passes <= 2,
         `five stored values indexed the shelf ${passes} times: the pass that was running and one more`,
       );
+    });
+
+    test('the owners of values stored in a burst are followed up once, when the window closes: by an index pass where the type has a function computed of its own, by a render of the HTML alone elsewhere', async function (assert) {
+      await open(stack);
+      let lattice = stack.realm.lattice;
+      let window = lattice.followUpWindowMs;
+      // Long enough that the four writes below land inside one window.
+      lattice.followUpWindowMs = 4000;
+      let visitsOf = (id: string) =>
+        stack
+          .hold!.rendered!.filter((r) => r.url === `${realmURL}${id}.json`)
+          .map((r) => r.visitType);
+      let until = async (what: string, check: () => Promise<boolean>) => {
+        let end = Date.now() + 20_000;
+        while (!(await check())) {
+          if (Date.now() > end) {
+            throw new Error(`timed out waiting for ${what}`);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      };
+      try {
+        // The renders the tests before this one asked for have all run.
+        await until('no render job to be waiting', async () => {
+          let [{ jobs }] = (await stack.dbAdapter.execute(
+            `SELECT COUNT(*)::int AS jobs FROM jobs
+              WHERE job_type = 'prerender_html' AND status = 'unfulfilled'`,
+          )) as { jobs: number }[];
+          return jobs === 0;
+        });
+        stack.hold.rendered = [];
+        let count = (await doc('Shelf/b')).count as number;
+        let sum = (await doc('List/b')).sum as number;
+        let started = Date.now();
+        for (let n = 1; n <= 4; n++) {
+          await post(`Window ${n}`);
+          // Each value is waited for in the index, not through Lattice,
+          // which would ask for the renders at once.
+          await until(
+            `value ${n} to be stored`,
+            async () =>
+              (await doc('Shelf/b')).count === count + n &&
+              (await doc('List/b')).sum === sum + n,
+          );
+        }
+        let inside = Date.now() - started < lattice.followUpWindowMs;
+        assert.true(inside, 'the four values were stored inside one window');
+        assert.deepEqual(
+          [visitsOf('Shelf/b'), visitsOf('List/b')],
+          [[], []],
+          'neither owner has been rendered: the window is open',
+        );
+        assert.strictEqual(
+          (await doc('Shelf/b')).shout,
+          `${count}!`,
+          'so the function computed still holds what the last pass gave it',
+        );
+
+        await until(
+          'the follow-ups',
+          async () =>
+            (await doc('Shelf/b')).shout === `${count + 4}!` &&
+            visitsOf('List/b').length > 0,
+        );
+        await bounded(
+          Promise.resolve(stack.realm.incrementalIndexing()),
+          'indexing to settle',
+        );
+        assert.strictEqual(
+          visitsOf('Shelf/b').filter((type) => type === 'index').length,
+          1,
+          'the shelf, whose type has a function computed of its own, was indexed once for the four values',
+        );
+        assert.deepEqual(
+          visitsOf('List/b'),
+          ['prerender-html'],
+          "the list, whose one function computed is the base card type's, had its HTML rendered once and was not indexed",
+        );
+        let html = stack.hold.rendered!.find(
+          (r) => r.url === `${realmURL}List/b.json`,
+        )!;
+        assert.strictEqual(
+          html.attributes.sum,
+          sum + 4,
+          'from the last value stored',
+        );
+      } finally {
+        lattice.followUpWindowMs = window;
+        stack.hold.rendered = undefined;
+      }
+      await open(stack);
     });
 
     test('a new card is given its expressions with its row', async function (assert) {

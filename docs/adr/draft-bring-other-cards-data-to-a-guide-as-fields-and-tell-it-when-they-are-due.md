@@ -92,6 +92,17 @@ the result with the card's index row. A render MUST NOT be what first
 produces such a value. A value a render computes for the same field MUST
 agree with it.
 
+A computed that is a plain function is not computed at the write, also when
+it reads a derived field. It is brought up to date by a follow-up the server
+asks for once the derived value is stored. The server MUST ask for at most
+one follow-up for a card in about two seconds, however many of the card's
+derived fields changed in that time. For a card type that declares a function
+computed of its own, the follow-up MUST be an index pass of the card, which
+computes the function again, stores it with the row and announces the card.
+For every other card type it MUST be a render of the card's stored HTML
+alone, which changes no row and announces nothing. The event that announces
+the stored derived values themselves is sent when they commit, as before.
+
 ### 1.8. Labels, visibility and suggestions stay with the viewer
 
 The server MUST NOT evaluate a Guide's labels, helper text, visibility or
@@ -149,6 +160,16 @@ expression does not read linked cards (§1.1); a `computeVia` value is stored
 A Guide can declare a derived value for its target type later, by the same
 declaration, because a Guide is data the server can lower as it lowers a
 field.
+
+A function computed that reads a derived field is behind the field for up to
+about two seconds plus the time of an index pass, and so is the card's stored
+HTML. A search that filters or sorts on such a computed sees the older value
+for that long. A card type that needs the value at the write declares it as
+an expression (§1.7), which the server computes with the field.
+
+A bulk load that changes many derived fields of many cards costs each card
+one follow-up, and a tab is sent a second event only for the cards whose type
+has a function computed of its own.
 
 What one viewer is doing (an unsaved edit, a newer value arriving mid-edit,
 presence, a diff, a field's history) is outside this ADR and outside Guides

@@ -38,6 +38,19 @@ root, in backticks, and the requirement it breaks.
 
 `packages/runtime-common/lattice/write.ts`:
 
+- The computeds every card type has from `CardDef` (`cardTitle`,
+  `cardDescription`, `cardThumbnailURL`, `cardTheme`, the names in
+  `cardDefComputedFields`) are not counted as a type's own function
+  computeds, also when the type overrides one: a definition does not say
+  which class declared a field. A type whose override of one of them reads
+  a derived field gets the HTML-only follow-up, so the override is right in
+  the card's stored HTML after the follow-up and in its index row (the
+  field, and the title a search matches on) only after the card's next index
+  pass. Breaks §1.7 for such an override.
+- The follow-up window is kept in the memory of the process that stored the
+  value. A process that stops inside the window asks for no follow-up. The
+  card's HTML then stays behind until the hourly sweep for stale HTML, and
+  its function computeds until its next index pass. Breaks §1.7.
 - Auto-fill expressions are not evaluated. No `autoFill` field option exists
   yet. Breaks §1.7.
 - A value for a derived field reaches the override rule only from a write

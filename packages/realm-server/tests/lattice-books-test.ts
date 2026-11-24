@@ -404,6 +404,21 @@ module(
           ),
           `the search over ${name}`,
         );
+      // The write's index pass and the renders that follow it read the kept
+      // values as well, in this process. They are let finish, so that what
+      // is counted below is the search's own.
+      for (let end = Date.now() + 20_000; ; ) {
+        let [{ jobs }] = (await stack.dbAdapter.execute(
+          `SELECT COUNT(*)::int AS jobs FROM jobs WHERE status = 'unfulfilled'`,
+        )) as { jobs: number }[];
+        if (jobs === 0) {
+          break;
+        }
+        if (Date.now() > end) {
+          throw new Error(`timed out waiting for ${jobs} job(s) to finish`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       let lookups = 0;
       let execute = stack.dbAdapter.execute.bind(stack.dbAdapter);
       stack.dbAdapter.execute = (async (sql: string, opts?: any) => {
