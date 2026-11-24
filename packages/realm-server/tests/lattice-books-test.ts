@@ -346,6 +346,23 @@ module(
       await own;
     });
 
+    test('a fresh read sent the instant a create is answered includes it', async function (assert) {
+      await settle(stack);
+      let was = (await read(stack, 'Year/2026', FRESH)).attributes
+        .ytd as number;
+      for (let n = 1; n <= 5; n++) {
+        await create(stack, 'cash-jan', 3);
+        // Nothing is waited for between the answer and the read.
+        let year = await read(stack, 'Year/2026', FRESH);
+        assert.strictEqual(
+          year.attributes.ytd,
+          was + 3 * n,
+          `the year read after create ${n} includes it`,
+        );
+      }
+      await settle(stack);
+    });
+
     test('a create and a delete are announced with the card and its types when the patch commits, before any index pass', async function (assert) {
       await settle(stack);
       let entryType = `${stack.realmURL}cards/Entry`;

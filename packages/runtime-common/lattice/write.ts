@@ -494,8 +494,8 @@ export class Lattice {
     return (await this.refresher?.readFresh(ownerUrl, fields)) ?? {};
   }
 
-  // For a read that asks for an owner's fields to be current: refreshes them
-  // and waits, up to the budget. Answers whether the read is behind, which
+  // For a read that asks for an owner's fields to be current: waits for the
+  // writes already in hand, refreshes the fields and waits, up to the budget. Answers whether the read is behind, which
   // it is when the refresh was still running at the budget or failed.
   async freshRead(ownerUrl: string): Promise<{ behind: boolean }> {
     let refresher = this.refresher;
@@ -503,7 +503,15 @@ export class Lattice {
       return { behind: false };
     }
     return await refreshedWithin(
-      () => refresher.readFresh(ownerUrl),
+      async () => {
+        // A write this realm has answered may not have reached the refresher
+        // yet: its rows are still being patched, or its change waits for its
+        // index pass. A refresh begun now would read the index without it.
+        // So the read first waits for what is in hand as it arrives, within
+        // the same budget, and nothing that arrives after.
+        await Promise.allSettled([...this.#settling, ...this.#awaitingIndex]);
+        return await refresher.readFresh(ownerUrl);
+      },
       this.freshReadBudgetMs,
       (message, error) =>
         this.#host.logError(
