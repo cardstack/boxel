@@ -134,3 +134,35 @@ export function legacyClassDeclarations(
     ? (declared as Record<string, unknown>)
     : {};
 }
+
+// Why an entry of the older spelling fills nothing, in the words the realm
+// reports a refused derived field with.
+export interface LegacyRefusal {
+  code: 'bad-declaration' | 'field-type';
+  detail: string;
+}
+
+export function legacyRefusal(
+  why: 'undeclared' | 'link' | 'computed' | undefined,
+): LegacyRefusal | undefined {
+  switch (why) {
+    case 'undeclared':
+      return {
+        code: 'bad-declaration',
+        detail: 'static latticeRules names a field the card does not declare',
+      };
+    case 'link':
+      return {
+        code: 'field-type',
+        detail: 'static latticeRules names a field that links to a card',
+      };
+    case 'computed':
+      return {
+        code: 'field-type',
+        detail:
+          'static latticeRules names a field that already has a computeVia or a query',
+      };
+    default:
+      return undefined;
+  }
+}

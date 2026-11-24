@@ -19,6 +19,7 @@ import {
   isInvalidDerived,
   legacyClassDeclarations,
 } from '@cardstack/runtime-common/lattice/capture';
+import { getFieldDefinitions } from '@cardstack/runtime-common/definitions';
 import { latticeEnabled } from '@cardstack/runtime-common/lattice/flag';
 import {
   lowerRealmRules,
@@ -432,6 +433,75 @@ module(basename(import.meta.filename), function () {
           },
         ),
         {},
+      );
+    });
+
+    test('an entry of the older spelling that names an unknown or unsuitable field is recorded, and refused by name', function (assert) {
+      class Plain {}
+      class Old {
+        static latticeRules = {
+          openCount: { query: { type: 'Task' } },
+          missing: { query: { type: 'Task' } },
+          owner: { query: { type: 'Task' } },
+          label: { query: { type: 'Task' } },
+        };
+      }
+      // The class's fields as card-api lists them.
+      let declared = (over: object) => ({
+        fieldType: 'contains',
+        card: Plain,
+        ...over,
+      });
+      let api = {
+        getFields: () => ({
+          openCount: declared({}),
+          owner: declared({ fieldType: 'linksTo' }),
+          label: declared({ computeVia: () => 'x' }),
+        }),
+      };
+      let recorded = getFieldDefinitions(api as any, Old as any);
+      assert.deepEqual(Object.keys(recorded.derivedRefused ?? {}).sort(), [
+        'label',
+        'missing',
+        'owner',
+      ]);
+      assert.true(
+        recorded.fieldDefs[recorded.fields.openCount].isComputed,
+        'the entry that names a field a rule can fill is its declaration',
+      );
+      assert.false(
+        'derivedRefused' in getFieldDefinitions(api as any, class {} as any),
+        'a class without the older spelling records nothing',
+      );
+
+      let [key, type] = definition('Old', { listId: string() });
+      let { rules, refused } = lowerRealmRules(
+        new Map([
+          task(),
+          [
+            key,
+            {
+              ...type,
+              definition: {
+                ...type.definition,
+                derivedRefused: recorded.derivedRefused,
+              },
+            },
+          ],
+        ]),
+      );
+      assert.strictEqual(rules.size, 0);
+      assert.deepEqual(
+        refused.map((r) => [r.field, r.code]),
+        [
+          ['label', 'field-type'],
+          ['missing', 'bad-declaration'],
+          ['owner', 'field-type'],
+        ],
+      );
+      assert.true(
+        refused.every((r) => r.message.includes('static latticeRules')),
+        refused.map((r) => r.message).join(' | '),
       );
     });
 

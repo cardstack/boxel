@@ -13,8 +13,10 @@ import {
   captureDerivedDeclaration,
   captureExpression,
   legacyClassDeclarations,
+  legacyRefusal,
   type DerivedDefinition,
   type ExpressionDefinition,
+  type LegacyRefusal,
 } from './lattice/capture.ts';
 import type { SerializerName } from './serializers/index.ts';
 import type { FieldType, Searchable } from '@cardstack/base/card-api';
@@ -97,6 +99,11 @@ export interface Definition {
   // Omitted when the type declares no operations, which keeps the entry for
   // every other type unchanged.
   operations?: { [operationName: string]: OperationDefinition };
+  // The entries of the type's older class-level declaration of derived
+  // fields (`static latticeRules`) that name no field a rule could fill, by
+  // the name each gave, with why. The realm reports each as a refused derived
+  // field. Omitted for every type without such an entry.
+  derivedRefused?: { [fieldName: string]: LegacyRefusal };
 }
 
 // Stable JSON serialization for content-keyed interning. Keys sorted at
@@ -123,7 +130,11 @@ function stableStringify(value: unknown): string {
 export function getFieldDefinitions(
   api: typeof CardAPI,
   cardDef: typeof BaseDef,
-): { fields: Definition['fields']; fieldDefs: Definition['fieldDefs'] } {
+): {
+  fields: Definition['fields'];
+  fieldDefs: Definition['fieldDefs'];
+  derivedRefused?: Definition['derivedRefused'];
+} {
   let fields: Definition['fields'] = {};
   let fieldDefs: Definition['fieldDefs'] = {};
   let internIndex = new Map<string, string>();
@@ -189,7 +200,32 @@ export function getFieldDefinitions(
     fields[fieldName] = intern(def);
   }
 
-  return { fields, fieldDefs };
+  // An entry of the older spelling that no field took up: it names a field
+  // the class does not declare, or one a rule cannot fill.
+  let derivedRefused: NonNullable<Definition['derivedRefused']> = {};
+  for (let name of Object.keys(legacy)) {
+    let field = immediateFields[name];
+    let refusal = legacyRefusal(
+      !field
+        ? 'undeclared'
+        : field.derived
+          ? undefined
+          : field.fieldType === 'linksTo' || field.fieldType === 'linksToMany'
+            ? 'link'
+            : field.computeVia || field.queryDefinition
+              ? 'computed'
+              : undefined,
+    );
+    if (refusal) {
+      derivedRefused[name] = refusal;
+    }
+  }
+
+  return {
+    fields,
+    fieldDefs,
+    ...(Object.keys(derivedRefused).length > 0 ? { derivedRefused } : {}),
+  };
 }
 
 // Look up the immediate `FieldDefinition` for a single field name on

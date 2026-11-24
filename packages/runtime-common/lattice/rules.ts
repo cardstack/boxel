@@ -217,6 +217,15 @@ function plainField(field: FieldDefinition, evaluated: boolean): FieldSpec {
   return { kind: 'stored' };
 }
 
+// Whether a type's definition says anything of derived fields: it declares
+// one, or its older class-level declaration named something it could not.
+export function declaresDerivedFields(definition: Definition): boolean {
+  return (
+    derivedFieldsOf(definition).length > 0 ||
+    Object.keys(definition.derivedRefused ?? {}).length > 0
+  );
+}
+
 // What each derived field of a type was declared with, as recorded.
 export function derivedFieldsOf(
   definition: Definition,
@@ -304,6 +313,13 @@ export function lowerRealmRules(
   }
 
   for (let [key, { definition }] of types) {
+    // What the type's older class-level declaration named that is no field
+    // a rule could fill.
+    for (let [field, refusal] of Object.entries(
+      definition.derivedRefused ?? {},
+    )) {
+      refuse(key, field, refusal.code, refusal.detail);
+    }
     let ownerModule = ruleTypeRef(key).module;
     for (let [field, id] of Object.entries(definition.fields)) {
       let fieldDef = definition.fieldDefs[id];

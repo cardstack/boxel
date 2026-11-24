@@ -7,6 +7,7 @@ import type { Definition } from '../definitions.ts';
 import { param, query } from '../expression.ts';
 import { ensureTrailingSlash } from '../paths.ts';
 import {
+  declaresDerivedFields,
   derivedFieldsOf,
   lowerRealmRules,
   resolveRuleType,
@@ -135,7 +136,7 @@ export async function loadRealmRules({
   await Promise.all(
     indexed.map(async (key) => {
       let definition = await definitionOf(key);
-      if (definition && derivedFieldsOf(definition).length > 0) {
+      if (definition && declaresDerivedFields(definition)) {
         types.set(key, { definition, realm: realmOf(key) });
       }
     }),
