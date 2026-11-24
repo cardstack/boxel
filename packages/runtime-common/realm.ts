@@ -667,6 +667,7 @@ import { RuleRegistry } from './lattice/registry.ts';
 import type { LoweredRealmRules } from './lattice/rules.ts';
 import { Lattice, WriteCapture } from './lattice/write.ts';
 import { ruleTransforms } from './lattice/transform.ts';
+import { renderOwnersAgain } from './lattice/render-source.ts';
 import { runOn } from './lattice/watches.ts';
 import { LATTICE_BEHIND_HEADER, asksForFresh } from './lattice/read.ts';
 import { cardStatusDocument, realmStatusDocument } from './lattice/status.ts';
@@ -22434,6 +22435,15 @@ export class Realm {
           pollIntervalMs: 500,
         }),
       broadcast: () => this.clearRealmIndexCachesAndBroadcast(),
+      renderAgain: async (ownerUrls, generation) =>
+        renderOwnersAgain({
+          queue: this.#queue,
+          dbAdapter: this.#dbAdapter,
+          realmURL: this.url,
+          realmUsername: await this.getRealmOwnerUsername(),
+          ownerUrls,
+          generation,
+        }),
       announce: ({ urls, generation, types, write }) => {
         // Spelled as a pass spells the cards it invalidated.
         let invalidations = urls.map((url) => url.replace(/\.json$/, ''));

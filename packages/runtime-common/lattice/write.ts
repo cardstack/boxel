@@ -271,6 +271,9 @@ export interface LatticeHost {
   run: Run | undefined;
   // Tells this replica and the others that index rows moved.
   broadcast(): Promise<void>;
+  // Asks for these owners' HTML to be rendered again, after the commit at
+  // `generation` gave their rows new values.
+  renderAgain?(ownerUrls: string[], generation: number): Promise<void>;
   // Tells the realm's subscribers which cards' index rows a commit changed,
   // with the event an index pass sends, so an open browser reloads them.
   announce(change: Announcement): void;
@@ -663,6 +666,16 @@ export class Lattice {
       await this.#host.broadcast();
       // One event for every owner this commit filled.
       this.#announce(result);
+      let changed = result.rows
+        .filter((row) => row.outcome === 'patched')
+        .map((row) => row.url);
+      // A render that cannot be asked for is not a failed refresh: the sweep
+      // for stale HTML finds the owner later.
+      await this.#host
+        .renderAgain?.(changed, result.generation)
+        .catch((error) =>
+          this.#host.logError('asking for owners to be rendered again', error),
+        );
     }
     return { stored, result };
   }

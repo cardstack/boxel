@@ -79,6 +79,7 @@ import {
   realmFillsValues,
   removeTombstonedOwners,
 } from './lattice/watches.ts';
+import { sourceWithFilledValues } from './lattice/render-source.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
@@ -1473,6 +1474,28 @@ export class Batch {
       return cached.createdAt;
     }
     return ensureFileCreatedAt(this.#dbAdapter, this.realmURL.href, localPath);
+  }
+
+  // The card document a render of `url` is handed. In a realm with Lattice on
+  // that is the stored one with the values its rules filled put in, since the
+  // file does not hold them. In any other realm it is the stored one. Whether
+  // the realm has Lattice on is asked once for the batch.
+  #fillsValues: Promise<boolean> | undefined;
+  async sourceForRender(url: string, source: string): Promise<string> {
+    if (this.#dbAdapter.kind !== 'pg') {
+      return source;
+    }
+    let run = async (expression: Expression) =>
+      (await this.#query(expression)) as Record<string, unknown>[];
+    this.#fillsValues ??= realmFillsValues(
+      run,
+      this.realmURL.href,
+      this.#stagingId,
+    );
+    if (!(await this.#fillsValues)) {
+      return source;
+    }
+    return await sourceWithFilledValues(run, this.realmURL.href, url, source);
   }
 
   // Look up the content hash and size persisted at write time for a given file

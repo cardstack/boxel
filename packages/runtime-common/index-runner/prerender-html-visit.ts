@@ -1099,7 +1099,10 @@ async function visitForPrerenderedHtml({
   let fileLastModified = fileRef.lastModified ?? unixTime(Date.now());
 
   let cardSource = cardSourceForVisit({
-    source: fileRef.content,
+    // With the values its realm's rules filled, where it has any.
+    source: parsedCardResource
+      ? await batch.sourceForRender(url.href, fileRef.content)
+      : fileRef.content,
     realmURL: realmURL.href,
     lastModified: fileLastModified,
     isCardInstance: Boolean(parsedCardResource),

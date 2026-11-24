@@ -209,6 +209,13 @@ export interface Hold {
   seen: { url: string; title: unknown }[];
   // Given, only visits of this URL are held.
   only?: string;
+  // Given, every visit handed a card source is listed here with the kind of
+  // visit it was and the attributes of the document it was handed.
+  rendered?: {
+    url: string;
+    visitType: string;
+    attributes: Record<string, unknown>;
+  }[];
 }
 
 export function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
@@ -221,6 +228,11 @@ export function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
         hold.seen.push({
           url: args.url,
           title: JSON.parse(args.cardSource.source).data?.attributes?.title,
+        });
+        hold.rendered?.push({
+          url: args.url,
+          visitType: String((args as { visitType?: unknown }).visitType),
+          attributes: JSON.parse(args.cardSource.source).data?.attributes ?? {},
         });
       }
       if (hold.shut && (!hold.only || hold.only === args.url)) {
