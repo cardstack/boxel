@@ -10,14 +10,31 @@ spelling that says "lattice":
 
 - `packages/runtime-common/lattice/capture.ts` (`legacyClassDeclarations`),
   read by `getFieldDefinitions` in `packages/runtime-common/definitions.ts`:
-  a class's `static latticeRules`. It also breaks §1.3: an entry naming a
-  field the class does not declare, or a field that is a link or a function
-  computed, is dropped without a refusal.
+  a class's `static latticeRules`. An entry naming a field the class does not
+  declare, a link or a computed is recorded on the definition
+  (`derivedRefused`) and reported as `derived-field-refused`.
 - `packages/runtime-common/lattice/flag.ts` (`latticeEnabled`) and
   `packages/runtime-common/lattice/watches.ts` (`realmFillsValues`):
   `config.lattice`.
 - `packages/runtime-common/lattice/read.ts` (`asksForFresh`): the request
   header `x-boxel-lattice-fresh`.
+
+`packages/runtime-common/definitions.ts`:
+
+- A computed declared with `expression()` now records its program in
+  `FieldDefinition.computeVia`, as `{ expression, compiled }`. Breaks §1.2
+  ("a field that is not derived MUST NOT gain a member") and adds a form to
+  the public surface §1.6 lists. The Decision needs to say so, or the program
+  needs another member.
+- `Definition.derivedRefused` is a member the public surface of §1.6 does
+  not list. It goes with the aliases.
+
+`packages/host/app/services/store.ts`:
+
+- `writeDerivedField` sends a derived field's value on purpose, for the
+  override rule of the other draft ADR. §1.5 says a save leaves the field
+  out. An ordinary save still does; this call is the exception the Decision
+  does not name.
 
 `packages/base/card-api.gts`:
 
