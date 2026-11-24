@@ -272,6 +272,8 @@ type PendingAutoSave = {
   firstChangeAt: number;
   timer: ReturnType<typeof setTimeout> | undefined;
   isImmediate: boolean;
+  // The caller asked for the save to be answered before it is indexed.
+  skipIndexWait: boolean;
   keepalive: boolean;
   // Sent, and waiting for the card's previous save to settle before it starts.
   isSending: boolean;
@@ -1104,8 +1106,13 @@ export default class StoreService extends Service implements StoreInterface {
     });
   }
 
-  save(id: string) {
-    this.doAutoSave(id, { isImmediate: true });
+  // `opts.skipIndexWait` asks the realm to answer this save once it is
+  // durable rather than once it is indexed (see SKIP_INDEX_WAIT_HEADER).
+  save(id: string, opts?: { skipIndexWait?: boolean }) {
+    this.doAutoSave(id, {
+      isImmediate: true,
+      ...(opts?.skipIndexWait ? { skipIndexWait: true as const } : {}),
+    });
   }
 
   // Hydrates, persists, and waits for the write to land — so this is the one
@@ -4584,7 +4591,7 @@ export default class StoreService extends Service implements StoreInterface {
 
   private doAutoSave(
     idOrInstance: string | CardDef,
-    opts?: { isImmediate?: true },
+    opts?: { isImmediate?: true; skipIndexWait?: true },
   ) {
     // The render/index store renders read-only and must never persist. A save
     // here would deadlock the from-scratch index: the render holds the sole
@@ -4619,6 +4626,7 @@ export default class StoreService extends Service implements StoreInterface {
         firstChangeAt: Date.now(),
         timer: undefined,
         isImmediate: false,
+        skipIndexWait: false,
         keepalive: false,
         isSending: false,
         waiterToken: waiter.beginAsync(undefined, `pendingAutoSave ${localId}`),
@@ -4632,6 +4640,9 @@ export default class StoreService extends Service implements StoreInterface {
     pending.instance = instance;
     if (opts?.isImmediate) {
       pending.isImmediate = true;
+    }
+    if (opts?.skipIndexWait) {
+      pending.skipIndexWait = true;
     }
     if (pending.isSending) {
       // Its save has been sent and is waiting for the card's previous save;
@@ -4718,6 +4729,7 @@ export default class StoreService extends Service implements StoreInterface {
           this.saveInstance(instance, {
             ...(pending.isImmediate ? { isImmediate: true as const } : {}),
             ...(pending.keepalive ? { keepalive: true as const } : {}),
+            ...(pending.skipIndexWait ? { skipIndexWait: true as const } : {}),
           }),
         );
       } catch {
@@ -4857,15 +4869,19 @@ export default class StoreService extends Service implements StoreInterface {
 
   private async saveInstance(
     instance: CardDef,
-    opts?: { isImmediate?: true; keepalive?: true },
+    opts?: { isImmediate?: true; keepalive?: true; skipIndexWait?: true },
   ) {
     if (this.renderContextBlocksPersistence()) {
       // we skip saving when rendering cards in headless chrome
       return;
     }
-    let persistOpts = opts?.keepalive
-      ? { keepalive: true as const }
-      : undefined;
+    let persistOpts =
+      opts?.keepalive || opts?.skipIndexWait
+        ? {
+            ...(opts.keepalive ? { keepalive: true as const } : {}),
+            ...(opts.skipIndexWait ? { skipIndexWait: true } : {}),
+          }
+        : undefined;
     if (opts?.isImmediate || opts?.keepalive) {
       return await this.persistAndUpdate(instance, persistOpts);
     } else {

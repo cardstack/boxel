@@ -2348,7 +2348,9 @@ export interface ElementForScope {
 }
 
 export interface Store {
-  save(id: string): void;
+  // `skipIndexWait` asks for the save to be answered once it is durable,
+  // before the card's index pass.
+  save(id: string, opts?: { skipIndexWait?: boolean }): void;
   create(
     doc: LooseSingleCardDocument,
     opts?: CreateOptions,
