@@ -227,6 +227,36 @@ module(basename(import.meta.filename), function () {
       assert.true(refused[0].message.includes('not plain data'));
     });
 
+    test('a filter node that is not every, any, not, eq, in or range is refused, and says what it found', function (assert) {
+      let { rules, refused } = lowerList({
+        // A bound written as an operator of its own, not inside a range.
+        openCount: {
+          query: { type: 'Task', filter: { gt: { points: '$this.total' } } },
+        },
+        rows: {
+          query: {
+            type: 'Task',
+            filter: {
+              every: [{ eq: { done: false } }, { lte: { points: 3 } }],
+            },
+          },
+        },
+        // The same bound inside a range is a rule.
+        total: {
+          query: { type: 'Task', filter: { range: { points: { gt: 2 } } } },
+        },
+      } as any);
+      assert.deepEqual(codes({ rules, refused } as any), {
+        openCount: 'bad-declaration',
+        rows: 'bad-declaration',
+      });
+      assert.true(
+        refused.every((r) => r.message.includes('goes inside "range"')),
+        refused.map((r) => r.message).join(' | '),
+      );
+      assert.true(rules.has(`${listKey}.total`), 'a range is lowered');
+    });
+
     test('a rule in another realm is refused', function (assert) {
       let [taskKey, taskType] = task();
       let { refused } = lowerRealmRules(

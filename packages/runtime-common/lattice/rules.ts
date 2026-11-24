@@ -264,6 +264,51 @@ function ruleDecl(derived: DerivedDeclaration): RuleDecl | undefined {
   } as RuleDecl;
 }
 
+// The operators a rule's filter is built from. The kernel reads any other
+// node as a range and fails on it at every refresh, so a filter with one is
+// refused here instead, saying what it found.
+const FILTER_NODES = ['every', 'any', 'not', 'eq', 'in', 'range'];
+
+// Says what is wrong with the first node of `filter` that is not one of
+// those, or undefined when there is none.
+function strangeFilterNode(filter: unknown): string | undefined {
+  if (filter === undefined) {
+    return undefined;
+  }
+  if (filter === null || typeof filter !== 'object' || Array.isArray(filter)) {
+    return 'its filter is not an object';
+  }
+  let node = filter as Record<string, unknown>;
+  let keys = Object.keys(node);
+  let operator = keys.find((key) => FILTER_NODES.includes(key));
+  if (operator === undefined || keys.length !== 1) {
+    return `a filter node is one of ${FILTER_NODES.join(', ')}, and this one has ${keys.map((key) => `"${key}"`).join(', ') || 'nothing'} (a bound such as "gt" goes inside "range": { range: { field: { gt: value } } })`;
+  }
+  let inner = node[operator];
+  if (operator === 'every' || operator === 'any') {
+    if (!Array.isArray(inner)) {
+      return `"${operator}" takes a list of filters`;
+    }
+    for (let part of inner) {
+      let found = strangeFilterNode(part);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return undefined;
+  }
+  if (operator === 'not') {
+    return (
+      strangeFilterNode(inner) ??
+      (inner === undefined ? '"not" takes a filter' : undefined)
+    );
+  }
+  if (inner === null || typeof inner !== 'object' || Array.isArray(inner)) {
+    return `"${operator}" takes an object of field paths`;
+  }
+  return undefined;
+}
+
 export interface LowerOptions {
   // Says whether a transform source stays inside the transform profile.
   checkTransform?: (source: string) => boolean;
@@ -334,6 +379,11 @@ export function lowerRealmRules(
       let decl = ruleDecl(derived);
       if (!decl) {
         refuse(key, field, 'bad-declaration', 'it needs a query object');
+        continue;
+      }
+      let strange = strangeFilterNode(decl.query.filter);
+      if (strange !== undefined) {
+        refuse(key, field, 'bad-declaration', strange);
         continue;
       }
       if (decl.query.type !== undefined) {
