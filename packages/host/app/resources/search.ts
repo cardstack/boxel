@@ -49,7 +49,10 @@ import {
 } from '@cardstack/runtime-common';
 import type { Filter, Query } from '@cardstack/runtime-common/query';
 
-import { LiveSearchRefreshScheduler } from '../lib/live-search-refresh-scheduler';
+import {
+  LIVE_SEARCH_REFRESH_WINDOW_MS,
+  LiveSearchRefreshScheduler,
+} from '../lib/live-search-refresh-scheduler';
 import { LiveSearchTypeGate } from '../lib/live-search-type-gate';
 import { canonicalRealmIdentifier } from '../lib/realm-utils';
 import { searchErrorEntry } from '../lib/search-error-entry';
@@ -304,6 +307,9 @@ export class SearchResource<
   #refreshScheduler = new LiveSearchRefreshScheduler(() =>
     this.#flushLiveRefresh(),
   );
+  // When this search last ran early for an event the realm sent at a row
+  // commit. See the subscription callback.
+  #lastPromptRefreshAt: number | undefined;
   // Decides which realm events are worth a re-run. Anchors are read out of the
   // wire translation of the active query so the anchor rules are the entry
   // grammar's, which is what the server compiles this query against. The
@@ -708,7 +714,24 @@ export class SearchResource<
               return;
             }
 
-            this.#refreshScheduler.schedule();
+            // An event the realm sent as it committed rows itself is the
+            // first word of that change, with the pass's event and its render
+            // events still to come, so the search answers it now and the
+            // window folds the rest. One such early search per window: a
+            // stream of these events then costs what a stream of ordinary
+            // ones does, plus the one early search.
+            let now = Date.now();
+            let prompt =
+              isIncrementalIndex &&
+              'atRowCommit' in event &&
+              event.atRowCommit === true &&
+              (this.#lastPromptRefreshAt === undefined ||
+                now - this.#lastPromptRefreshAt >=
+                  LIVE_SEARCH_REFRESH_WINDOW_MS);
+            if (prompt) {
+              this.#lastPromptRefreshAt = now;
+            }
+            this.#refreshScheduler.schedule({ prompt });
           }),
         };
       });

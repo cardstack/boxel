@@ -5132,6 +5132,8 @@ export class Realm {
       // Narrows delivery to these matrix users' session rooms (see
       // `RealmEventDelivery`). Absent, every subscriber receives the event.
       recipients?: string[];
+      // See `IncrementalIndexEventContent.atRowCommit`.
+      atRowCommit?: true;
     },
   ): void {
     // A pass indexed alongside other publishes is announced once, by the
@@ -5200,6 +5202,7 @@ export class Realm {
         ? { generation: opts.generation }
         : {}),
       ...boundedInvalidatedTypes(opts?.invalidatedTypes),
+      ...(opts?.atRowCommit ? { atRowCommit: true as const } : {}),
       realmURL: this.url,
     };
     let coalescedWrites = coalescedWritesFor(passes, invalidations);
@@ -22685,6 +22688,7 @@ export class Realm {
         this.broadcastIncrementalInvalidationEvent(invalidations, {
           generation,
           invalidatedTypes: types,
+          atRowCommit: true,
           ...(write
             ? {
                 clientRequestId: write.clientRequestId,

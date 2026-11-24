@@ -590,6 +590,14 @@ export interface IncrementalIndexEventContent {
   // The realm generation the indexing pass committed. Lets a consumer correlate
   // this search-doc update with the prerendered HTML that belongs to it.
   generation?: number;
+  // Set on an event the realm sends when it commits index rows itself, at a
+  // write or when it refreshes values it derives, and not at the end of an
+  // index pass. A write's rows are announced this way before the pass that
+  // renders them, whose own event follows. A live search this event may have
+  // moved runs again without waiting out its refresh window: the window
+  // exists to fold a pass's event and the render events after it into one
+  // search, and this event comes before all of them.
+  atRowCommit?: true;
   realmURL: string;
 }
 
