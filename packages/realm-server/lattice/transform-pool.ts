@@ -31,6 +31,10 @@ import {
   type TransformFailure,
 } from './transform-bxl.ts';
 import type { TransformAnswer, TransformJob } from './transform-worker.ts';
+import {
+  profileMark,
+  profiling,
+} from '@cardstack/runtime-common/lattice/profile';
 
 // How long past the evaluator's own limit a thread is given to say so.
 const GRACE_MS = 250;
@@ -48,6 +52,9 @@ export class TransformError extends Error {
 }
 
 interface Waiting {
+  // When the job was queued and handed to a thread, for the profile marks.
+  queuedAt?: number;
+  sentAt?: number;
   job: TransformJob;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -126,7 +133,12 @@ export class TransformPool {
 
   #enqueue(job: TransformJob): Promise<unknown> {
     return new Promise((resolve, reject) => {
-      this.#queue.push({ job, resolve, reject });
+      this.#queue.push({
+        job,
+        resolve,
+        reject,
+        ...(profiling ? { queuedAt: performance.now() } : {}),
+      });
       this.#dispatch();
     });
   }
@@ -157,6 +169,9 @@ export class TransformPool {
       }
       let waiting = this.#queue.shift()!;
       thread.running = waiting;
+      if (profiling) {
+        waiting.sentAt = performance.now();
+      }
       // A thread that is still loading starts the job's clock when it says it
       // is ready, so its own start-up is not counted against the program.
       this.#watch(thread, thread.ready ? 0 : START_MS);
@@ -188,6 +203,15 @@ export class TransformPool {
       }
       clearTimeout(thread.timer);
       thread.running = undefined;
+      if (profiling) {
+        let now = performance.now();
+        profileMark('pool.job', {
+          kind: 'expressions' in waiting.job ? 'expressions' : 'transform',
+          waitMs: Math.round((waiting.sentAt! - waiting.queuedAt!) * 10) / 10,
+          runMs: Math.round((now - waiting.sentAt!) * 10) / 10,
+          queued: this.#queue.length,
+        });
+      }
       if (answer.ok) {
         waiting.resolve(answer.value);
       } else {

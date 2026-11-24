@@ -22,6 +22,7 @@ import type { CardResource } from '../resource-types.ts';
 import { get, same } from './kernel.ts';
 import type { Ctx, Doc } from './kernel.ts';
 import type { RuleTransformRunner } from './transform.ts';
+import { profileMark, since } from './profile.ts';
 import {
   changedKeys,
   filterNeedsOwner,
@@ -174,6 +175,15 @@ export class Refresher {
   #arrived: { facts: ChangeFact[]; removed: string[] }[] = [];
   // When the last change came, and the one before it.
   #lastArrival = 0;
+  // What the level now running has spent, for the profile marks.
+  #levelStats:
+    | {
+        queries: number;
+        queryMs: number;
+        transforms: number;
+        transformMs: number;
+      }
+    | undefined;
   #arrivalBefore = 0;
   // What the watch rows were last reconciled against: every rule's id and
   // fingerprint. When the rules differ from this, the rows are reconciled.
@@ -399,6 +409,7 @@ export class Refresher {
       // One change that cannot be matched does not keep the others from
       // being matched, or what is due from being refreshed.
       let failed: unknown[] = [];
+      let stepStart = performance.now();
       for (let change of taken) {
         try {
           // Again, inside the queue: a refresh in flight when the card was
@@ -409,6 +420,7 @@ export class Refresher {
           failed.push(error);
         }
       }
+      let ownersMs = since(stepStart);
       try {
         await this.#match(
           rules,
@@ -417,7 +429,14 @@ export class Refresher {
       } catch (error) {
         failed.push(error);
       }
+      profileMark('step.matched', {
+        changes: taken.length,
+        facts: taken.reduce((n, change) => n + change.facts.length, 0),
+        ownersMs,
+        matchMs: since(stepStart) - ownersMs,
+      });
       await this.#drain(rules, {});
+      profileMark('step.drained', { ms: since(stepStart) });
       if (failed.length > 0) {
         throw failed[0];
       }
@@ -909,6 +928,9 @@ export class Refresher {
     // Each round runs one level, and a level's values can only make higher
     // levels due, so the rounds are bounded by the number of levels.
     for (let round = 0; round <= rules.size; round++) {
+      let roundStart = performance.now();
+      let level_ = { queries: 0, queryMs: 0, transforms: 0, transformMs: 0 };
+      this.#levelStats = level_;
       let due = (await pendingWatches(run, realmURL, ruleIds)).filter(
         (watch) => {
           let rule = rules.get(watch.ruleId);
@@ -931,6 +953,7 @@ export class Refresher {
       let level = Math.min(...due.map((w) => rules.get(w.ruleId)!.level));
       let batch = due.filter((w) => rules.get(w.ruleId)!.level === level);
       let generation = await currentGeneration(run, realmURL);
+      let readMs = since(roundStart);
 
       let values: FilledValue[] = [];
       let settled: Settled[] = [];
@@ -1001,10 +1024,14 @@ export class Refresher {
         }
       });
 
+      let batchMs = since(roundStart) - readMs;
+      let settleStart = performance.now();
       // A value another refresher stored since this one read the watch is
       // not the value this refresh compared with, so "unchanged" no longer
       // says the kept value is right. Those are stored like any other.
       let applied = new Set(await settleWatches(run, settled));
+      let settleMs = since(settleStart);
+      let storeStart = performance.now();
       for (let [key, filled] of unchanged) {
         if (!applied.has(key)) {
           values.push(filled);
@@ -1035,9 +1062,26 @@ export class Refresher {
           });
         }
       }
+      let storeMs = since(storeStart);
+      let matchStart = performance.now();
       if (facts.length > 0) {
         await this.#match(rules, facts);
       }
+      profileMark('drain.level', {
+        round,
+        level,
+        due: due.length,
+        batch: batch.length,
+        rules: new Set(batch.map((w) => w.ruleId)).size,
+        readMs,
+        batchMs,
+        ...level_,
+        settleMs,
+        storeMs,
+        stored: values.length,
+        matchMs: since(matchStart),
+        totalMs: since(roundStart),
+      });
     }
   }
 
@@ -1062,9 +1106,15 @@ export class Refresher {
     let today = this.today();
     this.counters.queries++;
     this.onQuery?.(rule.id, watch.ownerUrl);
+    let stats = this.#levelStats;
+    let queryStart = performance.now();
     let { cards, total } = await this.#host.search(
       refreshQuery(rule, owner, today),
     );
+    if (stats) {
+      stats.queries++;
+      stats.queryMs += since(queryStart);
+    }
     let docs = cards.map(docOfCard);
     let threshold =
       rule.limit !== undefined && rule.sort
@@ -1087,7 +1137,12 @@ export class Refresher {
       // runner that knows how to load one.
       link: () => undefined,
     };
+    let transformStart = performance.now();
     let value = await runner!(rule.transform, selected(rule, docs), owner, ctx);
+    if (stats) {
+      stats.transforms++;
+      stats.transformMs += since(transformStart);
+    }
     return { value: value ?? null, threshold };
   }
 }

@@ -21,6 +21,7 @@ import type { Query } from '../query.ts';
 import type { CardResource } from '../resource-types.ts';
 import { same, type Doc } from './kernel.ts';
 import { plainTypeOf } from './plain-fields.ts';
+import { profileMark, profiling, since } from './profile.ts';
 import {
   computedsLeftToRender,
   derivedFieldsRead,
@@ -1047,12 +1048,19 @@ export class Lattice {
       return;
     }
     let landed = indexed ?? this.#host.indexing?.() ?? Promise.resolve();
+    let parkedAt = performance.now();
     let done = landed
       .then(
         () => undefined,
         () => undefined,
       )
-      .then(() => this.#landed(parked))
+      .then(() => {
+        profileMark('park.landed', {
+          waited: since(parkedAt),
+          cards: parked.length,
+        });
+        return this.#landed(parked);
+      })
       .catch((error: unknown) =>
         this.#host.logError(
           `Lattice could not match ${parked.map((p) => p.url).join(', ')} in ${this.#host.realmURL} after their index pass`,
@@ -1281,6 +1289,8 @@ export class Lattice {
     indexed?: Promise<void>,
     patched?: (rowsRight: boolean) => void,
   ): Promise<WriteOutcome> {
+    let began = performance.now();
+    profileMark('write.start', { cards: cards.length });
     let rules = await this.#rules();
     // What the rules read of a card, so the patch hands back the card as it
     // was and matching can test both versions.
@@ -1470,7 +1480,26 @@ export class Lattice {
       }),
     );
 
+    let patchStart = performance.now();
+    if (profiling) {
+      let reasons: Record<string, number> = {};
+      for (let b of built) {
+        for (let left of b.values?.leftOut ?? []) {
+          let key = `${left.field}: ${left.reason.replace(/\.\d+(\.|$)/g, '.N$1')}`;
+          reasons[key] = (reasons[key] ?? 0) + 1;
+        }
+      }
+      profileMark('write.built', { ms: since(began), leftOut: reasons });
+    }
     let result = await this.#host.patchRows(built.map((b) => b.patch));
+    profileMark('write.patched', {
+      ms: since(patchStart),
+      committed: result.committed,
+      outcomes: result.rows.reduce<Record<string, number>>((n, row) => {
+        n[row.outcome] = (n[row.outcome] ?? 0) + 1;
+        return n;
+      }, {}),
+    });
     // A deleted card owns nothing, so what was kept for its fields goes.
     if (this.#host.run) {
       await removeOwners(
@@ -1607,10 +1636,18 @@ export class Lattice {
         }
       }
     }
+    profileMark('write.handover', {
+      ms: since(began),
+      facts: facts.length,
+      parked: parked.length,
+      unwritten: [...new Set(facts.flatMap((fact) => fact.unwritten ?? []))],
+    });
+    let handed = performance.now();
     await this.refresher!.changed(
       facts,
       cards.filter((card) => card.kind === 'delete').map((card) => card.url),
     );
+    profileMark('write.refreshed', { ms: since(handed) });
     this.#park(parked, indexed);
     return outcome;
   }
