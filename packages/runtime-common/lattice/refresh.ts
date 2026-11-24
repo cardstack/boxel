@@ -23,6 +23,7 @@ import { get, same } from './kernel.ts';
 import type { Ctx, Doc } from './kernel.ts';
 import type { RuleTransformRunner } from './transform.ts';
 import {
+  changedKeys,
   filterNeedsOwner,
   interested,
   docOfCard,
@@ -108,6 +109,8 @@ export interface RefreshCounters {
   woken: number;
   byInterest: number;
   byThreshold: number;
+  // Keys a changed list reached whose own items in it were as before.
+  byItems: number;
 }
 
 export interface LatticeStatus {
@@ -146,6 +149,7 @@ export class Refresher {
     woken: 0,
     byInterest: 0,
     byThreshold: 0,
+    byItems: 0,
   };
   // Called as each refresh search starts, with the rule and the owner.
   onQuery: ((ruleId: string, ownerUrl: string) => void) | undefined;
@@ -512,12 +516,22 @@ export class Refresher {
       let perOwner =
         (rule.limit !== undefined && !!rule.sort) ||
         (!!rule.filter && !rule.usesToday && filterNeedsOwner(rule));
-      let keysOf = (fact: ChangeFact) => [
-        ...new Set([
-          ...reachedKeys(rule, fact.old),
-          ...reachedKeys(rule, fact.new),
-        ]),
-      ];
+      // The keys a change reaches: every one the card holds, as it was or
+      // as it is, or only those whose own items of a list changed.
+      let keysOf = (fact: ChangeFact) => {
+        let reached = [
+          ...new Set([
+            ...reachedKeys(rule, fact.old),
+            ...reachedKeys(rule, fact.new),
+          ]),
+        ];
+        let own = changedKeys(rule, fact);
+        if (!own) {
+          return reached;
+        }
+        this.counters.byItems += reached.length - own.length;
+        return own;
+      };
       let marked = nothingMarked;
 
       if (!perOwner) {

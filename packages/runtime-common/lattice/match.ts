@@ -101,6 +101,145 @@ export function reachedKeys(rule: ServerRule, doc: Doc | undefined): string[] {
   return keys;
 }
 
+// Every queried path a filter tests.
+function filterPaths(filter: Filter | undefined): string[] {
+  if (!filter) {
+    return [];
+  }
+  if ('every' in filter) {
+    return filter.every.flatMap(filterPaths);
+  }
+  if ('any' in filter) {
+    return filter.any.flatMap(filterPaths);
+  }
+  if ('not' in filter) {
+    return filterPaths(filter.not);
+  }
+  return Object.keys(
+    'eq' in filter ? filter.eq : 'in' in filter ? filter.in : filter.range,
+  );
+}
+
+// The owner keys whose own items of a list a change altered, for a rule keyed
+// by a value inside the items of a list of compounds: a game's box score
+// keyed by `lines.player`. Such a rule's transform is taken to read, of that
+// list, the items that carry the owner's key and no others, so an owner
+// whose items are the same before and after is not concerned by the change.
+// Without this, one changed item reaches every owner the list names, because
+// the list holds the same key values before and after.
+//
+// Undefined when that reasoning does not hold, and the caller then takes
+// every key the card reaches, old or new: the card was created or deleted,
+// what it held before is not known, the key runs through no list of
+// compounds or through more than one part of it, a field outside the list
+// that the rule reads, or keys by, changed with it, or the rule's filter or
+// sort reads something else inside the list. A filter on a list holds when
+// any item passes it, so another owner's item can decide it.
+export function changedKeys(
+  rule: ServerRule,
+  fact: ChangeFact,
+): string[] | undefined {
+  let { old, new: now } = fact;
+  if (
+    (fact.kind !== 'update' && fact.kind !== 'refresh') ||
+    !old ||
+    !now ||
+    fact.oldUnseen
+  ) {
+    return undefined;
+  }
+  let changed = new Set(fact.changed);
+  // Each list is its items as objects, or undefined when it is anything else.
+  let itemsOf = (doc: Doc, name: string): Doc[] | undefined => {
+    let held = doc[name];
+    if (held === null || held === undefined) {
+      return [];
+    }
+    return Array.isArray(held) &&
+      held.every(
+        (item) =>
+          item !== null && typeof item === 'object' && !Array.isArray(item),
+      )
+      ? held
+      : undefined;
+  };
+  // The one part of the key that lies inside a changed list.
+  let inList = rule.joinKeys.filter((part) =>
+    changed.has(top(part.queriedPath)),
+  );
+  if (inList.length !== 1 || !inList[0].queriedPath.includes('.')) {
+    return undefined;
+  }
+  let list = top(inList[0].queriedPath);
+  let keyPath = inList[0].queriedPath.slice(list.length + 1);
+  let before = itemsOf(old, list);
+  let after = itemsOf(now, list);
+  if (!before || !after || before.length + after.length === 0) {
+    return undefined;
+  }
+  // Everything else the rule reads of the card is as it was, and inside
+  // the list its filter tests the key alone, once, and its sort reads
+  // nothing.
+  if (
+    rule.readsPaths.some(
+      (path) => top(path) !== list && changed.has(top(path)),
+    ) ||
+    // The one test inside the list is the equality the key comes from.
+    filterPaths(rule.filter).filter((path) => top(path) === list).length !==
+      1 ||
+    (rule.sort !== undefined && top(rule.sort.by) === list)
+  ) {
+    return undefined;
+  }
+  // What the rule reads of an item: all of it when it selects the list
+  // whole, otherwise the values at the paths it names inside it.
+  let within = [inList[0].queriedPath, ...rule.select].filter(
+    (path) => top(path) === list,
+  );
+  let whole = within.includes(list);
+  let leaves = [...new Set(within.map((path) => path.slice(list.length + 1)))]
+    .filter((path) => path !== '')
+    .sort();
+  let byKey = (items: Doc[]): Map<string, string[]> | undefined => {
+    let found = new Map<string, string[]>();
+    for (let item of items) {
+      let value = get(item, keyPath);
+      if (value === null || value === undefined) {
+        continue;
+      }
+      // A key that is itself a list or an object is not one item's value.
+      if (typeof value === 'object') {
+        return undefined;
+      }
+      let key = canon(value);
+      let read = whole
+        ? canon(item)
+        : canon(leaves.map((path) => get(item, path) ?? null));
+      found.set(key, [...(found.get(key) ?? []), read]);
+    }
+    return found;
+  };
+  let was = byKey(before);
+  let is = byKey(after);
+  if (!was || !is) {
+    return undefined;
+  }
+  let moved = [...new Set([...was.keys(), ...is.keys()])].filter(
+    (key) =>
+      (was!.get(key) ?? []).join('\n') !== (is!.get(key) ?? []).join('\n'),
+  );
+  // The other parts of the key did not change, so either document gives them.
+  let keys = [''];
+  for (let [n, part] of rule.joinKeys.entries()) {
+    let values =
+      part === inList[0] ? moved : [...new Set(keysOf(now, part.queriedPath))];
+    keys = keys.flatMap((key) =>
+      values.map((value) => (n === 0 ? value : key + KEY_SEPARATOR + value)),
+    );
+  }
+  return keys;
+}
+
 function setPath(doc: Doc, path: string, value: unknown): void {
   let parts = path.split('.');
   let at = doc;

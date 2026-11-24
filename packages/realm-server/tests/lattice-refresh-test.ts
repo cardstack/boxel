@@ -18,6 +18,10 @@ import {
   type TransformRunner,
 } from '@cardstack/runtime-common/lattice/kernel';
 import type { ServerRule } from '@cardstack/runtime-common/lattice/rules';
+import {
+  changedKeys,
+  type ChangeFact,
+} from '@cardstack/runtime-common/lattice/match';
 import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
 import type { IncrementalIndexEventContent } from '@cardstack/base/matrix-event';
 import { createJWT } from './helpers/index.ts';
@@ -50,7 +54,10 @@ const number = () =>
 const boolean = () =>
   field('@cardstack/base/boolean', { serializerName: 'boolean' } as any);
 
-function world(realmURL: string): World {
+// `lists` adds a card that holds a list of compounds and owners keyed by a
+// value inside the list's items: a match's lines, and a scorer for each
+// player the lines name.
+function world(realmURL: string, lists = false): World {
   let cards = `${realmURL}cards`;
   let compound = (many: boolean) =>
     field(cards, {
@@ -79,7 +86,55 @@ function world(realmURL: string): World {
   };
   let ofTeam = { eq: { team: '$this.key' } };
   let ofLeague = { eq: { league: '$this.key' } };
+  let inLines = { eq: { 'lines.player': '$this.key' } };
+  let listTypes: Record<string, Definition> = {
+    Line: {
+      ...define('Line', { player: string(), team: string(), score: number() }),
+      type: 'field-def',
+    },
+    Match: define('Match', {
+      season: string(),
+      round: number(),
+      lines: field(cards, {
+        isPrimitive: false,
+        type: 'containsMany',
+        fieldOrCard: { module: rri(cards), name: 'Line' },
+      }),
+    }),
+    Scorer: define(
+      'Scorer',
+      {
+        key: string(),
+        season: string(),
+        appearances: number(),
+        scored: number(),
+        rounds: number(),
+      },
+      {
+        // A count keyed by a value inside the list's items.
+        appearances: { query: { type: 'Match', filter: inLines }, lag: 0 },
+        // A transform over the owner's own items, keyed by the item value
+        // and by a field of the card.
+        scored: {
+          query: {
+            type: 'Match',
+            filter: { every: [inLines, { eq: { season: '$this.season' } }] },
+            select: ['lines'],
+          },
+          transform: 'mine:score',
+          lag: 0,
+        },
+        // Keyed inside the list, reading a field outside it.
+        rounds: {
+          query: { type: 'Match', filter: inLines, select: ['round'] },
+          transform: 'sum:round',
+          lag: 0,
+        },
+      },
+    ),
+  };
   let byName = {
+    ...(lists ? listTypes : {}),
     // What a field holding rows or an object is declared as. A card read
     // looks it up.
     Compound: {
@@ -202,9 +257,30 @@ function world(realmURL: string): World {
   let teams = ['a', 'b', 'c', 'd'];
   // Team a holds 10, 20, 30 and three low scores, so its top three is known.
   let points = (n: number) => (n <= 6 ? [10, 20, 30, 1, 2, 3][n - 1] : n);
+  // Six matches of three lines each over five players, the last match in
+  // another season, and a scorer for each player and one for nobody.
+  let listFiles = {
+    ...Object.fromEntries(
+      Array.from({ length: 6 }, (_, i) => i + 1).map((n) => [
+        `Match/${n}.json`,
+        card('Match', {
+          season: n === 6 ? '2032' : '2031',
+          round: n,
+          lines: [0, 1, 2].map((k) => line(((n + k) % 5) + 1, n * 10 + k)),
+        }),
+      ]),
+    ),
+    ...Object.fromEntries(
+      [1, 2, 3, 4, 5, 6].map((n) => [
+        `Scorer/${n}.json`,
+        card('Scorer', { key: `p${n}`, season: '2031' }),
+      ]),
+    ),
+  };
   return {
     byName,
     fileSystem: {
+      ...(lists ? listFiles : {}),
       'League/east.json': card('League', { key: 'east' }),
       'League/west.json': card('League', { key: 'west' }),
       ...Object.fromEntries(
@@ -228,9 +304,22 @@ function world(realmURL: string): World {
   };
 }
 
+// One line of a match.
+function line(player: number, score: number) {
+  return { player: `p${player}`, team: player % 2 ? 'odd' : 'even', score };
+}
+
 // The transforms the rules above name. `explode` makes `boom` throw.
 function transforms(state: { explode: boolean }): TransformRunner {
-  return (source, rows) => {
+  return (source, rows, owner) => {
+    if (source.startsWith('mine:')) {
+      // Of every row's lines, the owner's own.
+      let name = source.slice(5);
+      return rows
+        .flatMap((row) => (row.lines ?? []) as Doc[])
+        .filter((item) => item.player === owner.key)
+        .reduce((sum, item) => sum + (Number(item[name]) || 0), 0);
+    }
     if (source.startsWith('sum:')) {
       let name = source.slice(4);
       return rows.reduce((sum, row) => sum + (Number(row[name]) || 0), 0);
@@ -1681,6 +1770,265 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   });
 });
 
+// One changed item of a list concerns the owners keyed by that item, not
+// every owner the list names.
+module(
+  `${basename(import.meta.filename)} keyed inside a list`,
+  function (hooks) {
+    let state = { explode: false };
+    let runner = transforms(state);
+    const realmURL = 'http://127.0.0.1:4461/refresh-lists/';
+    let stack = setupStack(hooks, realmURL, true, {
+      ...world(realmURL, true),
+      transforms: runner,
+    });
+    let queries: string[] = [];
+    let ran = (name: string) =>
+      queries
+        .filter((q) => q.startsWith(`${name} `))
+        .map((q) => q.slice(name.length + 1))
+        .sort();
+    let match = (id: number, attributes: Record<string, unknown>) =>
+      save(stack, `Match/${id}`, { attributes }, { type: 'Match' });
+    let allRight = async (assert: Assert) =>
+      assert.deepEqual((await compare(stack, runner)).wrong, []);
+
+    hooks.before(async function () {
+      let lattice = stack.realm.lattice;
+      lattice.transforms = runner;
+      lattice.refresher!.onQuery = (ruleId, ownerUrl) =>
+        queries.push(
+          `${ruleId.split('.').pop()} ${ownerUrl
+            .slice(stack.realmURL.length)
+            .replace(/\.json$/, '')}`,
+        );
+      await bounded(lattice.reconcile(), 'the first reconcile');
+      // The realm's start is taken up on its own, and may still be running.
+      await settle(stack);
+    });
+    hooks.beforeEach(function () {
+      queries.length = 0;
+    });
+
+    test('one changed item refreshes the owner keyed by it and no other owner the list names', async function (assert) {
+      let counters = stack.realm.lattice.refresher!.counters;
+      let asleep = counters.byItems;
+      assert.strictEqual(
+        (await watch(stack, 'Scorer/2', 'scored')).value,
+        10 + 42 + 51,
+        'the scorer adds up its own lines to begin with',
+      );
+      // Match 1 names players 2, 3 and 4. Only player 3's line changes.
+      shut(stack);
+      await match(1, { lines: [line(2, 10), line(3, 99), line(4, 12)] });
+      await settle(stack);
+      assert.deepEqual(
+        ran('scored'),
+        ['Scorer/3'],
+        'the one owner whose line it is',
+      );
+      assert.deepEqual(
+        ran('appearances'),
+        [],
+        'a count reads nothing of the line but its key, which did not move',
+      );
+      assert.deepEqual(
+        ran('rounds'),
+        [],
+        'nor does a sum over a field outside it',
+      );
+      assert.true(counters.byItems > asleep, 'the other keys were left asleep');
+      await allRight(assert);
+      await open(stack);
+      await allRight(assert);
+    });
+
+    test('an item given to another player, an item added and an item removed refresh the owners gaining and losing one', async function (assert) {
+      // Match 2 names players 3, 4 and 5.
+      await match(2, { lines: [line(3, 20), line(1, 21), line(5, 22)] });
+      await settle(stack);
+      assert.deepEqual(ran('scored'), ['Scorer/1', 'Scorer/4']);
+      assert.deepEqual(ran('appearances'), ['Scorer/1', 'Scorer/4']);
+      await allRight(assert);
+
+      queries.length = 0;
+      await match(2, {
+        lines: [line(3, 20), line(1, 21), line(5, 22), line(2, 23)],
+      });
+      await settle(stack);
+      assert.deepEqual(ran('scored'), ['Scorer/2']);
+      assert.deepEqual(ran('appearances'), ['Scorer/2']);
+      await allRight(assert);
+
+      queries.length = 0;
+      await match(2, { lines: [line(1, 21), line(5, 22), line(2, 23)] });
+      await settle(stack);
+      assert.deepEqual(ran('scored'), ['Scorer/3']);
+      assert.deepEqual(ran('appearances'), ['Scorer/3']);
+      await allRight(assert);
+    });
+
+    test('a second item for a player already named refreshes that player alone, and a list reordered refreshes nobody', async function (assert) {
+      // Match 3 names players 4, 5 and 1.
+      await match(3, {
+        lines: [line(4, 30), line(5, 31), line(1, 32), line(5, 7)],
+      });
+      await settle(stack);
+      assert.deepEqual(ran('scored'), ['Scorer/5']);
+      await allRight(assert);
+
+      queries.length = 0;
+      await match(3, {
+        lines: [line(1, 32), line(4, 30), line(5, 31), line(5, 7)],
+      });
+      await settle(stack);
+      assert.deepEqual(
+        ran('scored'),
+        [],
+        'each player holds the lines it held',
+      );
+      await allRight(assert);
+    });
+
+    test('a field outside the list that the rule reads, changed with the list or alone, refreshes every owner the list names', async function (assert) {
+      // Match 4 names players 5, 1 and 2. Its season is one part of a key.
+      await match(4, {
+        season: '2032',
+        lines: [line(5, 40), line(1, 41), line(2, 77)],
+      });
+      await settle(stack);
+      assert.deepEqual(ran('scored'), ['Scorer/1', 'Scorer/2', 'Scorer/5']);
+      assert.deepEqual(ran('appearances'), [], 'which reads neither change');
+      await allRight(assert);
+
+      queries.length = 0;
+      await match(4, { round: 40 });
+      await settle(stack);
+      assert.deepEqual(ran('rounds'), ['Scorer/1', 'Scorer/2', 'Scorer/5']);
+      assert.deepEqual(ran('scored'), []);
+      await allRight(assert);
+    });
+
+    test('a list emptied and filled again refreshes every owner it named or names', async function (assert) {
+      // Match 5 names players 1, 2 and 3.
+      await match(5, { lines: [] });
+      await settle(stack);
+      assert.deepEqual(ran('scored'), ['Scorer/1', 'Scorer/2', 'Scorer/3']);
+      assert.deepEqual(ran('appearances'), [
+        'Scorer/1',
+        'Scorer/2',
+        'Scorer/3',
+      ]);
+      await allRight(assert);
+
+      queries.length = 0;
+      await match(5, { lines: [line(6, 1)] });
+      await settle(stack);
+      assert.deepEqual(ran('scored'), ['Scorer/6']);
+      assert.deepEqual(ran('appearances'), ['Scorer/6']);
+      await allRight(assert);
+      await open(stack);
+      await allRight(assert);
+    });
+
+    test('every key the card reaches is taken when the change is not one of items alone', function (assert) {
+      let rule = (over: Record<string, unknown> = {}) =>
+        ({
+          joinKeys: [{ queriedPath: 'lines.player', ownerPath: 'key' }],
+          filter: { eq: { 'lines.player': '$this.key' } },
+          select: ['lines'],
+          readsPaths: ['lines.player', 'lines'],
+          ...over,
+        }) as unknown as ServerRule;
+      let fact = (over: Partial<ChangeFact> = {}): ChangeFact => ({
+        url: 'Match/1.json',
+        types: [],
+        kind: 'update',
+        changed: ['lines'],
+        old: { lines: [line(1, 1), line(2, 2)], season: '2031' },
+        new: { lines: [line(1, 1), line(2, 3)], season: '2031' },
+        ...over,
+      });
+      assert.deepEqual(changedKeys(rule(), fact()), ['"p2"'], 'items alone');
+      assert.deepEqual(
+        changedKeys(
+          rule({
+            joinKeys: [
+              { queriedPath: 'lines.player', ownerPath: 'key' },
+              { queriedPath: 'season', ownerPath: 'season' },
+            ],
+          }),
+          fact(),
+        ),
+        ['"p2"\u0001"2031"'],
+        'with the part of the key outside the list, which did not change',
+      );
+      let plain: [string, ServerRule, ChangeFact][] = [
+        ['a create', rule(), fact({ kind: 'create', old: undefined })],
+        ['a delete', rule(), fact({ kind: 'delete', new: undefined })],
+        ['a change held for its pass', rule(), fact({ oldUnseen: true })],
+        [
+          'a field outside the list that the rule reads changed too',
+          rule({ readsPaths: ['lines.player', 'lines', 'season'] }),
+          fact({ changed: ['lines', 'season'] }),
+        ],
+        [
+          'the filter tests something else inside the list',
+          rule({
+            filter: {
+              every: [
+                { eq: { 'lines.player': '$this.key' } },
+                { range: { 'lines.score': { gt: 1 } } },
+              ],
+            },
+          }),
+          fact(),
+        ],
+        [
+          'the filter tests the key a second time',
+          rule({
+            filter: {
+              every: [
+                { eq: { 'lines.player': '$this.key' } },
+                { not: { eq: { 'lines.player': 'p9' } } },
+              ],
+            },
+          }),
+          fact(),
+        ],
+        [
+          'the sort reads the list',
+          rule({ sort: { by: 'lines.score', direction: 'desc' } }),
+          fact(),
+        ],
+        [
+          'two parts of the key are inside the list',
+          rule({
+            joinKeys: [
+              { queriedPath: 'lines.player', ownerPath: 'key' },
+              { queriedPath: 'lines.team', ownerPath: 'team' },
+            ],
+          }),
+          fact(),
+        ],
+        [
+          'the key is a list of plain values',
+          rule({ joinKeys: [{ queriedPath: 'lines', ownerPath: 'key' }] }),
+          fact({ old: { lines: ['a'] }, new: { lines: ['b'] } }),
+        ],
+        [
+          'the list holds something that is not a compound',
+          rule(),
+          fact({ new: { lines: [line(1, 1), 'p2'] } }),
+        ],
+      ];
+      for (let [what, lowered, change] of plain) {
+        assert.strictEqual(changedKeys(lowered, change), undefined, what);
+      }
+    });
+  },
+);
+
 module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
   let stack = setupStack(
     hooks,
@@ -1700,7 +2048,12 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
       {
         op: 'add',
         href: 'Player/100.json',
-        data: playerDoc({ name: 'New', team: 'a', points: 1, active: true }),
+        data: playerDoc({
+          name: 'New',
+          team: 'a',
+          points: 1,
+          active: true,
+        }),
       },
     ]);
     await open(stack);
@@ -2360,11 +2713,12 @@ module(`${basename(import.meta.filename)} a restart`, function (hooks) {
   });
 });
 
-// A scripted run of random saves, moves, creates, deletes and team changes.
+// A scripted run of random saves, moves, creates, deletes and team changes,
+// and with `lists` of writes to the matches and their scorers.
 // The seed is printed by its callers, and `LATTICE_ORACLE_SEED` sets it, so a
 // failing run can be run again. Each write is decided when it is asked for
 // and made when it is run, so a caller can run several at once.
-function randomWrites(stack: Stack) {
+function randomWrites(stack: Stack, lists = false) {
   let seed = Number(process.env.LATTICE_ORACLE_SEED ?? 20261123);
   let firstSeed = seed;
   let random = () => {
@@ -2378,7 +2732,100 @@ function randomWrites(stack: Stack) {
   let leagues = ['east', 'west'];
   let players = Array.from({ length: 24 }, (_, i) => i + 1);
   let next = 100;
-  let counts = { save: 0, move: 0, create: 0, delete: 0, team: 0 };
+  let counts = { save: 0, move: 0, create: 0, delete: 0, team: 0, match: 0 };
+  // Each match's lines as last written, so a write can change one item.
+  let matches = new Map<number, ReturnType<typeof line>[]>(
+    Array.from({ length: 6 }, (_, i) => i + 1).map((n) => [
+      n,
+      [0, 1, 2].map((k) => line(((n + k) % 5) + 1, n * 10 + k)),
+    ]),
+  );
+  let nextMatch = 100;
+  let matchDoc = (attributes: Record<string, unknown>) => ({
+    type: 'card',
+    attributes,
+    meta: { adoptsFrom: { module: rri('../cards'), name: 'Match' } },
+  });
+  // A write to a match or to a scorer: one item of the list changed, given
+  // to another player, added or removed, the list emptied, a field outside
+  // it changed with or without the list, a match made or removed, a scorer
+  // given another key.
+  let matchWrite = () => {
+    counts.match++;
+    let ids = [...matches.keys()];
+    let id = pick(ids);
+    let lines = matches.get(id)!.map((item) => ({ ...item }));
+    let player = () => 1 + Math.floor(random() * 6);
+    let roll = random();
+    let patch = (attributes: Record<string, unknown>) => ({
+      card: `Match/${id}`,
+      kind: 'match' as const,
+      timed: true,
+      run: () => save(stack, `Match/${id}`, { attributes }, { type: 'Match' }),
+    });
+    if (roll < 0.35 && lines.length > 0) {
+      pick(lines).score = Math.floor(random() * 90);
+    } else if (roll < 0.5 && lines.length > 0) {
+      let item = pick(lines);
+      Object.assign(item, line(player(), item.score));
+    } else if (roll < 0.6) {
+      lines.push(line(player(), Math.floor(random() * 90)));
+    } else if (roll < 0.68 && lines.length > 0) {
+      lines.splice(Math.floor(random() * lines.length), 1);
+    } else if (roll < 0.72) {
+      lines = [];
+    } else if (roll < 0.8) {
+      // A field outside the list, alone or with one item changed too.
+      let attributes: Record<string, unknown> =
+        random() < 0.5
+          ? { season: pick(['2031', '2032']) }
+          : { round: Math.floor(random() * 50) };
+      if (random() < 0.5 && lines.length > 0) {
+        pick(lines).score = Math.floor(random() * 90);
+        matches.set(id, lines);
+        attributes.lines = lines;
+      }
+      return patch(attributes);
+    } else if (roll < 0.87) {
+      let made = nextMatch++;
+      let fresh = [line(player(), 5), line(player(), 6)];
+      matches.set(made, fresh);
+      let data = matchDoc({
+        season: pick(['2031', '2032']),
+        round: made,
+        lines: fresh,
+      });
+      return {
+        card: `Match/${made}`,
+        kind: 'match' as const,
+        timed: true,
+        run: () =>
+          atomic(stack, [{ op: 'add', href: `Match/${made}.json`, data }]),
+      };
+    } else if (roll < 0.92 && ids.length > 3) {
+      matches.delete(id);
+      return {
+        card: `Match/${id}`,
+        kind: 'match' as const,
+        timed: true,
+        run: () => remove(stack, `Match/${id}`),
+      };
+    } else {
+      let scorer = `Scorer/${1 + Math.floor(random() * 6)}`;
+      let attributes =
+        random() < 0.6
+          ? { key: `p${player()}` }
+          : { season: pick(['2031', '2032']) };
+      return {
+        card: scorer,
+        kind: 'match' as const,
+        timed: true,
+        run: () => save(stack, scorer, { attributes }, { type: 'Scorer' }),
+      };
+    }
+    matches.set(id, lines);
+    return patch({ lines });
+  };
   return {
     seed: firstSeed,
     counts,
@@ -2390,6 +2837,9 @@ function randomWrites(stack: Stack) {
       timed: boolean;
       run: () => Promise<void>;
     } {
+      if (lists && random() < 0.35) {
+        return matchWrite();
+      }
       let roll = random();
       if (roll < 0.5 && players.length > 0) {
         counts.save++;
@@ -2461,7 +2911,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
   let state = { explode: false };
   let runner = transforms(state);
   let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-oracle/', true, {
-    ...world('http://127.0.0.1:4461/refresh-oracle/'),
+    ...world('http://127.0.0.1:4461/refresh-oracle/', true),
     transforms: runner,
   });
   const STEPS = 240;
@@ -2475,7 +2925,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     // What the first Lattice counted before it stopped.
     let earlier: typeof counters | undefined;
 
-    let script = randomWrites(stack);
+    let script = randomWrites(stack, true);
     let { counts } = script;
     let firstSeed = script.seed;
     console.log(`# LATTICE refresh oracle seed ${firstSeed}`);
@@ -2597,7 +3047,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
 
     let sum = (name: keyof typeof counters) =>
       counters[name] + (earlier?.[name] ?? 0);
-    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}, one restart; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${sum('queries') - queriesBefore} refresh queries, ${sum('stored')} values stored in ${sum('valueCommits')} commits; left asleep ${sum('byInterest')} by interest, ${sum('byThreshold')} by threshold, woken ${sum('woken')}; ${sum('failed')} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a write's answer to its at-once owners being current (${toCurrent.length} writes, max ${Math.max(...toCurrent).toFixed(1)} ms); median ${median(createToCurrent).toFixed(1)} ms from a create's answer to its at-once owners being current (${createToCurrent.length} creates, max ${Math.max(...createToCurrent).toFixed(1)} ms); every step compared with no pass awaited`;
+    let line = `# LATTICE refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}, one restart; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${sum('queries') - queriesBefore} refresh queries, ${sum('stored')} values stored in ${sum('valueCommits')} commits; left asleep ${sum('byInterest')} by interest, ${sum('byThreshold')} by threshold, ${sum('byItems')} by their own items of a list being unchanged, woken ${sum('woken')}; ${sum('failed')} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a write's answer to its at-once owners being current (${toCurrent.length} writes, max ${Math.max(...toCurrent).toFixed(1)} ms); median ${median(createToCurrent).toFixed(1)} ms from a create's answer to its at-once owners being current (${createToCurrent.length} creates, max ${Math.max(...createToCurrent).toFixed(1)} ms); every step compared with no pass awaited`;
     console.log(line);
     assert.ok(true, line);
   });

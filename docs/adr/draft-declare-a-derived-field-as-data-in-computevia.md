@@ -42,6 +42,12 @@ behaviour. The object form is told apart by its shape alone.
 export of the owner's module, `'./module/Name'` or `{ module, name }`. `lag`
 is `0`, a period such as `'5s'`, `'with-reader'` or `'on-read'`.
 
+A filter MAY tie the owner to a value inside the items of a list of compound
+fields: `{ eq: { 'lines.player': '$this.playerId' } }`. Such a field's
+transform MUST read, of that list, only the items that carry the owner's
+value. When a write changes other items of the list and nothing else the
+query reads, the server does not refresh the field.
+
 ### 1.2. The definition carries the declaration as data
 
 Where a type's definition is built, the declaration MUST be copied as plain
