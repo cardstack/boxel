@@ -296,6 +296,10 @@ export const fieldDecorator = Symbol.for('cardstack-field-decorator');
 export const queryableValue = Symbol.for('cardstack-queryable-value');
 export const formatQuery = Symbol.for('cardstack-format-query');
 export const realmInfo = Symbol.for('cardstack-realm-info');
+// How each field of a card that a Lattice rule fills stands, by field name:
+// `card[latticeState]?.totals?.pending`. Undefined for a card with no such
+// field, or in a realm without Lattice. See the accessor on `CardDef`.
+export const latticeState = Symbol.for('cardstack-lattice-state');
 export const emptyValue = Symbol.for('cardstack-empty-value');
 
 export type BaseInstanceType<T extends BaseDefConstructor> = T extends {
@@ -4448,6 +4452,14 @@ export class CardDef extends BaseDef {
 
   get [realmInfo]() {
     return getCardMeta(this, 'realmInfo');
+  }
+
+  // What the card's last read said of its rule fields (`meta.lattice`).
+  // Tracked: a template that reads it renders again when the card is
+  // reloaded, which is how the state arrives and how it changes.
+  get [latticeState]() {
+    entangleWithCardTracking(this);
+    return getCardMeta(this, 'lattice');
   }
 
   get [realmURL](): URL | undefined {
