@@ -4868,6 +4868,16 @@ export default class StoreService extends Service implements StoreInterface {
     }
   }
 
+  // Whether a save to this realm skips the index wait when its caller did not
+  // say: it does in a realm with Lattice on. There the realm has the fields a
+  // save moves right as it stores the card, and its index event brings them to
+  // every tab holding one, so waiting for the card's own pass only holds the
+  // answer back. Read from the realm info the host already holds; until that
+  // has loaded the save waits, as it would anywhere else.
+  #savesWithoutIndexWait(realmHref: string | undefined): boolean {
+    return !!realmHref && this.realm.info(realmHref).lattice === true;
+  }
+
   private async saveCardDocument(
     doc: LooseSingleCardDocument,
     opts?: PersistOptions,
@@ -4904,7 +4914,7 @@ export default class StoreService extends Service implements StoreInterface {
           // index + serialized-echo response the header above asks for, but
           // driven by an explicit per-save option rather than the prerender
           // context. Defaults to waiting when unset.
-          ...(opts?.skipIndexWait === true
+          ...((opts?.skipIndexWait ?? this.#savesWithoutIndexWait(opts?.realm))
             ? { [SKIP_INDEX_WAIT_HEADER]: '1' }
             : {}),
         },

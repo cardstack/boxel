@@ -965,6 +965,12 @@ export type RealmInfo = {
   // card and file-meta documents, and not `/_info`. `getRealmConfig()` is
   // where the operation runtime reads it.
   config?: Record<string, JsonValue>;
+  // Present, and true, for a realm with Lattice on (`config.lattice`). Served
+  // on `/_info` and in `meta.realmInfo`, unlike the config it comes from: the
+  // host reads it to save a card without waiting for its index pass, since
+  // Lattice has the fields the save moves right before that pass lands and
+  // the realm's index event brings them.
+  lattice?: true;
   // The card that holds the realm's policy, absent for a realm that has none.
   // Assigned by the file overlay and handed back apart from the served info
   // the way `config` is, for a reason of its own: the realm stamps its
@@ -23241,6 +23247,12 @@ export class Realm {
     }
 
     let { config, policy, ...info } = realmInfo;
+    // The one thing of the config the served info says: that Lattice is on.
+    // A client holding it saves without waiting for the index, because the
+    // values its save moves reach it by the index event (see `RealmInfo`).
+    if (latticeEnabled(config)) {
+      info.lattice = true;
+    }
     return { info, config, policy };
   }
 
