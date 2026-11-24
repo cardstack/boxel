@@ -57,3 +57,11 @@ spelling that says "lattice":
 - `cardStatus`, and `cardFieldStatus` in
   `packages/runtime-common/lattice/status.ts`, served the per-card form of
   the status route, which is gone. Nothing calls them.
+
+`packages/runtime-common/lattice/match.ts`:
+
+- Nothing checks that the transform of a field keyed by a value inside a
+  list's items reads only the items that carry the owner's value
+  (`changedKeys`). One that reads the list's other items keeps its old value
+  when only those change, until something else makes the field due. Breaks
+  §1.1.
