@@ -531,15 +531,20 @@ export class Refresher {
         marked.newlyDue.forEach((url) => waiting.add(url));
       }
     }
-    if (waiting.size > 0) {
-      await this.#host
-        .announceDue?.([...waiting])
+    if (waiting.size > 0 && this.#host.announceDue) {
+      // Not waited for here, so the refreshes that run at once start no
+      // later for it. `settled` still waits for it.
+      let sent = this.#host
+        .announceDue([...waiting])
         .catch((error) =>
           this.#host.logError(
             `Lattice could not announce the fields newly due in ${realmURL}`,
             error,
           ),
         );
+      this.#working.add(sent);
+      let done = () => this.#working.delete(sent);
+      sent.then(done, done);
     }
   }
 
