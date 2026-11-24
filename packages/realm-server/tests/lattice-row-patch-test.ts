@@ -145,6 +145,11 @@ function lookupFor(realmURL: string): DefinitionLookup {
 interface Hold {
   shut: Promise<void> | undefined;
   visits: number;
+  // The title of each card source a visit was handed, in the order the
+  // visits began. A held visit is listed from the moment it starts waiting.
+  seen: { url: string; title: unknown }[];
+  // Given, only visits of this URL are held.
+  only?: string;
 }
 
 function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
@@ -153,7 +158,13 @@ function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
     async prerenderVisit(
       args: PrerenderVisitArgs,
     ): Promise<RenderVisitResponse> {
-      if (hold.shut) {
+      if (args.cardSource?.source) {
+        hold.seen.push({
+          url: args.url,
+          title: JSON.parse(args.cardSource.source).data?.attributes?.title,
+        });
+      }
+      if (hold.shut && (!hold.only || hold.only === args.url)) {
         await hold.shut;
       }
       hold.visits++;
@@ -273,7 +284,7 @@ function setupStack(
 ): Stack {
   let stack = {
     realmURL,
-    hold: { shut: undefined, visits: 0 },
+    hold: { shut: undefined, visits: 0, seen: [] },
     patchCalls: [],
   } as unknown as Stack;
   let original = IndexWriter.prototype.patchRows;
@@ -343,6 +354,7 @@ function shut(stack: Stack): void {
 async function open(stack: Stack): Promise<void> {
   (stack.hold as any).release?.();
   stack.hold.shut = undefined;
+  stack.hold.only = undefined;
   await bounded(
     Promise.resolve(stack.realm.incrementalIndexing()),
     'indexing to settle',
@@ -713,6 +725,145 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       generation + 3,
       'the type summary is still read at the current generation',
     );
+  });
+
+  test('a pass in flight that staged the old content visits the card again once the patch has committed', async function (assert) {
+    let url = `${stack.realmURL}Thing/5.json`;
+    let titles = () =>
+      stack.hold.seen.filter((s) => s.url === url).map((s) => s.title);
+    // Only this card's visits are held, so the pass below is the only thing
+    // waiting.
+    shut(stack);
+    stack.hold.only = url;
+    await save(stack, 'Thing/5', { attributes: { title: 'Old' } });
+    // The pass has read the file and is inside its visit, holding `Old`.
+    let deadline = Date.now() + WAIT_MS;
+    while (titles().at(-1) !== 'Old') {
+      if (Date.now() > deadline) {
+        throw new Error('the pass did not reach its visit');
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    let seenBefore = titles().length;
+
+    let [outcome] = await outcomesOf(stack, () =>
+      save(stack, 'Thing/5', { attributes: { title: 'Written' } }),
+    );
+    assert.strictEqual(outcome.cards[0].row, 'patched');
+    let patched = await row(stack, 'Thing/5');
+    assert.strictEqual(patched.search_doc.title, 'Written');
+    assert.strictEqual(titles().length, seenBefore, 'no new visit has begun');
+
+    await open(stack);
+    let indexed = await row(stack, 'Thing/5');
+    assert.strictEqual(indexed.search_doc.title, 'Written');
+    assert.strictEqual(indexed.pristine_doc.attributes.title, 'Written');
+    assert.ok(indexed.generation > patched.generation, 'the pass committed');
+    assert.deepEqual(
+      titles().slice(seenBefore - 1),
+      ['Old', 'Written'],
+      'the pass that staged the old content visited the card once more, and no other pass did',
+    );
+    let [job] = (await stack.dbAdapter.execute(
+      `SELECT (result -> 'phaseTimings' ->> 'revisitCount')::int AS revisits,
+              (result -> 'phaseTimings' ->> 'validationRounds')::int AS rounds
+         FROM jobs
+        WHERE job_type = 'incremental-index' AND status = 'resolved'
+          AND (result ->> 'generation')::int = $1`,
+      { bind: [indexed.generation] },
+    )) as { revisits: number; rounds: number }[];
+    assert.deepEqual(
+      job,
+      { revisits: 1, rounds: 1 },
+      'its commit found the patch as a peer commit and re-visited',
+    );
+  });
+
+  test('a POST makes a card with no row to patch, and a DELETE reports the stored fields and patches nothing', async function (assert) {
+    shut(stack);
+    let generation = await realmGeneration(stack);
+    let created: string | undefined;
+    let [made] = await outcomesOf(stack, async () => {
+      let response = await bounded(
+        stack.realm.handle(
+          new Request(stack.realmURL, {
+            method: 'POST',
+            headers: {
+              Accept: SupportedMimeType.CardJson,
+              'Content-Type': SupportedMimeType.CardJson,
+              [SKIP_INDEX_WAIT_HEADER]: 'true',
+            },
+            body: JSON.stringify({
+              data: {
+                ...thing(77).data,
+                meta: {
+                  adoptsFrom: {
+                    module: `${stack.realmURL}cards`,
+                    name: 'Thing',
+                  },
+                },
+              },
+            }),
+          }),
+        ),
+        'the POST to answer',
+      );
+      if (!response || response.status !== 201) {
+        throw new Error(
+          `POST answered ${response?.status}: ${(response ? await response.text() : '').slice(0, 2000)}`,
+        );
+      }
+      created = (await response.json()).data.id;
+    });
+    assert.strictEqual(made.cards.length, 1);
+    assert.strictEqual(made.cards[0].url, `${created}.json`);
+    assert.strictEqual(made.cards[0].kind, 'create');
+    assert.strictEqual(made.cards[0].row, 'missing');
+    assert.deepEqual(made.cards[0].changedPaths, [
+      'count',
+      'done',
+      'due',
+      'title',
+      'owner',
+    ]);
+    assert.false(made.committed);
+
+    let before = await row(stack, 'Thing/20');
+    let [removed] = await outcomesOf(stack, async () => {
+      let response = await bounded(
+        stack.realm.handle(
+          new Request(`${stack.realmURL}Thing/20`, {
+            method: 'DELETE',
+            headers: { Accept: SupportedMimeType.CardJson },
+          }),
+        ),
+        'the DELETE to answer',
+      );
+      if (!response || response.status !== 204) {
+        throw new Error(`DELETE answered ${response?.status}`);
+      }
+    });
+    assert.false(removed.committed);
+    assert.deepEqual(removed.cards, [
+      {
+        url: `${stack.realmURL}Thing/20.json`,
+        kind: 'delete',
+        type: `${stack.realmURL}cards/Thing`,
+        changedPaths: ['count', 'done', 'due', 'title', 'owner'],
+        oldValues: {
+          count: before.search_doc.count,
+          done: false,
+          due: '2026-01-01',
+          title: before.search_doc.title,
+          owner: before.search_doc.owner,
+        },
+        newValues: {},
+        leftOut: [],
+        row: 'unchanged',
+      },
+    ]);
+    assert.strictEqual(await realmGeneration(stack), generation, 'no commit');
   });
 
   test('a new card has no row to patch, and is reported', async function (assert) {
