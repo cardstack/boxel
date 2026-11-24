@@ -38,10 +38,12 @@ import { Refresher, type LandedScope, type LatticeStatus } from './refresh.ts';
 import { resolveRuleType, ruleTypeRef, type ServerRule } from './rules.ts';
 import { cardFieldStatus, type CardFieldStatus } from './status.ts';
 import {
+  compoundDefinitions,
   relationshipName,
   storedValues,
   type CardFields,
   type ChangedFields,
+  type CompoundLookup,
 } from './stored-values.ts';
 import {
   currentGeneration,
@@ -104,6 +106,7 @@ function fieldsOf(data: any): Required<CardFields> {
   return {
     attributes: plainObject(data?.attributes),
     relationships: plainObject(data?.relationships),
+    typed: Object.keys(plainObject(data?.meta?.fields)),
   };
 }
 
@@ -1210,6 +1213,20 @@ export class Lattice {
     };
     let definitionOf = async (type: string | undefined) =>
       (await entryOf(type))?.definition;
+    // The compound types a card type's fields hold, found once a type.
+    let compounds = new Map<string | undefined, Promise<CompoundLookup>>();
+    let compoundsOf = (type: string | undefined): Promise<CompoundLookup> => {
+      let held = compounds.get(type);
+      if (!held) {
+        held = definitionOf(type).then((definition) =>
+          compoundDefinitions(definition, (ref) =>
+            this.#host.lookupDefinition(ref),
+          ),
+        );
+        compounds.set(type, held);
+      }
+      return held;
+    };
 
     let built = await Promise.all(
       cards.map(async (card) => {
@@ -1228,6 +1245,7 @@ export class Lattice {
               card.before,
               changedFields(card.before, undefined),
               card.url.replace(/\.json$/, ''),
+              await compoundsOf(card.type),
             ).searchDoc
           : {};
         if (card.kind === 'delete') {
@@ -1254,6 +1272,7 @@ export class Lattice {
           card.fields,
           card.changed,
           card.url.replace(/\.json$/, ''),
+          await compoundsOf(card.type),
         );
         // The card's own expressions, over the document the write left and
         // the derived values kept for the card. Those that read a field this
@@ -1312,6 +1331,7 @@ export class Lattice {
                 card.fields,
                 changedFields(undefined, card.fields),
                 id,
+                await compoundsOf(card.type),
               )
             : undefined;
         if (whole) {

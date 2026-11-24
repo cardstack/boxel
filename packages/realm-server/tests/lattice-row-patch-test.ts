@@ -18,10 +18,16 @@ import {
   createTestPgAdapter,
   prepareTestDB,
 } from './helpers/index.ts';
+import type { Definition, FieldDefinition } from '@cardstack/runtime-common';
+import {
+  compoundDefinitions,
+  storedValues,
+} from '@cardstack/runtime-common/lattice/stored-values';
 import {
   WAIT_MS,
   bounded,
   cardDefKey,
+  field,
   open,
   outcomesOf,
   realmGeneration,
@@ -30,8 +36,11 @@ import {
   setupStack,
   shut,
   thing,
+  withDerived,
   withheld,
+  type World,
 } from './helpers/lattice-stack.ts';
+import { recordedRows } from './helpers/lattice-pass-forms.ts';
 
 // The row patch: the stored fields a write changed reach the card's index row
 // in a small commit of their own, ahead of the card's index pass.
@@ -631,6 +640,323 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual((await row(stack, 'Thing/new')).search_doc.count, 99);
   });
 });
+
+// Hand-built definitions of card and compound types in one module.
+const string = () => field('@cardstack/base/string');
+const number = () => field('@cardstack/base/number');
+const boolean = () => field('@cardstack/base/boolean');
+function typesIn(cards: string) {
+  let of = (
+    name: string,
+    type: FieldDefinition['type'],
+    over: Partial<FieldDefinition> = {},
+  ): FieldDefinition => ({
+    type,
+    isPrimitive: false,
+    isComputed: false,
+    fieldOrCard: { module: rri(cards), name },
+    ...over,
+  });
+  let define = (
+    name: string,
+    kind: Definition['type'],
+    fields: Record<string, FieldDefinition>,
+  ): Definition => {
+    let names = Object.keys(fields);
+    return {
+      type: kind,
+      codeRef: { module: rri(cards), name },
+      displayName: name,
+      fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
+      fieldDefs: Object.fromEntries(names.map((n, i) => [`f${i}`, fields[n]])),
+    };
+  };
+  return { of, define };
+}
+
+// The card type the recorded rows were made with: see
+// `helpers/lattice-pass-forms.ts`.
+function shapes(cards: string): Record<string, Definition> {
+  let { of, define } = typesIn(cards);
+  let many = (kind: () => FieldDefinition) =>
+    ({ ...kind(), type: 'containsMany' }) as FieldDefinition;
+  return {
+    Leaf: define('Leaf', 'field-def', {
+      s: string(),
+      n: number(),
+      b: boolean(),
+    }),
+    Outer: define('Outer', 'field-def', {
+      label: string(),
+      inner: of('Leaf', 'contains'),
+      inners: of('Leaf', 'containsMany'),
+      tags: many(string),
+    }),
+    Shape: define('Shape', 'card-def', {
+      name: string(),
+      one: of('Leaf', 'contains'),
+      many: of('Leaf', 'containsMany'),
+      nested: of('Outer', 'contains'),
+      nestedMany: of('Outer', 'containsMany'),
+      strings: many(string),
+      numbers: many(number),
+      flags: many(boolean),
+    }),
+  };
+}
+
+module(`${basename(import.meta.filename)} forms`, function () {
+  const cards = 'http://lattice-row-patch-forms/cards';
+  const cardURL = 'http://lattice-row-patch-forms/Shape/1';
+  let patchOf = async (
+    byName: Record<string, Definition>,
+    type: string,
+    attributes: Record<string, unknown>,
+    typed: string[] = [],
+  ) =>
+    storedValues(
+      byName[type],
+      { attributes, typed },
+      { attributes: Object.keys(attributes).sort(), relationships: [] },
+      cardURL,
+      await compoundDefinitions(byName[type], async (ref) => byName[ref.name]),
+    );
+
+  for (let [name, recorded] of Object.entries(recordedRows)) {
+    test(`the patch writes what a real index pass wrote, field by field: ${name}`, async function (assert) {
+      let patch = await patchOf(shapes(cards), 'Shape', recorded.document);
+      assert.deepEqual(patch.leftOut, [], 'every field is patched');
+      for (let fieldName of Object.keys(recorded.document)) {
+        assert.deepEqual(
+          patch.searchDoc[fieldName],
+          recorded.searchDoc[fieldName],
+          `${fieldName} in the search doc`,
+        );
+        assert.deepEqual(
+          patch.attributes[fieldName],
+          recorded.attributes[fieldName],
+          `${fieldName} in the card resource`,
+        );
+      }
+    });
+  }
+
+  test('a shape with no form here is left to the pass, and named', async function (assert) {
+    let { of, define } = typesIn(cards);
+    let byName: Record<string, Definition> = {
+      ...shapes(cards),
+      Dated: define('Dated', 'field-def', {
+        s: string(),
+        on: field('@cardstack/base/date'),
+      }),
+      Summed: define('Summed', 'field-def', {
+        n: number(),
+        twice: { ...number(), isComputed: true },
+      }),
+      Linked: define('Linked', 'field-def', {
+        s: string(),
+        to: of('Shape', 'linksTo'),
+      }),
+      Holder: define('Holder', 'card-def', {
+        dated: of('Dated', 'contains'),
+        summed: of('Summed', 'containsMany'),
+        linked: of('Linked', 'contains'),
+        unknown: of('Nowhere', 'contains'),
+        deep: of('Deeper', 'contains'),
+        leaves: of('Leaf', 'containsMany'),
+        leaf: of('Leaf', 'contains'),
+        dates: { ...field('@cardstack/base/date'), type: 'containsMany' },
+        strings: { ...string(), type: 'containsMany' },
+      }),
+      Deeper: define('Deeper', 'field-def', {
+        label: string(),
+        dated: of('Dated', 'containsMany'),
+      }),
+    };
+    let reasons = async (
+      attributes: Record<string, unknown>,
+      typed: string[] = [],
+    ) => {
+      let patch = await patchOf(byName, 'Holder', attributes, typed);
+      assert.deepEqual(patch.patched, [], 'nothing is patched');
+      assert.deepEqual(patch.searchDoc, {});
+      assert.deepEqual(patch.attributes, {});
+      return Object.fromEntries(
+        patch.leftOut.map((left) => [left.field, left.reason]),
+      );
+    };
+    assert.deepEqual(
+      await reasons({
+        dated: { s: 'a', on: '2027-01-01' },
+        summed: [{ n: 1, twice: 2 }],
+        linked: { s: 'a' },
+        unknown: { s: 'a' },
+        deep: { label: 'a', dated: [] },
+        dates: ['2027-01-01'],
+      }),
+      {
+        dated: 'dated.on is not a stored string, number or boolean',
+        summed: 'summed.twice is not a stored value',
+        linked: 'linked.to is not a stored value',
+        unknown: 'the type of unknown is not known',
+        deep: 'deep.dated.on is not a stored string, number or boolean',
+        dates: 'not a stored string, number or boolean',
+      },
+      'a leaf of another type, a computed, a link and a type not found',
+    );
+    assert.deepEqual(
+      await reasons({
+        leaves: [{ s: 'a' }, null],
+        leaf: { s: 1 },
+        strings: ['a', 2],
+      }),
+      {
+        leaves: 'leaves.1 is empty',
+        leaf: 'leaf.s is not a string',
+        strings: 'strings.1 is not a string',
+      },
+      'a value the declared type does not hold',
+    );
+    assert.deepEqual(await reasons({ leaves: 'a', leaf: [] }), {
+      leaves: 'leaves is not a list',
+      leaf: 'leaf is not a compound value',
+    });
+    assert.deepEqual(
+      await reasons({ leaves: [{ s: 'a' }], leaf: { s: 'a' } }, [
+        'leaves.0',
+        'leaf',
+      ]),
+      {
+        leaves: 'the document names a type of its own for it',
+        leaf: 'the document names a type of its own for it',
+      },
+      'a field the document gives a subtype',
+    );
+  });
+});
+
+// A game holds its box score as a list of compounds, and a player's season
+// counts the games whose list names the player.
+function boxScores(realmURL: string): World {
+  let cards = `${realmURL}cards`;
+  let { of, define } = typesIn(cards);
+  let card = (name: string, attributes: Record<string, unknown>) => ({
+    data: {
+      type: 'card' as const,
+      attributes,
+      meta: { adoptsFrom: { module: rri('../cards'), name } },
+    },
+  });
+  let line = (player: string, ab: number) => ({ player, team: 'ASH', ab });
+  return {
+    byName: {
+      BoxLine: define('BoxLine', 'field-def', {
+        player: string(),
+        team: string(),
+        ab: number(),
+      }),
+      Game: define('Game', 'card-def', {
+        season: string(),
+        lines: of('BoxLine', 'containsMany'),
+      }),
+      PlayerSeason: withDerived(
+        define('PlayerSeason', 'card-def', {
+          playerId: string(),
+          games: number(),
+        }),
+        {
+          games: {
+            query: {
+              type: 'Game',
+              filter: { eq: { 'lines.player': '$this.playerId' } },
+            },
+            lag: 0,
+          },
+        },
+      ),
+    },
+    fileSystem: {
+      'Game/1.json': card('Game', {
+        season: '2031',
+        lines: [line('p1', 3), line('p2', 4)],
+      }),
+      'Game/2.json': card('Game', { season: '2031', lines: [line('p1', 2)] }),
+      'PlayerSeason/p1.json': card('PlayerSeason', { playerId: 'p1' }),
+      'PlayerSeason/p2.json': card('PlayerSeason', { playerId: 'p2' }),
+      'PlayerSeason/p3.json': card('PlayerSeason', { playerId: 'p3' }),
+    },
+  };
+}
+
+module(
+  `${basename(import.meta.filename)} of a list of compounds`,
+  function (hooks) {
+    const realmURL = 'http://127.0.0.1:4461/row-patch-compounds/';
+    let stack = setupStack(hooks, realmURL, true, boxScores(realmURL));
+    let games = async (player: string) =>
+      (await row(stack, `PlayerSeason/${player}`)).search_doc.games;
+
+    test('a changed list of compounds is in the row before the pass, what is keyed by a value inside it is refreshed before the pass, and the pass leaves the row as the patch wrote it', async function (assert) {
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      assert.deepEqual(
+        [await games('p1'), await games('p2'), await games('p3')],
+        [2, 1, 0],
+        'each season counts its games to begin with',
+      );
+      let visits = stack.hold.visits;
+      shut(stack);
+      let lines = [
+        { player: 'p1', team: 'ASH', ab: 3 },
+        { player: 'p3', team: 'ASH', ab: 5 },
+      ];
+      let [outcome] = await outcomesOf(stack, () =>
+        save(stack, 'Game/1', { attributes: { lines } }, { type: 'Game' }),
+      );
+      assert.strictEqual(stack.hold.visits, visits, 'no visit has run');
+      let patched = await row(stack, 'Game/1');
+      assert.deepEqual(patched.search_doc.lines, lines);
+      assert.deepEqual(patched.pristine_doc.attributes.lines, lines);
+      assert.deepEqual(outcome.cards[0].leftOut, []);
+      assert.strictEqual(outcome.cards[0].row, 'patched');
+      assert.deepEqual(
+        [await games('p1'), await games('p2'), await games('p3')],
+        [2, 0, 1],
+        'the seasons the change concerns were refreshed from the patched row',
+      );
+
+      await open(stack);
+      assert.ok(stack.hold.visits > visits, 'the pass has run');
+      let indexed = await row(stack, 'Game/1');
+      assert.deepEqual(indexed.search_doc, patched.search_doc);
+      assert.deepEqual(
+        indexed.pristine_doc.attributes,
+        patched.pristine_doc.attributes,
+      );
+      assert.deepEqual(
+        [await games('p1'), await games('p2'), await games('p3')],
+        [2, 0, 1],
+      );
+    });
+
+    test('a list emptied is null in the search doc and an empty list in the card resource, and nothing keyed by it finds the card', async function (assert) {
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      shut(stack);
+      let [outcome] = await outcomesOf(stack, () =>
+        save(stack, 'Game/2', { attributes: { lines: [] } }, { type: 'Game' }),
+      );
+      let patched = await row(stack, 'Game/2');
+      assert.strictEqual(patched.search_doc.lines, null);
+      assert.deepEqual(patched.pristine_doc.attributes.lines, []);
+      assert.deepEqual(outcome.cards[0].leftOut, []);
+      assert.strictEqual(
+        await games('p1'),
+        1,
+        'one game fewer, before the pass',
+      );
+      await open(stack);
+    });
+  },
+);
 
 module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
   let stack = setupStack(hooks, 'http://127.0.0.1:4461/row-patch-off/', false);
