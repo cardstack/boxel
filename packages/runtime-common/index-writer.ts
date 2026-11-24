@@ -74,7 +74,11 @@ import {
   systemInitiatedIndexPriority,
 } from './jobs/indexing.ts';
 import { queueClaimOf, withoutQueueClaim } from './jobs/queue-claim.ts';
-import { overlayStagedRows, realmFillsValues } from './lattice/watches.ts';
+import {
+  overlayStagedRows,
+  realmFillsValues,
+  removeTombstonedOwners,
+} from './lattice/watches.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
@@ -4217,6 +4221,12 @@ export class Batch {
           (await this.#query(expression)) as Record<string, unknown>[];
         if (await realmFillsValues(run, this.realmURL.href, this.#stagingId)) {
           await overlayStagedRows(run, this.realmURL.href, this.#stagingId);
+          // And a card this pass deletes owns nothing any more.
+          await removeTombstonedOwners(
+            run,
+            this.realmURL.href,
+            this.#stagingId,
+          );
         }
       }
       let columnExpressions = columns.boxelIndex.map((c) => [c]);

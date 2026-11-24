@@ -109,7 +109,9 @@ export async function storeValues(
                  AND ${unmoved}))
      RETURNING w.owner_url, w.field`,
   ] as Expression)) as { owner_url: string; field: string }[];
-  // A field with no watch yet gets one, current.
+  // A field with no watch yet gets one, current. Not for an owner whose row
+  // is gone: a refresh that was reading when its owner was removed must not
+  // bring the watch back.
   let inserted = (await run([
     `INSERT INTO lattice_watches
        (realm_url, owner_url, field, rule_id, fingerprint, key_value, value,
@@ -120,7 +122,13 @@ export async function storeValues(
         v.computed_generation, NULL, now(), NULL, v.threshold
        FROM`,
     ...given,
-    `ON CONFLICT (owner_url, field) DO NOTHING
+    `WHERE EXISTS (
+           SELECT 1 FROM boxel_index i
+            WHERE i.url = v.owner_url AND i.type = 'instance'
+              AND i.is_deleted IS NOT TRUE AND i.realm_url =`,
+    param(realmURL),
+    `)
+     ON CONFLICT (owner_url, field) DO NOTHING
      RETURNING owner_url, field`,
   ] as Expression)) as { owner_url: string; field: string }[];
   let kept = new Set(
@@ -174,6 +182,29 @@ export async function removeOwners(
 
 export async function removeOwner(run: Run, ownerUrl: string): Promise<void> {
   await removeOwners(run, [ownerUrl]);
+}
+
+// Forgets what was kept for the owners a pass is about to tombstone: the
+// instance rows it staged as deleted. Run in the pass's commit, before the
+// tombstones are promoted, so a card that goes by any road (a write, a file
+// removed on disk, a reindex that no longer finds it) takes its watches with
+// it. Returns how many watch rows went.
+export async function removeTombstonedOwners(
+  run: Run,
+  realmURL: string,
+  stagingId: string,
+): Promise<number> {
+  let rows = await run([
+    `DELETE FROM lattice_watches w
+      USING boxel_index_pending p
+      WHERE p.type = 'instance' AND p.is_deleted = TRUE AND p.realm_url =`,
+    param(realmURL),
+    `AND p.staging_id =`,
+    param(stagingId),
+    `AND w.owner_url = p.url AND w.realm_url = p.realm_url
+     RETURNING w.owner_url`,
+  ] as Expression);
+  return rows.length;
 }
 
 // Whether the realm turns Lattice on, as an index commit can tell: from the

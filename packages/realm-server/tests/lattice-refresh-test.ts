@@ -1393,6 +1393,48 @@ async function allCurrent(
   return result;
 }
 
+// Puts a card's file in the realm's directory without telling the realm.
+function cardOnDisk(
+  stack: Stack,
+  path: string,
+  type: string,
+  attributes: Record<string, unknown>,
+) {
+  mkdirSync(join(stack.realm.dir!, path, '..'), { recursive: true });
+  writeFileSync(
+    join(stack.realm.dir!, path),
+    JSON.stringify({
+      data: {
+        type: 'card',
+        attributes,
+        meta: { adoptsFrom: { module: rri('../cards'), name: type } },
+      },
+    }),
+  );
+}
+
+// An index pass of files nothing wrote through the realm, as the file
+// watcher starts one, waited for along with what Lattice does about it.
+async function passOf(
+  stack: Stack,
+  paths: string[],
+  opts?: { delete: true },
+): Promise<void> {
+  for (let path of paths) {
+    // The watcher drops what the realm cached of the file before it starts
+    // the pass.
+    stack.realm.invalidateCache(path);
+  }
+  await bounded(
+    stack.realm.realmIndexUpdater.update(
+      paths.map((path) => new URL(`${stack.realmURL}${path}`)),
+      opts,
+    ),
+    'the pass to land',
+  );
+  await settle(stack);
+}
+
 // The world above with one rule Lattice refuses: it names a field the type
 // does not declare.
 function worldWithRefusal(realmURL: string): World {
@@ -1450,27 +1492,9 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
   let current = (assert: Assert, when: string) =>
     allCurrent(stack, runner, assert, when);
   let onDisk = (path: string, attributes: Record<string, unknown>) =>
-    writeFileSync(
-      join(stack.realm.dir!, path),
-      JSON.stringify({ data: playerDoc(attributes) }),
-    );
-  // An index pass of files nothing wrote through the realm, as the file
-  // watcher starts one.
-  let reindexed = async (paths: string[], opts?: { delete: true }) => {
-    for (let path of paths) {
-      // The watcher drops what the realm cached of the file before it
-      // starts the pass.
-      stack.realm.invalidateCache(path);
-    }
-    await bounded(
-      stack.realm.realmIndexUpdater.update(
-        paths.map((path) => new URL(`${stack.realmURL}${path}`)),
-        opts,
-      ),
-      'the pass to land',
-    );
-    await settle(stack);
-  };
+    cardOnDisk(stack, path, 'Player', attributes);
+  let reindexed = (paths: string[], opts?: { delete: true }) =>
+    passOf(stack, paths, opts);
 
   hooks.before(function () {
     stack.realm.lattice.refresher!.onQuery = () => queries++;
@@ -1560,7 +1584,6 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
     assert.strictEqual(await value('Team/b', 'players'), players.b + 1);
     await current(assert, 'after a file changed');
 
-    mkdirSync(join(stack.realm.dir!, 'Player'), { recursive: true });
     onDisk('Player/200.json', {
       name: 'From disk',
       team: 'a',
@@ -1578,19 +1601,37 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
   });
 
   test('an owner whose key changed on disk is followed', async function (assert) {
-    writeFileSync(
-      join(stack.realm.dir!, 'Team/d.json'),
-      JSON.stringify({
-        data: {
-          type: 'card',
-          attributes: { key: 'nobody', league: 'west' },
-          meta: { adoptsFrom: { module: rri('../cards'), name: 'Team' } },
-        },
-      }),
-    );
+    cardOnDisk(stack, 'Team/d.json', 'Team', { key: 'nobody', league: 'west' });
     await reindexed(['Team/d.json']);
     assert.strictEqual(await value('Team/d', 'players'), 0);
     await current(assert, 'after an owner changed on disk');
+  });
+
+  test('an owner removed on disk loses its watches, and the fields that read it are right', async function (assert) {
+    let ofTeamC = async () =>
+      (await watches(stack)).filter((w) => w.owner_url.endsWith('Team/c.json'));
+    assert.strictEqual((await ofTeamC()).length, 6);
+    let standings = (await value('League/west', 'standings')) as unknown[];
+    rmSync(join(stack.realm.dir!, 'Team/c.json'));
+    await reindexed(['Team/c.json'], { delete: true });
+    assert.deepEqual(await ofTeamC(), [], 'its watches went with its row');
+    assert.strictEqual(
+      ((await value('League/west', 'standings')) as unknown[]).length,
+      standings.length - 1,
+      'the league that listed it no longer does',
+    );
+    let result = await current(assert, 'after an owner was removed on disk');
+    assert.strictEqual(result.compared + result.pending.length, 26);
+
+    // Put back, it gets its watches again and they are filled.
+    cardOnDisk(stack, 'Team/c.json', 'Team', { key: 'c', league: 'west' });
+    await reindexed(['Team/c.json']);
+    assert.strictEqual((await ofTeamC()).length, 6);
+    await current(assert, 'after it was put back');
+    assert.strictEqual(
+      ((await value('League/west', 'standings')) as unknown[]).length,
+      standings.length,
+    );
   });
 
   function value(id: string, name: string) {
@@ -2050,6 +2091,18 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
         lattice.transforms = runner;
         void lattice.indexLanded();
         counters = lattice.refresher!.counters;
+      }
+      // An owner comes and goes on disk, by passes no write announced: a
+      // fifth team, which owns the players of team "nobody".
+      if (step === 110) {
+        cardOnDisk(stack, 'Team/e.json', 'Team', {
+          key: 'nobody',
+          league: 'east',
+        });
+        await passOf(stack, ['Team/e.json']);
+      } else if (step === 205) {
+        rmSync(join(stack.realm.dir!, 'Team/e.json'));
+        await passOf(stack, ['Team/e.json'], { delete: true });
       }
       let write = script.next();
       let timed = write.timed;
