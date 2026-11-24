@@ -1335,6 +1335,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(data.id, stack.realmURL);
     assert.deepEqual(data.attributes, {
       ...(await stack.realm.lattice.status()),
+      degraded: false,
       refused: (await stack.realm.latticeRules())!.refused,
       unresolved: [],
     });

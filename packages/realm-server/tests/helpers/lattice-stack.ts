@@ -104,6 +104,12 @@ export interface World {
   transforms?: TransformRunner;
   // See `lookupFor`.
   available?: () => boolean;
+  // The names of types the lookup has nothing for just now, as when a failed
+  // render of their module was kept: asked for one, it answers with no
+  // definition.
+  hidden?: () => string[];
+  // Given, every module the lookup is asked to drop is listed here.
+  invalidated?: string[];
 }
 
 export function lookupFor(
@@ -112,6 +118,8 @@ export function lookupFor(
   // False while the realm's definitions cannot be had yet, as when their
   // module is still being rendered.
   available: () => boolean = () => true,
+  hidden: () => string[] = () => [],
+  invalidated?: string[],
 ): DefinitionLookup {
   let { cards } = definitions(realmURL);
   // The stand-in prerenderer files `realm.json` under this type.
@@ -147,8 +155,13 @@ export function lookupFor(
       byName[ref.name] ?? (ref.name === 'RealmConfig' ? realmConfig : undefined)
     );
   };
+  let isHidden = (ref: ResolvedCodeRef) =>
+    ref.module.replace(/\.gts$/, '') === cards && hidden().includes(ref.name);
   const lookup = {
     async lookupDefinition(ref: ResolvedCodeRef) {
+      if (isHidden(ref)) {
+        return undefined;
+      }
       let found = find(ref);
       if (!found) {
         throw new Error(`unexpected definition lookup: ${JSON.stringify(ref)}`);
@@ -156,6 +169,9 @@ export function lookupFor(
       return found;
     },
     async lookupDefinitionEntry(ref: ResolvedCodeRef) {
+      if (isHidden(ref)) {
+        return undefined;
+      }
       let found = find(ref);
       if (!found) {
         throw new Error(`unexpected definition lookup: ${JSON.stringify(ref)}`);
@@ -172,7 +188,8 @@ export function lookupFor(
     async lookupCachedDefinitionEntry() {
       return { status: 'not-cached' as const };
     },
-    async invalidate() {
+    async invalidate(module: string) {
+      invalidated?.push(module);
       return [];
     },
     async clearRealmDefinitions() {},
@@ -375,6 +392,8 @@ export function setupStack(
         realmURL,
         world?.byName,
         world?.available,
+        world?.hidden,
+        world?.invalidated,
       );
       IndexWriter.prototype.patchRows = async function (
         this: IndexWriter,

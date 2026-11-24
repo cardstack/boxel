@@ -56,12 +56,16 @@ export function realmStatusDocument(
   // The card types whose definitions could not be had, so whose rules are
   // not known.
   unresolved: UnresolvedType[] = [],
+  // True while a type whose rules matter is among them: the rules shown are
+  // the ones known, which may not be all of them, and fields of the missing
+  // type's rules are not being refreshed by a process that never knew them.
+  degraded = false,
 ) {
   return {
     data: {
       type: 'lattice-status',
       id: realmURL,
-      attributes: { ...status, refused, unresolved },
+      attributes: { ...status, degraded, refused, unresolved },
     },
   };
 }

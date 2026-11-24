@@ -64,6 +64,10 @@ export interface LoweredRealmRules {
   // type it looked at.
   unresolved?: UnresolvedType[];
   types?: string[];
+  // Set by the realm's registry: a type whose rules matter here could not be
+  // looked up, so this is not the whole of the realm's rules. Rules known
+  // before for such a type are still in `rules`.
+  degraded?: boolean;
 }
 
 // One type as lowering sees it: its definition, and the realm it lives in.

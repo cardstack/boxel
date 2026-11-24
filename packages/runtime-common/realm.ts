@@ -19137,6 +19137,7 @@ export class Realm {
           await this.lattice.status(),
           rules.refused,
           rules.unresolved ?? [],
+          rules.degraded === true,
         ),
       );
     }
@@ -22507,6 +22508,20 @@ export class Realm {
     void landing.finally(() => this.#latticeLandings.delete(landing));
   }
 
+  // Brings every watch in line with the index once the realm's rules are all
+  // known again, and refreshes what that leaves due.
+  #latticeRecovered(): void {
+    let landing = this.lattice
+      .reconcile()
+      .catch((error: unknown) =>
+        this.#log.error(
+          `Lattice could not reconcile ${this.url} after its rules were found again: ${stringifyErrorForLog(error)}`,
+        ),
+      );
+    this.#latticeLandings.add(landing);
+    void landing.finally(() => this.#latticeLandings.delete(landing));
+  }
+
   // The rules this realm's card types declare, lowered, with the ones that
   // were refused and why. Undefined when Lattice is off for the realm. Found
   // from the types the index holds instances of, and kept until one of the
@@ -22530,6 +22545,9 @@ export class Realm {
       options: () => (this.lattice.transforms ? undefined : ruleTransforms()),
       // A definition that came late may bring rules with it.
       onRetry: () => this.#latticeIndexLanded(),
+      // While a type could not be looked up, writes may have gone unmatched.
+      onRecovered: () => this.#latticeRecovered(),
+      invalidate: (module) => this.#definitionLookup.invalidate(module),
       logError: (message, error) =>
         this.#log.error(`${message}: ${stringifyErrorForLog(error)}`),
     }));

@@ -55,12 +55,39 @@ export async function indexedTypes(
   return [...new Set(rows.flatMap((row) => row.types ?? []))].sort();
 }
 
+// The owner types the realm's kept values name. A watch row is written only
+// for a rule that was lowered, so each of these types declared rules when it
+// was last looked up, whatever a lookup says now and whatever the index
+// lists.
+export async function watchedOwnerTypes(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<string[]> {
+  if (dbAdapter.kind !== 'pg') {
+    return [];
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT DISTINCT rule_id FROM lattice_watches WHERE realm_url =`,
+    param(ensureTrailingSlash(realmURL)),
+  ])) as { rule_id: string }[];
+  // A rule's id is its owner type, a dot, and the field it fills.
+  return [
+    ...new Set(
+      rows.map((row) => row.rule_id.slice(0, row.rule_id.lastIndexOf('.'))),
+    ),
+  ].sort();
+}
+
 // Every type with instances in the realm that declares rules, and every type
 // one of those rules queries, lowered together.
 //
-// Each indexed type's definition is asked for. One that cannot be had is left
-// out and listed in `unresolved`: its rules are not known, and the others'
-// are not held up by it.
+// Each indexed type's definition is asked for, and so is each type the kept
+// values name. One that cannot be had, because the lookup failed or answered
+// with nothing for it, is left out and listed in `unresolved`. That is not
+// the same as a type with no rules: its rules are not known. The others' are
+// not held up by it, and the result says it is `degraded` when the missing
+// type is one of this realm's, one the kept values name, or one a rule
+// queries.
 export async function loadRealmRules({
   realmURL,
   dbAdapter,
@@ -91,10 +118,12 @@ export async function loadRealmRules({
     }
   };
 
+  let watched = await watchedOwnerTypes(dbAdapter, realm);
   let indexed = [
     ...new Set([
       ...(await indexedTypes(dbAdapter, realm)),
       ...(extraTypes ?? []),
+      ...watched,
     ]),
   ].sort();
   let types = new Map<string, RuleType>();
@@ -141,10 +170,14 @@ export async function loadRealmRules({
     .filter((u) => !seen.has(u.type) && !!seen.add(u.type))
     .sort((a, b) => a.type.localeCompare(b.type));
   let lowerOptions = typeof options === 'function' ? options() : options;
+  let named = new Set([...watched, ...wanted]);
   return {
     ...lowerRealmRules(types, lowerOptions),
     unresolved,
     types: indexed,
+    degraded: unresolved.some(
+      (u) => u.type.startsWith(realm) || named.has(u.type),
+    ),
   };
 }
 
@@ -165,18 +198,33 @@ function signatureOf(found: LoweredRealmRules): string {
 // write naming a type not seen before asks too). Between those the result is
 // kept, so a write costs no statement and no lookup here.
 //
-// A type of this realm whose definition could not be had may only be late:
-// the module is still being rendered, or the lookup timed out. So the look is
-// taken again a few times, further apart each time, and `onRetry` is told
-// when one of those finds the rules changed.
+// A look that could not learn a type it needed is degraded (see
+// `loadRealmRules`). The type may only be late, its module still being
+// rendered, or the lookup may be holding a failed render of it. Either way
+// the rules it declared are not gone:
+//
+// - a rule known before, whose owner type or queried type is the missing
+//   one, stays in the result, and so does a refusal known before;
+// - the look is taken again, further apart each time up to every 30 seconds,
+//   for as long as it stays degraded. Before each one the lookup is asked to
+//   drop what it holds for the missing types' modules, so they are rendered
+//   again and not answered from a kept failure;
+// - `onRetry` is told when a later look finds the rules changed, and
+//   `onRecovered` when one is no longer degraded. A process that started
+//   degraded had no rules for the missing type, so writes made meanwhile
+//   were not matched against them: the realm reconciles every watch then.
 export interface RuleRegistryArgs extends LoadRealmRulesArgs {
   // The generation of the definitions, when the lookup keeps one.
   generation: () => number | undefined;
   onRetry?: () => void;
+  onRecovered?: () => void;
+  // Drops what the definition lookup holds for a module.
+  invalidate?: (module: string) => Promise<unknown>;
   logError?: (message: string, error: unknown) => void;
 }
 
-const RETRY_MS = [500, 1000, 2000, 4000, 8000];
+const FIRST_RETRY_MS = 500;
+const LONGEST_RETRY_MS = 30_000;
 
 export class RuleRegistry {
   #args: RuleRegistryArgs;
@@ -190,6 +238,10 @@ export class RuleRegistry {
       }
     | undefined;
   #check: 'types' | 'modules' | undefined;
+  #stopped = false;
+  // The last result handed out, for what a degraded look carries forward.
+  #last: LoweredRealmRules | undefined;
+  #degraded = false;
   // Types writes have named that the index did not list when last read.
   #extra = new Set<string>();
 
@@ -201,38 +253,93 @@ export class RuleRegistry {
   stop(): void {
     clearTimeout(this.#retry);
     this.#retry = undefined;
-    this.#retries = RETRY_MS.length;
+    this.#stopped = true;
   }
 
-  // After a look that left a type of this realm unresolved: looks again
-  // later, and says so when that look finds different rules.
+  // Puts back what was known before for the types this look could not learn.
+  #carry(found: LoweredRealmRules): void {
+    let before = this.#last;
+    if (!found.degraded || !before) {
+      return;
+    }
+    let missing = new Set((found.unresolved ?? []).map((u) => u.type));
+    for (let [id, rule] of before.rules) {
+      if (
+        !found.rules.has(id) &&
+        (missing.has(rule.ownerType) ||
+          (rule.queriedType !== undefined && missing.has(rule.queriedType)))
+      ) {
+        found.rules.set(id, rule);
+        // Lowered now, it could only be refused for the missing type.
+        found.refused = found.refused.filter((r) => r.id !== id);
+      }
+    }
+    for (let refused of before.refused) {
+      if (found.rules.has(refused.id)) {
+        continue;
+      }
+      let now = found.refused.findIndex((r) => r.id === refused.id);
+      if (now < 0) {
+        if (missing.has(refused.ownerType)) {
+          found.refused.push(refused);
+        }
+      } else if (found.refused[now].code === 'unknown-type') {
+        // Refused now only because the type it queries is the missing one.
+        // The reason known before is the one that still holds.
+        found.refused[now] = refused;
+      }
+    }
+    found.refused.sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  // After a degraded look: looks again later, and says so when that look
+  // finds different rules.
   #retryLater(found: LoweredRealmRules): void {
     let realm = ensureTrailingSlash(this.#args.realmURL);
-    let late = (found.unresolved ?? []).some((u) => u.type.startsWith(realm));
-    if (!late) {
+    if (!found.degraded) {
       this.#retries = 0;
       return;
     }
-    if (this.#retry !== undefined || this.#retries >= RETRY_MS.length) {
+    if (this.#retry !== undefined || this.#stopped) {
       return;
     }
     let signature = signatureOf(found);
-    this.#retry = setTimeout(() => {
-      this.#retry = undefined;
+    let modules = [
+      ...new Set(
+        (found.unresolved ?? [])
+          .filter((u) => u.type.startsWith(realm))
+          .map((u) => ruleTypeRef(u.type).module),
+      ),
+    ];
+    let look = async () => {
+      for (let module of modules) {
+        await this.#args.invalidate?.(module);
+      }
       this.touch('modules');
-      this.rules().then(
-        (again) => {
-          if (signatureOf(again) !== signature) {
-            this.#args.onRetry?.();
-          }
-        },
-        (error: unknown) =>
-          this.#args.logError?.(
-            `Lattice could not read the rules of ${realm} again`,
-            error,
-          ),
-      );
-    }, RETRY_MS[this.#retries++]);
+      return await this.rules();
+    };
+    this.#retry = setTimeout(
+      () => {
+        this.#retry = undefined;
+        look().then(
+          (again) => {
+            if (signatureOf(again) !== signature) {
+              this.#args.onRetry?.();
+            }
+          },
+          (error: unknown) => {
+            this.#args.logError?.(
+              `Lattice could not read the rules of ${realm} again`,
+              error,
+            );
+            // A look that failed outright scheduled nothing, and this does
+            // not stop until one succeeds.
+            this.#retryLater(found);
+          },
+        );
+      },
+      Math.min(FIRST_RETRY_MS * 2 ** this.#retries++, LONGEST_RETRY_MS),
+    );
     this.#retry.unref?.();
   }
 
@@ -282,7 +389,19 @@ export class RuleRegistry {
     try {
       let loaded = await rules;
       holding.types = (loaded.types ?? []).join('\n');
+      if (this.#held !== holding) {
+        // A later look began while this one was reading. Its result is the
+        // one that is kept and acted on.
+        return loaded;
+      }
+      this.#carry(loaded);
+      this.#last = loaded;
+      let recovered = this.#degraded && !loaded.degraded;
+      this.#degraded = loaded.degraded === true;
       this.#retryLater(loaded);
+      if (recovered) {
+        this.#args.onRecovered?.();
+      }
       return loaded;
     } catch (error) {
       if (this.#held === holding) {
