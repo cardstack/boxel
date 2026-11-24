@@ -53,12 +53,20 @@ import {
   isFieldInstance,
   isRelationship,
   annotationsFor,
+  derivedContextFor,
+  derivedGuideEntries,
+  pendingWhereDue,
   changeNow,
   installAnnotationTracking,
   loadDocumentAnnotations,
   setAnnotation,
   type Annotations,
   type CardAnnotations,
+  type DerivedContext,
+  type DerivedFieldState,
+  type DerivedGuideEntries,
+  type GuideConstraintResult,
+  type GuidePill,
   loadCardDef,
   loadCardDocument,
   localId,
@@ -345,6 +353,30 @@ export function annotations(
     ? annotationsFor(key)
     : annotationsFor(key, fieldName);
 }
+
+// How each derived field of a card stands, by field name: whether it is due,
+// its cadence, why its last refresh failed, whether a save wrote over it and
+// whether it was ever computed. This is the object an expression evaluator
+// is handed as the context root `.@derived`. Read-only, and tracked: what
+// reads it runs again when a field's state changes.
+//
+//   derivedContext(this.args.model).total?.pending
+export function derivedContext(instance: BaseDef): DerivedContext {
+  return derivedContextFor(annotationKey(instance));
+}
+
+// What a field's evaluated guide shows for a derived field's state (a pill,
+// and entries among its constraint results), and the mark a constraint
+// result gets when a field its expression read is due.
+export {
+  derivedGuideEntries,
+  pendingWhereDue,
+  type DerivedContext,
+  type DerivedFieldState,
+  type DerivedGuideEntries,
+  type GuideConstraintResult,
+  type GuidePill,
+};
 
 // Whether a reload brought a field a value other than the one it had. Plain
 // values are compared as they are, a compound value or a list by what it

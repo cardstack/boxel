@@ -39,6 +39,11 @@ export interface DerivedAnnotation {
   lag: string;
   // Why the last refresh failed, when it did. The field keeps its value.
   error?: string;
+  // A save wrote the field's value over the computed one. The field holds
+  // what was written and is not filled until a save clears it.
+  overridden?: true;
+  // Nothing has been computed for the field yet, so it reads as empty.
+  neverComputed?: true;
 }
 
 export interface ChangeAnnotation {

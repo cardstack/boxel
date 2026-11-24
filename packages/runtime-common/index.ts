@@ -2079,6 +2079,7 @@ export type {
 
 export * from './code-ref.ts';
 export * from './annotations.ts';
+export * from './derived-guide.ts';
 export * from './command-parsing-utils.ts';
 export * from './serializers/index.ts';
 export * from './host-routing-validation.ts';
