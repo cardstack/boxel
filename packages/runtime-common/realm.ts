@@ -666,6 +666,7 @@ import { latticeEnabled } from './lattice/flag.ts';
 import { loadRealmRules } from './lattice/registry.ts';
 import type { LoweredRealmRules } from './lattice/rules.ts';
 import { Lattice, WriteCapture } from './lattice/write.ts';
+import { runOn } from './lattice/watches.ts';
 import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
 import type { InstanceOrError } from './index-query-engine.ts';
@@ -22246,12 +22247,14 @@ export class Realm {
       realmURL: this.url,
       lookupDefinition: (ref) =>
         this.#definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
-      patchRows: (patches) =>
+      patchRows: (patches, opts) =>
         new IndexWriter(this.#dbAdapter).patchRows(
           new URL(this.url),
           this.#virtualNetwork,
           patches,
+          opts,
         ),
+      run: this.#dbAdapter.kind === 'pg' ? runOn(this.#dbAdapter) : undefined,
       broadcast: () => this.clearRealmIndexCachesAndBroadcast(),
       logError: (message, error) =>
         this.#log.error(`${message}: ${stringifyErrorForLog(error)}`),

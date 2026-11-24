@@ -11,7 +11,11 @@
 
 import { isEqual } from 'lodash-es';
 import type { Definition } from '../definitions.ts';
-import type { PatchRowsResult, RowPatch } from '../index-writer.ts';
+import type {
+  PatchRowsOptions,
+  PatchRowsResult,
+  RowPatch,
+} from '../index-writer.ts';
 import { resolveRuleType, ruleTypeRef } from './rules.ts';
 import {
   relationshipName,
@@ -19,6 +23,12 @@ import {
   type CardFields,
   type ChangedFields,
 } from './stored-values.ts';
+import {
+  removeOwners,
+  storeValues,
+  type FilledValue,
+  type Run,
+} from './watches.ts';
 
 // One card file a write changed.
 export interface WrittenCard {
@@ -205,7 +215,13 @@ export interface LatticeHost {
     module: string;
     name: string;
   }): Promise<Definition | undefined>;
-  patchRows(patches: RowPatch[]): Promise<PatchRowsResult>;
+  patchRows(
+    patches: RowPatch[],
+    opts?: PatchRowsOptions,
+  ): Promise<PatchRowsResult>;
+  // Runs a statement on the realm's database, outside any transaction.
+  // Undefined where the database has no table for filled values.
+  run: Run | undefined;
   // Tells this replica and the others that index rows moved.
   broadcast(): Promise<void>;
   logError(message: string, error: unknown): void;
@@ -248,6 +264,39 @@ export class Lattice {
     while (this.#settling.size > 0) {
       await Promise.all([...this.#settling]);
     }
+  }
+
+  // Keeps values rules have filled, and puts them into their owners' index
+  // rows, in one commit. A value older than the one already kept for its
+  // field is dropped. The owners are left out of the commit's visited URLs:
+  // a pass in flight has nothing to re-read, and carries the values forward
+  // from where they are kept when it promotes the owner's row.
+  async storeFilled(
+    values: FilledValue[],
+  ): Promise<{ stored: FilledValue[]; result: PatchRowsResult }> {
+    let stored: FilledValue[] = [];
+    let result = await this.#host.patchRows([], {
+      prepare: async (run) => {
+        stored = await storeValues(run, this.#host.realmURL, values);
+        let byOwner = new Map<string, Record<string, unknown>>();
+        for (let value of stored) {
+          let fields = byOwner.get(value.ownerUrl) ?? {};
+          fields[value.field] = value.value ?? null;
+          byOwner.set(value.ownerUrl, fields);
+        }
+        return [...byOwner].map(([url, fields]) => ({
+          url,
+          searchDoc: fields,
+          attributes: fields,
+          readBack: Object.keys(fields),
+          visited: false as const,
+        }));
+      },
+    });
+    if (result.committed) {
+      await this.#host.broadcast();
+    }
+    return { stored, result };
   }
 
   // Puts the stored fields a write changed into its cards' index rows, as one
@@ -308,6 +357,13 @@ export class Lattice {
     );
 
     let result = await this.#host.patchRows(built.map((b) => b.patch));
+    // A deleted card owns nothing, so what was kept for its fields goes.
+    if (this.#host.run) {
+      await removeOwners(
+        this.#host.run,
+        cards.filter((card) => card.kind === 'delete').map((card) => card.url),
+      );
+    }
     if (result.committed) {
       // The index writer sends nothing itself, so this is what makes the
       // other replicas drop what they cached of the patched rows.

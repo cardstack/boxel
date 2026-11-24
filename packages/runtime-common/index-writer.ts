@@ -74,6 +74,7 @@ import {
   systemInitiatedIndexPriority,
 } from './jobs/indexing.ts';
 import { queueClaimOf, withoutQueueClaim } from './jobs/queue-claim.ts';
+import { overlayStagedRows, realmFillsValues } from './lattice/watches.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
@@ -135,9 +136,10 @@ export class IndexWriter {
     realmURL: URL,
     virtualNetwork: VirtualNetwork,
     patches: RowPatch[],
+    opts?: PatchRowsOptions,
   ): Promise<PatchRowsResult> {
     let batch = await this.createBatch(realmURL, virtualNetwork);
-    return await batch.patchRows(patches);
+    return await batch.patchRows(patches, opts);
   }
 
   async isNewIndex(realm: URL): Promise<boolean> {
@@ -166,6 +168,23 @@ export interface RowPatch {
   source?: { path: string; contentHash: string };
   // Search-doc keys whose values from before the patch the caller wants back.
   readBack?: string[];
+  // False leaves this URL out of the URLs the commit's ledger row names, so
+  // no pass in flight visits the card again because of this patch. For a
+  // value a pass could not have produced by visiting: one a rule filled,
+  // which a pass carries forward from where it is kept instead. The commit
+  // is recorded either way.
+  visited?: false;
+}
+
+export interface PatchRowsOptions {
+  // Runs first in the commit's transaction, with the commit lock held, and
+  // returns more patches for the same commit. For a caller that must write
+  // rows of its own in the commit that patches the index. It runs again if
+  // the transaction is rolled back and retried, so everything it does must
+  // go through `run`.
+  prepare?: (
+    run: (expression: Expression) => Promise<Record<string, unknown>[]>,
+  ) => Promise<RowPatch[]>;
 }
 
 export interface PatchedRow {
@@ -3955,18 +3974,22 @@ export class Batch {
   // Many rows are one commit. When no row changes, nothing is committed and
   // the generation stays where it was. Postgres only: on SQLite this does
   // nothing and reports the current generation.
-  async patchRows(patches: RowPatch[]): Promise<PatchRowsResult> {
+  async patchRows(
+    given: RowPatch[],
+    opts?: PatchRowsOptions,
+  ): Promise<PatchRowsResult> {
     let nothing = (): PatchRowsResult => ({
       generation: this.#baseGeneration,
       committed: false,
       rows: [],
       commitLockWaitMs: 0,
     });
-    if (this.#dbAdapter.kind !== 'pg' || patches.length === 0) {
+    if (
+      this.#dbAdapter.kind !== 'pg' ||
+      (given.length === 0 && !opts?.prepare)
+    ) {
       return nothing();
     }
-    // One patch a URL. A later one in the list wins.
-    let byUrl = new Map(patches.map((patch) => [patch.url, patch]));
     let result = nothing();
     // Set on every run of the transaction; a run that a deadlock rolled back
     // is overwritten by the one that commits.
@@ -3976,6 +3999,24 @@ export class Batch {
       // The patch reads its rows under the lock, so it starts from the
       // generation committed just before it.
       this.#baseGeneration = current;
+      let patches = [
+        ...given,
+        ...((await opts?.prepare?.(
+          async (expression) =>
+            (await this.#query(expression)) as Record<string, unknown>[],
+        )) ?? []),
+      ];
+      // One patch a URL. A later one in the list wins.
+      let byUrl = new Map(patches.map((patch) => [patch.url, patch]));
+      if (byUrl.size === 0) {
+        result = {
+          generation: current,
+          committed: false,
+          rows: [],
+          commitLockWaitMs,
+        };
+        return;
+      }
       let held = (await this.#query([
         `SELECT i.url, i.types, i.has_error, m.content_hash AS file_hash,
                 (SELECT jsonb_object_agg(k, i.search_doc -> k)
@@ -4119,7 +4160,11 @@ export class Batch {
           ['generation =', param(current)],
         ]),
       ] as Expression);
-      this.#invalidations = written;
+      this.#invalidations = new Set(
+        toWrite
+          .filter((patch) => patch.visited !== false)
+          .map((patch) => patch.url),
+      );
       await this.recordCommit();
       await this.publishGeneration();
       result = {
@@ -4159,6 +4204,16 @@ export class Batch {
     prerenderedHtml: string[];
   }) {
     if (this.#invalidations.size > 0) {
+      // A realm with Lattice on keeps values its rules filled beside the
+      // index. The rows staged here were built from files, which do not hold
+      // them, so they are merged in before the rows are promoted.
+      if (this.#dbAdapter.kind === 'pg') {
+        let run = async (expression: Expression) =>
+          (await this.#query(expression)) as Record<string, unknown>[];
+        if (await realmFillsValues(run, this.realmURL.href, this.#stagingId)) {
+          await overlayStagedRows(run, this.realmURL.href, this.#stagingId);
+        }
+      }
       let columnExpressions = columns.boxelIndex.map((c) => [c]);
       let names = columns.boxelIndex;
       await this.#query([
