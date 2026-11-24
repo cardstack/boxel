@@ -42,7 +42,8 @@ local edit. Nothing MAY subscribe a Guide to another card.
 ### 1.3. A derived field's state is host context
 
 The card document carries each derived field's state in
-`meta.annotations.fields.<field>.derived`: `pending`, `lag` and, after a
+`meta.annotations.fields.<field>.derived`: `pending`, `lag`, `behind` when a
+field it reads at any depth is due, `overridden`, `neverComputed` and, after a
 failed refresh, `error`. The host MUST give it to the expression evaluator as
 the context root `.@derived.<field>`, so an expression can read it and is
 evaluated again when it changes. A template MAY read the same state with
@@ -53,7 +54,8 @@ evaluated again when it changes. A template MAY read the same state with
 A field's evaluated guide MUST show a derived field's state with what a
 template already reads, and MUST NOT add a second way to draw it:
 
-- a pill: `updating` while the field is due, otherwise its cadence;
+- a pill: `updating` while the field is due, `behind` while a field it reads
+  is due, otherwise its cadence;
 - a failed refresh: an entry among the field's constraint results with
   severity `warning` and code `#CALC!`, beside the last good value;
 - a field never computed: severity `info`, code `#N/A`.

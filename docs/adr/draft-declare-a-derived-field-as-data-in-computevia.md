@@ -46,7 +46,9 @@ is `0`, a period such as `'5s'`, `'with-reader'` or `'on-read'`.
 
 Where a type's definition is built, the declaration MUST be copied as plain
 JSON into `FieldDefinition.computeVia`, with a class resolved to its code
-ref, and `isComputed` MUST be true for the field. A field that is not derived
+ref, and `isComputed` MUST be true for the field. A field computed by a
+BXL expression MUST record the expression the same way, as `{ expression,
+compiled }`, so the server can compute it at a write. A field that is neither
 MUST NOT gain a member: its definition is what it was.
 
 The server MUST lower declarations from stored definitions alone. It MUST NOT
