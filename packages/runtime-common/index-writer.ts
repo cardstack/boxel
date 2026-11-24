@@ -162,6 +162,9 @@ export interface RowPatch {
   url: string;
   // Merged into `search_doc`, key by key.
   searchDoc?: Record<string, unknown>;
+  // Removed from `search_doc`: the keys a pass leaves out for the value the
+  // document now holds, an empty number for one.
+  searchDocRemove?: string[];
   // Merged into the `attributes` and `relationships` of `pristine_doc`.
   attributes?: Record<string, unknown>;
   relationships?: Record<string, unknown>;
@@ -4075,7 +4078,10 @@ export class Batch {
       let held = (await this.#query([
         `SELECT i.url, i.types, i.has_error, m.content_hash AS file_hash,
                 (SELECT jsonb_object_agg(k, i.search_doc -> k)
-                   FROM jsonb_array_elements_text(p.keys) AS k) AS held
+                   FROM jsonb_array_elements_text(p.keys) AS k) AS held,
+                (SELECT jsonb_agg(k)
+                   FROM jsonb_array_elements_text(p.keys) AS k
+                  WHERE i.search_doc ? k) AS present
            FROM jsonb_to_recordset(`,
         param(
           JSON.stringify(
@@ -4086,6 +4092,7 @@ export class Batch {
                 ...new Set([
                   ...(patch.readBack ?? []),
                   ...Object.keys(patch.searchDoc ?? {}),
+                  ...(patch.searchDocRemove ?? []),
                 ]),
               ],
             })),
@@ -4106,6 +4113,7 @@ export class Batch {
         has_error: boolean | null;
         file_hash: string | null;
         held: Record<string, unknown> | null;
+        present: string[] | null;
       }[];
 
       let rows: PatchedRow[] = [];
@@ -4129,6 +4137,9 @@ export class Batch {
         } else if (
           Object.entries(merged).every(([key, value]) =>
             holdsStoredValue(was[key], value),
+          ) &&
+          !(patch.searchDocRemove ?? []).some((key) =>
+            (row.present ?? []).includes(key),
           )
         ) {
           outcome = 'unchanged';
@@ -4200,7 +4211,8 @@ export class Batch {
 
       await this.#query([
         `UPDATE boxel_index i
-            SET search_doc = COALESCE(i.search_doc, '{}'::jsonb) || p.search,
+            SET search_doc = (COALESCE(i.search_doc, '{}'::jsonb) || p.search)
+                  - ARRAY(SELECT jsonb_array_elements_text(p.remove)),
                 pristine_doc = CASE
                   WHEN i.pristine_doc IS NULL THEN NULL
                   ELSE i.pristine_doc
@@ -4232,13 +4244,14 @@ export class Batch {
             toWrite.map((patch) => ({
               url: patch.url,
               search: patch.searchDoc ?? {},
+              remove: patch.searchDocRemove ?? [],
               attributes: patch.attributes ?? {},
               relationships: patch.relationships ?? {},
               last_modified: patch.lastModified ?? null,
             })),
           ),
         ),
-        `::jsonb) AS p(url text, search jsonb, attributes jsonb,
+        `::jsonb) AS p(url text, search jsonb, remove jsonb, attributes jsonb,
                        relationships jsonb, last_modified bigint)
           WHERE i.url = p.url AND i.type = 'instance' AND i.realm_url =`,
         param(this.realmURL.href),

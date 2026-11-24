@@ -1933,13 +1933,13 @@ module(
 
     test('a write with a field the row patch cannot write is matched at once by the rules that do not read that field, and when its pass lands by the ones that do', async function (assert) {
       // Match 6 names players 2, 3 and 4, and is of another season than
-      // the scorers, so its season comes too. An emptied number has no form
-      // the patch can write: the round waits for the pass.
+      // the scorers, so its season comes too. A number written as a string
+      // has no form the patch can write: the round waits for the pass.
       shut(stack);
       let visits = stack.hold.visits;
       await match(6, {
         season: '2031',
-        round: null,
+        round: '7',
         lines: [line(2, 60), line(3, 61), line(4, 62)],
       });
       await settle(stack);
@@ -2700,14 +2700,14 @@ module(`${basename(import.meta.filename)} a restart`, function (hooks) {
       population: (await value('League/east', 'population')) as number,
     };
 
-    // No pass can land. Emptying a number is a change the row patch cannot
-    // write, so the fields that read it are held for the card's pass. A
-    // second save marks the fields that wait for their period.
+    // No pass can land. A number written as a string is a change the row
+    // patch cannot write, so the fields that read it are held for the card's
+    // pass. A second save marks the fields that wait for their period.
     shut(stack);
     await save(
       stack,
       'Player/3',
-      { attributes: { points: null } },
+      { attributes: { points: 'none' } },
       { type: 'Player' },
     );
     await save(

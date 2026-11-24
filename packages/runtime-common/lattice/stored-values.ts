@@ -103,6 +103,8 @@ export interface StoredValues {
   attributes: Record<string, unknown>;
   // Merged into the `relationships` of the row's card resource.
   relationships: Record<string, unknown>;
+  // Removed from the row's search doc: a pass gives an empty number no key.
+  searchRemoved: string[];
   // The changed fields that are in the three maps above.
   patched: string[];
   // The changed fields that are not, and why.
@@ -287,6 +289,7 @@ export function storedValues(
     searchDoc: {},
     attributes: {},
     relationships: {},
+    searchRemoved: [],
     patched: [],
     leftOut: [],
   };
@@ -344,8 +347,16 @@ export function storedValues(
     }
     let value = attributes[name];
     if (value === null) {
-      // An empty number or boolean has a search-doc form of its own, which
-      // the render decides. An empty string is null in both places.
+      // An empty number has no key in the search doc a pass builds, and is
+      // null in the document. An empty boolean has a search-doc form the
+      // render decides, so the pass fills it. An empty string is null in
+      // both places.
+      if (kind === 'number') {
+        result.searchRemoved.push(name);
+        result.attributes[name] = null;
+        result.patched.push(name);
+        continue;
+      }
       if (kind !== 'string') {
         leave(name, `an empty ${kind}`);
         continue;

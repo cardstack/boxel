@@ -123,6 +123,43 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(indexed.last_modified, patched.last_modified);
   });
 
+  test('a number emptied loses its key in the search doc and is null in the card resource before the pass, and the pass leaves it so', async function (assert) {
+    await save(stack, 'Thing/2', { attributes: { count: 7 } });
+    await open(stack);
+    assert.strictEqual((await row(stack, 'Thing/2')).search_doc.count, 7);
+    shut(stack);
+    let [outcome] = await outcomesOf(stack, () =>
+      save(stack, 'Thing/2', { attributes: { count: null } }),
+    );
+    let patched = await row(stack, 'Thing/2');
+    assert.false('count' in patched.search_doc, 'the search doc has no key');
+    assert.strictEqual(patched.pristine_doc.attributes.count, null);
+    assert.deepEqual(
+      outcome.cards[0].leftOut,
+      [],
+      'nothing is left to the pass',
+    );
+    assert.strictEqual(outcome.cards[0].row, 'patched');
+    await open(stack);
+    let indexed = await row(stack, 'Thing/2');
+    assert.ok(indexed.generation > patched.generation, 'the pass committed');
+    // A real pass gives an empty number no key, as the patch does (the
+    // stack's Beane games record it); this one's stand-in render writes a
+    // null, which every search reads the same way.
+    let { count, ...rest } = indexed.search_doc;
+    let empty = count === undefined || count === null;
+    assert.true(empty, 'no number');
+    assert.deepEqual(
+      rest,
+      patched.search_doc,
+      'the pass built the search doc the patch left',
+    );
+    assert.deepEqual(
+      indexed.pristine_doc.attributes,
+      patched.pristine_doc.attributes,
+    );
+  });
+
   test('two writes to one card whose patches commit in reverse order end at the second write', async function (assert) {
     shut(stack);
     let [first, second] = await withheld(stack, async () => {

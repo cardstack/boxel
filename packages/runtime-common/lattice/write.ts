@@ -1455,6 +1455,9 @@ export class Lattice {
           url: card.url,
           readBack: readBack(changedPaths),
           searchDoc: values.searchDoc,
+          ...(values.searchRemoved.length > 0
+            ? { searchDocRemove: values.searchRemoved }
+            : {}),
           attributes: values.attributes,
           relationships: values.relationships,
           ...(whole
@@ -1629,7 +1632,10 @@ export class Lattice {
           kind: old ? 'update' : 'create',
           new: created
             ? (built[n].patch.create!.searchDoc as Doc)
-            : { ...held, ...written },
+            : withoutKeys(
+                { ...held, ...written },
+                built[n].values?.searchRemoved ?? [],
+              ),
           ...(unwritten.length > 0 ? { unwritten } : {}),
         });
         if (unwritten.length > 0) {
@@ -1656,4 +1662,16 @@ export class Lattice {
     this.#park(parked, indexed);
     return outcome;
   }
+}
+
+// A search doc without the keys a patch removed from it.
+function withoutKeys(doc: Doc, keys: string[]): Doc {
+  if (keys.length === 0) {
+    return doc;
+  }
+  let rest = { ...doc };
+  for (let key of keys) {
+    delete rest[key];
+  }
+  return rest;
 }
