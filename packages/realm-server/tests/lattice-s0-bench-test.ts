@@ -53,7 +53,7 @@ const QUERY_RUNS = 30;
 const ROWS_PER_KEY = 20;
 
 const realmURL = 'http://lattice-s0-bench/';
-const stringRef = ref('@cardstack/base/string', 'default');
+const stringRef = ref('@cardstack/base/card-api', 'StringField');
 const numberRef = ref('@cardstack/base/number', 'default');
 const orderRef = ref(`${realmURL}order`, 'Order');
 const cardDefKey = 'https://cardstack.com/base/card-api/CardDef';

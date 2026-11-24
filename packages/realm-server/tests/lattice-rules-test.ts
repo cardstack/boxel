@@ -21,6 +21,8 @@ import {
   resolveRuleType,
   type RuleType,
 } from '@cardstack/runtime-common/lattice/rules';
+import { plainTypeOf } from '@cardstack/runtime-common/lattice/plain-fields';
+import { storedValues } from '@cardstack/runtime-common/lattice/stored-values';
 import { createRealm, realmConfigCardJSON, setupDB } from './helpers/index.ts';
 import { standInPrerenderer } from './helpers/lattice-stack.ts';
 
@@ -38,7 +40,12 @@ function field(
     type: 'contains',
     isPrimitive: true,
     isComputed: false,
-    fieldOrCard: { module: rri(module), name: 'default' },
+    // As real definitions spell them: a string field is the class card-api
+    // defines, and number and boolean are their own modules' default exports.
+    fieldOrCard:
+      module === '@cardstack/base/string'
+        ? { module: rri('@cardstack/base/card-api'), name: 'StringField' }
+        : { module: rri(module), name: 'default' },
     ...over,
   };
 }
@@ -270,6 +277,63 @@ module(basename(import.meta.filename), function () {
       let board = rules.get(`${cards}/Board.open`)!;
       assert.strictEqual(board.level, 2);
       assert.deepEqual(board.reads, [`${listKey}.openCount`]);
+    });
+  });
+
+  module('Lattice rules: plain field types', function () {
+    let typed = (module: string, name: string) =>
+      field('', { fieldOrCard: { module: rri(module), name } as any });
+
+    test('a string, number or boolean field is known by every spelling a definition gives it', function (assert) {
+      for (let base of ['@cardstack/base/', 'https://cardstack.com/base/']) {
+        assert.strictEqual(
+          plainTypeOf(typed(`${base}card-api`, 'StringField')),
+          'string',
+          'the class card-api defines',
+        );
+        assert.strictEqual(
+          plainTypeOf(typed(`${base}string`, 'default')),
+          'string',
+        );
+        assert.strictEqual(
+          plainTypeOf(typed(`${base}number`, 'default')),
+          'number',
+        );
+        assert.strictEqual(
+          plainTypeOf(typed(`${base}card-api`, 'NumberField')),
+          'number',
+        );
+        assert.strictEqual(
+          plainTypeOf(typed(`${base}boolean`, 'default')),
+          'boolean',
+        );
+        assert.strictEqual(
+          plainTypeOf(typed(`${base}card-api`, 'TextAreaField')),
+          undefined,
+          'another type is not one of them',
+        );
+      }
+    });
+
+    test('a written card gives its row a string field declared the way card-api names it', function (assert) {
+      let stored = storedValues(
+        definition('List', {
+          listId: typed('@cardstack/base/card-api', 'StringField'),
+          count: number(),
+        })[1].definition,
+        { attributes: { listId: 'a', count: 2 } },
+        { attributes: ['listId', 'count'], relationships: [] },
+        `${realm}List/1`,
+      );
+      assert.deepEqual(stored.attributes, { listId: 'a', count: 2 });
+      assert.deepEqual(stored.leftOut, []);
+    });
+
+    test('a rule may fill a string field declared the way card-api names it', function (assert) {
+      let result = lowerList({ label: { query: { type: 'Task' } } } as any, {
+        label: typed('@cardstack/base/card-api', 'StringField'),
+      });
+      assert.deepEqual(codes(result), {});
     });
   });
 

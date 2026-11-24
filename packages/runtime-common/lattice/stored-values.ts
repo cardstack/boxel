@@ -5,17 +5,8 @@
 // the new value from the written document alone. Only those are produced here.
 // Every other field is left out and named, and the card's index pass fills it.
 
-import { baseRRI } from '../constants.ts';
-import { trimExecutableExtension } from '../executable-extensions.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
-
-type Plain = 'string' | 'number' | 'boolean';
-
-const PLAIN: Record<string, Plain> = {
-  [baseRRI('string')]: 'string',
-  [baseRRI('number')]: 'number',
-  [baseRRI('boolean')]: 'boolean',
-};
+import { plainTypeOf, type Plain } from './plain-fields.ts';
 
 // The parts of a card document a write can change.
 export interface CardFields {
@@ -46,11 +37,7 @@ function plainKind(field: FieldDefinition): Plain | undefined {
   if (field.type !== 'contains' || !field.isPrimitive || field.isComputed) {
     return undefined;
   }
-  let ref = field.fieldOrCard as { module?: unknown; name?: unknown };
-  if (typeof ref?.module !== 'string' || ref.name !== 'default') {
-    return undefined;
-  }
-  return PLAIN[trimExecutableExtension(ref.module)];
+  return plainTypeOf(field);
 }
 
 // The card a `linksTo` names, as the absolute URL a search doc holds, or

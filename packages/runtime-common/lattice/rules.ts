@@ -23,6 +23,7 @@ import type { Definition, FieldDefinition } from '../definitions.ts';
 import { trimExecutableExtension } from '../executable-extensions.ts';
 import { resolveRRIReference, rri } from '../realm-identifiers.ts';
 import { lowerSchema } from './kernel.ts';
+import { plainTypeOf } from './plain-fields.ts';
 import type {
   FieldSpec,
   LoweredRule,
@@ -148,11 +149,6 @@ export function resolveRuleType(
   }
 }
 
-const PLAIN: Record<string, FieldSpec['value']> = {
-  [baseRRI('number')]: 'number',
-  [baseRRI('string')]: 'string',
-  [baseRRI('boolean')]: 'boolean',
-};
 const LOG_MODULES = new Set<string>([
   baseRRI('log-file-def'),
   baseRRI('jsonl-file-def'),
@@ -172,12 +168,11 @@ function valueKind(field: FieldDefinition): FieldSpec['value'] {
   if (field.isComputed) {
     return 'other';
   }
-  let ref = refOf(field);
   if (field.type === 'contains') {
     if (!field.isPrimitive) {
       return 'object';
     }
-    return (ref && ref.name === 'default' && PLAIN[ref.module]) || 'other';
+    return plainTypeOf(field) ?? 'other';
   }
   if (field.type === 'containsMany' && !field.isPrimitive) {
     return 'rows';

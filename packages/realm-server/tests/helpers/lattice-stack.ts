@@ -46,7 +46,12 @@ export function field(
     type: 'contains',
     isPrimitive: true,
     isComputed: false,
-    fieldOrCard: { module: rri(module), name: 'default' },
+    // As real definitions spell them: a string field is the class card-api
+    // defines, and number and boolean are their own modules' default exports.
+    fieldOrCard:
+      module === '@cardstack/base/string'
+        ? { module: rri('@cardstack/base/card-api'), name: 'StringField' }
+        : { module: rri(module), name: 'default' },
     ...over,
   };
 }
