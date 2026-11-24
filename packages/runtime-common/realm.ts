@@ -3421,6 +3421,8 @@ export class Realm {
   // What Lattice does after a write, for a realm that turns it on (see
   // `lattice/write.ts`). Built on first use.
   #lattice: Lattice | undefined;
+  // Index landings Lattice has been told of and has not finished with.
+  #latticeLandings = new Set<Promise<void>>();
   // One line per card read that arrives while incremental indexing is
   // pending — see drainRequestersOwnIndexing for the outcome grammar.
   #readGateLog = logger('realm:read-index-gate');
@@ -3939,6 +3941,12 @@ export class Realm {
     });
     this.#realmIndexUpdater.onIgnoreRulesChanged = (opts) =>
       this.#reindexForIgnoreRules(opts);
+    this.#realmIndexUpdater.onPassLanded = (pass) =>
+      this.#latticeIndexLanded(
+        pass.kind === 'incremental'
+          ? { urls: pass.urls, ...(pass.types ? { types: pass.types } : {}) }
+          : undefined,
+      );
     this.#realmIndexQueryEngine = new RealmIndexQueryEngine({
       realm: this,
       dbAdapter,
@@ -4891,6 +4899,8 @@ export class Realm {
       modulesWithoutSchemaChange?: string[];
       // See `IncrementalIndexOptions.runIndexing`.
       runIndexing?: RunIndexing | null;
+      // See `IncrementalIndexOptions.latticeHandled`.
+      latticeHandled?: boolean;
     },
   ): Promise<
     IndexPassResult & { deferredPrerenderHtml?: DeferredPrerenderHtml }
@@ -4923,6 +4933,7 @@ export class Realm {
         ? { modulesWithoutSchemaChange: opts.modulesWithoutSchemaChange }
         : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
+      ...(opts?.latticeHandled ? { latticeHandled: true } : {}),
       onEnqueued: () => stageCursor?.mark('enqueue'),
       onDeferredPrerenderHtml: (deferred) => {
         deferredPrerenderHtml = deferred;
@@ -4997,6 +5008,8 @@ export class Realm {
       runIndexing?: RunIndexing | null;
       // See `IncrementalIndexOptions.readsOwnWrite`.
       readsOwnWrite?: boolean;
+      // See `IncrementalIndexOptions.latticeHandled`.
+      latticeHandled?: boolean;
       onSettled?: (
         invalidations: string[],
         meta: IncrementalIndexMeta,
@@ -5028,6 +5041,7 @@ export class Realm {
         : {}),
       ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
+      ...(opts?.latticeHandled ? { latticeHandled: true } : {}),
       onInvalidation: async (invalidatedURLs: URL[], meta) => {
         await this.clearRealmIndexCachesAndBroadcast();
         await this.touchSourceRealmUpdatedAt();
@@ -6293,6 +6307,12 @@ export class Realm {
     let policyShareAudit = await this.#auditPolicyWrite(files, options);
     // The cards this commit changes, for a realm with Lattice on. Undefined
     // otherwise, and every use below is skipped.
+    // How many cards this commit handed to Lattice. A pass of exactly those
+    // cards is one Lattice has matched already; any other is reported to it
+    // when it lands.
+    let latticeWritten = 0;
+    let latticeHandles = (changes: IndexChange[]) =>
+      latticeWritten > 0 && latticeWritten === changes.length;
     let latticeCapture = (await this.latticeEnabled())
       ? new WriteCapture()
       : undefined;
@@ -6381,6 +6401,7 @@ export class Realm {
         // The write answers from the index once this lands, so it cannot be
         // settled by a pass that read the file before these bytes did.
         readsOwnWrite: true,
+        ...(latticeHandles(changes) ? { latticeHandled: true } : {}),
         ...(stageCursor ? { stageCursor } : {}),
         ...(opts?.deferPrerenderHtml ? { deferPrerenderHtml: true } : {}),
         // Handed over either way: a pass that renders folds this into the job
@@ -6938,6 +6959,7 @@ export class Realm {
       let written = latticeCapture.cards(results);
       if (written.length > 0) {
         latticePass = new Deferred<void>();
+        latticeWritten = written.length;
         // Not awaited: the write has what it asked for, and this never delays
         // its answer. `latticeSettled()` waits for it.
         void this.lattice.start(
@@ -7076,6 +7098,7 @@ export class Realm {
             // the index once this pass lands, so it cannot be settled by a
             // pass that read the file before these bytes did.
             ...(latticePass ? { readsOwnWrite: true } : {}),
+            ...(latticeHandles(changes) ? { latticeHandled: true } : {}),
             ...(carried.length ? { carriedPrerenderHtmlChanges: carried } : {}),
             modulesWithoutSchemaChange: [...modulesWithoutSchemaChange],
             runIndexing: carriedRunIndexing,
@@ -9852,6 +9875,8 @@ export class Realm {
       await this.#loadIgnoreRules();
     }
 
+    // A realm that is indexed and never written to still has fields to fill.
+    this.#latticeIndexLanded();
     this.#perfLog.debug(
       `realm server ${this.url} startup in ${Date.now() - startTime} ms`,
     );
@@ -22414,10 +22439,34 @@ export class Realm {
     }));
   }
 
-  // Resolves once Lattice has handled every write made so far. Tests await it
-  // where they await `incrementalIndexing()`.
+  // Resolves once Lattice has handled every write made and every index pass
+  // landed so far. Tests await it where they await `incrementalIndexing()`.
   async latticeSettled(): Promise<void> {
+    while (this.#latticeLandings.size > 0) {
+      await Promise.all([...this.#latticeLandings]);
+    }
     await this.#lattice?.settled();
+  }
+
+  // Tells Lattice the index moved without a write handing it the cards: the
+  // realm has started, a from-scratch pass landed, or an incremental pass
+  // landed that no write announced (a reindex, a file changed on disk, a
+  // module). Lattice gives new owners their watches, marks the fields whose
+  // inputs moved, and refreshes what is due at once. Not awaited by the
+  // pass; `latticeSettled()` waits for it. `scope` is what an incremental
+  // pass invalidated; without it everything is looked at.
+  #latticeIndexLanded(scope?: { urls: string[]; types?: string[] }): void {
+    let landing = (async () => {
+      if (await this.latticeEnabled()) {
+        await this.lattice.indexLanded(scope);
+      }
+    })().catch((error: unknown) =>
+      this.#log.error(
+        `Lattice could not take up an index pass of ${this.url}: ${stringifyErrorForLog(error)}`,
+      ),
+    );
+    this.#latticeLandings.add(landing);
+    void landing.finally(() => this.#latticeLandings.delete(landing));
   }
 
   // The rules this realm's card types declare, lowered, with the ones that

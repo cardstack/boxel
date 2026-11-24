@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { basename, join } from 'path';
 import {
   SKIP_INDEX_WAIT_HEADER,
   SupportedMimeType,
@@ -517,14 +518,12 @@ function median(values: number[]): number {
 }
 
 module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
-  let stack = setupStack(
-    hooks,
-    'http://127.0.0.1:4461/refresh/',
-    true,
-    world('http://127.0.0.1:4461/refresh/'),
-  );
   let state = { explode: false };
   let runner = transforms(state);
+  let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh/', true, {
+    ...world('http://127.0.0.1:4461/refresh/'),
+    transforms: runner,
+  });
   // Each refresh search, as `<rule field> <owner id>`.
   let queries: string[] = [];
   let ran = (name: string, id?: string) =>
@@ -1313,22 +1312,190 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
   });
 });
 
+// A realm that is indexed and never written to: nothing but the index pass
+// landing tells Lattice there is anything to fill.
+module(`${basename(import.meta.filename)} with no write`, function (hooks) {
+  let runner = transforms({ explode: false });
+  let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-idle/', true, {
+    ...world('http://127.0.0.1:4461/refresh-idle/'),
+    transforms: runner,
+  });
+  let queries = 0;
+  // Fields that wait for a read, and the one only such a field reads, stay
+  // due until something reads them.
+  let waitsForRead = (w: Watch) => w.field === 'lazy' || w.field === 'quiet';
+  let current = async (assert: Assert, when: string) => {
+    await until(`the period fields to be current ${when}`, async () => {
+      await settle(stack);
+      return (await watches(stack)).every(
+        (w) => w.field !== 'population' || !w.pending,
+      );
+    });
+    let result = await compare(stack, runner);
+    assert.deepEqual(result.wrong, [], `every field is right ${when}`);
+    assert.deepEqual(
+      result.pending.filter((w) => !waitsForRead(w)),
+      [],
+      `nothing that refreshes at once or by its period is left due ${when}`,
+    );
+    return result;
+  };
+  let onDisk = (path: string, attributes: Record<string, unknown>) =>
+    writeFileSync(
+      join(stack.realm.dir!, path),
+      JSON.stringify({ data: playerDoc(attributes) }),
+    );
+  // An index pass of files nothing wrote through the realm, as the file
+  // watcher starts one.
+  let reindexed = async (paths: string[], opts?: { delete: true }) => {
+    for (let path of paths) {
+      // The watcher drops what the realm cached of the file before it
+      // starts the pass.
+      stack.realm.invalidateCache(path);
+    }
+    await bounded(
+      stack.realm.realmIndexUpdater.update(
+        paths.map((path) => new URL(`${stack.realmURL}${path}`)),
+        opts,
+      ),
+      'the pass to land',
+    );
+    await settle(stack);
+  };
+
+  hooks.before(function () {
+    stack.realm.lattice.refresher!.onQuery = () => queries++;
+  });
+
+  test('a realm built from files has every field filled once its first index has landed', async function (assert) {
+    await open(stack);
+    let all = await watches(stack);
+    assert.strictEqual(
+      all.length,
+      4 * 6 + 2 * 4,
+      'every owner has its watches',
+    );
+    let result = await current(assert, 'with no write made');
+    assert.true(result.compared >= 26, `${result.compared} fields compared`);
+    assert.strictEqual((await value('Team/a', 'players')) as number, 6);
+    assert.strictEqual((await stack.realm.lattice.status()).errored, 0);
+  });
+
+  test('a landing that changes nothing runs no search', async function (assert) {
+    await current(assert, 'before');
+    let before = queries;
+    await bounded(stack.realm.lattice.indexLanded(), 'the reconcile');
+    await settle(stack);
+    assert.strictEqual(queries, before, 'no owner was queried');
+  });
+
+  test('a full reindex keeps the values and leaves nothing due', async function (assert) {
+    let kept = (await watches(stack)).map((w) => [
+      w.owner_url,
+      w.field,
+      w.value,
+    ]);
+    let before = queries;
+    await bounded(stack.realm.reindex(), 'the reindex');
+    await open(stack);
+    await current(assert, 'after a reindex');
+    assert.deepEqual(
+      (await watches(stack)).map((w) => [w.owner_url, w.field, w.value]),
+      kept,
+      'every value is what it was',
+    );
+    let line = `# LATTICE reindex of a realm with values: ${queries - before} refresh queries for ${kept.length} watches`;
+    console.log(line);
+    assert.ok(true, line);
+
+    // A reindex that finds a file changed moves the owners that read it.
+    let players = (await value('Team/c', 'players')) as number;
+    onDisk('Player/2.json', {
+      name: 'Player 2',
+      team: 'c',
+      points: 20,
+      active: true,
+    });
+    stack.realm.invalidateCache('Player/2.json');
+    await bounded(stack.realm.reindex(), 'the second reindex');
+    await open(stack);
+    assert.strictEqual(
+      (await row(stack, 'Player/2')).search_doc.team,
+      'c',
+      'the reindex read the changed file',
+    );
+    assert.strictEqual(await value('Team/c', 'players'), players + 1);
+    await current(assert, 'after a reindex that found a changed file');
+  });
+
+  test('a card changed, added and removed on disk moves the owners that read it', async function (assert) {
+    let players = {
+      a: (await value('Team/a', 'players')) as number,
+      b: (await value('Team/b', 'players')) as number,
+    };
+    // Player 1 moves from team a to team b.
+    onDisk('Player/1.json', {
+      name: 'Player 1',
+      team: 'b',
+      points: 10,
+      active: true,
+    });
+    await reindexed(['Player/1.json']);
+    assert.strictEqual(await value('Team/a', 'players'), players.a - 1);
+    assert.strictEqual(await value('Team/b', 'players'), players.b + 1);
+    await current(assert, 'after a file changed');
+
+    mkdirSync(join(stack.realm.dir!, 'Player'), { recursive: true });
+    onDisk('Player/200.json', {
+      name: 'From disk',
+      team: 'a',
+      points: 77,
+      active: true,
+    });
+    await reindexed(['Player/200.json']);
+    assert.strictEqual(await value('Team/a', 'players'), players.a);
+    await current(assert, 'after a file was added');
+
+    rmSync(join(stack.realm.dir!, 'Player/200.json'));
+    await reindexed(['Player/200.json'], { delete: true });
+    assert.strictEqual(await value('Team/a', 'players'), players.a - 1);
+    await current(assert, 'after a file was removed');
+  });
+
+  test('an owner whose key changed on disk is followed', async function (assert) {
+    writeFileSync(
+      join(stack.realm.dir!, 'Team/d.json'),
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes: { key: 'nobody', league: 'west' },
+          meta: { adoptsFrom: { module: rri('../cards'), name: 'Team' } },
+        },
+      }),
+    );
+    await reindexed(['Team/d.json']);
+    assert.strictEqual(await value('Team/d', 'players'), 0);
+    await current(assert, 'after an owner changed on disk');
+  });
+
+  function value(id: string, name: string) {
+    return watch(stack, id, name).then((w) => w.value);
+  }
+});
+
 // The oracle: after a long run of random saves, moves, creates and deletes,
 // every field that is not due equals a from-scratch recompute over the index.
 module(`${basename(import.meta.filename)} oracle`, function (hooks) {
-  let stack = setupStack(
-    hooks,
-    'http://127.0.0.1:4461/refresh-oracle/',
-    true,
-    world('http://127.0.0.1:4461/refresh-oracle/'),
-  );
+  let runner = transforms({ explode: false });
+  let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-oracle/', true, {
+    ...world('http://127.0.0.1:4461/refresh-oracle/'),
+    transforms: runner,
+  });
   const STEPS = 240;
 
   test(`${STEPS} random saves, moves, creates and deletes leave every field that is not due equal to a from-scratch recompute`, async function (assert) {
     assert.timeout(10 * 60 * 1000);
-    let runner = transforms({ explode: false });
     let lattice = stack.realm.lattice;
-    lattice.transforms = runner;
     await bounded(lattice.reconcile(), 'the first reconcile');
     let counters = lattice.refresher!.counters;
     let queriesBefore = counters.queries;

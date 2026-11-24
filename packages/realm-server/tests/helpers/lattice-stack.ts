@@ -20,6 +20,7 @@ import type {
   WriteOutcome,
   WrittenCard,
 } from '@cardstack/runtime-common/lattice/write';
+import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
 import { dirSync } from 'tmp';
 import { createRealm, realmConfigCardJSON, setupDB } from './index.ts';
 
@@ -89,6 +90,8 @@ export function definitions(realmURL: string) {
 export interface World {
   byName: Record<string, Definition>;
   fileSystem: Record<string, unknown>;
+  // What runs the rules' transforms, given to the realm before it starts.
+  transforms?: TransformRunner;
 }
 
 export function lookupFor(
@@ -360,10 +363,13 @@ export function setupStack(
       created.adapter.broadcastRealmEvent = async (event) => {
         stack.events.push(event);
       };
-      await bounded(stack.realm.start(), 'the realm to start');
+      if (lattice && world?.transforms) {
+        stack.realm.lattice.transforms = world.transforms;
+      }
       // The realm reads its rules from the definitions its modules were
       // cached with. No module is rendered here, so the types that declare
-      // rules are put there directly.
+      // rules are put there directly, before the realm starts: its first
+      // index is what fills the fields of a realm nobody writes to.
       let declaring = Object.entries(world?.byName ?? {}).filter(
         ([, definition]) => definition.latticeRules !== undefined,
       );
@@ -394,6 +400,7 @@ export function setupStack(
           },
         );
       }
+      await bounded(stack.realm.start(), 'the realm to start');
     },
     after: async () => {
       // A period that has not passed would otherwise fire into a database

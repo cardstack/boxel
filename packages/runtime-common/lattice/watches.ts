@@ -11,6 +11,7 @@
 
 import type { DBAdapter } from '../db.ts';
 import { param, query, type Expression } from '../expression.ts';
+import { ALL_TYPES_KEY } from '../index-structure.ts';
 
 export type Run = (
   expression: Expression,
@@ -492,6 +493,65 @@ export async function markChangedRule(
     `RETURNING 1 AS marked`,
   ] as Expression);
   return rows.length;
+}
+
+// Marks the watches of a rule that were computed before the index last
+// moved for the type the rule queries. The index writer stamps each type, and
+// a key that stands for every type, with the generation of each commit that
+// touched a row of it, so this is one statement and reads no index row.
+// A watch that was never computed is behind. Returns how many were marked.
+export async function markBehind(
+  run: Run,
+  realmURL: string,
+  rule: { id: string; queriedType?: string },
+): Promise<number> {
+  let rows = await run([
+    mark,
+    `WHERE w.pending_since IS NULL AND w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(rule.id),
+    `AND COALESCE(w.computed_generation, -1) < COALESCE((
+           SELECT MAX(t.index_generation) FROM realm_type_generations t
+            WHERE t.realm_url =`,
+    param(realmURL),
+    `AND t.type_key IN (`,
+    param(rule.queriedType ?? ALL_TYPES_KEY),
+    `,`,
+    param(ALL_TYPES_KEY),
+    `)), 0)
+     RETURNING 1 AS marked`,
+  ] as Expression);
+  return rows.length;
+}
+
+// The owners of a rule with the key each watch holds and the owner's index
+// row, for finding the ones whose key moved. `urls` narrows it to those
+// owners.
+export async function ownersWatched(
+  run: Run,
+  realmURL: string,
+  ruleId: string,
+  urls?: string[],
+): Promise<{ url: string; key: string | null; doc: Record<string, any> }[]> {
+  if (urls && urls.length === 0) {
+    return [];
+  }
+  let rows = await run([
+    `SELECT w.owner_url, w.key_value, i.search_doc AS doc
+       FROM lattice_watches w
+       JOIN boxel_index i ON ${liveOwner}
+      WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(ruleId),
+    ...(urls ? [`AND w.owner_url IN`, ...urlList(urls)] : []),
+  ] as Expression);
+  return rows.map((row) => ({
+    url: row.owner_url as string,
+    key: (row.key_value as string | null) ?? null,
+    doc: (row.doc as Record<string, any>) ?? {},
+  }));
 }
 
 // The indexed cards of a type that have no watch for a field yet.

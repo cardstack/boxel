@@ -21,7 +21,7 @@ import type { CardResource } from '../resource-types.ts';
 import type { Doc, TransformRunner } from './kernel.ts';
 import { fieldsRulesRead, type ChangeFact } from './match.ts';
 import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
-import { Refresher, type LatticeStatus } from './refresh.ts';
+import { Refresher, type LandedScope, type LatticeStatus } from './refresh.ts';
 import { resolveRuleType, ruleTypeRef, type ServerRule } from './rules.ts';
 import { cardFieldStatus, type CardFieldStatus } from './status.ts';
 import {
@@ -329,6 +329,26 @@ export class Lattice {
   // wants its fields filled before anything is written.
   async reconcile(): Promise<void> {
     await this.refresher?.reconcile();
+  }
+
+  // Takes up an index pass that no write handed over, or the realm's start.
+  // `settled()` waits for it. Never rejects.
+  indexLanded(scope?: LandedScope): Promise<void> {
+    let run: Promise<undefined> = (
+      this.refresher?.landed(scope) ?? Promise.resolve()
+    ).then(
+      () => undefined,
+      (error: unknown) => {
+        this.#host.logError(
+          `Lattice could not reconcile ${this.#host.realmURL} after an index pass`,
+          error,
+        );
+        return undefined;
+      },
+    );
+    this.#settling.add(run);
+    void run.finally(() => this.#settling.delete(run));
+    return run.then(() => undefined);
   }
 
   // Brings an owner's fields up to date now, whatever their lag, with

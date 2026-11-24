@@ -34,10 +34,12 @@ import type { ServerRule } from './rules.ts';
 import {
   candidates,
   currentGeneration,
+  markBehind,
   markChangedRule,
   markKeys,
   markOwners,
   markRule,
+  ownersWatched,
   ownersWithout,
   pendingWatches,
   removeOwners,
@@ -106,6 +108,13 @@ interface DrainOptions {
 
 type Rules = Map<string, ServerRule>;
 
+// What an index pass that no write announced changed: the rows it
+// invalidated and their types. Without types, any type.
+export interface LandedScope {
+  urls: string[];
+  types?: string[];
+}
+
 export class Refresher {
   counters: RefreshCounters = {
     queries: 0,
@@ -127,6 +136,8 @@ export class Refresher {
   // What the watch rows were last reconciled against: every rule's id and
   // fingerprint. When the rules differ from this, the rows are reconciled.
   #reconciled: string | undefined;
+  // How many times the watch rows have been reconciled.
+  #reconciles = 0;
   #timers = new Map<string, ReturnType<typeof setTimeout>>();
   // While a drain runs: the rules whose due fields it runs for every owner.
   // A mark on one of them needs no timer, because this drain refreshes it.
@@ -194,27 +205,52 @@ export class Refresher {
   }
 
   // Brings the watch rows in line with the rules and the index: a watch
-  // computed under an older version of its rule is due again, and an indexed
-  // owner with no watch gets one. Two statements a rule, then one insert.
-  async #reconcile(rules: Rules): Promise<void> {
+  // computed under an older version of its rule is due again, an indexed
+  // owner with no watch gets one, an owner whose key moved is followed, and
+  // a watch computed before the index last moved for the type its rule
+  // queries is due. A few statements a rule and no search: a search runs
+  // only for a watch this leaves due.
+  //
+  // `scope` is what one index pass changed. Given, only the rules that own
+  // or query one of its types are looked at, and of their owners only the
+  // ones the pass touched are checked for a moved key.
+  async #reconcile(rules: Rules, scope?: LandedScope): Promise<void> {
     let { run, realmURL } = this.#host;
+    this.#reconciles++;
+    let touched = (type: string | undefined) =>
+      !scope?.types || (type !== undefined && scope.types.includes(type));
     for (let rule of rules.values()) {
-      await markChangedRule(run, realmURL, rule);
-      let owners = await ownersWithout(
-        run,
-        realmURL,
-        rule.ownerType,
-        rule.field,
-      );
-      await upsertOwners(
-        run,
-        realmURL,
-        rule,
-        owners.map((owner) => ({
-          url: owner.url,
-          key: ownerKey(rule, owner.doc),
-        })),
-      );
+      if (!scope) {
+        await markChangedRule(run, realmURL, rule);
+      }
+      if (touched(rule.ownerType)) {
+        let owners = await ownersWithout(
+          run,
+          realmURL,
+          rule.ownerType,
+          rule.field,
+        );
+        // An owner the pass rewrote may hold other values where its key or
+        // its transform reads them, and nothing says what it held before,
+        // so it is due. Without a pass to name them, the owners whose key
+        // no longer matches their watch are.
+        let watched = await ownersWatched(run, realmURL, rule.id, scope?.urls);
+        let moved = scope
+          ? watched
+          : watched.filter((owner) => ownerKey(rule, owner.doc) !== owner.key);
+        await upsertOwners(
+          run,
+          realmURL,
+          rule,
+          [...owners, ...moved].map((owner) => ({
+            url: owner.url,
+            key: ownerKey(rule, owner.doc),
+          })),
+        );
+      }
+      if (touched(rule.queriedType)) {
+        await markBehind(run, realmURL, rule);
+      }
     }
     // Whatever is due, from now or from before this process began, is given
     // its timer. Fields that refresh at once run in the drain that follows.
@@ -224,6 +260,25 @@ export class Refresher {
         this.#marked(rules, rule);
       }
     }
+  }
+
+  // Takes up an index pass that no write announced, or the realm's start:
+  // reconciles the watch rows against what the pass changed, or against
+  // everything when it names nothing, and runs what is due at once.
+  landed(scope?: LandedScope): Promise<void> {
+    return this.#enqueue(async () => {
+      let before = this.#reconciles;
+      let rules = await this.#rules();
+      if (!rules) {
+        return;
+      }
+      // Reading the rules reconciles everything when they are new to this
+      // process or have changed, which covers any pass.
+      if (this.#reconciles === before) {
+        await this.#reconcile(rules, scope);
+      }
+      await this.#drain(rules, {});
+    });
   }
 
   // Reconciles the watch rows now, whether or not the rules changed, and runs

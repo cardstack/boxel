@@ -80,6 +80,10 @@ export interface IncrementalIndexOptions {
   // next successful swap. Best-effort: a hook failure is logged and the
   // job's own rejection still propagates through `settled`.
   onFailed?: (error: unknown) => Promise<void> | void;
+  // True when the write behind this pass handed its cards to Lattice itself,
+  // so the landing is not reported as one Lattice has yet to hear of. See
+  // `RealmIndexUpdater.onPassLanded`.
+  latticeHandled?: boolean;
   clientRequestId?: string | null;
   // Recorded on this caller's entry in the job so whichever caller announces
   // a shared pass can say what each writer authored. See CoalescedCaller.
@@ -201,6 +205,11 @@ export class RealmIndexUpdater {
   // `describeIndexing()` can name what a stalled wait is stuck behind.
   #incrementalIndexingDeferreds = new Map<Deferred<void>, IncrementalPass>();
   #fullIndexingDeferreds = new Map<Deferred<void>, PendingPass>();
+  // Called in this process each time an index pass it was waiting for has
+  // committed, before the pass stops counting as in flight. A from-scratch
+  // pass names nothing. An incremental one names the rows it invalidated
+  // and their types, when the worker reported them.
+  onPassLanded: ((pass: LandedPass) => void) | undefined;
 
   constructor({
     realm,
@@ -529,6 +538,7 @@ export class RealmIndexUpdater {
         this.#stats = stats;
         this.#ignoreData = ignoreData;
         this.#ignoreDataVersion++;
+        this.onPassLanded?.({ kind: 'from-scratch' });
         let indexingDurationSeconds = (
           (performance.now() - startedAt) /
           1000
@@ -688,6 +698,15 @@ export class RealmIndexUpdater {
           deferredPrerenderHtml,
           sharedPass,
         } = await job.done;
+        if (!opts?.latticeHandled) {
+          this.onPassLanded?.({
+            kind: 'incremental',
+            urls: invalidations,
+            ...(invalidatedTypes !== undefined
+              ? { types: invalidatedTypes }
+              : {}),
+          });
+        }
         this.#stats = stats;
         // Drop the result if a from-scratch index landed since we snapshotted.
         // Its ignoreData was computed from a stale snapshot and would clobber
@@ -771,6 +790,7 @@ export class RealmIndexUpdater {
       | 'readsOwnWrite'
       | 'modulesWithoutSchemaChange'
       | 'runIndexing'
+      | 'latticeHandled'
     >,
   ): Promise<void> {
     let { settled } = await this.enqueueChanges(changes, opts);
@@ -793,6 +813,18 @@ export class RealmIndexUpdater {
     return isIgnored(this.realmURL, this.ignoreMap, url);
   }
 }
+
+// An index pass that has committed, as `onPassLanded` is told of it.
+export type LandedPass =
+  | { kind: 'from-scratch' }
+  | {
+      kind: 'incremental';
+      // The file URLs of the rows the pass invalidated.
+      urls: string[];
+      // The types of those rows, before and after. Absent when the worker
+      // did not say, which reads as any type.
+      types?: string[];
+    };
 
 // The realm-root files the indexer reads its ignore rules from. A rule can't
 // ignore them: a realm that hid them would read no rules on its next
