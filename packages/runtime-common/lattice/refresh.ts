@@ -25,6 +25,7 @@ import type { RuleTransformRunner } from './transform.ts';
 import { profileMark, profileTake, since } from './profile.ts';
 import type { LevelDefinitions } from './search-definitions.ts';
 import { ownRows, unionKey, unionOwner, unionQuery } from './union-search.ts';
+import { ownItemsOnly } from './own-items.ts';
 import {
   changedKeys,
   filterNeedsOwner,
@@ -1245,7 +1246,12 @@ export class Refresher {
       link: () => undefined,
     };
     let transformStart = performance.now();
-    let value = await runner!(rule.transform, selected(rule, docs), owner, ctx);
+    let value = await runner!(
+      rule.transform,
+      ownItemsOnly(rule, selected(rule, docs), owner),
+      owner,
+      ctx,
+    );
     if (stats) {
       stats.transforms++;
       stats.transformMs += since(transformStart);

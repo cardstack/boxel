@@ -3342,7 +3342,20 @@ function worldSharingSearches(realmURL: string): World {
 module(
   `${basename(import.meta.filename)} searches shared in a level`,
   function (hooks) {
-    let runner = transforms({ explode: false });
+    let plain = transforms({ explode: false });
+    // The players of the lines each `mine:` transform was handed, by owner.
+    let handed: { owner: string; players: string[] }[] = [];
+    let runner: TransformRunner = (source, rows, owner, ctx) => {
+      if (source.startsWith('mine:')) {
+        handed.push({
+          owner: owner.key,
+          players: rows.flatMap((row) =>
+            ((row.lines ?? []) as Doc[]).map((item) => item.player),
+          ),
+        });
+      }
+      return plain(source, rows, owner, ctx);
+    };
     const realmURL = 'http://127.0.0.1:4461/refresh-shared/';
     let stack = setupStack(hooks, realmURL, true, {
       ...worldSharingSearches(realmURL),
@@ -3385,6 +3398,26 @@ module(
         assert.deepEqual((await watch(stack, id, 'scored')).value, again);
       }
       assert.deepEqual((await compare(stack, runner)).wrong, []);
+    });
+
+    test("a transform keyed inside a list is handed the owner's own items of it", async function (assert) {
+      handed.length = 0;
+      await save(
+        stack,
+        'Match/2',
+        { attributes: { lines: [line(3, 21), line(4, 22), line(5, 23)] } },
+        { type: 'Match' },
+      );
+      await settle(stack);
+      assert.true(handed.length >= 3, `${handed.length} transforms ran`);
+      assert.deepEqual(
+        handed.filter(({ owner, players }) =>
+          players.some((player) => player !== owner),
+        ),
+        [],
+        "none was handed another player's line",
+      );
+      assert.deepEqual((await compare(stack, plain)).wrong, []);
     });
   },
 );
