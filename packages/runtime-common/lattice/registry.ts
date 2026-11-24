@@ -27,7 +27,9 @@ export interface LoadRealmRulesArgs {
     module: string;
     name: string;
   }) => Promise<Definition | undefined>;
-  options?: LowerOptions;
+  // The checks a rule's transform is lowered with, asked for at each
+  // lowering because what runs transforms can be given after this is built.
+  options?: LowerOptions | (() => LowerOptions | undefined);
   // Types to look at beside the ones the index lists: a write has named
   // them and their rows are not indexed yet.
   extraTypes?: Iterable<string>;
@@ -138,7 +140,12 @@ export async function loadRealmRules({
   unresolved = unresolved
     .filter((u) => !seen.has(u.type) && !!seen.add(u.type))
     .sort((a, b) => a.type.localeCompare(b.type));
-  return { ...lowerRealmRules(types, options), unresolved, types: indexed };
+  let lowerOptions = typeof options === 'function' ? options() : options;
+  return {
+    ...lowerRealmRules(types, lowerOptions),
+    unresolved,
+    types: indexed,
+  };
 }
 
 function signatureOf(found: LoweredRealmRules): string {

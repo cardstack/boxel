@@ -20,7 +20,8 @@ import type { PatchRowsResult } from '../index-writer.ts';
 import type { Query } from '../query.ts';
 import type { CardResource } from '../resource-types.ts';
 import { get, same } from './kernel.ts';
-import type { Ctx, Doc, TransformRunner } from './kernel.ts';
+import type { Ctx, Doc } from './kernel.ts';
+import type { RuleTransformRunner } from './transform.ts';
 import {
   filterNeedsOwner,
   interested,
@@ -74,7 +75,7 @@ export interface RefreshHost {
   storeFilled(
     values: FilledValue[],
   ): Promise<{ stored: FilledValue[]; result: PatchRowsResult }>;
-  transforms(): TransformRunner | undefined;
+  transforms(): RuleTransformRunner | undefined;
   logError(message: string, error: unknown): void;
 }
 

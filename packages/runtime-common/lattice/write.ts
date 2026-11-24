@@ -18,7 +18,8 @@ import type {
 } from '../index-writer.ts';
 import type { Query } from '../query.ts';
 import type { CardResource } from '../resource-types.ts';
-import type { Doc, TransformRunner } from './kernel.ts';
+import type { Doc } from './kernel.ts';
+import { ruleTransforms, type RuleTransformRunner } from './transform.ts';
 import { fieldsRulesRead, type ChangeFact } from './match.ts';
 import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
 import { Refresher, type LandedScope, type LatticeStatus } from './refresh.ts';
@@ -314,9 +315,10 @@ export class Lattice {
   // Called with each write's outcome, once its rows are patched and the
   // fields that refresh at once are current.
   observer: ((outcome: WriteOutcome) => void) | undefined;
-  // Runs a rule's transform. Until one is given, a rule with a transform
-  // fails its refresh and keeps the value it had.
-  transforms: TransformRunner | undefined;
+  // Runs a rule's transform in place of what the process runs them with. With
+  // neither, a rule with a transform fails its refresh and keeps the value it
+  // had.
+  transforms: RuleTransformRunner | undefined;
   // How long a read that asks for current fields waits for their refresh.
   freshReadBudgetMs = FRESH_READ_BUDGET_MS;
 
@@ -337,7 +339,7 @@ export class Lattice {
       rules: () => rules.call(this.#host),
       search: (query) => search.call(this.#host, query),
       storeFilled: (values) => this.storeFilled(values),
-      transforms: () => this.transforms,
+      transforms: () => this.transforms ?? ruleTransforms()?.run,
       logError: (message, error) => this.#host.logError(message, error),
     }));
   }

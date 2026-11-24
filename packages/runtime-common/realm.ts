@@ -666,6 +666,7 @@ import { latticeEnabled } from './lattice/flag.ts';
 import { RuleRegistry } from './lattice/registry.ts';
 import type { LoweredRealmRules } from './lattice/rules.ts';
 import { Lattice, WriteCapture } from './lattice/write.ts';
+import { ruleTransforms } from './lattice/transform.ts';
 import { runOn } from './lattice/watches.ts';
 import { LATTICE_BEHIND_HEADER, asksForFresh } from './lattice/read.ts';
 import { cardStatusDocument, realmStatusDocument } from './lattice/status.ts';
@@ -22514,6 +22515,9 @@ export class Realm {
       lookupDefinition: (ref) =>
         this.#definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
       generation: () => this.#definitionLookup.definitionGeneration?.(),
+      // A transform is checked against what will run it. A realm handed a
+      // runner of its own is taken to know its own sources.
+      options: () => (this.lattice.transforms ? undefined : ruleTransforms()),
       // A definition that came late may bring rules with it.
       onRetry: () => this.#latticeIndexLanded(),
       logError: (message, error) =>
