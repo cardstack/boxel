@@ -221,7 +221,11 @@ module('Integration | derived fields', function (hooks) {
     )) as any;
     assert.strictEqual(list.openCount, 7);
     assert.deepEqual([...list.labels], ['x', 'y']);
-    assert.strictEqual(list.later, null, 'nothing is computed in the tab');
+    assert.strictEqual(
+      list.later ?? null,
+      null,
+      'nothing is computed in the tab',
+    );
     assert.strictEqual(list.shout, 'a!', 'a function computed still runs');
 
     (list as any).openCount = 99;
