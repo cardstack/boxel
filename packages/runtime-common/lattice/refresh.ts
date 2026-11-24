@@ -69,6 +69,13 @@ import {
 
 // How many owners' queries run at once.
 const QUERIES_AT_ONCE = 8;
+// And how many while writes are landing: a change was handed over within the
+// last moments. The realm's writers share the database and this process with
+// the refreshes, and what is refreshed now is likely to be due again when
+// the changes that wait are matched, so the drain makes room for the writes
+// until they stop.
+const QUERIES_AT_ONCE_WHILE_WRITES_LAND = 2;
+const WRITES_LAND_FOR_MS = 250;
 const MS_PER_DAY = 86_400_000;
 
 export interface RefreshHost {
@@ -163,6 +170,8 @@ export class Refresher {
   #queue: Promise<unknown> = Promise.resolve();
   // The changes handed over and not yet matched, in the order they came.
   #arrived: { facts: ChangeFact[]; removed: string[] }[] = [];
+  // When the last of them came.
+  #lastArrival = 0;
   // What the watch rows were last reconciled against: every rule's id and
   // fingerprint. When the rules differ from this, the rows are reconciled.
   #reconciled: string | undefined;
@@ -348,6 +357,7 @@ export class Refresher {
   changed(facts: ChangeFact[], removed: string[] = []): Promise<void> {
     let own = { facts, removed };
     this.#arrived.push(own);
+    this.#lastArrival = Date.now();
     return this.#enqueue(async () => {
       // Without the queue each step runs beside the others, with its own
       // change alone.
@@ -906,7 +916,12 @@ export class Refresher {
       // The refreshes that found the value the watch held when it was read
       // as due, with what each would store.
       let unchanged = new Map<string, FilledValue>();
-      await inBatches(batch, QUERIES_AT_ONCE, async (watch) => {
+      let atOnce = () =>
+        this.#arrived.length > 0 &&
+        Date.now() - this.#lastArrival < WRITES_LAND_FOR_MS
+          ? QUERIES_AT_ONCE_WHILE_WRITES_LAND
+          : QUERIES_AT_ONCE;
+      await inBatches(batch, atOnce, async (watch) => {
         done.add(id(watch));
         let rule = rules.get(watch.ruleId)!;
         // An owner with no readable row is left due. It is picked up when
@@ -1056,17 +1071,40 @@ export class Refresher {
   }
 }
 
+// Runs `work` for every item, as many at once as `atOnce` says each time one
+// is about to start.
 async function inBatches<T>(
   items: T[],
-  atOnce: number,
+  atOnce: () => number,
   work: (item: T) => Promise<void>,
 ): Promise<void> {
   let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(atOnce, items.length) }, async () => {
-      while (next < items.length) {
-        await work(items[next++]);
+  let running = 0;
+  let failure: { error: unknown } | undefined;
+  await new Promise<void>((resolve) => {
+    let start = () => {
+      while (
+        !failure &&
+        next < items.length &&
+        running < Math.max(1, atOnce())
+      ) {
+        running++;
+        work(items[next++])
+          .catch((error: unknown) => {
+            failure ??= { error };
+          })
+          .finally(() => {
+            running--;
+            start();
+          });
       }
-    }),
-  );
+      if (running === 0 && (failure || next >= items.length)) {
+        resolve();
+      }
+    };
+    start();
+  });
+  if (failure) {
+    throw failure.error;
+  }
 }

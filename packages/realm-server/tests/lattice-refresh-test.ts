@@ -2914,11 +2914,20 @@ module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
   let plain = transforms(state);
   // Each transform takes this long, as a refresh over many rows does.
   let slow = { ms: 0 };
+  // Each transform as it starts: when, and how many were running with it.
+  let starts: { at: number; running: number }[] = [];
+  let running = 0;
   let runner: TransformRunner = async (...args) => {
-    if (slow.ms > 0) {
-      await new Promise((resolve) => setTimeout(resolve, slow.ms));
+    running++;
+    starts.push({ at: Date.now(), running });
+    try {
+      if (slow.ms > 0) {
+        await new Promise((resolve) => setTimeout(resolve, slow.ms));
+      }
+      return plain(...args);
+    } finally {
+      running--;
     }
-    return plain(...args);
   };
   const realmURL = 'http://127.0.0.1:4461/refresh-burst/';
   let stack = setupStack(hooks, realmURL, true, {
@@ -3022,6 +3031,76 @@ module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
     await open(stack);
     assert.deepEqual((await compare(stack, plain)).wrong, []);
     assert.ok(true, summary);
+  });
+
+  test('a drain runs eight refreshes at once, and two from the moment a write is handed over until writes stop', async function (assert) {
+    assert.timeout(2 * 60 * 1000);
+    let lattice = stack.realm.lattice;
+    lattice.transforms = runner;
+    await settle(stack);
+    await open(stack);
+    shut(stack);
+    // Every player's points at once: each team's sum, board and summary are
+    // due together, more than eight transforms in one level.
+    let everyPlayer = (points: number) =>
+      atomic(
+        stack,
+        Array.from({ length: 24 }, (_, i) => ({
+          op: 'update' as const,
+          href: `Player/${i + 1}.json`,
+          data: playerDoc({
+            name: `Player ${i + 1}`,
+            team: ['a', 'b', 'c', 'd'][Math.floor(i / 6)],
+            points: points + i,
+            active: true,
+          }),
+        })),
+      );
+    slow.ms = 120;
+    try {
+      starts.length = 0;
+      await everyPlayer(200);
+      await settle(stack);
+      let quiet = Math.max(...starts.map((start) => start.running));
+      assert.true(quiet > 2, `with no other write, ${quiet} ran at once`);
+      assert.true(quiet <= 8, 'and never more than eight');
+
+      starts.length = 0;
+      // While that is refreshed, a change is handed over every 40 ms. It
+      // names no card, so it makes nothing due.
+      let arrivals: number[] = [];
+      let handing = setInterval(() => {
+        arrivals.push(Date.now());
+        void lattice.refresher!.changed([]);
+      }, 40);
+      try {
+        await everyPlayer(300);
+        await settle(stack);
+      } finally {
+        clearInterval(handing);
+      }
+      await settle(stack);
+      // The drain's first refreshes may begin before anything is handed
+      // over to it. From the first handover after that to the last, a change
+      // is always waiting and never older than the interval.
+      let first = arrivals.find((at) => at > starts[0].at) ?? Infinity;
+      let during = starts.filter(
+        (start) => start.at > first && start.at < arrivals[arrivals.length - 1],
+      );
+      assert.true(
+        during.length > 0,
+        `${during.length} refreshes started while writes were landing`,
+      );
+      assert.deepEqual(
+        during.filter((start) => start.running > 2),
+        [],
+        'none of them started with more than one other running',
+      );
+    } finally {
+      slow.ms = 0;
+    }
+    assert.deepEqual((await compare(stack, plain)).wrong, []);
+    await open(stack);
   });
 });
 
