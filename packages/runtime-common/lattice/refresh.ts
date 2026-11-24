@@ -172,8 +172,9 @@ export class Refresher {
   #queue: Promise<unknown> = Promise.resolve();
   // The changes handed over and not yet matched, in the order they came.
   #arrived: { facts: ChangeFact[]; removed: string[] }[] = [];
-  // When the last of them came.
+  // When the last change came, and the one before it.
   #lastArrival = 0;
+  #arrivalBefore = 0;
   // What the watch rows were last reconciled against: every rule's id and
   // fingerprint. When the rules differ from this, the rows are reconciled.
   #reconciled: string | undefined;
@@ -346,6 +347,20 @@ export class Refresher {
     });
   }
 
+  // Whether writes are landing: a change came within the last moments, and
+  // either one is waiting to be matched or the one before it came within the
+  // same span. The second keeps a stream of writes slow between the moment a
+  // drain takes the changes that wait and the moment the next one comes,
+  // while one write on its own is refreshed at full width.
+  #writesLanding(): boolean {
+    let now = Date.now();
+    return (
+      now - this.#lastArrival < WRITES_LAND_FOR_MS &&
+      (this.#arrived.length > 0 ||
+        this.#lastArrival - this.#arrivalBefore < WRITES_LAND_FOR_MS)
+    );
+  }
+
   // Takes the changes of one write: marks the owners they concern and runs
   // what is due at once. `removed` are cards that no longer exist.
   //
@@ -359,6 +374,7 @@ export class Refresher {
   changed(facts: ChangeFact[], removed: string[] = []): Promise<void> {
     let own = { facts, removed };
     this.#arrived.push(own);
+    this.#arrivalBefore = this.#lastArrival;
     this.#lastArrival = Date.now();
     return this.#enqueue(async () => {
       // Without the queue each step runs beside the others, with its own
@@ -923,8 +939,7 @@ export class Refresher {
       // as due, with what each would store.
       let unchanged = new Map<string, FilledValue>();
       let atOnce = () =>
-        this.#arrived.length > 0 &&
-        Date.now() - this.#lastArrival < WRITES_LAND_FOR_MS
+        this.#writesLanding()
           ? QUERIES_AT_ONCE_WHILE_WRITES_LAND
           : QUERIES_AT_ONCE;
       await inBatches(batch, atOnce, async (watch) => {

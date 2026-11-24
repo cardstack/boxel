@@ -2956,8 +2956,11 @@ module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
   // Each transform as it starts: when, and how many were running with it.
   let starts: { at: number; running: number }[] = [];
   let running = 0;
+  // Called as each transform starts and ends, when set.
+  let onTransform: (() => void) | undefined;
   let runner: TransformRunner = async (...args) => {
     running++;
+    onTransform?.();
     starts.push({ at: Date.now(), running });
     try {
       if (slow.ms > 0) {
@@ -2966,6 +2969,7 @@ module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
       return plain(...args);
     } finally {
       running--;
+      onTransform?.();
     }
   };
   const realmURL = 'http://127.0.0.1:4461/refresh-burst/';
@@ -3105,24 +3109,32 @@ module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
       assert.true(quiet <= 8, 'and never more than eight');
 
       starts.length = 0;
-      // While that is refreshed, a change is handed over every 40 ms. It
-      // names no card, so it makes nothing due.
+      // From before the next write until it is refreshed, a change is
+      // handed over as each transform starts and ends, and every 40 ms
+      // besides. It names no card, so it makes nothing due. Handing over at
+      // each transform, not only on a timer, keeps a change just handed over
+      // when the drain decides whether to start the next refresh, however
+      // slow the machine is.
       let arrivals: number[] = [];
-      let handing = setInterval(() => {
+      let handOver = () => {
         arrivals.push(Date.now());
         void lattice.refresher!.changed([]);
-      }, 40);
+      };
+      let handing = setInterval(handOver, 40);
+      onTransform = handOver;
+      handOver();
       try {
         await everyPlayer(300);
         await settle(stack);
       } finally {
+        onTransform = undefined;
         clearInterval(handing);
       }
       await settle(stack);
-      // The drain's first refreshes may begin before anything is handed
-      // over to it. From the first handover after that to the last, a change
-      // is always waiting and never older than the interval.
-      let first = arrivals.find((at) => at > starts[0].at) ?? Infinity;
+      // A change was handed over before the write, so every refresh that
+      // starts until the last handover starts with at most one other
+      // running.
+      let first = arrivals[0];
       let during = starts.filter(
         (start) => start.at > first && start.at < arrivals[arrivals.length - 1],
       );
