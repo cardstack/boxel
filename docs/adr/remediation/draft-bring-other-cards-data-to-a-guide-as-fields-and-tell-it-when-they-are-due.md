@@ -32,7 +32,9 @@ root, in backticks, and the requirement it breaks.
 
 - "A value a render computes MUST agree" is tested against the compute
   functions `expression()` makes, run on the document a render is handed,
-  not against a prerender of a card. Leaves §1.7 unproven for a real render.
+  and in `packages/host/tests/integration/components/derived-field-test.gts`
+  against what a card instance computes for itself. Neither is a prerender
+  of a card in a realm with the switch on. Leaves §1.7 unproven there.
 
 `packages/runtime-common/lattice/write.ts`:
 
