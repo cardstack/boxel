@@ -553,7 +553,16 @@ export class Lattice {
     if (!result.committed || write?.realmEvents === false) {
       return;
     }
-    let changed = result.rows.filter((row) => row.outcome === 'patched');
+    // A row built for a new card and a row marked deleted are changes too:
+    // a search over the card's type gains or loses a member with this
+    // commit, so a tab's live search over it runs again now and does not
+    // wait for the card's index pass.
+    let changed = result.rows.filter(
+      (row) =>
+        row.outcome === 'patched' ||
+        row.outcome === 'created' ||
+        row.outcome === 'removed',
+    );
     if (changed.length === 0) {
       return;
     }

@@ -345,5 +345,55 @@ module(
       await open(stack);
       await own;
     });
+
+    test('a create and a delete are announced with the card and its types when the patch commits, before any index pass', async function (assert) {
+      await settle(stack);
+      let entryType = `${stack.realmURL}cards/Entry`;
+      let announced = (id: string) =>
+        stack.events.filter(
+          (event) =>
+            event.eventName === 'index' &&
+            event.indexType === 'incremental' &&
+            !('realmWide' in event) &&
+            (event.invalidations ?? []).includes(`${stack.realmURL}${id}`),
+        ) as { invalidatedTypes?: string[] }[];
+      let visits = stack.hold.visits;
+      shut(stack);
+      stack.events.length = 0;
+      let id = await create(stack, 'cash-apr', 2);
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      assert.strictEqual(stack.hold.visits, visits, 'no visit has run');
+      let [created] = announced(id);
+      assert.ok(created, 'the new card is named in an event');
+      assert.true(
+        created?.invalidatedTypes?.includes(entryType),
+        `with its type, which a live search over entries runs again for: ${JSON.stringify(created?.invalidatedTypes)}`,
+      );
+      await open(stack);
+
+      shut(stack);
+      stack.events.length = 0;
+      let response = await bounded(
+        stack.realm.handle(
+          new Request(`${stack.realmURL}${id}`, {
+            method: 'DELETE',
+            headers: {
+              Accept: SupportedMimeType.CardJson,
+              [SKIP_INDEX_WAIT_HEADER]: 'true',
+            },
+          }),
+        ),
+        'the DELETE to answer',
+      );
+      assert.strictEqual(response?.status, 204);
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      let [removed] = announced(id);
+      assert.ok(removed, 'the removed card is named in an event');
+      assert.true(
+        removed?.invalidatedTypes?.includes(entryType),
+        `with its type: ${JSON.stringify(removed?.invalidatedTypes)}`,
+      );
+      await open(stack);
+    });
   },
 );
