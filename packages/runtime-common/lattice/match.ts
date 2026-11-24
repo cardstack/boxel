@@ -286,10 +286,15 @@ export function docOfCard(card: CardResource): Doc {
 }
 
 // The rows a transform is handed: each row's URL and the selected fields.
+// The URL is the card's own, as a link to it or a read of it spells it, not
+// the `.json` file the index keys its row by.
 export function selected(rule: ServerRule, docs: Doc[]): Doc[] {
   return docs.map((doc) =>
     Object.fromEntries([
-      ['url', doc.url],
+      [
+        'url',
+        typeof doc.url === 'string' ? doc.url.replace(/\.json$/, '') : doc.url,
+      ],
       ...rule.select.map((path) => [path, get(doc, path) ?? null]),
     ]),
   );

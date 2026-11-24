@@ -692,6 +692,36 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     }
   });
 
+  test("a row handed to a transform carries its card's URL, without the file extension", async function (assert) {
+    let lattice = stack.realm.lattice;
+    let urls: unknown[] = [];
+    lattice.transforms = (source, rows, owner, ctx) => {
+      urls.push(...rows.map((row) => row.url));
+      return runner(source, rows, owner, ctx);
+    };
+    let was = (await read(stack, 'Player/1')).attributes.points as number;
+    try {
+      await player(1, { points: was + 1 });
+      await settle(stack);
+    } finally {
+      lattice.transforms = runner;
+    }
+    assert.true(urls.length > 0, 'transforms ran');
+    assert.true(urls.includes(`${stack.realmURL}Player/1`));
+    assert.deepEqual(
+      urls.filter(
+        (url) =>
+          typeof url !== 'string' ||
+          url.endsWith('.json') ||
+          !url.startsWith(stack.realmURL),
+      ),
+      [],
+      'every row is named by its card URL',
+    );
+    await player(1, { points: was });
+    await settle(stack);
+  });
+
   test('a top-three board: a change below the page runs no query, a change into the page does, and a tie wakes it', async function (assert) {
     let counters = stack.realm.lattice.refresher!.counters;
     assert.deepEqual((await watch(stack, 'Team/a', 'top')).threshold, {
