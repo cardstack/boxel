@@ -187,6 +187,9 @@ export class Refresher {
   // What the level now running has spent, for the profile marks.
   #levelStats:
     | {
+        start: number;
+        searchesEndMs: number;
+        transformsEndMs: number;
         queries: number;
         queryMs: number;
         transforms: number;
@@ -952,7 +955,17 @@ export class Refresher {
     // levels due, so the rounds are bounded by the number of levels.
     for (let round = 0; round <= rules.size; round++) {
       let roundStart = performance.now();
-      let level_ = { queries: 0, queryMs: 0, transforms: 0, transformMs: 0 };
+      let level_ = {
+        queries: 0,
+        queryMs: 0,
+        transforms: 0,
+        transformMs: 0,
+        // When, from the level's start, the last search and the last
+        // transform ended.
+        searchesEndMs: 0,
+        transformsEndMs: 0,
+        start: performance.now(),
+      };
       this.#levelStats = level_;
       let due = (await pendingWatches(run, realmURL, ruleIds)).filter(
         (watch) => {
@@ -1130,7 +1143,7 @@ export class Refresher {
         rules: new Set(batch.map((w) => w.ruleId)).size,
         readMs,
         batchMs,
-        ...level_,
+        ...{ ...level_, start: undefined },
         ...profileTake(),
         settleMs,
         storeMs,
@@ -1208,6 +1221,7 @@ export class Refresher {
     if (stats) {
       stats.queries++;
       stats.queryMs += since(queryStart);
+      stats.searchesEndMs = Math.max(stats.searchesEndMs, since(stats.start));
     }
     let threshold =
       rule.limit !== undefined && rule.sort
@@ -1235,6 +1249,10 @@ export class Refresher {
     if (stats) {
       stats.transforms++;
       stats.transformMs += since(transformStart);
+      stats.transformsEndMs = Math.max(
+        stats.transformsEndMs,
+        since(stats.start),
+      );
     }
     return { value: value ?? null, threshold };
   }
