@@ -4,7 +4,9 @@
 // each player in the game just played. When the eq of a list path is not
 // served by an index, each of those searches reads the same rows, so asking
 // once, for any of the owners, and sorting the rows out to their owners here
-// costs one search instead of one an owner.
+// costs one search instead of one an owner. Where the owners differ in one
+// test alone the search is that test as an `in`; otherwise it is an `any` of
+// each owner's filter.
 //
 // The rows are sorted out by the kernel's own filter test, which is also how
 // a change is matched to its owners. It is used only for filters whose test
@@ -83,6 +85,68 @@ export function unionOwner(rule: ServerRule, owner: Doc): boolean {
   );
 }
 
+// The eq tests of a filter that is one eq, or an `every` of them and nothing
+// else. Undefined for any other shape.
+function flatTests(filter: Filter): [string, unknown][] | undefined {
+  if ('eq' in filter) {
+    return Object.entries(filter.eq);
+  }
+  if (!('every' in filter)) {
+    return undefined;
+  }
+  let tests: [string, unknown][] = [];
+  for (let part of filter.every) {
+    if (!('eq' in part)) {
+      return undefined;
+    }
+    tests.push(...Object.entries(part.eq));
+  }
+  return tests;
+}
+
+// The owners' question as one `in`, when their filters differ in the value
+// of one test alone: the games any of these players has a line in, in this
+// season. The index answers an `in` with one test of the row, where an `any`
+// of each owner's filter is a test an owner. Undefined when the owners differ
+// in more than one test, or the one they differ in holds anything but
+// strings and numbers; those are asked as an `any`.
+function inFilter(
+  rule: ServerRule,
+  owners: Doc[],
+  on: unknown,
+): SearchFilter | undefined {
+  let tests = flatTests(rule.filter!);
+  if (!tests) {
+    return undefined;
+  }
+  let varying: { path: string; values: unknown[] } | undefined;
+  let fixed: Record<string, unknown>[] = [];
+  for (let [path, value] of tests) {
+    let bound =
+      typeof value === 'string' && value.startsWith(THIS)
+        ? owners.map((owner) => get(owner, value.slice(THIS.length)))
+        : [value];
+    let values = [...new Set(bound)];
+    if (values.length === 1) {
+      fixed.push({ eq: { [path]: values[0] } });
+    } else if (
+      varying ||
+      !values.every((v) => typeof v === 'string' || typeof v === 'number')
+    ) {
+      return undefined;
+    } else {
+      varying = { path, values };
+    }
+  }
+  if (!varying) {
+    return undefined;
+  }
+  return {
+    on,
+    every: [{ in: { [varying.path]: varying.values } }, ...fixed],
+  } as unknown as SearchFilter;
+}
+
 // The search for the rows of any of the owners.
 export function unionQuery(
   rule: ServerRule,
@@ -91,6 +155,10 @@ export function unionQuery(
 ): Query {
   let filters = owners.map((owner) => refreshQuery(rule, owner, today).filter!);
   let { on } = filters[0] as { on: unknown };
+  let asIn = inFilter(rule, owners, on);
+  if (asIn) {
+    return { filter: asIn };
+  }
   return {
     filter: {
       on,

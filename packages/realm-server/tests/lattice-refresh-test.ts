@@ -18,6 +18,7 @@ import {
   type TransformRunner,
 } from '@cardstack/runtime-common/lattice/kernel';
 import type { ServerRule } from '@cardstack/runtime-common/lattice/rules';
+import { unionQuery } from '@cardstack/runtime-common/lattice/union-search';
 import {
   changedKeys,
   type ChangeFact,
@@ -3578,6 +3579,98 @@ function worldSharingSearches(realmURL: string): World {
     },
   };
 }
+
+// The one search many owners share, as a question for the index.
+module(
+  `${basename(import.meta.filename)} the search many owners share`,
+  function () {
+    let on = { module: 'http://shared/cards', name: 'Game' };
+    let rule = (filter: unknown) =>
+      ({
+        queriedType: 'http://shared/cards/Game',
+        filter,
+        transform: 'x',
+      }) as unknown as ServerRule;
+    let owner = (playerId: string, season: string) =>
+      ({ playerId, season }) as unknown as Doc;
+
+    test('owners that differ in one test are asked for with an in on it', function (assert) {
+      let filter = {
+        every: [
+          { eq: { 'lines.player': '$this.playerId' } },
+          { eq: { season: '$this.season' } },
+          { eq: { played: true } },
+        ],
+      };
+      assert.deepEqual(
+        unionQuery(
+          rule(filter),
+          [owner('p1', '2031'), owner('p2', '2031'), owner('p1', '2031')],
+          0,
+        ),
+        {
+          filter: {
+            on,
+            every: [
+              { in: { 'lines.player': ['p1', 'p2'] } },
+              { eq: { season: '2031' } },
+              { eq: { played: true } },
+            ],
+          },
+        } as unknown,
+      );
+    });
+
+    test('owners that differ in two tests are asked for with an any of their filters', function (assert) {
+      let filter = {
+        every: [
+          { eq: { 'lines.player': '$this.playerId' } },
+          { eq: { season: '$this.season' } },
+        ],
+      };
+      assert.deepEqual(
+        unionQuery(rule(filter), [owner('p1', '2031'), owner('p2', '2032')], 0),
+        {
+          filter: {
+            on,
+            any: [
+              {
+                every: [
+                  { eq: { 'lines.player': 'p1' } },
+                  { eq: { season: '2031' } },
+                ],
+              },
+              {
+                every: [
+                  { eq: { 'lines.player': 'p2' } },
+                  { eq: { season: '2032' } },
+                ],
+              },
+            ],
+          },
+        } as unknown,
+      );
+    });
+
+    test('a filter that nests an any is asked for with an any of the owners', function (assert) {
+      let filter = {
+        any: [
+          { eq: { home: '$this.playerId' } },
+          { eq: { away: '$this.playerId' } },
+        ],
+      };
+      let query = unionQuery(
+        rule(filter),
+        [owner('a', '1'), owner('b', '1')],
+        0,
+      );
+      assert.strictEqual((query.filter as any).any.length, 2);
+      assert.deepEqual((query.filter as any).any[0], {
+        any: [{ eq: { home: 'a' } }, { eq: { away: 'a' } }],
+      });
+    });
+  },
+);
 
 // Fields of one level that ask the index the same question share one search.
 module(
