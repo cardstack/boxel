@@ -2266,10 +2266,30 @@ export default class StoreService extends Service implements StoreInterface {
       }
       let item = byKey.get(`${ref.type}:${ref.id}`);
       if (item) {
-        items.push(item);
+        items.push(this.#withEntryGeneration(item, entry.meta?.generation));
       }
     }
     return items;
+  }
+
+  // A search result's item with the generation of its index row, which the
+  // search reports on the entry and not on the item. An instance made from
+  // the item then says which index state it holds, as one read by its own
+  // GET does, so an index event at or below that generation is recognized as
+  // already held and the card is not read again one request at a time. A
+  // copy, since the document may be hydrated by other callers.
+  #withEntryGeneration<R extends CardResource<Saved> | FileMetaResource>(
+    item: R,
+    generation: number | undefined,
+  ): R {
+    if (
+      typeof generation !== 'number' ||
+      typeof (item.meta as { generation?: unknown } | undefined)?.generation ===
+        'number'
+    ) {
+      return item;
+    }
+    return { ...item, meta: { ...item.meta, generation } } as R;
   }
 
   private async fetchSearchEntryDoc(
