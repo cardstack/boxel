@@ -633,6 +633,10 @@ export default class CardService extends Service {
       // Answer once the request's own index pass has landed, and not as soon
       // as its files are stored.
       waitForIndex?: boolean;
+      // An `update` of a card merges into it: the fields it names replace
+      // the card's, and the others are kept. Without this an `update`
+      // replaces the card's document.
+      mergeUpdates?: boolean;
     },
   ) {
     let realmURL = this.toURL(realm);
@@ -651,8 +655,12 @@ export default class CardService extends Service {
     if (opts?.clientRequestId) {
       this.clientRequestIds.add(opts.clientRequestId);
     }
+    let query = new URLSearchParams({
+      ...(opts?.waitForIndex ? { waitForIndex: 'true' } : {}),
+      ...(opts?.mergeUpdates ? { update: 'merge' } : {}),
+    }).toString();
     let response = await this.sendWrite(
-      `${realmURL.href}_atomic${opts?.waitForIndex ? '?waitForIndex=true' : ''}`,
+      `${realmURL.href}_atomic${query ? `?${query}` : ''}`,
       {
         method: 'POST',
         headers: {

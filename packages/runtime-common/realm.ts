@@ -739,7 +739,11 @@ import type {
   AtomicOperationResult,
   AtomicPayloadValidationError,
 } from './atomic-document.ts';
-import { atomicRemovals, filterAtomicOperations } from './atomic-document.ts';
+import {
+  atomicRemovals,
+  filterAtomicOperations,
+  mergeCardUpdate,
+} from './atomic-document.ts';
 import {
   isFilterRefersToNonexistentTypeError,
   type DefinitionLookup,
@@ -1930,6 +1934,11 @@ export function incrementalCompletionThatFits(
 // At most this many cards a write's refreshes moved are read for its writer
 // along with the write's events. The rest the writer reads as usual.
 const LATTICE_WRITE_CARDS_READ = 100;
+// And at most this many bytes of them, in the order the events name them, so
+// the answer to a large batch stays the size of a card read or two. A card
+// past the bound is left out, and the writer reads it on its event as every
+// other tab does.
+const LATTICE_WRITE_CARDS_BYTES = 1024 * 1024;
 
 // The versions a shared pass's announcer may report: those of the cards no
 // other writer in the pass changed.
@@ -7965,6 +7974,10 @@ export class Realm {
     // again on the turn that writes, since the files can change between turns.
     let waitForIndex =
       new URL(request.url).searchParams.get('waitForIndex') === 'true';
+    // An `update` of a card replaces its document unless the request asks
+    // for a merge (see `mergeCardUpdate`).
+    let mergeUpdates =
+      new URL(request.url).searchParams.get('update') === 'merge';
     let operations = filterAtomicOperations(atomicOperations);
     let removals = atomicRemovals(atomicOperations);
     let files = new Map<LocalPath, string>();
@@ -8073,6 +8086,17 @@ export class Realm {
           this.assertWriteSize(content, 'file', localPath);
           files.set(localPath, content);
         } else if (isCardResource(resource)) {
+          if (mergeUpdates && operation.op === 'update') {
+            // Read under the locks this turn holds, so the merge base is the
+            // file the write replaces.
+            let stored = (
+              await readFileAsText(localPath, (p) => this.#adapter.openFile(p))
+            )?.content;
+            let storedData = stored ? JSON.parse(stored)?.data : undefined;
+            if (storedData && isCardResource(storedData)) {
+              resource = mergeCardUpdate(storedData, resource);
+            }
+          }
           let doc = {
             data: resource,
           };
@@ -19552,12 +19576,13 @@ export class Realm {
         }
       }
     }
-    let cards: Record<string, unknown> = {};
+    let read: (string | undefined)[] = [];
     let authorization = request.headers.get('Authorization');
+    let toRead = [...named].slice(0, LATTICE_WRITE_CARDS_READ);
     await Promise.all(
-      [...named].slice(0, LATTICE_WRITE_CARDS_READ).map(async (url) => {
+      toRead.map(async (url, index) => {
         try {
-          let read = await this.internalHandle(
+          let answer = await this.internalHandle(
             new Request(url, {
               headers: {
                 Accept: SupportedMimeType.CardJson,
@@ -19566,8 +19591,8 @@ export class Realm {
             }),
             false,
           );
-          if (read.status === 200) {
-            cards[url] = JSON.parse(await read.text());
+          if (answer.status === 200) {
+            read[index] = await answer.text();
           }
         } catch (error) {
           this.#log.debug(
@@ -19576,6 +19601,19 @@ export class Realm {
         }
       }),
     );
+    let cards: Record<string, unknown> = {};
+    let bytes = 0;
+    for (let [index, url] of toRead.entries()) {
+      let text = read[index];
+      if (text === undefined) {
+        continue;
+      }
+      bytes += text.length;
+      if (bytes > LATTICE_WRITE_CARDS_BYTES) {
+        break;
+      }
+      cards[url] = JSON.parse(text);
+    }
     return createResponse({
       body: JSON.stringify({
         data: {

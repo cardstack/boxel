@@ -25,6 +25,7 @@ import {
 import { FileDef } from '@cardstack/base/file-api';
 import StringField from '@cardstack/base/string';
 import { getService } from '@universal-ember/test-support';
+import { cloneDeep } from 'lodash-es';
 import { module, test } from 'qunit';
 
 import {
@@ -1956,6 +1957,390 @@ module('Integration | Store', function (hooks) {
       );
     } finally {
       delete (globalThis as any).__emulateServerPatchFailure;
+    }
+  });
+
+  // Watch the requests the app sends, and answer some of them in place of the
+  // realm. `answer` gets each request first: a response it returns is the
+  // request's answer; undefined sends the request on.
+  function interceptFetches(
+    answer?: (
+      url: string,
+      init: RequestInit | undefined,
+      send: () => Promise<Response>,
+    ) => Promise<Response | undefined> | Response | undefined,
+  ) {
+    let network = getService('network');
+    let original = network.authedFetch;
+    let sent: { url: string; method: string; body?: string }[] = [];
+    Object.defineProperty(network, 'authedFetch', {
+      configurable: true,
+      get() {
+        return async (input: RequestInfo | URL, init?: RequestInit) => {
+          let url = input instanceof Request ? input.url : String(input);
+          sent.push({
+            url,
+            method: (init?.method ?? 'GET').toUpperCase(),
+            body: typeof init?.body === 'string' ? init.body : undefined,
+          });
+          let send = () => original(input, init);
+          return (await answer?.(url, init, send)) ?? (await send());
+        };
+      },
+    });
+    return {
+      sent,
+      atomic: () => sent.filter(({ url }) => url.includes('/_atomic')),
+      restore() {
+        delete (network as any).authedFetch;
+      },
+    };
+  }
+
+  async function personFile(path: string) {
+    let file = await testRealmAdapter.openFile(path);
+    return JSON.parse(String(file?.content)).data;
+  }
+
+  test('updateMany changes many cards in one request, and they show the change before it is answered', async function (assert) {
+    let hassanURL = `${testRealmURL}Person/hassan`;
+    let jadeURL = `${testRealmURL}Person/jade`;
+    let hassan = (await storeService.get(hassanURL)) as CardDef & {
+      name: string;
+    };
+    let jade = (await storeService.get(jadeURL)) as CardDef & {
+      name: string;
+    };
+    let held = new Deferred<void>();
+    let seenWhileOut: string[] = [];
+    let requests = interceptFetches(async (url) => {
+      if (url.includes('/_atomic')) {
+        seenWhileOut = [hassan.name, jade.name];
+        await held.promise;
+      }
+      return undefined;
+    });
+    try {
+      let done = storeService.updateMany(
+        [
+          { id: hassanURL, attributes: { name: 'Hassan Again' } },
+          { id: jadeURL, attributes: { name: 'Jade Again' } },
+        ],
+        { skipIndexWait: true },
+      );
+      await waitUntil(() => requests.atomic().length === 1);
+      assert.deepEqual(
+        seenWhileOut,
+        ['Hassan Again', 'Jade Again'],
+        'the instances hold the change while the request is out',
+      );
+      held.fulfill();
+      await done;
+      await settled();
+      assert.strictEqual(requests.atomic().length, 1, 'one request is sent');
+      assert.deepEqual(
+        requests.sent
+          .filter(({ method }) => method === 'PATCH' || method === 'POST')
+          .filter(({ url }) => !url.includes('/_atomic'))
+          .map(({ url }) => url),
+        [],
+        'no save of either card is sent besides it',
+      );
+      assert.true(
+        requests.atomic()[0].url.includes('update=merge'),
+        'the request asks for its updates to be merged',
+      );
+      let ops = JSON.parse(requests.atomic()[0].body!)['atomic:operations'];
+      assert.deepEqual(
+        ops.map((op: any) => [op.op, Object.keys(op.data.attributes)]),
+        [
+          ['update', ['name']],
+          ['update', ['name']],
+        ],
+        'each update carries the field it changes',
+      );
+      assert.strictEqual(
+        (await personFile('Person/hassan.json')).attributes.name,
+        'Hassan Again',
+      );
+      assert.strictEqual(
+        (await personFile('Person/jade.json')).attributes.name,
+        'Jade Again',
+      );
+      assert.strictEqual(hassan.name, 'Hassan Again');
+    } finally {
+      held.fulfill();
+      requests.restore();
+    }
+  });
+
+  test('updateMany merges into the card: a field the update does not name keeps what the realm holds', async function (assert) {
+    let url = `${testRealmURL}Person/hassan`;
+    await storeService.get(url);
+    // The realm moves another field on without the tab hearing of it.
+    await testRealmAdapter.write(
+      'Person/hassan.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Hassan', hasError: false },
+          relationships: {
+            bestFriend: { links: { self: './jade' } },
+          },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      }),
+    );
+    await storeService.updateMany([
+      { id: url, attributes: { name: 'Hassan Merged' } },
+    ]);
+    let stored = await personFile('Person/hassan.json');
+    assert.strictEqual(stored.attributes.name, 'Hassan Merged');
+    assert.strictEqual(
+      stored.relationships?.bestFriend?.links?.self,
+      './jade',
+      'the link the update did not name is kept',
+    );
+  });
+
+  test('updateMany puts every card back when the realm refuses the request', async function (assert) {
+    let hassanURL = `${testRealmURL}Person/hassan`;
+    let jadeURL = `${testRealmURL}Person/jade`;
+    let hassan = (await storeService.get(hassanURL)) as CardDef & {
+      name: string;
+    };
+    let jade = (await storeService.get(jadeURL)) as CardDef & {
+      name: string;
+    };
+    let requests = interceptFetches((url) =>
+      url.includes('/_atomic')
+        ? new Response(
+            JSON.stringify({
+              errors: [{ title: 'Refused', detail: 'not today', status: 403 }],
+            }),
+            {
+              status: 403,
+              headers: { 'content-type': SupportedMimeType.JSONAPI },
+            },
+          )
+        : undefined,
+    );
+    try {
+      await assert.rejects(
+        storeService.updateMany([
+          { id: hassanURL, attributes: { name: 'Hassan Refused' } },
+          { id: jadeURL, attributes: { name: 'Jade Refused' } },
+        ]),
+        /refused/,
+      );
+      await settled();
+      assert.strictEqual(hassan.name, 'Hassan', 'the first card is put back');
+      assert.strictEqual(jade.name, 'Jade', 'the second card is put back');
+      assert.strictEqual(requests.atomic().length, 1);
+      assert.deepEqual(
+        requests.sent
+          .filter(({ method }) => method === 'PATCH')
+          .map(({ url }) => url),
+        [],
+        'nothing saves the refused change afterwards',
+      );
+    } finally {
+      requests.restore();
+    }
+  });
+
+  test('an unsaved edit of another field of an updated card survives the batch and its refusal', async function (assert) {
+    let url = `${testRealmURL}Person/hassan`;
+    let hassan = (await storeService.get(url)) as CardDef & {
+      name: string;
+      hasError: boolean;
+    };
+    let refuse = false;
+    let requests = interceptFetches((fetchUrl) =>
+      refuse && fetchUrl.includes('/_atomic')
+        ? new Response(JSON.stringify({ errors: [{ title: 'Refused' }] }), {
+            status: 403,
+            headers: { 'content-type': SupportedMimeType.JSONAPI },
+          })
+        : undefined,
+    );
+    try {
+      // Being typed: not saved yet.
+      let jadeURL = `${testRealmURL}Person/jade`;
+      let jade = (await storeService.get(jadeURL)) as CardDef;
+      (hassan as any).bestFriend = jade;
+      await storeService.updateMany([
+        { id: url, attributes: { name: 'Hassan Batched' } },
+      ]);
+      let ops = JSON.parse(requests.atomic()[0].body!)['atomic:operations'];
+      assert.deepEqual(
+        Object.keys(ops[0].data.relationships ?? {}),
+        [],
+        'the batch does not send the edit of the other field',
+      );
+      assert.strictEqual(
+        (hassan as any).bestFriend,
+        jade,
+        'the edit is still on the card',
+      );
+      refuse = true;
+      await assert.rejects(
+        storeService.updateMany([
+          { id: url, attributes: { name: 'Hassan Refused' } },
+        ]),
+      );
+      assert.strictEqual(hassan.name, 'Hassan Batched');
+      assert.strictEqual(
+        (hassan as any).bestFriend,
+        jade,
+        'the edit survives the refusal too',
+      );
+      refuse = false;
+      await settled();
+      let stored = await personFile('Person/hassan.json');
+      assert.strictEqual(stored.attributes.name, 'Hassan Batched');
+      assert.ok(
+        String(stored.relationships?.bestFriend?.links?.self).endsWith('jade'),
+        "the edit is saved by the card's own save",
+      );
+    } finally {
+      requests.restore();
+    }
+  });
+
+  test('a batch asks for its write answer once and takes the cards it brings', async function (assert) {
+    let hassanURL = `${testRealmURL}Person/hassan`;
+    let boris = `${testRealmURL}Person/boris`;
+    await storeService.get(hassanURL);
+    // Held by the page, so the store follows the realm's events for it.
+    storeService.addReference(boris);
+    await storeService.flush();
+    let borisCard = storeService.peek(boris) as CardDef & { name: string };
+    // What the realm's refresh of a card the batch moved would announce: a
+    // change to the card, made here behind the store's back.
+    let realmEvents = interceptRealmEvents();
+    await writePerson('Person/boris.json', 'Boris Moved By The Batch');
+    let borisEvent = await realmEvents.nextEventFor(boris);
+    realmEvents.restore();
+    let borisDoc = cloneDeep(
+      await getService('card-service').fetchJSON(boris),
+    ) as any;
+    borisDoc.data.attributes.name = 'Boris Moved By The Batch';
+    let answerAt = `${testRealmURL}_lattice-write?request=test`;
+    let asked = 0;
+    let requests = interceptFetches(async (url, _init, send) => {
+      if (url.includes('/_atomic')) {
+        let response = await send();
+        let headers = new Headers(response.headers);
+        headers.set('X-Boxel-Derived-Write', answerAt);
+        return new Response(await response.text(), {
+          status: response.status,
+          headers,
+        });
+      }
+      if (url === answerAt) {
+        asked++;
+        return new Response(
+          JSON.stringify({
+            data: {
+              type: 'lattice-write',
+              id: 'test',
+              attributes: {
+                // Announced after the batch's own commit.
+                events: [
+                  {
+                    ...borisEvent,
+                    clientRequestId: null,
+                    generation: (borisEvent.generation ?? 0) + 100,
+                  },
+                ],
+                cards: { [boris]: borisDoc },
+              },
+            },
+          }),
+          { headers: { 'content-type': SupportedMimeType.JSONAPI } },
+        );
+      }
+      return undefined;
+    });
+    let reads = countCardReads('Person/boris');
+    try {
+      await storeService.updateMany(
+        [{ id: hassanURL, attributes: { name: 'Hassan Answered' } }],
+        { skipIndexWait: true },
+      );
+      await waitUntil(() => borisCard.name === 'Boris Moved By The Batch', {
+        timeout: 5_000,
+      });
+      await settled();
+      assert.strictEqual(asked, 1, 'the answer is asked once');
+      assert.strictEqual(
+        borisCard.name,
+        'Boris Moved By The Batch',
+        'the card the answer brings is applied',
+      );
+      assert.strictEqual(reads.count, 0, 'that card is not read on its own');
+    } finally {
+      reads.stop();
+      requests.restore();
+    }
+  });
+
+  test('writeMany creates, changes and deletes cards in one request', async function (assert) {
+    let hassanURL = `${testRealmURL}Person/hassan`;
+    let borisURL = `${testRealmURL}Person/boris`;
+    let hassan = (await storeService.get(hassanURL)) as CardDef & {
+      name: string;
+    };
+    await storeService.get(borisURL);
+    let requests = interceptFetches();
+    try {
+      let { added } = await storeService.writeMany(
+        {
+          add: [
+            {
+              data: {
+                id: `${testRealmURL}Person/newcomer`,
+                type: 'card',
+                attributes: { name: 'Newcomer' },
+                meta: {
+                  adoptsFrom: { module: testRRI('person'), name: 'Person' },
+                },
+              },
+            },
+          ],
+          update: [{ id: hassanURL, attributes: { name: 'Hassan Mixed' } }],
+          remove: [borisURL],
+        },
+        { skipIndexWait: true },
+      );
+      assert.strictEqual(requests.atomic().length, 1, 'one request is sent');
+      assert.deepEqual(
+        JSON.parse(requests.atomic()[0].body!)['atomic:operations'].map(
+          (op: any) => op.op,
+        ),
+        ['add', 'update', 'remove'],
+      );
+      assert.deepEqual(added, [
+        `${testRealmURL}Person/newcomer`.replace(testRealmURL, testRealmURL),
+      ]);
+      assert.strictEqual(hassan.name, 'Hassan Mixed');
+      assert.strictEqual(
+        (await personFile('Person/newcomer.json')).attributes.name,
+        'Newcomer',
+      );
+      assert.notOk(
+        await testRealmAdapter.openFile('Person/boris.json'),
+        'the removed card is gone',
+      );
+      assert.strictEqual(
+        storeService.peek(borisURL),
+        undefined,
+        'the store lets go of it',
+      );
+    } finally {
+      requests.restore();
     }
   });
 

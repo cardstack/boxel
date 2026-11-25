@@ -366,6 +366,87 @@ const MAX_SHED_RETRY_AFTER_SECONDS = 5;
 // becomes card-reachable by default, and the ones worth guarding are exactly
 // the ones easiest to forget: `searchWithMeta` and `searchEntries` both run a
 // search with none of the card caps applied.
+// One card's change in `updateMany`: an instance whose edits not yet saved
+// are the change, or a card's id with the fields that change, in the form a
+// card document carries them.
+export type CardUpdate =
+  | CardDef
+  | {
+      id: string;
+      attributes?: Record<string, unknown>;
+      relationships?: LooseCardResource['relationships'];
+    };
+
+// A card a batch changes, with the fields its update names, the patch that
+// puts them back if the realm refuses the batch, and the edit sequence it
+// sent.
+interface BatchUpdate {
+  instance: CardDef;
+  patch: PatchData | undefined;
+  fields: Set<string>;
+  restore?: PatchData;
+  adoptsFrom?: LooseCardResource['meta']['adoptsFrom'];
+  sentSeq?: number;
+}
+
+// The attributes and relationships of a card resource for these top-level
+// fields (all of them when none are given). A relationship of a field named
+// that the resource does not hold is given as an empty link, and an attribute
+// as null, so the result read into a card clears the field.
+function fieldsOf(
+  resource: LooseCardResource,
+  fields?: Set<string>,
+): Pick<LooseCardResource, 'attributes' | 'relationships'> {
+  let attributes: Record<string, unknown> = {};
+  let relationships: NonNullable<LooseCardResource['relationships']> = {};
+  for (let [name, value] of Object.entries(resource.attributes ?? {})) {
+    if (!fields || fields.has(name)) {
+      attributes[name] = cloneDeep(value);
+    }
+  }
+  for (let [key, value] of Object.entries(resource.relationships ?? {})) {
+    if (!fields || fields.has(key.split('.')[0])) {
+      relationships[key] = cloneDeep(value);
+    }
+  }
+  return {
+    ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
+    ...(Object.keys(relationships).length > 0 ? { relationships } : {}),
+  };
+}
+
+// The `meta.fields` entries of a card resource for these top-level fields.
+function fieldMetaOf(
+  meta: LooseCardResource['meta'],
+  fields?: Set<string>,
+): { fields?: NonNullable<LooseCardResource['meta']['fields']> } {
+  let entries = Object.entries(meta.fields ?? {}).filter(
+    ([key]) => !fields || fields.has(key.split('.')[0]),
+  );
+  return entries.length > 0 ? { fields: Object.fromEntries(entries) } : {};
+}
+
+// What a patch must say to put these fields back as the resource holds them.
+function restorePatch(
+  resource: LooseCardResource,
+  fields: Set<string>,
+  patch: PatchData | undefined,
+): PatchData {
+  let { attributes = {}, relationships = {} } = fieldsOf(resource, fields);
+  for (let name of Object.keys(patch?.attributes ?? {})) {
+    if (!(name in attributes)) {
+      attributes[name] = null;
+    }
+  }
+  for (let key of Object.keys(patch?.relationships ?? {})) {
+    let field = key.split('.')[0];
+    if (!Object.keys(relationships).some((k) => k.split('.')[0] === field)) {
+      relationships[field] = { links: { self: null } };
+    }
+  }
+  return { attributes, relationships } as PatchData;
+}
+
 const CARD_FACING_STORE_METHODS: ReadonlySet<string> = new Set([
   'save',
   'create',
@@ -377,7 +458,9 @@ const CARD_FACING_STORE_METHODS: ReadonlySet<string> = new Set([
   'get',
   'delete',
   'addMany',
+  'updateMany',
   'deleteMany',
+  'writeMany',
   'patch',
   'search',
   'getSaveState',
@@ -1553,11 +1636,148 @@ export default class StoreService extends Service implements StoreInterface {
     docs: LooseSingleCardDocument[],
     opts: { realm: string; skipIndexWait?: boolean },
   ): Promise<string[]> {
-    if (docs.length === 0 || this.renderContextBlocksPersistence()) {
-      return [];
+    return (await this.writeMany({ add: docs }, opts)).added;
+  }
+
+  // Changes many existing cards with one `_atomic` request, where `save`
+  // makes one round trip a card. Each update is a card's id with the fields
+  // that change, or an instance whose edits not yet saved are the change.
+  // The change is a merge: the fields it names replace the card's, and the
+  // others keep what the realm holds, as a `PATCH` does. The store's instances
+  // take the change before the request goes out, so the cards show it at
+  // once. A refusal puts back the fields the batch changed and rejects.
+  async updateMany(
+    updates: CardUpdate[],
+    opts?: { skipIndexWait?: boolean },
+  ): Promise<void> {
+    await this.writeMany({ update: updates }, opts);
+  }
+
+  // Deletes many cards with one `_atomic` request. Each card leaves the store
+  // first, as `delete` has it leave, so the realm's event for the batch names
+  // nothing this tab still holds.
+  async deleteMany(
+    ids: string[],
+    opts?: { skipIndexWait?: boolean },
+  ): Promise<void> {
+    await this.writeMany({ remove: ids }, opts);
+  }
+
+  // Creates, changes and deletes cards of one realm in one `_atomic` request,
+  // all or nothing: one commit, one index event, and for a realm with derived
+  // fields one answer for the writer with what the batch moved. `addMany`,
+  // `updateMany` and `deleteMany` are this with one kind of write. Resolves to
+  // the ids of the cards created, in the order given.
+  async writeMany(
+    writes: {
+      add?: LooseSingleCardDocument[];
+      update?: CardUpdate[];
+      remove?: string[];
+    },
+    opts?: { realm?: string; skipIndexWait?: boolean },
+  ): Promise<{ added: string[] }> {
+    let docs = writes.add ?? [];
+    let updates = writes.update ?? [];
+    let removals = [
+      ...new Set(
+        (writes.remove ?? [])
+          .map((id) => asURL(id, this.network.virtualNetwork))
+          .filter(Boolean),
+      ),
+    ];
+    if (
+      (docs.length === 0 && updates.length === 0 && removals.length === 0) ||
+      this.renderContextBlocksPersistence()
+    ) {
+      return { added: [] };
     }
-    let realmHref = asURL(opts.realm, this.network.virtualNetwork);
-    let operations: AtomicOperation[] = docs.map((doc) => {
+    // The cards the updates change, each with the fields its update names.
+    let targets: BatchUpdate[] = [];
+    for (let update of updates) {
+      let instance: CardDef | CardErrorJSONAPI | undefined;
+      let patch: PatchData | undefined;
+      if (isCardInstance(update)) {
+        instance = update;
+      } else {
+        // eslint-disable-next-line ember/classic-decorator-no-classic-methods
+        instance = await this.get(update.id);
+        patch = {
+          ...(update.attributes ? { attributes: update.attributes } : {}),
+          ...(update.relationships
+            ? { relationships: update.relationships }
+            : {}),
+        };
+      }
+      if (!isCardInstance(instance) || !instance.id) {
+        throw new Error(
+          `cannot update ${update.id}: the store holds no saved card for it`,
+        );
+      }
+      if (targets.some((target) => target.instance === instance)) {
+        throw new Error(`cannot update ${instance.id} twice in one request`);
+      }
+      let fields = patch
+        ? new Set([
+            ...Object.keys(patch.attributes ?? {}),
+            ...Object.keys(patch.relationships ?? {}).map(
+              (key) => key.split('.')[0],
+            ),
+          ])
+        : new Set(this.#localEdits.get(instance)?.keys() ?? []);
+      targets.push({ instance, patch, fields });
+    }
+    let firstId =
+      targets[0]?.instance.id ??
+      removals[0] ??
+      (docs[0]?.data.id as string | undefined);
+    let realmURL = opts?.realm
+      ? opts.realm
+      : firstId
+        ? this.realm.realmOf(rri(asURL(firstId, this.network.virtualNetwork)))
+        : undefined;
+    if (!realmURL) {
+      throw new Error(
+        `cannot write ${firstId ?? 'the cards'}: it is in no known realm`,
+      );
+    }
+    let realmHref = asURL(realmURL, this.network.virtualNetwork);
+    let cardURL = (id: string) =>
+      new URL(asURL(id, this.network.virtualNetwork), realmHref).href.replace(
+        /\.json$/,
+        '',
+      );
+    for (let id of [
+      ...targets.map(({ instance }) => instance.id!),
+      ...removals,
+    ]) {
+      let url = cardURL(id);
+      if (!url.startsWith(realmHref)) {
+        throw new Error(
+          `cannot write ${url} with cards of ${realmHref}: one request writes to one realm`,
+        );
+      }
+      if (
+        removals.some((removal) => cardURL(removal) === url) &&
+        targets.some(({ instance }) => cardURL(instance.id!) === url)
+      ) {
+        throw new Error(`cannot update and delete ${url} in one request`);
+      }
+    }
+
+    // Removed cards leave the store before the request, as `delete` has them
+    // leave.
+    let api = await this.cardService.getAPI();
+    for (let id of removals) {
+      let instance = this.store.getCard(id);
+      let consumers = instance ? this.store.consumersOf(api, instance) : [];
+      this.unsubscribeFromInstance(id);
+      this.store.delete(id);
+      for (let consumer of consumers) {
+        api.notifyLinksToTargetDeleted(consumer, id);
+      }
+    }
+
+    let addOperations: AtomicOperation[] = docs.map((doc) => {
       let { id, lid, ...data } = doc.data as LooseCardResource & {
         id?: string;
         lid?: string;
@@ -1576,67 +1796,186 @@ export default class StoreService extends Service implements StoreInterface {
         data: { ...data, type: 'card' },
       };
     });
-    let result = await this.cardService.executeAtomicOperations(
-      operations,
-      new URL(realmHref),
-      { waitForIndex: !opts.skipIndexWait },
+    // The request carries the store's own request id, so the realm's events
+    // for the batch are known here as this tab's write, and a realm with
+    // derived fields keeps the batch's events for this tab to ask for.
+    let clientRequestId = `instance:${uuidv4()}`;
+    this.#rememberBatchAuthored(clientRequestId, [
+      ...addOperations.map(({ href }) => href.replace(/\.json$/, '')),
+      ...targets.map(({ instance }) => cardURL(instance.id!)),
+    ]);
+    // Under each changed card's save lock: a save of one already out lands
+    // first, and one that starts now waits for the batch, its refusal
+    // included, so it never sends a change the realm refused.
+    let result = await this.withMutationLocks(
+      targets.map(({ instance }) => instance[localIdSymbol]),
+      async () => {
+        // The change goes into the instances first, so the cards show it while
+        // the request is out. What each changed field held is kept to put back.
+        for (let target of targets) {
+          let { instance, patch, fields } = target;
+          if (patch) {
+            let editsBefore = new Map(this.#localEdits.get(instance) ?? []);
+            await this.#applyPatch(instance, patch, (before) => {
+              target.restore = restorePatch(before, fields, patch);
+              target.adoptsFrom = before.meta.adoptsFrom;
+            });
+            // Reading the change in records every field it set as an edit and
+            // schedules a save; the edits are the batch's fields and the ones
+            // there were before, and the batch is the save.
+            let seq = ++this.#localEditSeq;
+            this.#localEdits.set(
+              instance,
+              new Map([
+                ...editsBefore,
+                ...[...fields].map((f) => [f, seq] as const),
+              ]),
+            );
+          }
+          // A save waiting for typing to pause that would send nothing but what
+          // the batch sends is dropped: the batch is that save.
+          this.#dropPendingSaveWithin(instance, fields);
+        }
+        try {
+          let updateOperations: AtomicOperation[] = [];
+          for (let target of targets) {
+            target.sentSeq = this.#localEditSeq;
+            if (target.patch && target.adoptsFrom) {
+              // The fields as the update gives them, which is the form a
+              // card document carries them in.
+              updateOperations.push({
+                op: 'update' as const,
+                href: `${cardURL(target.instance.id!)}.json`,
+                data: {
+                  type: 'card',
+                  ...target.patch,
+                  meta: { adoptsFrom: target.adoptsFrom },
+                } as LooseCardResource,
+              });
+              continue;
+            }
+            let doc = await this.cardService.serializeCard(target.instance, {
+              useAbsoluteURL: true,
+              omitQueryFields: true,
+            });
+            this.#leaveDerivedFieldsOut(doc);
+            let named = target.fields.size > 0 ? target.fields : undefined;
+            updateOperations.push({
+              op: 'update' as const,
+              href: `${cardURL(target.instance.id!)}.json`,
+              data: {
+                type: 'card',
+                ...fieldsOf(doc.data, named),
+                meta: {
+                  adoptsFrom: doc.data.meta.adoptsFrom,
+                  ...fieldMetaOf(doc.data.meta, named),
+                },
+              } as LooseCardResource,
+            });
+          }
+          let answer = await this.cardService.executeAtomicOperations(
+            [
+              ...addOperations,
+              ...updateOperations,
+              ...removals.map((id) => ({
+                op: 'remove' as const,
+                href: id.endsWith('.json') ? id : `${id}.json`,
+              })),
+            ],
+            new URL(realmHref),
+            {
+              clientRequestId,
+              waitForIndex: !opts?.skipIndexWait,
+              mergeUpdates: true,
+            },
+          );
+          this.#atomicResultIds(answer, 'write');
+          return answer;
+        } catch (error) {
+          await this.#putBack(targets);
+          throw error;
+        }
+      },
     );
-    return this.#atomicResultIds(result, 'add');
-  }
-
-  // Deletes many cards with one `_atomic` request. Each card leaves the store
-  // first, as `delete` has it leave, so the realm's event for the batch names
-  // nothing this tab still holds.
-  async deleteMany(
-    ids: string[],
-    opts?: { skipIndexWait?: boolean },
-  ): Promise<void> {
-    ids = [
-      ...new Set(
-        ids.map((id) => asURL(id, this.network.virtualNetwork)).filter(Boolean),
-      ),
-    ];
-    if (ids.length === 0 || this.renderContextBlocksPersistence()) {
-      return;
-    }
-    let realmURL = this.realm.realmOf(rri(ids[0]));
-    if (!realmURL) {
-      throw new Error(`cannot delete ${ids[0]}: it is in no known realm`);
-    }
-    let realmHref = asURL(realmURL, this.network.virtualNetwork);
-    let outside = ids.find((id) => !id.startsWith(realmHref));
-    if (outside) {
-      throw new Error(
-        `cannot delete ${outside} with cards of ${realmHref}: one request deletes from one realm`,
-      );
-    }
-    let api = await this.cardService.getAPI();
-    for (let id of ids) {
-      let instance = this.store.getCard(id);
-      let consumers = instance ? this.store.consumersOf(api, instance) : [];
-      this.unsubscribeFromInstance(id);
-      this.store.delete(id);
-      for (let consumer of consumers) {
-        api.notifyLinksToTargetDeleted(consumer, id);
+    for (let { instance, sentSeq } of targets) {
+      if (sentSeq !== undefined) {
+        this.#acknowledgeLocalEdits(instance, sentSeq);
       }
     }
-    let result = await this.cardService.executeAtomicOperations(
-      ids.map((id) => ({
-        op: 'remove' as const,
-        href: id.endsWith('.json') ? id : `${id}.json`,
-      })),
-      new URL(realmHref),
-      { waitForIndex: !opts?.skipIndexWait },
-    );
-    this.#atomicResultIds(result, 'remove');
-    for (let id of ids) {
+    for (let id of removals) {
       this.notifyCardInvalidationSubscribers(id);
+    }
+    let ids = this.#atomicResultIds(result, 'write');
+    return { added: ids.slice(0, addOperations.length) };
+  }
+
+  // After a refused batch, each field it changed goes back to what it held.
+  // An edit made to another field meanwhile is left as it is.
+  async #putBack(targets: BatchUpdate[]) {
+    for (let { instance, restore, fields } of targets) {
+      if (!restore) {
+        // An instance's own edits were made before the batch was asked
+        // for, so what they replaced is what the realm still holds.
+        try {
+          let held = await this.cardService.fetchJSON(instance.id!);
+          if (isSingleCardDocument(held)) {
+            restore = restorePatch(held.data, fields, undefined);
+          }
+        } catch {
+          // The fields keep the change, and the next read brings the card.
+        }
+      }
+      if (restore) {
+        await this.#applyPatch(instance, restore);
+      }
+      let edits = this.#localEdits.get(instance);
+      for (let field of fields) {
+        edits?.delete(field);
+      }
+      // Putting the fields back is no edit to save.
+      this.#dropPendingSaveWithin(instance, fields);
+    }
+  }
+
+  // Drops the card's save waiting for typing to pause when every edit it
+  // would send is one of these fields. One already sent is left to run.
+  #dropPendingSaveWithin(instance: CardDef, fields: Set<string>) {
+    let localId = instance[localIdSymbol];
+    let pending = this.#pendingAutoSaves.get(localId);
+    let edits = this.#localEdits.get(instance);
+    if (
+      !pending ||
+      pending.isSending ||
+      ![...(edits?.keys() ?? [])].every((field) => fields.has(field))
+    ) {
+      return;
+    }
+    clearTimeout(pending.timer);
+    this.#pendingAutoSaves.delete(localId);
+    this.#releaseAutoSaveHold(pending);
+    waiter.endAsync(pending.waiterToken);
+  }
+
+  // The cards a batch this tab sent carried the content of, by its request
+  // id. The realm's events for an `_atomic` request do not say, so the store
+  // knows them itself: those cards are not read again for the batch's own
+  // event, and every other card it names is.
+  #batchAuthored = new Map<string, string[]>();
+  #rememberBatchAuthored(clientRequestId: string, urls: string[]) {
+    this.#batchAuthored.set(clientRequestId, urls);
+    // As many as the card service remembers request ids for.
+    while (this.#batchAuthored.size > 250) {
+      let oldest = this.#batchAuthored.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      this.#batchAuthored.delete(oldest);
     }
   }
 
   // The ids an `_atomic` answer reports, without the `.json` of the files
   // they name. Throws with the realm's own words when it refused the request.
-  #atomicResultIds(result: unknown, what: 'add' | 'remove'): string[] {
+  #atomicResultIds(result: unknown, what: string): string[] {
     let { 'atomic:results': results, errors } = (result ?? {}) as {
       'atomic:results'?: { data?: { id?: string } }[];
       errors?: { title?: string; detail?: string }[];
@@ -1692,26 +2031,15 @@ export default class StoreService extends Service implements StoreInterface {
     });
   }
 
-  async patch(
-    id: string,
+  // Applies a patch to an instance the store holds, as `patch` does before it
+  // saves: linked cards it names are loaded, then the card is serialized,
+  // merged with the patch and read back into the same instance.
+  // `before` is given the card as it was serialized, ahead of the merge.
+  async #applyPatch(
+    instance: CardDef,
     patch: PatchData,
-    opts?: {
-      doNotPersist?: true;
-      doNotWaitForPersist?: true;
-      clientRequestId?: string;
-    },
-  ): Promise<CardDef | CardErrorJSONAPI | undefined> {
-    if (this.renderContextBlocksPersistence()) {
-      return;
-    }
-    // eslint-disable-next-line ember/classic-decorator-no-classic-methods
-    let instance = await this.get(id);
-    if (!instance || !isCardInstance(instance)) {
-      return;
-    }
-    if (opts?.doNotPersist) {
-      await this.stopAutoSaving(instance);
-    }
+    before?: (resource: LooseCardResource) => void,
+  ): Promise<void> {
     // Resolve any linked-card relationships first. This can require a
     // network fetch, and a sibling task elsewhere may mutate other fields on
     // this same live instance while we wait. Snapshotting the instance below
@@ -1738,6 +2066,7 @@ export default class StoreService extends Service implements StoreInterface {
     let doc = await this.cardService.serializeCard(instance, {
       omitQueryFields: true,
     });
+    before?.(doc.data);
     if (patch.attributes) {
       doc.data.attributes = mergeWith(
         doc.data.attributes,
@@ -1767,6 +2096,29 @@ export default class StoreService extends Service implements StoreInterface {
       doc.data.meta = merge(doc.data.meta, patch.meta);
     }
     await api.updateFromSerialized(instance, doc, this.store);
+  }
+
+  async patch(
+    id: string,
+    patch: PatchData,
+    opts?: {
+      doNotPersist?: true;
+      doNotWaitForPersist?: true;
+      clientRequestId?: string;
+    },
+  ): Promise<CardDef | CardErrorJSONAPI | undefined> {
+    if (this.renderContextBlocksPersistence()) {
+      return;
+    }
+    // eslint-disable-next-line ember/classic-decorator-no-classic-methods
+    let instance = await this.get(id);
+    if (!instance || !isCardInstance(instance)) {
+      return;
+    }
+    if (opts?.doNotPersist) {
+      await this.stopAutoSaving(instance);
+    }
+    await this.#applyPatch(instance, patch);
     let shouldPersist = !opts?.doNotPersist;
     let shouldAwaitPersist = shouldPersist && !opts?.doNotWaitForPersist;
     let persistedResult: CardDef | CardErrorJSONAPI | undefined = instance;
@@ -3736,7 +4088,11 @@ export default class StoreService extends Service implements StoreInterface {
         reloadsTriggered++;
       }
       let clientRequestId = event.clientRequestId ?? undefined;
-      let clientAuthored = event.clientAuthored;
+      let clientAuthored =
+        event.clientAuthored ??
+        (clientRequestId
+          ? this.#batchAuthored.get(clientRequestId)
+          : undefined);
 
       let instance = this.peekError(invalidation) ?? this.peek(invalidation);
       if (instance) {

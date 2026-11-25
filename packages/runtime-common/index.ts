@@ -2398,9 +2398,39 @@ export interface Store {
     docs: LooseSingleCardDocument[],
     opts: { realm: string; skipIndexWait?: boolean },
   ): Promise<string[]>;
+  // Changes many existing cards of one realm in one request, all or nothing.
+  // Each update is an instance whose edits not yet saved are the change, or a
+  // card's id with the attributes and relationships that change, in the form
+  // a card document carries them. The change merges into the card: the fields
+  // it names are replaced and the others kept. The instances show the change
+  // before the request goes out; a refusal puts back the fields the request
+  // changed and rejects. `skipIndexWait` is as on `save`.
+  updateMany(
+    updates: (
+      | CardDef
+      | {
+          id: string;
+          attributes?: Record<string, unknown>;
+          relationships?: CardResource['relationships'];
+        }
+    )[],
+    opts?: { skipIndexWait?: boolean },
+  ): Promise<void>;
   // Deletes many cards of one realm in one request, all or nothing.
   // `skipIndexWait` is as on `delete`.
   deleteMany(ids: string[], opts?: { skipIndexWait?: boolean }): Promise<void>;
+  // Creates, changes and deletes cards of one realm in one request, all or
+  // nothing, as `addMany`, `updateMany` and `deleteMany` each do with one kind
+  // of write. Resolves to the ids of the cards created, in the order given.
+  // `realm` is needed when the request only creates.
+  writeMany(
+    writes: {
+      add?: LooseSingleCardDocument[];
+      update?: Parameters<Store['updateMany']>[0];
+      remove?: string[];
+    },
+    opts?: { realm?: string; skipIndexWait?: boolean },
+  ): Promise<{ added: string[] }>;
   patch(
     id: string,
     patchData: PatchData,
