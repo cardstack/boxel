@@ -25,6 +25,7 @@ import {
   baseRef,
   CardError,
   hasExecutableExtension,
+  identifyCard,
   isCardError,
   isCardInstance,
   isFileDefInstance,
@@ -385,6 +386,8 @@ interface BatchUpdate {
   patch: PatchData | undefined;
   fields: Set<string>;
   restore?: PatchData;
+  // The values themselves, for a change read in field by field.
+  restoreValues?: Record<string, unknown>;
   adoptsFrom?: LooseCardResource['meta']['adoptsFrom'];
   sentSeq?: number;
 }
@@ -1816,10 +1819,33 @@ export default class StoreService extends Service implements StoreInterface {
           let { instance, patch, fields } = target;
           if (patch) {
             let editsBefore = new Map(this.#localEdits.get(instance) ?? []);
-            await this.#applyPatch(instance, patch, (before) => {
-              target.restore = restorePatch(before, fields, patch);
-              target.adoptsFrom = before.meta.adoptsFrom;
-            });
+            let adoptsFrom = patch.relationships
+              ? undefined
+              : identifyCard(instance.constructor as typeof BaseDef);
+            if (adoptsFrom) {
+              // Only the fields the update names are read into the card,
+              // and what they held is kept as it is, to put back.
+              target.adoptsFrom = adoptsFrom;
+              target.restoreValues = Object.fromEntries(
+                [...fields].map((field) => [field, (instance as any)[field]]),
+              );
+              await api.updateFromSerialized(
+                instance,
+                {
+                  data: {
+                    type: 'card',
+                    attributes: patch.attributes ?? {},
+                    meta: { adoptsFrom },
+                  },
+                } as LooseSingleCardDocument,
+                this.store,
+              );
+            } else {
+              await this.#applyPatch(instance, patch, (before) => {
+                target.restore = restorePatch(before, fields, patch);
+                target.adoptsFrom = before.meta.adoptsFrom;
+              });
+            }
             // Reading the change in records every field it set as an edit and
             // schedules a save; the edits are the batch's fields and the ones
             // there were before, and the batch is the save.
@@ -1912,8 +1938,12 @@ export default class StoreService extends Service implements StoreInterface {
   // After a refused batch, each field it changed goes back to what it held.
   // An edit made to another field meanwhile is left as it is.
   async #putBack(targets: BatchUpdate[]) {
-    for (let { instance, restore, fields } of targets) {
-      if (!restore) {
+    for (let { instance, restore, restoreValues, fields } of targets) {
+      if (restoreValues) {
+        for (let [field, value] of Object.entries(restoreValues)) {
+          (instance as any)[field] = value;
+        }
+      } else if (!restore) {
         // An instance's own edits were made before the batch was asked
         // for, so what they replaced is what the realm still holds.
         try {
