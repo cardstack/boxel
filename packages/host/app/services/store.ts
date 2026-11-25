@@ -1815,53 +1815,64 @@ export default class StoreService extends Service implements StoreInterface {
       async () => {
         // The change goes into the instances first, so the cards show it while
         // the request is out. What each changed field held is kept to put back.
-        for (let target of targets) {
-          let { instance, patch, fields } = target;
-          if (patch) {
-            let editsBefore = new Map(this.#localEdits.get(instance) ?? []);
-            let adoptsFrom = patch.relationships
-              ? undefined
-              : identifyCard(instance.constructor as typeof BaseDef);
-            if (adoptsFrom) {
-              // Only the fields the update names are read into the card,
-              // and what they held is kept as it is, to put back.
-              target.adoptsFrom = adoptsFrom;
-              target.restoreValues = Object.fromEntries(
-                [...fields].map((field) => [field, (instance as any)[field]]),
-              );
-              await api.updateFromSerialized(
+        // All at once: each card read in on its own turn would have the page
+        // render again between cards, which for a batch of 80 cost seconds.
+        await Promise.all(
+          targets.map(async (target) => {
+            let { instance, patch, fields } = target;
+            if (patch) {
+              let editsBefore = new Map(this.#localEdits.get(instance) ?? []);
+              let adoptsFrom = patch.relationships
+                ? undefined
+                : identifyCard(instance.constructor as typeof BaseDef);
+              if (adoptsFrom) {
+                // Only the fields the update names are read into the card,
+                // and what they held is kept as it is, to put back.
+                target.adoptsFrom = adoptsFrom;
+                target.restoreValues = Object.fromEntries(
+                  [...fields].map((field) => [field, (instance as any)[field]]),
+                );
+                // Read in quietly: the batch is the save, and its fields'
+                // edits are recorded below.
+                this.#quiet.add(instance);
+                try {
+                  await api.updateFromSerialized(
+                    instance,
+                    {
+                      data: {
+                        type: 'card',
+                        attributes: patch.attributes ?? {},
+                        meta: { adoptsFrom },
+                      },
+                    } as LooseSingleCardDocument,
+                    this.store,
+                  );
+                } finally {
+                  this.#quiet.delete(instance);
+                }
+              } else {
+                await this.#applyPatch(instance, patch, (before) => {
+                  target.restore = restorePatch(before, fields, patch);
+                  target.adoptsFrom = before.meta.adoptsFrom;
+                });
+              }
+              // Reading the change in records every field it set as an edit and
+              // schedules a save; the edits are the batch's fields and the ones
+              // there were before, and the batch is the save.
+              let seq = ++this.#localEditSeq;
+              this.#localEdits.set(
                 instance,
-                {
-                  data: {
-                    type: 'card',
-                    attributes: patch.attributes ?? {},
-                    meta: { adoptsFrom },
-                  },
-                } as LooseSingleCardDocument,
-                this.store,
+                new Map([
+                  ...editsBefore,
+                  ...[...fields].map((f) => [f, seq] as const),
+                ]),
               );
-            } else {
-              await this.#applyPatch(instance, patch, (before) => {
-                target.restore = restorePatch(before, fields, patch);
-                target.adoptsFrom = before.meta.adoptsFrom;
-              });
             }
-            // Reading the change in records every field it set as an edit and
-            // schedules a save; the edits are the batch's fields and the ones
-            // there were before, and the batch is the save.
-            let seq = ++this.#localEditSeq;
-            this.#localEdits.set(
-              instance,
-              new Map([
-                ...editsBefore,
-                ...[...fields].map((f) => [f, seq] as const),
-              ]),
-            );
-          }
-          // A save waiting for typing to pause that would send nothing but what
-          // the batch sends is dropped: the batch is that save.
-          this.#dropPendingSaveWithin(instance, fields);
-        }
+            // A save waiting for typing to pause that would send nothing but what
+            // the batch sends is dropped: the batch is that save.
+            this.#dropPendingSaveWithin(instance, fields);
+          }),
+        );
         try {
           let updateOperations: AtomicOperation[] = [];
           for (let target of targets) {
@@ -1940,8 +1951,13 @@ export default class StoreService extends Service implements StoreInterface {
   async #putBack(targets: BatchUpdate[]) {
     for (let { instance, restore, restoreValues, fields } of targets) {
       if (restoreValues) {
-        for (let [field, value] of Object.entries(restoreValues)) {
-          (instance as any)[field] = value;
+        this.#quiet.add(instance);
+        try {
+          for (let [field, value] of Object.entries(restoreValues)) {
+            (instance as any)[field] = value;
+          }
+        } finally {
+          this.#quiet.delete(instance);
         }
       } else if (!restore) {
         // An instance's own edits were made before the batch was asked
@@ -1991,6 +2007,8 @@ export default class StoreService extends Service implements StoreInterface {
   // knows them itself: those cards are not read again for the batch's own
   // event, and every other card it names is.
   #batchAuthored = new Map<string, string[]>();
+  // Instances whose field changes are a batch's, which no save follows.
+  #quiet = new WeakSet<CardDef>();
   #rememberBatchAuthored(clientRequestId: string, urls: string[]) {
     this.#batchAuthored.set(clientRequestId, urls);
     // As many as the card service remembers request ids for.
@@ -5005,6 +5023,10 @@ export default class StoreService extends Service implements StoreInterface {
   private onInstanceUpdated = (instance: BaseDef, fieldName: string) => {
     if (fieldName === 'id') {
       // id updates are internal and do not trigger autosaves
+      return;
+    }
+    if (isCardInstance(instance) && this.#quiet.has(instance)) {
+      // A batch is reading its change in, or putting it back.
       return;
     }
     if (isCardInstance(instance)) {
