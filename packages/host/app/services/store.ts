@@ -3995,11 +3995,18 @@ export default class StoreService extends Service implements StoreInterface {
   // and carries neither member, so nothing here can suppress the re-read that
   // finds whatever it swapped in.
   // Whether a derived field of the card is due, as its last read or event
-  // said.
+  // said, and is one the realm refreshes by itself. A field that waits for a
+  // read, or for a field that reads it, stays due through any number of
+  // events, and a read of the card would find it due still.
   #derivedFieldDue(id: string): boolean {
-    return fieldsWith(id, 'derived').some(
-      (field) => annotationsFor(id, field).derived?.pending === true,
-    );
+    return fieldsWith(id, 'derived').some((field) => {
+      let derived = annotationsFor(id, field).derived;
+      return (
+        derived?.pending === true &&
+        derived.lag !== 'on-read' &&
+        derived.lag !== 'with-reader'
+      );
+    });
   }
 
   #indexStateAlreadyHeld(
