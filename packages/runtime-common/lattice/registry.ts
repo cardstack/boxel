@@ -258,10 +258,25 @@ export class RuleRegistry {
     this.#stopped = true;
   }
 
-  // Puts back what was known before for the types this look could not learn.
+  // Puts back what was known before for the types this look could not learn,
+  // and the last good version of each rule an edit made refused.
   #carry(found: LoweredRealmRules): void {
     let before = this.#last;
-    if (!found.degraded || !before) {
+    if (!before) {
+      return;
+    }
+    // An edit that is refused keeps the rule that was running: its fields
+    // go on being refreshed as before, and the refusal is listed beside it so
+    // the reason shows. The fields of a rule that was never good have no
+    // such rule and keep the values they hold. A process that starts with
+    // the edit already refused has no earlier rule to keep.
+    for (let refusal of found.refused) {
+      let kept = before.rules.get(refusal.id);
+      if (kept && !found.rules.has(refusal.id)) {
+        found.rules.set(refusal.id, kept);
+      }
+    }
+    if (!found.degraded) {
       return;
     }
     let missing = new Set((found.unresolved ?? []).map((u) => u.type));

@@ -16,6 +16,7 @@
 // changes arrived. Nothing depends on that for being right. It keeps two
 // drains from running the same owner's query twice.
 
+import { executableExtensions } from '../executable-extensions.ts';
 import type { PatchRowsResult } from '../index-writer.ts';
 import type { Query } from '../query.ts';
 import type { CardResource } from '../resource-types.ts';
@@ -57,6 +58,7 @@ import {
   markOwners,
   markRule,
   markDayPassed,
+  filesWrittenSinceRuns,
   nothingMarked,
   ownersWatched,
   ownersWithout,
@@ -84,6 +86,10 @@ const QUERIES_AT_ONCE = 8;
 const QUERIES_AT_ONCE_WHILE_WRITES_LAND = 2;
 const WRITES_LAND_FOR_MS = 250;
 const MS_PER_DAY = 86_400_000;
+// A module's URL, as an index pass lists it beside the cards it rewrote.
+const hasExecutableExtension = (url: string) =>
+  executableExtensions.some((ext) => url.endsWith(ext)) &&
+  !url.endsWith('.d.ts');
 // How long after midnight UTC the daily sweep runs, so a timer that fires a
 // moment early still finds the new day.
 const NEW_DAY_SLACK_MS = 1000;
@@ -111,6 +117,10 @@ export interface RefreshHost {
   // that are not refreshed at once, so a card open in a browser can say so
   // while it waits.
   announceDue?(ownerUrls: string[]): Promise<void>;
+  // Hands the values of fields that are no longer derived to their cards as
+  // ordinary stored values, and forgets their watches. `ruleIds` are the
+  // rules the refresher has; the host knows which others are only refused.
+  retire?(ruleIds: string[]): Promise<void>;
   logError(message: string, error: unknown): void;
 }
 
@@ -317,6 +327,26 @@ export class Refresher {
     }
   }
 
+  // Lets the host hand over the values of fields whose rules are gone. It
+  // writes cards, so it runs beside the queue, not in it; `settled()` waits
+  // for it.
+  #retire(rules: Rules): void {
+    let retire = this.#host.retire;
+    if (!retire || this.#stopped) {
+      return;
+    }
+    let work = retire
+      .call(this.#host, [...rules.keys()])
+      .catch((error: unknown) =>
+        this.#host.logError(
+          `Lattice could not hand over the values of fields no longer derived in ${this.#host.realmURL}`,
+          error,
+        ),
+      );
+    this.#working.add(work);
+    void work.finally(() => this.#working.delete(work));
+  }
+
   // Sets the daily sweep's timer while some rule reads `$today`, and clears
   // it when none does.
   #armDay(rules: Rules): void {
@@ -377,8 +407,9 @@ export class Refresher {
   }
 
   // The rules that read cards, with the watch rows brought in line with them
-  // when the rules are new to this process or have changed.
-  async #rules(): Promise<Rules | undefined> {
+  // when the rules are new to this process or have changed. `scope` is the
+  // index pass that is being taken up, if one is.
+  async #rules(scope?: LandedScope): Promise<Rules | undefined> {
     let all = await this.#host.rules();
     if (!all || all.size === 0) {
       return undefined;
@@ -395,7 +426,11 @@ export class Refresher {
       .sort()
       .join('\n');
     if (signature !== this.#reconciled) {
-      await this.#reconcile(rules);
+      // The first look of this process reconciles everything. A later change
+      // of the rules found while a pass is taken up reconciles against what
+      // that pass changed, with every rule's fingerprint checked.
+      let first = this.#reconciled === undefined;
+      await this.#reconcile(rules, first ? undefined : scope, true);
       this.#reconciled = signature;
       this.#armDay(rules);
     }
@@ -412,16 +447,41 @@ export class Refresher {
   // `scope` is what one index pass changed. Given, only the rules that own
   // or query one of its types are looked at, and of their owners only the
   // ones the pass touched are checked for a moved key.
-  async #reconcile(rules: Rules, scope?: LandedScope): Promise<void> {
+  //
+  // `rulesChanged` says the rules differ from the ones last reconciled: every
+  // rule's fingerprint is checked then, and every rule gets watches for the
+  // owners it has none for, so an edited rule is due and a new one is filled
+  // for every card of its type.
+  //
+  // A pass that indexed a module rewrote the rows of the cards the module
+  // defines, mostly from files it did not touch. Such a pass alone moves no
+  // value a rule reads: what a module can change under a rule is in its
+  // fingerprint (see `withInputs` in rules.ts). So of the cards it lists,
+  // only those whose files were written since the rule's fields last ran
+  // make anything due.
+  async #reconcile(
+    rules: Rules,
+    scope?: LandedScope,
+    rulesChanged = false,
+  ): Promise<void> {
     let { run, realmURL } = this.#host;
     this.#reconciles++;
     let touched = (type: string | undefined) =>
       !scope?.types || (type !== undefined && scope.types.includes(type));
+    let modulePass = !!scope?.urls.some((url) => hasExecutableExtension(url));
+    let cardsInPass = modulePass
+      ? scope!.urls.filter((url) => !hasExecutableExtension(url))
+      : [];
     for (let rule of rules.values()) {
-      if (!scope) {
+      if (!scope || rulesChanged) {
         await markChangedRule(run, realmURL, rule);
       }
-      if (touched(rule.ownerType)) {
+      let written = modulePass
+        ? new Set(
+            await filesWrittenSinceRuns(run, realmURL, rule.id, cardsInPass),
+          )
+        : undefined;
+      if (rulesChanged || touched(rule.ownerType)) {
         let owners = await ownersWithout(
           run,
           realmURL,
@@ -433,9 +493,15 @@ export class Refresher {
         // so it is due. Without a pass to name them, the owners whose key
         // no longer matches their watch are.
         let watched = await ownersWatched(run, realmURL, rule.id, scope?.urls);
-        let moved = scope
-          ? watched
-          : watched.filter((owner) => ownerKey(rule, owner.doc) !== owner.key);
+        let moved = !scope
+          ? watched.filter((owner) => ownerKey(rule, owner.doc) !== owner.key)
+          : written
+            ? watched.filter(
+                (owner) =>
+                  written.has(owner.url) ||
+                  ownerKey(rule, owner.doc) !== owner.key,
+              )
+            : watched;
         await upsertOwners(
           run,
           realmURL,
@@ -446,9 +512,12 @@ export class Refresher {
           })),
         );
       }
-      if (touched(rule.queriedType)) {
+      if (touched(rule.queriedType) && (!written || written.size > 0)) {
         await markBehind(run, realmURL, rule);
       }
+    }
+    if (!scope || rulesChanged) {
+      this.#retire(rules);
     }
     // A field that reads the date and was last refreshed on an earlier day,
     // as at a realm's start after midnight passed with no process running.
@@ -471,7 +540,7 @@ export class Refresher {
   landed(scope?: LandedScope): Promise<void> {
     return this.#enqueue(async () => {
       let before = this.#reconciles;
-      let rules = await this.#rules();
+      let rules = await this.#rules(scope);
       if (!rules) {
         return;
       }

@@ -38,7 +38,12 @@ import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
 import { rowIsRight } from './read-gate.ts';
 import { fieldStates, type FieldStates } from './field-state.ts';
 import { Refresher, type LandedScope, type LatticeStatus } from './refresh.ts';
-import { resolveRuleType, ruleTypeRef, type ServerRule } from './rules.ts';
+import {
+  resolveRuleType,
+  ruleTypeRef,
+  type LoweredRealmRules,
+  type ServerRule,
+} from './rules.ts';
 import { cardFieldStatus, type CardFieldStatus } from './status.ts';
 import {
   compoundDefinitions,
@@ -56,9 +61,11 @@ import {
   ownerStatus,
   ownersStatus,
   removeOwners,
+  removeRuleWatches,
   resumeFields,
   storeValues,
   valuesFor,
+  watchesOfOtherRules,
   type FilledValue,
   type Run,
   type WrittenValue,
@@ -384,6 +391,15 @@ export interface LatticeHost {
   // The realm's lowered rules, by id. Without this, or with no rules, a
   // write patches its rows and nothing is refreshed.
   rules?(): Promise<Map<string, ServerRule> | undefined>;
+  // The same rules with the ones refused and whether the look was whole.
+  // Without it, the values of a field that is no longer derived stay in its
+  // watches.
+  loweredRules?(): Promise<LoweredRealmRules | undefined>;
+  // Writes these values into their cards' files as ordinary stored fields,
+  // in one write. A card whose file is gone is left out.
+  keepAsStored?(
+    values: { ownerUrl: string; field: string; value: unknown }[],
+  ): Promise<void>;
   // The realm's own search over its index, which a refresh reads through.
   search?(
     query: Query,
@@ -471,8 +487,47 @@ export class Lattice {
       storeFilled: (values) => this.storeFilled(values),
       transforms: () => this.transforms ?? ruleTransforms()?.run,
       announceDue: (ownerUrls) => this.#announceDue(run, ownerUrls),
+      retire: (ruleIds) => this.#retire(run, ruleIds),
       logError: (message, error) => this.#host.logError(message, error),
     }));
+  }
+
+  // A field that is no longer derived stops being filled and keeps the last
+  // value it was filled with, as an ordinary stored value: the value is
+  // written into its card's file, and then its watch is forgotten, so the
+  // index pass of that write, and every pass after it, reads the value from
+  // the file. A rule that is only refused is not gone (its last good version
+  // goes on running, or its values stay as they are), and nothing is handed
+  // over while a type could not be looked up, since its rules are not known.
+  // A crash between the write and the forgetting leaves the watches, and the
+  // next reconcile writes the same values again.
+  async #retire(run: Run, ruleIds: string[]): Promise<void> {
+    let { loweredRules, keepAsStored, realmURL } = this.#host;
+    if (!loweredRules || !keepAsStored) {
+      return;
+    }
+    let lowered = await loweredRules.call(this.#host);
+    if (!lowered || lowered.degraded) {
+      return;
+    }
+    let keep = new Set([
+      ...ruleIds,
+      ...lowered.rules.keys(),
+      ...lowered.refused.map((refusal) => refusal.id),
+    ]);
+    let gone = await watchesOfOtherRules(run, realmURL, [...keep]);
+    if (gone.length === 0) {
+      return;
+    }
+    await keepAsStored.call(
+      this.#host,
+      gone
+        .filter((watch) => watch.computed)
+        .map(({ ownerUrl, field, value }) => ({ ownerUrl, field, value })),
+    );
+    await removeRuleWatches(run, realmURL, [
+      ...new Set(gone.map((watch) => watch.ruleId)),
+    ]);
   }
 
   // Gives every indexed owner its watches and runs what is due at once. A

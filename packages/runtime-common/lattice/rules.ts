@@ -488,6 +488,7 @@ export function lowerRealmRules(
 
   let rules = new Map<string, ServerRule>();
   for (let [id, rule] of lowered.rules) {
+    rule.fingerprint = withInputs(rule, types);
     let lagHeld =
       rule.source === 'cards' &&
       rule.joinKeys.length === 0 &&
@@ -504,4 +505,74 @@ export function lowerRealmRules(
   }
   refused.sort((a, b) => a.id.localeCompare(b.id));
   return { rules, refused };
+}
+
+// A rule's fingerprint, with the definitions of the field it fills and of
+// every field it reads folded in. The kernel's fingerprint covers the query,
+// the transform and the lag. A module can change more than those under an
+// unchanged declaration: the type the field holds, or the type of a field the
+// query or the transform reads, which changes the form its rows are read in.
+// Either one makes every value of the rule due again, as an edit of the
+// declaration does; an edit that changes neither leaves the rule's values
+// alone.
+function withInputs(rule: LoweredRule, types: Map<string, RuleType>): string {
+  let defs = (type: string | undefined, paths: string[]) => {
+    let definition = type === undefined ? undefined : types.get(type);
+    let names = [...new Set(paths.map((path) => path.split('.')[0]))].sort();
+    return names.map((name) => {
+      let id = definition?.definition.fields[name];
+      return [
+        name,
+        id === undefined
+          ? null
+          : (definition!.definition.fieldDefs[id] ?? null),
+      ];
+    });
+  };
+  let inputs = {
+    owner: defs(rule.ownerType, [
+      rule.field,
+      ...rule.ownerPaths,
+      ...rule.ownerReads,
+      ...rule.joinKeys.map((key) => key.ownerPath),
+    ]),
+    queried: defs(rule.queriedType, [
+      ...rule.readsPaths,
+      ...rule.select,
+      ...rule.joinKeys.map((key) => key.queriedPath),
+      ...(rule.sort ? [rule.sort.by] : []),
+    ]),
+  };
+  return `${rule.fingerprint}:${digest(stableJSON(inputs))}`;
+}
+
+function stableJSON(value: unknown): string {
+  return JSON.stringify(value, (_key, inner) =>
+    inner && typeof inner === 'object' && !Array.isArray(inner)
+      ? Object.fromEntries(
+          Object.keys(inner)
+            .sort()
+            .map((name) => [name, inner[name]]),
+        )
+      : inner,
+  );
+}
+
+// A short digest of a string (53-bit cyrb53), enough to tell two inputs
+// apart in a fingerprint; this runs in the browser too, so no crypto module.
+function digest(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    let ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 =
+    Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+    Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 =
+    Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+    Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }

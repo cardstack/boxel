@@ -477,6 +477,92 @@ export async function markDayPassed(
   return markedBy(rows);
 }
 
+// Of these card URLs, the ones whose file was written since the earliest
+// refresh of a rule's fields, or all of them when none has run. An index
+// pass after a module write rewrites the row of every card the module
+// defines, from files it did not touch; only a card whose file moved since
+// the rule last read can hold anything the rule has not seen. The index row
+// keeps the file's modification time in whole seconds, so a write within the
+// same second as a refresh counts as later.
+export async function filesWrittenSinceRuns(
+  run: Run,
+  realmURL: string,
+  ruleId: string,
+  urls: string[],
+): Promise<string[]> {
+  if (urls.length === 0) {
+    return [];
+  }
+  let rows = await run([
+    `SELECT i.url FROM boxel_index i
+      WHERE i.type = 'instance' AND i.realm_url =`,
+    param(realmURL),
+    `AND i.url IN`,
+    ...urlList(urls),
+    `AND (i.last_modified IS NULL
+           OR to_timestamp(i.last_modified + 1) >= COALESCE(
+                (SELECT MIN(w.last_run_at) FROM lattice_watches w
+                  WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(ruleId),
+    `), '-infinity'::timestamptz))`,
+  ] as Expression);
+  return rows.map((row) => String(row.url));
+}
+
+// The kept values of rules not among `ruleIds`: what a realm's watches hold
+// for fields that are no longer derived.
+export async function watchesOfOtherRules(
+  run: Run,
+  realmURL: string,
+  ruleIds: string[],
+): Promise<
+  {
+    ownerUrl: string;
+    field: string;
+    ruleId: string;
+    value: unknown;
+    computed: boolean;
+  }[]
+> {
+  let rows = await run([
+    `SELECT w.owner_url, w.field, w.rule_id, w.value,
+            w.computed_generation IS NOT NULL AS computed
+       FROM lattice_watches w
+      WHERE w.realm_url =`,
+    param(realmURL),
+    ...(ruleIds.length > 0
+      ? [`AND w.rule_id NOT IN`, ...urlList(ruleIds)]
+      : []),
+    `ORDER BY w.owner_url, w.field`,
+  ] as Expression);
+  return rows.map((row) => ({
+    ownerUrl: String(row.owner_url),
+    field: String(row.field),
+    ruleId: String(row.rule_id),
+    value: row.value ?? null,
+    computed: Boolean(row.computed),
+  }));
+}
+
+// Forgets the watches of the given rules.
+export async function removeRuleWatches(
+  run: Run,
+  realmURL: string,
+  ruleIds: string[],
+): Promise<void> {
+  if (ruleIds.length === 0) {
+    return;
+  }
+  await run([
+    `DELETE FROM lattice_watches WHERE realm_url =`,
+    param(realmURL),
+    `AND rule_id IN`,
+    ...urlList(ruleIds),
+  ] as Expression);
+}
+
 // Marks the named owners of a rule.
 export async function markOwners(
   run: Run,

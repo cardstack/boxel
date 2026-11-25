@@ -22929,6 +22929,8 @@ export class Realm {
         ),
       run: this.#dbAdapter.kind === 'pg' ? runOn(this.#dbAdapter) : undefined,
       rules: async () => (await this.latticeRules())?.rules,
+      loweredRules: () => this.latticeRules(),
+      keepAsStored: (values) => this.#keepAsStored(values),
       search: async (query, definitions) => {
         let timings = profiling ? new RequestTimings() : undefined;
         let started = performance.now();
@@ -23099,6 +23101,37 @@ export class Realm {
       );
     this.#latticeLandings.add(landing);
     void landing.finally(() => this.#latticeLandings.delete(landing));
+  }
+
+  // Writes values into their cards' files as stored fields, in one write.
+  // Lattice calls it for fields that are no longer derived, to keep the last
+  // value each was filled with.
+  async #keepAsStored(
+    values: { ownerUrl: string; field: string; value: unknown }[],
+  ): Promise<void> {
+    let byOwner = new Map<string, Record<string, unknown>>();
+    for (let { ownerUrl, field, value } of values) {
+      let fields = byOwner.get(ownerUrl) ?? {};
+      fields[field] = value;
+      byOwner.set(ownerUrl, fields);
+    }
+    let files = new Map<LocalPath, string>();
+    for (let [ownerUrl, fields] of byOwner) {
+      let path = this.paths.local(new URL(ownerUrl));
+      let file = await this.readFileAsText(path);
+      if (!file) {
+        continue;
+      }
+      let doc = JSON.parse(file.content);
+      if (!doc?.data) {
+        continue;
+      }
+      doc.data.attributes = { ...(doc.data.attributes ?? {}), ...fields };
+      files.set(path, JSON.stringify(doc, null, 2));
+    }
+    if (files.size > 0) {
+      await this.writeMany(files);
+    }
   }
 
   // The rules this realm's card types declare, lowered, with the ones that
