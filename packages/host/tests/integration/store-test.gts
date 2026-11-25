@@ -1,3 +1,4 @@
+import { destroy } from '@ember/destroyable';
 import { service } from '@ember/service';
 import {
   type RenderingTestContext,
@@ -5664,6 +5665,73 @@ module('Integration | Store', function (hooks) {
     }
   });
 
+  test('a card a live search holds is brought up to date from its answer, without a read of its own', async function (assert) {
+    let url = `${testRealmURL}Person/searched`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    let owner = {};
+    try {
+      await writePerson('Person/searched.json', 'Searched');
+      await events.nextEventFor(url);
+      events.restore();
+      let search = storeService.getSearchResource(
+        owner,
+        () => ({
+          filter: {
+            type: { module: testRRI('person'), name: 'Person' },
+          },
+        }),
+        () => [testRealmURL],
+        { isLive: true },
+      );
+      await waitUntil(() => search.instances.some((card) => card.id === url), {
+        timeout: 10_000,
+      });
+      let instance = search.instances.find((card) => card.id === url) as
+        | (CardDef & { name: string })
+        | undefined;
+      assert.strictEqual(instance?.name, 'Searched');
+
+      // The realm moves the card on, keeping it in the search's results.
+      reads = countCardReads('Person/searched');
+      let before = storeService.peek(url);
+      await testRealm.write(
+        'Person/searched.json',
+        JSON.stringify({
+          data: {
+            attributes: { name: 'Moved On' },
+            meta: {
+              adoptsFrom: { module: testRRI('person'), name: 'Person' },
+            },
+          },
+        } as LooseSingleCardDocument),
+      );
+      await waitUntil(() => instance?.name === 'Moved On', {
+        timeout: 10_000,
+      });
+      await settled();
+      assert.strictEqual(
+        instance?.name,
+        'Moved On',
+        'the instance has the new value',
+      );
+      assert.strictEqual(
+        reads.count,
+        0,
+        'the event for it does not read the card on its own',
+      );
+      assert.strictEqual(
+        storeService.peek(url),
+        before,
+        'the store keeps the instance the search holds',
+      );
+    } finally {
+      reads?.stop();
+      events.restore();
+      destroy(owner);
+    }
+  });
+
   test('a card an event says its commit removed is let go of without being read', async function (assert) {
     let url = `${testRealmURL}Person/leaving`;
     let events = interceptRealmEvents();
@@ -5748,6 +5816,49 @@ module('Integration | Store', function (hooks) {
       } as RealmEventContent);
       await settled();
       assert.strictEqual(reads.count, 1, 'one without states reads the card');
+    } finally {
+      reads?.stop();
+      events.restore();
+    }
+  });
+
+  test('a card held while one of its derived fields is due is read again for an event at the generation it holds', async function (assert) {
+    let url = `${testRealmURL}Person/settling`;
+    let events = interceptRealmEvents();
+    let reads: ReturnType<typeof countCardReads> | undefined;
+    try {
+      await writePerson('Person/settling.json', 'Settling');
+      let { versions: _versions, ...event } = await events.nextEventFor(url);
+      storeService.addReference(url);
+      await storeService.flush();
+
+      reads = countCardReads('Person/settling');
+      events.deliver(event as RealmEventContent);
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        0,
+        'an event at the generation the card holds does not read it',
+      );
+
+      // The field became due, as the realm says without moving the row.
+      events.deliver({
+        ...event,
+        clientRequestId: null,
+        invalidatedTypes: [],
+        derivedStates: { [url]: { name: { pending: true, lag: '0' } } },
+      } as RealmEventContent);
+      await settled();
+      assert.true(annotationsFor(url, 'name').status.pending);
+
+      // The realm settles the field at the same generation.
+      events.deliver(event as RealmEventContent);
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        1,
+        'the card is read, since what it holds was read while a field was due',
+      );
     } finally {
       reads?.stop();
       events.restore();

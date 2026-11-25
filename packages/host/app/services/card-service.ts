@@ -453,6 +453,23 @@ export default class CardService extends Service {
   // write's events start. Each is taken once, and only for a short while.
   #writeDocs = new Map<string, { doc: CardDocument; until: number }>();
 
+  // Whether a write's answer brought a document for this card that is still
+  // waiting to be taken.
+  hasWriteDoc(id: string): boolean {
+    if (this.#writeDocs.size === 0) {
+      return false;
+    }
+    try {
+      let url = this.network.virtualNetwork
+        .toURL(id)
+        .href.replace(/\.json$/, '');
+      let held = this.#writeDocs.get(url);
+      return held !== undefined && held.until >= Date.now();
+    } catch {
+      return false;
+    }
+  }
+
   // The document a write's answer brought for this card, if one is waiting:
   // what a read of the card would answer just now. Taken, it is gone.
   takeWriteDoc(id: string): CardDocument | undefined {

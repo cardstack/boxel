@@ -65,6 +65,14 @@ root, in backticks, and the requirement it breaks.
 
 `packages/host/app/services/store.ts`:
 
+- A card read after its row is patched and before its at-once fields'
+  watch state is cleared carries the new row's generation with those fields
+  still `pending`. The realm settles them without moving the row, so the
+  event that follows is at that same generation and names no state. The
+  store reads such a card again whenever it holds one of its derived fields
+  as due, which costs a read the realm could save by naming the settled
+  state in that event, as it does for a field it announced as due. Breaks
+  §1.3 for a host that trusts the generation alone.
 - Nothing gives a derived field's state to an expression evaluator as
   `.@derived`. Breaks §1.3. No Guide resolver exists in the host yet. The
   object one would hand over is `derivedContext(card)` of

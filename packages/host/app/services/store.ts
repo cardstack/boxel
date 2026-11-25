@@ -300,6 +300,34 @@ export type SearchThrottleLane = 'card' | 'query-field';
 // already answered. Both members are optional because both are optional on the
 // event, and an absent one is no information rather than a claim.
 type ReloadTarget = { generation?: number; version?: string };
+// What a live search tells the store about itself. See
+// `StoreService.registerLiveSearch`.
+export interface LiveSearchCoverage {
+  // Whether the card with this id is in the search's current results.
+  holds(id: string): boolean;
+  // Whether the search is armed to run again within moments.
+  refreshesSoon(): boolean;
+  // Arms a run of the search that is about to start, or brings the one it
+  // is armed for forward. False when it cannot run.
+  hasten(): boolean;
+}
+// A card an index event named whose read waits for a live search to bring
+// it. See `StoreService.#awaitingSearch`.
+type AwaitingSearch = {
+  invalidation: string;
+  target: ReloadTarget;
+  timer: ReturnType<typeof setTimeout>;
+  token: unknown;
+};
+// How long a card waits for a live search to bring it before it is read on
+// its own after all: the search left it out, or failed, or is slow.
+const SEARCH_DELIVERY_FALLBACK_MS = 3000;
+// How many cards one event names that a live search holds before the search
+// brings them rather than a read of each. Fewer go out as reads, as before:
+// the tab reads six cards at once, and a read of one card answers sooner
+// than a search, which waits out a spread so the tabs holding it do not all
+// search at once. Tests run one card through the search.
+const SEARCH_INSTEAD_OF_READS = isTesting() ? 1 : 8;
 // See `StoreService.#eventReloads`.
 type EventReload = {
   waiting?: { invalidation: string; target: ReloadTarget | undefined };
@@ -484,6 +512,28 @@ export default class StoreService extends Service implements StoreInterface {
   // announced. The last event is always answered, by that read or the one
   // before it.
   #eventReloads: Map<string, EventReload> = new Map();
+  // The live searches of this tab, each able to say whether a card is in its
+  // results and whether it is about to run again.
+  #liveCoverage = new Set<LiveSearchCoverage>();
+  // Cards an event named whose refresh is decided once every listener has
+  // heard it. See `#reloadOrAwaitSearch`.
+  #decisions: {
+    instance: CardDef;
+    invalidation: string;
+    target: ReloadTarget;
+  }[] = [];
+  // Cards an index event named that a live search holds and is about to run
+  // again for that same event, by local id. The search's answer carries each
+  // of them as the index has it now, so the card is brought up to date from
+  // that answer rather than read on its own: for a change to many cards a
+  // tab shows through searches, that is one request in place of one a card,
+  // and the searches that carry the new values do not queue behind those
+  // reads. A card the answer leaves out, or that it brings from before the
+  // event, is read on its own when the wait runs out.
+  #awaitingSearch: Map<string, AwaitingSearch> = new Map();
+  // Card documents a live search's answer brought for cards waiting on it,
+  // by card id, for the reload that applies each. Taken once.
+  #searchDocs: Map<string, SingleCardDocument> = new Map();
   // The fields of an instance the user has edited that the realm has not yet
   // acknowledged, each stamped with the `#localEditSeq` of its latest edit.
   // A reload merges server state into the instance around these fields, so an
@@ -695,6 +745,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.inflightCardLoads = new Map();
     this.#reloadTargets = new Map();
     this.#eventReloads = new Map();
+    this.#dropAwaitingSearch();
     this.inflightSearch = new Map();
     this.#liveSearches.clear();
     this.searchCache = new Map();
@@ -749,6 +800,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.inflightCardLoads = new Map();
     this.#reloadTargets = new Map();
     this.#eventReloads = new Map();
+    this.#dropAwaitingSearch();
     this.inflightSearch = new Map();
     // `inflightCardMutations` and `inflightCardCreates` are deliberately kept:
     // a render context blocks persistence, so there is nothing of this job's
@@ -792,6 +844,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.inflightCardLoads = new Map();
     this.#reloadTargets = new Map();
     this.#eventReloads = new Map();
+    this.#dropAwaitingSearch();
     this.inflightSearch = new Map();
     this.#liveSearches.clear();
     this.searchCache = new Map();
@@ -2065,6 +2118,7 @@ export default class StoreService extends Service implements StoreInterface {
     // loads through its own read instead, so the instance carries the links
     // that read serves.
     let items = this.itemResourcesFromSearchEntries(collectionDoc);
+    let delivered = this.#deliverAwaitedFromSearch(collectionDoc, items);
     let instances = (
       await Promise.all(
         items.map(async (resource) => {
@@ -2089,6 +2143,7 @@ export default class StoreService extends Service implements StoreInterface {
         }),
       )
     ).filter(Boolean) as T[];
+    await delivered;
 
     return { instances, meta: collectionDoc.meta };
   }
@@ -3145,9 +3200,297 @@ export default class StoreService extends Service implements StoreInterface {
     let localId = instance[localIdSymbol];
     let reload: EventReload = {};
     this.#eventReloads.set(localId, reload);
-    this.reloadTask.perform(instance, target, {
+    return this.reloadTask.perform(instance, target, {
       onSettled: () => this.#eventReloadSettled(localId, reload),
     });
+  }
+
+  // A live search tells the store it holds cards and may run again; the
+  // returned function takes it back. See `#awaitingSearch`.
+  registerLiveSearch(coverage: LiveSearchCoverage): () => void {
+    this.#liveCoverage.add(coverage);
+    return () => {
+      this.#liveCoverage.delete(coverage);
+    };
+  }
+
+  // Starts the read an index event asked for, unless a live search that holds
+  // the card is about to run again for the same event and so will bring it.
+  // Whether a search is about to run is known only once every listener has
+  // heard the event, so that is asked a moment later. A card nothing live
+  // holds is read at once, as before.
+  #reloadOrAwaitSearch(
+    instance: CardDef,
+    invalidation: string,
+    target: ReloadTarget | undefined,
+  ) {
+    let localId = instance[localIdSymbol];
+    let waiting = this.#awaitingSearch.get(localId);
+    if (waiting && target && typeof target.generation === 'number') {
+      // Already waiting: the same search run answers this event too, as long
+      // as it is still about to run, which the check below asks again.
+      if ((waiting.target.generation ?? 0) < target.generation) {
+        waiting.target = target;
+      }
+    }
+    if (
+      !target ||
+      typeof target.generation !== 'number' ||
+      this.cardService.hasWriteDoc(instance.id) ||
+      ![...this.#liveCoverage].some((coverage) => coverage.holds(instance.id))
+    ) {
+      this.#cancelAwaitingSearch(localId);
+      this.#startEventReload(instance, target);
+      return;
+    }
+    this.#decisions.push({ instance, invalidation, target });
+    if (this.#decisions.length > 1) {
+      return;
+    }
+    let token = waiter.beginAsync(undefined, 'decide how to refresh cards');
+    void Promise.resolve().then(() => {
+      let decisions = this.#decisions;
+      this.#decisions = [];
+      try {
+        if (isDestroying(this) || isDestroyed(this)) {
+          return;
+        }
+        // A search that holds many of the cards this event named brings
+        // them, and runs again for them even when the event did not ask it
+        // to (an event that moved no row, only the state of derived fields):
+        // one search in place of a read of each.
+        let counts = new Map<LiveSearchCoverage, number>();
+        for (let { instance } of decisions) {
+          for (let coverage of this.#liveCoverage) {
+            if (coverage.holds(instance.id)) {
+              counts.set(coverage, (counts.get(coverage) ?? 0) + 1);
+            }
+          }
+        }
+        let many = new Set(
+          [...counts]
+            .filter(([, count]) => count >= SEARCH_INSTEAD_OF_READS)
+            .map(([coverage]) => coverage),
+        );
+        for (let decision of decisions) {
+          this.#decide(decision, many);
+        }
+      } finally {
+        waiter.endAsync(token);
+      }
+    });
+  }
+
+  // See `#reloadOrAwaitSearch`.
+  #decide(
+    {
+      instance,
+      invalidation,
+      target,
+    }: {
+      instance: CardDef;
+      invalidation: string;
+      target: ReloadTarget;
+    },
+    many: Set<LiveSearchCoverage>,
+  ) {
+    let localId = instance[localIdSymbol];
+    if (isDestroying(this) || isDestroyed(this)) {
+      return;
+    }
+    if (this.store.getCard(instance.id) !== instance) {
+      // Let go of, or replaced, meanwhile.
+      realmEventsLogger.debug(
+        `${invalidation} is no longer the card the event named; not refreshing it`,
+      );
+      return;
+    }
+    let holders = [...this.#liveCoverage].filter((coverage) =>
+      coverage.holds(instance.id),
+    );
+    let soon = holders.some(
+      (coverage) =>
+        many.has(coverage) && (coverage.refreshesSoon() || coverage.hasten()),
+    );
+    if (!soon) {
+      realmEventsLogger.debug(
+        `${invalidation} is held by a live search that is not about to run; reading it on its own`,
+      );
+      this.#cancelAwaitingSearch(localId);
+      let reloading = this.#eventReloads.get(localId);
+      if (reloading) {
+        reloading.waiting = { invalidation, target };
+      } else {
+        this.#startEventReload(instance, target);
+      }
+      return;
+    }
+    if (this.#awaitingSearch.has(localId)) {
+      return;
+    }
+    realmEventsLogger.debug(
+      `${invalidation} waits for the live search that holds it to bring it`,
+    );
+    let entryToken = waiter.beginAsync(
+      undefined,
+      `wait for a live search to bring ${invalidation}`,
+    );
+    let entry: AwaitingSearch = {
+      invalidation,
+      target,
+      token: entryToken,
+      timer: setTimeout(() => {
+        if (this.#awaitingSearch.get(localId) !== entry) {
+          return;
+        }
+        this.#cancelAwaitingSearch(localId);
+        realmEventsLogger.debug(
+          `no live search brought ${invalidation}; reading it on its own`,
+        );
+        let held = this.peekError(invalidation) ?? this.peek(invalidation);
+        if (held && isCardInstance(held)) {
+          let reloading = this.#eventReloads.get(held[localIdSymbol]);
+          if (reloading) {
+            reloading.waiting = { invalidation, target: entry.target };
+          } else {
+            this.#startEventReload(held, entry.target);
+          }
+        }
+      }, SEARCH_DELIVERY_FALLBACK_MS),
+    };
+    this.#awaitingSearch.set(localId, entry);
+  }
+
+  // A live search has applied an answer. A card waiting on a live search to
+  // bring it that no live search holds any more (it left the results of the
+  // one that held it) is read on its own now rather than when its wait runs
+  // out.
+  liveSearchAnswered() {
+    for (let [localId, entry] of [...this.#awaitingSearch]) {
+      let held = this.peek(entry.invalidation);
+      if (!held || !isCardInstance(held)) {
+        // Let go of meanwhile: nothing to bring up to date.
+        this.#cancelAwaitingSearch(localId);
+        continue;
+      }
+      let heldId = held.id;
+      if ([...this.#liveCoverage].some((coverage) => coverage.holds(heldId))) {
+        continue;
+      }
+      this.#cancelAwaitingSearch(localId);
+      realmEventsLogger.debug(
+        `${entry.invalidation} left the live search that held it; reading it on its own`,
+      );
+      let reloading = this.#eventReloads.get(localId);
+      if (reloading) {
+        reloading.waiting = {
+          invalidation: entry.invalidation,
+          target: entry.target,
+        };
+      } else {
+        this.#startEventReload(held, entry.target);
+      }
+    }
+  }
+
+  #cancelAwaitingSearch(localId: string) {
+    let entry = this.#awaitingSearch.get(localId);
+    if (!entry) {
+      return;
+    }
+    this.#awaitingSearch.delete(localId);
+    clearTimeout(entry.timer);
+    waiter.endAsync(entry.token as Parameters<typeof waiter.endAsync>[0]);
+  }
+
+  #dropAwaitingSearch() {
+    for (let localId of [...this.#awaitingSearch.keys()]) {
+      this.#cancelAwaitingSearch(localId);
+    }
+    this.#searchDocs.clear();
+  }
+
+  // The cards of a search's answer that were waiting for a live search to
+  // bring them, brought up to date from it: each through the reload an index
+  // event starts, with the answer's item as the document that reload would
+  // otherwise read. An item from before the event the card waits for is not
+  // taken. Resolves when those reloads are done, so the search's caller sees
+  // the new values with the answer.
+  async #deliverAwaitedFromSearch(
+    collectionDoc: SearchEntryResults,
+    items: (CardResource<Saved> | FileMetaResource)[],
+  ): Promise<void> {
+    if (this.#awaitingSearch.size === 0) {
+      return;
+    }
+    let included = new Map(
+      (collectionDoc.included ?? []).map((resource) => [
+        `${resource.type}:${resource.id}`,
+        resource,
+      ]),
+    );
+    let reloads = [];
+    for (let item of items) {
+      if (
+        !item.id ||
+        isFileMetaResource(item) ||
+        hasWithheldRelationships(item)
+      ) {
+        continue;
+      }
+      let canonicalId = this.network.virtualNetwork.unresolveURL(item.id);
+      let held = this.peek(canonicalId);
+      if (!held || !isCardInstance(held)) {
+        continue;
+      }
+      let localId = held[localIdSymbol];
+      let entry = this.#awaitingSearch.get(localId);
+      if (!entry) {
+        continue;
+      }
+      let generation = (item.meta as { generation?: unknown } | undefined)
+        ?.generation;
+      if (
+        typeof generation !== 'number' ||
+        generation < (entry.target.generation ?? Infinity)
+      ) {
+        realmEventsLogger.debug(
+          `a live search brought ${entry.invalidation} from generation ${generation}, before the ${entry.target.generation} it waits for`,
+        );
+        continue;
+      }
+      if (this.#eventReloads.has(localId)) {
+        // A read of the card is out already; it answers the event, and the
+        // event that waited behind it.
+        let reloading = this.#eventReloads.get(localId)!;
+        reloading.waiting ??= {
+          invalidation: entry.invalidation,
+          target: entry.target,
+        };
+        this.#cancelAwaitingSearch(localId);
+        continue;
+      }
+      this.#cancelAwaitingSearch(localId);
+      // The resources the item links to, as the card's own read includes
+      // them.
+      let linked = Object.values(item.relationships ?? {}).flatMap((rel) => {
+        let data = (rel as { data?: unknown })?.data;
+        let refs = Array.isArray(data) ? data : data ? [data] : [];
+        return refs.flatMap((ref: { type?: string; id?: string }) => {
+          let found = included.get(`${ref?.type}:${ref?.id}`);
+          return found ? [found] : [];
+        });
+      });
+      this.#searchDocs.set(held.id, {
+        data: { ...item, id: canonicalId },
+        ...(linked.length > 0 ? { included: linked } : {}),
+      } as SingleCardDocument);
+      realmEventsLogger.debug(
+        `${entry.invalidation} brought up to date from a live search's answer`,
+      );
+      reloads.push(this.#startEventReload(held, entry.target));
+    }
+    await Promise.allSettled(reloads);
   }
 
   // The read of a card an index event started has settled: answer the event
@@ -3523,7 +3866,7 @@ export default class StoreService extends Service implements StoreInterface {
               );
               reloading.waiting = { invalidation, target };
             } else {
-              this.#startEventReload(instance, target);
+              this.#reloadOrAwaitSearch(instance, invalidation, target);
             }
             reloadsTriggered++;
           } else {
@@ -3651,6 +3994,14 @@ export default class StoreService extends Service implements StoreInterface {
   // broadcast a failed indexing pass sends, which names the URLs it was handed
   // and carries neither member, so nothing here can suppress the re-read that
   // finds whatever it swapped in.
+  // Whether a derived field of the card is due, as its last read or event
+  // said.
+  #derivedFieldDue(id: string): boolean {
+    return fieldsWith(id, 'derived').some(
+      (field) => annotationsFor(id, field).derived?.pending === true,
+    );
+  }
+
   #indexStateAlreadyHeld(
     event: IncrementalIndexEventContent | RealmWideIncrementalIndexEventContent,
     invalidation: string,
@@ -3661,8 +4012,18 @@ export default class StoreService extends Service implements StoreInterface {
     // as holding it: the fetch is out, and a second one would only land on top
     // of it. See `#reloadTargets`.
     let incoming = this.#reloadTargets.get(instance[localIdSymbol]);
+    // A card read while one of its derived fields was due holds that state
+    // with the generation of its row, and the realm settles the field without
+    // moving the row: the event that says so comes at the same generation. So
+    // the generation the card holds answers an event only when none of its
+    // derived fields was due when it was read.
+    let heldGeneration =
+      typeof held?.generation === 'number' &&
+      !(instance.id && this.#derivedFieldDue(instance.id))
+        ? held.generation
+        : -Infinity;
     let generation = Math.max(
-      typeof held?.generation === 'number' ? held.generation : -Infinity,
+      heldGeneration,
       typeof incoming?.generation === 'number'
         ? incoming.generation
         : -Infinity,
@@ -5857,6 +6218,16 @@ export default class StoreService extends Service implements StoreInterface {
   // Resolves to undefined when a reset supersedes `identityEpoch` before the
   // reload writes anything: the instance no longer belongs to the store's
   // current identity, so it is left as it was.
+  // The document a live search's answer brought for this card, if one is
+  // waiting. See `#deliverAwaitedFromSearch`.
+  #takeSearchDoc(id: string): SingleCardDocument | undefined {
+    let doc = this.#searchDocs.get(id);
+    if (doc) {
+      this.#searchDocs.delete(id);
+    }
+    return doc;
+  }
+
   private async reloadInstance(
     instance: CardDef,
     identityMap: CardStore,
@@ -5873,9 +6244,8 @@ export default class StoreService extends Service implements StoreInterface {
       let pinnedAtRead = this.#pinnedFields(instance);
       // A write this tab made may have brought the card already, read just
       // after the commit the event that started this reload announces.
-      let incomingDoc: SingleCardDocument = (this.cardService.takeWriteDoc(
-        instance.id,
-      ) ??
+      let incomingDoc: SingleCardDocument = (this.#takeSearchDoc(instance.id) ??
+        this.cardService.takeWriteDoc(instance.id) ??
         (await this.cardService.fetchJSON(
           instance.id,
           undefined,

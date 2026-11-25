@@ -50,6 +50,8 @@ import {
 import type { Filter, Query } from '@cardstack/runtime-common/query';
 
 import {
+  LIVE_SEARCH_HASTE_GAP_MS,
+  LIVE_SEARCH_PROMPT_REFRESH_MAX_JITTER_MS,
   LIVE_SEARCH_REFRESH_WINDOW_MS,
   LiveSearchRefreshScheduler,
 } from '../lib/live-search-refresh-scheduler';
@@ -310,6 +312,10 @@ export class SearchResource<
   // When this search last ran early for an event the realm sent at a row
   // commit. See the subscription callback.
   #lastPromptRefreshAt: number | undefined;
+  // While the search is live, the store asks it whether a card an index
+  // event names will come back with this search's next run. See
+  // `StoreService.registerLiveSearch`.
+  #unregisterCoverage: (() => void) | undefined;
   // Decides which realm events are worth a re-run. Anchors are read out of the
   // wire translation of the active query so the anchor rules are the entry
   // grammar's, which is what the server compiles this query against. The
@@ -510,6 +516,8 @@ export class SearchResource<
   constructor(owner: object) {
     super(owner);
     registerDestructor(this, () => {
+      this.#unregisterCoverage?.();
+      this.#unregisterCoverage = undefined;
       this.#refreshScheduler.cancel();
       this.#typeGate.forget();
       for (let instance of this._instances) {
@@ -559,6 +567,39 @@ export class SearchResource<
       `modify: query present; isLive=${isLive}; realms=${realms?.join(',') ?? '(default)'}`,
     );
     this.#isLive = isLive;
+    if (isLive && !this.#unregisterCoverage) {
+      this.#unregisterCoverage = this.runtimeStore.registerLiveSearch?.({
+        holds: (id) => this._instances.some((instance) => instance.id === id),
+        // A run armed to start within the spread a prompt run takes reads the
+        // index after the event that is asking. One still waiting out the
+        // window would answer later than a read of the card does.
+        refreshesSoon: () =>
+          this.#refreshScheduler.dueWithin(
+            LIVE_SEARCH_HASTE_GAP_MS +
+              LIVE_SEARCH_PROMPT_REFRESH_MAX_JITTER_MS +
+              50,
+          ),
+        // The store has many cards this search holds that an event named,
+        // and would otherwise read each on its own: the search runs soon
+        // instead, at most one such run per gap, whether or not the event
+        // armed one.
+        hasten: () => {
+          if (this.#previousQuery === undefined) {
+            return false;
+          }
+          let notBefore =
+            this.#lastPromptRefreshAt === undefined
+              ? 0
+              : this.#lastPromptRefreshAt + LIVE_SEARCH_HASTE_GAP_MS;
+          this.#lastPromptRefreshAt = Math.max(Date.now(), notBefore);
+          this.#refreshScheduler.schedule({ prompt: true, notBefore });
+          return true;
+        },
+      });
+    } else if (!isLive && this.#unregisterCoverage) {
+      this.#unregisterCoverage();
+      this.#unregisterCoverage = undefined;
+    }
     if (isLive) {
       // The client-side filtering step only runs for live searches; load its
       // matcher dependencies eagerly so the first eligible result set can be
@@ -1417,6 +1458,9 @@ export class SearchResource<
             instances as T[],
             dependencyTrackingContext,
           );
+          if (this.#isLive) {
+            this.runtimeStore.liveSearchAnswered?.();
+          }
         } catch (err) {
           if (didCancel(err)) {
             throw err;
