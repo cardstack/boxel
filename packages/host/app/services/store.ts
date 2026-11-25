@@ -367,6 +367,12 @@ const MAX_SHED_RETRY_AFTER_SECONDS = 5;
 // becomes card-reachable by default, and the ones worth guarding are exactly
 // the ones easiest to forget: `searchWithMeta` and `searchEntries` both run a
 // search with none of the card caps applied.
+// A batch writing more cards than this does not ask for its write answer:
+// the realm event stream brings each level of what it moved as it lands,
+// where the answer brings everything once the last level is done, and reading
+// the moved cards for it takes longer the more there are.
+const BATCH_WRITE_ANSWER_LIMIT = 50;
+
 // One card's change in `updateMany`: an instance whose edits not yet saved
 // are the change, or a card's id with the fields that change, in the form a
 // card document carries them.
@@ -1813,122 +1819,143 @@ export default class StoreService extends Service implements StoreInterface {
     let result = await this.withMutationLocks(
       targets.map(({ instance }) => instance[localIdSymbol]),
       async () => {
-        // The change goes into the instances first, so the cards show it while
-        // the request is out. What each changed field held is kept to put back.
-        // All at once: each card read in on its own turn would have the page
-        // render again between cards, which for a batch of 80 cost seconds.
-        await Promise.all(
-          targets.map(async (target) => {
-            let { instance, patch, fields } = target;
-            if (patch) {
-              let editsBefore = new Map(this.#localEdits.get(instance) ?? []);
-              let adoptsFrom = patch.relationships
-                ? undefined
-                : identifyCard(instance.constructor as typeof BaseDef);
-              if (adoptsFrom) {
-                // Only the fields the update names are read into the card,
-                // and what they held is kept as it is, to put back.
-                target.adoptsFrom = adoptsFrom;
-                target.restoreValues = Object.fromEntries(
-                  [...fields].map((field) => [field, (instance as any)[field]]),
-                );
-                // Read in quietly: the batch is the save, and its fields'
-                // edits are recorded below.
-                this.#quiet.add(instance);
-                try {
-                  await api.updateFromSerialized(
-                    instance,
-                    {
-                      data: {
-                        type: 'card',
-                        attributes: patch.attributes ?? {},
-                        meta: { adoptsFrom },
-                      },
-                    } as LooseSingleCardDocument,
-                    this.store,
-                  );
-                } finally {
-                  this.#quiet.delete(instance);
-                }
-              } else {
-                await this.#applyPatch(instance, patch, (before) => {
-                  target.restore = restorePatch(before, fields, patch);
-                  target.adoptsFrom = before.meta.adoptsFrom;
-                });
-              }
-              // Reading the change in records every field it set as an edit and
-              // schedules a save; the edits are the batch's fields and the ones
-              // there were before, and the batch is the save.
-              let seq = ++this.#localEditSeq;
-              this.#localEdits.set(
-                instance,
-                new Map([
-                  ...editsBefore,
-                  ...[...fields].map((f) => [f, seq] as const),
-                ]),
-              );
-            }
-            // A save waiting for typing to pause that would send nothing but what
-            // the batch sends is dropped: the batch is that save.
-            this.#dropPendingSaveWithin(instance, fields);
-          }),
-        );
-        try {
-          let updateOperations: AtomicOperation[] = [];
-          for (let target of targets) {
-            target.sentSeq = this.#localEditSeq;
-            if (target.patch && target.adoptsFrom) {
-              // The fields as the update gives them, which is the form a
-              // card document carries them in.
-              updateOperations.push({
-                op: 'update' as const,
-                href: `${cardURL(target.instance.id!)}.json`,
-                data: {
-                  type: 'card',
-                  ...target.patch,
-                  meta: { adoptsFrom: target.adoptsFrom },
-                } as LooseCardResource,
-              });
-              continue;
-            }
-            let doc = await this.cardService.serializeCard(target.instance, {
-              useAbsoluteURL: true,
-              omitQueryFields: true,
-            });
-            this.#leaveDerivedFieldsOut(doc);
-            let named = target.fields.size > 0 ? target.fields : undefined;
+        // The update operations come from what each update says, so the
+        // request does not wait for the change to go into the cards.
+        let updateOperations: AtomicOperation[] = [];
+        for (let target of targets) {
+          let adoptsFrom = target.patch
+            ? identifyCard(target.instance.constructor as typeof BaseDef)
+            : undefined;
+          if (target.patch && adoptsFrom) {
+            target.adoptsFrom = adoptsFrom;
+            // The fields as the update gives them, which is the form a card
+            // document carries them in.
             updateOperations.push({
               op: 'update' as const,
               href: `${cardURL(target.instance.id!)}.json`,
               data: {
                 type: 'card',
-                ...fieldsOf(doc.data, named),
-                meta: {
-                  adoptsFrom: doc.data.meta.adoptsFrom,
-                  ...fieldMetaOf(doc.data.meta, named),
-                },
+                ...target.patch,
+                meta: { adoptsFrom },
               } as LooseCardResource,
             });
+            continue;
           }
-          let answer = await this.cardService.executeAtomicOperations(
-            [
-              ...addOperations,
-              ...updateOperations,
-              ...removals.map((id) => ({
-                op: 'remove' as const,
-                href: id.endsWith('.json') ? id : `${id}.json`,
-              })),
-            ],
-            new URL(realmHref),
-            {
-              clientRequestId,
-              waitForIndex: !opts?.skipIndexWait,
-              mergeUpdates: true,
-            },
+          target.sentSeq = this.#localEditSeq;
+          let doc = await this.cardService.serializeCard(target.instance, {
+            useAbsoluteURL: true,
+            omitQueryFields: true,
+          });
+          this.#leaveDerivedFieldsOut(doc);
+          let named = target.fields.size > 0 ? target.fields : undefined;
+          updateOperations.push({
+            op: 'update' as const,
+            href: `${cardURL(target.instance.id!)}.json`,
+            data: {
+              type: 'card',
+              ...fieldsOf(doc.data, named),
+              meta: {
+                adoptsFrom: doc.data.meta.adoptsFrom,
+                ...fieldMetaOf(doc.data.meta, named),
+              },
+            } as LooseCardResource,
+          });
+        }
+        let operations: AtomicOperation[] = [
+          ...addOperations,
+          ...updateOperations,
+          ...removals.map((id) => ({
+            op: 'remove' as const,
+            href: id.endsWith('.json') ? id : `${id}.json`,
+          })),
+        ];
+        let sent = this.cardService.executeAtomicOperations(
+          operations,
+          new URL(realmHref),
+          {
+            clientRequestId,
+            waitForIndex: !opts?.skipIndexWait,
+            mergeUpdates: true,
+            // A large batch takes the realm event stream, which brings each
+            // level of what it moved as it lands, where the writer's answer
+            // brings them all at the end.
+            followWriteEvents: operations.length <= BATCH_WRITE_ANSWER_LIMIT,
+          },
+        );
+        sent.catch(() => undefined);
+        // The request is on its way, and the change goes into the cards on
+        // the next turn, long before the realm can answer: changing them
+        // first would hold the request back by as long as that takes.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        let applied = (async () => {
+          await Promise.all(
+            targets.map(async (target) => {
+              let { instance, patch, fields } = target;
+              if (patch) {
+                let editsBefore = new Map(this.#localEdits.get(instance) ?? []);
+                let adoptsFrom = patch.relationships
+                  ? undefined
+                  : identifyCard(instance.constructor as typeof BaseDef);
+                if (adoptsFrom) {
+                  // Only the fields the update names are read into the card,
+                  // and what they held is kept as it is, to put back.
+                  target.adoptsFrom = adoptsFrom;
+                  target.restoreValues = Object.fromEntries(
+                    [...fields].map((field) => [
+                      field,
+                      (instance as any)[field],
+                    ]),
+                  );
+                  // Read in quietly: the batch is the save, and its fields'
+                  // edits are recorded below.
+                  this.#quiet.add(instance);
+                  try {
+                    await api.updateFromSerialized(
+                      instance,
+                      {
+                        data: {
+                          type: 'card',
+                          attributes: patch.attributes ?? {},
+                          meta: { adoptsFrom },
+                        },
+                      } as LooseSingleCardDocument,
+                      this.store,
+                    );
+                  } finally {
+                    this.#quiet.delete(instance);
+                  }
+                } else {
+                  await this.#applyPatch(instance, patch, (before) => {
+                    target.restore = restorePatch(before, fields, patch);
+                    target.adoptsFrom = before.meta.adoptsFrom;
+                  });
+                }
+                // Reading the change in records every field it set as an edit and
+                // schedules a save; the edits are the batch's fields and the ones
+                // there were before, and the batch is the save.
+                let seq = ++this.#localEditSeq;
+                target.sentSeq = seq;
+                this.#localEdits.set(
+                  instance,
+                  new Map([
+                    ...editsBefore,
+                    ...[...fields].map((f) => [f, seq] as const),
+                  ]),
+                );
+              }
+              // A save waiting for typing to pause that would send nothing but what
+              // the batch sends is dropped: the batch is that save.
+              this.#dropPendingSaveWithin(instance, fields);
+            }),
           );
+        })();
+        try {
+          let answer = await sent;
+          await applied;
           this.#atomicResultIds(answer, 'write');
           return answer;
         } catch (error) {
+          await applied.catch(() => undefined);
           await this.#putBack(targets);
           throw error;
         }

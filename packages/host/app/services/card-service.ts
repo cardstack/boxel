@@ -374,10 +374,13 @@ export default class CardService extends Service {
   private async sendWrite(
     url: string | URL,
     init: RequestInit,
+    opts?: { followWriteEvents?: boolean },
   ): Promise<Response> {
     let response = await this.network.authedFetch(url, init);
     if (response.status !== 409) {
-      this.#followWriteEvents(response);
+      if (opts?.followWriteEvents !== false) {
+        this.#followWriteEvents(response);
+      }
       return response;
     }
     let audit = policyShareAuditFromErrorBody(
@@ -637,6 +640,9 @@ export default class CardService extends Service {
       // the card's, and the others are kept. Without this an `update`
       // replaces the card's document.
       mergeUpdates?: boolean;
+      // False for a write whose writer takes its events from the realm event
+      // stream only, though the realm offers an answer for it.
+      followWriteEvents?: boolean;
     },
   ) {
     let realmURL = this.toURL(realm);
@@ -674,6 +680,7 @@ export default class CardService extends Service {
         },
         body: JSON.stringify(doc),
       },
+      { followWriteEvents: opts?.followWriteEvents },
     );
     return response.json();
   }

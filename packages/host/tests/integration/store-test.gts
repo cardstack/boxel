@@ -2012,11 +2012,13 @@ module('Integration | Store', function (hooks) {
       name: string;
     };
     let held = new Deferred<void>();
-    let seenWhileOut: string[] = [];
-    let requests = interceptFetches(async (url) => {
+    let answered = false;
+    let requests = interceptFetches(async (url, _init, send) => {
       if (url.includes('/_atomic')) {
-        seenWhileOut = [hassan.name, jade.name];
         await held.promise;
+        let response = await send();
+        answered = true;
+        return response;
       }
       return undefined;
     });
@@ -2029,8 +2031,12 @@ module('Integration | Store', function (hooks) {
         { skipIndexWait: true },
       );
       await waitUntil(() => requests.atomic().length === 1);
+      await waitUntil(
+        () => hassan.name === 'Hassan Again' && jade.name === 'Jade Again',
+      );
+      assert.false(answered, 'the request is still out');
       assert.deepEqual(
-        seenWhileOut,
+        [hassan.name, jade.name],
         ['Hassan Again', 'Jade Again'],
         'the instances hold the change while the request is out',
       );
@@ -2283,6 +2289,46 @@ module('Integration | Store', function (hooks) {
       assert.strictEqual(reads.count, 0, 'that card is not read on its own');
     } finally {
       reads.stop();
+      requests.restore();
+    }
+  });
+
+  test('a batch of more than 50 cards takes its events from the realm event stream, not the write answer', async function (assert) {
+    let answerAt = `${testRealmURL}_lattice-write?request=large`;
+    let asked = 0;
+    let requests = interceptFetches(async (url, _init, send) => {
+      if (url.includes('/_atomic')) {
+        let response = await send();
+        let headers = new Headers(response.headers);
+        headers.set('X-Boxel-Derived-Write', answerAt);
+        return new Response(await response.text(), {
+          status: response.status,
+          headers,
+        });
+      }
+      if (url === answerAt) {
+        asked++;
+      }
+      return undefined;
+    });
+    try {
+      await storeService.addMany(
+        Array.from({ length: 51 }, (_, i) => ({
+          data: {
+            id: `${testRealmURL}Person/many-${i}`,
+            type: 'card',
+            attributes: { name: `Many ${i}` },
+            meta: {
+              adoptsFrom: { module: testRRI('person'), name: 'Person' },
+            },
+          },
+        })),
+        { realm: testRealmURL, skipIndexWait: true },
+      );
+      await settled();
+      assert.strictEqual(requests.atomic().length, 1, 'one request is sent');
+      assert.strictEqual(asked, 0, 'the write answer is not asked for');
+    } finally {
       requests.restore();
     }
   });
