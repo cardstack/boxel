@@ -1614,7 +1614,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     let at = response.headers.get('X-Boxel-Derived-Write');
     assert.strictEqual(
       at,
-      `${stack.realmURL}_lattice-write?request=${encodeURIComponent('instance:follow-up-test')}`,
+      `${stack.realmURL}_derived-write?request=${encodeURIComponent('instance:follow-up-test')}`,
       'the write says where to ask',
     );
     // Asked before Lattice has settled: the answer waits for the write's

@@ -2233,7 +2233,7 @@ module('Integration | Store', function (hooks) {
       await getService('card-service').fetchJSON(boris),
     ) as any;
     borisDoc.data.attributes.name = 'Boris Moved By The Batch';
-    let answerAt = `${testRealmURL}_lattice-write?request=test`;
+    let answerAt = `${testRealmURL}_derived-write?request=test`;
     let asked = 0;
     let requests = interceptFetches(async (url, _init, send) => {
       if (url.includes('/_atomic')) {
@@ -2299,7 +2299,7 @@ module('Integration | Store', function (hooks) {
     storeService.addReference(id);
     await storeService.flush();
     let instance = storeService.peek(id) as CardDef & { name: string };
-    let answerAt = `${testRealmURL}_lattice-write?request=typing`;
+    let answerAt = `${testRealmURL}_derived-write?request=typing`;
     let releaseAnswer!: () => void;
     let answerHeld = new Promise<void>((resolve) => (releaseAnswer = resolve));
     // What the answer to the first save carries: the card as it was read just
@@ -2412,7 +2412,7 @@ module('Integration | Store', function (hooks) {
   });
 
   test('a batch of more than 50 cards takes its events from the realm event stream, not the write answer', async function (assert) {
-    let answerAt = `${testRealmURL}_lattice-write?request=large`;
+    let answerAt = `${testRealmURL}_derived-write?request=large`;
     let asked = 0;
     let requests = interceptFetches(async (url, _init, send) => {
       if (url.includes('/_atomic')) {

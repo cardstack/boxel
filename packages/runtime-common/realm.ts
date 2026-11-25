@@ -4086,7 +4086,7 @@ export class Realm {
         ACL_ONLY,
       )
       .get(
-        '/_lattice-write',
+        '/_derived-write',
         SupportedMimeType.JSONAPI,
         this.latticeWriteEvents.bind(this),
         ACL_ONLY,
@@ -10233,7 +10233,7 @@ export class Realm {
       try {
         response.headers.set(
           WRITE_EVENTS_HEADER,
-          `${this.url}_lattice-write?request=${encodeURIComponent(requestId)}`,
+          `${this.url}_derived-write?request=${encodeURIComponent(requestId)}`,
         );
       } catch {
         // A response whose headers cannot change goes without it, and its

@@ -418,8 +418,8 @@ export default class CardService extends Service {
     }
     let answered = new Deferred<void>();
     // The realm's own events for it wait for the answer: it is
-    // `<realm>_lattice-write?...`.
-    let realmURL = at.slice(0, at.indexOf('_lattice-write'));
+    // `<realm>_derived-write?...`.
+    let realmURL = at.slice(0, at.indexOf('_derived-write'));
     if (realmURL) {
       this.messageService.holdRowCommits(realmURL, answered.promise);
     }
