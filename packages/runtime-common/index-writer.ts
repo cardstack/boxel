@@ -80,6 +80,7 @@ import {
   removeTombstonedOwners,
 } from './lattice/watches.ts';
 import { sourceWithFilledValues } from './lattice/render-source.ts';
+import { pause, pausing, validationRounds } from './lattice/jitter.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
@@ -737,6 +738,10 @@ interface PeerConflicts {
   // Peer-committed URLs outside this pass that only link one of its URLs,
   // which the pass adds as render-only dependents.
   renderOnly: string[];
+  // Of this pass's URLs, the ones a peer committed itself (not only a
+  // dependency of), so the live row was written after this pass read the
+  // card. Empty when a peer lists no URLs.
+  peerCommitted: string[];
 }
 
 // What a commit's validation did, reported on `BatchDoneResult` once a check
@@ -955,6 +960,9 @@ export class Batch {
   // of the round in progress. Stamped as `diagnostics.validationRound` on
   // every row the round writes.
   #validationRound = 0;
+  // URLs a commit that ran out of validation rounds leaves at their live row
+  // instead of promoting what this pass staged (see `commitAttempt`).
+  #keptLive = new Set<string>();
   // Allocated inside the swap's transaction, while the commit lock is held, so
   // generations follow commit order. Set on every attempt of the transaction;
   // `#committedGeneration` is set only once one of them has committed.
@@ -2793,6 +2801,15 @@ export class Batch {
     let commit: { swapAttempts: number; swapRetryMs: number } | undefined;
     while (!commit) {
       try {
+        // A test can hold a pass here, or the process can be made to wait a
+        // random moment, so that peer commits land between its tries. Off,
+        // this costs nothing.
+        if (validation && pausing()) {
+          await pause('index.commit', {
+            urls: [...this.#invalidations],
+            round: this.#validationRound,
+          });
+        }
         let stagedDeps = validation
           ? await this.#stagedDepsWhenPeersCommitted()
           : undefined;
@@ -2866,6 +2883,7 @@ export class Batch {
       onLockHeld(await this.allocateCommitGeneration());
       let observedGeneration = this.commitGeneration - 1;
       let leftStale: string[] | undefined;
+      this.#keptLive = new Set();
       if (validation && observedGeneration > this.#validatedGeneration) {
         let checkStart = Date.now();
         let conflicts = await this.#findPeerConflicts(
@@ -2879,7 +2897,12 @@ export class Batch {
           conflicts.extend.length > 0 ||
           conflicts.renderOnly.length > 0
         ) {
-          if (this.#validationRound < COMMIT_VALIDATION_MAX_ROUNDS) {
+          // A hunt for stale commits can ask for fewer rounds (see
+          // `validationRounds` in lattice/jitter.ts).
+          if (
+            this.#validationRound <
+            (validationRounds ?? COMMIT_VALIDATION_MAX_ROUNDS)
+          ) {
             throw new PeerCommitConflict(conflicts);
           }
           // Out of rounds, a render-only dependent is still stamped by this
@@ -2895,6 +2918,24 @@ export class Batch {
               ...conflicts.renderOnly,
             ]),
           ].sort();
+          // In a realm with derived fields, a card a peer committed since
+          // this pass read it keeps its live row: that row was written
+          // later, often by a write's row patch that Lattice has already
+          // refreshed the fields that read it from, and promoting the older
+          // one would put back what the patch replaced. The follow-up job
+          // indexes it again either way.
+          if (
+            conflicts.peerCommitted.length > 0 &&
+            this.#dbAdapter.kind === 'pg' &&
+            (await realmFillsValues(
+              async (expression) =>
+                (await this.#query(expression)) as Record<string, unknown>[],
+              this.realmURL.href,
+              this.#stagingId,
+            ))
+          ) {
+            this.#keptLive = new Set(conflicts.peerCommitted);
+          }
         }
       }
       if (observedGeneration > this.#baseGeneration) {
@@ -3022,6 +3063,9 @@ export class Batch {
       revisit: [...revisit].sort(),
       extend: [...extend].sort(),
       renderOnly: [...renderOnly].sort(),
+      peerCommitted: everyURL
+        ? []
+        : ours.filter((url) => peerURLs.has(url)).sort(),
     };
   }
 
@@ -4421,7 +4465,7 @@ export class Batch {
           ['realm_url =', param(this.realmURL.href)],
           ['staging_id =', param(this.#stagingId)],
           any([['is_deleted = false'], ['is_deleted IS NULL']]),
-          this.#urlIn('url', [...this.#invalidations]),
+          this.#urlIn('url', this.#promotedURLs()),
         ]),
         'ON CONFLICT ON CONSTRAINT boxel_index_pkey DO UPDATE SET',
         ...separatedByCommas(names.map((name) => [`${name}=EXCLUDED.${name}`])),
@@ -4430,6 +4474,7 @@ export class Batch {
         table: 'boxel_index',
         tombstoneColumns: INDEX_TOMBSTONE_COLUMNS,
         restamp: true,
+        urls: this.#promotedURLs(),
       });
 
       // Publish this pass's `prerendered_html_pending` rows, UNLESS this is a
@@ -4448,6 +4493,12 @@ export class Batch {
     }
 
     await this.stampRenderOnlyEntries();
+  }
+
+  // The URLs whose staged index rows this commit promotes: every URL of the
+  // pass but the ones it leaves at their live row.
+  #promotedURLs(): string[] {
+    return [...this.#invalidations].filter((url) => !this.#keptLive.has(url));
   }
 
   // The swap's SELECT list: every column as staged, except `generation`,
@@ -4742,6 +4793,9 @@ export class Batch {
     tombstoneColumns: string[];
     restamp: boolean;
     monotonicGuard?: boolean;
+    // The URLs whose staged tombstones apply. Every URL of the pass when not
+    // given.
+    urls?: string[];
   }): Promise<void> {
     let assignments = args.tombstoneColumns.map((column) =>
       column === 'generation' && args.restamp
@@ -4761,7 +4815,7 @@ export class Batch {
         ['p.realm_url =', param(this.realmURL.href)],
         ['p.staging_id =', param(this.#stagingId)],
         ['p.is_deleted = TRUE'],
-        this.#urlIn('p.url', [...this.#invalidations]),
+        this.#urlIn('p.url', args.urls ?? [...this.#invalidations]),
         ['t.realm_url = p.realm_url'],
         ['t.url = p.url'],
         ['t.type = p.type'],

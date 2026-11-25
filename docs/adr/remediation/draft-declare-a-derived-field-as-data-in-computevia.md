@@ -82,3 +82,32 @@ spelling that says "lattice":
 - The daily sweep makes a field due when the day it was computed for has
   passed. A clock set back leaves values computed for a later day standing
   until that day passes.
+
+`packages/runtime-common/lattice/follow-up.ts`, `onFollowUp` in
+`packages/runtime-common/realm-index-updater.ts`, and `commitAttempt` in
+`packages/runtime-common/index-writer.ts`:
+
+- A pass whose validation rounds run out keeps the live row of a card a peer
+  committed since the pass read it, in a realm with derived fields. When the
+  peer commits list no URLs (a full-realm pass), it cannot tell which, and
+  promotes its rows as before; and when the peer was another pass that read
+  the card before this one did, the row kept is the older of the two. Either
+  way the fields that read the row are made due when the commit's landing
+  is told, a moment after it lands, and again when the follow-up job that
+  puts the row right lands, so they end right; but until the first they are
+  not due though the row moved, and between the two they hold a value
+  computed from the older row. The staged row records
+  no content hash to tell which is newer: its `source_content_hash` is what
+  the render reported, and a render in a realm with derived fields is handed
+  a document with the kept values in it.
+- Only the process that waited for the stale pass waits for its follow-up. If
+  that process stops first, the follow-up's rows are taken up at the realm's
+  next start, which reconciles every rule, and not before. A queue without
+  `waitFor` (anything but Postgres) waits for none.
+
+`packages/runtime-common/lattice/refresh.ts` (`#owe`):
+
+- A change whose mark fails is kept in memory and matched again by the next
+  step, or by a retry that waits up to 30 seconds between tries and never
+  stops while the failure lasts. A process that stops while holding one leaves
+  it to the realm's next start.

@@ -22,7 +22,11 @@ export type Run = (
 export function runOn(dbAdapter: DBAdapter): Run {
   return async (expression) => {
     if (pausing()) {
-      await pause('db.statement');
+      await pause('db.statement', {
+        statement: expression
+          .filter((part) => typeof part === 'string')
+          .join(' '),
+      });
     }
     return (await query(dbAdapter, expression)) as Record<string, unknown>[];
   };

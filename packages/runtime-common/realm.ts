@@ -677,6 +677,7 @@ import {
   type FieldStates,
 } from './lattice/field-state.ts';
 import { realmStatusDocument } from './lattice/status.ts';
+import { followUpLandings } from './lattice/follow-up.ts';
 import { profileAdd, profiling } from './lattice/profile.ts';
 import { levelDefinitionLookup } from './lattice/search-definitions.ts';
 import { IndexWriter } from './index-writer.ts';
@@ -4005,6 +4006,8 @@ export class Realm {
           ? { urls: pass.urls, ...(pass.types ? { types: pass.types } : {}) }
           : undefined,
       );
+    this.#realmIndexUpdater.onFollowUp = (jobId) =>
+      this.#latticeFollowUp(jobId);
     this.#realmIndexQueryEngine = new RealmIndexQueryEngine({
       realm: this,
       dbAdapter,
@@ -23121,6 +23124,25 @@ export class Realm {
     })().catch((error: unknown) =>
       this.#log.error(
         `Lattice could not take up an index pass of ${this.url}: ${stringifyErrorForLog(error)}`,
+      ),
+    );
+    this.#latticeLandings.add(landing);
+    void landing.finally(() => this.#latticeLandings.delete(landing));
+  }
+
+  // Waits for the follow-up job of a pass whose validation rounds ran out,
+  // which nothing else waits for, and tells Lattice of its landing as of any
+  // pass no write announced (see `lattice/follow-up.ts`).
+  #latticeFollowUp(jobId: number): void {
+    let landing = (async () => {
+      if (await this.latticeEnabled()) {
+        await followUpLandings(this.#queue, jobId, (scope) =>
+          this.#latticeIndexLanded(scope),
+        );
+      }
+    })().catch((error: unknown) =>
+      this.#log.error(
+        `Lattice could not take up follow-up job ${jobId} of ${this.url}: ${stringifyErrorForLog(error)}`,
       ),
     );
     this.#latticeLandings.add(landing);

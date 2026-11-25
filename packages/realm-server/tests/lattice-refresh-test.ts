@@ -24,6 +24,7 @@ import {
   type ChangeFact,
 } from '@cardstack/runtime-common/lattice/match';
 import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
+import { setPauseHook } from '@cardstack/runtime-common/lattice/jitter';
 import { param } from '@cardstack/runtime-common/expression';
 import {
   markKeys,
@@ -3045,6 +3046,191 @@ async function stamp(stack: Stack, id: string, name: string): Promise<number> {
 // stopping would, and another takes over. What the first one held in memory
 // (changes waiting for an index pass, a period's timer) is found again from
 // the watch rows and the index.
+// An index pass that peers keep making stale runs out of validation rounds
+// and commits the rows it has anyway, with a follow-up job to re-index what
+// was left. One of those rows can be older than the row a later write's
+// patch put in: committed, a refresh read the older row and stored a value
+// from it, and the follow-up that put the row right was told to nobody, so
+// the value stayed wrong. Now such a commit keeps the newer live row, and
+// the follow-up's landing makes due the fields that read what it indexed.
+module(`${basename(import.meta.filename)} a stale commit`, function (hooks) {
+  let runner = transforms({ explode: false });
+  let realmURL = 'http://127.0.0.1:4461/refresh-stale/';
+  let stack = setupStack(hooks, realmURL, true, {
+    ...world(realmURL),
+    transforms: runner,
+  });
+
+  test('a pass out of validation rounds keeps the row a later patch put in, and its follow-up makes due the fields that read what it indexed', async function (assert) {
+    await open(stack);
+    await allCurrent(stack, runner, assert, 'to begin with');
+    let target = `${realmURL}Player/7.json`;
+    let points = async () => (await row(stack, 'Player/7')).search_doc.points;
+    let active = async () =>
+      (await watch(stack, 'Team/b', 'activePoints')).value as number;
+    let [{ last }] = (await stack.dbAdapter.execute(
+      `SELECT COALESCE(max(id), 0)::int AS last FROM jobs`,
+    )) as { last: number }[];
+
+    // The first write's pass of Player/7 is held before each try of its
+    // commit: its first, and the one after each of its validation rounds.
+    let gates = [0, 1, 2, 3].map(() => {
+      let open!: () => void;
+      let arrive!: () => void;
+      return {
+        used: false,
+        opened: new Promise<void>((resolve) => (open = resolve)),
+        reached: new Promise<void>((resolve) => (arrive = resolve)),
+        open: () => open(),
+        arrive: () => arrive(),
+      };
+    });
+    let restore = setPauseHook(async (point, info) => {
+      if (point !== 'index.commit' || !info.urls?.includes(target)) {
+        return;
+      }
+      let gate = gates[info.round ?? 0];
+      if (!gate || gate.used) {
+        return;
+      }
+      gate.used = true;
+      gate.arrive();
+      await gate.opened;
+    });
+    let write = (n: number) =>
+      save(
+        stack,
+        'Player/7',
+        { attributes: { points: n } },
+        { type: 'Player' },
+      );
+    try {
+      await write(100);
+      await bounded(gates[0].reached, 'the pass to read Player/7 at 100');
+      // Before each try another write to the card is patched in and its
+      // owners refreshed, so the try finds the pass stale. The third round
+      // reads the card at 400, and the write after it puts in 500.
+      for (let round = 0; round < 4; round++) {
+        await write(200 + 100 * round);
+        await settle(stack);
+        assert.strictEqual(await points(), 200 + 100 * round);
+        if (round === 3) {
+          // The passes queued behind this one, and its follow-up, are held,
+          // so the stale row stays in the index until the test lets them go.
+          shut(stack);
+        }
+        gates[round].open();
+        if (round < 3) {
+          await bounded(gates[round + 1].reached, `round ${round + 1}`);
+        }
+      }
+      assert.strictEqual(await active(), 500 + 8 + 9 + 10 + 11);
+
+      // Out of rounds, the pass commits with a follow-up job for Player/7,
+      // and leaves the card at the row the last write's patch put in rather
+      // than put back the 400 its last round read.
+      let followUp: { id: number } | undefined;
+      await until('the pass to commit', async () => {
+        [followUp] = (await stack.dbAdapter.execute(
+          `SELECT id::int AS id FROM jobs
+            WHERE id > $1 AND job_type = 'incremental-index'
+              AND args -> 'coalescedCallers' = '[]'::jsonb`,
+          { bind: [last] },
+        )) as { id: number }[];
+        return followUp !== undefined;
+      });
+      assert.strictEqual(await points(), 500, 'the newer row is kept');
+
+      // Another player of team b scores, so the team's fields are refreshed
+      // against the index as it now stands.
+      await save(
+        stack,
+        'Player/8',
+        { attributes: { points: 80 } },
+        { type: 'Player' },
+      );
+      // Not `settle`: that waits for the follow-up, which is held.
+      await until(
+        'the team to be refreshed',
+        async () => (await active()) === 500 + 80 + 9 + 10 + 11,
+      );
+
+      // Player/7 changes on disk with no write through the realm, so only
+      // the held passes read it: the follow-up, which no write announces,
+      // and the writes' own pass, which Lattice is not told of because their
+      // patches already were.
+      cardOnDisk(stack, 'Player/7.json', 'Player', {
+        name: 'Player 7',
+        team: 'b',
+        points: 700,
+        active: true,
+      });
+      stack.realm.invalidateCache('Player/7.json');
+      await open(stack);
+      await until('the follow-up job to finish', async () => {
+        let [job] = (await stack.dbAdapter.execute(
+          `SELECT status FROM jobs WHERE id = $1`,
+          { bind: [followUp!.id] },
+        )) as { status: string }[];
+        return job?.status !== 'unfulfilled';
+      });
+      await open(stack);
+      assert.strictEqual(await points(), 700, 'the follow-up indexed the card');
+      assert.strictEqual(
+        await active(),
+        700 + 80 + 9 + 10 + 11,
+        'the fields that read it follow the follow-up',
+      );
+      await allCurrent(stack, runner, assert, 'at the end');
+    } finally {
+      restore();
+      for (let gate of gates) {
+        gate.open();
+      }
+      await open(stack);
+    }
+  });
+
+  // A mark is one statement. One that fails for a reason other than a
+  // deadlock, which the statement retries itself, used to end the step that
+  // took the change, and nothing marked the fields later.
+  test('a change whose mark fails is matched again, and the fields that read it are right', async function (assert) {
+    await open(stack);
+    await allCurrent(stack, runner, assert, 'to begin with');
+    let failures = 0;
+    let restore = setPauseHook((point, info) => {
+      if (
+        point === 'db.statement' &&
+        failures === 0 &&
+        info.statement?.includes('UPDATE lattice_watches w SET')
+      ) {
+        failures++;
+        throw new Error('the connection was lost');
+      }
+    });
+    try {
+      await save(
+        stack,
+        'Player/9',
+        { attributes: { points: 900 } },
+        { type: 'Player' },
+      );
+      await until('the change to be matched again', async () => {
+        await settle(stack);
+        return (
+          (await watch(stack, 'Team/b', 'activePoints')).value ===
+          (await expected(stack, runner, 'Team/b', 'activePoints'))
+        );
+      });
+    } finally {
+      restore();
+    }
+    assert.strictEqual(failures, 1, 'a mark failed');
+    assert.strictEqual(stack.realm.lattice.refresher!.owed, 0, 'none is owed');
+    await allCurrent(stack, runner, assert, 'at the end');
+  });
+});
+
 module(`${basename(import.meta.filename)} a restart`, function (hooks) {
   let runner = transforms({ explode: false });
   let stack = setupStack(

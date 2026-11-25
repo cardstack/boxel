@@ -141,6 +141,14 @@ export interface QueuePublisher {
   publish: <TResult = PgPrimitive>(
     args: QueuePublishArgs<TResult>,
   ) => Promise<Job<TResult>>;
+  // Resolves with the result of a job this publisher did not publish, such as
+  // one a commit enqueued in its own transaction, once the job has finished,
+  // and rejects when it failed. A queue that cannot be waited on this way
+  // leaves it out.
+  waitFor?: <TResult = PgPrimitive>(
+    jobId: number,
+    mapResult?: QueueResultMapper<TResult>,
+  ) => Promise<TResult>;
   destroy: () => Promise<void>;
 }
 

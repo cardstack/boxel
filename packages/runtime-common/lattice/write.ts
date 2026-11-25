@@ -1236,8 +1236,11 @@ export class Lattice {
         // Nothing can be said for the rows, so the write's reads wait for
         // its pass. A second call after the patch said its piece is ignored.
         patched?.(false);
+        // This can come before the patch committed or after it. A change the
+        // refresher could not match is kept for its next step and does not
+        // come here.
         this.#host.logError(
-          `Lattice could not patch the index rows of ${cards.map((c) => c.url).join(', ')} in ${this.#host.realmURL}; their index pass will build them`,
+          `Lattice could not finish handling the write of ${cards.map((c) => c.url).join(', ')} in ${this.#host.realmURL}; their index pass builds any row it did not patch`,
           error,
         );
         return undefined;
@@ -1945,13 +1948,18 @@ export class Lattice {
       await pause('write.patched', { urls: cards.map((card) => card.url) });
     }
     let handed = performance.now();
-    await this.refresher!.changed(
-      facts,
-      cards.filter((card) => card.kind === 'delete').map((card) => card.url),
-      write?.followUp ? this.#writeRecords.get(write.followUp) : undefined,
-    );
+    try {
+      await this.refresher!.changed(
+        facts,
+        cards.filter((card) => card.kind === 'delete').map((card) => card.url),
+        write?.followUp ? this.#writeRecords.get(write.followUp) : undefined,
+      );
+    } finally {
+      // Whatever became of the refreshes, the changes held for the pass are
+      // still matched when it lands.
+      this.#park(parked, indexed);
+    }
     profileMark('write.refreshed', { ms: since(handed) });
-    this.#park(parked, indexed);
     return outcome;
   }
 }

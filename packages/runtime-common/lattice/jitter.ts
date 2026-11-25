@@ -4,13 +4,18 @@
 // purpose rather than by luck.
 //
 // Off unless a test sets a hook, or the process is started with
-// LATTICE_JITTER_MS set to the longest wait, in milliseconds. With nothing
-// set, `pause` resolves at once and costs nothing else.
+// LATTICE_JITTER_MS set to the longest wait, in milliseconds
+// (LATTICE_COMMIT_JITTER_MS, given, for the wait before an index pass's
+// commit). With nothing set, `pause` resolves at once and costs nothing else.
 
 const env = (globalThis as { process?: { env?: Record<string, unknown> } })
   .process?.env;
 
 const jitterMs = Number(env?.LATTICE_JITTER_MS ?? 0) || 0;
+// The longest wait before an index pass tries its commit, when it should
+// differ from the others: a longer one lets more writes land between a
+// pass's validation rounds, so passes run out of rounds and commit stale.
+const commitJitterMs = Number(env?.LATTICE_COMMIT_JITTER_MS ?? 0) || jitterMs;
 
 export type PausePoint =
   // A refresh has read the due watches, and not yet the realm's generation.
@@ -29,7 +34,10 @@ export type PausePoint =
   // to a refresher.
   | 'write.patched'
   // A statement on the watch table or the index is about to run.
-  | 'db.statement';
+  | 'db.statement'
+  // An index pass is about to try its commit: the first try, or the one
+  // after a validation round re-visited what a peer's commit made stale.
+  | 'index.commit';
 
 export interface PauseInfo {
   // The refresher pausing, for a hook that holds one of two back.
@@ -37,6 +45,10 @@ export interface PauseInfo {
   ownerUrl?: string;
   field?: string;
   urls?: string[];
+  // For `index.commit`, the validation rounds the pass has run so far.
+  round?: number;
+  // For `db.statement`, the statement's text without its parameters.
+  statement?: string;
 }
 
 type Hook = (point: PausePoint, info: PauseInfo) => Promise<void> | void;
@@ -56,16 +68,29 @@ export function pause(point: PausePoint, info: PauseInfo = {}): Promise<void> {
   if (hook) {
     return Promise.resolve(hook(point, info));
   }
-  if (jitterMs > 0) {
+  let longest = point === 'index.commit' ? commitJitterMs : jitterMs;
+  if (longest > 0) {
     // Mostly short, sometimes long, so that most steps keep their usual
     // order and a few fall far behind the others.
-    let ms = Math.random() < 0.8 ? Math.random() * 2 : Math.random() * jitterMs;
+    let ms = Math.random() < 0.8 ? Math.random() * 2 : Math.random() * longest;
     return new Promise((resolve) => setTimeout(resolve, Math.floor(ms)));
   }
   return Promise.resolve();
 }
 
-export const pausing = (): boolean => jitterMs > 0 || hook !== undefined;
+// How many validation rounds an index pass runs before it commits stale, when
+// a hunt wants fewer than the index writer's own: with LATTICE_COMMIT_ROUNDS
+// set, passes run out of rounds far more often. Undefined when it is not set.
+const commitRounds = env?.LATTICE_COMMIT_ROUNDS;
+export const validationRounds: number | undefined =
+  commitRounds !== undefined &&
+  commitRounds !== '' &&
+  !isNaN(Number(commitRounds))
+    ? Number(commitRounds)
+    : undefined;
+
+export const pausing = (): boolean =>
+  jitterMs > 0 || commitJitterMs > 0 || hook !== undefined;
 
 // One log line a step, for reading back how two refreshers and the writes
 // between them interleaved. Off unless the process is started with

@@ -218,6 +218,10 @@ export class RealmIndexUpdater {
   // pass names nothing. An incremental one names the rows it invalidated
   // and their types, when the worker reported them.
   onPassLanded: ((pass: LandedPass) => void) | undefined;
+  // Called with the follow-up job a pass's commit enqueued when its
+  // validation rounds ran out with rows still stale. Nothing in this process
+  // waits for that job otherwise, so without this its landing goes untold.
+  onFollowUp: ((jobId: number) => void) | undefined;
 
   constructor({
     realm,
@@ -564,6 +568,10 @@ export class RealmIndexUpdater {
         this.#ignoreData = ignoreData;
         this.#ignoreDataVersion++;
         this.onPassLanded?.({ kind: 'from-scratch' });
+        let followUpJobId = result.phaseTimings?.followUpJobId;
+        if (followUpJobId !== undefined) {
+          this.onFollowUp?.(followUpJobId);
+        }
         let indexingDurationSeconds = (
           (performance.now() - startedAt) /
           1000
@@ -726,8 +734,13 @@ export class RealmIndexUpdater {
           generation,
           deferredPrerenderHtml,
           sharedPass,
+          phaseTimings,
         } = await job.done;
-        if (!opts?.latticeHandled) {
+        // A pass whose validation rounds ran out committed rows that a later
+        // write's patch may already have replaced with newer ones, so it is
+        // told of even when its own write handed its cards to Lattice.
+        let followUpJobId = phaseTimings?.followUpJobId;
+        if (!opts?.latticeHandled || followUpJobId !== undefined) {
           this.onPassLanded?.({
             kind: 'incremental',
             urls: invalidations,
@@ -735,6 +748,9 @@ export class RealmIndexUpdater {
               ? { types: invalidatedTypes }
               : {}),
           });
+        }
+        if (followUpJobId !== undefined) {
+          this.onFollowUp?.(followUpJobId);
         }
         this.#stats = stats;
         // Drop the result if a from-scratch index landed since we snapshotted.

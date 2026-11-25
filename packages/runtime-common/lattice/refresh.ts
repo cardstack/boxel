@@ -96,6 +96,10 @@ const hasExecutableExtension = (url: string) =>
 // How long after midnight UTC the daily sweep runs, so a timer that fires a
 // moment early still finds the new day.
 const NEW_DAY_SLACK_MS = 1000;
+// The first wait before changes a step could not match are matched again,
+// doubled with each failure in a row up to the second.
+const OWED_RETRY_MS = 250;
+const OWED_RETRY_MAX_MS = 30_000;
 
 export interface RefreshHost {
   realmURL: string;
@@ -170,6 +174,9 @@ interface DrainOptions {
 
 type Rules = Map<string, ServerRule>;
 
+// The changes of one write, as a step takes them.
+type Change = { facts: ChangeFact[]; removed: string[]; tag?: object };
+
 // What an index pass that no write announced changed: the rows it
 // invalidated and their types. Without types, any type.
 export interface LandedScope {
@@ -207,7 +214,7 @@ export class Refresher {
   #host: RefreshHost;
   #queue: Promise<unknown> = Promise.resolve();
   // The changes handed over and not yet matched, in the order they came.
-  #arrived: { facts: ChangeFact[]; removed: string[]; tag?: object }[] = [];
+  #arrived: Change[] = [];
   // When the last change came, and the one before it.
   #lastArrival = 0;
   // What the level now running has spent, for the profile marks.
@@ -244,6 +251,16 @@ export class Refresher {
   #announcedDue = new Set<string>();
   #stopped = false;
   #working = new Set<Promise<unknown>>();
+  // Changes a step could not match, because a statement failed for a reason
+  // other than a deadlock (which the statement retries itself). They are
+  // matched again by the next step, or, when no change comes, by a step of
+  // their own after a wait that grows with each failure. A process that
+  // stops holding some loses nothing: its realm's start reconciles every
+  // rule, which makes due every field that reads the index (see
+  // `#reconcile`).
+  #owed: Change[] = [];
+  #owedTimer: ReturnType<typeof setTimeout> | undefined;
+  #owedFailures = 0;
   // False runs each step as it arrives, beside whatever is already running,
   // as two processes would. For tests of that.
   serial = true;
@@ -285,6 +302,70 @@ export class Refresher {
     this.#timers.clear();
     clearTimeout(this.#dayTimer);
     this.#dayTimer = undefined;
+    clearTimeout(this.#owedTimer);
+    this.#owedTimer = undefined;
+  }
+
+  // How many changes wait to be matched again after a failure.
+  get owed(): number {
+    return this.#owed.length;
+  }
+
+  // Keeps changes a step could not match for the next step, and makes sure
+  // one comes.
+  #owe(changes: Change[], error: unknown): void {
+    this.#owed.push(...changes);
+    let urls = new Set(
+      changes.flatMap((change) => [
+        ...change.facts.map((fact) => fact.url),
+        ...change.removed,
+      ]),
+    );
+    this.#host.logError(
+      `Lattice could not mark the fields that read ${[...urls].join(', ')} in ${this.#host.realmURL}; they are matched again at its next step`,
+      error,
+    );
+    this.#owedLater();
+  }
+
+  #owedLater(): void {
+    this.#owedFailures++;
+    if (this.#owedTimer || this.#stopped) {
+      return;
+    }
+    let ms = Math.min(
+      OWED_RETRY_MS * 2 ** (this.#owedFailures - 1),
+      OWED_RETRY_MAX_MS,
+    );
+    let timer = setTimeout(() => {
+      this.#owedTimer = undefined;
+      if (this.#owed.length === 0) {
+        return;
+      }
+      void this.#enqueue(async () => {
+        let rules: Rules | undefined;
+        try {
+          rules = await this.#rules();
+        } catch (error) {
+          this.#host.logError(
+            `Lattice could not read the rules of ${this.#host.realmURL} to match again the changes it owes`,
+            error,
+          );
+          this.#owedLater();
+          return;
+        }
+        if (rules) {
+          await this.#step(rules, []);
+        }
+      }).catch((error: unknown) =>
+        this.#host.logError(
+          `Lattice could not match again the changes it owes in ${this.#host.realmURL}`,
+          error,
+        ),
+      );
+    }, ms);
+    timer.unref?.();
+    this.#owedTimer = timer;
   }
 
   // Whether the daily sweep's timer is set.
@@ -622,7 +703,8 @@ export class Refresher {
       } catch (error) {
         // The steps queued for the other changes take them up themselves.
         this.#arrived.unshift(...taken.filter((change) => change !== own));
-        throw error;
+        this.#owe([own], error);
+        return;
       }
       if (!rules) {
         return;
@@ -651,13 +733,15 @@ export class Refresher {
   }
   #stepTags: object[] = [];
 
-  async #step(
-    rules: Rules,
-    taken: { facts: ChangeFact[]; removed: string[] }[],
-  ): Promise<void> {
+  async #step(rules: Rules, given: Change[]): Promise<void> {
+    // What earlier steps could not match goes first, with what this one took.
+    let owing = this.#owed.length > 0;
+    let taken = [...this.#owed.splice(0), ...given];
     // One change that cannot be matched does not keep the others from
-    // being matched, or what is due from being refreshed.
-    let failed: unknown[] = [];
+    // being matched, or what is due from being refreshed. A change that
+    // fails is owed to the next step (see `#owe`).
+    let failed: Change[] = [];
+    let failure: unknown;
     let stepStart = performance.now();
     for (let change of taken) {
       try {
@@ -666,7 +750,8 @@ export class Refresher {
         await removeOwners(this.#host.run, change.removed);
         await this.#owners(rules, change.facts);
       } catch (error) {
-        failed.push(error);
+        failed.push(change);
+        failure ??= error;
       }
     }
     let ownersMs = since(stepStart);
@@ -676,7 +761,14 @@ export class Refresher {
         taken.flatMap((change) => change.facts),
       );
     } catch (error) {
-      failed.push(error);
+      // The marks are one statement for all of them, so all are owed.
+      failed = taken;
+      failure ??= error;
+    }
+    if (failed.length > 0) {
+      this.#owe(failed, failure);
+    } else if (owing) {
+      this.#owedFailures = 0;
     }
     profileMark('step.matched', {
       changes: taken.length,
@@ -686,9 +778,6 @@ export class Refresher {
     });
     await this.#drain(rules, {});
     profileMark('step.drained', { ms: since(stepStart) });
-    if (failed.length > 0) {
-      throw failed[0];
-    }
   }
 
   // Takes up fields of these rules that were made due from outside a change:
