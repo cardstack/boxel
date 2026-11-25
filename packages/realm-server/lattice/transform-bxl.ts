@@ -34,6 +34,8 @@ import {
 export interface TransformFindings {
   issues: string[];
   ownerReads: string[];
+  // The program reads `$today`, so its value can change when the day does.
+  readsToday: boolean;
 }
 
 const findings = new Map<string, TransformFindings>();
@@ -60,6 +62,7 @@ function inspect(source: string): TransformFindings {
     return {
       issues: [`parse: ${(error as Error)?.message ?? error}`],
       ownerReads: [],
+      readsToday: false,
     };
   }
   let issues = new Set<string>();
@@ -71,11 +74,16 @@ function inspect(source: string): TransformFindings {
     }
   }
   let reads = new Set<string>();
-  // The wrapper's own binding is the one place `$this` is named that is not
-  // a read, and the walk starts below it.
-  let body = (program.body as any)?.next;
-  walk(body, false, reads, issues);
-  return { issues: [...issues], ownerReads: [...reads].sort() };
+  let today = { read: false };
+  // The wrapper's own bindings are the one place `$this` and `$today` are
+  // named that is not a read, and the walk starts below them.
+  let body = (program.body as any)?.next?.next;
+  walk(body, false, reads, issues, today);
+  return {
+    issues: [...issues],
+    ownerReads: [...reads].sort(),
+    readsToday: today.read,
+  };
 }
 
 // Finds each `$this.field`, and refuses `$this` used whole or bound again.
@@ -84,10 +92,11 @@ function walk(
   indexed: boolean,
   reads: Set<string>,
   issues: Set<string>,
+  today: { read: boolean },
 ): void {
   if (Array.isArray(node)) {
     for (let item of node) {
-      walk(item, false, reads, issues);
+      walk(item, false, reads, issues, today);
     }
     return;
   }
@@ -102,6 +111,12 @@ function walk(
   if (n.type === 'binding' && (n.names ?? []).includes('$this')) {
     issues.add('this-bound: `$this` is the owner and cannot be bound again');
   }
+  if (n.type === 'binding' && (n.names ?? []).includes('$today')) {
+    issues.add('today-bound: `$today` is the date and cannot be bound again');
+  }
+  if (n.type === 'variable' && n.name === '$today') {
+    today.read = true;
+  }
   let field =
     n.type === 'index' && n.expr?.type === 'variable' && n.expr.name === '$this'
       ? typeof n.index === 'string'
@@ -114,7 +129,7 @@ function walk(
     reads.add(field);
   }
   for (let [key, value] of Object.entries(n)) {
-    walk(value, key === 'expr' && field !== undefined, reads, issues);
+    walk(value, key === 'expr' && field !== undefined, reads, issues, today);
   }
 }
 
@@ -124,6 +139,10 @@ export function checkTransform(source: string): boolean {
 
 export function ownerReads(source: string): string[] {
   return inspectTransform(source).ownerReads;
+}
+
+export function readsToday(source: string): boolean {
+  return inspectTransform(source).readsToday;
 }
 
 // Why a transform gave no value: `limit` when it was too large or ran too
@@ -145,6 +164,7 @@ export function evaluateTransform(
   source: string,
   rows: unknown[],
   self: unknown,
+  today: number,
 ): TransformResult {
   let found = inspectTransform(source);
   if (found.issues.length > 0) {
@@ -169,7 +189,10 @@ export function evaluateTransform(
       }
       prepared.set(source, program);
     }
-    return { ok: true, value: program.run({ rows, this: self }) ?? null };
+    return {
+      ok: true,
+      value: program.run({ rows, this: self, today }) ?? null,
+    };
   } catch (error) {
     let message = String((error as Error)?.message ?? error);
     let phase = isBxlTransformError(error) ? error.phase : 'evaluate';

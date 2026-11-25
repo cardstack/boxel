@@ -41,7 +41,16 @@ export interface FilledValue {
   // the refresh was reading stays, and the field is refreshed again. Left
   // out, the mark is cleared whatever it is.
   noted?: number | null;
+  // For a rule that reads `$today`: the first day (a day number) on which
+  // this value may no longer be right, the day after the one it was computed
+  // for. The daily sweep makes the field due from that day. Null or left out
+  // for a rule that does not read the date.
+  validUntil?: number | null;
 }
+
+// A day number as a date, in SQL.
+const dayDate = (column: string) =>
+  `CASE WHEN ${column} IS NULL THEN NULL ELSE DATE '1970-01-01' + ${column} END`;
 
 // Records the values, and in the same statement clears what marked their
 // fields as due, for each field whose mark has not moved since the refresh
@@ -71,12 +80,14 @@ export async function storeValues(
           threshold: v.threshold ?? null,
           noted: v.noted ?? null,
           any_mark: v.noted === undefined,
+          valid_until: v.validUntil ?? null,
         })),
       ),
     ),
     `::jsonb) AS v(owner_url text, field text, rule_id text, fingerprint text,
                    key_value text, value jsonb, computed_generation bigint,
-                   threshold jsonb, noted bigint, any_mark boolean)`,
+                   threshold jsonb, noted bigint, any_mark boolean,
+                   valid_until int)`,
   ];
   // Whether the watch's mark is the one the refresh noted before it read.
   let unmoved = `(v.any_mark OR w.marked_generation IS NOT DISTINCT FROM v.noted)`;
@@ -97,6 +108,7 @@ export async function storeValues(
               CASE WHEN ${unmoved} THEN NULL ELSE w.behind_since END,
             last_run_at = now(),
             last_error = NULL,
+            valid_until = ${dayDate('v.valid_until')},
             -- A page read before a later mark is not the page as it is now.
             threshold = CASE WHEN ${unmoved} THEN v.threshold END
        FROM`,
@@ -121,11 +133,13 @@ export async function storeValues(
   let inserted = (await run([
     `INSERT INTO lattice_watches
        (realm_url, owner_url, field, rule_id, fingerprint, key_value, value,
-        computed_generation, pending_since, last_run_at, last_error, threshold)
+        computed_generation, pending_since, last_run_at, last_error, threshold,
+        valid_until)
      SELECT`,
     param(realmURL),
     `, v.owner_url, v.field, v.rule_id, v.fingerprint, v.key_value, v.value,
-        v.computed_generation, NULL, now(), NULL, v.threshold
+        v.computed_generation, NULL, now(), NULL, v.threshold,
+        ${dayDate('v.valid_until')}
        FROM`,
     ...given,
     `WHERE EXISTS (
@@ -440,6 +454,29 @@ export async function markRule(
   return markedBy(rows);
 }
 
+// Marks the owners of a rule whose value was computed for a day before
+// `today` (a day number), or for no day. A rule that reads the date uses it
+// at the start of each day.
+export async function markDayPassed(
+  run: Run,
+  realmURL: string,
+  ruleId: string,
+  today: number,
+): Promise<Marked> {
+  let rows = await run([
+    mark,
+    `WHERE w.realm_url =`,
+    param(realmURL),
+    `AND w.rule_id =`,
+    param(ruleId),
+    `AND (w.valid_until IS NULL OR w.valid_until <= DATE '1970-01-01' +`,
+    param(today),
+    `::int)`,
+    returningMarked,
+  ] as Expression);
+  return markedBy(rows);
+}
+
 // Marks the named owners of a rule.
 export async function markOwners(
   run: Run,
@@ -563,6 +600,8 @@ export interface Settled {
   // For a refresh that found the value unchanged: the value it compared
   // with. Given, the row is touched only if it still holds that value.
   value?: unknown;
+  // See `FilledValue.validUntil`.
+  validUntil?: number | null;
 }
 
 // Records refreshes that stored no value: one that found the value it already
@@ -582,6 +621,7 @@ export async function settleWatches(
     `UPDATE lattice_watches w
         SET last_run_at = now(),
             last_error = s.error,
+            valid_until = ${dayDate('s.valid_until')},
             threshold = CASE
               WHEN w.marked_generation IS NOT DISTINCT FROM s.noted
               THEN s.threshold
@@ -609,12 +649,14 @@ export async function settleWatches(
           noted: s.noted,
           compared: s.value !== undefined,
           value: s.value ?? null,
+          valid_until: s.validUntil ?? null,
         })),
       ),
     ),
     `::jsonb) AS s(owner_url text, field text, clear boolean,
                    generation bigint, threshold jsonb, error jsonb,
-                   noted bigint, compared boolean, value jsonb)
+                   noted bigint, compared boolean, value jsonb,
+                   valid_until int)
       WHERE w.owner_url = s.owner_url AND w.field = s.field
         AND (NOT s.compared
              OR COALESCE(w.value, 'null'::jsonb)

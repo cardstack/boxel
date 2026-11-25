@@ -31,6 +31,7 @@ import {
 } from './expressions.ts';
 import { lowerSchema } from './kernel.ts';
 import { plainTypeOf } from './plain-fields.ts';
+import { mentionsToday } from './transform.ts';
 import type {
   FieldSpec,
   LoweredRule,
@@ -47,6 +48,10 @@ export interface ServerRule extends LoweredRule {
   // the owner to look owners up by, so each change would mean a scan of the
   // queried type. It is refreshed at most once a second.
   lagHeld: boolean;
+  // The filter or the transform reads `$today`, so the value can change when
+  // the day does with nothing written. Such a rule's fields are due again
+  // each new day.
+  readsToday: boolean;
 }
 
 export interface RefusedRule {
@@ -314,6 +319,9 @@ export interface LowerOptions {
   checkTransform?: (source: string) => boolean;
   // The owner fields a transform reads through `$this`.
   ownerReads?: (source: string) => string[];
+  // Whether a transform reads `$today`. Without it, a transform that names
+  // `$today` anywhere in its source counts as reading it.
+  readsToday?: (source: string) => boolean;
   // What a same-card expression reads, for the ones the server evaluates.
   // Without it none is evaluated and a rule may read no computed.
   inspectExpression?: InspectExpression;
@@ -488,6 +496,10 @@ export function lowerRealmRules(
       ...rule,
       lag: lagHeld ? { kind: 'period', ms: HELD_LAG_MS } : rule.lag,
       lagHeld,
+      readsToday:
+        rule.usesToday ||
+        (rule.transform !== undefined &&
+          (options.readsToday ?? mentionsToday)(rule.transform)),
     });
   }
   refused.sort((a, b) => a.id.localeCompare(b.id));

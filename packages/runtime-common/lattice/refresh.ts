@@ -56,6 +56,7 @@ import {
   markKeys,
   markOwners,
   markRule,
+  markDayPassed,
   nothingMarked,
   ownersWatched,
   ownersWithout,
@@ -83,6 +84,9 @@ const QUERIES_AT_ONCE = 8;
 const QUERIES_AT_ONCE_WHILE_WRITES_LAND = 2;
 const WRITES_LAND_FOR_MS = 250;
 const MS_PER_DAY = 86_400_000;
+// How long after midnight UTC the daily sweep runs, so a timer that fires a
+// moment early still finds the new day.
+const NEW_DAY_SLACK_MS = 1000;
 
 export interface RefreshHost {
   realmURL: string;
@@ -176,7 +180,15 @@ export class Refresher {
   };
   // Called as each refresh search starts, with the rule and the owner.
   onQuery: ((ruleId: string, ownerUrl: string) => void) | undefined;
-  // Today as a day number. Replaceable so a test can move the date.
+  // Today as a day number: days since 1970-01-01, in UTC. Replaceable so a
+  // test can move the date.
+  //
+  // The day turns at midnight UTC for every realm and every viewer. A realm
+  // has no time zone of its own, and the viewers of one card can be in
+  // several, so the only day every process that refreshes the realm agrees
+  // on, and that does not move when a server is moved, is UTC's. A rule that
+  // means a local day says so in its own fields (an offset in minutes, say,
+  // which its filter and transform add).
   today: () => number = () => Math.floor(Date.now() / MS_PER_DAY);
 
   #host: RefreshHost;
@@ -204,6 +216,8 @@ export class Refresher {
   // How many times the watch rows have been reconciled.
   #reconciles = 0;
   #timers = new Map<string, ReturnType<typeof setTimeout>>();
+  // Fires just after the next midnight UTC while some rule reads `$today`.
+  #dayTimer: ReturnType<typeof setTimeout> | undefined;
   // The rules whose due fields a drain now running refreshes for every owner,
   // with how many such drains there are. A mark on one of them starts no
   // timer while it is in here, and is looked at again when the drain ends.
@@ -254,6 +268,98 @@ export class Refresher {
       clearTimeout(timer);
     }
     this.#timers.clear();
+    clearTimeout(this.#dayTimer);
+    this.#dayTimer = undefined;
+  }
+
+  // Whether the daily sweep's timer is set.
+  get dayTimerSet(): boolean {
+    return this.#dayTimer !== undefined;
+  }
+
+  // The daily sweep: every field whose rule reads `$today` and whose value
+  // was computed for an earlier day is due, and what refreshes at once runs.
+  // Each such refresh records the day after its own as the day its value
+  // stops being right (`valid_until`), so the day compared is the day the
+  // refresh used, not the clock it ran at.
+  // The timer calls it just after midnight UTC; a realm that starts calls the
+  // same marking from its first reconcile, so a day that turned while no
+  // process ran is caught up then. Two processes that both sweep mark the
+  // same fields, and each field is refreshed once.
+  newDay(): Promise<void> {
+    return this.#enqueue(async () => {
+      let rules = await this.#rules();
+      if (!rules) {
+        return;
+      }
+      await this.#markEarlierDays(rules);
+      await this.#drain(rules, {});
+    });
+  }
+
+  // Marks the fields of the rules that read `$today` whose value was
+  // computed for an earlier day, and gives each such rule its timer.
+  async #markEarlierDays(rules: Rules): Promise<void> {
+    let today = this.today();
+    for (let rule of rules.values()) {
+      if (!rule.readsToday) {
+        continue;
+      }
+      let { marked } = await markDayPassed(
+        this.#host.run,
+        this.#host.realmURL,
+        rule.id,
+        today,
+      );
+      if (marked > 0) {
+        this.#marked(rules, rule);
+      }
+    }
+  }
+
+  // Sets the daily sweep's timer while some rule reads `$today`, and clears
+  // it when none does.
+  #armDay(rules: Rules): void {
+    let wanted = [...rules.values()].some((rule) => rule.readsToday);
+    if (!wanted) {
+      clearTimeout(this.#dayTimer);
+      this.#dayTimer = undefined;
+      return;
+    }
+    if (this.#dayTimer !== undefined || this.#stopped) {
+      return;
+    }
+    let ms = Math.min(
+      MS_PER_DAY + NEW_DAY_SLACK_MS,
+      Math.max(
+        NEW_DAY_SLACK_MS,
+        (Math.floor(Date.now() / MS_PER_DAY) + 1) * MS_PER_DAY -
+          Date.now() +
+          NEW_DAY_SLACK_MS,
+      ),
+    );
+    let timer = setTimeout(() => {
+      this.#dayTimer = undefined;
+      this.newDay()
+        .catch((error: unknown) =>
+          this.#host.logError(
+            `Lattice could not refresh the fields that read today's date in ${this.#host.realmURL}`,
+            error,
+          ),
+        )
+        .finally(() => {
+          // The next day's timer, unless the rules that read the date are
+          // gone or the realm stopped.
+          void this.#enqueue(async () => {
+            let now = await this.#rules();
+            if (now) {
+              this.#armDay(now);
+            }
+          });
+        });
+    }, ms);
+    timer.unref?.();
+    this.#dayTimer = timer;
   }
 
   // Runs `work` after everything queued before it. Never rejects the queue.
@@ -291,6 +397,7 @@ export class Refresher {
     if (signature !== this.#reconciled) {
       await this.#reconcile(rules);
       this.#reconciled = signature;
+      this.#armDay(rules);
     }
     return rules;
   }
@@ -342,6 +449,11 @@ export class Refresher {
       if (touched(rule.queriedType)) {
         await markBehind(run, realmURL, rule);
       }
+    }
+    // A field that reads the date and was last refreshed on an earlier day,
+    // as at a realm's start after midnight passed with no process running.
+    if (!scope) {
+      await this.#markEarlierDays(rules);
     }
     // Whatever is due, from now or from before this process began, is given
     // its timer. Fields that refresh at once run in the drain that follows.
@@ -1088,6 +1200,7 @@ export class Refresher {
           return;
         }
         this.counters.refreshes++;
+        let validUntil = rule.readsToday ? searches.today + 1 : null;
         try {
           let { value, threshold } = await this.#evaluate(
             rule,
@@ -1104,6 +1217,7 @@ export class Refresher {
             computedGeneration: generation,
             threshold,
             noted: watch.markedGeneration,
+            validUntil,
           };
           moved.set(id(watch), { watch, value });
           if (watch.computed && same(watch.value, value)) {
@@ -1117,6 +1231,7 @@ export class Refresher {
               error: null,
               noted: watch.markedGeneration,
               value: watch.value,
+              validUntil,
             });
           } else {
             values.push(filled);
@@ -1138,6 +1253,7 @@ export class Refresher {
               generation,
             },
             noted: watch.markedGeneration,
+            validUntil,
           });
         }
       });
@@ -1253,7 +1369,9 @@ export class Refresher {
         'the rule has a transform and this realm has nothing to run transforms with',
       );
     }
-    let today = this.today();
+    // The level's day, so the filter, the transform and the day recorded
+    // with the value are one day even across midnight.
+    let today = searches.today;
     this.onQuery?.(rule.id, watch.ownerUrl);
     let stats = this.#levelStats;
     let queryStart = performance.now();

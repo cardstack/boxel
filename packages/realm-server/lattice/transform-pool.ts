@@ -28,6 +28,7 @@ import {
   checkTransform,
   inspectExpression,
   ownerReads,
+  readsToday,
   type ExpressionAnswer,
   type TransformFailure,
 } from './transform-bxl.ts';
@@ -97,7 +98,13 @@ export class TransformPool {
 
   // The value the transform gives for these rows and this owner. Rejects with
   // a `TransformError` when it gives none.
-  run(source: string, rows: unknown[], self: unknown): Promise<unknown> {
+  run(
+    source: string,
+    rows: unknown[],
+    self: unknown,
+    // The day the transform sees as `$today`; see `transformProgram`.
+    today = Math.floor(Date.now() / 86_400_000),
+  ): Promise<unknown> {
     if (this.#closed) {
       return Promise.reject(
         new TransformError('evaluate', 'the transform pool is closed'),
@@ -112,7 +119,7 @@ export class TransformPool {
         ),
       );
     }
-    return this.#enqueue({ id: this.#nextId++, source, rows, self });
+    return this.#enqueue({ id: this.#nextId++, source, rows, self, today });
   }
 
   // What each of a card's expressions gives over the card's fields, run in
@@ -287,12 +294,16 @@ let pool: TransformPool | undefined;
 // until a transform runs.
 export function bxlRuleTransforms(): RuleTransforms {
   return {
-    run: (source, rows, self) =>
-      (pool ??= new TransformPool()).run(source, rows, self) as ReturnType<
-        RuleTransforms['run']
-      >,
+    run: (source, rows, self, ctx) =>
+      (pool ??= new TransformPool()).run(
+        source,
+        rows,
+        self,
+        ctx.today(),
+      ) as ReturnType<RuleTransforms['run']>,
     checkTransform,
     ownerReads,
+    readsToday,
     inspectExpression,
     runExpressions: (expressions, input) =>
       (pool ??= new TransformPool()).runExpressions(expressions, input),

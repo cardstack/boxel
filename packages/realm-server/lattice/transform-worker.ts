@@ -14,7 +14,14 @@ import {
 // A rule's transform over its rows, or a card's own expressions over its
 // fields.
 export type TransformJob =
-  | { id: number; source: string; rows: unknown[]; self: unknown }
+  | {
+      id: number;
+      source: string;
+      rows: unknown[];
+      self: unknown;
+      // The refresh's day number, bound as `$today`.
+      today: number;
+    }
   | {
       id: number;
       expressions: { field: string; source: string }[];
@@ -37,7 +44,7 @@ parentPort!.on('message', async (job: TransformJob) => {
     result =
       'expressions' in job
         ? { ok: true, value: evaluateExpressions(job.expressions, job.input) }
-        : evaluateTransform(job.source, job.rows, job.self);
+        : evaluateTransform(job.source, job.rows, job.self, job.today);
   } catch (error) {
     result = {
       ok: false,

@@ -38,6 +38,10 @@ const RUNAWAY = '[range(1e12)] | length';
 // cannot count inside it, so only ending the thread stops it.
 const STUCK = '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab" | test("(a+)+$")';
 
+const MS_PER_DAY = 86_400_000;
+// The day the test began, as the refresh counts days.
+const TODAY = Math.floor(Date.now() / MS_PER_DAY);
+
 const string = () => field('@cardstack/base/string');
 const number = () =>
   field('@cardstack/base/number', { serializerName: 'number' } as any);
@@ -90,6 +94,7 @@ function world(realmURL: string): World {
       list: string(),
       amount: number(),
       done: boolean(),
+      due: number(),
     }),
     List: define(
       'List',
@@ -104,6 +109,9 @@ function world(realmURL: string): World {
         recursive: number(),
         looping: number(),
         timed: number(),
+        day: number(),
+        overdue: number(),
+        pastDue: number(),
       },
       {
         total: rule(['amount'], 'map(.amount) | add'),
@@ -125,6 +133,19 @@ function world(realmURL: string): World {
         recursive: rule(['amount'], 'def f: f; f'),
         looping: rule(['amount'], 'reduce .[] as $row (0; . + $row.amount)'),
         timed: rule(['amount'], 'now'),
+        // The date, read by a transform and by a filter.
+        day: rule(['amount'], '$today'),
+        overdue: rule(
+          ['due'],
+          'map(select(.due != null and .due < $today)) | length',
+        ),
+        pastDue: {
+          query: {
+            type: 'Item',
+            filter: { every: [ofList, { range: { due: { lt: '$today' } } }] },
+          },
+          lag: 0,
+        },
       },
     ),
     // An owner with one field that never finishes and one that does.
@@ -144,9 +165,15 @@ function world(realmURL: string): World {
       meta: { adoptsFrom: { module: rri('../cards'), name } },
     },
   });
-  let item = (list: string, n: number, amount: number, done: boolean) => [
+  let item = (
+    list: string,
+    n: number,
+    amount: number,
+    done: boolean,
+    due?: number,
+  ) => [
     `Item/${list}${n}.json`,
-    card('Item', { name: `Item ${list}${n}`, list, amount, done }),
+    card('Item', { name: `Item ${list}${n}`, list, amount, done, due }),
   ];
   return {
     byName,
@@ -155,9 +182,9 @@ function world(realmURL: string): World {
       'List/b.json': card('List', { key: 'b', rate: 3 }),
       'Slow/z.json': card('Slow', { key: 'z' }),
       ...Object.fromEntries([
-        item('a', 1, 10, true),
-        item('a', 2, 20, false),
-        item('a', 3, 30, true),
+        item('a', 1, 10, true, TODAY - 1),
+        item('a', 2, 20, false, TODAY + 1),
+        item('a', 3, 30, true, TODAY + 2),
         item('a', 4, 5, false),
         item('b', 1, 7, false),
         item('z', 1, 1, false),
@@ -291,6 +318,105 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
     assert.true(rules.has(`${realmURL}cards/List.total`), 'the others stand');
   });
 
+  let lastRun = async (id: string, name: string) => {
+    let [row] = (await stack.dbAdapter.execute(
+      `SELECT (EXTRACT(EPOCH FROM last_run_at) * 1000)::float8 AS at
+         FROM lattice_watches WHERE owner_url = $1 AND field = $2`,
+      { bind: [`${realmURL}${id}.json`, name] },
+    )) as unknown as { at: number }[];
+    return row?.at;
+  };
+
+  test('a transform reads the day as $today, the number its filter is bound to, and the fields that read it are due when the day changes', async function (assert) {
+    let refresher = stack.realm.lattice.refresher!;
+    let rules = (await stack.realm.latticeRules())!.rules;
+    let reads = (name: string) =>
+      rules.get(`${realmURL}cards/List.${name}`)!.readsToday;
+    assert.true(reads('day'), 'a transform that reads it');
+    assert.true(reads('pastDue'), 'a filter that reads it');
+    assert.false(reads('total'), 'one that does not');
+    assert.true(refresher.dayTimerSet, 'the daily sweep is set');
+
+    assert.strictEqual(await value('List/a', 'day'), TODAY);
+    assert.strictEqual(await value('List/a', 'overdue'), 1);
+    assert.strictEqual(await value('List/a', 'pastDue'), 1);
+
+    let totalRan = await lastRun('List/a', 'total');
+    let dayRan = await lastRun('List/a', 'day');
+    let today = refresher.today;
+    refresher.today = () => TODAY + 2;
+    try {
+      await bounded(refresher.newDay(), 'the daily sweep');
+      await settle();
+      assert.strictEqual(await value('List/a', 'day'), TODAY + 2);
+      assert.strictEqual(
+        await value('List/a', 'overdue'),
+        2,
+        'the transform counted with the new day',
+      );
+      assert.strictEqual(
+        await value('List/a', 'pastDue'),
+        2,
+        'and the filter agrees',
+      );
+      assert.strictEqual(await value('List/b', 'day'), TODAY + 2);
+      assert.true(
+        (await lastRun('List/a', 'day'))! > dayRan!,
+        'the field that reads the date ran',
+      );
+      assert.strictEqual(
+        await lastRun('List/a', 'total'),
+        totalRan,
+        'a field that does not read the date did not',
+      );
+      let again = await lastRun('List/a', 'day');
+      await bounded(refresher.newDay(), 'a second sweep on the same day');
+      await settle();
+      assert.strictEqual(
+        await lastRun('List/a', 'day'),
+        again,
+        'a second sweep on the same day refreshes nothing',
+      );
+    } finally {
+      refresher.today = today;
+    }
+  });
+
+  test('a realm that starts on a later day than a field that reads the date was computed for refreshes that field', async function (assert) {
+    // As though the process stopped before midnight and started after it:
+    // the value was computed for two days ago.
+    await stack.dbAdapter.execute(
+      `UPDATE lattice_watches
+          SET valid_until = DATE '1970-01-01' + $2::int, value = '-1'::jsonb
+        WHERE owner_url = $1 AND field = 'day'`,
+      { bind: [`${realmURL}List/b.json`, TODAY - 1] },
+    );
+    let ran: string[] = [];
+    let refresher = stack.realm.lattice.refresher!;
+    refresher.onQuery = (ruleId, owner) => ran.push(`${owner}#${ruleId}`);
+    try {
+      await bounded(stack.realm.lattice.reconcile(), 'the reconcile at start');
+      await settle();
+    } finally {
+      refresher.onQuery = undefined;
+    }
+    assert.strictEqual(
+      await value('List/b', 'day'),
+      TODAY,
+      'the field that reads the date was refreshed',
+    );
+    assert.true(
+      ran.includes(`${realmURL}List/b.json#${realmURL}cards/List.day`),
+      ran.join(', '),
+    );
+    let [row] = (await stack.dbAdapter.execute(
+      `SELECT (valid_until - DATE '1970-01-01')::int AS day FROM lattice_watches
+        WHERE owner_url = $1 AND field = 'day'`,
+      { bind: [`${realmURL}List/b.json`] },
+    )) as unknown as { day: number }[];
+    assert.strictEqual(row.day, TODAY + 1, 'it holds until tomorrow');
+  });
+
   test('a transform that never ends is stopped at its limit, its reason is kept, and the server answers throughout', async function (assert) {
     let started = await watch(stack, 'Slow/z', 'stuck');
     assert.strictEqual(started.value, null);
@@ -396,6 +522,19 @@ module(`${basename(import.meta.filename)} the pool`, function (hooks) {
     );
   });
 
+  test('a transform is handed the day it is asked for as $today', async function (assert) {
+    assert.strictEqual(await pool.run('$today', [], {}, 20000), 20000);
+    assert.strictEqual(
+      await pool.run(
+        'map(select(.due < $today)) | length',
+        [{ due: 5 }, { due: 9 }],
+        {},
+        7,
+      ),
+      1,
+    );
+  });
+
   test('a program that fails on its rows says so, and one outside the profile never runs', async function (assert) {
     let failed = await failure(
       pool.run('map(.n) | add', [{ n: 1 }, { n: 'x' }], {}),
@@ -420,6 +559,10 @@ module(`${basename(import.meta.filename)} the pool`, function (hooks) {
     assert.false(ok('map(.amount) | add |'), 'it has to parse');
     assert.false(ok('$this'), 'the owner is read a field at a time');
     assert.false(ok('. as $this | 1'), 'and is not bound again');
+    assert.true(ok('$today - 1'), 'the date is read as $today');
+    assert.false(ok('1 as $today | $today'), 'and is not bound again');
+    assert.true(inspectTransform('map(select(.due < $today))').readsToday);
+    assert.false(inspectTransform('map(.due)').readsToday);
     assert.deepEqual(
       inspectTransform('$this.rate * $this["bonus"] + $this.tax.rate')
         .ownerReads,
