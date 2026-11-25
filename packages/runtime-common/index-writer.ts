@@ -81,6 +81,8 @@ import {
 } from './lattice/watches.ts';
 import { sourceWithFilledValues } from './lattice/render-source.ts';
 import { pause, pausing, validationRounds } from './lattice/jitter.ts';
+import { readAsRecorded, rowPatchPassId } from './lattice/revisit.ts';
+import { computeContentHash } from './content-hash.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
 // brace, space or quote in a URL stays inside its element.
@@ -1506,8 +1508,22 @@ export class Batch {
     if (!(await this.#fillsValues)) {
       return source;
     }
+    // What this pass read, so a row patch of the card that commits under the
+    // pass does not have it visited again for the same bytes (see
+    // lattice/revisit.ts).
+    let paths = new RealmPaths(this.realmURL, this.virtualNetwork);
+    if (paths.inRealm(new URL(url))) {
+      this.#readSources.set(url, {
+        path: paths.local(new URL(url)),
+        contentHash: computeContentHash(source),
+      });
+    }
     return await sourceWithFilledValues(run, this.realmURL.href, url, source);
   }
+  // By card URL, the file each render was handed in a realm with Lattice on,
+  // as its realm-relative path and the hash of the bytes read. The latest
+  // read wins.
+  #readSources = new Map<string, { path: string; contentHash: string }>();
 
   // Look up the content hash and size persisted at write time for a given file
   // path. Served from the prefetch cache when available; otherwise a single row
@@ -3004,13 +3020,16 @@ export class Batch {
       param(this.realmURL.href),
     ])) as Pick<RealmGenerationsTable, 'loader_epoch'>[];
     let peers = (await this.#query([
-      'SELECT generation, urls FROM realm_index_commits WHERE',
+      'SELECT generation, urls, pass_id FROM realm_index_commits WHERE',
       ...every([
         ['realm_url =', param(this.realmURL.href)],
         ['generation >', param(this.#validatedGeneration)],
         ['generation <=', param(generation)],
       ]),
-    ] as Expression)) as Pick<RealmIndexCommitsTable, 'generation' | 'urls'>[];
+    ] as Expression)) as Pick<
+      RealmIndexCommitsTable,
+      'generation' | 'urls' | 'pass_id'
+    >[];
     let peerCommits = generation - this.#validatedGeneration;
     let everyURL =
       peers.length < peerCommits || peers.some(({ urls }) => urls == null);
@@ -3019,15 +3038,34 @@ export class Batch {
     let oursSet = new Set(ours);
 
     let revisit: Set<string>;
+    let readAsOnRecord = new Set<string>();
     if (everyURL) {
       revisit = new Set(ours);
     } else {
       revisit = new Set(ours.filter((url) => peerURLs.has(url)));
+      // A card only row patches named, whose file this pass read as the
+      // realm has it on record now, is not stale for them.
+      if (revisit.size > 0 && this.#readSources.size > 0) {
+        for (let url of await readAsRecorded(
+          async (expression) =>
+            (await this.#query(expression)) as Record<string, unknown>[],
+          this.realmURL.href,
+          peers,
+          [...revisit],
+          this.#readSources,
+        )) {
+          revisit.delete(url);
+          readAsOnRecord.add(url);
+        }
+      }
       let peerForms = new Set(this.#dependencyForms(peerURLs));
       for (let [url, deps] of stagedDeps ?? (await this.#readStagedDeps())) {
         if (oursSet.has(url) && deps.some((dep) => peerForms.has(dep))) {
           revisit.add(url);
         }
+      }
+      for (let url of revisit) {
+        readAsOnRecord.delete(url);
       }
     }
 
@@ -3065,7 +3103,9 @@ export class Batch {
       renderOnly: [...renderOnly].sort(),
       peerCommitted: everyURL
         ? []
-        : ours.filter((url) => peerURLs.has(url)).sort(),
+        : ours
+            .filter((url) => peerURLs.has(url) && !readAsOnRecord.has(url))
+            .sort(),
     };
   }
 
@@ -4093,6 +4133,9 @@ export class Batch {
       return nothing();
     }
     let result = nothing();
+    // Marked as a patch on its ledger row, so a pass validating against this
+    // commit can tell it from a peer pass (see lattice/revisit.ts).
+    this.#passId = rowPatchPassId(this.#passId);
     // Set on every run of the transaction; a run that a deadlock rolled back
     // is overwritten by the one that commits.
     await this.#commit(async () => {

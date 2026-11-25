@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 
-import { SupportedMimeType } from '@cardstack/runtime-common';
+import { IndexWriter, SupportedMimeType } from '@cardstack/runtime-common';
 import {
   runOn,
   storeValues,
@@ -49,6 +49,37 @@ async function watches(stack: Stack, id: string) {
        FROM lattice_watches WHERE owner_url = $1 ORDER BY field`,
     { bind: [`${stack.realmURL}${id}.json`] },
   )) as Record<string, unknown>[];
+}
+
+// The titles the index visits of `url` were handed, from when `stack.hold`
+// started listing them. A card's HTML is rendered by a job of its own after
+// each commit that changes its row, and a filled value asks for one too.
+// Those visits are not the pass's, and nothing a test awaits waits for them,
+// so they are left out.
+function indexVisits(stack: Stack, url: string): unknown[] {
+  return (stack.hold.rendered ?? [])
+    .filter((r) => r.url === url && r.visitType === 'index')
+    .map((r) => r.attributes.title);
+}
+
+// Waits until the realm's queue holds no waiting job, so that a card held
+// next is held for the pass a test starts and for no job left from before.
+async function queueIdle(stack: Stack): Promise<void> {
+  let deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    let [{ jobs }] = (await stack.dbAdapter.execute(
+      `SELECT COUNT(*)::int AS jobs FROM jobs
+        WHERE status = 'unfulfilled' AND args ->> 'realmURL' = $1`,
+      { bind: [stack.realmURL] },
+    )) as { jobs: number }[];
+    if (jobs === 0) {
+      return;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${jobs} job(s) to finish`);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
 }
 
 async function ledgerUrls(stack: Stack, generation: number) {
@@ -136,42 +167,125 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
 
   test('a pass in flight on the owner is not made to visit it again, and still promotes the filled value', async function (assert) {
     let url = `${stack.realmURL}Thing/5.json`;
-    let titles = () =>
-      stack.hold.seen.filter((s) => s.url === url).map((s) => s.title);
-    shut(stack);
-    stack.hold.only = url;
-    await save(stack, 'Thing/5', { attributes: { title: 'Held' } });
-    let deadline = Date.now() + WAIT_MS;
-    while (titles().at(-1) !== 'Held') {
-      if (Date.now() > deadline) {
-        throw new Error('the pass did not reach its visit');
+    let visits = () => indexVisits(stack, url);
+    stack.hold.rendered = [];
+    try {
+      await queueIdle(stack);
+      shut(stack);
+      stack.hold.only = url;
+      await save(stack, 'Thing/5', { attributes: { title: 'Held' } });
+      let deadline = Date.now() + WAIT_MS;
+      while (visits().at(-1) !== 'Held') {
+        if (Date.now() > deadline) {
+          throw new Error('the pass did not reach its visit');
+        }
+        await new Promise((r) => setTimeout(r, 5));
       }
-      await new Promise((r) => setTimeout(r, 5));
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      let seenBefore = visits().length;
+
+      let { result } = await stack.realm.lattice.storeFilled([
+        filled(stack, 'Thing/5', 30, await realmGeneration(stack)),
+      ]);
+      assert.true(result.committed, 'the value was committed under the pass');
+      assert.strictEqual((await row(stack, 'Thing/5')).search_doc.total, 30);
+
+      await open(stack);
+      let indexed = await row(stack, 'Thing/5');
+      assert.ok(indexed.generation > result.generation, 'the pass committed');
+      assert.strictEqual(indexed.search_doc.title, 'Held');
+      assert.strictEqual(
+        indexed.search_doc.total,
+        30,
+        'the row the pass built from the file carries the filled value',
+      );
+      assert.strictEqual(indexed.pristine_doc.attributes.total, 30);
+      assert.strictEqual(
+        visits().length,
+        seenBefore,
+        'the pass did not visit the owner a second time',
+      );
+    } finally {
+      stack.hold.rendered = undefined;
     }
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
-    let seenBefore = titles().length;
+  });
 
-    let { result } = await stack.realm.lattice.storeFilled([
-      filled(stack, 'Thing/5', 30, await realmGeneration(stack)),
-    ]);
-    assert.true(result.committed, 'the value was committed under the pass');
-    assert.strictEqual((await row(stack, 'Thing/5')).search_doc.total, 30);
+  test('a pass that began before its own write was patched does not visit the card again for the patch', async function (assert) {
+    // The write's row patch and its index pass race: the patch runs in the
+    // write path, the pass from the queue, and either can reach the index
+    // first. Here the pass reads the file, then the patch commits naming the
+    // card. The pass read the very bytes the patch was built from, so its
+    // commit promotes its row rather than render the same file again.
+    let url = `${stack.realmURL}Thing/7.json`;
+    let visits = () => indexVisits(stack, url);
+    let patchRows = IndexWriter.prototype.patchRows;
+    let release!: () => void;
+    let gate = new Promise<void>((r) => (release = r));
+    IndexWriter.prototype.patchRows = async function (
+      this: IndexWriter,
+      realmURL,
+      virtualNetwork,
+      patches,
+      opts,
+    ) {
+      if (patches.some((p) => p.url === url && p.visited !== false)) {
+        await gate;
+      }
+      return patchRows.call(this, realmURL, virtualNetwork, patches, opts);
+    };
+    stack.hold.rendered = [];
+    try {
+      await queueIdle(stack);
+      let generation = await realmGeneration(stack);
+      shut(stack);
+      stack.hold.only = url;
+      await save(stack, 'Thing/7', { attributes: { title: 'Raced' } });
+      let deadline = Date.now() + WAIT_MS;
+      while (visits().at(-1) !== 'Raced') {
+        if (Date.now() > deadline) {
+          throw new Error('the pass did not reach its visit');
+        }
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      release();
+      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      let patch = stack.patchCalls.at(-1)!.result;
+      assert.true(patch.committed, 'the patch committed under the pass');
+      assert.deepEqual(
+        patch.rows.map((r) => [r.url, r.outcome]),
+        [[url, 'patched']],
+      );
+      assert.deepEqual(
+        await ledgerUrls(stack, patch.generation),
+        [url],
+        'the patch names the card for a pass that read it before the write',
+      );
+      let seenBefore = visits().length;
 
-    await open(stack);
-    let indexed = await row(stack, 'Thing/5');
-    assert.ok(indexed.generation > result.generation, 'the pass committed');
-    assert.strictEqual(indexed.search_doc.title, 'Held');
-    assert.strictEqual(
-      indexed.search_doc.total,
-      30,
-      'the row the pass built from the file carries the filled value',
-    );
-    assert.strictEqual(indexed.pristine_doc.attributes.total, 30);
-    assert.strictEqual(
-      titles().length,
-      seenBefore,
-      'the pass did not visit the owner a second time',
-    );
+      await open(stack);
+      let indexed = await row(stack, 'Thing/7');
+      assert.ok(indexed.generation > patch.generation, 'the pass committed');
+      assert.strictEqual(indexed.search_doc.title, 'Raced');
+      assert.strictEqual(
+        visits().length,
+        seenBefore,
+        'the pass did not visit the card again',
+      );
+      let revisited = (await stack.dbAdapter.execute(
+        `SELECT (result -> 'phaseTimings' ->> 'revisitCount')::int AS revisits
+           FROM jobs
+          WHERE job_type = 'incremental-index' AND status = 'resolved'
+            AND args ->> 'realmURL' = $1
+            AND (result ->> 'generation')::int > $2
+            AND (result -> 'phaseTimings' ->> 'revisitCount')::int > 0`,
+        { bind: [stack.realmURL, generation] },
+      )) as { revisits: number }[];
+      assert.deepEqual(revisited, [], 'no commit re-visited for the patch');
+    } finally {
+      release();
+      IndexWriter.prototype.patchRows = patchRows;
+      stack.hold.rendered = undefined;
+    }
   });
 
   test('a value computed at an older generation does not replace a newer one', async function (assert) {
