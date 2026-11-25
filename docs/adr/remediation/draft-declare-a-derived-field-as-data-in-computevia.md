@@ -66,12 +66,6 @@ spelling that says "lattice":
   when only those change, until something else makes the field due. Breaks
   §1.1.
 
-`packages/runtime-common/lattice/registry.ts`:
-
-- The last good rule is kept in the memory of the process. A process that
-  starts with the edit already refused has none, and the field keeps the
-  value its watch holds without being filled. Breaks §1.3 across a restart.
-
 `packages/runtime-common/lattice/refresh.ts` (`#reconcile`):
 
 - A pass after a module write makes a rule's fields due only through the

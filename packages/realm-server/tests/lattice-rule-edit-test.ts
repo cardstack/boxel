@@ -381,4 +381,72 @@ module(basename(import.meta.filename), function (hooks) {
       'and goes on following under the last good rule',
     );
   });
+
+  test('a process that starts with the edit still refused keeps the last good rule from the database', async function (assert) {
+    // The edit of the test before is still refused. A new Lattice and rule
+    // registry stand for the next process, which has no earlier look of its
+    // own to carry the rule from.
+    let id = `${realmURL}cards/List.total`;
+    let lastGood = (await rules()).rules.get(id)?.transform;
+    assert.strictEqual(
+      lastGood,
+      'map(.amount) | add | . * 10',
+      'the rule running is the last good one, which multiplies by ten',
+    );
+    let [kept] = (await stack.dbAdapter.execute(
+      `SELECT rule->>'transform' AS transform FROM lattice_kept_rules
+        WHERE realm_url = $1 AND rule_id = $2`,
+      { bind: [realmURL, id] },
+    )) as unknown as { transform: string }[];
+    assert.strictEqual(
+      kept?.transform,
+      lastGood,
+      'the database keeps the last good version of the rule',
+    );
+    stack.realm.stopLattice();
+    let lowered = await rules();
+    assert.deepEqual(
+      lowered.refused.map((r) => [r.field, r.code]),
+      [['total', 'transform-profile']],
+      'the edit is still refused',
+    );
+    assert.strictEqual(
+      lowered.rules.get(id)?.transform,
+      lastGood,
+      'and the last good rule is running',
+    );
+    let before = (await value('List/a', 'total')) as number;
+    await save(
+      stack,
+      'Item/a1',
+      { attributes: { amount: 12 } },
+      { type: 'Item' },
+    );
+    await settle();
+    assert.strictEqual(
+      await value('List/a', 'total'),
+      before + 10,
+      'its values follow under the last good rule after the restart',
+    );
+  });
+
+  test('a rule no declaration names any more is forgotten by the database', async function (assert) {
+    await writeModule(definitionsOf(realmURL, { biggest: true }));
+    let ids = async () =>
+      (
+        (await stack.dbAdapter.execute(
+          `SELECT rule_id FROM lattice_kept_rules WHERE realm_url = $1 ORDER BY rule_id`,
+          { bind: [realmURL] },
+        )) as unknown as { rule_id: string }[]
+      ).map((row) => row.rule_id.slice(realmURL.length));
+    assert.true(
+      (await ids()).includes('cards/List.biggest'),
+      'a new rule is kept',
+    );
+    await writeModule(definitionsOf(realmURL));
+    assert.false(
+      (await ids()).includes('cards/List.biggest'),
+      'and forgotten once its declaration is gone',
+    );
+  });
 });

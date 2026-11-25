@@ -17,6 +17,7 @@ import type {
   LoweredRealmRules,
   LowerOptions,
   RuleType,
+  ServerRule,
   UnresolvedType,
 } from './rules.ts';
 
@@ -246,6 +247,9 @@ export class RuleRegistry {
   #degraded = false;
   // Types writes have named that the index did not list when last read.
   #extra = new Set<string>();
+  // What the database keeps of each rule's last good version, by rule id, as
+  // its fingerprint: read once, then kept in step with what this writes.
+  #kept: Promise<Map<string, string>> | undefined;
 
   constructor(args: RuleRegistryArgs) {
     this.#args = args;
@@ -259,25 +263,75 @@ export class RuleRegistry {
   }
 
   // Puts back what was known before for the types this look could not learn,
-  // and the last good version of each rule an edit made refused.
-  #carry(found: LoweredRealmRules): void {
+  // and the last good version of each rule an edit made refused. Answers the
+  // refused rules it had no earlier version of: the database may keep one.
+  #carry(found: LoweredRealmRules): string[] {
     let before = this.#last;
-    if (!before) {
-      return;
-    }
-    if (found.degraded) {
+    if (before && found.degraded) {
       this.#carryMissing(found, before);
     }
     // An edit that is refused keeps the rule that was running: its fields
     // go on being refreshed as before, and the refusal is listed beside it so
     // the reason shows. The fields of a rule that was never good have no
-    // such rule and keep the values they hold. A process that starts with
-    // the edit already refused has no earlier rule to keep.
+    // such rule and keep the values they hold. The last good version is kept
+    // in the database too, so a process that starts with the edit already
+    // refused finds it there.
+    let unknown: string[] = [];
     for (let refusal of found.refused) {
-      let kept = before.rules.get(refusal.id);
-      if (kept && !found.rules.has(refusal.id)) {
-        found.rules.set(refusal.id, kept);
+      if (found.rules.has(refusal.id)) {
+        continue;
       }
+      let kept = before?.rules.get(refusal.id);
+      if (kept) {
+        found.rules.set(refusal.id, kept);
+      } else {
+        unknown.push(refusal.id);
+      }
+    }
+    return unknown;
+  }
+
+  // The last good versions the database keeps of refused rules this process
+  // has no version of, put back as `#carry` puts back its own.
+  async #carryKept(found: LoweredRealmRules, ids: string[]): Promise<void> {
+    for (let [id, rule] of await keptRules(
+      this.#args.dbAdapter,
+      this.#args.realmURL,
+      ids,
+    )) {
+      found.rules.set(id, rule);
+    }
+  }
+
+  // Keeps in the database the last good version of each rule this look
+  // lowered, and forgets the rules no declaration names any more. A degraded
+  // look does not know every type's rules, so it forgets nothing.
+  async #keep(found: LoweredRealmRules, lowered: Set<string>): Promise<void> {
+    let { dbAdapter, realmURL } = this.#args;
+    if (dbAdapter.kind !== 'pg') {
+      return;
+    }
+    this.#kept ??= keptFingerprints(dbAdapter, realmURL);
+    let kept = await this.#kept;
+    let changed = [...lowered]
+      .map((id) => found.rules.get(id)!)
+      .filter((rule) => kept.get(rule.id) !== rule.fingerprint);
+    let named = new Set([
+      ...found.rules.keys(),
+      ...found.refused.map((refusal) => refusal.id),
+    ]);
+    let gone = found.degraded
+      ? []
+      : [...kept.keys()].filter((id) => !named.has(id));
+    if (changed.length === 0 && gone.length === 0) {
+      return;
+    }
+    await storeKeptRules(dbAdapter, realmURL, changed, gone);
+    for (let rule of changed) {
+      kept.set(rule.id, rule.fingerprint);
+    }
+    for (let id of gone) {
+      kept.delete(id);
     }
   }
 
@@ -416,13 +470,27 @@ export class RuleRegistry {
         // one that is kept and acted on.
         return loaded;
       }
-      this.#carry(loaded);
+      let lowered = new Set(loaded.rules.keys());
+      let unknown = this.#carry(loaded);
+      if (unknown.length > 0) {
+        await this.#carryKept(loaded, unknown);
+      }
       this.#last = loaded;
       let recovered = this.#degraded && !loaded.degraded;
       this.#degraded = loaded.degraded === true;
       this.#retryLater(loaded);
       if (recovered) {
         this.#args.onRecovered?.();
+      }
+      try {
+        await this.#keep(loaded, lowered);
+      } catch (error) {
+        // The rules still run; only a later process could not find the
+        // last good ones.
+        this.#args.logError?.(
+          `Lattice could not keep the rules of ${realmURL} in the database`,
+          error,
+        );
       }
       return loaded;
     } catch (error) {
@@ -431,5 +499,79 @@ export class RuleRegistry {
       }
       throw error;
     }
+  }
+}
+
+// The last good version of each of these rules the database keeps.
+async function keptRules(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  ids: string[],
+): Promise<Map<string, ServerRule>> {
+  if (dbAdapter.kind !== 'pg' || ids.length === 0) {
+    return new Map();
+  }
+  let rows = (await query(
+    dbAdapter,
+    [
+      `SELECT rule_id, rule FROM lattice_kept_rules WHERE realm_url =`,
+      param(ensureTrailingSlash(realmURL)),
+      `AND rule_id IN (SELECT jsonb_array_elements_text(`,
+      param(JSON.stringify(ids)),
+      `::jsonb))`,
+    ],
+    coerce,
+  )) as unknown as { rule_id: string; rule: ServerRule }[];
+  return new Map(rows.map((row) => [row.rule_id, row.rule]));
+}
+
+async function keptFingerprints(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+): Promise<Map<string, string>> {
+  let rows = (await query(dbAdapter, [
+    `SELECT rule_id, fingerprint FROM lattice_kept_rules WHERE realm_url =`,
+    param(ensureTrailingSlash(realmURL)),
+  ])) as unknown as { rule_id: string; fingerprint: string }[];
+  return new Map(rows.map((row) => [row.rule_id, row.fingerprint]));
+}
+
+async function storeKeptRules(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  rules: ServerRule[],
+  gone: string[],
+): Promise<void> {
+  let realm = ensureTrailingSlash(realmURL);
+  if (rules.length > 0) {
+    await query(dbAdapter, [
+      `INSERT INTO lattice_kept_rules (realm_url, rule_id, fingerprint, rule, kept_at)
+       SELECT`,
+      param(realm),
+      `, r.rule_id, r.fingerprint, r.rule, now()
+       FROM jsonb_to_recordset(`,
+      param(
+        JSON.stringify(
+          rules.map((rule) => ({
+            rule_id: rule.id,
+            fingerprint: rule.fingerprint,
+            rule,
+          })),
+        ),
+      ),
+      `::jsonb) AS r(rule_id text, fingerprint text, rule jsonb)
+       ON CONFLICT (realm_url, rule_id) DO UPDATE
+         SET fingerprint = EXCLUDED.fingerprint, rule = EXCLUDED.rule,
+             kept_at = EXCLUDED.kept_at`,
+    ]);
+  }
+  if (gone.length > 0) {
+    await query(dbAdapter, [
+      `DELETE FROM lattice_kept_rules WHERE realm_url =`,
+      param(realm),
+      `AND rule_id IN (SELECT jsonb_array_elements_text(`,
+      param(JSON.stringify(gone)),
+      `::jsonb))`,
+    ]);
   }
 }
