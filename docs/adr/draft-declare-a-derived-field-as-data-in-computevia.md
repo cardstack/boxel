@@ -64,7 +64,11 @@ load card code to learn what a derived field queries.
 
 A declaration the server cannot keep current MUST be refused, by field, with a
 reason, and reported as `derived-field-refused` among the realm's indexing
-errors. The field is then never filled. Refused are: a field that is not a
+errors. A field refused when it is first declared is never filled. A field
+whose declaration was accepted and is then edited into one that is refused
+MUST go on being filled under the last accepted declaration, with the refusal
+reported beside it, until a declaration that is accepted replaces it. Refused
+are: a field that is not a
 number, string or boolean, one compound field or a list of one; a query that
 reads a computed whose value needs card code; a queried type in another realm
 or one that cannot be found; a transform outside the transform profile or
@@ -75,7 +79,12 @@ sort; a field that reads its own value through other derived fields.
 
 The server MUST keep each derived value in a table of its own and merge it
 into the index row a pass builds for the card, and into the document a render
-of the card is handed. It MUST NOT write the value into the card's file.
+of the card is handed. It MUST NOT write the value into the card's file while
+the field is derived.
+
+When a field's declaration is removed and the field remains, the server MUST
+write the last value it filled into the card's file, once, and forget what it
+kept for the field. The field is from then on an ordinary stored one.
 
 ### 1.5. The tab never computes or saves it
 

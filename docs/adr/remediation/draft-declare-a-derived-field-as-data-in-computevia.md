@@ -68,24 +68,9 @@ spelling that says "lattice":
 
 `packages/runtime-common/lattice/registry.ts`:
 
-- An edit that makes a rule refused keeps the version that was running
-  (`#carry`): the field goes on being filled under it, and the refusal is
-  reported beside it. §1.3 says a refused field "is then never filled". The
-  Decision needs to say that a refused edit keeps the last good rule, which
-  is the ruling the server follows.
 - The last good rule is kept in the memory of the process. A process that
   starts with the edit already refused has none, and the field keeps the
-  value its watch holds without being filled. Breaks the ruling above across
-  a restart.
-
-`packages/runtime-common/lattice/write.ts` (`#retire`) and
-`packages/runtime-common/realm.ts` (`#keepAsStored`):
-
-- A field that is no longer derived keeps the last value it was filled with
-  by having it written into its card's file, and its watches are then
-  forgotten. §1.4 says the server never writes a derived value into the file;
-  by then the field is an ordinary stored one, but the Decision does not say
-  what happens to a value when its declaration is removed.
+  value its watch holds without being filled. Breaks §1.3 across a restart.
 
 `packages/runtime-common/lattice/refresh.ts` (`#reconcile`):
 
