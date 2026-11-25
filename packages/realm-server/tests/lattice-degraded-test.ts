@@ -7,6 +7,7 @@ import {
   type Definition,
 } from '@cardstack/runtime-common';
 import { RuleRegistry } from '@cardstack/runtime-common/lattice/registry';
+import { setPauseHook } from '@cardstack/runtime-common/lattice/jitter';
 import {
   bounded,
   field,
@@ -234,6 +235,61 @@ module(basename(import.meta.filename), function (hooks) {
       [['late', 'bad-lag']],
       'the refusal is shown again',
     );
+  });
+
+  test('a status that says the rules are all known again is answered only once the catch-up it calls for is counted as outstanding', async function (assert) {
+    // Degraded again, with a write made meanwhile, as in the tests above.
+    hidden.push('List');
+    stack.realm.stopLattice();
+    assert.true((await status(stack)).degraded);
+    await save(
+      stack,
+      'Item/3',
+      { attributes: { list: 'b' } },
+      { type: 'Item', waitForIndex: true },
+    );
+    await settle();
+    assert.notDeepEqual(await values(), await oracle(stack), 'it is behind');
+
+    // The look that finds the rules again is held once it has lowered them,
+    // before it has taken up what they change. A status asked meanwhile
+    // shares that look.
+    let release: (() => void) | undefined;
+    let reached = new Promise<void>((resolve) => {
+      let undo = setPauseHook((point, info) => {
+        if (point !== 'rules.lowered' || info.degraded) {
+          return;
+        }
+        undo();
+        resolve();
+        return new Promise<void>((go) => (release = go));
+      });
+    });
+    hidden.length = 0;
+    await bounded(reached, 'the look that finds the rules again');
+    let answered = false;
+    let asked = status(stack).then((now) => {
+      answered = true;
+      return now;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.false(
+      answered,
+      'the status waits for the look it shares to finish taking it up',
+    );
+    release!();
+    assert.false((await asked).degraded);
+    // Whoever is told the rules are all known can wait for the catch-up.
+    await settle();
+    assert.deepEqual(
+      await values(),
+      await oracle(stack),
+      'settled covers the catch-up',
+    );
+    assert.deepEqual(await oracle(stack), {
+      [`${realmURL}List/a.json`]: 2,
+      [`${realmURL}List/b.json`]: 1,
+    });
   });
 
   test('a registry that knew the rules keeps them, and a refusal, while a type is missing', async function (assert) {

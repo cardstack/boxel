@@ -35,6 +35,10 @@ export type PausePoint =
   | 'write.patched'
   // A statement on the watch table or the index is about to run.
   | 'db.statement'
+  // A look at a realm's rules has lowered them, and has not yet taken up
+  // what they change: the kept versions of refused rules, and whether the
+  // realm's rules are all known again.
+  | 'rules.lowered'
   // An index pass is about to try its commit: the first try, or the one
   // after a validation round re-visited what a peer's commit made stale.
   | 'index.commit';
@@ -49,6 +53,8 @@ export interface PauseInfo {
   round?: number;
   // For `db.statement`, the statement's text without its parameters.
   statement?: string;
+  // For `rules.lowered`, whether the look found a type it could not learn.
+  degraded?: boolean;
 }
 
 type Hook = (point: PausePoint, info: PauseInfo) => Promise<void> | void;

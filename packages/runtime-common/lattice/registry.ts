@@ -6,6 +6,7 @@ import type { DBAdapter, TypeCoercion } from '../db.ts';
 import type { Definition } from '../definitions.ts';
 import { param, query } from '../expression.ts';
 import { ensureTrailingSlash } from '../paths.ts';
+import { pause, pausing } from './jitter.ts';
 import {
   declaresDerivedFields,
   derivedFieldsOf,
@@ -226,6 +227,15 @@ export interface RuleRegistryArgs extends LoadRealmRulesArgs {
   logError?: (message: string, error: unknown) => void;
 }
 
+// One look at a realm's rules, shared by every caller that comes while it
+// runs: the generation of the definitions it read, the types it found, and
+// its result.
+interface HeldLook {
+  generation: number | undefined;
+  types: string;
+  rules: Promise<LoweredRealmRules>;
+}
+
 const FIRST_RETRY_MS = 500;
 const LONGEST_RETRY_MS = 30_000;
 
@@ -233,13 +243,7 @@ export class RuleRegistry {
   #args: RuleRegistryArgs;
   #retries = 0;
   #retry: ReturnType<typeof setTimeout> | undefined;
-  #held:
-    | {
-        generation: number | undefined;
-        types: string;
-        rules: Promise<LoweredRealmRules>;
-      }
-    | undefined;
+  #held: HeldLook | undefined;
   #check: 'types' | 'modules' | undefined;
   #stopped = false;
   // The last result handed out, for what a degraded look carries forward.
@@ -459,46 +463,71 @@ export class RuleRegistry {
         return await held.rules;
       }
     }
-    let rules = loadRealmRules({ ...this.#args, extraTypes: this.#extra });
-    let holding = { generation, types: '', rules };
+    // Every caller of this look, the one that began it and the ones that
+    // share it, is handed the look finished: the kept versions of refused
+    // rules put back, and the realm told when its rules are all known again.
+    // A caller handed the rules any sooner could see a realm whose rules are
+    // all known while the catch-up that calls for has not begun, so nothing
+    // it waits for (`latticeSettled()`, a fresh read) counts that catch-up.
+    let holding: HeldLook = {
+      generation,
+      types: '',
+      rules: Promise.resolve(undefined as never),
+    };
     this.#held = holding;
+    holding.rules = this.#look(
+      holding,
+      loadRealmRules({ ...this.#args, extraTypes: this.#extra }),
+    );
     try {
-      let loaded = await rules;
-      holding.types = (loaded.types ?? []).join('\n');
-      if (this.#held !== holding) {
-        // A later look began while this one was reading. Its result is the
-        // one that is kept and acted on.
-        return loaded;
-      }
-      let lowered = new Set(loaded.rules.keys());
-      let unknown = this.#carry(loaded);
-      if (unknown.length > 0) {
-        await this.#carryKept(loaded, unknown);
-      }
-      this.#last = loaded;
-      let recovered = this.#degraded && !loaded.degraded;
-      this.#degraded = loaded.degraded === true;
-      this.#retryLater(loaded);
-      if (recovered) {
-        this.#args.onRecovered?.();
-      }
-      try {
-        await this.#keep(loaded, lowered);
-      } catch (error) {
-        // The rules still run; only a later process could not find the
-        // last good ones.
-        this.#args.logError?.(
-          `Lattice could not keep the rules of ${realmURL} in the database`,
-          error,
-        );
-      }
-      return loaded;
+      return await holding.rules;
     } catch (error) {
       if (this.#held === holding) {
         this.#held = undefined;
       }
       throw error;
     }
+  }
+
+  async #look(
+    holding: HeldLook,
+    rules: Promise<LoweredRealmRules>,
+  ): Promise<LoweredRealmRules> {
+    let { realmURL } = this.#args;
+    let loaded = await rules;
+    if (pausing()) {
+      await pause('rules.lowered', { degraded: loaded.degraded === true });
+    }
+    holding.types = (loaded.types ?? []).join('\n');
+    let later = this.#held;
+    if (later !== holding) {
+      // A later look began while this one was reading. Its result is the
+      // one that is kept and acted on, so it is the one handed out.
+      return later ? await later.rules : loaded;
+    }
+    let lowered = new Set(loaded.rules.keys());
+    let unknown = this.#carry(loaded);
+    if (unknown.length > 0) {
+      await this.#carryKept(loaded, unknown);
+    }
+    this.#last = loaded;
+    let recovered = this.#degraded && !loaded.degraded;
+    this.#degraded = loaded.degraded === true;
+    this.#retryLater(loaded);
+    if (recovered) {
+      this.#args.onRecovered?.();
+    }
+    try {
+      await this.#keep(loaded, lowered);
+    } catch (error) {
+      // The rules still run; only a later process could not find the
+      // last good ones.
+      this.#args.logError?.(
+        `Lattice could not keep the rules of ${realmURL} in the database`,
+        error,
+      );
+    }
+    return loaded;
   }
 }
 
