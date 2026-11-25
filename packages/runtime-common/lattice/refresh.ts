@@ -54,6 +54,7 @@ import {
   databaseNow,
   indexedCards,
   markBehind,
+  markDiffering,
   markBehindKeys,
   markChangedRule,
   markFailed,
@@ -607,8 +608,10 @@ export class Refresher {
     }
     // A field that reads the date and was last refreshed on an earlier day,
     // as at a realm's start after midnight passed with no process running.
+    // And a field whose row lost the value it was filled with.
     if (!scope) {
       await this.#markEarlierDays(rules);
+      await markDiffering(run, realmURL);
     }
     // Whatever is due, from now or from before this process began, is given
     // its timer. Fields that refresh at once run in the drain that follows.

@@ -269,10 +269,18 @@ export async function removeTombstonedOwners(
   return rows.length;
 }
 
-// Whether the realm turns Lattice on, as an index commit can tell: from the
-// realm's own `realm.json` row, as this pass staged it or as the index holds
-// it. A pass runs in a worker that has no realm to ask, and a pass rebuilding
-// an emptied index has no live row to read, so both rows are looked at.
+// Whether the realm keeps values its rules filled beside the index, as an
+// index commit can tell: it turns Lattice on in its own `realm.json` row, as
+// this pass staged it or as the index holds it, or it holds values filled
+// while it had Lattice on. A pass runs in a worker that has no realm to ask,
+// and a pass rebuilding an emptied index has no live row to read, so both
+// rows are looked at.
+//
+// A realm that turned Lattice off keeps what was filled: its fields are no
+// longer refreshed, but a pass rebuilding a card from its file, which does
+// not hold them, must not erase them from the row, just as a field that is
+// no longer derived keeps its last value. Turned on again, the realm takes
+// the fields up from there (see `markDiffering`).
 export async function realmFillsValues(
   run: Run,
   realmURL: string,
@@ -298,9 +306,47 @@ export async function realmFillsValues(
       WHERE d.pristine_doc #> '{attributes,config,derivedFields}' = 'true'::jsonb
          -- The spelling this replaced, read for one release.
          OR d.pristine_doc #> '{attributes,config,lattice}' = 'true'::jsonb
-      LIMIT 1`,
+     UNION ALL
+     SELECT 1 FROM lattice_watches w
+      WHERE w.computed_generation IS NOT NULL AND w.realm_url =`,
+    param(realmURL),
+    `LIMIT 1`,
   ] as Expression);
   return rows.length > 0;
+}
+
+// Marks the fields whose owner's index row does not hold the value the
+// watch was last filled with, and forgets that they were filled, so the
+// refresh that follows stores its value and puts it in the row even when it
+// computes the same one. A row loses a filled value when a pass rebuilds it
+// from the card's file without the values put back in, as a pass did while
+// a realm had Lattice off before such passes kept them. Run when a realm's
+// watches are reconciled in full: at its first look in a process, and when
+// Lattice is turned on again. A value of JSON null and no value are the
+// same here. Returns how many were marked.
+export async function markDiffering(
+  run: Run,
+  realmURL: string,
+): Promise<number> {
+  let rows = await run([
+    ...lockedInOrder([
+      `w.computed_generation IS NOT NULL AND w.overridden IS NOT TRUE
+         AND w.realm_url =`,
+      param(realmURL),
+      `AND EXISTS (
+         SELECT 1 FROM boxel_index i
+          WHERE i.url = w.owner_url AND i.realm_url = w.realm_url
+            AND i.type = 'instance' AND i.is_deleted IS NOT TRUE
+            AND i.has_error IS NOT TRUE AND i.pristine_doc IS NOT NULL
+            AND COALESCE(i.pristine_doc -> 'attributes' -> w.field, 'null'::jsonb)
+                IS DISTINCT FROM COALESCE(w.value, 'null'::jsonb))`,
+    ] as Expression),
+    `UPDATE lattice_watches w
+        SET ${marked}, computed_generation = NULL
+      WHERE ${amongLocked}
+     RETURNING 1 AS marked`,
+  ] as Expression);
+  return rows.length;
 }
 
 // Merges each owner's filled values into the rows a pass has staged, before

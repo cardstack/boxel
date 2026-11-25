@@ -248,9 +248,24 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
 module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
   let stack = setupStack(hooks, 'http://127.0.0.1:4462/watches-off/', false);
 
-  test('a pass does not merge anything into the rows it stages', async function (assert) {
-    // A row in the table for a realm that has Lattice off, which only a
-    // direct write can make.
+  test('a pass merges nothing into the rows of a realm that has filled nothing', async function (assert) {
+    let before = await row(stack, 'Thing/2');
+    await save(
+      stack,
+      'Thing/2',
+      { attributes: { title: 'Saved' } },
+      { waitForIndex: true },
+    );
+    await open(stack);
+    let indexed = await row(stack, 'Thing/2');
+    assert.ok(indexed.generation > before.generation, 'a pass committed');
+    assert.strictEqual(indexed.search_doc.title, 'Saved');
+    assert.strictEqual(indexed.search_doc.total, undefined);
+    assert.strictEqual(indexed.pristine_doc.attributes.total, undefined);
+  });
+
+  test('a pass keeps the values the realm filled while it had Lattice on', async function (assert) {
+    // A value kept from when the realm had Lattice on.
     await storeValues(runOn(stack.dbAdapter), stack.realmURL, [
       filled(stack, 'Thing/1', 7, 1),
     ]);
@@ -265,7 +280,7 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
     let indexed = await row(stack, 'Thing/1');
     assert.ok(indexed.generation > before.generation, 'a pass committed');
     assert.strictEqual(indexed.search_doc.title, 'Saved');
-    assert.strictEqual(indexed.search_doc.total, undefined);
-    assert.strictEqual(indexed.pristine_doc.attributes.total, undefined);
+    assert.strictEqual(indexed.search_doc.total, 7);
+    assert.strictEqual(indexed.pristine_doc.attributes.total, 7);
   });
 });

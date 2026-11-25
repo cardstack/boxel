@@ -22936,16 +22936,39 @@ export class Realm {
   // change to the switch is seen by the first call after that parse lands.
   async latticeEnabled(): Promise<boolean> {
     if (this.#cachedRealmConfig) {
-      return (this.#latticeSwitch = latticeEnabled(this.#cachedRealmConfig));
+      return this.#readLatticeSwitch(latticeEnabled(this.#cachedRealmConfig));
     }
-    let reading = this.#parsedRealmInfo().then(
-      ({ config }) => (this.#latticeSwitch = latticeEnabled(config)),
+    let reading = this.#parsedRealmInfo().then(({ config }) =>
+      this.#readLatticeSwitch(latticeEnabled(config)),
     );
     if (this.#latticeSwitch === undefined) {
       return await reading;
     }
     reading.catch(() => {});
     return this.#latticeSwitch;
+  }
+
+  // Records a reading of the switch. One that finds it turned on after a
+  // reading in this process found it off reconciles every watch: nothing
+  // was matched against the writes made meanwhile, so what they moved is
+  // marked due, and a field whose row lost its value is filled again (see
+  // `markDiffering`). A process that starts with the switch on does the
+  // same at its first look at the rules.
+  #readLatticeSwitch(on: boolean): boolean {
+    let wasOff = this.#latticeSwitch === false;
+    this.#latticeSwitch = on;
+    if (on && wasOff) {
+      let reconciled = this.lattice
+        .reconcile()
+        .catch((error) =>
+          this.#log.error(
+            `Lattice could not reconcile ${this.url} once it was turned on: ${stringifyErrorForLog(error)}`,
+          ),
+        );
+      this.#latticeLandings.add(reconciled);
+      void reconciled.finally(() => this.#latticeLandings.delete(reconciled));
+    }
+    return on;
   }
 
   // What Lattice does after a write to this realm. Only a realm with Lattice
