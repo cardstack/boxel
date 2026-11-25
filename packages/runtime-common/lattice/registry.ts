@@ -265,6 +265,9 @@ export class RuleRegistry {
     if (!before) {
       return;
     }
+    if (found.degraded) {
+      this.#carryMissing(found, before);
+    }
     // An edit that is refused keeps the rule that was running: its fields
     // go on being refreshed as before, and the refusal is listed beside it so
     // the reason shows. The fields of a rule that was never good have no
@@ -276,9 +279,11 @@ export class RuleRegistry {
         found.rules.set(refusal.id, kept);
       }
     }
-    if (!found.degraded) {
-      return;
-    }
+  }
+
+  // For a degraded look: the rules and refusals known before for the types
+  // it could not learn.
+  #carryMissing(found: LoweredRealmRules, before: LoweredRealmRules): void {
     let missing = new Set((found.unresolved ?? []).map((u) => u.type));
     for (let [id, rule] of before.rules) {
       if (
