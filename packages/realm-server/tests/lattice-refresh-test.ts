@@ -500,18 +500,34 @@ async function expected(
 async function atomic(
   stack: Stack,
   operations: { op: 'add' | 'update'; href: string; data: unknown }[],
+  opts: { merge?: boolean; headers?: Record<string, string> } = {},
 ): Promise<void> {
+  await atomicAnswer(stack, operations, opts);
+}
+
+// The batch's answer, its body read.
+async function atomicAnswer(
+  stack: Stack,
+  operations: { op: 'add' | 'update'; href: string; data: unknown }[],
+  // `merge` asks for each update to be merged into the stored card;
+  // `headers` are added to the request's.
+  opts: { merge?: boolean; headers?: Record<string, string> } = {},
+): Promise<Response> {
   let response = await bounded(
     stack.realm.handle(
-      new Request(`${stack.realmURL}_atomic`, {
-        method: 'POST',
-        headers: {
-          Accept: SupportedMimeType.JSONAPI,
-          'Content-Type': SupportedMimeType.JSONAPI,
-          [SKIP_INDEX_WAIT_HEADER]: 'true',
+      new Request(
+        `${stack.realmURL}_atomic${opts.merge ? '?update=merge' : ''}`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: SupportedMimeType.JSONAPI,
+            'Content-Type': SupportedMimeType.JSONAPI,
+            [SKIP_INDEX_WAIT_HEADER]: 'true',
+            ...opts.headers,
+          },
+          body: JSON.stringify({ 'atomic:operations': operations }),
         },
-        body: JSON.stringify({ 'atomic:operations': operations }),
-      }),
+      ),
     ),
     'the batch to answer',
   );
@@ -521,6 +537,7 @@ async function atomic(
     );
   }
   await response.text();
+  return response;
 }
 
 function playerDoc(attributes: Record<string, unknown>) {
@@ -1678,6 +1695,136 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       'a change to a field no rule reads moves nothing',
     );
     await settle(stack);
+  });
+
+  test('a batch update that merges is matched as a PATCH is: its old and new values, and the owners it left and joined are right', async function (assert) {
+    let moving = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Player/8.json'),
+    )!.doc;
+    let from = moving.team as string;
+    let to = from === 'c' ? 'd' : 'c';
+    let seen: { cards: any[] }[] = [];
+    stack.realm.lattice.observer = (outcome) => seen.push(outcome as any);
+    try {
+      await atomic(
+        stack,
+        [
+          {
+            op: 'update',
+            href: 'Player/8.json',
+            data: {
+              type: 'card',
+              attributes: { team: to },
+              meta: { adoptsFrom: { module: rri('../cards'), name: 'Player' } },
+            },
+          },
+        ],
+        { merge: true },
+      );
+      await settle(stack);
+    } finally {
+      stack.realm.lattice.observer = undefined;
+    }
+    let card = seen.flatMap((outcome) => outcome.cards)[0];
+    assert.deepEqual(
+      [card.changedPaths, card.oldValues, card.newValues, card.row],
+      [['team'], { team: from }, { team: to }, 'patched'],
+      'the merge changed the one field it named',
+    );
+    let now = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Player/8.json'),
+    )!.doc;
+    assert.deepEqual(
+      [now.name, now.points, now.active],
+      [moving.name, moving.points, moving.active],
+      'and kept the others',
+    );
+    for (let team of [from, to]) {
+      for (let name of ['players', 'activePoints', 'summary', 'top']) {
+        await right(assert, `Team/${team}`, name);
+      }
+    }
+    await right(assert, 'League/east', 'standings');
+    await right(assert, 'League/west', 'standings');
+    await player(8, { team: from });
+    await settle(stack);
+  });
+
+  test("a batch's write answer holds at most a mebibyte of cards: a card past it is left out and comes by its event", async function (assert) {
+    // Names this long for team a's top three put its read past the bound on
+    // their own.
+    let top = (await value('Team/a', 'top')) as { name: string }[];
+    let ids = top.map((row) => Number(/^Player (\d+)$/.exec(row.name)![1]));
+    assert.strictEqual(ids.length, 3);
+    let long = (n: number) => `Player ${n} ${'x'.repeat(400 * 1024)}`;
+    let rename = (name: (n: number) => string, requestId?: string) =>
+      atomicAnswer(
+        stack,
+        ids.map((n) => ({
+          op: 'update' as const,
+          href: `Player/${n}.json`,
+          data: {
+            type: 'card',
+            attributes: { name: name(n) },
+            meta: { adoptsFrom: { module: rri('../cards'), name: 'Player' } },
+          },
+        })),
+        {
+          merge: true,
+          ...(requestId
+            ? { headers: { 'X-Boxel-Client-Request-Id': requestId } }
+            : {}),
+        },
+      );
+    try {
+      let response = await rename(long, 'instance:big-batch');
+      let at = response.headers.get('X-Boxel-Derived-Write');
+      assert.ok(at, 'the batch says where to ask');
+      let answer = (await bounded(
+        stack.realm.handle(
+          new Request(at!, { headers: { Accept: SupportedMimeType.JSONAPI } }),
+        ),
+        'the write answer',
+      ))!;
+      assert.strictEqual(answer.status, 200);
+      let text = await answer.text();
+      let { events, cards } = JSON.parse(text).data.attributes as {
+        events: IncrementalIndexEventContent[];
+        cards: Record<string, unknown>;
+      };
+      let team = `${stack.realmURL}Team/a`;
+      assert.true(
+        events.some((event) => event.invalidations.includes(team)),
+        'the refresh that moved the team is among the events',
+      );
+      assert.false(team in cards, 'the team is left out of the cards');
+      assert.true(
+        JSON.stringify(cards).length <= 1024 * 1024,
+        'the cards are within the bound',
+      );
+      let read = await bounded(
+        stack.realm.handle(
+          new Request(team, {
+            headers: { Accept: SupportedMimeType.CardJson },
+          }),
+        ),
+        'the team read',
+      );
+      let teamText = await read!.text();
+      assert.true(
+        teamText.length > 1024 * 1024,
+        `the team read on its event is past the bound: ${teamText.length}`,
+      );
+      assert.strictEqual(
+        JSON.parse(teamText).data.attributes.top[0].name,
+        long(ids[0]),
+        'and carries the refreshed value',
+      );
+    } finally {
+      await settle(stack);
+      await rename((n) => `Player ${n}`);
+      await settle(stack);
+    }
   });
 
   test('a plain GET of an owner returns its filled values, before and after its index pass', async function (assert) {

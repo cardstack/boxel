@@ -356,4 +356,80 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false('total' in stored(id));
     assert.strictEqual((await read(stack, id)).attributes.total, 7);
   });
+
+  test('a batch update that merges and names a derived field follows the rule a PATCH does', async function (assert) {
+    let merge = async (attributes: Record<string, unknown>) => {
+      let response = await bounded(
+        stack.realm.handle(
+          new Request(`${realmURL}_atomic?update=merge`, {
+            method: 'POST',
+            headers: {
+              Accept: SupportedMimeType.JSONAPI,
+              'Content-Type': SupportedMimeType.JSONAPI,
+            },
+            body: JSON.stringify({
+              'atomic:operations': [
+                {
+                  op: 'update',
+                  href: 'List/b.json',
+                  data: {
+                    type: 'card',
+                    attributes,
+                    meta: {
+                      adoptsFrom: { module: rri('../cards'), name: 'List' },
+                    },
+                  },
+                },
+              ],
+            }),
+          }),
+        ),
+        'the batch to answer',
+      );
+      assert.strictEqual(response?.status, 201);
+      await response!.text();
+      await settle();
+    };
+    let filled = (await watch(stack, 'List/b', 'total')).value as number;
+    let grand = (await watch(stack, 'Board/x', 'grand')).value as number;
+
+    // The value the server holds: nothing changes.
+    let commits = stack.patchCalls.length;
+    await merge({ total: filled });
+    assert.deepEqual(await watch(stack, 'List/b', 'total'), {
+      value: filled,
+      pending: false,
+      overridden: false,
+    });
+    assert.strictEqual(stack.patchCalls.length, commits, 'no row was patched');
+
+    // Another value is stored and stops the field being filled.
+    await merge({ total: 77 });
+    assert.deepEqual(await watch(stack, 'List/b', 'total'), {
+      value: 77,
+      pending: false,
+      overridden: true,
+    });
+    assert.false('total' in stored('List/b'), 'the file holds no copy');
+    assert.strictEqual(stored('List/b').key, 'b', 'the merge kept the rest');
+    assert.strictEqual(
+      (await watch(stack, 'Board/x', 'grand')).value,
+      grand - filled + 77,
+    );
+
+    // A merge of another field leaves it written over.
+    await merge({ note: 'merged' });
+    assert.true((await watch(stack, 'List/b', 'total')).overridden);
+    assert.strictEqual((await read(stack, 'List/b')).attributes.total, 77);
+    assert.strictEqual(stored('List/b').note, 'merged');
+
+    // Clearing it resumes filling.
+    await merge({ total: null });
+    assert.deepEqual(await watch(stack, 'List/b', 'total'), {
+      value: filled,
+      pending: false,
+      overridden: false,
+    });
+    assert.strictEqual((await watch(stack, 'Board/x', 'grand')).value, grand);
+  });
 });

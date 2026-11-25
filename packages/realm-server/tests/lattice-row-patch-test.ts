@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { basename, join } from 'path';
 import { performance } from 'perf_hooks';
 
 import {
@@ -39,6 +40,7 @@ import {
   thing,
   withDerived,
   withheld,
+  type Stack,
   type World,
 } from './helpers/lattice-stack.ts';
 import { recordedRows } from './helpers/lattice-pass-forms.ts';
@@ -1142,6 +1144,258 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
     );
   });
 });
+
+// `_atomic?update=merge`: an update names the fields it changes and keeps the
+// rest of the stored card, as a PATCH does. Without the parameter an update
+// replaces the card's document. The same with Lattice on and off; with it on,
+// the row patch takes a merged update as it takes a PATCH.
+async function batch(
+  stack: Stack,
+  realmURL: string,
+  operations: unknown[],
+  merge: boolean,
+): Promise<{ status: number; body: any }> {
+  let response = await bounded(
+    stack.realm.handle(
+      new Request(`${realmURL}_atomic${merge ? '?update=merge' : ''}`, {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.JSONAPI,
+          'Content-Type': SupportedMimeType.JSONAPI,
+        },
+        body: JSON.stringify({ 'atomic:operations': operations }),
+      }),
+    ),
+    'the batch to answer',
+  );
+  let text = await response!.text();
+  return { status: response!.status, body: text ? JSON.parse(text) : null };
+}
+
+const adoptsThing = { adoptsFrom: { module: rri('../cards'), name: 'Thing' } };
+
+for (let on of [true, false]) {
+  module(
+    `${basename(import.meta.filename)} a batch that merges, with Lattice ${on ? 'on' : 'off'}`,
+    function (hooks) {
+      let realmURL = `http://127.0.0.1:4461/merge-${on ? 'on' : 'off'}/`;
+      let stack = setupStack(hooks, realmURL, on);
+      let file = (id: string) => {
+        let path = join(stack.realm.dir!, `${id}.json`);
+        return existsSync(path)
+          ? JSON.parse(readFileSync(path, 'utf8')).data
+          : undefined;
+      };
+      let update = (id: string, resource: Record<string, unknown>) => ({
+        op: 'update',
+        href: `${id}.json`,
+        data: { type: 'card', ...resource, meta: adoptsThing },
+      });
+
+      test('an update that asks to merge replaces the fields it names and keeps the rest, and one that does not replaces the document', async function (assert) {
+        let merged = await batch(
+          stack,
+          realmURL,
+          [update('Thing/1', { attributes: { title: 'Merged' } })],
+          true,
+        );
+        assert.strictEqual(merged.status, 201);
+        let one = file('Thing/1');
+        assert.deepEqual(
+          [one.attributes.title, one.attributes.count, one.attributes.done],
+          ['Merged', 1, false],
+          'the named attribute is replaced and the others kept',
+        );
+        assert.strictEqual(one.attributes.due, '2026-01-01');
+        assert.strictEqual(
+          one.relationships?.owner?.links?.self,
+          '../Person/1',
+          'a relationship the update does not name is kept',
+        );
+
+        let relinked = await batch(
+          stack,
+          realmURL,
+          [
+            update('Thing/1', {
+              relationships: { owner: { links: { self: '../Person/2' } } },
+            }),
+          ],
+          true,
+        );
+        assert.strictEqual(relinked.status, 201);
+        one = file('Thing/1');
+        assert.strictEqual(
+          one.relationships.owner.links.self,
+          '../Person/2',
+          'a named relationship is replaced',
+        );
+        assert.deepEqual(
+          [one.attributes.title, one.attributes.count],
+          ['Merged', 1],
+          'and the attributes are kept',
+        );
+
+        let replaced = await batch(
+          stack,
+          realmURL,
+          [update('Thing/2', { attributes: { title: 'Replaced' } })],
+          false,
+        );
+        assert.strictEqual(replaced.status, 201);
+        let two = file('Thing/2');
+        assert.strictEqual(two.attributes.title, 'Replaced');
+        assert.notStrictEqual(
+          two.attributes.count,
+          2,
+          'without the merge the fields left out are not kept',
+        );
+        assert.notOk(
+          two.relationships?.owner?.links?.self,
+          'nor is the relationship left out',
+        );
+
+        await open(stack);
+        let indexed = await row(stack, 'Thing/1');
+        assert.deepEqual(
+          [indexed.search_doc.title, indexed.search_doc.count],
+          ['Merged', 1],
+        );
+        assert.strictEqual(indexed.search_doc.owner?.id, `${realmURL}Person/2`);
+        assert.notStrictEqual(
+          (await row(stack, 'Thing/2')).search_doc.count,
+          2,
+        );
+        if (!on) {
+          assert.strictEqual(stack.patchCalls.length, 0, 'no patch is made');
+        }
+      });
+
+      test('a merge of a card that does not exist is refused as an update of one is', async function (assert) {
+        let missing = update('Thing/missing', { attributes: { title: 'No' } });
+        let merged = await batch(stack, realmURL, [missing], true);
+        let plain = await batch(stack, realmURL, [missing], false);
+        assert.strictEqual(merged.status, 404);
+        assert.deepEqual(merged, plain, 'the same refusal');
+        assert.strictEqual(file('Thing/missing'), undefined, 'nothing written');
+      });
+
+      test('a batch that adds, merges and removes is all or nothing', async function (assert) {
+        let add = {
+          op: 'add',
+          href: 'Thing/new1.json',
+          data: thing(100).data,
+        };
+        let merge3 = update('Thing/3', { attributes: { title: 'Landed' } });
+        for (let refused of [
+          // A remove of nothing is refused.
+          [add, merge3, { op: 'remove', href: 'Thing/nope.json' }],
+          // And so is a merge of a card that is not there, after an add.
+          [add, update('Thing/missing2', { attributes: { title: 'No' } })],
+        ]) {
+          let answer = await batch(stack, realmURL, refused, true);
+          assert.strictEqual(answer.status, 404);
+          assert.strictEqual(
+            file('Thing/new1'),
+            undefined,
+            'the add is undone',
+          );
+          assert.strictEqual(file('Thing/3').attributes.title, 'Thing 3');
+          assert.ok(file('Thing/4'), 'the remove is undone');
+        }
+        await open(stack);
+        assert.strictEqual(
+          (await row(stack, 'Thing/3')).search_doc.title,
+          'Thing 3',
+        );
+
+        let answer = await batch(
+          stack,
+          realmURL,
+          [add, merge3, { op: 'remove', href: 'Thing/4.json' }],
+          true,
+        );
+        assert.true(answer.status < 300, `the batch answered ${answer.status}`);
+        assert.strictEqual(file('Thing/new1').attributes.title, 'Thing 100');
+        assert.deepEqual(
+          [file('Thing/3').attributes.title, file('Thing/3').attributes.count],
+          ['Landed', 3],
+        );
+        assert.strictEqual(file('Thing/4'), undefined);
+        await open(stack);
+        assert.strictEqual(
+          (await row(stack, 'Thing/new1')).search_doc.title,
+          'Thing 100',
+        );
+        assert.strictEqual(
+          (await row(stack, 'Thing/3')).search_doc.title,
+          'Landed',
+        );
+        let [four] = (await stack.dbAdapter.execute(
+          `SELECT is_deleted FROM boxel_index WHERE url = $1 AND type = 'instance'`,
+          { bind: [`${realmURL}Thing/4.json`] },
+        )) as { is_deleted: boolean | null }[];
+        let gone = !four || four.is_deleted === true;
+        assert.true(gone, 'the removed card is gone');
+      });
+
+      if (on) {
+        test('the row patch takes a merged update as it takes a PATCH: the fields it named, with their old and new values', async function (assert) {
+          shut(stack);
+          let [merged] = await outcomesOf(stack, async () => {
+            let answer = await batch(
+              stack,
+              realmURL,
+              [update('Thing/5', { attributes: { count: 55, done: true } })],
+              true,
+            );
+            assert.strictEqual(answer.status, 201);
+          });
+          let [patched] = await outcomesOf(stack, () =>
+            save(stack, 'Thing/6', { attributes: { count: 66, done: true } }),
+          );
+          let card = (outcome: typeof merged) => {
+            let { url: _url, ...rest } = outcome.cards[0] as any;
+            return rest;
+          };
+          assert.deepEqual(card(merged), {
+            kind: 'update',
+            type: `${realmURL}cards/Thing`,
+            changedPaths: ['count', 'done'],
+            oldValues: { count: 5, done: false },
+            newValues: { count: 55, done: true },
+            leftOut: [],
+            row: 'patched',
+          });
+          assert.deepEqual(
+            card(patched),
+            {
+              ...card(merged),
+              newValues: { count: 66, done: true },
+              oldValues: { count: 6, done: false },
+            },
+            'as a PATCH of the same fields',
+          );
+          // Before the pass, the row holds the merge and what it kept.
+          let five = await row(stack, 'Thing/5');
+          assert.deepEqual(
+            [
+              five.search_doc.count,
+              five.search_doc.done,
+              five.search_doc.title,
+            ],
+            [55, true, 'Thing 5'],
+          );
+          await open(stack);
+          assert.deepEqual(
+            (await row(stack, 'Thing/5')).search_doc,
+            five.search_doc,
+          );
+        });
+      }
+    },
+  );
+}
 
 // A patch commit must cost about the same whatever the size of the realm. The
 // rows are put straight into the index at the width of a real card row, and
