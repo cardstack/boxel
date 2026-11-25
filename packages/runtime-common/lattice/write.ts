@@ -22,6 +22,7 @@ import type { CardResource } from '../resource-types.ts';
 import { same, type Doc } from './kernel.ts';
 import { plainTypeOf } from './plain-fields.ts';
 import { profileMark, profiling, since } from './profile.ts';
+import { pause, pausing, trace, tracing } from './jitter.ts';
 import type { LevelDefinitions } from './search-definitions.ts';
 import {
   computedsLeftToRender,
@@ -1096,7 +1097,9 @@ export class Lattice {
       prepare: async (run) => {
         kept = [];
         resumed = [];
-        let urls = [...new Set(written.map((w) => w.url))];
+        // One owner's rows after another's, in the order every statement
+        // takes watch rows in (see `lockedInOrder` in watches.ts).
+        let urls = [...new Set(written.map((w) => w.url))].sort();
         for (let url of urls) {
           let held = await heldFields(run, this.#host.realmURL, url);
           let cleared: string[] = [];
@@ -1122,6 +1125,14 @@ export class Lattice {
           resumed.push(
             ...written.filter((w) => w.url === url && done.has(w.rule.field)),
           );
+        }
+        if (tracing && kept.length > 0) {
+          trace('override', {
+            kept: kept.map(
+              (k) =>
+                `${k.ownerUrl.split('/').slice(-2).join('/')} ${k.field} ${JSON.stringify(k.value)} was ${JSON.stringify(k.old)}`,
+            ),
+          });
         }
         await overrideValues(run, this.#host.realmURL, kept);
         for (let [url, row] of await indexedCards(
@@ -1344,6 +1355,18 @@ export class Lattice {
           ...(entry.landed ? { landed: entry.landed } : {}),
         });
       }
+    }
+    if (tracing) {
+      trace('landed', {
+        to: refresher.traceName,
+        facts: facts.map((f) => ({
+          url: f.url.split('/').slice(-2).join('/'),
+          kind: f.kind,
+          was: f.old && pick(f.old, f.changed),
+          now: f.new && pick(f.new, f.changed),
+          landed: f.landed,
+        })),
+      });
     }
     await refresher.changed(facts);
   }
@@ -1901,6 +1924,26 @@ export class Lattice {
       parked: parked.length,
       unwritten: [...new Set(facts.flatMap((fact) => fact.unwritten ?? []))],
     });
+    if (tracing) {
+      trace('handover', {
+        to: this.refresher?.traceName,
+        commit: result.generation,
+        facts: facts.map((f) => ({
+          url: f.url.split('/').slice(-2).join('/'),
+          kind: f.kind,
+          was: f.old && pick(f.old, f.changed),
+          now: f.new && pick(f.new, f.changed),
+          unwritten: f.unwritten,
+        })),
+        parked: parked.map((p) => p.url.split('/').slice(-2).join('/')),
+        rows: result.rows.map(
+          (r) => `${r.url.split('/').slice(-2).join('/')} ${r.outcome}`,
+        ),
+      });
+    }
+    if (pausing()) {
+      await pause('write.patched', { urls: cards.map((card) => card.url) });
+    }
     let handed = performance.now();
     await this.refresher!.changed(
       facts,
@@ -1911,6 +1954,11 @@ export class Lattice {
     this.#park(parked, indexed);
     return outcome;
   }
+}
+
+// The named fields of a doc, for a trace line.
+function pick(doc: Doc, names: string[]): Doc {
+  return Object.fromEntries(names.map((name) => [name, doc[name] ?? null]));
 }
 
 // A search doc without the keys a patch removed from it.

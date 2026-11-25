@@ -24,6 +24,9 @@ import { get, same } from './kernel.ts';
 import type { Ctx, Doc } from './kernel.ts';
 import type { RuleTransformRunner } from './transform.ts';
 import { profileMark, profileTake, since } from './profile.ts';
+import { pause, pausing, trace, tracing } from './jitter.ts';
+
+let refreshersMade = 0;
 import type { LevelDefinitions } from './search-definitions.ts';
 import { ownRows, unionKey, unionOwner, unionQuery } from './union-search.ts';
 import { ownItemsOnly } from './own-items.ts';
@@ -245,6 +248,8 @@ export class Refresher {
   // as two processes would. For tests of that.
   serial = true;
 
+  // Names this refresher in a trace.
+  readonly traceName = `r${++refreshersMade}`;
   constructor(host: RefreshHost) {
     this.#host = host;
   }
@@ -622,6 +627,12 @@ export class Refresher {
       if (!rules) {
         return;
       }
+      if (pausing()) {
+        await pause('step.taken', {
+          who: this,
+          urls: taken.flatMap((change) => change.facts.map((f) => f.url)),
+        });
+      }
       this.#stepTags = taken.flatMap((change) =>
         change.tag ? [change.tag] : [],
       );
@@ -943,6 +954,20 @@ export class Refresher {
           }
           marked = await markOwners(run, realmURL, rule.id, wake);
         }
+        if (tracing) {
+          trace('mark', {
+            who: this.traceName,
+            field: rule.field,
+            facts: hits.map((f) => ({
+              url: f.url.split('/').slice(-2).join('/'),
+              kind: f.kind,
+              old: f.old ? reachedKeys(rule, f.old) : null,
+              new: f.new ? reachedKeys(rule, f.new) : null,
+              changed: f.changed,
+            })),
+            marked: marked.marked,
+          });
+        }
         if (marked.marked > 0) {
           this.#marked(rules, rule);
         }
@@ -1219,7 +1244,23 @@ export class Refresher {
       }
       let level = Math.min(...due.map((w) => rules.get(w.ruleId)!.level));
       let batch = due.filter((w) => rules.get(w.ruleId)!.level === level);
+      if (pausing()) {
+        await pause('refresh.read', { who: this });
+      }
       let generation = await currentGeneration(run, realmURL);
+      if (tracing) {
+        trace('read', {
+          who: this.traceName,
+          generation,
+          batch: batch.map(
+            (w) =>
+              `${w.ownerUrl.split('/').slice(-2).join('/')} ${w.field} noted=${w.markedGeneration}`,
+          ),
+        });
+      }
+      if (pausing()) {
+        await pause('refresh.generation', { who: this });
+      }
       let readMs = since(roundStart);
 
       let values: FilledValue[] = [];
@@ -1276,6 +1317,13 @@ export class Refresher {
             watch,
             searches,
           );
+          if (pausing()) {
+            await pause('refresh.searched', {
+              who: this,
+              ownerUrl: watch.ownerUrl,
+              field: watch.field,
+            });
+          }
           let filled: FilledValue = {
             ownerUrl: watch.ownerUrl,
             field: watch.field,
@@ -1288,6 +1336,17 @@ export class Refresher {
             noted: watch.markedGeneration,
             validUntil,
           };
+          if (tracing) {
+            trace('computed', {
+              who: this.traceName,
+              owner: watch.ownerUrl.split('/').slice(-2).join('/'),
+              field: watch.field,
+              noted: watch.markedGeneration,
+              generation,
+              was: watch.value,
+              value,
+            });
+          }
           moved.set(id(watch), { watch, value });
           if (watch.computed && same(watch.value, value)) {
             unchanged.set(id(watch), filled);
@@ -1328,11 +1387,22 @@ export class Refresher {
       });
 
       let batchMs = since(roundStart) - readMs;
+      if (pausing()) {
+        await pause('refresh.store', { who: this });
+      }
       let settleStart = performance.now();
       // A value another refresher stored since this one read the watch is
       // not the value this refresh compared with, so "unchanged" no longer
       // says the kept value is right. Those are stored like any other.
       let applied = new Set(await settleWatches(run, settled));
+      if (tracing && settled.length > 0) {
+        trace('settled', {
+          who: this.traceName,
+          applied: [...applied].map((k) =>
+            k.split('/').slice(-2).join('/').replace('\n', ' '),
+          ),
+        });
+      }
       let settleMs = since(settleStart);
       // Fields a tab may hold as due that settled here without a commit:
       // unchanged, or failed. Their owners' states are sent again, so a tab
@@ -1372,7 +1442,21 @@ export class Refresher {
 
       let facts: ChangeFact[] = [];
       if (values.length > 0) {
-        let { stored, expressions } = await this.#host.storeFilled(values);
+        let { stored, expressions, result } =
+          await this.#host.storeFilled(values);
+        if (tracing) {
+          trace('stored', {
+            who: this.traceName,
+            commit: result.generation,
+            asked: values.map(
+              (v) =>
+                `${v.ownerUrl.split('/').slice(-2).join('/')} ${v.field} gen=${v.computedGeneration} noted=${v.noted}`,
+            ),
+            stored: stored.map(
+              (v) => `${v.ownerUrl.split('/').slice(-2).join('/')} ${v.field}`,
+            ),
+          });
+        }
         this.counters.valueCommits++;
         this.counters.stored += stored.length;
         for (let value of stored) {
@@ -1397,6 +1481,12 @@ export class Refresher {
       }
       let storeMs = since(storeStart);
       let matchStart = performance.now();
+      if (pausing()) {
+        await pause('refresh.stored', {
+          who: this,
+          urls: facts.map((fact) => fact.url),
+        });
+      }
       if (facts.length > 0) {
         await this.#match(rules, facts);
       }

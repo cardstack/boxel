@@ -270,6 +270,8 @@ export interface Hold {
   ) => Record<string, unknown>;
 }
 
+const renderJitterMs = Number(process.env.LATTICE_JITTER_MS ?? 0) || 0;
+
 export function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
   let { cards } = definitions(realmURL);
   return {
@@ -289,6 +291,13 @@ export function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
       }
       if (hold.shut && (!hold.only || hold.only === args.url)) {
         await hold.shut;
+      }
+      // With LATTICE_JITTER_MS set, a render takes a random moment, so index
+      // passes land at varied points among the refreshes.
+      if (renderJitterMs > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.floor(Math.random() * renderJitterMs)),
+        );
       }
       hold.visits++;
       let response: RenderVisitResponse = {

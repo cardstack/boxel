@@ -24,6 +24,13 @@ import {
   type ChangeFact,
 } from '@cardstack/runtime-common/lattice/match';
 import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
+import { param } from '@cardstack/runtime-common/expression';
+import {
+  markKeys,
+  runOn,
+  storeValues,
+  type FilledValue,
+} from '@cardstack/runtime-common/lattice/watches';
 import type { IncrementalIndexEventContent } from '@cardstack/base/matrix-event';
 import { createJWT } from './helpers/index.ts';
 import {
@@ -2827,6 +2834,124 @@ module(`${basename(import.meta.filename)} two refreshers`, function (hooks) {
     }
     await open(stack);
     await allCurrent(stack, runner, assert, 'after both');
+  });
+
+  // A refresher's value commit and the other's mark, for a change that
+  // reaches the same two owners, take the same two watch rows at once. The
+  // commit lists its values in the order their refreshes finished, here
+  // Team/d before Team/a, and the mark, for a player who moved from team d
+  // to team a, finds its rows in the order the table gives them, Team/a
+  // first. Each statement takes the rows one after the other, and in
+  // opposite orders the two deadlock. The commit's transaction is run again;
+  // the mark is a statement of its own and is not, so the change it was for
+  // is lost and both teams keep values computed without it. A third
+  // transaction holds Team/d's row, so that the commit waits for it holding
+  // nothing and the mark takes Team/a and waits for it too; when it lets go
+  // the commit takes Team/d and asks for Team/a.
+  test('a value commit and a mark that take the same two watch rows at once both land', async function (assert) {
+    await open(stack);
+    let { realmURL, dbAdapter } = stack;
+    let field = 'total';
+    let ownerOf = (team: string) => `${realmURL}Team/${team}.json`;
+    let rows = (await dbAdapter.execute(
+      `SELECT owner_url, rule_id, fingerprint, key_value, value,
+              marked_generation::int AS marked_generation
+         FROM lattice_watches
+        WHERE owner_url = ANY($1) AND field = $2 ORDER BY owner_url`,
+      { bind: [[ownerOf('a'), ownerOf('d')], field] },
+    )) as {
+      owner_url: string;
+      rule_id: string;
+      fingerprint: string;
+      key_value: string;
+      value: unknown;
+      marked_generation: number | null;
+    }[];
+    assert.strictEqual(rows.length, 2, 'teams a and d each watch the field');
+    let [generation] = (await dbAdapter.execute(
+      `SELECT current_generation::int AS g FROM realm_generations
+        WHERE realm_url = $1`,
+      { bind: [realmURL] },
+    )) as { g: number }[];
+    let values: FilledValue[] = rows.map((w) => ({
+      ownerUrl: w.owner_url,
+      field,
+      ruleId: w.rule_id,
+      fingerprint: w.fingerprint,
+      keyValue: w.key_value,
+      value: w.value,
+      computedGeneration: generation.g + 1,
+      noted: w.marked_generation,
+    }));
+    let waiting = async () =>
+      Number(
+        (
+          (await dbAdapter.execute(
+            `SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+          )) as { n: number }[]
+        )[0].n,
+      );
+    let let_go!: () => void;
+    let letGo = new Promise<void>((resolve) => (let_go = resolve));
+    let holding!: () => void;
+    let held = new Promise<void>((resolve) => (holding = resolve));
+    let holder = dbAdapter.withConnection(async (query) => {
+      await query(['BEGIN']);
+      await query([
+        `SELECT 1 FROM lattice_watches WHERE field = 'total' AND owner_url =`,
+        param(ownerOf('d')),
+        'FOR UPDATE',
+      ]);
+      holding();
+      await letGo;
+      await query(['COMMIT']);
+    });
+    await bounded(held, 'the third transaction to hold Team/d');
+    // The value commit, as `storeFilled` runs it: in its own transaction.
+    let storing = dbAdapter.withConnection(async (query) => {
+      await query(['BEGIN']);
+      let run = async (expression: Parameters<typeof query>[0]) =>
+        (await query(expression)) as Record<string, unknown>[];
+      let stored = await storeValues(run, realmURL, [...values].reverse());
+      await query(['COMMIT']);
+      return stored;
+    });
+    storing.catch(() => undefined);
+    await until('the value commit to wait', async () => (await waiting()) >= 1);
+    // The mark, as a refresher's match runs it: one statement.
+    let marking = markKeys(runOn(dbAdapter), realmURL, rows[0].rule_id, [
+      rows[1].key_value,
+      rows[0].key_value,
+    ]);
+    marking.catch(() => undefined);
+    await until('the mark to wait', async () => (await waiting()) >= 2);
+    let_go();
+    await bounded(holder, 'the third transaction to commit');
+    let [stored, marked] = await Promise.allSettled([
+      bounded(storing, 'the value commit'),
+      bounded(marking, 'the mark'),
+    ]);
+    assert.strictEqual(
+      stored.status,
+      'fulfilled',
+      `the value commit lands${stored.status === 'rejected' ? `: ${stored.reason}` : ''}`,
+    );
+    assert.strictEqual(
+      marked.status,
+      'fulfilled',
+      `the mark lands${marked.status === 'rejected' ? `: ${marked.reason}` : ''}`,
+    );
+    if (marked.status === 'fulfilled') {
+      assert.strictEqual(marked.value.marked, 2, 'both owners are marked');
+    }
+    for (let team of ['a', 'd']) {
+      assert.true(
+        (await watch(stack, `Team/${team}`, field)).pending,
+        `Team/${team}.${field} is due after the mark`,
+      );
+    }
+    await open(stack);
   });
 
   test('interleaved saves through two refreshers that queue nothing end equal to a from-scratch recompute', async function (assert) {

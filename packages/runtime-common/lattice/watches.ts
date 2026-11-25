@@ -12,6 +12,7 @@
 import type { DBAdapter } from '../db.ts';
 import { param, query, type Expression } from '../expression.ts';
 import { ALL_TYPES_KEY } from '../index-structure.ts';
+import { pause, pausing } from './jitter.ts';
 
 export type Run = (
   expression: Expression,
@@ -19,8 +20,12 @@ export type Run = (
 
 // Runs on the adapter, outside any transaction.
 export function runOn(dbAdapter: DBAdapter): Run {
-  return async (expression) =>
-    (await query(dbAdapter, expression)) as Record<string, unknown>[];
+  return async (expression) => {
+    if (pausing()) {
+      await pause('db.statement');
+    }
+    return (await query(dbAdapter, expression)) as Record<string, unknown>[];
+  };
 }
 
 export interface FilledValue {
@@ -51,6 +56,32 @@ export interface FilledValue {
 // A day number as a date, in SQL.
 const dayDate = (column: string) =>
   `CASE WHEN ${column} IS NULL THEN NULL ELSE DATE '1970-01-01' + ${column} END`;
+
+// Every statement that changes more than one watch row takes the rows' locks
+// in one order, by owner and then field. Two statements that took them in
+// different orders could each hold a row the other waits for, and Postgres
+// would end one of them. A value commit is a transaction that is run again,
+// but a mark is a statement of its own: a mark that is ended is a change no
+// field hears of, and the fields it was for keep values computed without it.
+// In one order, the second statement waits for the first and both land.
+//
+// `conditions` picks the rows, with the table as `w`. The rows are locked in
+// that order, the conditions tested again on each row as it is locked, before
+// the statement changes any of them; the statement then changes only rows
+// among them (`amongLocked`). Any order a statement takes rows in outside
+// SQL, as a transaction that takes one owner's rows after another's does,
+// is the same one: owner URLs compared as plain text.
+function lockedInOrder(conditions: Expression): Expression {
+  return [
+    `WITH locked AS MATERIALIZED (
+       SELECT w.owner_url, w.field FROM lattice_watches w WHERE`,
+    ...conditions,
+    `ORDER BY w.owner_url COLLATE "C", w.field COLLATE "C"
+       FOR UPDATE OF w)`,
+  ] as Expression;
+}
+const amongLocked = `(w.owner_url, w.field) IN
+   (SELECT l.owner_url, l.field FROM locked l)`;
 
 // Records the values, and in the same statement clears what marked their
 // fields as due, for each field whose mark has not moved since the refresh
@@ -92,6 +123,11 @@ export async function storeValues(
   // Whether the watch's mark is the one the refresh noted before it read.
   let unmoved = `(v.any_mark OR w.marked_generation IS NOT DISTINCT FROM v.noted)`;
   let updated = (await run([
+    ...lockedInOrder([
+      `(w.owner_url, w.field) IN (SELECT v.owner_url, v.field FROM`,
+      ...given,
+      `)`,
+    ] as Expression),
     `UPDATE lattice_watches w
         SET realm_url =`,
     param(realmURL),
@@ -119,6 +155,7 @@ export async function storeValues(
     // change that another refresh is coming for, and must not write over
     // what that one stored.
     `WHERE w.owner_url = v.owner_url AND w.field = v.field
+        AND ${amongLocked}
         AND (w.computed_generation IS NULL
              OR w.computed_generation < v.computed_generation
              OR (w.computed_generation = v.computed_generation
@@ -193,10 +230,8 @@ export async function removeOwners(
     return;
   }
   await run([
-    `DELETE FROM lattice_watches w
-      USING jsonb_array_elements_text(`,
-    param(JSON.stringify(ownerUrls)),
-    `::jsonb) AS u(url) WHERE w.owner_url = u.url`,
+    ...lockedInOrder([`w.owner_url IN`, ...urlList(ownerUrls)] as Expression),
+    `DELETE FROM lattice_watches w WHERE ${amongLocked}`,
   ] as Expression);
 }
 
@@ -215,13 +250,16 @@ export async function removeTombstonedOwners(
   stagingId: string,
 ): Promise<number> {
   let rows = await run([
-    `DELETE FROM lattice_watches w
-      USING boxel_index_pending p
-      WHERE p.type = 'instance' AND p.is_deleted = TRUE AND p.realm_url =`,
-    param(realmURL),
-    `AND p.staging_id =`,
-    param(stagingId),
-    `AND w.owner_url = p.url AND w.realm_url = p.realm_url
+    ...lockedInOrder([
+      `(w.owner_url, w.realm_url) IN (
+         SELECT p.url, p.realm_url FROM boxel_index_pending p
+          WHERE p.type = 'instance' AND p.is_deleted = TRUE AND p.realm_url =`,
+      param(realmURL),
+      `AND p.staging_id =`,
+      param(stagingId),
+      `)`,
+    ] as Expression),
+    `DELETE FROM lattice_watches w WHERE ${amongLocked}
      RETURNING w.owner_url`,
   ] as Expression);
   return rows.length;
@@ -352,9 +390,11 @@ export async function upsertOwners(
           WHERE g.realm_url =`,
     param(realmURL),
     `)
-       FROM jsonb_to_recordset(`,
+       FROM (SELECT * FROM jsonb_to_recordset(`,
     param(JSON.stringify(owners)),
-    `::jsonb) AS o(url text, key text)
+    // In the order every statement takes watch rows in (see
+    // `lockedInOrder`): the rows are taken as they are inserted or updated.
+    `::jsonb) AS r(url text, key text) ORDER BY r.url COLLATE "C") o
      ON CONFLICT (owner_url, field) DO UPDATE
         SET realm_url = EXCLUDED.realm_url,
             rule_id = EXCLUDED.rule_id,
@@ -392,7 +432,13 @@ const marked = `pending_since = CASE
    marked_generation =
      GREATEST(COALESCE(w.marked_generation, 0), ${realmGeneration})`;
 
-const mark = `UPDATE lattice_watches w SET ${marked}`;
+// A mark of the rows `conditions` picks, with the table as `w`, taken in
+// order (see `lockedInOrder`).
+const markWhere = (conditions: Expression): Expression =>
+  [
+    ...lockedInOrder(conditions),
+    `UPDATE lattice_watches w SET ${marked} WHERE ${amongLocked}`,
+  ] as Expression;
 
 // What a mark did: how many fields it reached, and the owners of those it
 // made due. One already due keeps the time it was first marked, so a field
@@ -425,13 +471,14 @@ export async function markKeys(
     return nothingMarked;
   }
   let rows = await run([
-    mark,
-    `WHERE w.realm_url =`,
-    param(realmURL),
-    `AND w.rule_id =`,
-    param(ruleId),
-    `AND w.key_value IN`,
-    ...urlList(keys),
+    ...markWhere([
+      `w.realm_url =`,
+      param(realmURL),
+      `AND w.rule_id =`,
+      param(ruleId),
+      `AND w.key_value IN`,
+      ...urlList(keys),
+    ] as Expression),
     returningMarked,
   ] as Expression);
   return markedBy(rows);
@@ -444,11 +491,12 @@ export async function markRule(
   ruleId: string,
 ): Promise<Marked> {
   let rows = await run([
-    mark,
-    `WHERE w.realm_url =`,
-    param(realmURL),
-    `AND w.rule_id =`,
-    param(ruleId),
+    ...markWhere([
+      `w.realm_url =`,
+      param(realmURL),
+      `AND w.rule_id =`,
+      param(ruleId),
+    ] as Expression),
     returningMarked,
   ] as Expression);
   return markedBy(rows);
@@ -464,14 +512,15 @@ export async function markDayPassed(
   today: number,
 ): Promise<Marked> {
   let rows = await run([
-    mark,
-    `WHERE w.realm_url =`,
-    param(realmURL),
-    `AND w.rule_id =`,
-    param(ruleId),
-    `AND (w.valid_until IS NULL OR w.valid_until <= DATE '1970-01-01' +`,
-    param(today),
-    `::int)`,
+    ...markWhere([
+      `w.realm_url =`,
+      param(realmURL),
+      `AND w.rule_id =`,
+      param(ruleId),
+      `AND (w.valid_until IS NULL OR w.valid_until <= DATE '1970-01-01' +`,
+      param(today),
+      `::int)`,
+    ] as Expression),
     returningMarked,
   ] as Expression);
   return markedBy(rows);
@@ -556,10 +605,13 @@ export async function removeRuleWatches(
     return;
   }
   await run([
-    `DELETE FROM lattice_watches WHERE realm_url =`,
-    param(realmURL),
-    `AND rule_id IN`,
-    ...urlList(ruleIds),
+    ...lockedInOrder([
+      `w.realm_url =`,
+      param(realmURL),
+      `AND w.rule_id IN`,
+      ...urlList(ruleIds),
+    ] as Expression),
+    `DELETE FROM lattice_watches w WHERE ${amongLocked}`,
   ] as Expression);
 }
 
@@ -574,13 +626,14 @@ export async function markOwners(
     return nothingMarked;
   }
   let rows = await run([
-    mark,
-    `WHERE w.realm_url =`,
-    param(realmURL),
-    `AND w.rule_id =`,
-    param(ruleId),
-    `AND w.owner_url IN`,
-    ...urlList(ownerUrls),
+    ...markWhere([
+      `w.realm_url =`,
+      param(realmURL),
+      `AND w.rule_id =`,
+      param(ruleId),
+      `AND w.owner_url IN`,
+      ...urlList(ownerUrls),
+    ] as Expression),
     returningMarked,
   ] as Expression);
   return markedBy(rows);
@@ -703,26 +756,8 @@ export async function settleWatches(
   if (settled.length === 0) {
     return [];
   }
-  let rows = await run([
-    `UPDATE lattice_watches w
-        SET last_run_at = now(),
-            last_error = s.error,
-            valid_until = ${dayDate('s.valid_until')},
-            threshold = CASE
-              WHEN w.marked_generation IS NOT DISTINCT FROM s.noted
-              THEN s.threshold
-            END,
-            pending_since = CASE
-              WHEN s.clear AND w.marked_generation IS NOT DISTINCT FROM s.noted
-              THEN NULL
-              ELSE w.pending_since
-            END,
-            computed_generation = CASE
-              WHEN s.clear AND s.generation IS NOT NULL
-              THEN GREATEST(COALESCE(w.computed_generation, 0), s.generation)
-              ELSE w.computed_generation
-            END
-       FROM jsonb_to_recordset(`,
+  let given: Expression = [
+    `jsonb_to_recordset(`,
     param(
       JSON.stringify(
         settled.map((s) => ({
@@ -742,8 +777,36 @@ export async function settleWatches(
     `::jsonb) AS s(owner_url text, field text, clear boolean,
                    generation bigint, threshold jsonb, error jsonb,
                    noted bigint, compared boolean, value jsonb,
-                   valid_until int)
-      WHERE w.owner_url = s.owner_url AND w.field = s.field
+                   valid_until int)`,
+  ];
+  let rows = await run([
+    ...lockedInOrder([
+      `(w.owner_url, w.field) IN (SELECT s.owner_url, s.field FROM`,
+      ...given,
+      `)`,
+    ] as Expression),
+    `UPDATE lattice_watches w
+        SET last_run_at = now(),
+            last_error = s.error,
+            valid_until = ${dayDate('s.valid_until')},
+            threshold = CASE
+              WHEN w.marked_generation IS NOT DISTINCT FROM s.noted
+              THEN s.threshold
+            END,
+            pending_since = CASE
+              WHEN s.clear AND w.marked_generation IS NOT DISTINCT FROM s.noted
+              THEN NULL
+              ELSE w.pending_since
+            END,
+            computed_generation = CASE
+              WHEN s.clear AND s.generation IS NOT NULL
+              THEN GREATEST(COALESCE(w.computed_generation, 0), s.generation)
+              ELSE w.computed_generation
+            END
+       FROM`,
+    ...given,
+    `WHERE w.owner_url = s.owner_url AND w.field = s.field
+        AND ${amongLocked}
         AND (NOT s.compared
              OR COALESCE(w.value, 'null'::jsonb)
                 = COALESCE(s.value, 'null'::jsonb))
@@ -760,17 +823,20 @@ export async function markChangedRule(
   rule: { id: string; fingerprint: string },
 ): Promise<number> {
   let rows = await run([
+    ...lockedInOrder([
+      `w.realm_url =`,
+      param(realmURL),
+      `AND w.rule_id =`,
+      param(rule.id),
+      `AND w.fingerprint <>`,
+      param(rule.fingerprint),
+    ] as Expression),
     `UPDATE lattice_watches w
         SET fingerprint =`,
     param(rule.fingerprint),
     `, ${marked}, threshold = NULL
-      WHERE w.realm_url =`,
-    param(realmURL),
-    `AND w.rule_id =`,
-    param(rule.id),
-    `AND w.fingerprint <>`,
-    param(rule.fingerprint),
-    `RETURNING 1 AS marked`,
+      WHERE ${amongLocked}
+     RETURNING 1 AS marked`,
   ] as Expression);
   return rows.length;
 }
@@ -786,25 +852,26 @@ export async function markBehind(
   rule: { id: string; queriedType?: string },
 ): Promise<number> {
   let rows = await run([
-    mark,
-    `WHERE w.pending_since IS NULL AND w.overridden IS NOT TRUE
-       AND w.realm_url =`,
-    param(realmURL),
-    `AND w.rule_id =`,
-    param(rule.id),
-    // A failed run counts as a run: it read the index as it was then.
-    `AND GREATEST(COALESCE(w.computed_generation, -1),
-                  COALESCE((w.last_error ->> 'generation')::bigint, -1))
-         < COALESCE((
-           SELECT MAX(t.index_generation) FROM realm_type_generations t
-            WHERE t.realm_url =`,
-    param(realmURL),
-    `AND t.type_key IN (`,
-    param(rule.queriedType ?? ALL_TYPES_KEY),
-    `,`,
-    param(ALL_TYPES_KEY),
-    `)), 0)
-     RETURNING 1 AS marked`,
+    ...markWhere([
+      `w.pending_since IS NULL AND w.overridden IS NOT TRUE
+         AND w.realm_url =`,
+      param(realmURL),
+      `AND w.rule_id =`,
+      param(rule.id),
+      // A failed run counts as a run: it read the index as it was then.
+      `AND GREATEST(COALESCE(w.computed_generation, -1),
+                    COALESCE((w.last_error ->> 'generation')::bigint, -1))
+           < COALESCE((
+             SELECT MAX(t.index_generation) FROM realm_type_generations t
+              WHERE t.realm_url =`,
+      param(realmURL),
+      `AND t.type_key IN (`,
+      param(rule.queriedType ?? ALL_TYPES_KEY),
+      `,`,
+      param(ALL_TYPES_KEY),
+      `)), 0)`,
+    ] as Expression),
+    `RETURNING 1 AS marked`,
   ] as Expression);
   return rows.length;
 }
@@ -817,16 +884,18 @@ export async function markFailed(
   which: { ownerUrl: string; fields: string[]; ruleIds: string[] },
 ): Promise<number> {
   let rows = await run([
-    mark,
-    `WHERE w.last_error IS NOT NULL AND w.realm_url =`,
-    param(realmURL),
-    `AND ((w.owner_url =`,
-    param(which.ownerUrl),
-    `AND w.field IN`,
-    ...urlList(which.fields),
-    `) OR w.rule_id IN`,
-    ...urlList(which.ruleIds),
-    `) RETURNING 1 AS marked`,
+    ...markWhere([
+      `w.last_error IS NOT NULL AND w.realm_url =`,
+      param(realmURL),
+      `AND ((w.owner_url =`,
+      param(which.ownerUrl),
+      `AND w.field IN`,
+      ...urlList(which.fields),
+      `) OR w.rule_id IN`,
+      ...urlList(which.ruleIds),
+      `)`,
+    ] as Expression),
+    `RETURNING 1 AS marked`,
   ] as Expression);
   return rows.length;
 }
@@ -1098,7 +1167,9 @@ export async function markBehindKeys(
     `AND o.rule_id =`,
     param(ruleId),
     ...(keys ? [`AND o.key_value IN`, ...urlList(keys)] : []),
+    // In the order every statement takes watch rows in (see `lockedInOrder`).
     `AND o.overridden IS NOT TRUE
+              ORDER BY o.owner_url COLLATE "C", o.field COLLATE "C"
               FOR UPDATE) o
       WHERE w.owner_url = o.owner_url AND w.field = o.field
      RETURNING w.owner_url, (o.was IS NULL) AS newly`,
@@ -1130,20 +1201,23 @@ export async function clearBehind(
   asOf: string,
 ): Promise<string[]> {
   let rows = await run([
-    `UPDATE lattice_watches w
-        SET behind_since = NULL
-      WHERE w.behind_since IS NOT NULL AND w.pending_since IS NULL
-        AND w.behind_since <=`,
-    param(asOf),
-    `::timestamptz AND w.realm_url =`,
-    param(realmURL),
-    `AND ((w.owner_url =`,
-    param(which.ownerUrl),
-    `AND w.field IN`,
-    ...urlList(which.fields),
-    `) OR w.rule_id IN`,
-    ...urlList(which.ruleIds),
-    `) RETURNING w.owner_url`,
+    ...lockedInOrder([
+      `w.behind_since IS NOT NULL AND w.pending_since IS NULL
+         AND w.behind_since <=`,
+      param(asOf),
+      `::timestamptz AND w.realm_url =`,
+      param(realmURL),
+      `AND ((w.owner_url =`,
+      param(which.ownerUrl),
+      `AND w.field IN`,
+      ...urlList(which.fields),
+      `) OR w.rule_id IN`,
+      ...urlList(which.ruleIds),
+      `)`,
+    ] as Expression),
+    `UPDATE lattice_watches w SET behind_since = NULL
+      WHERE ${amongLocked}
+     RETURNING w.owner_url`,
   ] as Expression);
   return [...new Set(rows.map((row) => String(row.owner_url)))];
 }
@@ -1172,8 +1246,9 @@ export async function heldFields(
     `AND w.owner_url =`,
     param(ownerUrl),
     // Held until the commit ends, so a refresh storing a value for the same
-    // field waits and then finds the field written over.
-    `FOR UPDATE`,
+    // field waits and then finds the field written over. In the order every
+    // statement takes watch rows in (see `lockedInOrder`).
+    `ORDER BY w.field COLLATE "C" FOR UPDATE`,
   ] as Expression);
   return new Map(
     rows.map((row) => [
@@ -1231,8 +1306,11 @@ export async function overrideValues(
         })),
       ),
     ),
+    // In the order every statement takes watch rows in (see
+    // `lockedInOrder`): the rows are taken as they are inserted or updated.
     `::jsonb) AS v(owner_url text, field text, rule_id text,
                    fingerprint text, value jsonb)
+      ORDER BY v.owner_url COLLATE "C", v.field COLLATE "C"
      ON CONFLICT (owner_url, field) DO UPDATE
         SET value = EXCLUDED.value,
             computed_generation = GREATEST(
@@ -1258,18 +1336,21 @@ export async function resumeFields(
     return [];
   }
   let rows = await run([
+    ...lockedInOrder([
+      `w.overridden AND w.realm_url =`,
+      param(realmURL),
+      `AND w.owner_url =`,
+      param(ownerUrl),
+      `AND w.field IN`,
+      ...urlList(fields),
+    ] as Expression),
     `UPDATE lattice_watches w
         SET overridden = false,
             pending_since = now(),
             marked_generation =
               GREATEST(COALESCE(w.marked_generation, 0), ${realmGeneration})
-      WHERE w.overridden AND w.realm_url =`,
-    param(realmURL),
-    `AND w.owner_url =`,
-    param(ownerUrl),
-    `AND w.field IN`,
-    ...urlList(fields),
-    `RETURNING w.field`,
+      WHERE ${amongLocked}
+     RETURNING w.field`,
   ] as Expression);
   return rows.map((row) => String(row.field));
 }
