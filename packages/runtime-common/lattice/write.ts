@@ -967,7 +967,11 @@ export class Lattice {
     }
     try {
       let rules = await this.#host.rules!();
-      return rules && rules.size > 0 ? rules : undefined;
+      // With the lag each rule with no key runs at now, which is what a
+      // field's state reports.
+      return rules && rules.size > 0
+        ? this.refresher!.heldLags(rules)
+        : undefined;
     } catch (error) {
       this.#host.logError(
         `Lattice could not read the rules of ${this.#host.realmURL}`,

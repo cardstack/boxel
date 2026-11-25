@@ -42,6 +42,14 @@ behaviour. The object form is told apart by its shape alone.
 export of the owner's module, `'./module/Name'` or `{ module, name }`. `lag`
 is `0`, a period such as `'5s'`, `'with-reader'` or `'on-read'`.
 
+A field whose filter has no equality with the owner has no owner to look up
+from a change, so each refresh of it is a search of the whole queried type.
+Declared with lag `0`, such a field MUST be refreshed at once while the
+queried type has fewer than 2,000 index rows in the realm, and the server MAY
+hold it to one refresh a second while the type has more. The size MUST NOT
+cost a count at each write. The field's `derived` annotation MUST report the
+lag the field runs at now (`immediate` or `1s`), not the lag declared.
+
 A filter MAY tie the owner to a value inside the items of a list of compound
 fields: `{ eq: { 'lines.player': '$this.playerId' } }`. Such a field's
 transform MUST read, of that list, only the items that carry the owner's

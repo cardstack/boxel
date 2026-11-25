@@ -249,7 +249,12 @@ const keyOf = (n: number, keys: number) =>
 // of a real card row (a ~2 KB search doc and a ~2 KB pristine doc of
 // incompressible text), on one type. A real realm also holds a `file` row per
 // card `.json`; these do not.
-async function seed(adapter: PgAdapter, n: number, typeKey: string) {
+async function seed(
+  adapter: PgAdapter,
+  n: number,
+  typeKey: string,
+  notesWords = 48,
+) {
   let keys = Math.max(1, Math.floor(n / ROWS_PER_KEY));
   await adapter.execute(`DELETE FROM boxel_index WHERE realm_url = $1`, {
     bind: [realmURL],
@@ -280,7 +285,7 @@ async function seed(adapter: PgAdapter, n: number, typeKey: string) {
                   'title', 'Order ' || g,
                   'status', (ARRAY['open','paid','shipped','void'])[1 + g % 4],
                   'notes', (SELECT string_agg(md5(g::text || ':' || i), ' ')
-                              FROM generate_series(1, 48) i)
+                              FROM generate_series(1, $7::int) i)
                 ) AS attrs
            FROM generate_series(0, $6::int - 1) g
        ) s`,
@@ -292,6 +297,7 @@ async function seed(adapter: PgAdapter, n: number, typeKey: string) {
         realmURL,
         keys,
         n,
+        notesWords,
       ],
     },
   );
@@ -1038,3 +1044,97 @@ async function withTimeout<T>(work: Promise<T>, what: string): Promise<T> {
     clearTimeout(timer);
   }
 }
+
+// How long one refresh search of a rule with no key takes against the number
+// of rows of the type it queries. Such a rule reads the whole type at every
+// refresh, so this decides below what size it may run at the lag it
+// declares. The four shapes are the ones `refreshQuery` builds: a count (no
+// transform, page size 0), every row that matches a filter for a transform,
+// every row of the type, and a sorted page. Rows are seeded at two widths:
+// about 0.3 KB of notes, the size of the demo apps' cards, and about 1.5 KB.
+// Off by default; LATTICE_KEYLESS_BENCH=1 runs it.
+module(`${basename(import.meta.filename)} keyless`, function (hooks) {
+  const KEYLESS = process.env.LATTICE_KEYLESS_BENCH === '1';
+  if (!KEYLESS) {
+    test('skipped (set LATTICE_KEYLESS_BENCH=1 to run the keyless refresh measurement)', function (assert) {
+      assert.ok(true);
+    });
+    return;
+  }
+  const sizes = (process.env.LATTICE_KEYLESS_SIZES ?? '100,500,2000,5000,10000')
+    .split(',')
+    .map((s) => Number(s.trim()))
+    .filter((n) => n > 0);
+  let adapter: PgAdapter;
+  let vn: VirtualNetwork;
+  let typeKey: string;
+
+  hooks.before(async function () {
+    prepareTestDB();
+    adapter = await createTestPgAdapter();
+    vn = new VirtualNetwork();
+    typeKey = internalKeyFor(orderRef, undefined, vn);
+  });
+
+  hooks.after(async function () {
+    await adapter.execute(`DELETE FROM boxel_index WHERE realm_url = $1`, {
+      bind: [realmURL],
+    });
+    await closeTestPgAdapter(adapter);
+  });
+
+  test('keyless refresh search against rows of the queried type', async function (assert) {
+    let engine = new IndexQueryEngine(adapter, definitionLookup(), vn);
+    let shapes: { name: string; query: Query }[] = [
+      {
+        name: 'count, filter',
+        query: {
+          filter: { on: orderRef, eq: { status: 'open' } },
+          page: { size: 0 },
+        },
+      },
+      {
+        name: 'rows, filter (1 in 4)',
+        query: { filter: { on: orderRef, eq: { status: 'open' } } },
+      },
+      { name: 'rows, whole type', query: { filter: { type: orderRef } } },
+      {
+        name: 'sorted page of 20',
+        query: {
+          filter: { type: orderRef },
+          sort: [{ by: 'amount', on: orderRef, direction: 'desc' }],
+          page: { size: 20 },
+        },
+      },
+    ];
+    let rows: (string | number)[][] = [];
+    for (let [width, words] of [
+      ['0.3 KB', 8],
+      ['1.5 KB', 48],
+    ] as const) {
+      for (let size of sizes) {
+        await seed(adapter, size, typeKey, words);
+        let cells: (string | number)[] = [width, size];
+        for (let { query } of shapes) {
+          for (let w = 0; w < 3; w++) {
+            await engine.searchCards(new URL(realmURL), query);
+          }
+          let ms: number[] = [];
+          for (let r = 0; r < QUERY_RUNS; r++) {
+            let s = performance.now();
+            await engine.searchCards(new URL(realmURL), query);
+            ms.push(performance.now() - s);
+          }
+          cells.push(`${f(median(ms))} / ${f(p95(ms))}`);
+        }
+        rows.push(cells);
+      }
+    }
+    out();
+    out(
+      `Keyless refresh: IndexQueryEngine.searchCards, median / p95 ms over ${QUERY_RUNS} runs after 3 warm-ups`,
+    );
+    table(['row width', 'rows', ...shapes.map((s) => s.name)], rows);
+    assert.ok(true, 'measured');
+  });
+});

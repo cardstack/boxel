@@ -145,10 +145,11 @@ module(basename(import.meta.filename), function () {
       ]);
       assert.deepEqual(rule.lag, { kind: 'zero', ms: 0 });
       assert.false(rule.lagHeld);
+      assert.false(rule.holdable, 'a keyed rule is never held');
       assert.strictEqual(rule.ownerRealm, realm);
     });
 
-    test('a rule with no equality on the owner runs once a second, whatever lag it asks for', function (assert) {
+    test('a rule with no equality on the owner defaults to once a second, and one asked for at once keeps its lag and can be held', function (assert) {
       let { rules } = lowerList({
         openCount: { query: { type: 'Task' } },
         total: {
@@ -158,10 +159,15 @@ module(basename(import.meta.filename), function () {
       });
       let whole = rules.get(`${listKey}.openCount`)!;
       assert.deepEqual(whole.lag, { kind: 'period', ms: 1000 });
-      assert.false(whole.lagHeld, 'a default is not a held lag');
+      assert.false(whole.holdable, 'a default is not a held lag');
       let held = rules.get(`${listKey}.total`)!;
-      assert.deepEqual(held.lag, { kind: 'period', ms: 1000 });
-      assert.true(held.lagHeld);
+      assert.deepEqual(
+        held.lag,
+        { kind: 'zero', ms: 0 },
+        'lowering keeps the lag as written; the refresher holds it by size',
+      );
+      assert.true(held.holdable);
+      assert.false(held.lagHeld);
     });
 
     test('what a field may hold comes from its declaration', function (assert) {

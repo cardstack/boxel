@@ -47,6 +47,7 @@ import {
   type ChangeFact,
 } from './match.ts';
 import type { ServerRule } from './rules.ts';
+import { TypeSizes } from './type-sizes.ts';
 import {
   candidates,
   clearBehind,
@@ -237,6 +238,11 @@ export class Refresher {
   // How many times the watch rows have been reconciled.
   #reconciles = 0;
   #timers = new Map<string, ReturnType<typeof setTimeout>>();
+  // The size of each type a rule with no key queries, which decides whether
+  // the rule runs at once or is held to once a second.
+  readonly typeSizes = new TypeSizes();
+  // Whether each such rule was held when the rules were last read.
+  #heldLags = new Map<string, boolean>();
   // Fires just after the next midnight UTC while some rule reads `$today`.
   #dayTimer: ReturnType<typeof setTimeout> | undefined;
   // The rules whose due fields a drain now running refreshes for every owner,
@@ -496,23 +502,41 @@ export class Refresher {
   // The rules that read cards, with the watch rows brought in line with them
   // when the rules are new to this process or have changed. `scope` is the
   // index pass that is being taken up, if one is.
-  async #rules(scope?: LandedScope): Promise<Rules | undefined> {
+  //
+  // Each rule with no key is handed over with the lag its queried type's size
+  // calls for. The sizes are counted again whenever the rows are reconciled
+  // (for a pass, the types it touched), and `recount` asks for that without a
+  // change of the rules.
+  async #rules(
+    scope?: LandedScope,
+    recount = false,
+  ): Promise<Rules | undefined> {
     let all = await this.#host.rules();
     if (!all || all.size === 0) {
       return undefined;
     }
     // A rule over a log is refreshed by appends, which this does not handle.
-    let rules: Rules = new Map(
+    let lowered: Rules = new Map(
       [...all].filter(([, rule]) => rule.source === 'cards'),
     );
-    if (rules.size === 0) {
+    if (lowered.size === 0) {
       return undefined;
     }
-    let signature = [...rules.values()]
+    let signature = [...lowered.values()]
       .map((rule) => `${rule.id}\n${rule.fingerprint}`)
       .sort()
       .join('\n');
-    if (signature !== this.#reconciled) {
+    let reconciling = signature !== this.#reconciled;
+    await this.typeSizes.count(
+      this.#host.run,
+      this.#host.realmURL,
+      lowered.values(),
+      reconciling || recount
+        ? (type) => !scope?.types || scope.types.includes(type)
+        : undefined,
+    );
+    let rules = this.#heldBySize(lowered);
+    if (reconciling) {
       // The first look of this process reconciles everything. A later change
       // of the rules found while a pass is taken up reconciles against what
       // that pass changed, with every rule's fingerprint checked.
@@ -522,6 +546,32 @@ export class Refresher {
       this.#armDay(rules);
     }
     return rules;
+  }
+
+  // The rules with the lag each one with no key runs at now. A rule that has
+  // just become held is given its timer, so a field it left due while it ran
+  // at once is refreshed within the second. One that has just stopped being
+  // held runs its due fields in the drain that follows, as every rule at
+  // once does, and the timer it may still have finds nothing left to do.
+  #heldBySize(lowered: Rules): Rules {
+    let rules = this.typeSizes.apply(lowered);
+    for (let rule of rules.values()) {
+      if (!rule.holdable) {
+        continue;
+      }
+      let before = this.#heldLags.get(rule.id);
+      this.#heldLags.set(rule.id, rule.lagHeld);
+      if (before === false && rule.lagHeld) {
+        this.#marked(rules, rule);
+      }
+    }
+    return rules;
+  }
+
+  // The rules with the lag each one with no key runs at now, by the sizes
+  // last counted, for what reports a field's lag.
+  heldLags(rules: Rules): Rules {
+    return this.typeSizes.apply(rules);
   }
 
   // Brings the watch rows in line with the rules and the index: a watch
@@ -629,7 +679,7 @@ export class Refresher {
   landed(scope?: LandedScope): Promise<void> {
     return this.#enqueue(async () => {
       let before = this.#reconciles;
-      let rules = await this.#rules(scope);
+      let rules = await this.#rules(scope, true);
       if (!rules) {
         return;
       }
@@ -700,6 +750,7 @@ export class Refresher {
       if (taken.length === 0) {
         return;
       }
+      this.typeSizes.note(taken.flatMap((change) => change.facts));
       let rules: Rules | undefined;
       try {
         rules = await this.#rules();

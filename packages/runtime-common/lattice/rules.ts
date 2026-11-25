@@ -44,9 +44,15 @@ export type RuleRefusal = Refusal | 'bad-declaration';
 
 // A lowered rule as the server uses it.
 export interface ServerRule extends LoweredRule {
-  // The lag the author wrote was at once, but the rule has no equality with
-  // the owner to look owners up by, so each change would mean a scan of the
-  // queried type. It is refreshed at most once a second.
+  // The author asked for the rule at once, and it has no equality with the
+  // owner to look owners up by, so each refresh is a search of the whole
+  // queried type. It runs at once while that type is small and at most once
+  // a second once it is not (see `type-sizes.ts`). Lowering leaves `lag` as
+  // written; the refresher gives the rule the lag the type's size calls for.
+  holdable?: boolean;
+  // The rule is held to once a second now. Always false as lowered; set by
+  // the refresher, and by lowering before lags were held by size, in rules
+  // the database kept from then (whose `lag` is the held one).
   lagHeld: boolean;
   // The filter or the transform reads `$today`, so the value can change when
   // the day does with nothing written. Such a rule's fields are due again
@@ -87,8 +93,6 @@ export interface RuleType {
   definition: Definition;
   realm: string;
 }
-
-export const HELD_LAG_MS = 1000;
 
 const MESSAGES: Record<RuleRefusal, string> = {
   'bad-declaration': 'the computeVia object does not declare a derived field',
@@ -489,14 +493,14 @@ export function lowerRealmRules(
   let rules = new Map<string, ServerRule>();
   for (let [id, rule] of lowered.rules) {
     rule.fingerprint = withInputs(rule, types);
-    let lagHeld =
+    let holdable =
       rule.source === 'cards' &&
       rule.joinKeys.length === 0 &&
       rule.lag.kind === 'zero';
     rules.set(id, {
       ...rule,
-      lag: lagHeld ? { kind: 'period', ms: HELD_LAG_MS } : rule.lag,
-      lagHeld,
+      holdable,
+      lagHeld: false,
       readsToday:
         rule.usesToday ||
         (rule.transform !== undefined &&

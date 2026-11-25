@@ -105,6 +105,22 @@ spelling that says "lattice":
   next start, which reconciles every rule, and not before. A queue without
   `waitFor` (anything but Postgres) waits for none.
 
+`packages/runtime-common/lattice/type-sizes.ts`, used by `#rules` in
+`packages/runtime-common/lattice/refresh.ts`:
+
+- The size of a queried type is counted when the refresher reconciles, and
+  moved between counts by the creates and deletes it is handed. A card created
+  by a write that commits just before a count and is handed to the refresher
+  after it is counted twice until the next count, so near 2,000 rows a field
+  can be held, or run at once, a few cards early. Each process counts for
+  itself, so two processes can disagree about a type at the threshold for as
+  long.
+- The threshold is one number, from a measurement of cards of up to 1.5 KB
+  (`lattice-s0-bench-test.ts`, module "keyless"). A realm whose cards are much
+  wider reaches 25 ms per refresh with fewer rows; nothing measures that.
+- A type not counted yet is taken as large, so a rule is held until the
+  refresher's first look at the realm.
+
 `packages/runtime-common/lattice/refresh.ts` (`#owe`):
 
 - A change whose mark fails is kept in memory and matched again by the next
