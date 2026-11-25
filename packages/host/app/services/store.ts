@@ -624,8 +624,15 @@ export default class StoreService extends Service implements StoreInterface {
   // event, is read on its own when the wait runs out.
   #awaitingSearch: Map<string, AwaitingSearch> = new Map();
   // Card documents a live search's answer brought for cards waiting on it,
-  // by card id, for the reload that applies each. Taken once.
-  #searchDocs: Map<string, SingleCardDocument> = new Map();
+  // by card id, for the reload that applies each, with when the search was
+  // sent (see `#searchSentAt`). Taken once.
+  #searchDocs: Map<string, { doc: SingleCardDocument; readAt: number }> =
+    new Map();
+  // When the request each search document answers was sent, by
+  // `performance.now()`. A document may be shared or kept and hydrated well
+  // after it was read, and an edit the tab saved after the request left may
+  // not be in it.
+  #searchSentAt = new WeakMap<object, number>();
   // The fields of an instance the user has edited that the realm has not yet
   // acknowledged, each stamped with the `#localEditSeq` of its latest edit.
   // A reload merges server state into the instance around these fields, so an
@@ -638,6 +645,11 @@ export default class StoreService extends Service implements StoreInterface {
   // save leaves it, so the edit keeps winning until one lands.
   #localEdits: WeakMap<CardDef, Map<string, number>> = new WeakMap();
   #localEditSeq = 0;
+  // When the realm last acknowledged each field's edits, by
+  // `performance.now()`. A document that was read before that may not hold
+  // the save, though the field is no longer pinned by the time it arrives: a
+  // reload keeps the field as the user has it then. See `#keptOnArrival`.
+  #acknowledgedAt: WeakMap<CardDef, Map<string, number>> = new WeakMap();
   // The top-level fields an optimistic operation has changed on the live
   // instance while its chain is still pending, keyed by the instance's local
   // id. A reload never keeps these as local edits: the value holds the
@@ -2919,7 +2931,9 @@ export default class StoreService extends Service implements StoreInterface {
     let [realmServerURL] = realmServerURLs;
     let searchURL = new URL('_federated-search', realmServerURL);
     let response: Response;
+    let sentAt: number;
     for (let attempt = 0; ; attempt++) {
+      sentAt = performance.now();
       response = await this.realmServer.maybeAuthedFetchForRealms(
         searchURL.href,
         realms,
@@ -2973,6 +2987,7 @@ export default class StoreService extends Service implements StoreInterface {
         ${JSON.stringify(json, null, 2)}`,
       );
     }
+    this.#searchSentAt.set(json, sentAt);
     return json;
   }
 
@@ -3909,9 +3924,14 @@ export default class StoreService extends Service implements StoreInterface {
         });
       });
       this.#searchDocs.set(held.id, {
-        data: { ...item, id: canonicalId },
-        ...(linked.length > 0 ? { included: linked } : {}),
-      } as SingleCardDocument);
+        doc: {
+          data: { ...item, id: canonicalId },
+          ...(linked.length > 0 ? { included: linked } : {}),
+        } as SingleCardDocument,
+        // A document with no record of its request is taken as read now,
+        // which keeps only the edits not yet acknowledged.
+        readAt: this.#searchSentAt.get(collectionDoc) ?? performance.now(),
+      });
       realmEventsLogger.debug(
         `${entry.invalidation} brought up to date from a live search's answer`,
       );
@@ -5091,22 +5111,36 @@ export default class StoreService extends Service implements StoreInterface {
     if (!edits) {
       return;
     }
+    let now = performance.now();
+    let acknowledged = this.#acknowledgedAt.get(instance);
     for (let [fieldName, seq] of edits) {
       if (seq <= sentSeq) {
         edits.delete(fieldName);
+        if (!acknowledged) {
+          acknowledged = new Map();
+          this.#acknowledgedAt.set(instance, acknowledged);
+        }
+        acknowledged.set(fieldName, now);
       }
     }
   }
 
-  // The fields a reload keeps as the user has them: those with an edit the
-  // realm has not acknowledged, less any an optimistic operation still owns.
-  #pinnedFields(instance: CardDef): Set<string> {
-    let pinned = new Set(this.#localEdits.get(instance)?.keys() ?? []);
-    for (let field of this.#optimisticFields.get(instance[localIdSymbol]) ??
-      []) {
-      pinned.delete(field);
+  // Whether a reload applying a document that was read at `readAt` keeps a
+  // field as the user has it. It does when the field has an edit the realm
+  // has not acknowledged, and when the realm acknowledged one at or after
+  // the read: the document may predate that save, and taking it would put
+  // back what the user had typed before it — and the next keystroke, and the
+  // save after it, would build on that. A field an optimistic operation owns
+  // is the operation's (see `#optimisticFields`).
+  #keptOnArrival(instance: CardDef, fieldName: string, readAt: number) {
+    if (this.#optimisticFields.get(instance[localIdSymbol])?.has(fieldName)) {
+      return false;
     }
-    return pinned;
+    if (this.#localEdits.get(instance)?.has(fieldName)) {
+      return true;
+    }
+    let acknowledged = this.#acknowledgedAt.get(instance)?.get(fieldName);
+    return acknowledged !== undefined && acknowledged >= readAt;
   }
 
   // Which top-level fields an operation's local run changed, compared against
@@ -6662,12 +6696,14 @@ export default class StoreService extends Service implements StoreInterface {
   // current identity, so it is left as it was.
   // The document a live search's answer brought for this card, if one is
   // waiting. See `#deliverAwaitedFromSearch`.
-  #takeSearchDoc(id: string): SingleCardDocument | undefined {
-    let doc = this.#searchDocs.get(id);
-    if (doc) {
+  #takeSearchDoc(
+    id: string,
+  ): { doc: SingleCardDocument; readAt: number } | undefined {
+    let taken = this.#searchDocs.get(id);
+    if (taken) {
       this.#searchDocs.delete(id);
     }
-    return doc;
+    return taken;
   }
 
   private async reloadInstance(
@@ -6680,18 +6716,28 @@ export default class StoreService extends Service implements StoreInterface {
     let waiterLabel = `reloadInstance ${instance.id}`;
     return await this.withTestWaiters(waiterLabel, async () => {
       let api = await this.cardService.getAPI();
-      // Fields pinned when the read goes out stay pinned for this reload even
-      // if a save acknowledges them while it is in flight: the realm may have
-      // answered the read before that save wrote.
-      let pinnedAtRead = this.#pinnedFields(instance);
-      // A write this tab made may have brought the card already, read just
-      // after the commit the event that started this reload announces.
-      let incomingDoc: SingleCardDocument = (this.#takeSearchDoc(instance.id) ??
-        this.cardService.takeWriteDoc(instance.id) ??
-        (await this.cardService.fetchJSON(
+      // A live search's answer or a write's answer may have brought the card
+      // already. Each was read some time after its request left, which may
+      // be well before now: `readAt` is when, and a field whose save the
+      // realm acknowledged since is kept as the user has it (see
+      // `#keptOnArrival`). The same holds for a read sent here: a field
+      // pinned when it goes out stays kept even if a save acknowledges it
+      // while the read is in flight, since the realm may have answered the
+      // read before that save wrote.
+      let readAt = performance.now();
+      let delivered =
+        this.#takeSearchDoc(instance.id) ??
+        this.cardService.takeWriteDoc(instance.id);
+      let incomingDoc: SingleCardDocument;
+      if (delivered) {
+        incomingDoc = delivered.doc as SingleCardDocument;
+        readAt = delivered.readAt;
+      } else {
+        incomingDoc = (await this.cardService.fetchJSON(
           instance.id,
           undefined,
-        ))) as SingleCardDocument;
+        )) as SingleCardDocument;
+      }
       // The realm has indexed the card, so whatever this reload makes of it
       // is the indexed state.
       this.#builtFromSource.delete(instance[localIdSymbol]);
@@ -6773,12 +6819,7 @@ export default class StoreService extends Service implements StoreInterface {
         identityMap,
         undefined,
         (fieldName) => {
-          let keep =
-            this.#pinnedFields(instance).has(fieldName) ||
-            (pinnedAtRead.has(fieldName) &&
-              !this.#optimisticFields
-                .get(instance[localIdSymbol])
-                ?.has(fieldName));
+          let keep = this.#keptOnArrival(instance, fieldName, readAt);
           if (keep) {
             kept.add(fieldName);
           }

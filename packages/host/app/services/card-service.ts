@@ -376,10 +376,13 @@ export default class CardService extends Service {
     init: RequestInit,
     opts?: { followWriteEvents?: boolean },
   ): Promise<Response> {
+    // When the write left: the cards its answer brings were read after this,
+    // and may not hold an edit the tab saved after it.
+    let sentAt = performance.now();
     let response = await this.network.authedFetch(url, init);
     if (response.status !== 409) {
       if (opts?.followWriteEvents !== false) {
-        this.#followWriteEvents(response);
+        this.#followWriteEvents(response, sentAt);
       }
       return response;
     }
@@ -407,7 +410,7 @@ export default class CardService extends Service {
   // so the reloads those events start take their documents from it rather
   // than each reading its card. A write that could move no derived field
   // carries no header and costs nothing more.
-  #followWriteEvents(response: Response) {
+  #followWriteEvents(response: Response, sentAt: number) {
     // The realm's `WRITE_EVENTS_HEADER`.
     let at = response.ok ? response.headers.get('X-Boxel-Derived-Write') : null;
     if (!at) {
@@ -438,6 +441,7 @@ export default class CardService extends Service {
           this.#writeDocs.set(url.replace(/\.json$/, ''), {
             doc: doc as CardDocument,
             until,
+            readAt: sentAt,
           });
         }
         for (let event of events as RealmEventContent[]) {
@@ -454,7 +458,13 @@ export default class CardService extends Service {
 
   // Card documents a write's answer brought, by card URL, for the reloads the
   // write's events start. Each is taken once, and only for a short while.
-  #writeDocs = new Map<string, { doc: CardDocument; until: number }>();
+  // `readAt` is the `performance.now()` its write was sent at: the realm read
+  // the card some time after that, so the document holds no edit the tab
+  // saved after it with certainty.
+  #writeDocs = new Map<
+    string,
+    { doc: CardDocument; until: number; readAt: number }
+  >();
 
   // Whether a write's answer brought a document for this card that is still
   // waiting to be taken.
@@ -473,9 +483,9 @@ export default class CardService extends Service {
     }
   }
 
-  // The document a write's answer brought for this card, if one is waiting:
-  // what a read of the card would answer just now. Taken, it is gone.
-  takeWriteDoc(id: string): CardDocument | undefined {
+  // The document a write's answer brought for this card, if one is waiting,
+  // with the time its write was sent (see `#writeDocs`). Taken, it is gone.
+  takeWriteDoc(id: string): { doc: CardDocument; readAt: number } | undefined {
     if (this.#writeDocs.size === 0) {
       return undefined;
     }
@@ -493,7 +503,7 @@ export default class CardService extends Service {
     }
     let held = this.#writeDocs.get(url);
     this.#writeDocs.delete(url);
-    return held?.doc;
+    return held ? { doc: held.doc, readAt: held.readAt } : undefined;
   }
 
   // Identifiers stay in the form the caller holds them in until a request is

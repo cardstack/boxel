@@ -2293,6 +2293,124 @@ module('Integration | Store', function (hooks) {
     }
   });
 
+  test("a write answer read before the tab's next save does not take back what that save wrote", async function (assert) {
+    let id = `${testRealmURL}Person/hassan`;
+    // Held by the page, so the store follows the realm's events for it.
+    storeService.addReference(id);
+    await storeService.flush();
+    let instance = storeService.peek(id) as CardDef & { name: string };
+    let answerAt = `${testRealmURL}_lattice-write?request=typing`;
+    let releaseAnswer!: () => void;
+    let answerHeld = new Promise<void>((resolve) => (releaseAnswer = resolve));
+    // What the answer to the first save carries: the card as it was read just
+    // after that save, and an event naming it.
+    let answerBody: string | undefined;
+    let asked = false;
+    let patches = 0;
+    let realmEvents = interceptRealmEvents();
+    let requests = interceptFetches(async (url, init, send) => {
+      if (url.startsWith(id) && init?.method === 'PATCH') {
+        patches++;
+        let response = await send();
+        if (patches > 1) {
+          return response;
+        }
+        let headers = new Headers(response.headers);
+        headers.set('X-Boxel-Derived-Write', answerAt);
+        return new Response(await response.text(), {
+          status: response.status,
+          headers,
+        });
+      }
+      if (url === answerAt) {
+        asked = true;
+        await answerHeld;
+        return new Response(answerBody, {
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        });
+      }
+      return undefined;
+    });
+    try {
+      instance.name = 'Bad';
+      await storeService.flushSaves();
+      await waitUntil(() => asked, { timeout: 5_000 });
+      let event = await realmEvents.nextEventFor(id);
+      let readThen = cloneDeep(
+        await getService('card-service').fetchJSON(id),
+      ) as any;
+      assert.strictEqual(readThen.data.attributes.name, 'Bad');
+      answerBody = JSON.stringify({
+        data: {
+          type: 'lattice-write',
+          id: 'typing',
+          attributes: {
+            // A refresh's event naming the card, after the save's commit.
+            events: [
+              {
+                eventName: 'index',
+                indexType: 'incremental',
+                invalidations: [id],
+                realmURL: event.realmURL,
+                clientRequestId: null,
+                generation: 1_000_000,
+              },
+            ],
+            cards: { [id]: readThen },
+          },
+        },
+      });
+      // The next keystroke is saved, and the realm acknowledges it, before
+      // the first save's answer arrives.
+      instance.name = 'Badg';
+      await storeService.flushSaves();
+      assert.strictEqual(patches, 2, 'the second save went out');
+      // The realm event stream stays held back, so nothing but the answer
+      // brings the card: its events go past the hold. What each reload left
+      // in the card is what the user's next keystroke would build on.
+      let afterReloads: string[] = [];
+      let stopWatching = storeService.onCardReloaded((reloaded) => {
+        if (reloaded.id === id) {
+          afterReloads.push((reloaded as CardDef & { name: string }).name);
+        }
+      });
+      releaseAnswer();
+      // The answer is read outside the test waiters.
+      await waitUntil(() => afterReloads.length > 0, {
+        timeout: 5_000,
+        timeoutMessage: 'the answer did not reload the card',
+      });
+      await settled();
+      stopWatching();
+      assert.deepEqual(
+        afterReloads.filter((name) => name !== 'Badg'),
+        [],
+        'no reload put back what the card held before its last save',
+      );
+      assert.false(
+        getService('card-service').hasWriteDoc(id),
+        "a reload took the answer's card",
+      );
+      assert.strictEqual(
+        instance.name,
+        'Badg',
+        'the card keeps what its last save wrote',
+      );
+      await storeService.flushSaves();
+      let stored = (await getService('card-service').fetchJSON(id)) as any;
+      assert.strictEqual(
+        stored.data.attributes.name,
+        'Badg',
+        'the realm holds it too',
+      );
+    } finally {
+      releaseAnswer();
+      realmEvents.restore();
+      requests.restore();
+      storeService.dropReference(id);
+    }
+  });
+
   test('a batch of more than 50 cards takes its events from the realm event stream, not the write answer', async function (assert) {
     let answerAt = `${testRealmURL}_lattice-write?request=large`;
     let asked = 0;
@@ -6159,6 +6277,97 @@ module('Integration | Store', function (hooks) {
     } finally {
       reads?.stop();
       events.restore();
+      destroy(owner);
+    }
+  });
+
+  test("a live search's answer read before the tab's next save does not take back what that save wrote", async function (assert) {
+    let url = `${testRealmURL}Person/typing`;
+    let owner = {};
+    let realmEvents: ReturnType<typeof interceptRealmEvents> | undefined;
+    let restoreFetch: (() => void) | undefined;
+    let releaseSearch!: () => void;
+    let searchHeld = new Promise<void>((resolve) => (releaseSearch = resolve));
+    try {
+      let events = interceptRealmEvents();
+      await writePerson('Person/typing.json', 'Bad');
+      let written = await events.nextEventFor(url);
+      events.restore();
+      let search = storeService.getSearchResource(
+        owner,
+        () => ({
+          filter: {
+            type: { module: testRRI('person'), name: 'Person' },
+          },
+        }),
+        () => [testRealmURL],
+        { isLive: true },
+      );
+      await waitUntil(() => search.instances.some((card) => card.id === url), {
+        timeout: 10_000,
+      });
+      let instance = search.instances.find((card) => card.id === url) as
+        | (CardDef & { name: string })
+        | undefined;
+      assert.strictEqual(instance?.name, 'Bad');
+      await settled();
+
+      // An event naming the card: the live search runs again for it, and
+      // the realm answers it with the card as it is now. The answer then
+      // waits while the user types and the save of that is acknowledged.
+      let searchRead = false;
+      let generation = 1_000_000;
+      let network = getService('network');
+      let originalFetch = network.fetch;
+      Object.defineProperty(network, 'fetch', {
+        configurable: true,
+        get() {
+          return async (input: RequestInfo | URL, init?: RequestInit) => {
+            let fetchUrl = input instanceof Request ? input.url : String(input);
+            if (!fetchUrl.includes('_federated-search') || searchRead) {
+              return await originalFetch(input, init);
+            }
+            searchRead = true;
+            let response = await originalFetch(input, init);
+            let json = await response.json();
+            for (let entry of json.data ?? []) {
+              entry.meta = { ...entry.meta, generation };
+            }
+            await searchHeld;
+            return new Response(JSON.stringify(json), {
+              status: response.status,
+              headers: response.headers,
+            });
+          };
+        },
+      });
+      restoreFetch = () => delete (network as any).fetch;
+      realmEvents = interceptRealmEvents();
+      realmEvents.deliver({
+        ...written,
+        clientRequestId: null,
+        generation,
+      });
+      await waitUntil(() => searchRead, { timeout: 5_000 });
+      instance!.name = 'Badg';
+      await storeService.flushSaves();
+      releaseSearch();
+      await settled();
+      assert.strictEqual(
+        instance?.name,
+        'Badg',
+        'the card keeps what its last save wrote',
+      );
+      let stored = (await getService('card-service').fetchJSON(url)) as any;
+      assert.strictEqual(
+        stored.data.attributes.name,
+        'Badg',
+        'the realm holds it too',
+      );
+    } finally {
+      releaseSearch();
+      realmEvents?.restore();
+      restoreFetch?.();
       destroy(owner);
     }
   });
