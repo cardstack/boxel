@@ -6411,6 +6411,9 @@ export class Realm {
     // index rows: true when every row holds what the write stored. A card read
     // does not wait for a pass of exactly those cards once this says true.
     let latticeRowsRight: Deferred<boolean> | undefined;
+    // The generation this write's own pass committed at, once it has, for
+    // Lattice (see `latticePass` below).
+    let latticePassGeneration: number | undefined;
     let latticeHandled = (changes: IndexChange[]) =>
       latticeHandles(changes)
         ? {
@@ -6537,6 +6540,12 @@ export class Realm {
       invalidations = new Set([...invalidations, ...workingInvalidations]);
       invalidatedTypes.add({ invalidatedTypes: workingTypes });
       indexGeneration = generation ?? indexGeneration;
+      if (latticeCapture && generation !== undefined) {
+        latticePassGeneration = Math.max(
+          latticePassGeneration ?? 0,
+          generation,
+        );
+      }
       passes.push(sharedPass);
     };
 
@@ -7069,15 +7078,16 @@ export class Realm {
     // its card, whichever pass runs first and whether or not the queue merged
     // the two.
     options?.onDurable?.();
-    // Fulfilled when this write's own index pass has landed or failed. A
-    // change Lattice holds for the pass waits for this, not for whichever
-    // passes happen to be in flight.
-    let latticePass: Deferred<void> | undefined;
+    // Fulfilled when this write's own index pass has landed or failed, with
+    // the generation it committed at when that is known. A change Lattice
+    // holds for the pass waits for this, not for whichever passes happen to
+    // be in flight.
+    let latticePass: Deferred<number | undefined> | undefined;
     if (latticeCapture) {
       let latticeStarted: Promise<unknown> | undefined;
       let written = latticeCapture.cards(results);
       if (written.length > 0) {
-        latticePass = new Deferred<void>();
+        latticePass = new Deferred<number | undefined>();
         latticeWritten = written.length;
         let rowsRight = (latticeRowsRight = new Deferred<boolean>());
         // A card of a type the realm has not held before may bring rules.
@@ -7112,7 +7122,7 @@ export class Realm {
         void this.lattice.overrides(sent, latticeStarted);
       }
     }
-    let latticePassLanded = () => latticePass?.fulfill();
+    let latticePassLanded = () => latticePass?.fulfill(latticePassGeneration);
     if (policyShareAudit) {
       await this.#notifyPolicyShareAudit(
         policyShareAudit,
@@ -7257,6 +7267,9 @@ export class Realm {
             // test teardown (mock-matrix already destroyed → broadcast
             // throws on serverState).
             onSettled: (deferredInvalidations, meta) => {
+              if (latticePass && meta.generation !== undefined) {
+                latticePassGeneration = meta.generation;
+              }
               let types = makeInvalidatedTypeAccumulator();
               types.add({ invalidatedTypes: priorTypes });
               types.add(meta);

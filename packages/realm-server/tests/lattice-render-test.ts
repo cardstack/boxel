@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { readFileSync } from 'fs';
 import { basename, join } from 'path';
 import { rri, type Definition } from '@cardstack/runtime-common';
+import { setPauseHook } from '@cardstack/runtime-common/lattice/jitter';
 import {
   bounded,
   field,
@@ -106,6 +107,21 @@ async function rendered(stack: Stack): Promise<void> {
 }
 
 module(basename(import.meta.filename), function (hooks) {
+  // The id of the newest job, and the render jobs after one that named a
+  // card.
+  let lastJob = async () =>
+    (
+      (await stack.dbAdapter.execute(
+        `SELECT COALESCE(MAX(id), 0)::int AS id FROM jobs`,
+      )) as { id: number }[]
+    )[0].id;
+  let renderJobsOf = async (after: number, id: string) =>
+    (await stack.dbAdapter.execute(
+      `SELECT id FROM jobs
+        WHERE job_type = 'prerender_html' AND id > $1
+          AND args->'changes' @> $2::jsonb`,
+      { bind: [after, JSON.stringify([{ url: `${realmURL}${id}.json` }])] },
+    )) as { id: number }[];
   let realmURL = 'http://127.0.0.1:4461/render/';
   let stack = setupStack(hooks, realmURL, true, world(realmURL));
   let seen: NonNullable<Stack['hold']['rendered']> = [];
@@ -175,6 +191,105 @@ module(basename(import.meta.filename), function (hooks) {
       readFileSync(join(stack.realm.dir!, 'List', 'a.json'), 'utf8'),
     );
     assert.deepEqual(stored.data.attributes, { key: 'a', title: 'A again' });
+  });
+
+  // The owner's own write moves its value: its key now names another list.
+  // The value is stored while the write's index pass has yet to commit, so
+  // the HTML render the pass spawns is handed it, and nothing renders the
+  // owner again for it.
+  test("a value stored before its owner's own pass commits is in that pass's render, the only one", async function (assert) {
+    let watched = async (id: string) =>
+      (
+        (await stack.dbAdapter.execute(
+          `SELECT value FROM lattice_watches
+            WHERE owner_url = $1 AND field = 'items'`,
+          { bind: [`${realmURL}${id}.json`] },
+        )) as { value: unknown }[]
+      )[0]?.value;
+    let restore = setPauseHook(async (point, info) => {
+      if (
+        point === 'index.commit' &&
+        info.urls?.some((url) => url.includes('/List/a'))
+      ) {
+        let end = Date.now() + 30_000;
+        while ((await watched('List/a')) !== 0 && Date.now() < end) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      }
+    });
+    let before = await lastJob();
+    try {
+      await save(
+        stack,
+        'List/a',
+        { attributes: { key: 'b' } },
+        { type: 'List' },
+      );
+      // The pass and its render finish inside the window that gathers
+      // owners to render again, as they do on a running server; only then
+      // is that window closed.
+      await bounded(
+        Promise.resolve(stack.realm.incrementalIndexing()),
+        'the pass',
+      );
+      await bounded(rendered(stack), 'the pass render');
+      await settle();
+    } finally {
+      restore();
+    }
+    assert.strictEqual(
+      (await renderJobsOf(before, 'List/a')).length,
+      1,
+      "one render job named the list: its pass's",
+    );
+    assert.strictEqual(await watched('List/a'), 0, 'the list now counts b');
+    let html = of('List/a', 'prerender-html');
+    assert.strictEqual(html.length, 1, 'its HTML was rendered once');
+    assert.deepEqual(
+      html[0].attributes,
+      { key: 'b', title: 'A again', items: 0 },
+      'handed the value stored for it',
+    );
+  });
+
+  // The other order: the owner's pass commits, and only then is the value
+  // its write moved stored. The pass's render read the old value, so one more
+  // render follows.
+  test("a value stored after its owner's own pass committed is followed by one more render", async function (assert) {
+    let release!: () => void;
+    let released = new Promise<void>((resolve) => (release = resolve));
+    let held = false;
+    let restore = setPauseHook(async (point) => {
+      if (point === 'refresh.store' && !held) {
+        held = true;
+        await released;
+      }
+    });
+    try {
+      await save(
+        stack,
+        'List/a',
+        { attributes: { key: 'a' } },
+        { type: 'List' },
+      );
+      await bounded(
+        Promise.resolve(stack.realm.incrementalIndexing()),
+        'the pass',
+      );
+      await bounded(rendered(stack), 'the pass render');
+      release();
+      await settle();
+    } finally {
+      release();
+      restore();
+    }
+    let html = of('List/a', 'prerender-html');
+    assert.strictEqual(html.length, 2, 'the pass render and one more');
+    assert.deepEqual(
+      html[html.length - 1].attributes,
+      { key: 'a', title: 'A again', items: 3 },
+      'the last render shows the value',
+    );
   });
 
   test('a value that does not change renders nothing', async function (assert) {

@@ -464,6 +464,12 @@ export class Lattice {
   #followUps = new Map<string, { index: boolean; generation: number }>();
   #followUpTimer: ReturnType<typeof setTimeout> | undefined;
   #followingUp = new Set<Promise<void>>();
+  // For each card a write is handling whose own index pass has not landed,
+  // that pass: it resolves with the generation the pass committed at, when
+  // the caller knows it. The pass's render of the card's HTML is handed the
+  // values stored before that commit (see `sourceForRender` in
+  // index-writer.ts), so it needs no render of its own for them.
+  #passes = new Map<string, Promise<number | undefined | void>>();
   // The events of recent writes whose writers may ask for them, by the
   // request id they ask under.
   #writeRecords = new Map<string, WriteRecord>();
@@ -578,6 +584,34 @@ export class Lattice {
       );
       this.#followUpTimer.unref?.();
     }
+  }
+
+  // Notes owners whose HTML is behind the values a commit at `generation`
+  // stored. An owner a write is handling, whose own pass has not landed, is
+  // left to that pass's render when the pass commits after this commit: that
+  // render reads the values as they are then. Only when the pass turns out
+  // to have committed first, or its generation is not known, is the owner
+  // noted as any other is.
+  #htmlFollowUp(ownerUrls: string[], generation: number): void {
+    let now: string[] = [];
+    for (let url of ownerUrls) {
+      let pass = this.#passes.get(url);
+      if (!pass) {
+        now.push(url);
+        continue;
+      }
+      let decided = pass.then(
+        (committed) => {
+          if (typeof committed !== 'number' || committed < generation) {
+            this.#followUp([url], false, generation);
+          }
+        },
+        () => this.#followUp([url], false, generation),
+      );
+      this.#awaitingIndex.add(decided);
+      void decided.finally(() => this.#awaitingIndex.delete(decided));
+    }
+    this.#followUp(now, false, generation);
   }
 
   // Asks now for the renders of every owner noted. Never rejects.
@@ -1215,10 +1249,26 @@ export class Lattice {
   start(
     cards: WrittenCard[],
     write?: WriteContext,
-    indexed?: Promise<void>,
+    indexed?: Promise<number | undefined | void>,
     patched?: (rowsRight: boolean) => void,
   ): Promise<WriteOutcome | undefined> {
     this.#recover();
+    if (indexed) {
+      let urls = cards
+        .filter((card) => card.kind !== 'delete')
+        .map((card) => card.url);
+      for (let url of urls) {
+        this.#passes.set(url, indexed);
+      }
+      let forget = () => {
+        for (let url of urls) {
+          if (this.#passes.get(url) === indexed) {
+            this.#passes.delete(url);
+          }
+        }
+      };
+      indexed.then(forget, forget);
+    }
     let record: WriteRecord | undefined;
     if (write?.followUp) {
       let id = write.followUp;
@@ -1296,7 +1346,7 @@ export class Lattice {
   // queued yet, and one already running may have read the card before the
   // write. Without `indexed`, a caller that started no pass of its own gets
   // the passes now in flight.
-  #park(parked: Parked[], indexed?: Promise<void>): void {
+  #park(parked: Parked[], indexed?: Promise<number | undefined | void>): void {
     if (parked.length === 0) {
       return;
     }
@@ -1545,9 +1595,8 @@ export class Lattice {
         true,
         result.generation,
       );
-      this.#followUp(
+      this.#htmlFollowUp(
         changed.filter((url) => !leftToRender.has(url)),
-        false,
         result.generation,
       );
     }
@@ -1564,7 +1613,7 @@ export class Lattice {
   async onWrite(
     cards: WrittenCard[],
     write?: WriteContext,
-    indexed?: Promise<void>,
+    indexed?: Promise<number | undefined | void>,
     patched?: (rowsRight: boolean) => void,
   ): Promise<WriteOutcome> {
     let began = performance.now();
