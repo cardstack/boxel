@@ -5,6 +5,7 @@ import { basename, join } from 'path';
 import {
   SKIP_INDEX_WAIT_HEADER,
   SupportedMimeType,
+  insertPermissions,
   rri,
   type Definition,
   type Query,
@@ -1695,6 +1696,171 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       'a change to a field no rule reads moves nothing',
     );
     await settle(stack);
+  });
+
+  test("the write answer's cards are what a GET of each gives the writer, and are read from the index without the card read handler", async function (assert) {
+    let player4 = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Player/4.json'),
+    )!.doc;
+    let team = `${stack.realmURL}Team/${player4.team as string}`;
+    let before = (await value(`Team/${player4.team as string}`, 'summary')) as {
+      best: number;
+    };
+    let auth = signedIn(stack);
+    let requestId = 'instance:index-read-test';
+    let at = `${stack.realmURL}_derived-write?request=${encodeURIComponent(requestId)}`;
+    // Every card+json read the realm handles under the writer's session, by
+    // URL. Indexing and rendering read through the realm too, but not as the
+    // writer.
+    let realm = stack.realm as unknown as {
+      internalHandle: (request: Request, ...rest: unknown[]) => unknown;
+    };
+    let original = realm.internalHandle;
+    let handled: string[] = [];
+    realm.internalHandle = function (
+      this: unknown,
+      request: Request,
+      ...rest: unknown[]
+    ) {
+      if (
+        request.headers.get('Accept') === SupportedMimeType.CardJson &&
+        request.headers.get('Authorization') === auth.Authorization
+      ) {
+        handled.push(request.url);
+      }
+      return original.call(this, request, ...rest);
+    };
+    try {
+      shut(stack);
+      await saveAs(
+        stack,
+        requestId,
+        'Player/4',
+        { points: before.best + 70 },
+        auth,
+      );
+      handled.length = 0;
+      let answer = (await bounded(
+        stack.realm.handle(
+          new Request(at, {
+            headers: { Accept: SupportedMimeType.JSONAPI, ...auth },
+          }),
+        ),
+        'the write answer',
+      ))!;
+      assert.strictEqual(answer.status, 200);
+      let cards = JSON.parse(await answer.text()).data.attributes
+        .cards as Record<string, any>;
+      assert.deepEqual(
+        handled,
+        [],
+        'no card was read through the card read handler',
+      );
+      assert.true(
+        team in cards,
+        'the owner the write moved is among the cards',
+      );
+      assert.strictEqual(
+        cards[team].data.attributes.summary.best,
+        before.best + 70,
+        'with its moved value',
+      );
+      for (let [url, card] of Object.entries(cards)) {
+        let read = (await bounded(
+          stack.realm.handle(
+            new Request(url, {
+              headers: { Accept: SupportedMimeType.CardJson, ...auth },
+            }),
+          ),
+          `the GET of ${url}`,
+        ))!;
+        assert.strictEqual(read.status, 200, `${url} reads`);
+        assert.deepEqual(
+          card,
+          JSON.parse(await read.text()),
+          `${url} is the document a GET gives the same caller`,
+        );
+      }
+    } finally {
+      delete (realm as { internalHandle?: unknown }).internalHandle;
+      await open(stack);
+      await settle(stack);
+      await player(4, { points: player4.points });
+      await settle(stack);
+    }
+  });
+
+  test('a caller who may not read the realm is given none of the cards of a write answer, and the writer still is', async function (assert) {
+    let player5 = (await indexed(stack)).find((r) =>
+      r.url.endsWith('Player/5.json'),
+    )!.doc;
+    let team = `${stack.realmURL}Team/${player5.team as string}`;
+    let before = (await value(`Team/${player5.team as string}`, 'summary')) as {
+      best: number;
+    };
+    let realmURL = new URL(stack.realmURL);
+    let requestId = 'instance:outsider-test';
+    let at = `${stack.realmURL}_derived-write?request=${encodeURIComponent(requestId)}`;
+    let ask = (authorization: Record<string, string>) =>
+      bounded(
+        stack.realm.handle(
+          new Request(at, {
+            headers: { Accept: SupportedMimeType.JSONAPI, ...authorization },
+          }),
+        ),
+        'the write answer',
+      );
+    // The write and its index pass land while the realm is public, and the
+    // realm is closed to all but the writer only for the outsider's ask.
+    await save(
+      stack,
+      'Player/5',
+      { attributes: { points: before.best + 80 } },
+      {
+        type: 'Player',
+        waitForIndex: true,
+        headers: {
+          'X-Boxel-Client-Request-Id': requestId,
+          ...signedIn(stack),
+        },
+      },
+    );
+    await settle(stack);
+    await insertPermissions(stack.dbAdapter, realmURL, {
+      '*': [],
+      '@writer:localhost': ['read', 'write'],
+    });
+    let refused: Response;
+    try {
+      refused = (await ask({
+        Authorization: `Bearer ${createJWT(stack.realm, '@outsider:localhost', ['read'])}`,
+      }))!;
+    } finally {
+      await insertPermissions(stack.dbAdapter, realmURL, {
+        '*': ['read', 'write'],
+        '@writer:localhost': [],
+      });
+    }
+    try {
+      assert.notStrictEqual(refused.status, 200, 'the outsider is refused');
+      let text = await refused.text();
+      assert.false(
+        text.includes(team),
+        'and is given nothing of the card the write moved',
+      );
+      let answer = (await ask(signedIn(stack)))!;
+      assert.strictEqual(answer.status, 200, 'the writer is answered');
+      let cards = JSON.parse(await answer.text()).data.attributes.cards;
+      assert.strictEqual(
+        cards[team]?.data?.attributes?.summary?.best,
+        before.best + 80,
+        'with the card the write moved',
+      );
+    } finally {
+      await settle(stack);
+      await player(5, { points: player5.points });
+      await settle(stack);
+    }
   });
 
   test('a batch update that merges is matched as a PATCH is: its old and new values, and the owners it left and joined are right', async function (assert) {

@@ -19572,10 +19572,11 @@ export class Realm {
     if (!events) {
       return notFound(request, requestContext);
     }
-    // The cards whose rows the refreshes moved, read now as the writer's tab
-    // would read each of them on hearing its event, so the tab reads none of
-    // them itself. Read as the writer, under its own credentials. A card that
-    // does not read cleanly is left out, and the tab reads it as usual.
+    // The cards whose rows the refreshes moved, as the writer's tab would read
+    // each of them on hearing its event, so the tab reads none of them itself.
+    // Each is the card+json document the index holds for it, as the writer is
+    // given it. A card that does not read cleanly is left out, and the tab
+    // reads it as usual.
     let named = new Set<string>();
     for (let event of events as IncrementalIndexEventContent[]) {
       if (
@@ -19593,23 +19594,11 @@ export class Realm {
       }
     }
     let read: (string | undefined)[] = [];
-    let authorization = request.headers.get('Authorization');
     let toRead = [...named].slice(0, LATTICE_WRITE_CARDS_READ);
     await Promise.all(
       toRead.map(async (url, index) => {
         try {
-          let answer = await this.internalHandle(
-            new Request(url, {
-              headers: {
-                Accept: SupportedMimeType.CardJson,
-                ...(authorization ? { Authorization: authorization } : {}),
-              },
-            }),
-            false,
-          );
-          if (answer.status === 200) {
-            read[index] = await answer.text();
-          }
+          read[index] = await this.#indexedCardDocument(url, requestContext);
         } catch (error) {
           this.#log.debug(
             `Lattice did not read ${maskLoggedURL(url)} for its writer: ${stringifyErrorForLog(error)}`,
@@ -19641,6 +19630,69 @@ export class Realm {
       init: { headers: { 'content-type': SupportedMimeType.JSONAPI } },
       requestContext,
     });
+  }
+
+  // One card's card+json document as a GET of it gives this caller an
+  // indexed card: the read operation, under this caller's permissions and the
+  // realm's policy, over the card's index row, with the field states Lattice
+  // keeps for it. Only a card the index already holds is answered, and the
+  // read runs no request handler, so that it cannot start work a read of a
+  // card may start. Undefined for anything that is not a card document this
+  // caller may read.
+  async #indexedCardDocument(
+    href: string,
+    requestContext: RequestContext,
+  ): Promise<string | undefined> {
+    let url = new URL(href);
+    if (!this.paths.inRealm(url)) {
+      return undefined;
+    }
+    let requestedLocalPath = this.paths.local(url);
+    if (requestedLocalPath.endsWith('.json')) {
+      // A GET answers this with a redirect, not a document.
+      return undefined;
+    }
+    let localPath = requestedLocalPath || 'index';
+    let cardURL = this.paths.fileURL(localPath);
+    // The request a GET of the card would carry, read only for what it says
+    // about the read's shape: it is never handled.
+    let request = new Request(href, {
+      headers: { Accept: SupportedMimeType.CardJson },
+    });
+    await this.drainRequestersOwnIndexing(request, requestContext, cardURL);
+    let scope = newOperationScope(this.operationCore);
+    if ((await scope.peekInstance(cardURL)) === undefined) {
+      return undefined;
+    }
+    let { skipQueryBackedExpansion, resolveLinksOnly, skipLinkAssemblyBudget } =
+      this.#cardJsonLinkShape(request);
+    let assembly = await this.#assembleCardJson(
+      cardURL,
+      localPath,
+      skipQueryBackedExpansion,
+      resolveLinksOnly,
+      skipLinkAssemblyBudget,
+      undefined,
+      {
+        ...this.#callerOf(request, requestContext),
+        ...this.#readDeclined(requestContext),
+        ...this.#anonymousReadOptions(requestContext),
+      },
+    );
+    if (assembly.kind !== 'document') {
+      return undefined;
+    }
+    let states = await this.#latticeFieldStates(request, requestContext);
+    if (!states) {
+      return assembly.body;
+    }
+    let body = assembly.body;
+    let annotated = await readWithFieldStates(
+      states,
+      request,
+      async () => new Response(body, { status: 200 }),
+    );
+    return await annotated.text();
   }
 
   private async getCardAsIndexed(
