@@ -4370,16 +4370,15 @@ module('Acceptance | automation view', function (hooks) {
 
       let month = `[data-test-automation-storage-month="${thisMonth}"]`;
       let total = '[data-test-automation-storage-total]';
-      // The figures a row sets: its days billed and its credits.
+      // The figures a row sets: the credits are the table's only figures.
       let figures = (selector: string) =>
         [...document.querySelectorAll(`${selector} [data-numeric]`)].map(
           (cell) => cell.textContent?.replace(/\s+/g, ' ').trim(),
         );
-      assert.deepEqual(
-        figures(month),
-        ['4', '3'],
-        'the month bills 4 days for 3 credits',
-      );
+      assert.deepEqual(figures(month), ['3'], 'the month charged 3 credits');
+      assert
+        .dom(`${month} [data-test-automation-storage-days]`)
+        .hasText('4 days billed', 'the days billed are words, not a figure');
       assert
         .dom(`${month} [data-test-automation-storage-charge-bytes]`)
         .hasText(
@@ -4391,9 +4390,10 @@ module('Acceptance | automation view', function (hooks) {
         .doesNotExist('every month starts closed');
       assert.deepEqual(
         figures(total),
-        ['7', '4'],
-        'the months listed bill 7 days for 4 credits',
+        ['4'],
+        'the total adds up credits alone',
       );
+      assert.dom(total).includesText('Total charged');
       assert
         .dom('[data-test-automation-storage-older]')
         .doesNotExist('nothing older is left out');
@@ -4401,6 +4401,9 @@ module('Acceptance | automation view', function (hooks) {
       await click(`${month} button`);
       let multiDay = `[data-test-automation-storage-charge="${thisMonth}-05"]`;
       await waitFor(multiDay);
+      assert
+        .dom(`${multiDay} [data-test-automation-storage-days]`)
+        .hasText('3 days');
       assert
         .dom(`${multiDay} [data-test-automation-storage-charge-days]`)
         .hasText(
