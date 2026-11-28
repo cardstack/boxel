@@ -2419,7 +2419,9 @@ gives the rest from `shares`.
 
 ### The card's controls
 
-Beside the switch-on screen, the isolated view's _Status_ section gives a
+The switch-on screen's opener (**Turn on**, or **Review and resume** for a
+`caps-raised` / `batched-ai-enabled` pause) sits in the same row as the
+other controls, styled like Turn off. Beside it, the isolated view's _Status_ section gives a
 direct writer the automation's controls (`AutomationControls` in the
 catalog's `automation/automation.gts`), each a Pret UI `Button` with an icon
 that opens a Pret UI `AlertDialog` before anything is sent, and each a POST
@@ -2452,6 +2454,11 @@ Each waiting or running run in the _Runs_ list (not one whose `step` is
 `commit`) has a **Cancel run** button, which confirms in an `AlertDialog` and
 posts `_automation-run-cancel` with the run's id. A canceled run then shows
 who canceled it, as every canceled run does.
+
+Pause's confirmation says pausing doesn't stop the storage charge, and Turn
+off's that turning off does (_The daily storage charge_ in the `pricing`
+skill). A run's log scrolls inside a Pret UI `StickToBottom` capped at
+24rem, following new lines while the reader is at the end.
 
 A complete Preview's _Writes_ tab lists its staged files, each with a
 **Show** toggle that reads the file through `GET /_automation-preview-file`

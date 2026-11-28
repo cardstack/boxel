@@ -2924,10 +2924,10 @@ module('Acceptance | automation view', function (hooks) {
           .dom('[data-test-automation-run-storage-rules]')
           .includesText('Storage isn’t part of any one run’s total')
           .includesText(
-            'Boxel charges for every day the automation’s status reads On',
+            'Boxel charges for every day the automation exists, whatever the automation’s status: On, paused, waiting for credits, waiting for key approval or done.',
           )
           .includesText(
-            'Boxel doesn’t charge for a day the automation spends wholly paused, waiting for credits, waiting for key approval or done',
+            'Boxel stops charging only when a realm administrator turns off the automation, or when someone deletes the files.',
           );
       });
 
@@ -2985,6 +2985,48 @@ module('Acceptance | automation view', function (hooks) {
         assert.deepEqual(logMessages('failed'), [
           'TypeError: labels is undefined line 12',
         ]);
+      });
+
+      test('a long log scrolls inside the run under its header', async function (assert) {
+        list([run('long', { step: 'commit' })]);
+        let lines = Array.from({ length: 60 }, (_, i) =>
+          line(i, 'info', `Fetched page ${i + 1} of the issues`),
+        );
+        reports.set(
+          'long',
+          report({
+            log: {
+              lines: lines.length,
+              dropped: 0,
+              byLevel: { info: lines.length },
+              byKind: {},
+            },
+          }),
+        );
+        logs.set('long', { state: 'complete', lines });
+        await openRun('long', 'Complete');
+        await waitUntil(() => logMessages('long').length === 60, {
+          timeout: 10000,
+          timeoutMessage: 'the log never showed every line',
+        });
+        let scroller = document.querySelector(
+          '[data-test-automation-run-log-scroll]',
+        ) as HTMLElement;
+        assert.true(
+          scroller.scrollHeight > scroller.clientHeight,
+          'sixty lines overflow the log, which scrolls under its header',
+        );
+        assert.strictEqual(
+          scroller.scrollTop,
+          0,
+          'a finished log opens at its first line',
+        );
+        let header = scroller.querySelector('thead th') as HTMLElement;
+        assert.strictEqual(
+          getComputedStyle(header).position,
+          'sticky',
+          'the header stays put while the lines scroll',
+        );
       });
 
       test('the log shows the lines at the level picked and every more severe level, and asks only for those levels', async function (assert) {
@@ -3169,7 +3211,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-switch-on]')
         .hasText(
-          'Turn on the automation',
+          'Turn on',
           'an automation nobody turned on offers to turn the automation on',
         );
       assert
@@ -4347,9 +4389,12 @@ module('Acceptance | automation view', function (hooks) {
       assert.dom('[data-test-automation-controls]').doesNotExist();
     });
 
-    test('an automation nobody switched on offers Preview and Run now', async function (assert) {
+    test('an automation nobody switched on offers Preview, Run now and Turn on', async function (assert) {
       await openControls(OFF);
       assert.deepEqual(controls(), ['preview', 'run-now']);
+      assert
+        .dom('[data-test-automation-controls] [data-test-automation-switch-on]')
+        .hasText('Turn on', 'Turn on sits beside Preview and Run now');
     });
 
     test('an active automation offers Preview, Run now, Pause and Turn off', async function (assert) {
@@ -4448,6 +4493,11 @@ module('Acceptance | automation view', function (hooks) {
       await openControls({ ...ACTIVE, openBatches: [], openBatchCount: 0 });
       await ask('pause');
       assert.dom('[data-test-automation-confirm-open-batches]').doesNotExist();
+      assert
+        .dom('[data-test-automation-confirm-pause-storage]')
+        .hasText(
+          'Pausing doesn’t stop the storage charge for the files the automation’s runs created.',
+        );
       await confirm('pause');
       assert.strictEqual(posted[0].route, '_automation-pause');
       assert.strictEqual(posted[0].body.data.id, AUTOMATION);
@@ -4473,7 +4523,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-confirm-turn-off-vs-pause]')
         .hasText(
-          'Unlike a pause, turning off forgets the payer and the limits the payer agreed to. Turning the automation on again shows the switch-on screen, with a new estimate and a new agreement to pay. The card and the script stay.',
+          'Unlike a pause, turning off forgets the payer and the limits the payer agreed to, and stops the storage charge for the files the automation’s runs created. Turning the automation on again shows the switch-on screen, with a new estimate and a new agreement to pay. The card, the script and the files stay.',
         );
       assert
         .dom('[data-test-automation-confirm-open-batches]')
