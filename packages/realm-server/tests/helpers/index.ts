@@ -2026,6 +2026,16 @@ export async function runTestRealmServer({
       reconciler
         ? await findRealm(url, { realms, reconciler, dbAdapter })
         : undefined,
+    // A realm's policy pointer, read without mounting it, for the audit of a
+    // policy change, as the production server reads it.
+    policyPointerOf: async (url) =>
+      reconciler
+        ? await realmPolicyPointer(url, {
+            reconciler,
+            realmsRootPath,
+            virtualNetwork,
+          })
+        : undefined,
   });
 
   await testRealm.logInToMatrix();
