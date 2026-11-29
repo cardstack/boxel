@@ -2416,6 +2416,7 @@ module(basename(import.meta.filename), function (hooks) {
           lastResult: null,
           lastFinishedAt: null,
           currentRun: null,
+          openBatches: null,
           notice: null,
         });
         assert.deepEqual(
