@@ -2301,10 +2301,16 @@ module(basename(import.meta.filename), function (hooks) {
           'a run that read the card before the edit is admitted',
         );
         let { token: readAfter } = await runReading(KEYED, OWNER, edited);
+        let refused = (await admit(readAfter)).refusal;
         assert.strictEqual(
-          (await admit(readAfter)).refusal?.code,
+          refused?.code,
           'key-approval-ended',
           'a run that read the edited card is refused',
+        );
+        assert.strictEqual(
+          refused?.shareId,
+          undefined,
+          'a refusal of the payer’s own key names no share',
         );
       });
 
@@ -2391,6 +2397,21 @@ module(basename(import.meta.filename), function (hooks) {
             refusal: null,
             operations: 1,
           });
+        });
+
+        test('a run refused by a suspended share is answered with that share', async function (assert) {
+          let suspended = await request
+            .post(`/_key-shares/${shareId}/suspend`)
+            .set('Authorization', auth(OWNER));
+          assert.strictEqual(suspended.status, 200, suspended.text);
+          let { token } = await previewBy(OWNER);
+          let answer = await admit(token);
+          assert.strictEqual(answer.refusal?.code, 'share-suspended');
+          assert.strictEqual(
+            answer.refusal?.shareId,
+            shareId,
+            'the admission names the share, which a notice opens the fix for',
+          );
         });
 
         test('a Preview using a binding approved for interactive use is served, and counts against the share’s budget', async function (assert) {

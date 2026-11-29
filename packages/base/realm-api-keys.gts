@@ -233,7 +233,7 @@ class ShareChange extends GlimmerComponent<ShareChangeSignature> {
 
   private get consequence(): string {
     return this.args.kind === 'suspend'
-      ? 'Cards in this workspace stop using this key until a direct writer swaps it with one of their own keys.'
+      ? 'Cards in this workspace stop using this key until a direct writer replaces it with one of their own keys.'
       : 'Cards in this workspace stop using your key. The key itself is kept, and stays shared everywhere else.';
   }
 
@@ -786,7 +786,7 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
     this.openWindow.perform({
       mode: 'swap-key',
       share: share.shareId,
-      reason: `Swap one of your keys into “${share.label}”`,
+      reason: `Replace “${share.label}” with one of your keys`,
     });
   };
 
@@ -985,7 +985,7 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                           {{on 'click' (fn this.swapKey share)}}
                           data-test-realm-key-share-swap
                         >
-                          Swap with one of my keys
+                          Replace with one of my keys
                         </Button>
                       {{else}}
                         <ShareChange

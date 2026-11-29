@@ -1,9 +1,10 @@
 // The `swap-key` page: one of the user's own keys put into a realm's suspended
 // share, which then resumes under the same label with the user as its owner,
 // so the cards using it keep working unchanged. Only a key the user already
-// has goes in: adding one is a change of its own, made on the key page. Only a
-// direct writer of the realm may swap a key in; anyone else is told an
-// administrator needs to set it up.
+// has goes in: adding one is a change of its own, made on the key page. A
+// share a realm administrator suspended can instead be resumed as it is, with
+// its own key. Only a direct writer of the realm may swap a key in or resume
+// the share; anyone else is told an administrator needs to set it up.
 //
 // Opened by `boxel keys swap` (`#cli_port=…&cli_state=…`), for a swap that
 // grants the key a destination it has none for, the page tells the CLI's
@@ -17,6 +18,7 @@ import { trackedObject } from '@ember/reactive/collections';
 import {
   listKeys,
   realmShares,
+  resumeShare,
   swapKey,
   windowContext,
 } from '../../security/keys.ts';
@@ -56,7 +58,8 @@ type State =
   | { name: 'needs-admin'; context: WindowContext }
   | { name: 'active'; context: WindowContext; share: KeyShare }
   | { name: 'choosing'; context: WindowContext; share: KeyShare }
-  | { name: 'done'; context: WindowContext; share: KeyShare; key: string };
+  | { name: 'done'; context: WindowContext; share: KeyShare; key: string }
+  | { name: 'resumed'; context: WindowContext; share: KeyShare };
 
 // Why a share stopped serving, in the words its writers see.
 const SUSPENDED_BECAUSE: Record<string, string> = {
@@ -94,6 +97,19 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
         now uses your key
         <strong>{{this.done.key}}</strong>, and works again.
       </DonePage>
+    {{else if this.resumed}}
+      <DonePage @heading='Shared key resumed' @onClose={{@api.close}}>
+        <strong data-test-keys-done-label>{{this.resumed.share.label}}</strong>
+        in
+        <strong>{{this.resumed.context.realm.name}}</strong>
+        {{#if this.resumedButOwnerLostWrite}}
+          stays suspended, because the person who shared the key no longer has
+          direct write access to the workspace. Replace the key with one of your
+          keys instead.
+        {{else}}
+          works again with the original key.
+        {{/if}}
+      </DonePage>
     {{else if this.choosing}}
       <form
         novalidate
@@ -105,7 +121,11 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
           <:intro>This shared key stopped working. Share one of your own keys in
             its place: every request in the workspace that uses this shared key
             then sends your key instead, to wherever that request goes, and runs
-            on your account at the service. You become the person sharing it.</:intro>
+            on your account at the service. You become the person sharing it.{{#if
+              this.resumable
+            }}
+              A realm administrator suspended this shared key, so you can also
+              resume the shared key as it is, with the original key.{{/if}}</:intro>
           <:default>
             <OpenedForSummary
               @context={{this.choosing.context}}
@@ -192,10 +212,20 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
             {{#if @api.forCli}}
               <Button
                 @variant='secondary'
-                @disabled={{this.form.saving}}
+                @disabled={{this.busy}}
                 data-test-keys-cancel
                 {{on 'click' @api.close}}
               >Cancel</Button>
+            {{/if}}
+            {{#if this.resumable}}
+              <Button
+                type='button'
+                @variant='secondary'
+                @disabled={{this.busy}}
+                @loading={{this.form.resuming}}
+                data-test-swap-key-resume
+                {{on 'click' this.resume}}
+              >Resume the shared key</Button>
             {{/if}}
             <Button
               type='submit'
@@ -259,6 +289,7 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
     keys: [] as UserKey[],
     selected: undefined as string | undefined,
     saving: false,
+    resuming: false,
     error: undefined as string | undefined,
   });
 
@@ -284,6 +315,29 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
   }
   private get done() {
     return this.page.state.name === 'done' ? this.page.state : undefined;
+  }
+  private get resumed() {
+    return this.page.state.name === 'resumed' ? this.page.state : undefined;
+  }
+
+  // Only a suspension a realm administrator made is lifted as it is: a share
+  // whose owner lost write, or deleted the key, needs another key. A window
+  // `boxel keys swap` opened waits on a swap alone, so it offers no resume.
+  private get resumable() {
+    return (
+      !this.args.api.forCli &&
+      this.choosing?.share.suspensionReason === 'suspended-by-writer'
+    );
+  }
+
+  // The realm server resumes a share whose owner has since lost direct write
+  // as suspended for that reason instead.
+  private get resumedButOwnerLostWrite() {
+    return this.resumed?.share.state === 'suspended';
+  }
+
+  private get busy() {
+    return this.form.saving || this.form.resuming;
   }
 
   private get suspendedBecause() {
@@ -343,7 +397,7 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
   };
 
   private get submitDisabled() {
-    return this.form.saving || !this.form.selected || this.keyRefusesAnonymous;
+    return this.busy || !this.form.selected || this.keyRefusesAnonymous;
   }
 
   private get chosenKey(): UserKey | undefined {
@@ -418,6 +472,34 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
         this.form.error = failureMessage(e);
       } finally {
         this.form.saving = false;
+      }
+    });
+  };
+
+  private resume = async () => {
+    let choosing = this.choosing;
+    if (this.busy || !choosing || !this.resumable) {
+      return;
+    }
+    this.form.resuming = true;
+    this.form.error = undefined;
+    await this.args.api.saving(async () => {
+      try {
+        let share = await resumeShare(this.args.api.config, {
+          shareId: choosing.share.id,
+        });
+        this.page.state = { name: 'resumed', context: choosing.context, share };
+        if (share.state === 'active') {
+          this.args.api.close();
+        }
+      } catch (e) {
+        if (isSignedOut(e)) {
+          this.args.api.signedOut();
+          return;
+        }
+        this.form.error = failureMessage(e);
+      } finally {
+        this.form.resuming = false;
       }
     });
   };

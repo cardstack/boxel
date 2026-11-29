@@ -301,7 +301,7 @@ export function automationNoticeText(
         happened: operation
           ? `Boxel didn’t start a run of ${name} because Boxel suspended the workspace’s shared key that ${operation} uses.`
           : `Boxel didn’t start a run of ${name} because Boxel suspended a shared key of the workspace that the automation uses.`,
-        fix: 'A realm administrator should resume the share, or the key’s owner should swap another key into the share.',
+        fix: 'A realm administrator should resume the share, or replace the shared key with one of their own keys.',
       };
     case 'key-approval-ended':
       return {
@@ -344,7 +344,7 @@ function credentialFix(notice: AutomationNotice): string {
     case 'fix-client':
       return 'The app’s owner should replace the app’s secret.';
     case 'fix-share':
-      return 'A realm administrator should resume the share, or swap a working key into the share.';
+      return 'A realm administrator should resume the share, or replace the shared key with one of their own keys.';
     default:
       return 'The payer should reconnect the account.';
   }
