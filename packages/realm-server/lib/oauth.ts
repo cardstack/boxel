@@ -970,7 +970,7 @@ export function validateClientRef(raw: unknown): ClientRef {
 const CLIENT_RESOLUTION_COLUMNS = `
   n.client_key_id, n.client_share_id, n.platform_client_id,
   n.client_id AS pinned_client_id, n.token_url AS pinned_token_url,
-  s.state AS share_state, s.label AS share_label, s.realm_url AS share_realm_url,
+  s.state AS share_state, s.label AS share_label, s.realm_url AS share_realm_url, s.key_id AS share_key_id,
   own.key_id AS own_key_id, own.state AS own_state, own.grant_type AS own_grant_type,
   own.client_id AS own_client_id, own.token_url AS own_token_url, own.token_auth AS own_token_auth, own.authorize_url AS own_authorize_url,
   ok.owner AS own_owner, ok.name AS own_name,
@@ -1114,7 +1114,7 @@ function clientFixOf(
     if (usable) {
       return undefined;
     }
-    if (row.share_state !== 'active' || row.shared_key_id == null) {
+    if (row.share_state !== 'active' || row.share_key_id == null) {
       return {
         kind: 'share',
         shareId: row.client_share_id as string,
@@ -1125,7 +1125,10 @@ function clientFixOf(
     // `client_credentials` client, or a key that isn't a client at all)
     // offers no app to sign in again through, so the payer connects through
     // a client that exists.
-    if (row.shared_grant_type !== 'authorization_code') {
+    if (
+      row.shared_key_id == null ||
+      row.shared_grant_type !== 'authorization_code'
+    ) {
       return { kind: 'gone', cause: 'share-holds-no-app' };
     }
     // The share holds a sign-in app that is broken, whichever app it is:
