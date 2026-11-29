@@ -11,7 +11,7 @@ import {
 } from '@cardstack/runtime-common';
 import { startAnsweredWaitingRun } from '@cardstack/runtime-common/ai-batch-waits';
 import type { ReportRunChange } from '@cardstack/runtime-common/automation-run-events';
-import { fetchRequestFromContext } from '../middleware/index.ts';
+import { readRequestBytes } from '../middleware/index.ts';
 import { readPlatformSecret } from '../lib/platform-secrets.ts';
 import {
   AI_BATCH_WEBHOOK_SECRET_NAME,
@@ -35,6 +35,11 @@ const BATCH_EVENTS = new Set([
 // ended and whose `GET` doesn't show it yet: OpenRouter may send the webhook
 // a few seconds before its `GET` reports the final status.
 export const AI_BATCH_CALLBACK_READ_RETRY_MS = [1_000, 3_000];
+
+// The longest delivery body the route reads. An event is a few hundred
+// bytes, and the route takes no session, so a longer body is refused before
+// anything else is done with it.
+const MAX_CALLBACK_BODY_BYTES = 64 * 1024;
 
 export interface AIBatchCallbackArgs {
   dbAdapter: DBAdapter;
@@ -60,12 +65,17 @@ export interface AIBatchCallbackArgs {
 // started (or the run had nothing to start). A delivery it can't act on yet
 // (no signing secret set, OpenRouter's `GET` not showing a final status, no
 // record of the batch yet) is answered 404 or 503 for a redelivery; the
-// minute tick reads the batch's status whatever comes of the webhook.
+// minute tick reads the batch's status whatever comes of the webhook. A
+// signed delivery that no redelivery could act on (not a batch event, or no
+// idempotency key) is answered 200 and ignored.
 export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let { dbAdapter, queue, virtualNetwork, reportRunChange } = args;
-    let request = await fetchRequestFromContext(ctxt);
-    let rawBody = Buffer.from(await request.arrayBuffer());
+    let rawBody = await readRequestBytes(ctxt, MAX_CALLBACK_BODY_BYTES);
+    if (!rawBody) {
+      send(ctxt, 413, { error: 'The delivery body is too long' });
+      return;
+    }
 
     let secret: string | undefined;
     try {
@@ -111,10 +121,13 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
       !BATCH_EVENTS.has(type) ||
       !key
     ) {
-      send(ctxt, 400, {
-        error:
-          'Expected a batch event with an id and an X-OpenRouter-Idempotency-Key',
-      });
+      // The delivery is OpenRouter's, since its signature verified, and no
+      // redelivery of it could be acted on, so it is answered 2xx: OpenRouter
+      // redelivers any other answer.
+      log.warn(
+        `ignored a signed webhook that isn't a batch event with an id and an idempotency key (type ${String(type)})`,
+      );
+      send(ctxt, 200, { ignored: true });
       return;
     }
 
@@ -162,7 +175,7 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
           break;
         case 'held':
           log.info(
-            `batch ${batchId} ended ${state}, and run ${outcome.runId} keeps waiting: its automation is paused or waiting for a key approval`,
+            `batch ${batchId} ended ${state}, and run ${outcome.runId} wasn't started: its automation is paused or waiting for a key approval, or the tick or another delivery started it first`,
           );
           break;
         case 'failed':

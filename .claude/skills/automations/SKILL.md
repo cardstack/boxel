@@ -509,7 +509,7 @@ SELECT r.id, r.trigger, r.slot, r.state, r.created_at, l.message
 
 The ticks themselves are `automation-tick` rows in `jobs`; their `result` counts what each did.
 
-**Waiting runs.** The job first reads from OpenRouter the status of every open batch a run waits on (`checkWaitingAIBatches` in `lib/ai-batch-settle.ts`, through the worker's `AIBatchSettlement.checkWaiting`): each waiting run's latest batch whose recorded status isn't final and whose deadline hasn't passed, at most 100 a tick, the ones read longest ago first. It records each status (`recordAIBatchState`) and bills nothing. This is the backstop for OpenRouter's completion webhook (_Batched AI: one run that replays_, _The completion webhook_), so a lost webhook delays a run's next pass by a minute at most. The job's `result` counts `batchesEnded`, `batchesOpen` and `batchesUnread`, and the worker logs `read the status of waiting runs' open batches: <n> ended, <n> still open, <n> not read` when any ended or couldn't be read. The same job then starts the next pass of each run that waits on a batch (`startDueWaitingRuns` in `packages/runtime-common/ai-batch-waits.ts`, ADR 030 §1.2): every `automation_runs` row in state `waiting` (read through `automation_runs_waiting_idx`) whose latest `ai_batches` row has passed its `deadline` or reached a final `state` (as the settle job last read it), and whose `follow_up_retry_at`, set when a pass couldn't read a completed batch, is null or past, of an automation that is neither `paused` nor `waiting-for-key-approval`. For each, holding the automation's row `FOR UPDATE` and checking it again under the hold, it sets the run back to `pending` and enqueues the run's own job: the run's dedupe key (`automation:<id>:<trigger>:<slot>`), the input the first pass's job carried (kept in `automation_run_journals.job_input`, so a webhook run's later pass gets its payload), and a timeout from the caps snapshot's `seconds`. The run's log gets a `trigger` line naming the batch and why the run goes on, and the worker logs:
+**Waiting runs.** The job first reads from OpenRouter the status of every open batch a run waits on (`checkWaitingAIBatches` in `lib/ai-batch-settle.ts`, through the worker's `AIBatchSettlement.checkWaiting`): each waiting run's latest batch whose recorded status isn't final and whose deadline hasn't passed, at most 100 a tick, the ones it tried longest ago first (`ai_batches.waiting_checked_at`, set on every attempt whatever comes of it, so a batch that can't be read takes its turn behind the rest). Each read gives up after 10 seconds, five run at once, and none starts once 20 seconds have passed, so an OpenRouter that is slow or down costs the tick seconds and never keeps it from starting the runs past their deadline; the batches left over are the next tick's. It records each status (`recordAIBatchState`) and bills nothing. This is the backstop for OpenRouter's completion webhook (_Batched AI: one run that replays_, _The completion webhook_): while OpenRouter answers, a lost webhook delays a run's next pass by about a minute, and never past its batch's deadline. The job's `result` counts `batchesEnded`, `batchesOpen` and `batchesUnread`, and the worker logs `read the status of waiting runs' open batches: <n> ended, <n> still open, <n> not read` when any ended or couldn't be read. The same job then starts the next pass of each run that waits on a batch (`startDueWaitingRuns` in `packages/runtime-common/ai-batch-waits.ts`, ADR 030 §1.2): every `automation_runs` row in state `waiting` (read through `automation_runs_waiting_idx`) whose latest `ai_batches` row has passed its `deadline` or reached a final `state` (as the settle job last read it), and whose `follow_up_retry_at`, set when a pass couldn't read a completed batch, is null or past, of an automation that is neither `paused` nor `waiting-for-key-approval`. For each, holding the automation's row `FOR UPDATE` and checking it again under the hold, it sets the run back to `pending` and enqueues the run's own job: the run's dedupe key (`automation:<id>:<trigger>:<slot>`), the input the first pass's job carried (kept in `automation_run_journals.job_input`, so a webhook run's later pass gets its payload), and a timeout from the caps snapshot's `seconds`. The run's log gets a `trigger` line naming the batch and why the run goes on, and the worker logs:
 
 ```
 automation-tick: run <run id> of automation <id> goes on after batch <batch id> (job <job id>)
@@ -1271,18 +1271,27 @@ where it stopped. The console shows one run.
     (`startAnsweredWaitingRun` in `ai-batch-waits.ts`: the tick's own start,
     for that run, holding the automation's row). It then records the key and
     `callback_received_at` and answers 200 with `runStarted`.
+  - A body over 64 KiB is refused 413 before anything else. A signed
+    delivery that isn't a batch event with an id, or carries no idempotency
+    key, is answered 200 `{ ignored: true }` and logged, since no
+    redelivery of it could be acted on.
   - Any other answer makes OpenRouter deliver again: 404 for a batch with no
     row yet, 503 while the `GET` shows it open or can't be read, 500 when
     starting the pass failed. Whatever the webhook does, the tick reads the
     batch's status and starts the pass.
+  - A run whose automation is paused or waiting for a key approval isn't
+    started: the delivery still records the status and its key, and the
+    resume (`startResumedWaitingRuns`) or the tick starts the run.
 
   Tracing one batch's callback: the realm server logs under
   `ai-batch-callback` (`batch <id> ended <status>, so run <run id> … goes
-on (job <job id>)`, `dropped a repeat …`, `refused a batch webhook whose
-signature doesn't verify`, `… isn't set, so it can't be verified`), and:
+on (job <job id>)`, `… wasn't started: its automation is paused …`,
+  `dropped a repeat …`, `refused a batch webhook whose signature doesn't
+verify`, `… isn't set, so it can't be verified`, `ignored a signed webhook
+…`), and:
 
   ```sql
-  SELECT batch_id, state, state_read_at, finalized_at, callback_key, callback_received_at
+  SELECT batch_id, state, state_read_at, waiting_checked_at, finalized_at, callback_key, callback_received_at
     FROM ai_batches WHERE batch_id = '<batch id>';
   ```
 

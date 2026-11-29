@@ -305,7 +305,12 @@ export type OpenRouterBatchCall =
 // The error a failed call carries is scrubbed of the key.
 export async function callOpenRouterBatchAPI(
   dbAdapter: DBAdapter,
-  { url, method, body }: { url: string; method: string; body?: string },
+  {
+    url,
+    method,
+    body,
+    signal,
+  }: { url: string; method: string; body?: string; signal?: AbortSignal },
 ): Promise<OpenRouterBatchCall> {
   let destination =
     await AllowedProxyDestinations.getInstance(dbAdapter).getDestinationConfig(
@@ -328,6 +333,7 @@ export async function callOpenRouterBatchAPI(
       destinationSetBy: 'platform',
       credential,
       scrubber,
+      signal,
     });
     let text = await response.text();
     let json: unknown;

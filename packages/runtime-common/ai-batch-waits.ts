@@ -137,11 +137,12 @@ export async function startResumedWaitingRuns(
   return await startDueWaitingRuns(dbAdapter, { ...options, automationId });
 }
 
-// Starts the next pass of the run waiting on `batchId` when that batch is its
-// latest, has reached a final status or passed its deadline, and its
-// automation is active: what the completion webhook does once it has
-// recorded the batch's status. A run this misses (the call fails, or the
-// automation is paused) is the tick's to start.
+// Starts the next pass of one waiting run when its latest batch has reached
+// a final status or passed its deadline, and its automation is active: what
+// the completion webhook does once it has recorded the status of the batch
+// it names. A delivery for an earlier batch of the run starts it only when
+// its latest batch is due as well. A run this misses (the call fails, or the
+// automation is paused) is the resume's or the tick's to start.
 export async function startAnsweredWaitingRun(
   dbAdapter: DBAdapter,
   runId: string,

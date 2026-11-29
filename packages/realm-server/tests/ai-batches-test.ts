@@ -30,7 +30,12 @@ import {
 } from '@cardstack/runtime-common';
 import { switchOnAutomation } from '@cardstack/runtime-common/automations';
 import { MAX_RUN_BATCHES } from '@cardstack/runtime-common/automation-run-journal';
-import { startDueWaitingRuns } from '@cardstack/runtime-common/ai-batch-waits';
+import {
+  startDueWaitingRuns,
+  startResumedWaitingRuns,
+} from '@cardstack/runtime-common/ai-batch-waits';
+import { pauseAutomation } from '@cardstack/runtime-common/automations';
+import { automationTick } from '@cardstack/runtime-common/tasks/automation-tick';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
 import {
   getUserByMatrixUserId,
@@ -56,7 +61,10 @@ import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
 import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
 import { OPENROUTER_MODELS_REALM } from '../lib/ai-batch-estimate.ts';
-import { checkWaitingAIBatches } from '../lib/ai-batch-settle.ts';
+import {
+  aiBatchSettlementFor,
+  checkWaitingAIBatches,
+} from '../lib/ai-batch-settle.ts';
 import {
   AI_BATCH_CALLBACK_PATH,
   AI_BATCH_WEBHOOK_SECRET_NAME,
@@ -1932,6 +1940,137 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(published.length, 1, "the run's job is enqueued");
       });
 
+      test("the tick task reads waiting runs' batches before it looks for due runs, and starts the run whose batch ended", async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        let published: unknown[] = [];
+        let logged: string[] = [];
+        let log = {
+          info: (message: string) => logged.push(message),
+          warn: (message: string) => logged.push(message),
+          error: (message: string) => logged.push(message),
+          debug: () => {},
+        };
+        let result = await automationTick({
+          dbAdapter,
+          queuePublisher: recordingQueue(published),
+          virtualNetwork,
+          definitionLookup: {},
+          log,
+          reportStatus: () => {},
+          reportRealmEvent: () => {},
+          aiBatchSettlement: aiBatchSettlementFor(dbAdapter),
+        } as any)({ jobInfo: { jobId: 1, reservationId: 1 } } as any);
+
+        assert.strictEqual(result.batchesEnded, 1, 'the batch read as ended');
+        assert.strictEqual(result.passesStarted, 1, 'and its run went on');
+        assert.strictEqual(published.length, 1, "the run's job is enqueued");
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'pending',
+        );
+        assert.true(
+          logged.some((line) => line.includes(`run ${run.id}`)),
+          logged.join('\n'),
+        );
+      });
+
+      test("a read that hangs gives up at its timeout, the check stops at its budget, and the batch it couldn't read takes its turn behind the rest", async function (assert) {
+        await waiting();
+        fetchStub.callsFake(
+          (_input: unknown, init?: RequestInit) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () =>
+                reject(init.signal!.reason),
+              );
+            }),
+        );
+        let started = Date.now();
+        let checked = await checkWaitingAIBatches(dbAdapter, {
+          readTimeoutMs: 200,
+          budgetMs: 1_000,
+        });
+        assert.true(
+          Date.now() - started < 5_000,
+          `the check ended in ${Date.now() - started} ms`,
+        );
+        assert.deepEqual(checked, { ended: 0, open: 0, failed: 1 });
+        let [row] = (await dbAdapter.execute(
+          `SELECT waiting_checked_at FROM ai_batches WHERE batch_id = 'batch_123'`,
+        )) as { waiting_checked_at: string | null }[];
+        assert.ok(
+          row?.waiting_checked_at,
+          'the attempt is recorded though the read failed',
+        );
+      });
+
+      test('a delivery for a run whose automation is paused records the batch and leaves the run waiting for a resume', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        let paused = await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: PAYER },
+          {
+            matrixServerName: 'localhost',
+            virtualNetwork: new VirtualNetwork(),
+          },
+        );
+        assert.true(paused.ok, 'the automation is paused');
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 200, response.text);
+        assert.false(response.body.runStarted, 'the run is not started');
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+        let batch = await getAIBatch(dbAdapter, 'batch_123');
+        assert.strictEqual(batch?.state, 'completed');
+        assert.strictEqual(
+          batch?.callbackKey,
+          'batch_123-completed',
+          'the delivery is handled, so OpenRouter stops delivering it',
+        );
+
+        await dbAdapter.execute(
+          `UPDATE automations SET state = 'active', pause_reason = NULL, paused_by = NULL, pause_problems = NULL WHERE automation_id = $1`,
+          { bind: [AUTOMATION] },
+        );
+        let published: unknown[] = [];
+        let [pass] = await startResumedWaitingRuns(dbAdapter, AUTOMATION, {
+          queue: recordingQueue(published),
+          virtualNetwork,
+        });
+        assert.strictEqual(
+          pass?.kind,
+          'started',
+          'a resume starts it from the status the delivery recorded',
+        );
+      });
+
+      test('a signed delivery that is not a batch event is answered 200 and ignored, since no redelivery could be acted on', async function (assert) {
+        let run = await waiting();
+        let readsBefore = await gets();
+        let response = await deliver({ type: 'video.completed' });
+        assert.strictEqual(response.status, 200, response.text);
+        assert.deepEqual(response.body, { ignored: true });
+        assert.strictEqual(await gets(), readsBefore);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+      });
+
+      test('a delivery body over the limit is refused before its signature is checked', async function (assert) {
+        let response = await request
+          .post(AI_BATCH_CALLBACK_PATH)
+          .set('Content-Type', 'application/json')
+          .set('X-OpenRouter-Signature', 't=1,v1=00')
+          .set('X-OpenRouter-Idempotency-Key', 'batch_123-completed')
+          .send(JSON.stringify({ pad: 'x'.repeat(70 * 1024) }));
+        assert.strictEqual(response.status, 413, response.text);
+      });
+
       test('the tick reads only open batches that runs wait on before their deadline', async function (assert) {
         let { run } = await submitted();
         assert.deepEqual(
@@ -2018,7 +2157,7 @@ module(basename(import.meta.filename), function () {
       for (let local of [
         'http://localhost:4201/',
         'https://localhost:4201/',
-        'https://host.cs-15036.localhost/',
+        'https://host.realm.localhost/',
         'http://127.0.0.1:4445/',
         'http://app.boxel.ai/',
       ]) {

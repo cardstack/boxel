@@ -446,8 +446,10 @@ export async function getAIBatchRequests(
 
 // The open batches runs wait on: each waiting run's latest batch, while its
 // last recorded status isn't final and its deadline hasn't passed by `now`,
-// the ones read longest ago first. A batch past its deadline needs no read,
-// since its run's next pass starts at the deadline whatever its status.
+// the ones the tick tried to read longest ago first, so a batch whose read
+// fails takes its turn behind the rest. A batch past its deadline needs no
+// read, since its run's next pass starts at the deadline whatever its
+// status.
 export async function listWaitingOpenAIBatches(
   dbAdapter: DBAdapter,
   { now, limit }: { now: Date; limit: number },
@@ -459,10 +461,22 @@ export async function listWaitingOpenAIBatches(
     ...finalStatesList(),
     ') AND b.deadline >',
     param(now.toISOString()),
-    '::timestamptz ORDER BY b.state_read_at, b.submitted_at LIMIT',
+    '::timestamptz ORDER BY b.waiting_checked_at NULLS FIRST, b.submitted_at LIMIT',
     param(limit),
   ]);
   return rows.map((row) => batchFromRow(row));
+}
+
+// Records that the minute tick is trying to read the batch's status for its
+// waiting run, whatever comes of the read.
+export async function recordAIBatchWaitingCheck(
+  dbAdapter: DBAdapter,
+  batchId: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    'UPDATE ai_batches SET waiting_checked_at = now() WHERE batch_id =',
+    param(batchId),
+  ]);
 }
 
 // Records that the completion webhook delivery keyed `key` was handled for
