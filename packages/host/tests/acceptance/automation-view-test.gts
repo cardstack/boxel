@@ -3637,7 +3637,7 @@ module('Acceptance | automation view', function (hooks) {
         assert
           .dom('[data-test-automation-switch-on-key-detail]')
           .hasText(
-            '@testuser:localhost resumes the share Team GitHub before anyone approves the call.',
+            'A realm administrator resumes the shared key Team GitHub, or replaces the shared key with another key, before anyone approves the call.',
           );
         assert
           .dom('[data-test-automation-switch-on-payer-approves]')

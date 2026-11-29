@@ -244,7 +244,8 @@ edit and isolated formats. It lists the realm's shares
 one is suspended. Suspend and the owner's Unshare call the routes directly, from the
 app page, since neither takes a ticket. Share one of my keys and Replace with
 one of my keys open the secure window (`share-key`, `swap-key`), where the
-ticket is minted. The `swap-key` page (titled Replace key) also offers Resume
+ticket is minted. A `suspended-by-writer` share also has Resume the shared
+key, which opens the same `swap-key` window. The `swap-key` page (titled Replace key) offers Resume
 the shared key on a `suspended-by-writer` share, which mints a `resume` ticket
 and calls `POST /_key-shares/:id/resume`; a window `boxel keys swap` opened
 offers only the swap. A resume of a share whose owner has since lost write

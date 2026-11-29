@@ -233,7 +233,7 @@ class ShareChange extends GlimmerComponent<ShareChangeSignature> {
 
   private get consequence(): string {
     return this.args.kind === 'suspend'
-      ? 'Cards in this workspace stop using this key until a direct writer replaces it with one of their own keys.'
+      ? 'Cards in this workspace stop using this key until a realm administrator resumes the shared key, or replaces the shared key with another key.'
       : 'Cards in this workspace stop using your key. The key itself is kept, and stays shared everywhere else.';
   }
 
@@ -790,6 +790,20 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
     });
   };
 
+  // Resuming takes a key write ticket only the secure window mints, so the
+  // window opens on the share's page, which offers Resume for a share a
+  // realm administrator suspended.
+  private resumeShare = (share: RealmKeyShareField) => {
+    if (!share.shareId) {
+      return;
+    }
+    this.openWindow.perform({
+      mode: 'swap-key',
+      share: share.shareId,
+      reason: `Resume “${share.label}”`,
+    });
+  };
+
   private editLimits = (share: RealmKeyShareField) => {
     if (!share.shareId) {
       return;
@@ -978,6 +992,19 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                     />
                     <div class='actions'>
                       {{#if (eq share.state 'suspended')}}
+                        {{#if
+                          (eq share.suspensionReason 'suspended-by-writer')
+                        }}
+                          <Button
+                            @tone='neutral'
+                            @appearance='outlined'
+                            @size='s'
+                            {{on 'click' (fn this.resumeShare share)}}
+                            data-test-realm-key-share-resume
+                          >
+                            Resume the shared key
+                          </Button>
+                        {{/if}}
                         <Button
                           @tone='primary'
                           @appearance='accent'

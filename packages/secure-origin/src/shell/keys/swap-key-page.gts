@@ -12,6 +12,7 @@
 // cancels or closes the window first (`KeysWindow`), and nothing else.
 import { on } from '@ember/modifier';
 import type Owner from '@ember/owner';
+import { schedule } from '@ember/runloop';
 import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
 
@@ -65,8 +66,7 @@ type State =
 const SUSPENDED_BECAUSE: Record<string, string> = {
   'owner-lost-write':
     'The person who shared its key no longer has direct write access to this workspace.',
-  'suspended-by-writer':
-    'Someone with direct write access to this workspace suspended it.',
+  'suspended-by-writer': 'A realm administrator suspended the shared key.',
   'key-deleted': 'The person who shared its key deleted it.',
 };
 
@@ -119,7 +119,7 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
               this.resumable
             }}
               A realm administrator suspended this shared key, so you can also
-              resume the shared key as it is, with the original key.{{/if}}</:intro>
+              resume the shared key with the original key.{{/if}}</:intro>
           <:default>
             <OpenedForSummary
               @context={{this.choosing.context}}
@@ -198,10 +198,10 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
             {{/if}}
             {{#if this.form.stillSuspended}}
               <Alert @tone='warning' role='status'>
-                <span data-test-swap-key-still-suspended>Boxel couldn’t resume
-                  the shared key, because the person who shared the key no
-                  longer has direct write access to the workspace. Replace the
-                  key with one of your keys instead.</span>
+                <span data-test-swap-key-still-suspended tabindex='-1'>Boxel
+                  couldn’t resume the shared key, because the person who shared
+                  the key is no longer a realm administrator. Choose one of your
+                  keys, and then select Replace with this key.</span>
               </Alert>
             {{/if}}
             {{#if this.form.error}}
@@ -222,9 +222,10 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
             {{#if this.resumable}}
               <Button
                 type='button'
-                @variant='secondary'
-                @disabled={{this.busy}}
-                @loading={{this.form.resuming}}
+                @tone='neutral'
+                @appearance='outlined'
+                @disabled={{this.form.saving}}
+                @busy={{this.form.resuming}}
                 data-test-swap-key-resume
                 {{on 'click' this.resume}}
               >Resume the shared key</Button>
@@ -235,7 +236,7 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
               @disabled={{this.submitDisabled}}
               @loading={{this.form.saving}}
               data-test-swap-key-save
-            >Share this key</Button>
+            >Replace with this key</Button>
           </:actions>
         </EditPage>
       </form>
@@ -496,6 +497,15 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
             share,
           };
           this.form.stillSuspended = true;
+          // The Resume button that had focus is gone: focus moves to the
+          // warning, which a screen reader then reads.
+          schedule('afterRender', () =>
+            document
+              .querySelector<HTMLElement>(
+                '[data-test-swap-key-still-suspended]',
+              )
+              ?.focus(),
+          );
           return;
         }
         this.page.state = { name: 'resumed', context: choosing.context, share };

@@ -3462,7 +3462,7 @@ module('Integration | key pages', function (hooks) {
       assert
         .dom('[data-test-swap-key]')
         .includesText(
-          'A realm administrator suspended this shared key, so you can also resume the shared key as it is, with the original key.',
+          'A realm administrator suspended this shared key, so you can also resume the shared key with the original key.',
         );
       await click('[data-test-swap-key-resume]');
       await waitFor('[data-test-keys-done]');
@@ -3504,9 +3504,13 @@ module('Integration | key pages', function (hooks) {
       assert
         .dom('[data-test-swap-key-still-suspended]')
         .includesText(
-          'Boxel couldn’t resume the shared key, because the person who shared the key no longer has direct write access to the workspace.',
+          'Boxel couldn’t resume the shared key, because the person who shared the key is no longer a realm administrator. Choose one of your keys, and then select Replace with this key.',
         );
       assert.dom('[data-test-keys-done]').doesNotExist();
+      assert
+        .dom('[data-test-swap-key-still-suspended]')
+        .isFocused('focus moves from the removed Resume button to the warning');
+      assert.dom('[data-test-swap-key-save]').hasText('Replace with this key');
       assert
         .dom('[data-test-swap-key-resume]')
         .doesNotExist('a share whose owner lost write takes only another key');
