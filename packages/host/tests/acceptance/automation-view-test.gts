@@ -3261,6 +3261,20 @@ module('Acceptance | automation view', function (hooks) {
 
           await showTab('Cost');
           assert
+            .dom(
+              '[data-test-automation-run-receipt] [data-test-automation-run-charge="batched_ai"]',
+            )
+            .hasText(
+              'Batched AI requests (pending)',
+              'a pending batch’s line says pending and shows no figure, rather than a settled 0',
+            )
+            .hasAttribute('data-test-automation-run-charge-pending');
+          assert
+            .dom(
+              '[data-test-automation-run-receipt] [data-test-automation-run-charge="total"]',
+            )
+            .includesText('Total charged so far');
+          assert
             .dom('[data-test-automation-run-batch-cost-pending]')
             .hasText(
               'The cost of the batch of 4 batched AI requests the run submitted is pending. Boxel charges for a batch once the AI provider reports what the batch cost, and the charge then shows on the receipt.',
