@@ -1866,7 +1866,7 @@ module('Acceptance | automation view', function (hooks) {
       );
       assert.ok(
         runText('operation').includes(
-          'Boxel didn’t start the run because nobody approved an outside service the automation calls.',
+          'Boxel didn’t start the run because nobody approved an outside service the automation calls. The person the run acts as approves the service in the Key approvals section.',
         ),
       );
       assert.ok(
@@ -3885,6 +3885,34 @@ module('Acceptance | automation view', function (hooks) {
       await waitUntil(() => opened.length > 0, { timeout: 10000 });
       assert.true(opened[0].includes('/approve'), opened[0]);
       assert.deepEqual(openedFor(opened[0]), { automation: AUTOMATION });
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .doesNotExist();
+
+      let secureWindow = getService('secure-window');
+      secureWindow.open = () => 'blocked';
+      await click('[data-test-automation-key-approval-fix="approve"]');
+      await waitFor('[data-test-automation-key-approvals-window-blocked]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .includesText('The browser blocked the popup')
+        .includesText(
+          'The browser kept Boxel from opening the popup. Press Approve your keys to open the popup.',
+        );
+
+      secureWindow.open = () => {
+        throw new Error('the popup failed');
+      };
+      await click('[data-test-automation-key-approval-fix="approve"]');
+      await waitFor('[data-test-automation-key-approvals-window-failure]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approvals-window-failure]')
+        .includesText('Boxel couldn’t open the popup')
+        .includesText('the popup failed');
     });
 
     test('waiting on someone else: the row names who acts, only under ADR 011, and offers no link', async function (assert) {
