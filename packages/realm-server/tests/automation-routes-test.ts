@@ -3419,6 +3419,42 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a refused share links its key’s owner to replace the key, and any other realm administrator to replace the shared key', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      let share = await approveSharedFor(SHARED, shown.version);
+      let [{ key_id: keyId }] = await dbAdapter.execute(
+        `SELECT key_id FROM key_shares WHERE id = $1`,
+        { bind: [share.id] },
+      );
+      await dbAdapter.execute(
+        `UPDATE user_key_grants SET state = 'rejected', rejected_at = now(), last_probe_at = now() WHERE key_id = $1`,
+        { bind: [keyId] },
+      );
+      let [writerView] = (await statusKeyApprovals(SHARED, WRITER)).operations;
+      assert.deepEqual(
+        [
+          writerView.slots[0].state,
+          writerView.slots[0].viewerIsKeyOwner,
+          writerView.slots[0].fix,
+          writerView.slots[0].actor,
+        ],
+        ['key-rejected', true, 'replace-key', undefined],
+        'the key’s owner replaces the key itself',
+      );
+      let [ownerView] = (await statusKeyApprovals(SHARED, OWNER)).operations;
+      assert.deepEqual(
+        [
+          ownerView.slots[0].state,
+          ownerView.slots[0].viewerIsKeyOwner,
+          ownerView.slots[0].fix,
+          ownerView.slots[0].actor,
+          ownerView.slots[0].share?.id,
+        ],
+        ['key-rejected', false, 'swap-key', undefined, share.id],
+        'another realm administrator replaces the shared key with one of their own keys',
+      );
+    });
+
     test('an {{apiKey}} slot with no share links any realm administrator to share a key', async function (assert) {
       await switchOn(OWNER, SHARED);
       assert.deepEqual(slotsOf(await statusKeyApprovals(SHARED)), [
