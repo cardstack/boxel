@@ -2379,7 +2379,7 @@
         },
         "id": 35,
         "panels": [],
-        "title": "Batches",
+        "title": "Batched AI",
         "type": "row"
       },
       {
@@ -2387,7 +2387,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Batches of AI requests that OpenRouter is still working on: no final status (completed, failed, expired or cancelled) read yet, and not settled. Each open batch's run waits for the batch's results or the batch's deadline. Every open batch counts, whatever the time range.",
+        "description": "Batched AI requests that OpenRouter is still working on, one row of ai_batches each: OpenRouter's status as last read is not final (completed, failed, expired or cancelled), and the settle job hasn't settled the batch. Every open Batched AI row counts, whatever the time range. The run that sent an open batch waits for the batch's results until the batch's deadline; Batched AI past the deadline counts the open batches whose runs send the requests at the normal price instead.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2447,7 +2447,7 @@
             "refId": "A"
           }
         ],
-        "title": "Open batches",
+        "title": "Open Batched AI",
         "type": "stat"
       },
       {
@@ -2455,7 +2455,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Open batches whose deadline has passed. The run that sent such a batch sends the batch's requests at the normal price when the run next reads the batch, and the run discards the batch's results. OpenRouter keeps working on the batch, and the settle job bills the batch once OpenRouter ends the batch.",
+        "description": "Open Batched AI whose deadline has passed. The run that sent such a batch sends the batch's requests at the normal price when the run next reads the batch, and the run discards the batch's results. OpenRouter keeps working on the batch, and the settle job bills the batch once OpenRouter ends the batch.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2515,7 +2515,7 @@
             "refId": "A"
           }
         ],
-        "title": "Open past the deadline",
+        "title": "Batched AI past the deadline",
         "type": "stat"
       },
       {
@@ -2523,7 +2523,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Batches the settle job hasn't billed 24 hours after submission: the same query as the \"AI batch unsettled 24 hours after submission\" alert, with the filters applied. The Unsettled batches table below lists each such batch, oldest first.",
+        "description": "Batched AI the settle job hasn't settled 24 hours after submission: the batches the \"Batched AI unsettled 24 hours after submission\" alert fires for, with the filters applied. The Unsettled Batched AI table below lists each such batch, oldest first.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2583,7 +2583,7 @@
             "refId": "A"
           }
         ],
-        "title": "Unsettled after 24 hours",
+        "title": "Batched AI unsettled after 24 hours",
         "type": "stat"
       },
       {
@@ -2591,7 +2591,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Batches whose requests a run sent at the normal price in the time range, because the batch was still open at the batch's deadline or OpenRouter ended the batch without results. The run reads no results from such a batch, and the settle job still bills the batch. The Fallbacks to the normal price panel splits the fallbacks by cause.",
+        "description": "Batches whose requests a run sent at the normal price in the time range, because the batch was still open at the batch's deadline or OpenRouter ended the batch without results. The run reads no results from such a batch, and the settle job still bills the batch. The Batched AI fallbacks to the normal price panel splits the fallbacks by cause.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2651,7 +2651,7 @@
             "refId": "A"
           }
         ],
-        "title": "Fallbacks",
+        "title": "Batched AI fallbacks",
         "type": "stat"
       },
       {
@@ -2659,7 +2659,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "For the batches submitted in each interval that OpenRouter has ended, the time from submission to OpenRouter's final status (p50, p95 and max), beside the median time from submission to the batch's deadline. Completion above the deadline line means runs sent the late batches' requests at the normal price. A batch still open has no completion time; the Open batches stats count those.",
+        "description": "For the batches submitted in each interval that OpenRouter has ended, the time from submission to OpenRouter's final status (p50, p95 and max), beside the median time from submission to the batch's deadline. Completion above the deadline line means runs sent the late batches' requests at the normal price. A batch still open has no completion time; the Open Batched AI stats count the open batches.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2774,7 +2774,7 @@
             "refId": "A"
           }
         ],
-        "title": "Batch completion time against deadline",
+        "title": "Batched AI completion time against deadline",
         "type": "timeseries",
         "interval": "1h"
       },
@@ -2783,7 +2783,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Batches whose requests a run sent at the normal price, by when the run did so (deadline_missed_at). Deadline reached: the batch was still open when the run read the batch at or after the batch's deadline. Batch failed, expired or canceled: OpenRouter had already ended the batch with a final status before the run found the batch unusable (finalized_at at or before deadline_missed_at), as the console's run timeline tells the two apart. Either way the run discards the batch's results, and the settle job still bills the batch.",
+        "description": "Batches whose requests a run sent at the normal price, by when the run did so (deadline_missed_at). Batched AI failed, expired or canceled: OpenRouter had already ended the batch as failed, expired or cancelled before the run found the batch unusable (finalized_at at or before deadline_missed_at). Deadline reached: every other fallback, such as a batch still open when the run read the batch at or after the batch's deadline, or a completed batch whose results OpenRouter doesn't return. The console's run timeline makes the same split. Either way the run discards the batch's results, and the settle job still bills the batch.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -2849,7 +2849,7 @@
             {
               "matcher": {
                 "id": "byName",
-                "options": "Batch failed, expired or canceled"
+                "options": "Batched AI failed, expired or canceled"
               },
               "properties": [
                 {
@@ -2894,11 +2894,11 @@
             "editorMode": "code",
             "format": "time_series",
             "rawQuery": true,
-            "rawSql": "SELECT $__timeGroupAlias(b.deadline_missed_at, $__interval, 0),\n       COUNT(*) FILTER (WHERE NOT (b.state IN ('completed', 'failed', 'expired', 'cancelled') AND b.finalized_at IS NOT NULL\n                                   AND b.finalized_at <= b.deadline_missed_at))::int AS \"Deadline reached\",\n       COUNT(*) FILTER (WHERE b.state IN ('completed', 'failed', 'expired', 'cancelled') AND b.finalized_at IS NOT NULL\n                              AND b.finalized_at <= b.deadline_missed_at)::int AS \"Batch failed, expired or canceled\"\n  FROM ai_batches b\n WHERE $__timeFilter(b.deadline_missed_at)\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)))\n GROUP BY 1\n ORDER BY 1;",
+            "rawSql": "SELECT $__timeGroupAlias(b.deadline_missed_at, $__interval, 0),\n       COUNT(*) FILTER (WHERE NOT (b.state IN ('failed', 'expired', 'cancelled') AND b.finalized_at IS NOT NULL\n                                   AND b.finalized_at <= b.deadline_missed_at))::int AS \"Deadline reached\",\n       COUNT(*) FILTER (WHERE b.state IN ('failed', 'expired', 'cancelled') AND b.finalized_at IS NOT NULL\n                              AND b.finalized_at <= b.deadline_missed_at)::int AS \"Batched AI failed, expired or canceled\"\n  FROM ai_batches b\n WHERE $__timeFilter(b.deadline_missed_at)\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)))\n GROUP BY 1\n ORDER BY 1;",
             "refId": "A"
           }
         ],
-        "title": "Fallbacks to the normal price",
+        "title": "Batched AI fallbacks to the normal price",
         "type": "timeseries",
         "interval": "1h"
       },
@@ -2907,7 +2907,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Every batch the settle job hasn't billed, oldest first, whatever the time range: OpenRouter's status as last read and when, the deadline, whether a run fell back to the normal price, and the batch's run, automation and payer. A batch unsettled 24 hours after submission fires the \"AI batch unsettled 24 hours after submission\" alert; the automation-diagnostics skill's Alerts section says what to check for each status.",
+        "description": "Every batch the settle job hasn't settled, oldest first, whatever the time range: OpenRouter's status as last read and when, the deadline, when a run fell back to the normal price, and when the settle job last read the batch, with the batch's run, automation and payer. A settle job read older than about 15 minutes means no settle pass reaches the batch. Each batch unsettled 24 hours after submission fires the \"Batched AI unsettled 24 hours after submission\" alert; the automation-diagnostics skill's Alerts section says what to check for each status.",
         "fieldConfig": {
           "defaults": {
             "custom": {
@@ -3139,7 +3139,7 @@
             "refId": "A"
           }
         ],
-        "title": "Unsettled batches",
+        "title": "Unsettled Batched AI",
         "type": "table"
       },
       {
@@ -3323,7 +3323,7 @@
             "refId": "A"
           }
         ],
-        "title": "Batches still to bill",
+        "title": "Batched AI still to bill",
         "type": "table"
       },
       {
@@ -3465,7 +3465,7 @@
             "refId": "A"
           }
         ],
-        "title": "OpenRouter batches with no record",
+        "title": "OpenRouter Batched AI with no record",
         "type": "table"
       },
       {
