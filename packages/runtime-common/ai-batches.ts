@@ -4,7 +4,11 @@
 // it ends. A batch can't be canceled, so every batch is billed later, from its
 // row, to the person its run acted as, by the settle job once it ends.
 
-import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
+import {
+  BATCH_RUN_TRIGGER,
+  MANUAL_RUN_TRIGGER,
+} from './automation-declaration.ts';
+import { batchIdOfFollowUpSlot } from './automation-run-command.ts';
 import { runCreditHoldCounts } from './automation-runs.ts';
 import { CREDITS_PER_USD } from './constants.ts';
 import type { DBAdapter } from './db.ts';
@@ -752,11 +756,62 @@ export interface OpenAIBatch {
   // follow-up hasn't started. A follow-up that keeps running, such as one
   // whose commit was claimed before the pause, isn't held.
   followUpHeld: boolean;
+  // The run that submitted the batch.
+  runId: string;
+  // ISO time: when OpenRouter accepted the batch.
+  submittedAt: string;
+  // OpenRouter's status for the batch as last read.
+  state: string;
+  // What Boxel charged for the batch: pending until the settle job bills
+  // the batch, which can come before or after the follow-up runs.
+  cost: AIBatchCharge;
 }
 
 // How many open batches the status lists, earliest deadline first.
 // `openBatchCount` counts them all.
 export const OPEN_AI_BATCHES_LISTED = 20;
+
+// The open batches' tables: a batch `b` of the switched-on automation `a`,
+// and the batch's follow-up run `r`, if one started.
+const OPEN_BATCHES_FROM: Expression = [
+  'FROM ai_batches b JOIN automations a ON a.automation_id = b.automation_id',
+  'LEFT JOIN automation_runs r ON r.id = b.follow_up_run_id',
+];
+// Whether batch `b` is open: submitted since the automation was switched on,
+// not dropped, with a follow-up that hasn't ended.
+const OPEN_BATCH: Expression = [
+  'AND b.submitted_at >= a.switched_on_at AND b.follow_up_dropped_at IS NULL',
+  "AND (b.follow_up_run_id IS NULL OR r.state IN ('pending', 'running'))",
+];
+
+// For each of `automationIds` with open batches, how many the automation has
+// and the earliest deadline among them (an ISO time), as `readOpenAIBatches`
+// counts them, in one query for a whole list of automations.
+export async function readOpenAIBatchCounts(
+  querier: Querier,
+  automationIds: string[],
+): Promise<Map<string, { count: number; nextDeadline: string }>> {
+  let counts = new Map<string, { count: number; nextDeadline: string }>();
+  if (automationIds.length === 0) {
+    return counts;
+  }
+  let rows = (await querier([
+    'SELECT b.automation_id, COUNT(*)::int AS count, MIN(b.deadline) AS next_deadline',
+    ...OPEN_BATCHES_FROM,
+    'WHERE b.automation_id IN (',
+    ...separatedByCommas(automationIds.map((id) => [param(id)])),
+    ')',
+    ...OPEN_BATCH,
+    'GROUP BY b.automation_id',
+  ] as Expression)) as Record<string, PgPrimitive>[];
+  for (let row of rows) {
+    counts.set(String(row.automation_id), {
+      count: Number(row.count),
+      nextDeadline: iso(row.next_deadline)!,
+    });
+  }
+  return counts;
+}
 
 // The automation's open batches: each batch submitted since the automation
 // was switched on that isn't dropped and whose follow-up hasn't ended, which
@@ -767,16 +822,15 @@ export async function readOpenAIBatches(
   automationId: RealmResourceIdentifier,
 ): Promise<{ batches: OpenAIBatch[]; count: number }> {
   let open: Expression = [
-    'FROM ai_batches b JOIN automations a ON a.automation_id = b.automation_id',
-    'LEFT JOIN automation_runs r ON r.id = b.follow_up_run_id',
+    ...OPEN_BATCHES_FROM,
     'WHERE b.automation_id =',
     param(automationId),
-    'AND b.submitted_at >= a.switched_on_at AND b.follow_up_dropped_at IS NULL',
-    "AND (b.follow_up_run_id IS NULL OR r.state IN ('pending', 'running'))",
+    ...OPEN_BATCH,
   ];
   let rows = await query(dbAdapter, [
-    'SELECT b.batch_id, b.deadline, b.request_count,',
-    "(b.follow_up_held_at IS NOT NULL OR (a.state IN ('paused', 'waiting-for-key-approval') AND (b.follow_up_run_id IS NULL OR r.state = 'pending'))) AS held",
+    'SELECT b.batch_id, b.deadline, b.request_count, b.run_id, b.submitted_at, b.state, b.settled_at, b.billed_at_estimate,',
+    "(b.follow_up_held_at IS NOT NULL OR (a.state IN ('paused', 'waiting-for-key-approval') AND (b.follow_up_run_id IS NULL OR r.state = 'pending'))) AS held,",
+    BATCH_CHARGED_CREDITS,
     ...open,
     'ORDER BY b.deadline, b.batch_id LIMIT',
     param(OPEN_AI_BATCHES_LISTED),
@@ -786,6 +840,10 @@ export async function readOpenAIBatches(
     deadline: new Date(row.deadline as string).toISOString(),
     requestCount: Number(row.request_count),
     followUpHeld: Boolean(row.held),
+    runId: String(row.run_id),
+    submittedAt: iso(row.submitted_at)!,
+    state: String(row.state),
+    cost: chargeOf(row),
   }));
   if (batches.length < OPEN_AI_BATCHES_LISTED) {
     return { batches, count: batches.length };
@@ -795,4 +853,140 @@ export async function readOpenAIBatches(
     ...open,
   ])) as { count: number }[];
   return { batches, count: Number(count) };
+}
+
+// What Boxel charged for a batch, in credits, as the console shows the
+// batch: pending until the settle job bills the batch, then the credits of
+// the batch's `batched_ai` charge, and whether the settle job billed the
+// estimate because OpenRouter reported no cost. The console shows a person
+// only what Boxel charged, never the provider's own price (ADR 049 §1.4).
+export type AIBatchCharge =
+  | { kind: 'pending' }
+  | { kind: 'settled'; credits: number; estimated: boolean };
+
+// The credits a batch's `batched_ai` charge took, as `charged_credits`,
+// for a query whose batch is `b`.
+const BATCH_CHARGED_CREDITS =
+  "(SELECT -SUM(l.credit_amount) FROM credits_ledger l WHERE l.charge_kind = 'batched_ai' AND l.batch_id = b.batch_id) AS charged_credits";
+
+function chargeOf(row: Record<string, PgPrimitive>): AIBatchCharge {
+  if (row.settled_at == null) {
+    return { kind: 'pending' };
+  }
+  return {
+    kind: 'settled',
+    credits: row.charged_credits == null ? 0 : Number(row.charged_credits),
+    estimated: row.billed_at_estimate === true,
+  };
+}
+
+// How a batch ended for the run that waits on the batch's results:
+// - `waiting`: the follow-up hasn't used the batch yet, so the batch's
+//   results still count, whatever OpenRouter's status for the batch reads;
+// - `completed`: the follow-up started with the batch's results;
+// - `deadline-reached`: a run found the batch still open at the deadline,
+//   or the follow-up sent the batch's requests at the normal price, so the
+//   batch's results are never used (`deadlineMissedAt`);
+// - `dropped`: turning off the automation dropped the follow-up.
+export type RunAIBatchOutcome =
+  | 'waiting'
+  | 'completed'
+  | 'deadline-reached'
+  | 'dropped';
+
+// A batch as the console's timeline shows the batch, on the run that
+// submitted the batch and on the batch's follow-up.
+export interface RunAIBatch {
+  batchId: string;
+  // The run that submitted the batch.
+  runId: string;
+  // The run milestone the batch started, which the follow-up enters again.
+  milestone: string | null;
+  requestCount: number;
+  // ISO times: when OpenRouter accepted the batch, when the batch is due
+  // back, and when OpenRouter stopped work on the batch, if it has.
+  submittedAt: string;
+  deadline: string;
+  finalizedAt: string | null;
+  // OpenRouter's status for the batch as last read, and when.
+  state: string;
+  stateReadAt: string;
+  outcome: RunAIBatchOutcome;
+  // The batch's follow-up run, once the follow-up has started, and whether
+  // the follow-up waits on a hold besides the batch's deadline.
+  followUp: { runId: string; state: string } | null;
+  followUpHeld: boolean;
+  cost: AIBatchCharge;
+}
+
+// The batches a run submitted, oldest first, and, for a batch's follow-up
+// run, the batch the run follows up. A follow-up that a hold replaced keeps
+// the batch's id in its slot ahead of the hold's mark, so a replaced run
+// still finds its batch.
+export async function readRunAIBatches(
+  dbAdapter: DBAdapter,
+  run: { id: string; automationId: string; trigger: string; slot: string },
+): Promise<{ submitted: RunAIBatch[]; followUpOf: RunAIBatch | null }> {
+  let followedBatchId =
+    run.trigger === BATCH_RUN_TRIGGER ? batchIdOfFollowUpSlot(run.slot) : null;
+  let rows = await query(dbAdapter, [
+    'SELECT b.*, r.state AS follow_up_state,',
+    BATCH_CHARGED_CREDITS,
+    'FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.follow_up_run_id',
+    'WHERE b.run_id =',
+    param(run.id),
+    ...(followedBatchId
+      ? [
+          'OR (b.batch_id =',
+          param(followedBatchId),
+          'AND b.automation_id =',
+          param(run.automationId),
+          ')',
+        ]
+      : []),
+    'ORDER BY b.submitted_at, b.batch_id',
+  ]);
+  let batches = rows.map((row) => runBatchFromRow(row));
+  return {
+    submitted: batches.filter((batch) => batch.runId === run.id),
+    followUpOf:
+      batches.find(
+        (batch) => batch.batchId === followedBatchId && batch.runId !== run.id,
+      ) ?? null,
+  };
+}
+
+function runBatchFromRow(row: Record<string, PgPrimitive>): RunAIBatch {
+  let batch = batchFromRow(row);
+  let followUpState =
+    row.follow_up_state == null ? null : String(row.follow_up_state);
+  let followUp =
+    row.follow_up_run_id == null || followUpState === null
+      ? null
+      : { runId: String(row.follow_up_run_id), state: followUpState };
+  let outcome: RunAIBatchOutcome =
+    batch.deadlineMissedAt !== null
+      ? 'deadline-reached'
+      : row.follow_up_dropped_at != null
+        ? 'dropped'
+        : followUp !== null &&
+            followUp.state !== 'pending' &&
+            batch.state === 'completed'
+          ? 'completed'
+          : 'waiting';
+  return {
+    batchId: batch.batchId,
+    runId: batch.runId,
+    milestone: batch.milestone,
+    requestCount: batch.requestCount,
+    submittedAt: batch.submittedAt,
+    deadline: batch.deadline,
+    finalizedAt: batch.finalizedAt,
+    state: batch.state,
+    stateReadAt: batch.stateReadAt,
+    outcome,
+    followUp,
+    followUpHeld: row.follow_up_held_at != null,
+    cost: chargeOf(row),
+  };
 }

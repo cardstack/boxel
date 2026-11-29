@@ -912,6 +912,17 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
     return glanceText(this.args.automation);
   }
 
+  // The open batches of an active automation with no run in progress: the
+  // automation waits on batched AI until the earliest deadline.
+  private get waitingBatches() {
+    let { attributes } = this.args.automation;
+    return !attributes.currentRun &&
+      attributes.switchedOn &&
+      attributes.state === 'active'
+      ? (attributes.openBatches ?? undefined)
+      : undefined;
+  }
+
   private get nextRun() {
     let { attributes } = this.args.automation;
     return !attributes.currentRun &&
@@ -928,7 +939,16 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
       data-test-realm-automation={{@automation.id}}
     >
       <:description>
-        {{#if this.nextRun}}
+        {{#if this.waitingBatches}}
+          <span data-test-realm-automation-waiting-batch>
+            Waiting for batched AI, due
+            <FormatDate
+              @date={{this.waitingBatches.nextDeadline}}
+              @dateStyle='medium'
+              @timeStyle='short'
+            />
+          </span>
+        {{else if this.nextRun}}
           Next run
           <FormatDate
             @date={{this.nextRun}}
