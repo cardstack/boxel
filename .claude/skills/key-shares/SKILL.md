@@ -248,8 +248,8 @@ ticket is minted. The `swap-key` page (titled Replace key) also offers Resume
 the shared key on a `suspended-by-writer` share, which mints a `resume` ticket
 and calls `POST /_key-shares/:id/resume`; a window `boxel keys swap` opened
 offers only the swap. A resume of a share whose owner has since lost write
-answers the share still suspended (`owner-lost-write`), and the page says to
-replace the key instead. For anyone who isn't a direct writer the listing answers 403 and the
+answers the share still suspended (`owner-lost-write`); the page stays on the
+form with a warning, and offers only the replacement. For anyone who isn't a direct writer the listing answers 403 and the
 entry isn't drawn. The host tools behind it are `list-realm-key-shares`,
 `suspend-key-share` and `unshare-key` (`packages/host/app/tools/`).
 

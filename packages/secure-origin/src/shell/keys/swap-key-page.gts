@@ -102,13 +102,7 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
         <strong data-test-keys-done-label>{{this.resumed.share.label}}</strong>
         in
         <strong>{{this.resumed.context.realm.name}}</strong>
-        {{#if this.resumedButOwnerLostWrite}}
-          stays suspended, because the person who shared the key no longer has
-          direct write access to the workspace. Replace the key with one of your
-          keys instead.
-        {{else}}
-          works again with the original key.
-        {{/if}}
+        works again with the original key.
       </DonePage>
     {{else if this.choosing}}
       <form
@@ -202,6 +196,14 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
                 </div>
               </Field>
             {{/if}}
+            {{#if this.form.stillSuspended}}
+              <Alert @tone='warning' role='status'>
+                <span data-test-swap-key-still-suspended>Boxel couldn’t resume
+                  the shared key, because the person who shared the key no
+                  longer has direct write access to the workspace. Replace the
+                  key with one of your keys instead.</span>
+              </Alert>
+            {{/if}}
             {{#if this.form.error}}
               <Alert @tone='danger' role='alert'>
                 <span data-test-keys-error>{{this.form.error}}</span>
@@ -290,6 +292,7 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
     selected: undefined as string | undefined,
     saving: false,
     resuming: false,
+    stillSuspended: false,
     error: undefined as string | undefined,
   });
 
@@ -328,12 +331,6 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
       !this.args.api.forCli &&
       this.choosing?.share.suspensionReason === 'suspended-by-writer'
     );
-  }
-
-  // The realm server resumes a share whose owner has since lost direct write
-  // as suspended for that reason instead.
-  private get resumedButOwnerLostWrite() {
-    return this.resumed?.share.state === 'suspended';
   }
 
   private get busy() {
@@ -435,6 +432,7 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
   private select = (selected: string) => {
     this.form.selected = selected;
     this.form.error = undefined;
+    this.form.stillSuspended = false;
   };
 
   // On to the key page, whose trail leads back here.
@@ -488,10 +486,20 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
         let share = await resumeShare(this.args.api.config, {
           shareId: choosing.share.id,
         });
-        this.page.state = { name: 'resumed', context: choosing.context, share };
-        if (share.state === 'active') {
-          this.args.api.close();
+        // The realm server answers a share whose owner has since lost
+        // direct write still suspended, for that reason: the page stays on
+        // the form, which then offers only a replacement.
+        if (share.state === 'suspended') {
+          this.page.state = {
+            name: 'choosing',
+            context: choosing.context,
+            share,
+          };
+          this.form.stillSuspended = true;
+          return;
         }
+        this.page.state = { name: 'resumed', context: choosing.context, share };
+        this.args.api.close();
       } catch (e) {
         if (isSignedOut(e)) {
           this.args.api.signedOut();

@@ -3480,7 +3480,7 @@ module('Integration | key pages', function (hooks) {
       assert.deepEqual(navigations, [{ how: 'close' }]);
     });
 
-    test('a resumed share whose owner lost direct write stays suspended, and the page says to replace the key', async function (assert) {
+    test('a resumed share whose owner lost direct write stays suspended, and the page offers only a replacement', async function (assert) {
       serve({
         'POST _secure-window/context': () => context({ realm: WORKSPACE }),
         'GET _key-shares': shares({
@@ -3500,13 +3500,20 @@ module('Integration | key pages', function (hooks) {
       await render(SwapKeyPage);
       await waitFor('[data-test-swap-key-resume]');
       await click('[data-test-swap-key-resume]');
-      await waitFor('[data-test-keys-done]');
+      await waitFor('[data-test-swap-key-still-suspended]');
       assert
-        .dom('[data-test-keys-done]')
+        .dom('[data-test-swap-key-still-suspended]')
         .includesText(
-          'stays suspended, because the person who shared the key no longer has direct write access to the workspace',
+          'Boxel couldn’t resume the shared key, because the person who shared the key no longer has direct write access to the workspace.',
         );
-      assert.deepEqual(navigations, [], 'the window stays open to say so');
+      assert.dom('[data-test-keys-done]').doesNotExist();
+      assert
+        .dom('[data-test-swap-key-resume]')
+        .doesNotExist('a share whose owner lost write takes only another key');
+      assert
+        .dom('[data-test-swap-share]')
+        .includesText('no longer has direct write access to this workspace');
+      assert.deepEqual(navigations, [], 'the window stays open');
     });
 
     test('a share suspended for another reason offers no resume', async function (assert) {
