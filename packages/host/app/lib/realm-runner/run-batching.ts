@@ -148,7 +148,7 @@ export async function journalFromRead(
   let line =
     (!batch || batch.late
       ? `${lateBatchOutcome(batch)}: sent the batch's ${requests} at the normal price`
-      : `Batch completed: picked up the answers to its ${requests}`) +
+      : `Batched AI completed: picked up the answers to its ${requests}`) +
     (failed ? `; ${failed} failed` : '');
   return { journal: new RunJournal(entries), line };
 }
@@ -159,15 +159,15 @@ function lateBatchOutcome(batch: RunBatchAnswers | null): string {
   switch (batch?.state) {
     case 'failed':
     case 'expired':
-      return `Batch ${batch.state}`;
+      return `Batched AI ${batch.state}`;
     case 'cancelled':
-      return 'Batch canceled';
+      return 'Batched AI canceled';
     case 'gone':
-      return 'Batch results deleted';
+      return 'Batched AI results deleted';
     case 'unread':
-      return "Batch couldn't be read";
+      return "Batched AI couldn't be read";
     case undefined:
-      return 'Batch not found';
+      return 'Batched AI not found';
     default:
       return 'Deadline reached';
   }

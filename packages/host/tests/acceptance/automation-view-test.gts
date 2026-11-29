@@ -3420,7 +3420,7 @@ module('Acceptance | automation view', function (hooks) {
             .dom(
               '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
             )
-            .includesText('Batch completed');
+            .includesText('Batched AI completed');
           assert
             .dom('[data-test-automation-run-batch-cost="settled"]')
             .hasText('12 credits', 'a settled batch shows what Boxel charged');
@@ -3511,7 +3511,7 @@ module('Acceptance | automation view', function (hooks) {
             .dom(
               '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
             )
-            .includesText('Batch expired');
+            .includesText('Batched AI expired');
           assert.true(
             batchText('digest').includes(
               'The AI provider ended the batch without results, so the run sent the requests again at the normal price.',

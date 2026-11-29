@@ -1282,7 +1282,7 @@ where it stopped. The console shows one run.
     stored body at the normal price through the run's `_request-forward`
     (`resolveChat`), a few at a time, inside its time limit.
 
-  The tab logs one task saying how the batch ended (`Batch completed: …` or
+  The tab logs one task saying how the batch ended (`Batched AI completed: …` or
   `Deadline reached: … at the normal price`), then runs the script with the
   filled-in journal. It echoes `replayedFrom` in its outcome; a later pass
   whose tab answers without it (a host that predates replays) goes back to
@@ -1997,9 +1997,9 @@ A batch of AI requests (_Batched AI: one run that replays_) shows on its run's t
   | `outcome`          | When                                                                                                                                              | The milestone reads                                        |
   | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
   | `waiting`          | no pass has read the batch and the run hasn't ended, whatever OpenRouter's status reads                                                           | **Waiting for batched AI**, marked running, with time left |
-  | `completed`        | `results_read_at` is set: the journal read (`handleRunJournal`) handed a pass the batch's results                                                 | **Batch completed**                                        |
+  | `completed`        | `results_read_at` is set: the journal read (`handleRunJournal`) handed a pass the batch's results                                                 | **Batched AI completed**                                   |
   | `deadline-reached` | `deadline_missed_at` is set: a run found the batch open at the deadline, or a pass sent the requests at the normal price                          | **Deadline reached**                                       |
-  | `provider-ended`   | the same fallback, for a batch OpenRouter had already ended `failed`, `expired` or `cancelled` (`finalized_at` at or before `deadline_missed_at`) | **Batch failed**, **Batch expired** or **Batch canceled**  |
+  | `provider-ended`   | the same fallback, for a batch OpenRouter had already ended `failed`, `expired` or `cancelled` (`finalized_at` at or before `deadline_missed_at`) | **Batched AI failed**, **expired** or **canceled**         |
   | `run-ended`        | the run ended (complete, error or canceled) before any pass read the batch, as a run canceled or turned off while it waits does                   | **Run ended first**                                        |
 
   A run that failed or stopped inside the milestone keeps the milestone's own failed or stopped mark, and the batch shows under it.
