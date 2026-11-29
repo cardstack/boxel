@@ -917,6 +917,38 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('a direct writer swaps their own key into an active share whose key the service refused', async function (assert) {
+      let shareId = await sharedId();
+      let writerKey = await keyFor(WRITER);
+      let listedRefused = async () =>
+        (await realmShares(WRITER)).body.data.find(
+          (s: { id: string }) => s.id === shareId,
+        ).attributes.keyRefused;
+
+      assert.false(await listedRefused(), 'the service accepts the key');
+      await dbAdapter.execute(
+        `UPDATE user_keys SET state = 'rejected', rejected_at = NOW()
+          WHERE id = (SELECT key_id FROM key_shares WHERE id = $1)`,
+        { bind: [shareId] },
+      );
+      assert.true(await listedRefused(), 'the service refused the key');
+      assert.strictEqual(
+        (await shareState(shareId))!.state,
+        'active',
+        'nobody suspended the share',
+      );
+
+      let swapped = await swap(WRITER, shareId, writerKey);
+      assert.strictEqual(swapped.status, 200, swapped.text);
+      assert.deepEqual(await shareState(shareId), {
+        owner: WRITER,
+        keyId: writerKey,
+        state: 'active',
+        reason: null,
+      });
+      assert.false(await listedRefused(), 'the key swapped in is accepted');
+    });
+
     test(`a non-writer can't swap, and nobody swaps in another user's key`, async function (assert) {
       let shareId = await sharedId();
       await insertPermissions(dbAdapter, new URL(REALM), { [OWNER]: [] });

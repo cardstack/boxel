@@ -3706,6 +3706,51 @@ module('Integration | key pages', function (hooks) {
       await render(SwapKeyPage);
       await waitFor('[data-test-swap-key-active]');
       assert.dom('[data-test-swap-key-form]').doesNotExist();
+      assert
+        .dom('[data-test-swap-key-active]')
+        .includesText(
+          'isn’t suspended, and the service accepts the shared key, so there is nothing to replace.',
+        );
+    });
+
+    test('an active share whose key the service refused takes one of the user’s keys, and offers no resume', async function (assert) {
+      let refusedShare = {
+        ...SHARE,
+        state: 'active',
+        suspensionReason: null,
+        keyRefused: true,
+      };
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares(refusedShare),
+        'POST _key-shares/share-4/swap': () =>
+          json(200, {
+            data: {
+              type: 'key-share',
+              id: 'share-4',
+              attributes: { ...refusedShare, keyRefused: undefined },
+            },
+          }),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert.dom('[data-test-swap-key-active]').doesNotExist();
+      assert
+        .dom('[data-test-swap-share-state]')
+        .hasText('Active, but the service refused the shared key.');
+      assert
+        .dom('[data-test-swap-key-resume]')
+        .doesNotExist('nobody suspended the share, so nothing is resumed');
+      await click(
+        '[data-test-pretui-choice-card]:has([data-test-key-choice="Weather service"]) input',
+      );
+      await click('[data-test-swap-key-save]');
+      await waitFor('[data-test-keys-done]');
+      assert.deepEqual(ticketRequests(), [
+        { action: 'swap', keyId: 'key-1', shareId: 'share-4' },
+      ]);
+      assert.deepEqual(navigations, [{ how: 'close' }]);
     });
 
     test('a reader who isn’t a direct writer is told someone with direct write access must set it up', async function (assert) {

@@ -10,6 +10,7 @@ import {
   type AutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
 import { matrixServerNameFromEnv } from '../utils/matrix-server-name.ts';
+import { shareKeyRefusedSQL } from './key-shares.ts';
 import { mintingFix } from './oauth.ts';
 
 // Who is told about an automation run that ended on a refused credential,
@@ -32,8 +33,10 @@ import { mintingFix } from './oauth.ts';
 //   Its owner replaces the client's secret.
 // - `fix-share`: the realm's share is broken: suspended, unshared, holding no
 //   key or another app, or holding a key the vendor refused, everywhere or at
-//   a destination one of the share's own bindings sends it to. The realm's
-//   direct writers resume it or swap a working key in.
+//   a destination one of the share's own bindings sends it to
+//   (`shareKeyRefusedSQL`). The realm's direct writers resume it or swap a
+//   working key in, which the realm server takes for a refused share as for
+//   a suspended one.
 //
 // A platform client that is broken is the operators' to fix, and tells no
 // one here. A personal key that isn't a connection, refused at its
@@ -97,11 +100,8 @@ async function noticesForShare(
   shareId: string,
 ): Promise<AutomationCredentialNotice[]> {
   let [share] = await query(dbAdapter, [
-    `SELECT s.realm_url, s.state, s.key_id, k.kind, k.state AS key_state,
-            EXISTS (SELECT 1 FROM key_bindings b
-                      JOIN user_key_grants g ON g.id = b.grant_id
-                     WHERE b.share_id = s.id AND g.key_id = s.key_id
-                       AND g.state = 'rejected') AS grant_rejected
+    `SELECT s.realm_url, s.state, s.key_id, k.kind,
+            ${shareKeyRefusedSQL('s')} AS key_refused
        FROM key_shares s LEFT JOIN user_keys k ON k.id = s.key_id
       WHERE s.id = `,
     param(shareId),
@@ -125,7 +125,7 @@ async function noticesForShare(
         ]
       : [];
   }
-  if (share.key_state === 'rejected' || share.grant_rejected === true) {
+  if (share.key_refused === true) {
     return [await shareNotice(dbAdapter, shareId, realmURL)];
   }
   return [];

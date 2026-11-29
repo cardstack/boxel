@@ -285,7 +285,7 @@ export function registerKeysCommand(program: Command): void {
   keys
     .command('swap')
     .description(
-      "Put one of your keys into a realm's suspended share, which resumes with you as its owner",
+      "Put one of your keys into a realm's suspended share, or one whose key the service refused, which serves again with you as its owner",
     )
     .argument('<label>', 'The share')
     .requiredOption('--realm <url>', 'The realm')

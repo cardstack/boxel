@@ -674,10 +674,12 @@ interface RealmApiKeysSignature {
 // for cards there to use, and what a direct writer does with them.
 //
 // The entry shows each share's label, its owner and whether it is in use, why
-// a suspended one is suspended, the card operations it is approved for in
+// a suspended one is suspended or that the service refused an active one's
+// key, the card operations it is approved for in
 // this realm, by type and card as the realm server names them, and its usage
 // and limits (`ShareUsage`). It never shows or takes a key's value:
-// sharing a key, and swapping one into a suspended share, open the secure
+// sharing a key, and swapping one into a suspended share or one whose key the
+// service refused, open the secure
 // window, which is the one place a key is chosen, and suspending a share or
 // withdrawing your own needs no key at all. A key is added on the secure
 // window's key page; the share page points there when the user has none.
@@ -900,7 +902,14 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                           {{ownerText share}}
                         </span>
                       </div>
-                      {{#if (eq share.state 'active')}}
+                      {{#if share.keyRefused}}
+                        <Chip
+                          @tone='warning'
+                          @label='Key refused'
+                          class='state'
+                          data-test-realm-key-share-pill
+                        />
+                      {{else if (eq share.state 'active')}}
                         <Chip
                           @tone='success'
                           @label='Active'
@@ -922,6 +931,12 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                         data-test-realm-key-share-reason={{share.suspensionReason}}
                       >
                         {{suspensionText share}}
+                      </p>
+                    {{else if share.keyRefused}}
+                      <p class='note' data-test-realm-key-share-key-refused>
+                        The service refused the shared key, so every call that
+                        sends the shared key fails until a realm administrator
+                        replaces the shared key.
                       </p>
                     {{/if}}
                     {{#if share.operations.length}}
@@ -1015,6 +1030,17 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                           Replace with one of my keys
                         </Button>
                       {{else}}
+                        {{#if share.keyRefused}}
+                          <Button
+                            @tone='primary'
+                            @appearance='accent'
+                            @size='s'
+                            {{on 'click' (fn this.swapKey share)}}
+                            data-test-realm-key-share-swap
+                          >
+                            Replace with one of my keys
+                          </Button>
+                        {{/if}}
                         <ShareChange
                           @kind='suspend'
                           @share={{share}}

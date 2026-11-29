@@ -614,8 +614,9 @@ export async function unshareUserKey(
   return share;
 }
 
-// Puts one of the user's keys into a realm's suspended share, which then
-// resumes with the user as its owner.
+// Puts one of the user's keys into a realm's suspended share, or one whose
+// key the service refused, which then serves again with the user as its
+// owner.
 export async function swapKeyIntoShare(
   realmServerUrl: string,
   token: string,

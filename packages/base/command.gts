@@ -265,7 +265,8 @@ export class SwitchSubmodeResult extends CardDef {
 // `replace-key`, `approve` and `review-changes` always name the operation, and
 // the last two name only the one a card is blocked on: the window gathers the
 // card's others. A key is shared with `realm`; one of the user's
-// keys is swapped into the suspended share `share` of `realm`; the limits of
+// keys is swapped into the share `share` of `realm`, suspended or holding a
+// key the service refused; the limits of
 // the share `share` of `realm` are changed by the owner of its key; and an
 // account may also be connected for `realm` alone. `connected-apps` lists the
 // apps connected to the user's Boxel account and takes nothing else.
@@ -317,7 +318,9 @@ export class RealmKeyShareOperationField extends FieldDef {
 // value, only what the share is called, whose key it holds, whether it is in
 // use and the operations it is approved for (`operations`). `state` is `active` or `suspended`; a suspended share carries its
 // `suspensionReason` (`owner-lost-write`, `suspended-by-writer` or
-// `key-deleted`), and `suspendedBy` names the writer who suspended it. `own`
+// `key-deleted`), and `suspendedBy` names the writer who suspended it.
+// `keyRefused` says the service refused the key an active share holds, so
+// every call through it is refused until a writer replaces the key. `own`
 // says the share holds the signed-in user's key, so they may unshare it, and
 // `suspendedByYou` that the signed-in user is the writer who suspended it.
 export class RealmKeyShareField extends FieldDef {
@@ -330,6 +333,7 @@ export class RealmKeyShareField extends FieldDef {
   @field suspendedBy = contains(StringField);
   @field suspendedByYou = contains(BooleanField);
   @field suspendedAt = contains(StringField);
+  @field keyRefused = contains(BooleanField);
   @field operations = containsMany(RealmKeyShareOperationField);
 }
 
