@@ -1032,7 +1032,7 @@ return 'done';`);
       'only what the script does past the journal reaches the run log',
     );
     assert.deepEqual(milestoneEvents(events), [
-      'task: Batch completed: picked up the answers to its 2 AI requests',
+      'task: Batched AI completed: picked up the answers to its 2 AI requests',
       'milestone: save labels',
     ]);
   });
