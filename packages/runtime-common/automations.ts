@@ -43,8 +43,9 @@
 // queued starts once it stops, and its running run, which the realm server
 // refuses from its next call and its tab stops (unless the run already
 // claimed its commit). A pause holds a run that has waited on a batch
-// instead, pending, running or waiting, and so does a wait for a key
-// approval (`holdWaitedAutomationRuns`): the batch is paid for either way,
+// instead, waiting or pending, and leaves a pass of one that is running to
+// finish, and so does a wait for a key approval
+// (`holdWaitedAutomationRuns`): the batch is paid for either way,
 // and a resume, or the automation going active again, starts the run's next
 // pass (ADR 030 §1.5). Remove cancels it with the automation's other runs. A person cancels
 // one run, leaving the automation as it is, with `cancelAutomationRunFor`.
@@ -1878,9 +1879,9 @@ export function lastDeclaredLabels(
     .map(([label]) => label);
 }
 
-// Pauses the row, cancels its pending and running runs, and holds its runs
-// that have waited on a batch, pending or running
-// (`holdWaitedAutomationRuns`). A run a
+// Pauses the row, cancels its pending and running runs, and holds its
+// pending runs that have waited on a batch (`holdWaitedAutomationRuns`),
+// leaving a pass of one that is running to finish. A run a
 // person's pause cancels names them in `canceled_by`; one any other pause
 // cancels names no one, and carries the pause's reason in `error_reason`.
 async function pause(
@@ -1921,9 +1922,12 @@ async function pause(
       { pendingOnly: keepRunning, keepWaited: true },
     )),
   );
+  // A pass of a run that has waited on a batch is left to finish whatever
+  // the pause: holding it would send its calls again when the run replays
+  // (ADR 030 §1.5). A pending one is held.
   changes.held.push(
     ...(await holdWaitedAutomationRuns(txQuery, automationId, {
-      pendingOnly: keepRunning,
+      pendingOnly: true,
     })),
   );
   let paused = automationFromRow(row);

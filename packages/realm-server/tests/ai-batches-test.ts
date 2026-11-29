@@ -836,6 +836,11 @@ module(basename(import.meta.filename), function () {
       let entries =
         typeof row.entries === 'string' ? JSON.parse(row.entries) : row.entries;
       assert.deepEqual(entries, journalFor(twoRequests().requests));
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.overlayBaseAttempt,
+        1,
+        'the files the submitting attempt staged become the base the journal is replayed over, in the same step',
+      );
     });
 
     test('a batch that would pass the run’s AI request cap ends the run at the cap, and nothing is sent', async function (assert) {
@@ -1557,6 +1562,26 @@ module(basename(import.meta.filename), function () {
       assert.ok(
         await resultsRead(),
         'the read that hands over the results records it, which the console reads the batch as completed from',
+      );
+    });
+
+    test('the journal of a run whose batch is still being answered before its deadline answers 425, and nothing falls back', async function (assert) {
+      let { run, token } = await submitted();
+      let reservedBefore = (await getAutomationRun(dbAdapter, run.id))!
+        .aiCreditsReserved;
+
+      let response = await readJournal(token);
+
+      assert.strictEqual(response.status, 425, response.text);
+      assert.strictEqual(
+        (await getAIBatch(dbAdapter, 'batch_123'))?.deadlineMissedAt,
+        null,
+        'the batch is not late',
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved,
+        reservedBefore,
+        'the batch keeps its whole reservation',
       );
     });
 

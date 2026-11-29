@@ -1,4 +1,7 @@
-import type { RunJournalEntry } from '@cardstack/runtime-common/automation-run-journal';
+import {
+  runJournalChars,
+  type RunJournalEntry,
+} from '@cardstack/runtime-common/automation-run-journal';
 
 import type { RealmRunnerCallMethod } from './types';
 
@@ -44,11 +47,14 @@ export class RunJournal {
   private untaken = new Map<string, RunJournalEntry[]>();
   private untakenCount = 0;
   private chars = 0;
+  // Whether the journal still records the calls the pass sends: a pass that
+  // can no longer batch keeps no copy of them.
+  private recording = true;
 
   constructor(entries: RunJournalEntry[] = []) {
     this.entries = [...entries];
     for (let entry of this.entries) {
-      this.chars += entryChars(entry);
+      this.chars += runJournalChars([entry]);
       let key = journalKey(entry.method, entry.args);
       let list = this.untaken.get(key);
       if (list) {
@@ -80,8 +86,17 @@ export class RunJournal {
 
   // Records a call this pass sent, and what it was answered.
   record(entry: RunJournalEntry): void {
+    if (!this.recording) {
+      return;
+    }
     this.entries.push(entry);
-    this.chars += entryChars(entry);
+    this.chars += runJournalChars([entry]);
+  }
+
+  // Stops recording: the pass sends no batch from here on, so no later pass
+  // replays what it does next.
+  stopRecording(): void {
+    this.recording = false;
   }
 
   // How many of the entries the journal started with no call has taken.
@@ -99,14 +114,4 @@ export class RunJournal {
   get size(): number {
     return this.chars;
   }
-}
-
-function entryChars(entry: RunJournalEntry): number {
-  return (
-    entry.method.length +
-    entry.args.length +
-    (entry.value?.length ?? 0) +
-    (entry.error?.length ?? 0) +
-    (entry.customId?.length ?? 0)
-  );
 }

@@ -71,6 +71,9 @@ export interface RunJournal {
   // carries again: a webhook's payload is in nothing else. Null until the
   // run waits (`waitAutomationRun`).
   jobInput: AutomationJobInput | null;
+  // The hash of the script the run's passes ran, which a later pass's script
+  // must match to replay the journal. Null until the run waits.
+  scriptHash: string | null;
   updatedAt: string;
 }
 
@@ -97,7 +100,7 @@ export async function getRunJournal(
   runId: string,
 ): Promise<RunJournal | undefined> {
   let [row] = await query(dbAdapter, [
-    'SELECT run_id, entries, job_input, updated_at FROM automation_run_journals WHERE run_id =',
+    'SELECT run_id, entries, job_input, script_hash, updated_at FROM automation_run_journals WHERE run_id =',
     param(runId),
   ]);
   return row ? journalFromRow(row) : undefined;
@@ -114,6 +117,7 @@ function journalFromRow(row: Record<string, PgPrimitive>): RunJournal {
     runId: String(row.run_id),
     entries: entries as unknown as RunJournalEntry[],
     jobInput: (jobInput ?? null) as AutomationJobInput | null,
+    scriptHash: row.script_hash == null ? null : String(row.script_hash),
     updatedAt: new Date(String(row.updated_at)).toISOString(),
   };
 }

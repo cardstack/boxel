@@ -6,12 +6,14 @@ import {
   getAIBatch,
   getAIBatchRequests,
   isLateAIBatch,
+  isFinalAIBatchState,
   recordAIBatchFallback,
   listAIBatchesForRun,
   recordAIBatchReadByRun,
   recordAIBatchResultsRead,
   reserveAutomationRunAICredits,
   shrinkAutomationRunAIReservation,
+  keepRunJournalAndBase,
   giveBackAIBatchRequestCalls,
   isSessionRevoked,
   logger,
@@ -69,12 +71,10 @@ import {
   getRunJournal,
   isRunJournalEntry,
   runJournalChars,
-  saveRunJournal,
   type RunBatchAnswers,
   type RunJournalEntry,
   type RunJournalRead,
 } from '@cardstack/runtime-common/automation-run-journal';
-import { dbAdapterQuerier } from '@cardstack/runtime-common/expression';
 
 const log = logger('ai-batches');
 
@@ -288,21 +288,6 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       runAIReservation: reservationId,
     };
 
-    // The journal is kept before the batch goes, so a batch that is sent
-    // always has the journal its run's next pass replays. A journal kept for
-    // a batch that isn't sent is replaced at the run's next submit, and
-    // dropped when the run ends.
-    try {
-      await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, journal);
-    } catch (error) {
-      await release();
-      log.error(`could not keep the journal of run ${run.id}`, error);
-      await sendResponseForSystemError(
-        ctxt,
-        "The run's journal could not be kept, so no batch was submitted",
-      );
-      return;
-    }
     let deadline = new Date(Date.now() + deadlineSeconds * 1000);
     let answer = await sendToOpenRouter(ctxt, dbAdapter, {
       url: OPENROUTER_BATCHES_URL,
@@ -400,6 +385,28 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
         ctxt,
         'The batch was submitted but could not be recorded',
       );
+      return;
+    }
+    // The run's journal and the files its pass staged become what its next
+    // pass replays and starts from, together, once the batch is recorded.
+    let kept: boolean;
+    try {
+      kept = await keepRunJournalAndBase(dbAdapter, run.id, attempt, journal);
+    } catch (error) {
+      log.error(`could not keep the journal of run ${run.id}`, error);
+      kept = false;
+    }
+    if (!kept) {
+      // The batch is submitted and recorded for billing, but the run can't
+      // wait on it: the tab sends the requests at the normal price.
+      let message = `OpenRouter batch ${batch.id} for run ${run.id} was submitted, but the run's journal could not be kept, so the run sends its requests at the normal price`;
+      log.error(message);
+      Sentry.captureMessage(message, {
+        level: 'error',
+        tags: { 'ai-batch-submit': 'journal-not-kept' },
+        extra: { batchId: batch.id, runId: run.id },
+      });
+      await sendResponseForSystemError(ctxt, message);
       return;
     }
     log.info(
@@ -532,6 +539,23 @@ export function handleRunJournal(args: AIBatchHandlerArgs) {
         503,
         'Service Unavailable',
         `Batch ${batch.batchId} completed, and OpenRouter couldn't be read for its results; ask again`,
+      );
+      return;
+    }
+    if (
+      !isLateAIBatch(current) &&
+      !isFinalAIBatchState(current.state) &&
+      Date.parse(current.deadline) > Date.now()
+    ) {
+      // The batch is still being answered and its deadline hasn't come, as
+      // for an attempt that took the pass over right after its submit: the
+      // run waits on it again rather than sending its requests at the normal
+      // price.
+      await sendResponseForError(
+        ctxt,
+        425,
+        'Too Early',
+        `Batch ${batch.batchId} is still being answered, and its deadline is ${current.deadline}`,
       );
       return;
     }

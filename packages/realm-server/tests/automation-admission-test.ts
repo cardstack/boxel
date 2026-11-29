@@ -1063,6 +1063,67 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a pass that finds its batch still being answered and not yet due puts the run back to waiting, with no backoff', async function (assert) {
+    await switchOn(BATCHED);
+    let run = await pendAgain(
+      await waitOnBatch(await newRun(BATCHED, { trigger: 'nightly' })),
+    );
+
+    let result = await attempt(run, {
+      reservationId: 8,
+      answer: (input) => ({
+        state: 'waiting',
+        batchNotDue: true,
+        ...(input.replayFrom ? { replayedFrom: input.replayFrom } : {}),
+      }),
+    });
+
+    assert.deepEqual(result, { state: 'waiting', reason: 'batch-not-due' });
+    let held = await getAutomationRun(dbAdapter, run.id);
+    assert.deepEqual(
+      [held?.state, held?.overlayBaseAttempt],
+      ['waiting', 7],
+      'the run waits with the base its batch left',
+    );
+    let [batch] = await query(dbAdapter, [
+      'SELECT follow_up_unreadable_count, follow_up_retry_at FROM ai_batches WHERE run_id =',
+      param(run.id),
+    ]);
+    assert.deepEqual(
+      [Number(batch.follow_up_unreadable_count), batch.follow_up_retry_at],
+      [0, null],
+      'the batch gets no backoff',
+    );
+  });
+
+  test('a later pass whose script changed while the run waited ends the run, and the script never runs again', async function (assert) {
+    await switchOn(BATCHED);
+    let waiting = await waitOnBatch(
+      await newRun(BATCHED, { trigger: 'nightly' }),
+    );
+    let [journal] = await query(dbAdapter, [
+      'SELECT script_hash FROM automation_run_journals WHERE run_id =',
+      param(waiting.id),
+    ]);
+    assert.ok(journal?.script_hash, 'the wait keeps the script’s hash');
+    await query(dbAdapter, [
+      "UPDATE automation_run_journals SET script_hash = 'another script' WHERE run_id =",
+      param(waiting.id),
+    ]);
+
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(await pendAgain(waiting), {
+      calls,
+      reservationId: 8,
+    });
+
+    assert.deepEqual(
+      [result.state, result.reason],
+      ['error', 'script-changed'],
+    );
+    assert.strictEqual(calls.length, 0, 'the script never ran again');
+  });
+
   test('a pass that finds its batch completed but unreadable puts the run back to waiting, and the tick starts it again once the batch’s backoff has passed', async function (assert) {
     await switchOn(BATCHED);
     let run = await pendAgain(
@@ -1291,14 +1352,15 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('each pass of a run gets the whole time limit, counted from the pass’s start', async function (assert) {
+  test('a run’s passes share its time limit: each pass gets what the earlier passes left, counted from the pass’s start', async function (assert) {
     await switchOn(BATCHED);
     let waiting = await waitOnBatch(
       await newRun(BATCHED, { trigger: 'nightly' }),
     );
-    // The run's first pass started longer ago than its 300-second limit.
+    // The run's first pass started an hour ago and its passes took 100 s
+    // of its 300-second limit.
     await query(dbAdapter, [
-      "UPDATE automation_runs SET started_at = now() - interval '1 hour' WHERE id =",
+      "UPDATE automation_runs SET started_at = now() - interval '1 hour', passes_tab_ms = 100000 WHERE id =",
       param(waiting.id),
     ]);
     let run = await pendAgain(waiting);
@@ -1312,12 +1374,32 @@ module(basename(import.meta.filename), function (hooks) {
       run.startedAt,
       'the script’s clock reads from the run’s first start',
     );
-    let wholeLimit = input.secondsCap > 290 && input.secondsCap <= 300;
+    let leftOver = input.secondsCap > 190 && input.secondsCap <= 200;
     assert.true(
-      wholeLimit,
-      `the pass gets the whole limit (${input.secondsCap} s)`,
+      leftOver,
+      `the pass gets what the earlier passes left (${input.secondsCap} s)`,
     );
-    assert.true(Date.parse(input.endsAt) >= before + 290_000);
+    assert.true(Date.parse(input.endsAt) >= before + 190_000);
+
+    // A run whose passes used the whole limit is over.
+    let spent = await waitOnBatch(
+      await newRun(BATCHED, { trigger: 'nightly' }),
+    );
+    await query(dbAdapter, [
+      'UPDATE automation_runs SET passes_tab_ms = 300000 WHERE id =',
+      param(spent.id),
+    ]);
+    calls = [];
+    result = await attempt(await pendAgain(spent), {
+      calls,
+      reservationId: 8,
+    });
+    assert.deepEqual(
+      [result.state, result.reason],
+      ['error', 'timed-out'],
+      'a run whose passes used its limit is over',
+    );
+    assert.strictEqual(calls.length, 0, 'its script never ran again');
 
     // A retry of a pass gets what is left of the pass's time.
     let retried = await waitOnBatch(

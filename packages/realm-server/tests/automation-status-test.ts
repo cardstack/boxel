@@ -778,8 +778,8 @@ module(basename(import.meta.filename), function (hooks) {
           await stateOf(soon.id),
           await stateOf(read.id),
         ],
-        ['waiting', 'waiting', 'waiting'],
-        'the pause leaves a waiting run waiting, and puts a run whose next pass is pending or going back to waiting',
+        ['waiting', 'waiting', 'running'],
+        'the pause leaves a waiting run waiting, puts a run whose next pass is pending back to waiting, and lets a pass that is going finish',
       );
     });
 
@@ -1798,6 +1798,43 @@ module(basename(import.meta.filename), function (hooks) {
           });
           assert.strictEqual(response.status, 400, `a ${name} of ${value}`);
         }
+      });
+
+      test('naming a run answers the page that lists the run, and a run the automation lacks answers the first page', async function (assert) {
+        await writeAutomation();
+        let runs = [];
+        for (let i = 0; i < 5; i++) {
+          runs.push(await made('manual', randomUUID(), 50 - i * 10));
+        }
+        let newestFirst = runs.map((run) => run.id).reverse();
+        for (let [index, page] of [
+          [0, 1],
+          [1, 1],
+          [2, 2],
+          [4, 3],
+        ] as const) {
+          let { data, meta } = await listed(ADMIN, {
+            limit: '2',
+            run: newestFirst[index],
+          });
+          assert.deepEqual(
+            [meta.page, data.some(({ id }) => id === newestFirst[index])],
+            [page, true],
+            `the run at place ${index + 1} is on page ${page}`,
+          );
+        }
+        let unknown = await listed(ADMIN, { limit: '2', run: randomUUID() });
+        assert.deepEqual(
+          [unknown.meta.page, unknown.data.map(({ id }) => id)],
+          [1, newestFirst.slice(0, 2)],
+          'a run the automation lacks answers the first page',
+        );
+        let malformed = await listed(ADMIN, { limit: '2', run: 'nope' });
+        assert.strictEqual(
+          malformed.meta.page,
+          1,
+          'a run id that is no UUID answers the first page',
+        );
       });
 
       test("another automation's runs are never listed", async function (assert) {

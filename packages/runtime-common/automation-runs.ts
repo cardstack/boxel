@@ -52,6 +52,10 @@ import {
 } from './automation-run-telemetry.ts';
 import type { AutomationOperationDeclaration } from './automation-declaration.ts';
 import type { AutomationJobInput } from './automation-run-command.ts';
+import {
+  saveRunJournal,
+  type RunJournalEntry,
+} from './automation-run-journal.ts';
 import type { AutomationVersionKey } from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
 import { isDirectWriter } from './db-queries/realm-permission-queries.ts';
@@ -157,6 +161,9 @@ export interface AutomationRun extends AutomationRunCounts {
   // For a run that has waited on a batch: the attempt whose staged files
   // are the base every later pass starts from (ADR 030 §1.2).
   overlayBaseAttempt: number | null;
+  // The tab time the run's passes took before its current one, which comes
+  // off the time limit its current pass gets: its passes share one limit.
+  passesTabMs: number;
   // When the attempt that owns the run admitted it (see
   // `automation-admission.ts`). Each attempt admits the run again before it
   // runs the script, so this is the latest admission; an attempt that takes
@@ -320,6 +327,29 @@ export async function listAutomationRuns(
     runs: rows.map(runFromRow),
     total: Number(counted?.total ?? 0),
   };
+}
+
+// The page of `listAutomationRuns`, `limit` runs a page, that lists the
+// automation's run `runId`, counting from 1; undefined when the automation
+// has no such run.
+export async function pageOfAutomationRun(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+  runId: string,
+  limit: number,
+): Promise<number | undefined> {
+  if (!isAutomationRunId(runId)) {
+    return undefined;
+  }
+  let [row] = (await querier([
+    'SELECT (SELECT count(*) FROM automation_runs n WHERE n.automation_id = r.automation_id',
+    'AND (n.created_at, n.id) > (r.created_at, r.id)) AS newer',
+    'FROM automation_runs r WHERE r.id =',
+    param(runId),
+    'AND r.automation_id =',
+    param(automationId),
+  ] as Expression)) as { newer: PgPrimitive }[];
+  return row ? Math.floor(Number(row.newer) / limit) + 1 : undefined;
 }
 
 // An automation's runs waiting for their first attempt or running, oldest
@@ -951,11 +981,13 @@ export async function cancelUnfinishedAutomationRuns(
 }
 
 // Holds the automation's runs that have waited on a batch and haven't ended,
-// as a pause or a wait for a key approval does, inside the caller's
-// transaction (ADR 030 §1.5): each pending or running one goes back to
-// waiting (`WAITING_RUN`), its pass's staged files discarded and its base
-// kept, so the realm server refuses its pass's next call and its tab stops
-// the script. A waiting one stays as it is. One whose commit was claimed is
+// inside the caller's transaction (ADR 030 §1.5): each pending one, or with
+// `pendingOnly` off each running one too, goes back to waiting
+// (`WAITING_RUN`), its pass's staged files discarded and its base kept, so
+// the realm server refuses its pass's next call and its tab stops the
+// script. A pause and a wait for a key approval hold only pending ones,
+// since a running pass held would send its calls again when the run
+// replays. A waiting one stays as it is. One whose commit was claimed is
 // left to finish, since its writes may already be landing. With `runId`,
 // only that run is held; with `pendingOnly`, a running one is left to
 // finish. Returns the runs it put back to waiting, which the caller logs and
@@ -1052,13 +1084,51 @@ export async function waitAutomationRun(
       param(attempt),
     ]);
     await txQuery([
-      'INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES (',
+      'INSERT INTO automation_run_journals (run_id, entries, chars, job_input, script_hash) VALUES (',
       param(id),
       ", '[]'::jsonb, 0,",
       param(JSON.stringify(jobInput)),
-      '::jsonb) ON CONFLICT (run_id) DO UPDATE SET job_input = EXCLUDED.job_input',
+      '::jsonb,',
+      param(row.script_hash == null ? null : String(row.script_hash)),
+      ') ON CONFLICT (run_id) DO UPDATE SET job_input = EXCLUDED.job_input, script_hash = EXCLUDED.script_hash',
     ]);
     return runFromRow(row);
+  });
+}
+
+// Keeps `entries` as the run's journal and the files `attempt` staged as the
+// base its next pass starts from, together, once the batch its pass ends with
+// is submitted (ADR 030 §1.2). Taking both at once keeps an attempt that
+// takes the pass over, or a pause, from replaying this journal over the
+// files an earlier batch left. Refused unless `attempt` owns the running
+// run and its commit isn't claimed. Answers whether it kept them.
+export async function keepRunJournalAndBase(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+  entries: RunJournalEntry[],
+): Promise<boolean> {
+  return await dbAdapter.withTransaction(async (txQuery) => {
+    let [row] = await txQuery([
+      'UPDATE automation_runs SET overlay_base_attempt =',
+      param(attempt),
+      'WHERE id =',
+      param(id),
+      "AND state = 'running' AND commit_started_at IS NULL AND attempt =",
+      param(attempt),
+      'RETURNING id',
+    ]);
+    if (!row) {
+      return false;
+    }
+    await txQuery([
+      'DELETE FROM run_overlay_files WHERE run_id =',
+      param(id),
+      'AND attempt <>',
+      param(attempt),
+    ]);
+    await saveRunJournal(txQuery, id, entries);
+    return true;
   });
 }
 
@@ -1068,7 +1138,7 @@ export async function waitAutomationRun(
 // run holds nothing against its identity's balance. The attempt stays, which
 // keeps an attempt that ran it from taking it again.
 const WAITING_RUN: Expression = [
-  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL,",
+  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL, passes_tab_ms = prerender_tab_ms,",
   'version_key = NULL, version_call_api_calls = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];
@@ -1647,6 +1717,7 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
       row.overlay_base_attempt == null
         ? null
         : Number(row.overlay_base_attempt),
+    passesTabMs: Number(row.passes_tab_ms ?? 0),
     admittedAt: iso(row.admitted_at),
     commitStartedAt: iso(row.commit_started_at),
     committedAt: iso(row.committed_at),

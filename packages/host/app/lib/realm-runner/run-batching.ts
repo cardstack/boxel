@@ -185,6 +185,9 @@ function bodyOf(entry: RunJournalEntry): Record<string, unknown> | undefined {
 }
 
 export interface RunBatchingOptions {
+  // Told each one-way call the replay drops, so the pass knows the
+  // milestone its script is in.
+  observe?: (method: string, args: unknown[]) => void;
   journal: RunJournal;
   // Whether this pass may send its AI requests as a batch: a run (not a
   // Preview) whose card turns batched AI on, with batches left.
@@ -216,8 +219,14 @@ export interface RunBatchingOptions {
 export function runReplay(options: RunBatchingOptions): RunReplay {
   let { journal } = options;
   let batching = options.batching && !!options.submit;
+  if (!batching) {
+    // A pass that can't batch keeps no copy of its calls: no later pass
+    // replays them.
+    journal.stopRecording();
+  }
   return {
     journal,
+    observe: options.observe,
     hold: (method, args) => {
       if (!batching || method !== 'resolve') {
         return false;
@@ -243,6 +252,7 @@ export function runReplay(options: RunBatchingOptions): RunReplay {
         held.reduce((sum, call) => sum + call.argsJSON.length, 0);
       if (size > MAX_RUN_JOURNAL_CHARS) {
         batching = false;
+        journal.stopRecording();
         options.note(
           `The run's journal would pass ${MAX_RUN_JOURNAL_CHARS} characters, so its AI requests go at the normal price from here on`,
         );
@@ -270,6 +280,7 @@ export function runReplay(options: RunBatchingOptions): RunReplay {
         ));
       } catch (error) {
         batching = false;
+        journal.stopRecording();
         options.note(
           `${error instanceof Error ? error.message : String(error)}; the run's AI requests go at the normal price from here on`,
         );

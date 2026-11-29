@@ -132,6 +132,8 @@ export interface RunReplay {
   journal: RunJournal;
   hold?: (method: RealmRunnerCallMethod, args: unknown[]) => boolean;
   onStuck?: (held: HeldCall[]) => Promise<HeldCallAnswers | 'end'>;
+  // Told each one-way call the replay drops.
+  observe?: (method: RealmRunnerCallMethod, args: unknown[]) => void;
 }
 
 // What a run rejects with when its replay's `onStuck` ended the pass.
@@ -375,6 +377,8 @@ export default function runRealmCode(
       if (message.type === 'notify') {
         if (!replaying()) {
           onCall(message.method, message.args).catch(() => undefined);
+        } else {
+          replay?.observe?.(message.method, message.args);
         }
         return;
       }

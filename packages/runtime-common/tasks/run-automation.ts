@@ -9,7 +9,7 @@ import {
   type AutomationAdmissionChecks,
 } from '../automation-admission.ts';
 import { listAIBatchesForRun, recordAIBatchUnreadable } from '../ai-batches.ts';
-import { MAX_RUN_BATCHES } from '../automation-run-journal.ts';
+import { MAX_RUN_BATCHES, getRunJournal } from '../automation-run-journal.ts';
 import { MAX_RUN_SECONDS } from '../automation-declaration.ts';
 import { automationVersion, versionKeyOf } from '../automation-key-approval.ts';
 import {
@@ -91,6 +91,11 @@ export const REPLAY_TAB_TOO_OLD_REASON = 'replay-tab-too-old';
 // Why a run went back to waiting after its pass found its batch completed but
 // couldn't read its results.
 export const BATCH_UNREADABLE_REASON = 'batch-unreadable';
+// Why a run went back to waiting after its pass found its batch still being
+// answered and not yet due.
+export const BATCH_NOT_DUE_REASON = 'batch-not-due';
+// Why a run that waited on a batch ended when its script changed meanwhile.
+export const SCRIPT_CHANGED_REASON = 'script-changed';
 
 // How many times a commit is sent again when a write was staged while it
 // started (`overlay-changed`).
@@ -472,17 +477,22 @@ async function attemptRun(
   }
 
   let { caps } = limits;
-  let timeLimitSeconds = Math.min(caps.seconds, MAX_RUN_SECONDS);
-  // A retry keeps its pass's start, so it gets what is left of the pass's
-  // time, never a fresh limit. Each pass of a run that waits on batches gets
-  // the whole limit (ADR 030 §1.2).
+  let runLimitSeconds = Math.min(caps.seconds, MAX_RUN_SECONDS);
+  // The passes of a run that waits on batches share its time limit: this
+  // pass gets what the earlier passes' tab time left of it (ADR 030 §1.2),
+  // so the run costs no more than one run's ceiling. A retry keeps its
+  // pass's start, so it gets what is left of the pass's time, never a fresh
+  // limit.
+  let timeLimitSeconds = runLimitSeconds - run.passesTabMs / 1000;
   let deadline =
     Date.parse(run.passStartedAt ?? run.startedAt!) + timeLimitSeconds * 1000;
   let remainingMs = deadline - Date.now();
-  if (remainingMs <= 0) {
+  if (timeLimitSeconds <= 0 || remainingMs <= 0) {
     return await fail(
       'timed-out',
-      `The automation run reached its time limit of ${timeLimitSeconds} s (its seconds cap) before this attempt started`,
+      run.passesTabMs > 0
+        ? `The automation run used its time limit of ${runLimitSeconds} s (its seconds cap) across its passes before this attempt started`
+        : `The automation run reached its time limit of ${runLimitSeconds} s (its seconds cap) before this attempt started`,
     );
   }
   if (!ctx.mintRunToken) {
@@ -587,9 +597,21 @@ async function attemptRun(
       operations: operationsAdmitted.operations,
     },
   });
+  let codeHash = await scriptHash(code);
+  if (waited) {
+    // A later pass replays the journal its earlier passes made, which only
+    // the same script would make again (ADR 030 §1.6).
+    let journal = await getRunJournal(dbAdapter, runId);
+    if (journal?.scriptHash && journal.scriptHash !== codeHash) {
+      return await fail(
+        SCRIPT_CHANGED_REASON,
+        "The automation's script changed while the run waited on its batch, so the run can't pick up where it stopped. The next run starts from the realm with the new script",
+      );
+    }
+  }
   let recorded = await recordAutomationRunScript(dbAdapter, runId, attempt, {
     scriptId: declaration.declaration.script,
-    scriptHash: await scriptHash(code),
+    scriptHash: codeHash,
   });
   if (!recorded) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
@@ -673,6 +695,16 @@ async function attemptRun(
     return await hold(
       REPLAY_TAB_TOO_OLD_REASON,
       "the run's tab didn't replay the run's journal, so its script ran from the start",
+      { atAdmission: false },
+    );
+  }
+  if (outcome.state === 'waiting' && outcome.batchNotDue) {
+    // A pass that started before its batch was due, as an attempt that took
+    // the pass over right after its submit does: nothing it staged lands,
+    // and the run waits on the batch again.
+    return await hold(
+      BATCH_NOT_DUE_REASON,
+      "the run's batch is still being answered, and its deadline hasn't come",
       { atAdmission: false },
     );
   }
