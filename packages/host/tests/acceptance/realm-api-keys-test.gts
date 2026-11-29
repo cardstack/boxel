@@ -61,9 +61,9 @@ const CHANNEL = `${testRealmURL}channel`;
 // a suspended one whose owner the realm no longer names; and another writer's
 // active share whose key the service refused. The user's own
 // share is approved for an operation on a type and, per card, for one on an
-// instance, one of them awaiting re-approval; another writer's for one; a
-// suspended share keeps its operation, suspended; the rest are approved for
-// none.
+// instance, one of them awaiting re-approval; each of another writer's
+// active shares for one; a suspended share keeps its operation, suspended;
+// the rest are approved for none.
 function fixtureShares(): ShareRow[] {
   return [
     {
@@ -164,7 +164,16 @@ function fixtureShares(): ShareRow[] {
       state: 'active',
       suspensionReason: null,
       suspendedBy: null,
-      operations: [],
+      operations: [
+        {
+          bindingId: '00000000-0000-4000-8000-0000000000b5',
+          type: { module: `${testRealmURL}places`, name: 'Place' },
+          operation: 'geocode',
+          instance: null,
+          slot: 'apiKey',
+          state: 'active',
+        },
+      ],
       keyRefused: true,
     },
   ];
