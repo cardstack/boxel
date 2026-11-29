@@ -2101,8 +2101,8 @@ export async function mintingRefusal(
 //   realm's share of the client holds another working sign-in app than the
 //   one the connection's tokens were issued to; its owner signs in again
 //   through the share, which issues tokens from the app the share holds.
-// - `client`: the client it mints through is broken: its own, the platform
-//   client aside, or the sign-in app a share holds; the client key's owner
+// - `client`: the client it mints through is broken: the connection's own
+//   client, or the sign-in app its share holds; the client key's owner
 //   replaces its secret.
 // - `share`: the realm's share of the client is suspended, unshared or holds
 //   no key; a direct writer of the share's realm resumes it, or swaps a key
