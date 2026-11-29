@@ -29,7 +29,6 @@ import {
   HIT_A_CAP_REASON,
   listActiveRuns,
   listAutomationRuns,
-  pageOfAutomationRun,
   type AutomationRun,
   type AutomationRunState,
 } from './automation-runs.ts';
@@ -50,9 +49,6 @@ export const AUTOMATION_RUN_LIST_PATH = '_automation-runs';
 export const AUTOMATION_RUN_LIST_AUTOMATION_PARAM = 'automation';
 export const AUTOMATION_RUN_LIST_PAGE_PARAM = 'page';
 export const AUTOMATION_RUN_LIST_LIMIT_PARAM = 'limit';
-// Names a run whose page to answer in place of `page`: the page that lists
-// that run, or page 1 when the automation has no such run.
-export const AUTOMATION_RUN_LIST_RUN_PARAM = 'run';
 export const AUTOMATION_RUN_LIST_ITEM_TYPE = 'automation-run-item';
 
 // The runs a page holds when the caller names no limit, and the most it may
@@ -176,8 +172,7 @@ export type AutomationRunListAnswer =
   | { status: 400; message: string };
 
 // Answers `GET <realm>/_automation-runs?automation=<card URL>` for `viewer`,
-// one page at a time (`page`, `limit`), or the page that lists one run
-// (`run`, `limit`). Only a direct writer of the realm is
+// one page at a time (`page`, `limit`). Only a direct writer of the realm is
 // listed the runs, as only a direct writer is shown the automation's row. Any
 // other caller the realm ACL lets read is told it isn't a direct writer and
 // listed nothing, rather than refused, for the reason `answerAutomationStatus`
@@ -193,7 +188,6 @@ export async function answerAutomationRunList({
   automation,
   page,
   limit,
-  run,
 }: {
   dbAdapter: DBAdapter;
   realmURL: URL;
@@ -205,7 +199,6 @@ export async function answerAutomationRunList({
   automation: string | null;
   page: string | null;
   limit: string | null;
-  run?: string | null;
 }): Promise<AutomationRunListAnswer> {
   if (
     !viewer ||
@@ -260,10 +253,6 @@ export async function answerAutomationRunList({
 
   let querier = dbAdapterQuerier(dbAdapter);
   let automationId = virtualNetwork.unresolveURL(url.href);
-  if (run) {
-    pageNumber =
-      (await pageOfAutomationRun(querier, automationId, run, pageSize)) ?? 1;
-  }
   let { runs, total } = await listAutomationRuns(querier, automationId, {
     page: pageNumber,
     limit: pageSize,

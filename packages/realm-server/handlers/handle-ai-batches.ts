@@ -11,12 +11,12 @@ import {
   recordAIBatchReadByRun,
   recordAIBatchResultsRead,
   reserveAutomationRunAICredits,
+  shrinkAutomationRunAIReservation,
   isSessionRevoked,
   logger,
   recordAIBatch,
   recordAIBatchState,
   type AIBatch,
-  type AIBatchFollowUpRead,
   type AIBatchRequest,
   type AutomationRun,
   type DBAdapter,
@@ -60,12 +60,20 @@ import { verifyRunToken } from '../lib/run-token.ts';
 import { aiBatchSubmitsEnabled } from '../lib/ai-batch-submits-config.ts';
 import { runTokenOf } from '@cardstack/runtime-common/run-token';
 import { countRunCall } from '@cardstack/runtime-common/automation-run-limits';
-import {
-  readRunMilestones,
-  RUN_MILESTONE_MAX_NAME_CHARS,
-} from '@cardstack/runtime-common/automation-run-milestones';
-import { BATCH_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
+import { RUN_MILESTONE_MAX_NAME_CHARS } from '@cardstack/runtime-common/automation-run-milestones';
 import { logRunPlatformLine } from '@cardstack/runtime-common/automation-run-log';
+import {
+  MAX_RUN_BATCHES,
+  MAX_RUN_JOURNAL_CHARS,
+  getRunJournal,
+  isRunJournalEntry,
+  runJournalChars,
+  saveRunJournal,
+  type RunBatchAnswers,
+  type RunJournalEntry,
+  type RunJournalRead,
+} from '@cardstack/runtime-common/automation-run-journal';
+import { dbAdapterQuerier } from '@cardstack/runtime-common/expression';
 
 const log = logger('ai-batches');
 
@@ -76,22 +84,26 @@ const log = logger('ai-batches');
 // still owns, whose identity's sessions haven't been revoked since the token
 // was minted. An interactive session is refused: someone waiting for an
 // answer gains nothing from a batch. A Preview's submit is refused too: a
-// Preview sends batched requests at the normal price (ADR 030 §1.1), and its
+// Preview sends its AI requests at the normal price (ADR 030 §1.1), and its
 // minimum balance counts its AI once on that basis. A submit also needs the
 // automation's payer to have turned on `batchedAI` when they switched it on
 // or last resumed it (the automation row's caps snapshot); a status read
-// doesn't, so a follow-up run can always read a batch that is already paid
-// for.
+// doesn't, so a run can always read a batch that is already paid for.
 //
 // A submit is refused when the realm server turns batch submits off
 // (`AI_BATCH_SUBMITS_ENABLED=false`, `aiBatchSubmitsEnabled`). A status read
-// or a follow-up's read never is, so a batch already submitted can always be
-// read.
+// or a journal read never is, so a batch already submitted can always be
+// read. A refused submit costs the run nothing: its tab sends the requests
+// at the normal price and the pass goes on.
 //
-// A submit records the batch's requests and the run milestone it starts,
-// for its follow-up (`handleAIBatchFollowUp`).
+// A submit ends a pass (ADR 030 §1.2): it carries the run's journal, which
+// the realm server keeps for the run's next pass, with each request of the
+// batch as an entry its answer will fill in (`handleRunJournal`), and it
+// records the batch's requests and the run milestone the pass was in.
 //
-// A run submits at most one batch, whichever attempt sends it.
+// A run submits at most `MAX_RUN_BATCHES` batches, whichever attempts send
+// them, and none while an earlier batch of it has had no pass read its
+// answers (ADR 030 §1.7).
 //
 // A batch counts each of its requests against the run's `resolveCalls` cap,
 // as a plain `resolve` counts its one. A batch that would pass the cap ends
@@ -109,11 +121,13 @@ const log = logger('ai-batches');
 
 interface SubmitBody {
   model?: unknown;
-  // How long the script waits for the results, in seconds.
+  // How long the run waits for the results at most, in seconds.
   deadlineSeconds?: unknown;
-  // The run milestone the batch starts, which its follow-up enters again.
+  // The run milestone the pass was in.
   milestone?: unknown;
   requests?: unknown;
+  // The run's journal (`RunJournalEntry[]`).
+  journal?: unknown;
 }
 
 interface BatchRequest {
@@ -163,16 +177,28 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       );
       return;
     }
-    // A run submits one batch, which gets one follow-up. The tab holds a
-    // script to one call; this holds a run to one batch across its attempts,
-    // so an attempt that takes over a run whose batch is already submitted
-    // can't submit, and pay for, a second.
-    if ((await listAIBatchesForRun(dbAdapter, run.id)).length > 0) {
+    // A run's batches are bounded across its attempts, so an attempt that
+    // takes over a pass whose batch is already submitted can't submit, and
+    // pay for, a second one of the same requests.
+    let earlier = await listAIBatchesForRun(dbAdapter, run.id);
+    if (earlier.length >= MAX_RUN_BATCHES) {
       await sendResponseForError(
         ctxt,
         409,
         'Conflict',
-        'This run has already submitted a batch, and a run submits one batch',
+        `This run has submitted ${earlier.length} batches, and a run submits at most ${MAX_RUN_BATCHES}`,
+      );
+      return;
+    }
+    let unanswered = earlier.find(
+      (batch) => !batch.resultsReadAt && !isLateAIBatch(batch),
+    );
+    if (unanswered) {
+      await sendResponseForError(
+        ctxt,
+        409,
+        'Conflict',
+        `This run has batch ${unanswered.batchId}, whose answers no pass has read yet, so it submits no other`,
       );
       return;
     }
@@ -191,7 +217,7 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
     if (!submit) {
       return;
     }
-    let { model, deadlineSeconds, milestone, requests } = submit;
+    let { model, deadlineSeconds, milestone, requests, journal } = submit;
 
     let modelsRealmURL = openRouterModelsRealmURL(virtualNetwork);
     if (!modelsRealmURL) {
@@ -261,6 +287,21 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
       runAIReservation: reservationId,
     };
 
+    // The journal is kept before the batch goes, so a batch that is sent
+    // always has the journal its run's next pass replays. A journal kept for
+    // a batch that isn't sent is replaced at the run's next submit, and
+    // dropped when the run ends.
+    try {
+      await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, journal);
+    } catch (error) {
+      await release();
+      log.error(`could not keep the journal of run ${run.id}`, error);
+      await sendResponseForSystemError(
+        ctxt,
+        "The run's journal could not be kept, so no batch was submitted",
+      );
+      return;
+    }
     let deadline = new Date(Date.now() + deadlineSeconds * 1000);
     let answer = await sendToOpenRouter(ctxt, dbAdapter, {
       url: OPENROUTER_BATCHES_URL,
@@ -423,27 +464,25 @@ export function handleAIBatchStatus(args: AIBatchHandlerArgs) {
   };
 }
 
-// A batch's follow-up reads its batch before its script runs (ADR 030 §1.3,
-// §1.5). Only the batch's own follow-up run reads it this way: a run whose
-// trigger is `batch` and whose slot is the batch's id. It answers an
-// `AIBatchFollowUpRead`:
+// A later pass of a run that waited on a batch reads the run's journal
+// before its script runs (ADR 030 §1.3, §1.6), with the run's token, which
+// names the run. It answers a `RunJournalRead`: the journal the run's last
+// batch carried, and, when the journal waits on that batch's answers, the
+// batch:
 //
 // - A batch OpenRouter reports completed, with its results, that isn't late:
 //   each request gets its result, by its `customId`, as OpenRouter's chat
-//   completion for it or the error it got.
+//   completion for it or the error it got, with its body, which the pass
+//   reads the result against, as `realm.resolve` reads its answer.
 // - Any other batch is late: it was still open, or failed, expired or was
 //   canceled, or OpenRouter no longer holds it (`410`, 30 days after submit),
 //   or it couldn't be read after a few tries, or an earlier read already fell
-//   back. A batch whose row says it completed, and that can't be read, is
+//   back. Each request carries its body, which the pass sends at the normal
+//   price, and the batch gives back the half of its reservation it held for
+//   that. A batch whose row says it completed, and that can't be read, is
 //   answered 503 instead: its results must be used, so the tab asks again,
-//   and holds the follow-up when none of its tries reads the batch.
-//
-// Each request also carries its body when the batch completed: the follow-up
-// reads each result against the request's output schema, as `realm.resolve`
-// reads its answer. The answer names the batch's milestone, and the
-// milestones the submitting run's script planned from it on, so the
-// follow-up carries on where the submitting run stopped.
-export function handleAIBatchFollowUp(args: AIBatchHandlerArgs) {
+//   and the run goes back to waiting when none of its tries reads the batch.
+export function handleRunJournal(args: AIBatchHandlerArgs) {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let { dbAdapter } = args;
     let caller = await batchCaller(ctxt, args);
@@ -451,25 +490,31 @@ export function handleAIBatchFollowUp(args: AIBatchHandlerArgs) {
       return;
     }
     let { run } = caller;
-    let batchId = String(ctxt.params.batchId ?? '');
-    let batch = batchId ? await getAIBatch(dbAdapter, batchId) : undefined;
-    // Another automation's batch reads as missing, so its existence isn't
-    // disclosed.
-    if (!batch || batch.automationId !== run.automationId) {
-      await sendResponseForNotFound(ctxt, `There is no batch ${batchId}`);
-      return;
-    }
-    if (run.trigger !== BATCH_RUN_TRIGGER || run.slot !== batch.batchId) {
-      await sendResponseForForbiddenRequest(
+    let journal = await getRunJournal(dbAdapter, run.id);
+    if (!journal) {
+      await sendResponseForNotFound(
         ctxt,
-        `Only the follow-up run of batch ${batch.batchId} reads it for its results`,
+        'This run has no journal: it never waited on a batch',
       );
       return;
     }
-    let [requests, read, submitting] = await Promise.all([
+    let waiting = journal.entries.some(
+      (entry) =>
+        entry.customId !== undefined &&
+        entry.value === undefined &&
+        entry.error === undefined,
+    );
+    let [batch] = waiting
+      ? (await listAIBatchesForRun(dbAdapter, run.id)).slice(-1)
+      : [];
+    if (!batch) {
+      let answer: RunJournalRead = { entries: journal.entries, batch: null };
+      sendJson(ctxt, 200, JSON.stringify(answer));
+      return;
+    }
+    let [requests, read] = await Promise.all([
       getAIBatchRequests(dbAdapter, batch.batchId),
       readBatchResults(dbAdapter, batch),
-      readRunMilestones(dbAdapter, batch.runId),
     ]);
     let current = (await getAIBatch(dbAdapter, batch.batchId)) ?? batch;
     if (
@@ -478,9 +523,9 @@ export function handleAIBatchFollowUp(args: AIBatchHandlerArgs) {
       !isLateAIBatch(current)
     ) {
       // The batch completed and OpenRouter still holds its results, which
-      // the follow-up must use (ADR 030 §1.5): the tab asks again, and holds
-      // the follow-up for the tick to start again when none of its tries
-      // reads the batch, rather than paying for its requests twice.
+      // the run must use (ADR 030 §1.5): the tab asks again, and the run
+      // goes back to waiting when none of its tries reads the batch, rather
+      // than paying for its requests twice.
       await sendResponseForError(
         ctxt,
         503,
@@ -493,58 +538,43 @@ export function handleAIBatchFollowUp(args: AIBatchHandlerArgs) {
     if (late) {
       // No later attempt switches to the batch's results once its requests
       // have gone at the normal price.
+      let firstFallback = !isLateAIBatch(current);
       await recordAIBatchFallback(dbAdapter, batch.batchId);
+      if (firstFallback) {
+        await shrinkAutomationRunAIReservation(
+          dbAdapter,
+          run.id,
+          batch.runAIReservation,
+          0.5,
+        );
+      }
     } else {
       // What the console reads a batch as completed from.
       await recordAIBatchResultsRead(dbAdapter, batch.batchId);
     }
-    let milestone = batch.milestone ?? DEFAULT_BATCH_MILESTONE;
-    let plan = submitting?.plan ?? [];
-    let from = plan.indexOf(milestone);
-    let answer: AIBatchFollowUpRead = {
-      id: batch.batchId,
-      deadline: batch.deadline,
-      milestone,
-      // The plan from the batch's milestone on, or, for a milestone the plan
-      // doesn't name, the batch's milestone and what the plan had ahead.
-      plan:
-        plan.length === 0
-          ? []
-          : from >= 0
-            ? plan.slice(from)
-            : [milestone, ...(submitting?.ahead ?? [])],
-      late,
-      state: read.state,
-      requests: followUpRequests(
-        batch,
-        requests,
-        late ? undefined : read.results,
-      ),
+    let answer: RunJournalRead = {
+      entries: journal.entries,
+      batch: {
+        id: batch.batchId,
+        late,
+        state: read.state,
+        requests: batchAnswers(batch, requests, late ? undefined : read.results),
+      },
     };
-    let count = answer.requests.length;
+    let count = answer.batch!.requests.length;
     await logRunPlatformLine(dbAdapter, run.id, {
       kind: 'trigger',
       level: late ? 'warn' : 'info',
       message: late
-        ? `Batch ${batch.batchId} has no results to give (${describeLate(read.state, current)}), so this run sends its ${count} AI request${count === 1 ? '' : 's'} at the normal price`
-        : `Batch ${batch.batchId} completed, and this run picks up its ${count} result${count === 1 ? '' : 's'}`,
-      data: {
-        trigger: BATCH_RUN_TRIGGER,
-        slot: batch.batchId,
-        late,
-        state: read.state,
-      },
+        ? `Batch ${batch.batchId} has no results to give (${describeLate(read.state, current)}), so the run sends its ${count} AI request${count === 1 ? '' : 's'} at the normal price`
+        : `Batch ${batch.batchId} completed, and the run picks up its ${count} result${count === 1 ? '' : 's'}`,
+      data: { batch: batch.batchId, late, state: read.state },
     });
     sendJson(ctxt, 200, JSON.stringify(answer));
   };
 }
 
-// The run milestone a batch whose submit named none started: the automation
-// surface's default (`DEFAULT_BATCH_MILESTONE` in host
-// `lib/realm-runner/research.ts`).
-const DEFAULT_BATCH_MILESTONE = 'batched AI';
-
-// How long the follow-up's read waits before each retry of a batch OpenRouter
+// How long the journal's read waits before each retry of a batch OpenRouter
 // couldn't answer for. A batch whose row says it completed is answered 503
 // when the read still fails; any other falls back to the normal price.
 const FOLLOW_UP_READ_RETRY_MS = [500, 2000];
@@ -584,7 +614,7 @@ async function readBatchOnce(
   });
   if (answer.kind !== 'answered') {
     log.warn(
-      `could not read batch ${batch.batchId} for its follow-up: ${answer.kind === 'no-key' ? 'no OpenRouter key for batches' : String((answer.error as Error)?.message ?? answer.error)}`,
+      `could not read batch ${batch.batchId} for its run: ${answer.kind === 'no-key' ? 'no OpenRouter key for batches' : String((answer.error as Error)?.message ?? answer.error)}`,
     );
     return {
       state: 'unread',
@@ -599,7 +629,7 @@ async function readBatchOnce(
     status >= 200 && status < 300 ? readOpenRouterBatch(json) : undefined;
   if (!read || read.id !== batch.batchId) {
     log.warn(
-      `could not read batch ${batch.batchId} for its follow-up: OpenRouter answered ${status}`,
+      `could not read batch ${batch.batchId} for its run: OpenRouter answered ${status}`,
     );
     return {
       state: 'unread',
@@ -617,16 +647,17 @@ async function readBatchOnce(
     : { state: read.status };
 }
 
-// Each of the batch's requests, in the order the script listed them, with its
-// result when `results` is given. A request whose body is no longer held, or
-// that the results don't answer, carries the error that says so.
-function followUpRequests(
+// Each of the batch's requests, by its `customId`, with its result when
+// `results` is given. A request whose body is no longer held, or that the
+// results don't answer, carries the error that says so.
+function batchAnswers(
   batch: AIBatch,
   requests: AIBatchRequest[] | undefined,
   results: unknown[] | undefined,
-): AIBatchFollowUpRead['requests'] {
+): RunBatchAnswers['requests'] {
   if (!requests) {
-    return Array.from({ length: batch.requestCount }, () => ({
+    return Array.from({ length: batch.requestCount }, (_, index) => ({
+      customId: String(index),
       error: `The platform no longer holds the requests of batch ${batch.batchId}, so this request has no answer`,
     }));
   }
@@ -639,14 +670,15 @@ function followUpRequests(
   }
   return requests.map(({ customId, body }) => {
     if (!results) {
-      return { body };
+      return { customId, body };
     }
     let result = byId.get(customId);
     if (!result) {
-      return { body, error: 'The batch has no answer for this request' };
+      return { customId, body, error: 'The batch has no answer for this request' };
     }
     if (result.error) {
       return {
+        customId,
         body,
         error: `OpenRouter failed this request in the batch: ${String(result.error.message ?? JSON.stringify(result.error))}`,
       };
@@ -655,14 +687,15 @@ function followUpRequests(
     let answer = result.response?.body;
     if (typeof status === 'number' && (status < 200 || status >= 300)) {
       return {
+        customId,
         body,
         error: `OpenRouter answered this request in the batch with ${status}${answer?.error?.message ? `: ${answer.error.message}` : ''}`,
       };
     }
     if (answer === undefined || answer === null) {
-      return { body, error: 'The batch answered this request with no body' };
+      return { customId, body, error: 'The batch answered this request with no body' };
     }
-    return { body, answer };
+    return { customId, body, answer };
   });
 }
 
@@ -845,6 +878,7 @@ async function readSubmit(ctxt: Koa.Context): Promise<
       deadlineSeconds: number;
       milestone: string | undefined;
       requests: BatchRequest[];
+      journal: RunJournalEntry[];
     }
   | undefined
 > {
@@ -860,7 +894,21 @@ async function readSubmit(ctxt: Koa.Context): Promise<
     await sendResponseForBadRequest(ctxt, 'Request body must be a JSON object');
     return undefined;
   }
-  let { model, deadlineSeconds, milestone, requests } = submit;
+  let { model, deadlineSeconds, milestone, requests, journal } = submit;
+  if (!Array.isArray(journal) || !journal.every(isRunJournalEntry)) {
+    await sendResponseForBadRequest(
+      ctxt,
+      "A batch must carry the run's journal, a list of entries each with a method and its arguments",
+    );
+    return undefined;
+  }
+  if (runJournalChars(journal) > MAX_RUN_JOURNAL_CHARS) {
+    await sendResponseForUnprocessableEntity(
+      ctxt,
+      `The run's journal holds more than ${MAX_RUN_JOURNAL_CHARS} characters`,
+    );
+    return undefined;
+  }
   if (typeof model !== 'string' || model.length === 0) {
     await sendResponseForBadRequest(ctxt, 'A batch must name its model');
     return undefined;
@@ -935,11 +983,32 @@ async function readSubmit(ctxt: Koa.Context): Promise<
     // to that model.
     read.push({ customId, body: { ...requestBody, model } });
   }
+  // Each request of the batch is an entry of the journal its answer will
+  // fill in, and the journal waits on no other.
+  let waitingIds = journal
+    .filter(
+      (entry) =>
+        entry.customId !== undefined &&
+        entry.value === undefined &&
+        entry.error === undefined,
+    )
+    .map((entry) => entry.customId!);
+  if (
+    waitingIds.length !== read.length ||
+    !read.every(({ customId }) => waitingIds.includes(customId))
+  ) {
+    await sendResponseForBadRequest(
+      ctxt,
+      "The run's journal must wait on each request of the batch, by its customId, and on no other",
+    );
+    return undefined;
+  }
   return {
     model,
     deadlineSeconds,
     milestone: typeof milestone === 'string' ? milestone.trim() : undefined,
     requests: read,
+    journal,
   };
 }
 

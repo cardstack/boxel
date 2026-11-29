@@ -6,8 +6,11 @@
 // and a commit) can't both win.
 //
 //   pending ──start──▶ running ──finish──▶ complete | error
-//      │                  │  └──abandon──▶ complete | error
-//      └─────cancel───────┴──▶ canceled   (only before the commit is claimed)
+//      ▲                  │  └──abandon──▶ complete | error
+//      │                  └──wait──▶ waiting      (a pass ended on a batch)
+//      └──────next pass─────────────────┘
+//   pending, running, waiting ──cancel──▶ canceled (only before the commit
+//                                                    is claimed)
 //
 // A queue attempt takes a run with `startAutomationRunAttempt`, which makes
 // it the run's owner. An attempt is the queue's reservation id, which grows
@@ -20,23 +23,23 @@
 // takes a run whose commit was already claimed learns that from the start
 // and finishes the run without running the script again.
 //
-// A pause, or a wait for a key approval, holds a batch's follow-up rather
-// than dropping it, and so does the follow-up's admission when it refuses
-// for one of those (`holdAutomationFollowUpRuns`): a pending run with no job,
-// until its automation is active again and the follow-up is enqueued once
-// more (`ai-batch-follow-ups.ts`, ADR 030 §1.5). A follow-up that had already
-// used something when it was held ends as canceled, billed to whom it acted
-// as for what it used, and a new pending run takes the batch's slot in its
-// place (`replaceHeldFollowUp`). A follow-up refused while its script runs
-// (a key approval it needs, or its payer losing write access or sessions) is
-// still ended, not held: see `docs/adr/remediation/030.md`.
+// A run whose pass ends on a batch of AI requests waits (ADR 030 §1.2,
+// `waitAutomationRun`): it holds no credits and no time limit runs, and the
+// files its pass staged are kept as its base (`overlay_base_attempt`), which
+// the next pass's attempt starts from. The tick makes it pending again once
+// its batch is answered or its deadline passes, and enqueues its job
+// (`ai-batch-waits.ts`). A pause, or a wait for a key approval, holds a run
+// that has waited rather than dropping it, and so does its admission when it
+// refuses for one of those (`holdWaitedAutomationRuns`,
+// `returnAutomationRunToWaiting`): the run goes back to waiting with the
+// base its last batch left, until its automation is active again (ADR 030
+// §1.5). A run that has waited and is refused while its script runs (a key
+// approval it needs, or its payer losing write access or sessions) is still
+// ended, not held: see `docs/adr/remediation/030.md`.
 
 import { v4 as uuidv4 } from '@lukeed/uuid';
 
-import {
-  BATCH_RUN_TRIGGER,
-  MANUAL_RUN_TRIGGER,
-} from './automation-declaration.ts';
+import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
 import { logRunPlatformLine } from './automation-run-log.ts';
 import {
   clearRunMilestones,
@@ -48,7 +51,7 @@ import {
   msBetween,
 } from './automation-run-telemetry.ts';
 import type { AutomationOperationDeclaration } from './automation-declaration.ts';
-import { heldFollowUpSlot } from './automation-run-command.ts';
+import type { AutomationJobInput } from './automation-run-command.ts';
 import type { AutomationVersionKey } from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
 import { isDirectWriter } from './db-queries/realm-permission-queries.ts';
@@ -69,6 +72,9 @@ import type { VirtualNetwork } from './virtual-network.ts';
 export type AutomationRunState =
   | 'pending'
   | 'running'
+  // A pass ended on a batch of AI requests, and the run waits for its next
+  // pass (ADR 030 §1.2).
+  | 'waiting'
   | 'complete'
   | 'error'
   | 'canceled';
@@ -143,7 +149,14 @@ export interface AutomationRun extends AutomationRunCounts {
   // When that hold stopped counting (`releaseAutomationRunCreditHold`).
   creditHoldReleasedAt: string | null;
   createdAt: string;
+  // When the run's first pass started.
   startedAt: string | null;
+  // When the run's current pass started, which its time limit counts from.
+  // Null while the run waits for its next pass.
+  passStartedAt: string | null;
+  // For a run that has waited on a batch: the attempt whose staged files
+  // are the base every later pass starts from (ADR 030 §1.2).
+  overlayBaseAttempt: number | null;
   // When the attempt that owns the run admitted it (see
   // `automation-admission.ts`). Each attempt admits the run again before it
   // runs the script, so this is the latest admission; an attempt that takes
@@ -309,29 +322,6 @@ export async function listAutomationRuns(
   };
 }
 
-// The page of `listAutomationRuns`, `limit` runs a page, that lists the
-// automation's run `runId`, counting from 1; undefined when the automation
-// has no such run.
-export async function pageOfAutomationRun(
-  querier: Querier,
-  automationId: RealmResourceIdentifier,
-  runId: string,
-  limit: number,
-): Promise<number | undefined> {
-  if (!isAutomationRunId(runId)) {
-    return undefined;
-  }
-  let [row] = (await querier([
-    'SELECT (SELECT count(*) FROM automation_runs n WHERE n.automation_id = r.automation_id',
-    'AND (n.created_at, n.id) > (r.created_at, r.id)) AS newer',
-    'FROM automation_runs r WHERE r.id =',
-    param(runId),
-    'AND r.automation_id =',
-    param(automationId),
-  ] as Expression)) as { newer: PgPrimitive }[];
-  return row ? Math.floor(Number(row.newer) / limit) + 1 : undefined;
-}
-
 // An automation's runs waiting for their first attempt or running, oldest
 // first by when they were made: the runs the automation's queue holds, which
 // it runs one at a time.
@@ -406,8 +396,15 @@ export async function startAutomationRunAttempt(
   // reading them to send its batch. An attempt that takes the run from
   // another also clears the run's admission, the version it was admitted
   // at, and its milestones, since it reads the automation and admits the run
-  // again, and the script runs again from its start and reports them afresh. The run's row is locked first, the order `appendRunLog` takes the
-  // locks in.
+  // again, and the script runs again from its start and reports them
+  // afresh. The run's row is locked first, the order `appendRunLog` takes
+  // the locks in.
+  //
+  // A run that has waited on a batch starts each pass from the files its
+  // last batch left (`overlay_base_attempt`): the attempt gets a copy of
+  // them, and the base stays as it is for any attempt that takes the pass
+  // over. Its milestones stay too, since a later pass replays its journal
+  // and records only what it does past it (ADR 030 §1.6).
   let row = await dbAdapter.withTransaction(async (txQuery) => {
     let [owner] = await txQuery([
       'SELECT attempt FROM automation_runs WHERE id =',
@@ -417,21 +414,39 @@ export async function startAutomationRunAttempt(
     let [started] = await txQuery([
       "UPDATE automation_runs SET state = 'running', attempt =",
       param(attempt),
-      ', started_at = COALESCE(started_at, now()) WHERE id =',
+      ', started_at = COALESCE(started_at, now()), pass_started_at = COALESCE(pass_started_at, now()) WHERE id =',
       param(id),
       "AND state IN ('pending', 'running') AND (attempt IS NULL OR attempt <=",
       param(attempt),
       ') RETURNING *',
     ]);
     if (started && started.commit_started_at == null) {
+      let base =
+        started.overlay_base_attempt == null
+          ? null
+          : Number(started.overlay_base_attempt);
       await txQuery([
         'DELETE FROM run_overlay_files WHERE run_id =',
         param(id),
         'AND attempt <>',
         param(attempt),
+        ...(base !== null ? ['AND attempt <>', param(base)] : []),
       ]);
+      if (base !== null && base !== attempt) {
+        await txQuery([
+          'INSERT INTO run_overlay_files (run_id, attempt, path, content, size) SELECT run_id,',
+          param(attempt),
+          ', path, content, size FROM run_overlay_files WHERE run_id =',
+          param(id),
+          'AND attempt =',
+          param(base),
+          'ON CONFLICT (run_id, attempt, path) DO NOTHING',
+        ]);
+      }
       if (owner?.attempt != null && Number(owner.attempt) !== attempt) {
-        await clearRunMilestones(txQuery, id);
+        if (base === null) {
+          await clearRunMilestones(txQuery, id);
+        }
         if (started.admitted_at != null || started.version_key != null) {
           let [readmitting] = await txQuery([
             'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_operations = NULL WHERE id =',
@@ -845,7 +860,8 @@ export async function abandonAutomationRun(
   return run;
 }
 
-// Cancels a pending or running run, for `canceledBy`. A run whose commit was
+// Cancels a pending, running or waiting run, for `canceledBy`. A waiting
+// run's batch stays billed (ADR 030 §1.4). A run whose commit was
 // claimed can't be canceled, since its writes may already be landing. The
 // cancel discards the run's overlay, so nothing it staged lands; the realm
 // server refuses the run's next call, and its tab stops the script once the
@@ -877,7 +893,7 @@ export async function cancelAutomationRunIn(
     param(canceledBy),
     'WHERE id =',
     param(id),
-    "AND state IN ('pending', 'running') AND commit_started_at IS NULL RETURNING *",
+    "AND state IN ('pending', 'running', 'waiting') AND commit_started_at IS NULL RETURNING *",
   ]);
   if (!row) {
     return undefined;
@@ -892,14 +908,15 @@ export async function cancelAutomationRunIn(
 // canceled as `cancelAutomationRun` cancels it: its overlay is discarded, the
 // realm server refuses its next call and its tab stops the script. A running
 // run whose commit was claimed is left to finish, since its writes may
-// already be landing. A person's pause or remove names them in
+// already be landing. A waiting run is canceled with the rest, its batch
+// still billed (ADR 030 §1.5). A person's pause or remove names them in
 // `canceled_by`, and a person's pause also records its reason (`requested`)
 // in `error_reason`, so the run reads as canceled by that pause. A pause no
 // person asked for names no one, and records its reason (such as
-// `caps-raised`) in `error_reason`. With `pendingOnly`, a
-// running run is left to finish and only pending runs are canceled. With
-// `keepFollowUps`, a batch's follow-up is left for the caller to hold
-// (`holdAutomationFollowUpRuns`) rather than canceled. The caller writes each
+// `caps-raised`) in `error_reason`. With `pendingOnly`, a running run is left
+// to finish and only pending runs are canceled. With `keepWaited`, a run
+// that has waited on a batch, waiting or not, is left for the caller to hold
+// (`holdWaitedAutomationRuns`) rather than canceled. The caller writes each
 // canceled run's last log line with `logAutomationRunEnded` once its
 // transaction commits.
 export async function cancelUnfinishedAutomationRuns(
@@ -910,8 +927,8 @@ export async function cancelUnfinishedAutomationRuns(
     | { canceledBy?: undefined; reason: string },
   {
     pendingOnly = false,
-    keepFollowUps = false,
-  }: { pendingOnly?: boolean; keepFollowUps?: boolean } = {},
+    keepWaited = false,
+  }: { pendingOnly?: boolean; keepWaited?: boolean } = {},
 ): Promise<AutomationRun[]> {
   let rows = await querier([
     "UPDATE automation_runs SET state = 'canceled', finished_at = now(), canceled_by =",
@@ -922,8 +939,8 @@ export async function cancelUnfinishedAutomationRuns(
     param(automationId),
     pendingOnly
       ? "AND state = 'pending'"
-      : "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL))",
-    ...(keepFollowUps ? ['AND trigger <>', param(BATCH_RUN_TRIGGER)] : []),
+      : "AND (state IN ('pending', 'waiting') OR (state = 'running' AND commit_started_at IS NULL))",
+    ...(keepWaited ? ['AND overlay_base_attempt IS NULL'] : []),
     'RETURNING *',
   ]);
   await discardOverlays(
@@ -933,180 +950,136 @@ export async function cancelUnfinishedAutomationRuns(
   return rows.map(runFromRow);
 }
 
-// Holds the automation's batch follow-ups that haven't ended, as a pause or a
-// wait for a key approval does, inside the caller's transaction (ADR 030
-// §1.5). A pending follow-up stays pending; a job of it that starts while the
-// automation is paused or waiting holds it again at admission
-// (`holdAutomationFollowUpRun`). A running one, or a pending one an earlier
-// attempt used something for, is replaced (`replaceHeldFollowUp`): it ends
-// as canceled with `follow-up-held`, its overlay discarded, so the realm
-// server refuses its next call, its tab stops the script, and the attempt
-// that ran it charges what it used to whom it acted as, as for any canceled
-// run; a new pending run of the same batch takes its place. One whose commit
-// was claimed is left to finish, since its writes may already be landing.
-// With `runId`, only that run is held; with `pendingOnly`, a running
-// follow-up is left to finish.
-//
-// A held run starts afresh when it is enqueued again: no start, so its time
-// limit counts from the next attempt's; no admission or version, which that
-// attempt records again; and no credit hold, which that attempt's admission
-// takes again, so a held run holds nothing against its identity's balance
-// while it waits. Its batch records the hold (`follow_up_held_at`), which is
-// what starts the run again once its automation is active. Returns the held
-// runs, and the runs that ended in their place, which the caller logs and
-// reports once its transaction commits.
-export async function holdAutomationFollowUpRuns(
+// Holds the automation's runs that have waited on a batch and haven't ended,
+// as a pause or a wait for a key approval does, inside the caller's
+// transaction (ADR 030 §1.5): each pending or running one goes back to
+// waiting (`WAITING_RUN`), its pass's staged files discarded and its base
+// kept, so the realm server refuses its pass's next call and its tab stops
+// the script. A waiting one stays as it is. One whose commit was claimed is
+// left to finish, since its writes may already be landing. With `runId`,
+// only that run is held; with `pendingOnly`, a running one is left to
+// finish. Returns the runs it put back to waiting, which the caller logs and
+// reports once its transaction commits; the tick starts each again once its
+// automation is active.
+export async function holdWaitedAutomationRuns(
   querier: Querier,
   automationId: RealmResourceIdentifier,
   {
     runId,
     pendingOnly = false,
   }: { runId?: string; pendingOnly?: boolean } = {},
-): Promise<{ held: AutomationRun[]; ended: AutomationRun[] }> {
+): Promise<AutomationRun[]> {
   let rows = await querier([
-    'SELECT * FROM automation_runs WHERE automation_id =',
+    'UPDATE automation_runs SET',
+    ...WAITING_RUN,
+    'WHERE automation_id =',
     param(automationId),
-    'AND trigger =',
-    param(BATCH_RUN_TRIGGER),
+    'AND overlay_base_attempt IS NOT NULL',
     pendingOnly
       ? "AND state = 'pending'"
       : "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL))",
     ...(runId ? ['AND id =', param(runId)] : []),
-    'ORDER BY id FOR UPDATE',
+    'RETURNING *',
   ]);
-  let held: AutomationRun[] = [];
-  let ended: AutomationRun[] = [];
-  for (let row of rows) {
-    let run = runFromRow(row);
-    if (run.state === 'pending' && !usedSomething(run)) {
-      let [reset] = await querier([
-        'UPDATE automation_runs SET',
-        ...HELD_RUN,
-        'WHERE id =',
-        param(run.id),
-        'RETURNING *',
-      ]);
-      run = runFromRow(reset);
-      await markFollowUpHeld(querier, run);
-      held.push(run);
-    } else {
-      let replaced = await replaceHeldFollowUp(querier, run);
-      ended.push(replaced.ended);
-      held.push(replaced.held);
-    }
+  let held = rows.map(runFromRow);
+  for (let run of held) {
+    await dropPassFiles(querier, run);
   }
-  return { held, ended };
+  return held;
 }
 
-// Holds a batch's follow-up that `attempt` owns, once its admission found the
-// automation paused or waiting for a key approval, or found that a resume
-// made someone else its identity, as `holdAutomationFollowUpRuns` holds one.
-// Refused unless the run is running and `attempt` owns it. Answers the held
-// run, and the run that ended in its place when an earlier attempt had used
-// something for it.
-export async function holdAutomationFollowUpRun(
+// Puts a run that has waited on a batch back to waiting, once the admission
+// of `attempt`, which owns it, found its automation paused or waiting for a
+// key approval (ADR 030 §1.5), or once the pass's tab couldn't read the
+// answers of a batch that completed. Refused unless the run is running and
+// `attempt` owns it.
+export async function returnAutomationRunToWaiting(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
-): Promise<{ held: AutomationRun; ended?: AutomationRun } | undefined> {
+): Promise<AutomationRun | undefined> {
   return await dbAdapter.withTransaction(async (txQuery) => {
     let [row] = await txQuery([
-      'SELECT * FROM automation_runs WHERE id =',
+      'UPDATE automation_runs SET',
+      ...WAITING_RUN,
+      'WHERE id =',
       param(id),
-      "AND state = 'running' AND commit_started_at IS NULL AND attempt =",
+      "AND state = 'running' AND commit_started_at IS NULL AND overlay_base_attempt IS NOT NULL AND attempt =",
       param(attempt),
-      'AND trigger =',
-      param(BATCH_RUN_TRIGGER),
-      'FOR UPDATE',
+      'RETURNING *',
     ]);
     if (!row) {
       return undefined;
     }
     let run = runFromRow(row);
-    if (usedSomething(run)) {
-      return await replaceHeldFollowUp(txQuery, run);
-    }
-    let [reset] = await txQuery([
+    await dropPassFiles(txQuery, run);
+    return run;
+  });
+}
+
+// Ends `attempt`'s pass on the batch it sent (ADR 030 §1.2): the run waits,
+// with nothing owning it, holding no credits and with no time limit running,
+// and the files the pass staged become the base its next pass starts from,
+// in place of any earlier base. `jobInput` is what the next pass's job
+// carries, kept with the run's journal, which the batch's submit saved.
+// Refused unless the run is running, `attempt` owns it and its commit isn't
+// claimed.
+export async function waitAutomationRun(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+  jobInput: AutomationJobInput,
+): Promise<AutomationRun | undefined> {
+  return await dbAdapter.withTransaction(async (txQuery) => {
+    let [row] = await txQuery([
       'UPDATE automation_runs SET',
-      ...HELD_RUN,
+      ...WAITING_RUN,
+      ', overlay_base_attempt =',
+      param(attempt),
       'WHERE id =',
       param(id),
+      "AND state = 'running' AND commit_started_at IS NULL AND attempt =",
+      param(attempt),
       'RETURNING *',
     ]);
-    let held = runFromRow(reset);
-    await discardOverlays(txQuery, [held.id]);
-    await markFollowUpHeld(txQuery, held);
-    return { held };
+    if (!row) {
+      return undefined;
+    }
+    await txQuery([
+      'DELETE FROM run_overlay_files WHERE run_id =',
+      param(id),
+      'AND attempt <>',
+      param(attempt),
+    ]);
+    await txQuery([
+      'UPDATE automation_run_journals SET job_input =',
+      param(JSON.stringify(jobInput)),
+      '::jsonb WHERE run_id =',
+      param(id),
+    ]);
+    return runFromRow(row);
   });
 }
 
-// The error reason of a follow-up a hold ended so a new run could take its
-// place.
-export const FOLLOW_UP_HELD_REASON = 'follow-up-held';
-
-// Ends a follow-up that is being held as canceled (`follow-up-held`), and
-// makes a new pending run of the same batch in its place, which the batch
-// then names. The ended run keeps what it used, so it is charged to the
-// identity it acted as, never to whoever a resume makes the follow-up's
-// identity later: the attempt that ran it charges it once it is done, and a
-// retry of that attempt's job does if the attempt stopped first. Its slot
-// gains a suffix naming it (`heldFollowUpSlot`), which frees the batch's slot
-// for the new run, the follow-up's slot always being its batch's id; its
-// job's dedupe key still matches it.
-async function replaceHeldFollowUp(
-  querier: Querier,
-  run: AutomationRun,
-): Promise<{ held: AutomationRun; ended: AutomationRun }> {
-  let [endedRow] = await querier([
-    "UPDATE automation_runs SET state = 'canceled', finished_at = now(), error_reason =",
-    param(FOLLOW_UP_HELD_REASON),
-    ', slot =',
-    param(heldFollowUpSlot(run.slot, run.id)),
-    'WHERE id =',
-    param(run.id),
-    'RETURNING *',
-  ]);
-  await discardOverlays(querier, [run.id]);
-  let { run: held } = await insertOrFindAutomationRun(querier, {
-    automationId: run.automationId,
-    realm: run.realm,
-    trigger: BATCH_RUN_TRIGGER,
-    slot: run.slot,
-    actsAs: run.actsAs,
-  });
-  await querier([
-    'UPDATE ai_batches SET follow_up_run_id =',
-    param(held.id),
-    '::uuid WHERE batch_id =',
-    param(run.slot),
-    'AND automation_id =',
-    param(run.automationId),
-  ]);
-  await markFollowUpHeld(querier, held);
-  return { held, ended: runFromRow(endedRow) };
-}
-
-// Whether an attempt used anything for the run that it is charged for.
-function usedSomething(run: AutomationRun): boolean {
-  return run.prerenderTabMs > 0 || run.callApiResponseBytes > 0;
-}
-
-// The columns of a held follow-up: pending again, with nothing an attempt
-// recorded for it but the attempt itself, which keeps an attempt that ran it
-// from taking it again.
-const HELD_RUN: Expression = [
-  "state = 'pending', started_at = NULL, admitted_at = NULL,",
+// The columns of a run that waits: no pass going, so no time limit running;
+// no admission or version, which its next pass's attempt records again; and
+// no credit hold, which that attempt's admission takes again, so a waiting
+// run holds nothing against its identity's balance. The attempt stays, which
+// keeps an attempt that ran it from taking it again.
+const WAITING_RUN: Expression = [
+  "state = 'waiting', pass_started_at = NULL, admitted_at = NULL,",
   'version_key = NULL, version_call_api_calls = NULL, version_operations = NULL,',
   'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
 ];
 
-// Records on the follow-up's batch (its slot) that a hold is waiting on it.
-async function markFollowUpHeld(querier: Querier, run: AutomationRun) {
+// Drops the files the run's pass staged, keeping its base.
+async function dropPassFiles(querier: Querier, run: AutomationRun) {
   await querier([
-    'UPDATE ai_batches SET follow_up_held_at = COALESCE(follow_up_held_at, now()) WHERE batch_id =',
-    param(run.slot),
-    'AND automation_id =',
-    param(run.automationId),
+    'DELETE FROM run_overlay_files WHERE run_id =',
+    param(run.id),
+    ...(run.overlayBaseAttempt !== null
+      ? ['AND attempt <>', param(run.overlayBaseAttempt)]
+      : []),
   ]);
 }
 
@@ -1428,6 +1401,48 @@ export async function settleAutomationRunAICredits(
   return rows.length > 0;
 }
 
+// Gives back part of the reservation `reservationId` holds, keeping
+// `keep` (0 to 1) of it, in any state. A batch reserves twice its requests'
+// worst case at the normal price on its run's AI spending cap, once for the
+// batch and once for sending the same requests at the normal price when it
+// misses its deadline (ADR 030 §1.4). When a later pass of the run sends
+// them, the requests reserve on the same cap, so the batch gives back the
+// half it held for them. Returns false when the reservation is gone, as one
+// the settle job already settled is.
+export async function shrinkAutomationRunAIReservation(
+  dbAdapter: DBAdapter,
+  id: string,
+  reservationId: string,
+  keep: number,
+): Promise<boolean> {
+  if (!Number.isFinite(keep) || keep < 0 || keep > 1) {
+    throw new Error(`a reservation keeps 0 to 1 of itself, not ${keep}`);
+  }
+  let held = [
+    'CAST(ai_reservations ->> CAST(',
+    param(reservationId),
+    'AS text) AS numeric)',
+  ];
+  let rows = await query(dbAdapter, [
+    'UPDATE automation_runs SET ai_credits_reserved = ai_credits_reserved - (',
+    ...held,
+    '* (1 - CAST(',
+    param(keep),
+    'AS numeric))), ai_reservations = jsonb_set(ai_reservations, ARRAY[CAST(',
+    param(reservationId),
+    'AS text)], to_jsonb(',
+    ...held,
+    '* CAST(',
+    param(keep),
+    'AS numeric))) WHERE id =',
+    param(id),
+    'AND jsonb_exists(ai_reservations, CAST(',
+    param(reservationId),
+    'AS text)) RETURNING id',
+  ]);
+  return rows.length > 0;
+}
+
 function assertCredits(action: string, credits: number) {
   if (!Number.isFinite(credits) || credits < 0) {
     throw new Error(
@@ -1493,12 +1508,17 @@ async function endRun(
   });
 }
 
-// Deletes what the runs staged, as a statement of its own after the update
-// that ended them (see `endRun`).
+// Deletes what the runs staged, and the journals of runs that waited on a
+// batch, as statements of their own after the update that ended them (see
+// `endRun`).
 async function discardOverlays(querier: Querier, runIds: string[]) {
   for (let runId of runIds) {
     await querier([
       'DELETE FROM run_overlay_files WHERE run_id =',
+      param(runId),
+    ]);
+    await querier([
+      'DELETE FROM automation_run_journals WHERE run_id =',
       param(runId),
     ]);
   }
@@ -1621,6 +1641,9 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     creditHoldReleasedAt: iso(row.credit_hold_released_at),
     createdAt: iso(row.created_at)!,
     startedAt: iso(row.started_at),
+    passStartedAt: iso(row.pass_started_at),
+    overlayBaseAttempt:
+      row.overlay_base_attempt == null ? null : Number(row.overlay_base_attempt),
     admittedAt: iso(row.admitted_at),
     commitStartedAt: iso(row.commit_started_at),
     committedAt: iso(row.committed_at),
