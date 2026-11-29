@@ -3362,7 +3362,7 @@ module('Acceptance | automation view', function (hooks) {
           );
           assert.true(
             batchText('digest').includes(
-              'Boxel holds the run while the automation waits for key approval. The run goes on once every key is approved.',
+              'Boxel holds the run while the automation waits for key approval. The run goes on once each key owner approves the automation.',
             ),
           );
 
@@ -4942,7 +4942,7 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-confirm-open-batches]')
         .includesText('The automation is waiting on batched AI requests')
         .includesText(
-          'The automation sent 2 batches of batched AI requests that haven’t come back. The pause holds each run waiting on a batch until a realm administrator resumes the automation, and Boxel still charges for the batched AI requests already sent.',
+          'The automation sent 2 batches of batched AI requests that haven’t come back. The pause holds each run waiting on a batch until a realm administrator resumes the automation, and Boxel still charges for the batched AI requests the automation already sent.',
         );
     });
 
@@ -4958,7 +4958,7 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-confirm-open-batches]')
         .includesText('The automation is waiting on batched AI requests')
         .includesText(
-          'The automation sent 1 batch of batched AI requests that haven’t come back. Turning off cancels each run waiting on a batch, and Boxel still charges for the batched AI requests already sent.',
+          'The automation sent 1 batch of batched AI requests that haven’t come back. Turning off cancels each run waiting on a batch, and Boxel still charges for the batched AI requests the automation already sent.',
         );
       await confirm('turn-off');
       assert.strictEqual(posted[0].route, '_automation-remove');
@@ -5218,7 +5218,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-confirm-canceled-runs]')
         .hasText(
-          'A run the pause stopped partway saved nothing, and Boxel doesn’t start that run again. Triggers that fired while the automation was paused don’t run either.',
+          'A run the pause canceled partway saved nothing, and Boxel doesn’t start that run again. Triggers that fired while the automation was paused don’t run either.',
         );
     });
 
@@ -5411,7 +5411,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-confirm-new-payer]')
         .includesText(
-          'Boxel charges every later run, and the rest of each run the pause held, to your credits',
+          'Boxel charges every later run, and each run the pause held, to your credits',
         );
     });
 
