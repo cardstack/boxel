@@ -108,7 +108,10 @@ export interface HeldCall {
 }
 
 // The answers to held calls, by the call's id.
-export type HeldCallAnswers = Map<number, { value: unknown } | { error: string }>;
+export type HeldCallAnswers = Map<
+  number,
+  { value: unknown } | { error: string }
+>;
 
 // How one pass of an automation run replays what its earlier passes did, and
 // holds its AI requests for a batch (ADR 030 §1.6, §1.2):
@@ -228,7 +231,10 @@ export default function runRealmCode(
       !!journal && !pastJournal && journal.untakenEntries > 0;
     let held = new Map<number, HeldCall>();
     let stuck = false;
-    let answerHeld = (id: number, outcome: { value: unknown } | { error: string }) => {
+    let answerHeld = (
+      id: number,
+      outcome: { value: unknown } | { error: string },
+    ) => {
       let call = held.get(id);
       if (!call) {
         return;
@@ -294,7 +300,10 @@ export default function runRealmCode(
         let argsJSON = journaled ? JSON.stringify(args) : '';
         if (journaled) {
           let entry = journal!.take(method, argsJSON);
-          if (entry && (entry.value !== undefined || entry.error !== undefined)) {
+          if (
+            entry &&
+            (entry.value !== undefined || entry.error !== undefined)
+          ) {
             answer({
               type: 'callResult',
               id,

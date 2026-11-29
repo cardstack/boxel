@@ -24,9 +24,13 @@ export type { RunJournalEntry };
 
 // Calls the journal leaves out: the tab answers them itself without sending
 // anything. One-way progress and console calls never reach it.
-export const UNJOURNALED_METHODS: ReadonlySet<RealmRunnerCallMethod> = new Set<
-  RealmRunnerCallMethod
->(['transform', 'activity', 'plan', 'cards.update']);
+export const UNJOURNALED_METHODS: ReadonlySet<RealmRunnerCallMethod> =
+  new Set<RealmRunnerCallMethod>([
+    'transform',
+    'activity',
+    'plan',
+    'cards.update',
+  ]);
 
 export function journalKey(method: string, args: string): string {
   return `${method}\n${args}`;
@@ -57,7 +61,10 @@ export class RunJournal {
   }
 
   // The next untaken answer to a call alike, which no later call alike gets.
-  take(method: RealmRunnerCallMethod, args: string): RunJournalEntry | undefined {
+  take(
+    method: RealmRunnerCallMethod,
+    args: string,
+  ): RunJournalEntry | undefined {
     let key = journalKey(method, args);
     let list = this.untaken.get(key);
     let entry = list?.shift();

@@ -5,11 +5,11 @@
 // run starts, reaches a milestone and ends, and never carries log text, so it
 // is the cue to start following and to read at once (`wake`). Between events
 // the follower asks for the lines past the last page every `intervalMs` while
-// the run is pending or running, and reads on at once while a page says the
-// log holds more. The realm server writes the run's `finish` line just after
-// the run's row ends, so once a page finds the run ended with nothing more to
-// read, the follower reads once more an interval later, and then stops. A
-// finished run's log is read the same way.
+// the run is pending, running or waiting on a batch, and reads on at once
+// while a page says the log holds more. The realm server writes the run's
+// `finish` line just after the run's row ends, so once a page finds the run
+// ended with nothing more to read, the follower reads once more an interval
+// later, and then stops. A finished run's log is read the same way.
 
 import {
   AUTOMATION_ROUTE_REALM_PARAM,
@@ -196,7 +196,12 @@ export function followAutomationRunLog({
       if (page.more) {
         continue;
       }
-      let ended = page.state !== 'pending' && page.state !== 'running';
+      // A run waiting on a batch hasn't ended: its log goes on once the run
+      // does (ADR 030 §1.2).
+      let ended =
+        page.state !== 'pending' &&
+        page.state !== 'running' &&
+        page.state !== 'waiting';
       if (ended) {
         endedReads++;
         if (endedReads > 1) {

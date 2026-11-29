@@ -12,6 +12,7 @@ import {
   recordAIBatchResultsRead,
   reserveAutomationRunAICredits,
   shrinkAutomationRunAIReservation,
+  giveBackAIBatchRequestCalls,
   isSessionRevoked,
   logger,
   recordAIBatch,
@@ -547,6 +548,11 @@ export function handleRunJournal(args: AIBatchHandlerArgs) {
           batch.runAIReservation,
           0.5,
         );
+        await giveBackAIBatchRequestCalls(
+          dbAdapter,
+          run.id,
+          batch.requestCount,
+        );
       }
     } else {
       // What the console reads a batch as completed from.
@@ -558,7 +564,11 @@ export function handleRunJournal(args: AIBatchHandlerArgs) {
         id: batch.batchId,
         late,
         state: read.state,
-        requests: batchAnswers(batch, requests, late ? undefined : read.results),
+        requests: batchAnswers(
+          batch,
+          requests,
+          late ? undefined : read.results,
+        ),
       },
     };
     let count = answer.batch!.requests.length;
@@ -674,7 +684,11 @@ function batchAnswers(
     }
     let result = byId.get(customId);
     if (!result) {
-      return { customId, body, error: 'The batch has no answer for this request' };
+      return {
+        customId,
+        body,
+        error: 'The batch has no answer for this request',
+      };
     }
     if (result.error) {
       return {
@@ -693,7 +707,11 @@ function batchAnswers(
       };
     }
     if (answer === undefined || answer === null) {
-      return { customId, body, error: 'The batch answered this request with no body' };
+      return {
+        customId,
+        body,
+        error: 'The batch answered this request with no body',
+      };
     }
     return { customId, body, answer };
   });

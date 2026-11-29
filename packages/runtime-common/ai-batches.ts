@@ -472,6 +472,24 @@ export async function recordAIBatchFallback(
   ]);
 }
 
+// Gives back to the run's `resolveCalls` count the `count` requests of a
+// batch that fell back to the normal price. The submit counted each request,
+// and the pass counts each again as it sends it at the normal price, so a
+// script reaches the cap at the same point with batching on or off (ADR 030
+// §1.1).
+export async function giveBackAIBatchRequestCalls(
+  dbAdapter: DBAdapter,
+  runId: string,
+  count: number,
+): Promise<void> {
+  await query(dbAdapter, [
+    'UPDATE automation_runs SET resolve_calls = GREATEST(resolve_calls -',
+    param(count),
+    ', 0) WHERE id =',
+    param(runId),
+  ]);
+}
+
 // The batches a run submitted, oldest first.
 export async function listAIBatchesForRun(
   dbAdapter: DBAdapter,
@@ -719,7 +737,8 @@ export interface OpenAIBatch {
   requestCount: number;
   // The run waits on something besides the batch: the automation is paused
   // or waiting for a key approval, or the run's last pass couldn't read the
-  // batch, which completed, and waits for its retry.
+  // batch, which completed, and waits for its retry. Never while a pass of
+  // the run is going.
   held: boolean;
   // The run that waits on the batch.
   runId: string;
@@ -752,7 +771,7 @@ const OPEN_BATCH: Expression = [
 // Whether the run of open batch `b` waits on more than the batch, as
 // `OpenAIBatch.held` says it.
 const HELD_BATCH =
-  "(a.state IN ('paused', 'waiting-for-key-approval') OR (b.follow_up_retry_at IS NOT NULL AND b.follow_up_retry_at > now())) AS held";
+  "(r.state <> 'running' AND (a.state IN ('paused', 'waiting-for-key-approval') OR (b.follow_up_retry_at IS NOT NULL AND b.follow_up_retry_at > now()))) AS held";
 
 // For each of `automationIds` with open batches, how many the automation has
 // and the earliest deadline among them (an ISO time), as `readOpenAIBatches`
@@ -907,6 +926,7 @@ export async function readRunAIBatches(
 ): Promise<RunAIBatch[]> {
   let rows = await query(dbAdapter, [
     'SELECT b.*, r.state AS run_state, a.state AS automation_state,',
+    '(b.follow_up_retry_at IS NOT NULL AND b.follow_up_retry_at > now()) AS retrying,',
     BATCH_CHARGED_CREDITS,
     'FROM ai_batches b JOIN automation_runs r ON r.id = b.run_id',
     'LEFT JOIN automations a ON a.automation_id = b.automation_id',
@@ -964,19 +984,18 @@ function runBatchOutcome(
 }
 
 // What holds the run of a batch it still waits on, as `readOpenAIBatches`
-// counts `held`.
+// counts `held`: nothing while a pass of the run is going.
 function holdOf(row: Record<string, PgPrimitive>): AIBatchHold | null {
+  if (row.run_state === 'running') {
+    return null;
+  }
   if (row.automation_state === 'paused') {
     return 'paused';
   }
   if (row.automation_state === 'waiting-for-key-approval') {
     return 'waiting-for-key-approval';
   }
-  return row.follow_up_retry_at != null &&
-    Date.parse(new Date(row.follow_up_retry_at as string).toISOString()) >
-      Date.now()
-    ? 'retrying'
-    : null;
+  return row.retrying === true ? 'retrying' : null;
 }
 
 // Records that a pass of the batch's run read the batch and got its results,

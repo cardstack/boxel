@@ -104,9 +104,12 @@ export async function getRunJournal(
 }
 
 function journalFromRow(row: Record<string, PgPrimitive>): RunJournal {
-  let entries = typeof row.entries === 'string' ? JSON.parse(row.entries) : row.entries;
+  let entries =
+    typeof row.entries === 'string' ? JSON.parse(row.entries) : row.entries;
   let jobInput =
-    typeof row.job_input === 'string' ? JSON.parse(row.job_input) : row.job_input;
+    typeof row.job_input === 'string'
+      ? JSON.parse(row.job_input)
+      : row.job_input;
   return {
     runId: String(row.run_id),
     entries: entries as unknown as RunJournalEntry[],

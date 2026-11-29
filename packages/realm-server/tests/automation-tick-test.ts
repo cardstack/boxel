@@ -5,6 +5,7 @@ import {
   automationInitiatedPriority,
   cancelAutomationRun,
   createAutomationRun,
+  dbAdapterQuerier,
   finishAutomationRun,
   param,
   startAutomationRunAttempt,
@@ -15,6 +16,7 @@ import {
   ri,
   rri,
   VirtualNetwork,
+  waitAutomationRun,
   type AutomationRun,
   type DBAdapter,
   type QueuePublisher,
@@ -52,12 +54,17 @@ import {
 import {
   AUTOMATION_COMMAND,
   automationJobTimeoutSec,
+  type AutomationJobInput,
 } from '@cardstack/runtime-common/automation-run-command';
+import {
+  getRunJournal,
+  saveRunJournal,
+} from '@cardstack/runtime-common/automation-run-journal';
 import { enqueueAutomationRunJob } from '@cardstack/runtime-common/jobs/run-command';
 import {
-  startDueAIBatchFollowUps,
-  startResumedAIBatchFollowUps,
-} from '@cardstack/runtime-common/ai-batch-follow-ups';
+  startDueWaitingRuns,
+  startResumedWaitingRuns,
+} from '@cardstack/runtime-common/ai-batch-waits';
 import { listUnsettledAIBatches } from '@cardstack/runtime-common/ai-batches';
 import type {
   ChangedAutomation,
@@ -1069,21 +1076,39 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual((await queuedRuns()).length, 3);
   });
 
-  module('batch follow-ups', function () {
+  module('runs waiting on a batch', function () {
     const DEADLINE = '2026-11-10T13:00:00.000Z';
 
-    // A batch the automation's noon run submitted, due back at one.
-    async function submitBatch(batchId = 'batch_1') {
-      let submitting = await createAutomationRun(dbAdapter, {
+    function slotOf(batchId: string) {
+      return `${NOON_SLOT}#${batchId}`;
+    }
+
+    // What the run's first pass's job carried, which every later pass's job
+    // carries again.
+    function jobInputOf(run: AutomationRun): AutomationJobInput {
+      return { runId: run.id, scheduledAt: NOON_SLOT, dryRun: false };
+    }
+
+    // A run of the automation's noon slot whose first pass, attempt 1, ended
+    // on a batch of AI requests due back at `deadline`, so the run waits.
+    async function waitingRun(
+      batchId = 'batch_1',
+      deadline = DEADLINE,
+    ): Promise<AutomationRun> {
+      let run = await createAutomationRun(dbAdapter, {
         automationId: AUTOMATION,
         realm: REALM,
         trigger: 'hourly',
-        slot: `${NOON_SLOT}#${batchId}`,
+        slot: slotOf(batchId),
         actsAs: OWNER,
       });
+      let start = await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      if (start.kind !== 'run') {
+        throw new Error(`expected the first pass to start, got ${start.kind}`);
+      }
       await recordAIBatch(dbAdapter, {
         batchId,
-        runId: submitting.id,
+        runId: run.id,
         actsAs: OWNER,
         realm: REALM,
         automationId: AUTOMATION,
@@ -1092,62 +1117,106 @@ module(basename(import.meta.filename), function (hooks) {
         estimatedUsd: 0.01,
         runAIReservation: 'reservation-1',
         reservedCredits: 2,
-        deadline: new Date(DEADLINE),
+        deadline: new Date(deadline),
         expiresAt: null,
         state: 'in_progress',
-        // Submitted by the database's clock, as the batch path records it,
-        // so after the automation's switch-on.
       });
-      return submitting;
+      await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, [
+        { method: 'fs.readText', args: '["notes/today.md"]', value: '"hi"' },
+        { method: 'resolve', args: '[{"prompt":"summarize"}]', customId: 'r1' },
+      ]);
+      let waiting = await waitAutomationRun(
+        dbAdapter,
+        run.id,
+        1,
+        jobInputOf(run),
+      );
+      if (!waiting) {
+        throw new Error('expected the run to wait on its batch');
+      }
+      return waiting;
     }
 
-    async function followUps(now: number) {
-      return await startDueAIBatchFollowUps(dbAdapter, {
+    async function startDue(now: number) {
+      return await startDueWaitingRuns(dbAdapter, {
         queue: publisher,
         virtualNetwork,
         now,
       });
     }
 
-    async function followUpRuns(): Promise<AutomationRun[]> {
-      return (await runs()).filter((run) => run.trigger === 'batch');
+    async function stateOf(run: AutomationRun) {
+      return (await getAutomationRun(dbAdapter, run.id))?.state;
     }
 
-    test('a batch whose deadline has not come starts nothing', async function (assert) {
-      await switchOn();
-      await submitBatch();
+    function jobsOf(run: AutomationRun) {
+      return queuedRuns().then((jobs) =>
+        jobs.filter((job) => job.input.runId === run.id),
+      );
+    }
 
-      assert.deepEqual(await followUps(ONE - 1), []);
-      assert.deepEqual(await followUpRuns(), []);
+    test('a waiting run whose batch is open and before its deadline keeps waiting', async function (assert) {
+      await switchOn();
+      let run = await waitingRun();
+
+      assert.deepEqual(await startDue(ONE - 1), []);
+      assert.strictEqual(await stateOf(run), 'waiting');
+      assert.deepEqual(await jobsOf(run), [], 'no job is enqueued');
     });
 
-    test('a batch whose deadline passed starts one follow-up run, acting as the submitting run’s identity, in the automation’s concurrency group', async function (assert) {
+    test('a waiting run whose batch reached a final state goes on before its deadline', async function (assert) {
       await switchOn();
-      let submitting = await submitBatch();
+      let run = await waitingRun();
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'completed' WHERE batch_id = 'batch_1'`,
+      ]);
 
-      let [outcome] = await followUps(ONE + 30);
+      let [outcome] = await startDue(ONE - 30 * 60);
 
-      assert.strictEqual(outcome.kind, 'started');
-      let [followUp] = await followUpRuns();
+      assert.deepEqual(
+        [outcome.kind, outcome.runId],
+        ['started', run.id],
+        'the run goes on at once',
+      );
+      assert.strictEqual(await stateOf(run), 'pending');
+    });
+
+    test('a waiting run whose batch’s deadline passed goes on as the same run, with its own job carrying the input it kept, in the automation’s concurrency group', async function (assert) {
+      await switchOn();
+      let run = await waitingRun();
+
+      let [outcome] = await startDue(ONE + 30);
+
+      let [job] = await jobsOf(run);
+      assert.deepEqual(outcome, {
+        kind: 'started',
+        runId: run.id,
+        batchId: 'batch_1',
+        automationId: AUTOMATION,
+        jobId: job.id,
+      });
+      let after = (await getAutomationRun(dbAdapter, run.id))!;
       assert.deepEqual(
         {
-          trigger: followUp.trigger,
-          slot: followUp.slot,
-          actsAs: followUp.actsAs,
-          state: followUp.state,
-          dryRun: followUp.dryRun,
+          trigger: after.trigger,
+          slot: after.slot,
+          actsAs: after.actsAs,
+          state: after.state,
+          overlayBaseAttempt: after.overlayBaseAttempt,
         },
         {
-          trigger: 'batch',
-          slot: 'batch_1',
-          actsAs: submitting.actsAs,
+          trigger: 'hourly',
+          slot: slotOf('batch_1'),
+          actsAs: OWNER,
           state: 'pending',
-          dryRun: false,
+          overlayBaseAttempt: 1,
         },
-        'the run row is the batch’s, with its id as the slot',
+        'the run is pending again, keeping its trigger, slot and the base its batch left',
       );
-      let [job] = (await queuedRuns()).filter(
-        (queued) => queued.input.runId === followUp.id,
+      assert.strictEqual(
+        (await runs()).length,
+        1,
+        'no other run carries the batch',
       );
       assert.deepEqual(
         {
@@ -1165,114 +1234,102 @@ module(basename(import.meta.filename), function (hooks) {
           timeout: automationJobTimeoutSec(CAPS.seconds),
           runAs: OWNER,
           command: AUTOMATION_COMMAND,
-          dedupeKey: `automation:${AUTOMATION}:batch:batch_1`,
-          input: {
-            runId: followUp.id,
-            scheduledAt: DEADLINE,
-            dryRun: false,
-            triggerKind: 'batch',
-          },
+          dedupeKey: `automation:${AUTOMATION}:hourly:${slotOf('batch_1')}`,
+          input: jobInputOf(run),
         },
+        'the job is the run’s own, with what its first pass’s job carried',
       );
-      let log = await readRunLog(dbAdapter, followUp.id);
+      let log = await readRunLog(dbAdapter, run.id);
       assert.true(
         (log?.lines ?? []).some(
-          (line) =>
-            line.kind === 'trigger' &&
-            line.message.includes('batch_1') &&
-            line.message.includes(submitting.id),
+          (line) => line.kind === 'trigger' && line.message.includes('batch_1'),
         ),
-        'the follow-up’s log names its batch and the run that submitted it',
+        'the run’s log names the batch it goes on after',
       );
     });
 
-    test('a batch gets one follow-up, however many passes see its deadline pass', async function (assert) {
+    test('a waiting run gets one job, however many ticks see it due', async function (assert) {
       await switchOn();
-      await submitBatch();
+      let run = await waitingRun();
 
       let [first, second] = await Promise.all([
-        followUps(ONE + 30),
-        followUps(ONE + 30),
+        startDue(ONE + 30),
+        startDue(ONE + 30),
       ]);
-      let third = await followUps(ONE + 90);
+      let third = await startDue(ONE + 90);
 
       assert.strictEqual(
         [...first, ...second].filter((o) => o.kind === 'started').length,
         1,
-        'one pass starts the follow-up',
+        'one tick starts the run’s next pass',
       );
-      assert.deepEqual(third, [], 'a later pass finds nothing due');
-      assert.strictEqual((await followUpRuns()).length, 1);
-      assert.strictEqual(
-        (await queuedRuns()).filter((job) => job.input.triggerKind === 'batch')
-          .length,
-        1,
-        'one job is enqueued',
-      );
+      assert.deepEqual(third, [], 'a later tick finds nothing due');
+      assert.strictEqual((await jobsOf(run)).length, 1, 'one job is enqueued');
     });
 
-    test('each batch gets its own follow-up', async function (assert) {
+    test('each due waiting run goes on', async function (assert) {
       await switchOn();
-      await submitBatch('batch_1');
-      await submitBatch('batch_2');
+      let first = await waitingRun('batch_1');
+      let second = await waitingRun('batch_2');
 
-      let outcomes = await followUps(ONE + 30);
+      let outcomes = await startDue(ONE + 30);
 
       assert.deepEqual(
-        outcomes.map((o) => [o.kind, o.batchId]),
+        outcomes.map((o) => [o.kind, o.batchId, o.runId]).sort(),
         [
-          ['started', 'batch_1'],
-          ['started', 'batch_2'],
+          ['started', 'batch_1', first.id],
+          ['started', 'batch_2', second.id],
         ],
       );
-      assert.deepEqual((await followUpRuns()).map((run) => run.slot).sort(), [
-        'batch_1',
-        'batch_2',
-      ]);
+      assert.deepEqual(
+        [await stateOf(first), await stateOf(second)],
+        ['pending', 'pending'],
+      );
     });
 
-    test('a paused automation’s batch starts its follow-up once the automation is no longer paused', async function (assert) {
+    test('a waiting run whose batch’s backoff after an unreadable completion has not passed keeps waiting', async function (assert) {
       await switchOn();
-      await submitBatch();
+      let run = await waitingRun();
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'completed', follow_up_unreadable_count = 1, follow_up_retry_at = '2026-11-10T13:05:00Z' WHERE batch_id = 'batch_1'`,
+      ]);
+
+      assert.deepEqual(await startDue(ONE + 30), []);
+      assert.strictEqual(await stateOf(run), 'waiting');
+
+      let [outcome] = await startDue(ONE + 6 * 60);
+      assert.deepEqual(
+        [outcome.kind, outcome.runId],
+        ['started', run.id],
+        'it goes on once the backoff has passed',
+      );
+    });
+
+    test('a paused automation’s waiting run keeps waiting, and goes on once the automation is active again', async function (assert) {
+      await switchOn();
+      let run = await waitingRun();
       await query(dbAdapter, [
         `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
       ]);
 
-      assert.deepEqual(await followUps(ONE + 30), []);
-      assert.deepEqual(await followUpRuns(), []);
+      assert.deepEqual(await startDue(ONE + 30), []);
+      assert.strictEqual(await stateOf(run), 'waiting');
 
       await query(dbAdapter, [
         `UPDATE automations SET state = 'active', pause_reason = NULL`,
       ]);
-      let [outcome] = await followUps(ONE + 90);
-      assert.strictEqual(outcome.kind, 'started');
-      assert.strictEqual((await followUpRuns()).length, 1);
+      let [outcome] = await startDue(ONE + 90);
+      assert.deepEqual([outcome.kind, outcome.runId], ['started', run.id]);
     });
 
-    test('a batch of an automation that is not switched on gets no follow-up, and is marked dropped', async function (assert) {
+    test('a pause that lands while the tick starts waiting runs keeps the runs it has not reached waiting', async function (assert) {
       await switchOn();
-      await submitBatch();
-      await query(dbAdapter, ['DELETE FROM automations']);
-
-      assert.deepEqual(await followUps(ONE + 30), []);
-      assert.deepEqual(await followUpRuns(), []);
-      let [batch] = await query(dbAdapter, [
-        `SELECT follow_up_dropped_at FROM ai_batches WHERE batch_id = 'batch_1'`,
-      ]);
-      assert.notStrictEqual(
-        batch.follow_up_dropped_at,
-        null,
-        'it leaves the tick’s search',
-      );
-    });
-
-    test('a pause that lands while the tick starts follow-ups holds the follow-ups it has not reached', async function (assert) {
-      await switchOn();
-      await submitBatch('batch_1');
-      await submitBatch('batch_2');
+      let first = await waitingRun('batch_1');
+      // Due a minute later, so the tick reaches it second.
+      let second = await waitingRun('batch_2', '2026-11-10T13:01:00.000Z');
       // Pause the automation from another connection the moment the first
-      // follow-up's job is published. The pause waits for the tick's hold on
-      // the automation's row, then commits ahead of the second batch's.
+      // run's job is published. The pause waits for the tick's hold on the
+      // automation's row, then commits ahead of the second run's.
       let paused: Promise<unknown> | undefined;
       let pausingQueue: QueuePublisher = {
         ...publisher,
@@ -1283,7 +1340,7 @@ module(basename(import.meta.filename), function (hooks) {
               `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
             ]);
             // Return only once the pause is queued on the row's lock, so it
-            // is ahead of the second batch's hold.
+            // is ahead of the second run's hold.
             for (let waited = 0; waited < 100; waited++) {
               let [{ waiting }] = await query(dbAdapter, [
                 "SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE automations SET state%'",
@@ -1298,128 +1355,71 @@ module(basename(import.meta.filename), function (hooks) {
         },
       } as QueuePublisher;
 
-      let outcomes = await startDueAIBatchFollowUps(dbAdapter, {
+      let outcomes = await startDueWaitingRuns(dbAdapter, {
         queue: pausingQueue,
         virtualNetwork,
-        now: ONE + 30,
+        now: ONE + 90,
       });
       await paused;
 
       assert.deepEqual(
-        outcomes.map((o) => [o.kind, o.batchId]),
+        outcomes.map((o) => [o.kind, o.runId]),
         [
-          ['started', 'batch_1'],
-          ['held', 'batch_2'],
+          ['started', first.id],
+          ['held', second.id],
         ],
       );
-      assert.deepEqual(
-        (await followUpRuns()).map((run) => run.slot),
-        ['batch_1'],
-        'no follow-up is made for the held batch',
+      assert.strictEqual(
+        await stateOf(second),
+        'waiting',
+        'the run the tick had not reached keeps waiting',
       );
+      assert.deepEqual(await jobsOf(second), [], 'and has no job');
       await query(dbAdapter, [
         `UPDATE automations SET state = 'active', pause_reason = NULL`,
       ]);
-      let [resumed] = await followUps(ONE + 90);
+      let [resumed] = await startDue(ONE + 150);
       assert.deepEqual(
-        [resumed.kind, resumed.batchId],
-        ['started', 'batch_2'],
-        'the held batch starts once the automation is active again',
+        [resumed.kind, resumed.runId],
+        ['started', second.id],
+        'it goes on once the automation is active again',
       );
     });
 
-    test('a paused automation’s batch starts its follow-up however long the pause lasted', async function (assert) {
+    test('a paused automation’s waiting run goes on however long the pause lasted', async function (assert) {
       await switchOn();
-      await submitBatch();
+      let run = await waitingRun();
       await query(dbAdapter, [
         `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
       ]);
       let fortyDaysOn = ONE + 40 * 24 * 60 * 60;
-      assert.deepEqual(await followUps(fortyDaysOn), []);
+      assert.deepEqual(await startDue(fortyDaysOn), []);
 
       await query(dbAdapter, [
         `UPDATE automations SET state = 'active', pause_reason = NULL`,
       ]);
-      let [outcome] = await followUps(fortyDaysOn + 60);
-      assert.strictEqual(outcome.kind, 'started');
+      let [outcome] = await startDue(fortyDaysOn + 60);
+      assert.deepEqual([outcome.kind, outcome.runId], ['started', run.id]);
     });
 
-    test('an automation waiting for a key approval holds its batch’s follow-up until it is active again', async function (assert) {
+    test('an automation waiting for a key approval keeps its waiting run waiting until it is active again', async function (assert) {
       await switchOn();
-      await submitBatch();
+      let run = await waitingRun();
       await query(dbAdapter, [
         `UPDATE automations SET state = 'waiting-for-key-approval'`,
       ]);
 
-      assert.deepEqual(await followUps(ONE + 30), []);
+      assert.deepEqual(await startDue(ONE + 30), []);
+      assert.strictEqual(await stateOf(run), 'waiting');
 
       await query(dbAdapter, [`UPDATE automations SET state = 'active'`]);
-      let [outcome] = await followUps(ONE + 90);
-      assert.strictEqual(outcome.kind, 'started');
+      let [outcome] = await startDue(ONE + 90);
+      assert.deepEqual([outcome.kind, outcome.runId], ['started', run.id]);
     });
 
-    test('a batch submitted before the automation was last switched on gets no follow-up', async function (assert) {
-      await switchOn();
-      await submitBatch();
-      // Removed and switched on again after the batch was submitted.
-      await query(dbAdapter, [
-        `UPDATE automations SET switched_on_at = now() + interval '1 minute'`,
-      ]);
-
-      assert.deepEqual(await followUps(ONE + 30), []);
-      assert.deepEqual(await followUpRuns(), []);
-    });
-
-    test('a follow-up whose run row a stopped tick made, with no job, has its job enqueued by the next tick', async function (assert) {
-      await switchOn();
-      await submitBatch();
-      // A tick that stopped after making the row, before enqueueing.
-      let orphan = await createAutomationRun(dbAdapter, {
-        automationId: AUTOMATION,
-        realm: REALM,
-        trigger: 'batch',
-        slot: 'batch_1',
-        actsAs: OWNER,
-      });
-
-      let [outcome] = await followUps(ONE + 30);
-
-      assert.deepEqual(
-        { kind: outcome.kind, runId: (outcome as { runId: string }).runId },
-        { kind: 'resumed', runId: orphan.id },
-      );
-      let jobs = (await queuedRuns()).filter(
-        (job) => job.input.runId === orphan.id,
-      );
-      assert.strictEqual(jobs.length, 1, 'its job is enqueued');
-      assert.strictEqual(jobs[0].input.triggerKind, 'batch');
-      let [batch] = await query(dbAdapter, [
-        `SELECT follow_up_run_id FROM ai_batches WHERE batch_id = 'batch_1'`,
-      ]);
-      assert.strictEqual(
-        String(batch.follow_up_run_id),
-        orphan.id,
-        'the follow-up is recorded on the batch',
-      );
-      assert.deepEqual(await followUps(ONE + 90), [], 'and is not due again');
-    });
-
-    module('a pause holds the follow-up, and a resume starts it', function () {
+    module('a pause holds a waiting run, and a resume starts it', function () {
       const ADMIN = '@admin:localhost';
       let options = () => ({ matrixServerName: 'localhost', virtualNetwork });
-
-      async function followUpRun(): Promise<AutomationRun> {
-        let [run] = await followUpRuns();
-        return run;
-      }
-
-      async function batchRow(batchId = 'batch_1') {
-        let [row] = await query(dbAdapter, [
-          'SELECT follow_up_held_at, follow_up_acts_as, follow_up_resumed_at, settled_at FROM ai_batches WHERE batch_id =',
-          param(batchId),
-        ]);
-        return row;
-      }
 
       async function resume(user: string, now: number) {
         await insertPermissions(dbAdapter, new URL(REALM_URL), {
@@ -1438,24 +1438,37 @@ module(basename(import.meta.filename), function (hooks) {
         if (!resumed.ok) {
           throw new Error(`expected a resume, got ${resumed.reason}`);
         }
-        return await startResumedAIBatchFollowUps(dbAdapter, AUTOMATION, {
+        return await startResumedWaitingRuns(dbAdapter, AUTOMATION, {
           queue: publisher,
           virtualNetwork,
           now,
         });
       }
 
-      function jobsOf(run: AutomationRun) {
-        return queuedRuns().then((jobs) =>
-          jobs.filter((job) => job.input.runId === run.id),
-        );
+      async function overlayFiles(run: AutomationRun) {
+        let rows = await query(dbAdapter, [
+          'SELECT attempt, path FROM run_overlay_files WHERE run_id =',
+          param(run.id),
+          'ORDER BY attempt, path',
+        ]);
+        return rows.map((row) => [Number(row.attempt), String(row.path)]);
       }
 
-      test('a pause keeps a pending follow-up, admission’s hold leaves it pending, and a resume by another direct writer starts it acting as them', async function (assert) {
+      async function stage(run: AutomationRun, attempt: number, path: string) {
+        await query(dbAdapter, [
+          'INSERT INTO run_overlay_files (run_id, attempt, path, content, size) VALUES (',
+          param(run.id),
+          ',',
+          param(attempt),
+          ',',
+          param(path),
+          ", convert_to('staged', 'UTF8'), 6)",
+        ]);
+      }
+
+      test('a pause keeps a waiting run waiting, and a resume by another direct writer starts it acting as them', async function (assert) {
         await switchOn();
-        let submitting = await submitBatch();
-        await followUps(ONE + 30);
-        let followUp = await followUpRun();
+        let run = await waitingRun();
 
         let paused = await pauseAutomation(
           dbAdapter,
@@ -1463,73 +1476,73 @@ module(basename(import.meta.filename), function (hooks) {
           options(),
         );
         assert.true(paused.ok);
-        let held = await getAutomationRun(dbAdapter, followUp.id);
         assert.strictEqual(
-          held?.state,
-          'pending',
+          await stateOf(run),
+          'waiting',
           'the pause doesn’t cancel it',
         );
-        assert.notStrictEqual(
-          (await batchRow()).follow_up_held_at,
-          null,
-          'its batch records the hold',
-        );
         assert.deepEqual(
-          await followUps(ONE + 120),
+          await startDue(ONE + 120),
           [],
           'the tick doesn’t start it while paused',
         );
 
         let started = await resume(ADMIN, ONE + 180);
         assert.deepEqual(
-          started.map((outcome) => [outcome.kind, outcome.batchId]),
-          [['resumed', 'batch_1']],
+          started.map((outcome) => [outcome.kind, outcome.runId]),
+          [['started', run.id]],
         );
-        let resumed = (await getAutomationRun(dbAdapter, followUp.id))!;
+        let resumed = (await getAutomationRun(dbAdapter, run.id))!;
         assert.deepEqual(
           { state: resumed.state, actsAs: resumed.actsAs },
           { state: 'pending', actsAs: ADMIN },
-          'the follow-up acts as whoever resumed',
+          'the run acts as whoever resumed',
         );
-        let batch = await batchRow();
-        assert.strictEqual(
-          batch.follow_up_held_at,
-          null,
-          'the hold is cleared',
-        );
-        assert.strictEqual(batch.follow_up_acts_as, ADMIN);
-        let [ownBatch] = await query(dbAdapter, [
+        let [batch] = await query(dbAdapter, [
           `SELECT acts_as FROM ai_batches WHERE batch_id = 'batch_1'`,
         ]);
         assert.strictEqual(
-          ownBatch.acts_as,
-          submitting.actsAs,
-          'the batch stays billed to the submitting run’s identity',
+          batch.acts_as,
+          OWNER,
+          'the batch stays billed to whom the run acted as when it was submitted',
         );
-        let jobs = await jobsOf(followUp);
-        assert.strictEqual(
-          jobs[jobs.length - 1].input.triggerKind,
-          'batch',
-          'its job is a follow-up’s',
+        let [job] = await jobsOf(run);
+        assert.deepEqual(
+          { runAs: job.runAs, dedupeKey: job.dedupeKey, input: job.input },
+          {
+            runAs: ADMIN,
+            dedupeKey: `automation:${AUTOMATION}:hourly:${slotOf('batch_1')}`,
+            input: jobInputOf(run),
+          },
+          'its job is its own, enqueued as whoever resumed',
         );
         assert.deepEqual(
-          await followUps(ONE + 240),
+          await startDue(ONE + 240),
           [],
           'nothing is left for the tick to start',
         );
       });
 
-      test('a follow-up running when the pause came is held, not dropped: what it used stays billed to whom it acted as, and a new run of the batch acts as whoever resumes', async function (assert) {
+      test('a pass going when the pause comes ends, and the run waits again with the base its batch left, until a resume starts it acting as whoever resumed', async function (assert) {
         await switchOn();
-        await submitBatch();
-        await followUps(ONE + 30);
-        let followUp = await followUpRun();
-        let start = await startAutomationRunAttempt(dbAdapter, followUp.id, 3);
+        let run = await waitingRun();
+        await stage(run, 1, 'notes/base.md');
+        await startDue(ONE + 30);
+        let start = await startAutomationRunAttempt(dbAdapter, run.id, 3);
         assert.strictEqual(start.kind, 'run');
-        // The script ran for a while before the pause.
+        assert.deepEqual(
+          await overlayFiles(run),
+          [
+            [1, 'notes/base.md'],
+            [3, 'notes/base.md'],
+          ],
+          'the pass starts from the base its batch left',
+        );
+        // The pass staged a file and ran for a while before the pause.
+        await stage(run, 3, 'notes/pass.md');
         await query(dbAdapter, [
-          'UPDATE automation_runs SET prerender_tab_ms = 4000, call_api_response_bytes = 2048 WHERE id =',
-          param(followUp.id),
+          'UPDATE automation_runs SET prerender_tab_ms = 4000 WHERE id =',
+          param(run.id),
         ]);
 
         await pauseAutomation(
@@ -1538,106 +1551,94 @@ module(basename(import.meta.filename), function (hooks) {
           options(),
         );
 
-        let ended = (await getAutomationRun(dbAdapter, followUp.id))!;
+        let held = (await getAutomationRun(dbAdapter, run.id))!;
         assert.deepEqual(
           {
-            state: ended.state,
-            errorReason: ended.errorReason,
-            actsAs: ended.actsAs,
-            prerenderTabMs: ended.prerenderTabMs,
-            slot: ended.slot,
+            state: held.state,
+            actsAs: held.actsAs,
+            passStartedAt: held.passStartedAt,
+            overlayBaseAttempt: held.overlayBaseAttempt,
+            prerenderTabMs: held.prerenderTabMs,
           },
           {
-            state: 'canceled',
-            errorReason: 'follow-up-held',
+            state: 'waiting',
             actsAs: OWNER,
+            passStartedAt: null,
+            overlayBaseAttempt: 1,
             prerenderTabMs: 4000,
-            slot: `batch_1:held:${followUp.id}`,
           },
-          'the run that ran ends, keeping what it used for its charge to whom it acted as, and frees the batch’s slot',
+          'the run waits again, keeping what it used and its base',
+        );
+        assert.deepEqual(
+          await overlayFiles(run),
+          [[1, 'notes/base.md']],
+          'what the pass staged is dropped, and the base is kept',
         );
         assert.strictEqual(
-          await finishAutomationRun(dbAdapter, followUp.id, 3, {
+          await finishAutomationRun(dbAdapter, run.id, 3, {
             state: 'complete',
           }),
           undefined,
-          'the attempt that ran it no longer owns it',
+          'the attempt that ran the pass can’t finish the run',
         );
-        let replacement = await followUpRun();
-        assert.notStrictEqual(replacement.id, followUp.id);
-        assert.deepEqual(
-          {
-            slot: replacement.slot,
-            state: replacement.state,
-            prerenderTabMs: replacement.prerenderTabMs,
-            callApiResponseBytes: replacement.callApiResponseBytes,
-          },
-          {
-            slot: 'batch_1',
-            state: 'pending',
-            prerenderTabMs: 0,
-            callApiResponseBytes: 0,
-          },
-          'a new pending run of the batch takes its place, having used nothing',
-        );
-        let [batch] = await query(dbAdapter, [
-          `SELECT follow_up_run_id, follow_up_held_at FROM ai_batches WHERE batch_id = 'batch_1'`,
-        ]);
-        assert.strictEqual(String(batch.follow_up_run_id), replacement.id);
-        assert.notStrictEqual(batch.follow_up_held_at, null);
-        let log = await readRunLog(dbAdapter, replacement.id);
+        let log = await readRunLog(dbAdapter, run.id);
         assert.true(
           (log?.lines ?? []).some((line) => line.data?.held === true),
           'its log says the pause held it',
         );
+        assert.strictEqual(
+          (await runs()).length,
+          1,
+          'no other run takes its place',
+        );
 
         await resume(ADMIN, ONE + 180);
-        assert.strictEqual(
-          (await getAutomationRun(dbAdapter, replacement.id))?.actsAs,
-          ADMIN,
-          'the new run acts as whoever resumed',
+        let resumed = (await getAutomationRun(dbAdapter, run.id))!;
+        assert.deepEqual(
+          { state: resumed.state, actsAs: resumed.actsAs },
+          { state: 'pending', actsAs: ADMIN },
+          'the run acts as whoever resumed',
         );
-        assert.strictEqual(
-          (await getAutomationRun(dbAdapter, followUp.id))?.actsAs,
-          OWNER,
-          'the run that ran before the pause still acts as, and is billed to, its own identity',
-        );
-        let again = await startAutomationRunAttempt(
-          dbAdapter,
-          replacement.id,
-          9,
-        );
+        let again = await startAutomationRunAttempt(dbAdapter, run.id, 9);
         assert.strictEqual(again.kind, 'run', 'a new attempt takes it');
       });
 
-      test('a resume makes whoever resumed the identity of a held follow-up that a job enqueued before the pause took just before the resume', async function (assert) {
+      test('a job enqueued before the pause can’t take the run the pause put back to waiting, and the resume starts it acting as whoever resumed', async function (assert) {
         await switchOn();
-        await submitBatch();
-        await followUps(ONE + 30);
-        let followUp = await followUpRun();
+        let run = await waitingRun();
+        await startDue(ONE + 30);
         await pauseAutomation(
           dbAdapter,
           { automationId: AUTOMATION, user: OWNER },
           options(),
         );
-        // The job enqueued before the pause takes the run, and hasn't reached
-        // admission when the resume lands.
-        let start = await startAutomationRunAttempt(dbAdapter, followUp.id, 4);
-        assert.strictEqual(start.kind, 'run');
+        assert.strictEqual(
+          await stateOf(run),
+          'waiting',
+          'the pause puts the pending run back to waiting',
+        );
+
+        let start = await startAutomationRunAttempt(dbAdapter, run.id, 4);
+        assert.notStrictEqual(
+          start.kind,
+          'run',
+          'the job enqueued before the pause doesn’t take it',
+        );
 
         await resume(ADMIN, ONE + 180);
-
-        let [batch] = await query(dbAdapter, [
-          `SELECT follow_up_acts_as FROM ai_batches WHERE batch_id = 'batch_1'`,
-        ]);
         assert.strictEqual(
-          batch.follow_up_acts_as,
+          (await getAutomationRun(dbAdapter, run.id))?.actsAs,
           ADMIN,
-          'the batch names whoever resumed, so admission holds the run that still acts as the submitter',
+        );
+        let jobs = await jobsOf(run);
+        assert.strictEqual(
+          jobs[jobs.length - 1].runAs,
+          ADMIN,
+          'the job the resume enqueues acts as whoever resumed',
         );
       });
 
-      test('the platform’s own pauses hold the follow-up too', async function (assert) {
+      test('the platform’s own pauses keep a waiting run waiting, and put its pending pass back to waiting', async function (assert) {
         for (let pauseIt of [
           async () =>
             await checkAutomationCaps(dbAdapter, AUTOMATION, {
@@ -1676,26 +1677,29 @@ module(basename(import.meta.filename), function (hooks) {
           await query(dbAdapter, ['DELETE FROM ai_batches']);
           await query(dbAdapter, ['DELETE FROM automations']);
           await switchOn();
-          await submitBatch();
-          await followUps(ONE + 30);
-          let followUp = await followUpRun();
+          let waiting = await waitingRun('batch_waiting');
+          let pending = await waitingRun('batch_pending');
+          await query(dbAdapter, [
+            `UPDATE ai_batches SET deadline = deadline + interval '1 day' WHERE batch_id = 'batch_waiting'`,
+          ]);
+          await startDue(ONE + 30);
+          assert.strictEqual(await stateOf(pending), 'pending');
           await pauseIt();
           let automation = await row();
           assert.strictEqual(automation.state, 'paused');
-          assert.strictEqual(
-            (await getAutomationRun(dbAdapter, followUp.id))?.state,
-            'pending',
-            `a ${automation.pauseReason} pause holds the follow-up`,
+          assert.deepEqual(
+            [await stateOf(waiting), await stateOf(pending)],
+            ['waiting', 'waiting'],
+            `a ${automation.pauseReason} pause holds both runs`,
           );
-          assert.notStrictEqual((await batchRow()).follow_up_held_at, null);
         }
       });
 
-      test('a resume starts at once the follow-up of a batch past its deadline or in a final state, and leaves the rest to their deadline', async function (assert) {
+      test('a resume starts at once a waiting run whose batch is past its deadline or in a final state, and leaves the rest to their deadline', async function (assert) {
         await switchOn();
-        await submitBatch('batch_due');
-        await submitBatch('batch_completed');
-        await submitBatch('batch_open');
+        let due = await waitingRun('batch_due');
+        let completed = await waitingRun('batch_completed');
+        let open = await waitingRun('batch_open');
         await query(dbAdapter, [
           `UPDATE ai_batches SET deadline = deadline + interval '1 day' WHERE batch_id IN ('batch_completed', 'batch_open')`,
         ]);
@@ -1711,72 +1715,58 @@ module(basename(import.meta.filename), function (hooks) {
         let started = await resume(ADMIN, ONE + 60);
 
         assert.deepEqual(
-          started.map((outcome) => [outcome.kind, outcome.batchId]).sort(),
+          started.map((outcome) => [outcome.kind, outcome.runId]).sort(),
           [
-            ['started', 'batch_completed'],
-            ['started', 'batch_due'],
-          ],
+            ['started', completed.id],
+            ['started', due.id],
+          ].sort(),
         );
-        let runs = await followUpRuns();
+        for (let run of [due, completed]) {
+          let after = (await getAutomationRun(dbAdapter, run.id))!;
+          assert.deepEqual(
+            [after.state, after.actsAs],
+            ['pending', ADMIN],
+            'each acts as whoever resumed',
+          );
+        }
+        let stillWaiting = (await getAutomationRun(dbAdapter, open.id))!;
         assert.deepEqual(
-          runs.map((run) => [run.slot, run.actsAs]).sort(),
-          [
-            ['batch_completed', ADMIN],
-            ['batch_due', ADMIN],
-          ],
-          'each acts as whoever resumed',
+          [stillWaiting.state, stillWaiting.actsAs],
+          ['waiting', ADMIN],
+          'the open batch’s run waits, acting as whoever resumed',
         );
-        let [open] = await query(dbAdapter, [
-          `SELECT follow_up_acts_as FROM ai_batches WHERE batch_id = 'batch_open'`,
-        ]);
+        let [later] = await startDue(ONE + 24 * 60 * 60 + 30);
+        assert.deepEqual([later.kind, later.runId], ['started', open.id]);
+        let [job] = await jobsOf(open);
         assert.strictEqual(
-          open.follow_up_acts_as,
+          job.runAs,
           ADMIN,
-          'the open batch’s follow-up will act as them too',
-        );
-        let [later] = await followUps(ONE + 24 * 60 * 60 + 30);
-        assert.strictEqual(later.kind, 'started');
-        let openRun = (await followUpRuns()).find(
-          (run) => run.slot === 'batch_open',
-        );
-        assert.strictEqual(
-          openRun?.actsAs,
-          ADMIN,
-          'at its deadline, it starts acting as whoever resumed',
+          'at its deadline, it goes on acting as whoever resumed',
         );
       });
 
-      test('a wait for a key approval holds a pending follow-up, and the tick starts it once the automation is active', async function (assert) {
+      test('a wait for a key approval puts a pending pass back to waiting, and the tick starts it once the automation is active', async function (assert) {
         await switchOn();
-        await submitBatch();
-        await followUps(ONE + 30);
-        let followUp = await followUpRun();
+        let run = await waitingRun();
+        await startDue(ONE + 30);
 
         await waitForKeyApproval(dbAdapter, AUTOMATION, { payer: OWNER });
-        assert.strictEqual(
-          (await getAutomationRun(dbAdapter, followUp.id))?.state,
-          'pending',
-        );
-        assert.deepEqual(await followUps(ONE + 60), []);
+        assert.strictEqual(await stateOf(run), 'waiting');
+        assert.deepEqual(await startDue(ONE + 60), []);
 
         await query(dbAdapter, [`UPDATE automations SET state = 'active'`]);
-        let [outcome] = await followUps(ONE + 120);
-        assert.deepEqual(
-          [outcome.kind, (outcome as { runId: string }).runId],
-          ['resumed', followUp.id],
-        );
+        let [outcome] = await startDue(ONE + 120);
+        assert.deepEqual([outcome.kind, outcome.runId], ['started', run.id]);
         assert.strictEqual(
-          (await getAutomationRun(dbAdapter, followUp.id))?.actsAs,
+          (await getAutomationRun(dbAdapter, run.id))?.actsAs,
           OWNER,
-          'with no resume, it acts as the submitting run’s identity',
+          'with no resume, it acts as it did',
         );
       });
 
-      test('remove drops a held follow-up, and its batch is still settled', async function (assert) {
+      test('remove cancels a waiting run and drops its journal, and its batch is still settled', async function (assert) {
         await switchOn();
-        await submitBatch();
-        await followUps(ONE + 30);
-        let followUp = await followUpRun();
+        let run = await waitingRun();
         await pauseAutomation(
           dbAdapter,
           { automationId: AUTOMATION, user: OWNER },
@@ -1789,12 +1779,9 @@ module(basename(import.meta.filename), function (hooks) {
           options(),
         );
 
-        assert.strictEqual(
-          (await getAutomationRun(dbAdapter, followUp.id))?.state,
-          'canceled',
-        );
-        assert.strictEqual((await batchRow()).follow_up_held_at, null);
-        assert.deepEqual(await followUps(ONE + 120), []);
+        assert.strictEqual(await stateOf(run), 'canceled');
+        assert.strictEqual(await getRunJournal(dbAdapter, run.id), undefined);
+        assert.deepEqual(await startDue(ONE + 120), []);
         assert.deepEqual(
           (await listUnsettledAIBatches(dbAdapter, { limit: 10 })).map(
             (batch) => batch.batchId,

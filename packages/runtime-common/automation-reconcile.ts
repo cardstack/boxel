@@ -34,11 +34,11 @@
 //
 //   A run that has waited on a batch goes back to waiting instead, never
 //   ended (`holdWaitedAutomationRuns`, ADR 030 §1.5), when its automation is
-//   paused or waiting for key approval, when an attempt had started its pass,
-//   or when its job was lost after reconcile enqueued it once more: the tick
-//   starts its next pass again once the automation is active. A waiting run
-//   waits for the tick, not for a job, so the search for lost runs passes
-//   over it.
+//   paused or waiting for key approval: the tick starts its next pass again
+//   once the automation is active. Otherwise it is enqueued again, with the
+//   input its first pass's job carried, or ended, as any lost run is, its
+//   batches still billed. A waiting run waits for the tick, not for a job, so
+//   the search for lost runs passes over it.
 //
 //   A webhook delivery's run is ended too, never enqueued again: its
 //   delivery's payload lived only in its job, so a job made again would run
@@ -330,14 +330,15 @@ async function reconcileLostRun(
     }
     let run = (await getAutomationRun(dbAdapter, runId))!;
     // A run that has waited on a batch, and whose next pass's job is lost.
+    // While its automation is stopped it waits again; otherwise it is
+    // enqueued again or ended as any lost run is, so a pass whose jobs keep
+    // being lost can't go round for good.
     let waited = run.overlayBaseAttempt !== null;
     if (
       waited &&
       automation &&
       (automation.state === 'paused' ||
-        automation.state === 'waiting-for-key-approval' ||
-        run.state === 'running' ||
-        row.reconciled_at != null)
+        automation.state === 'waiting-for-key-approval')
     ) {
       let [held] = await holdWaitedAutomationRuns(txQuery, automationId, {
         runId,
@@ -372,9 +373,7 @@ async function reconcileLostRun(
             : 'its automation is waiting for key approval',
       );
     }
-    let journal = waited
-      ? await waitedJobInput(txQuery, runId)
-      : undefined;
+    let journal = waited ? await waitedJobInput(txQuery, runId) : undefined;
     if (scheduled && isWebhookDeliverySlot(run.slot) && !journal) {
       return await end(
         run,
@@ -388,6 +387,7 @@ async function reconcileLostRun(
     let declaration = read.ok ? read.declaration : undefined;
     if (
       scheduled &&
+      !journal &&
       declaration &&
       !declaration.triggers.some(
         ({ label, kind }) =>

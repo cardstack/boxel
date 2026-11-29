@@ -47,7 +47,7 @@ import {
   sessionSkillFeatures,
 } from '@cardstack/runtime-common/ai/debug';
 import { DEFAULT_BATCH_DEADLINE_MINUTES } from '@cardstack/runtime-common/automation-declaration';
-import { type RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
+import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 import { isWrite } from '@cardstack/runtime-common/card-operations';
 import { LOCAL_SOURCE_URL_PREFIX } from '@cardstack/runtime-common/matrix-constants';
 
@@ -133,6 +133,10 @@ import {
   type WebSearchResult,
 } from '../lib/realm-runner/research';
 import {
+  RoomActions,
+  type RequestedRoomChanges,
+} from '../lib/realm-runner/room-actions';
+import {
   divergedError,
   journalFromRead,
   runReplay,
@@ -140,10 +144,6 @@ import {
   type SubmitRunBatch,
 } from '../lib/realm-runner/run-batching';
 import { RunJournal } from '../lib/realm-runner/run-journal';
-import {
-  RoomActions,
-  type RequestedRoomChanges,
-} from '../lib/realm-runner/room-actions';
 import { runRealmOf, runRootURL } from '../lib/realm-runner/run-realm';
 import runRealmCode, {
   DeadlineExtension,
@@ -3752,8 +3752,6 @@ const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
 // read from OpenRouter: the pass asks again, and the run goes back to
 // waiting when no try reads it.
 export class BatchNotReadableYet extends Error {}
-
-
 
 // Settles as `work` does, or rejects once the run's time limit passes or
 // `signal` aborts, whichever comes first.

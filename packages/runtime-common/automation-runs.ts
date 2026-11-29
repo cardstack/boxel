@@ -188,8 +188,8 @@ export interface NewAutomationRun {
 //   again could commit twice. If the batch lands later after all, recording
 //   it makes the run complete.
 // - `superseded`: a newer attempt owns the run. Stop without touching it.
-// - `over`: the run is complete, errored or canceled, and the attempt doesn't
-//   own it.
+// - `over`: the run is complete, errored, canceled or waiting for its next
+//   pass, and the attempt doesn't own it.
 // - `missing`: there is no such run.
 export type AutomationRunAttemptStart =
   | {
@@ -1052,10 +1052,11 @@ export async function waitAutomationRun(
       param(attempt),
     ]);
     await txQuery([
-      'UPDATE automation_run_journals SET job_input =',
-      param(JSON.stringify(jobInput)),
-      '::jsonb WHERE run_id =',
+      'INSERT INTO automation_run_journals (run_id, entries, chars, job_input) VALUES (',
       param(id),
+      ", '[]'::jsonb, 0,",
+      param(JSON.stringify(jobInput)),
+      '::jsonb) ON CONFLICT (run_id) DO UPDATE SET job_input = EXCLUDED.job_input',
     ]);
     return runFromRow(row);
   });
@@ -1643,7 +1644,9 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     startedAt: iso(row.started_at),
     passStartedAt: iso(row.pass_started_at),
     overlayBaseAttempt:
-      row.overlay_base_attempt == null ? null : Number(row.overlay_base_attempt),
+      row.overlay_base_attempt == null
+        ? null
+        : Number(row.overlay_base_attempt),
     admittedAt: iso(row.admitted_at),
     commitStartedAt: iso(row.commit_started_at),
     committedAt: iso(row.committed_at),

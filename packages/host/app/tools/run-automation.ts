@@ -199,7 +199,11 @@ export default class RunAutomationTool extends HostBaseTool<
     // journal, so the worker never commits what it did
     // (`replayedFrom`).
     if (waitingOn !== undefined && outcome.state === 'complete') {
-      outcome = { state: 'waiting', batchId: waitingOn, timing: outcome.timing };
+      outcome = {
+        state: 'waiting',
+        batchId: waitingOn,
+        timing: outcome.timing,
+      };
     } else if (batchUnreadable && outcome.state === 'error') {
       outcome = {
         state: 'waiting',

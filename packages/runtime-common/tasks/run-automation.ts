@@ -8,10 +8,7 @@ import {
   type AdmittedRunKind,
   type AutomationAdmissionChecks,
 } from '../automation-admission.ts';
-import {
-  listAIBatchesForRun,
-  recordAIBatchUnreadable,
-} from '../ai-batches.ts';
+import { listAIBatchesForRun, recordAIBatchUnreadable } from '../ai-batches.ts';
 import { MAX_RUN_BATCHES } from '../automation-run-journal.ts';
 import { MAX_RUN_SECONDS } from '../automation-declaration.ts';
 import { automationVersion, versionKeyOf } from '../automation-key-approval.ts';
@@ -408,6 +405,14 @@ async function attemptRun(
     }
     let held = await returnAutomationRunToWaiting(dbAdapter, runId, attempt);
     if (!held) {
+      // A pause this attempt's own refusal made may already have put the
+      // run back to waiting, keeping this attempt as its last.
+      let current = await getAutomationRun(dbAdapter, runId);
+      if (current?.state === 'waiting' && current.attempt === attempt) {
+        held = current;
+      }
+    }
+    if (!held) {
       log.info(`${tag} left alone: another attempt owns the run, or it ended`);
       return { state: 'left', reason: 'superseded' };
     }
@@ -693,7 +698,7 @@ async function attemptRun(
     let waiting = await waitAutomationRun(dbAdapter, runId, attempt, {
       runId,
       scheduledAt: input.scheduledAt,
-      dryRun: false,
+      dryRun: input.dryRun,
       ...(input.triggerKind ? { triggerKind: input.triggerKind } : {}),
       ...(input.webhookPayload !== undefined
         ? { webhookPayload: input.webhookPayload }
@@ -1021,7 +1026,9 @@ function triggerKind(
   return triggers.find((t) => t.label === run.trigger)?.kind ?? 'manual';
 }
 
-// When the automation's last complete run started, other than this one. A
+// When the automation's last complete run started, other than this one,
+// counting only runs that had finished when this run first started, so every
+// pass of a run that waits on a batch sees the same answer (ADR 030 §1.6). A
 // Preview wrote nothing, so it never counts.
 async function lastSuccessAt(
   dbAdapter: DBAdapter,
@@ -1032,6 +1039,9 @@ async function lastSuccessAt(
     param(run.automationId),
     "AND state = 'complete' AND NOT dry_run AND started_at IS NOT NULL AND id <>",
     param(run.id),
+    ...(run.startedAt
+      ? ['AND finished_at <=', param(run.startedAt), '::timestamptz']
+      : []),
     'ORDER BY started_at DESC LIMIT 1',
   ]);
   let startedAt = row?.started_at;

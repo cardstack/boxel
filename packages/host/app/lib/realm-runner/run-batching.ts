@@ -78,7 +78,9 @@ export async function journalFromRead(
   if (pending.length === 0) {
     return { journal: new RunJournal(read.entries) };
   }
-  let byId = new Map(batch?.requests.map((request) => [request.customId, request]));
+  let byId = new Map(
+    batch?.requests.map((request) => [request.customId, request]),
+  );
   let answers = new Map<string, { value: string } | { error: string }>();
   let sendLate = async (entry: RunJournalEntry) => {
     let request = byId.get(entry.customId!);
@@ -139,8 +141,9 @@ export async function journalFromRead(
     let { customId: _customId, ...rest } = entry;
     return { ...rest, ...answer };
   });
-  let failed = [...answers.values()].filter((answer) => 'error' in answer)
-    .length;
+  let failed = [...answers.values()].filter(
+    (answer) => 'error' in answer,
+  ).length;
   let requests = `${pending.length} AI request${pending.length === 1 ? '' : 's'}`;
   let line =
     (!batch || batch.late

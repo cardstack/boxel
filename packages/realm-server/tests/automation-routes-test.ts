@@ -13,7 +13,11 @@ import {
   insertPermissions,
   archiveRealm,
   createAutomationRun,
+  dbAdapterQuerier,
   getAutomationRun,
+  param,
+  query,
+  recordAIBatch,
   ri,
   rri,
   SupportedMimeType,
@@ -34,7 +38,12 @@ import type {
   SlotKeyApprovalStatus,
 } from '@cardstack/runtime-common/automation-key-approval-status';
 import { MANUAL_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
-import { recordAutomationRunVersion } from '@cardstack/runtime-common/automation-runs';
+import {
+  recordAutomationRunVersion,
+  startAutomationRunAttempt,
+  waitAutomationRun,
+} from '@cardstack/runtime-common/automation-runs';
+import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
 import { MAX_WEBHOOK_PAYLOAD_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import {
@@ -1202,6 +1211,88 @@ module(basename(import.meta.filename), function (hooks) {
         (await post(AUTOMATION_PAUSE_PATH, OWNER, {})).status,
         404,
         'an automation that is not switched on has nothing to pause',
+      );
+    });
+
+    test('a pause leaves a run that waits on a batch waiting, a resume makes the resumer the run’s identity, and a remove cancels the run', async function (assert) {
+      await switchOn(OWNER);
+      await fund(WRITER);
+      // A run whose first pass sent its AI requests as a batch due back in an
+      // hour, so no resume or tick starts its next pass during the test.
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: automationId(),
+        realm: ri(realm.url),
+        trigger: 'manual',
+        slot: randomUUID(),
+        actsAs: OWNER,
+        dryRun: false,
+      });
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      let batchId = `batch_${randomUUID()}`;
+      await recordAIBatch(dbAdapter, {
+        batchId,
+        runId: run.id,
+        actsAs: OWNER,
+        realm: ri(realm.url),
+        automationId: automationId(),
+        model: 'openai/gpt-4.1-mini',
+        requestCount: 1,
+        estimatedUsd: 0.01,
+        runAIReservation: `reservation-${batchId}`,
+        reservedCredits: 2,
+        deadline: new Date(Date.now() + 60 * 60 * 1000),
+        expiresAt: null,
+        state: 'in_progress',
+      });
+      await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, [
+        {
+          method: 'resolve',
+          args: JSON.stringify([{ prompt: 'Summarize the day' }]),
+          customId: 'request-0',
+        },
+      ]);
+      await waitAutomationRun(dbAdapter, run.id, 1, {
+        runId: run.id,
+        scheduledAt: new Date().toISOString(),
+        dryRun: false,
+        triggerKind: 'manual',
+      });
+
+      let paused = await post(AUTOMATION_PAUSE_PATH, WRITER, {});
+      assert.strictEqual(paused.status, 200, paused.text);
+      assert.deepEqual(
+        [
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          (await getAutomationRun(dbAdapter, run.id))?.actsAs,
+        ],
+        ['waiting', OWNER],
+        'the pause leaves the run waiting on its batch',
+      );
+
+      let resumed = await resume(WRITER);
+      assert.strictEqual(resumed.status, 200, resumed.text);
+      let afterResume = await getAutomationRun(dbAdapter, run.id);
+      assert.deepEqual(
+        [afterResume?.state, afterResume?.actsAs],
+        ['waiting', WRITER],
+        'the run acts as the person who resumed, and waits on its batch until the batch is due',
+      );
+      let [batch] = await query(dbAdapter, [
+        'SELECT acts_as FROM ai_batches WHERE batch_id =',
+        param(batchId),
+      ]);
+      assert.strictEqual(
+        batch?.acts_as,
+        OWNER,
+        'the batch stays billed to whom the run acted as when it sent the batch',
+      );
+
+      let removed = await post(AUTOMATION_REMOVE_PATH, OWNER, {});
+      assert.strictEqual(removed.status, 200, removed.text);
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.state,
+        'canceled',
+        'the remove cancels the waiting run',
       );
     });
 

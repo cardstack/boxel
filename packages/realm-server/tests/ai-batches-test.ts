@@ -24,9 +24,7 @@ import {
   VirtualNetwork,
   type AutomationRun,
 } from '@cardstack/runtime-common';
-import {
-  switchOnAutomation,
-} from '@cardstack/runtime-common/automations';
+import { switchOnAutomation } from '@cardstack/runtime-common/automations';
 import { MAX_RUN_BATCHES } from '@cardstack/runtime-common/automation-run-journal';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
 import {
@@ -1407,7 +1405,10 @@ module(basename(import.meta.filename), function () {
         null,
         'the batch is not late',
       );
-      assert.ok(await resultsRead(), 'the console reads the batch as completed');
+      assert.ok(
+        await resultsRead(),
+        'the console reads the batch as completed',
+      );
       let lines = await dbAdapter.execute(
         `SELECT message FROM automation_run_log WHERE run_id = $1`,
         { bind: [run.id] },
@@ -1448,6 +1449,11 @@ module(basename(import.meta.filename), function () {
       assert.ok(
         Math.abs(reservedAfter - reservedBefore / 2) < 1e-9,
         `the batch keeps half its reservation, for itself (${reservedAfter} of ${reservedBefore})`,
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))!.resolveCalls,
+        0,
+        'the batch gives back its requests’ count, which the pass counts again as it sends them',
       );
 
       statusAnswer = completedWith([
@@ -1514,7 +1520,10 @@ module(basename(import.meta.filename), function () {
       let response = await readJournal(token);
 
       assert.strictEqual(response.status, 200, response.text);
-      assert.false(response.body.batch.late, 'the third read gives the results');
+      assert.false(
+        response.body.batch.late,
+        'the third read gives the results',
+      );
       assert.strictEqual(sent.length - readsBefore, 3, 'it read three times');
     });
 
@@ -1566,7 +1575,10 @@ module(basename(import.meta.filename), function () {
 
     test('a run with no journal, or whose journal waits on no batch, reads no batch', async function (assert) {
       await switchOn();
-      let { run, token } = await runningRun(AUTOMATION, '2026-11-12T11:30:00.000Z');
+      let { run, token } = await runningRun(
+        AUTOMATION,
+        '2026-11-12T11:30:00.000Z',
+      );
       let callsBefore = sent.length;
 
       let none = await readJournal(token);
@@ -1586,7 +1598,11 @@ module(basename(import.meta.filename), function () {
       let answered = await readJournal(token);
       assert.strictEqual(answered.status, 200, answered.text);
       assert.strictEqual(answered.body.batch, null);
-      assert.strictEqual(sent.length, callsBefore, 'nothing went to OpenRouter');
+      assert.strictEqual(
+        sent.length,
+        callsBefore,
+        'nothing went to OpenRouter',
+      );
     });
 
     test('a batch’s requests are dropped once its run has ended, and kept while it hasn’t', async function (assert) {

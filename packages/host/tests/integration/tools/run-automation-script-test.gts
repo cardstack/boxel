@@ -929,8 +929,16 @@ return 'done';`);
       batchingPass(LABELS_SCRIPT);
     let result = await done;
 
-    assert.strictEqual(result.waitingOn, 'batch_1', 'the run waits on the batch');
-    assert.strictEqual(sentNow.length, 0, 'nothing is sent at the normal price');
+    assert.strictEqual(
+      result.waitingOn,
+      'batch_1',
+      'the run waits on the batch',
+    );
+    assert.strictEqual(
+      sentNow.length,
+      0,
+      'nothing is sent at the normal price',
+    );
     assert.strictEqual(submitted.length, 1, 'one batch is submitted');
     let [batch] = submitted;
     assert.strictEqual(batch.model, RESOLVE_LLM);
@@ -1005,7 +1013,11 @@ return 'done';`);
     assert.strictEqual(result.waitingOn, undefined, 'the script finished');
     assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'idea']);
     assert.strictEqual(submitted.length, 0, 'no other batch is submitted');
-    assert.strictEqual(sentNow.length, 0, 'nothing is sent at the normal price');
+    assert.strictEqual(
+      sentNow.length,
+      0,
+      'nothing is sent at the normal price',
+    );
     assert.deepEqual(
       writes,
       ['out/labels.json'],

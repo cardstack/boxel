@@ -693,7 +693,7 @@ async function resumeInTransaction(
     await txQuery([
       'UPDATE automation_runs SET acts_as =',
       param(user),
-      "WHERE automation_id =",
+      'WHERE automation_id =',
       param(automationId),
       "AND state = 'waiting'",
     ]);
@@ -2265,4 +2265,3 @@ function unixSecondsToISO(seconds: number): string {
 function currentUnixSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
-
