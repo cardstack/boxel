@@ -2514,7 +2514,7 @@ module('Acceptance | automation view', function (hooks) {
           });
           assert
             .dom('[data-test-automation-notice-action="swap-key"]')
-            .hasText('Replace the key');
+            .hasText('Replace the shared key');
           await click('[data-test-automation-notice-action="swap-key"]');
           assert.strictEqual(
             windowOpen.calls.length,
@@ -2561,7 +2561,7 @@ module('Acceptance | automation view', function (hooks) {
           });
           assert
             .dom('[data-test-automation-notice-action="swap-key"]')
-            .hasText('Replace the key');
+            .hasText('Replace the shared key');
           await click('[data-test-automation-notice-action="swap-key"]');
           assert.strictEqual(
             windowOpen.calls.length,
@@ -4174,7 +4174,7 @@ module('Acceptance | automation view', function (hooks) {
         );
       assert
         .dom('[data-test-automation-key-approval-fix="swap-key"]')
-        .hasText('Replace the key');
+        .hasText('Replace the shared key');
       opened = [];
       await click('[data-test-automation-key-approval-fix="swap-key"]');
       await waitUntil(() => opened.length > 0, { timeout: 10000 });

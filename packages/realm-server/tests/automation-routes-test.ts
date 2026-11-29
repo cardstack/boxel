@@ -3422,13 +3422,9 @@ module(basename(import.meta.filename), function (hooks) {
     test('a refused share links its key’s owner to replace the key, and any other realm administrator to replace the shared key', async function (assert) {
       let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
       let share = await approveSharedFor(SHARED, shown.version);
-      let [{ key_id: keyId }] = await dbAdapter.execute(
-        `SELECT key_id FROM key_shares WHERE id = $1`,
-        { bind: [share.id] },
-      );
       await dbAdapter.execute(
         `UPDATE user_key_grants SET state = 'rejected', rejected_at = now(), last_probe_at = now() WHERE key_id = $1`,
-        { bind: [keyId] },
+        { bind: [share.keyId!] },
       );
       let [writerView] = (await statusKeyApprovals(SHARED, WRITER)).operations;
       assert.deepEqual(
@@ -3452,6 +3448,39 @@ module(basename(import.meta.filename), function (hooks) {
         ],
         ['key-rejected', false, 'swap-key', undefined, share.id],
         'another realm administrator replaces the shared key with one of their own keys',
+      );
+    });
+
+    test('a shared OAuth app that can’t mint stays its owner’s to fix, with no replace offered to other realm administrators', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      let share = await approveSharedFor(SHARED, shown.version);
+      // The shared key becomes a client_credentials app whose token endpoint
+      // refused its secret.
+      await dbAdapter.execute(
+        `UPDATE user_keys SET kind = 'oauth-client' WHERE id = $1`,
+        {
+          bind: [share.keyId!],
+        },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO oauth_clients (key_id, client_id, grant_type, token_url, token_auth, api_hosts, state, broken_at) VALUES ($1, 'machine', 'client_credentials', $2, 'client_secret_post', ARRAY['127.0.0.1:4547'], 'broken', now())`,
+        { bind: [share.keyId!, `${VENDOR}/token`] },
+      );
+      let [ownerView] = (await statusKeyApprovals(SHARED, OWNER)).operations;
+      assert.deepEqual(
+        [
+          ownerView.slots[0].state,
+          ownerView.slots[0].fix,
+          ownerView.slots[0].actor,
+        ],
+        ['key-rejected', undefined, 'key-owner'],
+        'the swap would refuse the share, so another realm administrator is told the key’s owner fixes it',
+      );
+      let [writerView] = (await statusKeyApprovals(SHARED, WRITER)).operations;
+      assert.deepEqual(
+        [writerView.slots[0].state, writerView.slots[0].fix],
+        ['key-rejected', 'replace-key'],
+        'the app’s owner replaces the app’s secret',
       );
     });
 

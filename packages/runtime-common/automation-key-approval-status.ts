@@ -194,11 +194,12 @@ async function slotStatus(
     case 'needs-reapproval':
       return byKeyOwner('review-changes');
     case 'key-rejected':
-      // A refused share's key is also one any realm administrator can
-      // replace, by putting one of their own keys into the share, as the
-      // run's `fix-share` notice offers them. The key's owner replaces the
-      // key itself, which fixes every share holding it.
-      return slot.kind === 'apiKey' && slot.share && !viewerIsKeyOwner
+      // A share whose key the service refused (`keyRefused`) is also one any
+      // realm administrator can fix, by putting one of their own keys into
+      // the share, as the run's `fix-share` notice offers them. The key's
+      // owner replaces the key itself, which fixes every share holding it.
+      // A shared OAuth client that can't mint stays its owner's to fix.
+      return slot.share?.keyRefused && !viewerIsKeyOwner
         ? { ...status, fix: 'swap-key' }
         : byKeyOwner('replace-key');
     case 'share-suspended':
