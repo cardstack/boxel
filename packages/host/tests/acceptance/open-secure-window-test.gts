@@ -205,6 +205,22 @@ module('Acceptance | open the secure window', function (hooks) {
     assert.dom('[data-test-status]').hasText('blocked');
     assert
       .dom('[data-test-secure-window-fallback]')
+      .includesText('The browser blocked the popup')
+      .includesText(
+        'You enter and share your keys in a Boxel popup. The button below opens the popup.',
+      )
+      .includesText(
+        "Before you type a key into the popup, check that the popup's address bar reads",
+      )
+      .doesNotContainText(
+        'secure window',
+        'the fallback calls the window a popup, never by an internal name',
+      );
+    assert
+      .dom('[data-test-secure-window-fallback-open]')
+      .hasText('Open the popup');
+    assert
+      .dom('[data-test-secure-window-fallback]')
       .doesNotContainText(
         REASON,
         'the fallback shows nothing the caller wrote, since any card can raise it',
