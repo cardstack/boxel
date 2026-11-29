@@ -1,6 +1,7 @@
 import {
   isFinalAIBatchState,
   listUnsettledAIBatches,
+  listWaitingOpenAIBatches,
   logger,
   recordAIBatchSettled,
   recordAIBatchSettleRead,
@@ -10,6 +11,7 @@ import {
   type AIBatch,
   type AIBatchSettlement,
   type AIBatchSettlementResult,
+  type AIBatchWaitingCheckResult,
   type DBAdapter,
   type UnrecordedAIBatch,
 } from '@cardstack/runtime-common';
@@ -79,7 +81,68 @@ const RECONCILE_GRACE_MS = 30 * 60 * 1000;
 export function aiBatchSettlementFor(dbAdapter: DBAdapter): AIBatchSettlement {
   return {
     settle: (opts) => settleAIBatches(dbAdapter, opts),
+    checkWaiting: (opts) => checkWaitingAIBatches(dbAdapter, opts),
   };
+}
+
+// The most open batches one check reads. A run's batch whose read waits for a
+// later check still goes on by its deadline, and the reads go to the batches
+// read longest ago first, so every batch is read within a few checks.
+const MAX_WAITING_BATCHES_PER_CHECK = 100;
+
+// The minute tick's backstop for OpenRouter's completion webhook (ADR 030
+// §1.2): reads the status of each open batch a run waits on and records it.
+// The tick then starts the next pass of each run whose batch reads as ended
+// (`startDueWaitingRuns`), so a lost webhook costs a run at most a minute.
+// It records the status only; billing is the settle job's.
+export async function checkWaitingAIBatches(
+  dbAdapter: DBAdapter,
+  {
+    now = new Date(),
+    onProgress = () => {},
+  }: { now?: Date; onProgress?: () => void } = {},
+): Promise<AIBatchWaitingCheckResult> {
+  let result: AIBatchWaitingCheckResult = { ended: 0, open: 0, failed: 0 };
+  let batches = await listWaitingOpenAIBatches(dbAdapter, {
+    now,
+    limit: MAX_WAITING_BATCHES_PER_CHECK,
+  });
+  for (let batch of batches) {
+    try {
+      let answer = await callOpenRouterBatchAPI(dbAdapter, {
+        url: openRouterBatchURL(batch.batchId),
+        method: 'GET',
+      });
+      let read =
+        answer.kind === 'answered' &&
+        answer.status >= 200 &&
+        answer.status < 300
+          ? readOpenRouterBatch(answer.json)
+          : undefined;
+      if (!read || read.id !== batch.batchId) {
+        log.warn(
+          `could not read the status of batch ${batch.batchId}, which run ${batch.runId} waits on: ${answer.kind === 'answered' ? `OpenRouter answered ${answer.status}` : describeUnanswered(answer)}`,
+        );
+        result.failed++;
+      } else {
+        let recorded = await recordAIBatchState(dbAdapter, batch.batchId, {
+          state: read.status,
+          expiresAt: read.expiresAt,
+          finalizedAt: read.finalizedAt,
+        });
+        if (recorded && isFinalAIBatchState(recorded.state)) {
+          result.ended++;
+        } else {
+          result.open++;
+        }
+      }
+    } catch (error) {
+      result.failed++;
+      log.error(`could not check batch ${batch.batchId}:`, error);
+    }
+    onProgress();
+  }
+  return result;
 }
 
 export async function settleAIBatches(

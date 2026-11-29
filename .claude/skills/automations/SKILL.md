@@ -509,7 +509,7 @@ SELECT r.id, r.trigger, r.slot, r.state, r.created_at, l.message
 
 The ticks themselves are `automation-tick` rows in `jobs`; their `result` counts what each did.
 
-**Waiting runs.** The same job then starts the next pass of each run that waits on a batch (`startDueWaitingRuns` in `packages/runtime-common/ai-batch-waits.ts`, ADR 030 §1.2): every `automation_runs` row in state `waiting` (read through `automation_runs_waiting_idx`) whose latest `ai_batches` row has passed its `deadline` or reached a final `state` (as the settle job last read it), and whose `follow_up_retry_at`, set when a pass couldn't read a completed batch, is null or past, of an automation that is neither `paused` nor `waiting-for-key-approval`. For each, holding the automation's row `FOR UPDATE` and checking it again under the hold, it sets the run back to `pending` and enqueues the run's own job: the run's dedupe key (`automation:<id>:<trigger>:<slot>`), the input the first pass's job carried (kept in `automation_run_journals.job_input`, so a webhook run's later pass gets its payload), and a timeout from the caps snapshot's `seconds`. The run's log gets a `trigger` line naming the batch and why the run goes on, and the worker logs:
+**Waiting runs.** The job first reads from OpenRouter the status of every open batch a run waits on (`checkWaitingAIBatches` in `lib/ai-batch-settle.ts`, through the worker's `AIBatchSettlement.checkWaiting`): each waiting run's latest batch whose recorded status isn't final and whose deadline hasn't passed, at most 100 a tick, the ones read longest ago first. It records each status (`recordAIBatchState`) and bills nothing. This is the backstop for OpenRouter's completion webhook (_Batched AI: one run that replays_, _The completion webhook_), so a lost webhook delays a run's next pass by a minute at most. The job's `result` counts `batchesEnded`, `batchesOpen` and `batchesUnread`, and the worker logs `read the status of waiting runs' open batches: <n> ended, <n> still open, <n> not read` when any ended or couldn't be read. The same job then starts the next pass of each run that waits on a batch (`startDueWaitingRuns` in `packages/runtime-common/ai-batch-waits.ts`, ADR 030 §1.2): every `automation_runs` row in state `waiting` (read through `automation_runs_waiting_idx`) whose latest `ai_batches` row has passed its `deadline` or reached a final `state` (as the settle job last read it), and whose `follow_up_retry_at`, set when a pass couldn't read a completed batch, is null or past, of an automation that is neither `paused` nor `waiting-for-key-approval`. For each, holding the automation's row `FOR UPDATE` and checking it again under the hold, it sets the run back to `pending` and enqueues the run's own job: the run's dedupe key (`automation:<id>:<trigger>:<slot>`), the input the first pass's job carried (kept in `automation_run_journals.job_input`, so a webhook run's later pass gets its payload), and a timeout from the caps snapshot's `seconds`. The run's log gets a `trigger` line naming the batch and why the run goes on, and the worker logs:
 
 ```
 automation-tick: run <run id> of automation <id> goes on after batch <batch id> (job <job id>)
@@ -1243,6 +1243,50 @@ where it stopped. The console shows one run.
   (`overlay_base_attempt`), and the job's input goes on the journal row
   (`job_input`). The run's log says it waits on the batch. The tick starts
   its next pass (_The tick: enqueueing due runs_, _Waiting runs_).
+- **The completion webhook.** A realm server whose `serverURL` is public
+  HTTPS submits each batch with a `callback_url` of
+  `<serverURL>/_ai-batch-callback` (`aiBatchCallbackURL` in
+  `lib/openrouter-batches.ts`); a server on a local hostname submits with
+  none, since OpenRouter refuses a private one, and its runs go on when the
+  tick reads their batches. OpenRouter posts once when the batch reaches a
+  final status (`batch.completed`, `batch.failed`, `batch.expired`,
+  `batch.cancelled`; the body names only the batch's id). The route
+  (`handle-ai-batch-callback.ts`) takes no session:
+  - It verifies `X-OpenRouter-Signature` (`t=<unix seconds>,v1=<hex>`, an
+    HMAC-SHA256 over the timestamp, a comma and the raw body) with the
+    platform secret `openrouter-batch-webhook-signing` (the OpenRouter
+    workspace's webhook signing secret; see the `secrets-at-rest` skill for
+    setting it), and refuses a timestamp more than 5 minutes off with 401.
+    With the secret unset it answers 503.
+  - A delivery whose `X-OpenRouter-Idempotency-Key` (`<batch id>-<status>`)
+    the batch already records in `ai_batches.callback_key` is a repeat: 200,
+    nothing read or started.
+  - It reads the batch with `GET /api/v1/batches/{id}`, trying twice more
+    (after 1 and 3 seconds) while the `GET` doesn't show a final status yet,
+    records the status, and starts the run's next pass at once
+    (`startAnsweredWaitingRun` in `ai-batch-waits.ts`: the tick's own start,
+    for that run, holding the automation's row). It then records the key and
+    `callback_received_at` and answers 200 with `runStarted`.
+  - Any other answer makes OpenRouter deliver again: 404 for a batch with no
+    row yet, 503 while the `GET` shows it open or can't be read, 500 when
+    starting the pass failed. Whatever the webhook does, the tick reads the
+    batch's status and starts the pass.
+
+  Tracing one batch's callback: the realm server logs under
+  `ai-batch-callback` (`batch <id> ended <status>, so run <run id> … goes
+on (job <job id>)`, `dropped a repeat …`, `refused a batch webhook whose
+signature doesn't verify`, `… isn't set, so it can't be verified`), and:
+
+  ```sql
+  SELECT batch_id, state, state_read_at, finalized_at, callback_key, callback_received_at
+    FROM ai_batches WHERE batch_id = '<batch id>';
+  ```
+
+  A batch with a final `state` and no `callback_received_at` was started by
+  the tick, not the webhook: look for `refused` or `isn't set` lines, or a
+  realm server that submitted with no `callback_url` (a local `serverURL`).
+  The run's log line saying why it goes on is the same either way.
+
 - **The next pass.** `startAutomationRunAttempt` copies the base's staged
   files to the new attempt (keeping the base for any attempt that takes the
   pass over), keeps the run's milestones, and sets `pass_started_at`, from

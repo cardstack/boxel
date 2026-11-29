@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import sinon from 'sinon';
+import { createHmac } from 'crypto';
 import type { Test, SuperTest } from 'supertest';
 import supertest from 'supertest';
 import { basename, join } from 'path';
@@ -20,12 +21,16 @@ import {
   rri,
   startAutomationRunAttempt,
   finishAutomationRun,
+  waitAutomationRun,
+  type Job,
+  type QueuePublisher,
   revokeUserSessions,
   VirtualNetwork,
   type AutomationRun,
 } from '@cardstack/runtime-common';
 import { switchOnAutomation } from '@cardstack/runtime-common/automations';
 import { MAX_RUN_BATCHES } from '@cardstack/runtime-common/automation-run-journal';
+import { startDueWaitingRuns } from '@cardstack/runtime-common/ai-batch-waits';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
 import {
   getUserByMatrixUserId,
@@ -51,6 +56,18 @@ import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
 import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
 import { OPENROUTER_MODELS_REALM } from '../lib/ai-batch-estimate.ts';
+import { checkWaitingAIBatches } from '../lib/ai-batch-settle.ts';
+import {
+  AI_BATCH_CALLBACK_PATH,
+  AI_BATCH_WEBHOOK_SECRET_NAME,
+  aiBatchCallbackURL,
+  openRouterBatchSubmitBody,
+  verifyOpenRouterSignature,
+} from '../lib/openrouter-batches.ts';
+import {
+  deletePlatformSecret,
+  setPlatformSecret,
+} from '../lib/platform-secrets.ts';
 
 const SERVER_URL = 'http://127.0.0.1:4445/';
 const MODELS_REALM_URL = `${SERVER_URL}openrouter/`;
@@ -1623,6 +1640,315 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    module("OpenRouter's completion webhook", function (hooks) {
+      const WEBHOOK_SECRET = 'whsec-or-batches-5d1e8a7c42b9f063';
+
+      hooks.beforeEach(async function () {
+        await setPlatformSecret(dbAdapter, {
+          name: AI_BATCH_WEBHOOK_SECRET_NAME,
+          value: WEBHOOK_SECRET,
+          note: 'the batch webhook signing secret',
+        });
+      });
+
+      // A run that submitted `batch_123` and then waits on it, as a pass
+      // that sent its requests as a batch leaves it.
+      async function waiting(): Promise<AutomationRun> {
+        let { run } = await submitted();
+        let waited = await waitAutomationRun(dbAdapter, run.id, 1, {
+          runId: run.id,
+          scheduledAt: '2026-11-11T11:30:00.000Z',
+          dryRun: false,
+        });
+        if (!waited) {
+          throw new Error('expected the run to wait on its batch');
+        }
+        return waited;
+      }
+
+      function signature(
+        body: string,
+        { secret = WEBHOOK_SECRET, at = Date.now() } = {},
+      ) {
+        let t = String(Math.floor(at / 1000));
+        let v1 = createHmac('sha256', secret)
+          .update(`${t},${body}`, 'utf8')
+          .digest('hex');
+        return `t=${t},v1=${v1}`;
+      }
+
+      function deliver(
+        {
+          type = 'batch.completed',
+          batchId = 'batch_123',
+          key,
+        }: { type?: string; batchId?: string; key?: string } = {},
+        sign: (body: string) => string = (body) => signature(body),
+      ) {
+        let idempotencyKey = key ?? `${batchId}-${type.replace('batch.', '')}`;
+        let body = JSON.stringify({
+          id: 'evt_7f3a',
+          object: 'event',
+          type,
+          created_at: Math.floor(Date.now() / 1000),
+          data: { id: batchId },
+        });
+        return request
+          .post(AI_BATCH_CALLBACK_PATH)
+          .set('Content-Type', 'application/json')
+          .set('X-OpenRouter-Signature', sign(body))
+          .set('X-OpenRouter-Idempotency-Key', idempotencyKey)
+          .send(body);
+      }
+
+      function completed() {
+        return {
+          status: 200,
+          body: {
+            id: 'batch_123',
+            status: 'completed',
+            finalized_at: Math.floor(Date.now() / 1000),
+            request_counts: { total: 2, completed: 2, failed: 0 },
+          },
+        };
+      }
+
+      async function runJobs(run: AutomationRun) {
+        return (await dbAdapter.execute(
+          `SELECT id FROM jobs WHERE args->>'dedupeKey' = $1`,
+          {
+            bind: [`automation:${run.automationId}:${run.trigger}:${run.slot}`],
+          },
+        )) as { id: number }[];
+      }
+
+      async function gets() {
+        return sent.filter(
+          ({ method, url }) =>
+            method === 'GET' && url.endsWith('/batches/batch_123'),
+        ).length;
+      }
+
+      test("a signed delivery records the batch's final status and starts the run's next pass at once", async function (assert) {
+        let run = await waiting();
+        let jobsBefore = (await runJobs(run)).length;
+        statusAnswer = completed();
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 200, response.text);
+        assert.deepEqual(response.body, {
+          batchId: 'batch_123',
+          state: 'completed',
+          runStarted: true,
+        });
+
+        let batch = await getAIBatch(dbAdapter, 'batch_123');
+        assert.strictEqual(batch?.state, 'completed', 'the status is recorded');
+        assert.strictEqual(batch?.callbackKey, 'batch_123-completed');
+        assert.notStrictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+          'the run goes on',
+        );
+        assert.strictEqual(
+          (await runJobs(run)).length,
+          jobsBefore + 1,
+          "the run's own job is enqueued for its next pass",
+        );
+        let [line] = (await dbAdapter.execute(
+          `SELECT message FROM automation_run_log WHERE run_id = $1 AND kind = 'trigger' ORDER BY seq DESC LIMIT 1`,
+          { bind: [run.id] },
+        )) as { message: string }[];
+        assert.true(
+          line?.message.startsWith(
+            'Batch batch_123 of 2 AI requests completed',
+          ),
+          line?.message,
+        );
+      });
+
+      test('a delivery whose signature does not verify is refused, and the run keeps waiting', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        let readsBefore = await gets();
+
+        for (let [why, sign] of [
+          [
+            'another secret',
+            (body: string) => signature(body, { secret: 'whsec-other-0000' }),
+          ],
+          ['no v1', () => `t=${Math.floor(Date.now() / 1000)}`],
+          [
+            'signed too long ago',
+            (body: string) =>
+              signature(body, { at: Date.now() - 10 * 60 * 1000 }),
+          ],
+          [
+            'a body other than the one signed',
+            () =>
+              signature('{"type":"batch.completed","data":{"id":"batch_999"}}'),
+          ],
+          ['no signature', () => ''],
+        ] as [string, (body: string) => string][]) {
+          let response = await deliver({}, sign);
+          assert.strictEqual(response.status, 401, why);
+        }
+
+        assert.strictEqual(
+          await gets(),
+          readsBefore,
+          'OpenRouter is not asked about the batch',
+        );
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+        assert.strictEqual(
+          (await getAIBatch(dbAdapter, 'batch_123'))?.callbackKey,
+          null,
+        );
+      });
+
+      test('a repeat delivery is dropped by its idempotency key', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        assert.strictEqual((await deliver()).status, 200);
+        let readsAfterFirst = await gets();
+        let jobsAfterFirst = (await runJobs(run)).length;
+
+        let repeat = await deliver();
+        assert.strictEqual(
+          repeat.status,
+          200,
+          'OpenRouter stops delivering it',
+        );
+        assert.deepEqual(repeat.body, { batchId: 'batch_123', repeat: true });
+        assert.strictEqual(
+          await gets(),
+          readsAfterFirst,
+          'the repeat reads nothing from OpenRouter',
+        );
+        assert.strictEqual(
+          (await runJobs(run)).length,
+          jobsAfterFirst,
+          'and enqueues nothing',
+        );
+      });
+
+      test("a delivery that arrives before OpenRouter's GET shows the final status reads the batch again", async function (assert) {
+        let run = await waiting();
+        statusQueue = [statusAnswer];
+        statusAnswer = completed();
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 200, response.text);
+        assert.true(response.body.runStarted);
+        assert.notStrictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+      });
+
+      test('a delivery for a batch OpenRouter still shows open is answered 503 for a redelivery, and the run keeps waiting', async function (assert) {
+        let run = await waiting();
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 503, response.text);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+        assert.strictEqual(
+          (await getAIBatch(dbAdapter, 'batch_123'))?.callbackKey,
+          null,
+          'the redelivery is not taken for a repeat',
+        );
+      });
+
+      test('a delivery for a batch with no record is answered 404', async function (assert) {
+        let response = await deliver({ batchId: 'batch_unknown' });
+        assert.strictEqual(response.status, 404, response.text);
+      });
+
+      test('a delivery is answered 503 while the signing secret is not set', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        await deletePlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME, {
+          note: 'removing the batch webhook signing secret',
+        });
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 503, response.text);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+      });
+
+      test("a webhook that never arrives: the tick reads the waiting run's batch and starts its next pass", async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+
+        let checked = await checkWaitingAIBatches(dbAdapter);
+        assert.deepEqual(checked, { ended: 1, open: 0, failed: 0 });
+        assert.strictEqual(
+          (await getAIBatch(dbAdapter, 'batch_123'))?.state,
+          'completed',
+        );
+
+        let published: unknown[] = [];
+        let [pass, ...others] = await startDueWaitingRuns(dbAdapter, {
+          queue: recordingQueue(published),
+          virtualNetwork,
+        });
+        assert.strictEqual(others.length, 0);
+        assert.strictEqual(pass?.kind, 'started');
+        assert.strictEqual(pass?.runId, run.id);
+        assert.strictEqual(published.length, 1, "the run's job is enqueued");
+      });
+
+      test('the tick reads only open batches that runs wait on before their deadline', async function (assert) {
+        let { run } = await submitted();
+        assert.deepEqual(
+          await checkWaitingAIBatches(dbAdapter),
+          { ended: 0, open: 0, failed: 0 },
+          'a running run’s batch is not read',
+        );
+
+        await waitAutomationRun(dbAdapter, run.id, 1, {
+          runId: run.id,
+          scheduledAt: '2026-11-11T11:30:00.000Z',
+          dryRun: false,
+        });
+        assert.deepEqual(
+          await checkWaitingAIBatches(dbAdapter),
+          { ended: 0, open: 1, failed: 0 },
+          'an open batch a run waits on is read',
+        );
+        assert.deepEqual(
+          await checkWaitingAIBatches(dbAdapter, {
+            now: new Date(Date.now() + 2 * 60 * 60 * 1000),
+          }),
+          { ended: 0, open: 0, failed: 0 },
+          'a batch past its deadline is not: its run goes on at the deadline',
+        );
+      });
+    });
+
+    // A queue that keeps what it is asked to publish.
+    function recordingQueue(published: unknown[] = []) {
+      return {
+        publish: async (args: unknown) => {
+          published.push(args);
+          return {
+            id: published.length,
+            done: new Promise(() => {}),
+          } as unknown as Job<any>;
+        },
+        destroy: async () => {},
+      } as unknown as QueuePublisher;
+    }
+
     test('_request-forward refuses OpenRouter batch URLs', async function (assert) {
       let session = createRealmServerJWT(
         { user: PAYER, sessionRoom: 'test-session-room' },
@@ -1656,6 +1982,94 @@ module(basename(import.meta.filename), function () {
         );
       }
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+    });
+  });
+  module('the completion webhook’s callback URL and signature', function () {
+    test('a deployed HTTPS server submits with its callback URL, and a local one with none', function (assert) {
+      assert.strictEqual(
+        aiBatchCallbackURL('https://app.boxel.ai/'),
+        'https://app.boxel.ai/_ai-batch-callback',
+      );
+      for (let local of [
+        'http://localhost:4201/',
+        'https://localhost:4201/',
+        'https://host.cs-15036.localhost/',
+        'http://127.0.0.1:4445/',
+        'http://app.boxel.ai/',
+      ]) {
+        assert.strictEqual(aiBatchCallbackURL(local), undefined, local);
+      }
+    });
+
+    test('the callback URL comes before the requests in the submit body', function (assert) {
+      let body = openRouterBatchSubmitBody({
+        model: MODEL,
+        requests: [{ customId: 'ticket-1', body: chatBody('one') }],
+        callbackURL: 'https://app.boxel.ai/_ai-batch-callback',
+      });
+      let keys = Object.keys(JSON.parse(body));
+      assert.deepEqual(keys, [
+        'endpoint',
+        'model',
+        'completion_window',
+        'callback_url',
+        'requests',
+      ]);
+      assert.notOk(
+        'callback_url' in
+          JSON.parse(openRouterBatchSubmitBody({ model: MODEL, requests: [] })),
+        'a submit with no callback URL carries none',
+      );
+    });
+
+    test('a signature verifies over the timestamp, a comma and the raw body', function (assert) {
+      let secret = 'whsec-or-batches-5d1e8a7c42b9f063';
+      let rawBody = Buffer.from(
+        '{"type":"batch.completed","data":{"id":"b1"}}',
+      );
+      let now = 1_790_000_000_000;
+      let t = String(now / 1000);
+      let v1 = createHmac('sha256', secret)
+        .update(Buffer.concat([Buffer.from(`${t},`), rawBody]))
+        .digest('hex');
+      assert.true(
+        verifyOpenRouterSignature({
+          header: `t=${t},v1=${v1}`,
+          rawBody,
+          secret,
+          now,
+        }),
+      );
+      assert.true(
+        verifyOpenRouterSignature({
+          header: `t=${t},v1=${'0'.repeat(64)},v1=${v1}`,
+          rawBody,
+          secret,
+          now,
+        }),
+        'any one of several v1 signatures is enough',
+      );
+      assert.false(
+        verifyOpenRouterSignature({
+          header: `t=${t},v1=${v1}`,
+          rawBody,
+          secret,
+          now: now + 6 * 60 * 1000,
+        }),
+        'a signature over five minutes old is refused',
+      );
+      assert.false(
+        verifyOpenRouterSignature({
+          header: `t=${t},v1=${v1.slice(2)}`,
+          rawBody,
+          secret,
+          now,
+        }),
+        'a malformed signature is refused',
+      );
+      assert.false(
+        verifyOpenRouterSignature({ header: undefined, rawBody, secret, now }),
+      );
     });
   });
 });

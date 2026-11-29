@@ -78,6 +78,12 @@ export interface AIBatch {
   resultsReadAt: string | null;
   // When the settle job last tried to read the batch.
   settleReadAt: string | null;
+  // The `X-OpenRouter-Idempotency-Key` of the completion webhook delivery
+  // that last started the batch's run, and when it arrived. A delivery
+  // carrying the same key again is a repeat. Null until a delivery has been
+  // handled.
+  callbackKey: string | null;
+  callbackReceivedAt: string | null;
   // When the settle job billed the batch, and what it billed, in USD: the
   // cost OpenRouter reported, or the estimate when it reported none. Null
   // until the batch is settled.
@@ -151,6 +157,23 @@ export interface AIBatchSettlement {
     now?: Date;
     onProgress?: () => void;
   }): Promise<AIBatchSettlementResult>;
+  // Reads from OpenRouter the status of each open batch a run waits on and
+  // records it, so the minute tick starts the run's next pass once its batch
+  // has ended even when OpenRouter's completion webhook never arrived (ADR
+  // 030 §1.2). `onProgress` is called after each batch.
+  checkWaiting?(opts?: {
+    now?: Date;
+    onProgress?: () => void;
+  }): Promise<AIBatchWaitingCheckResult>;
+}
+
+// What a check of waiting runs' batches found: batches it read in a final
+// status (`ended`), batches still open (`open`), and batches it couldn't
+// read (`failed`).
+export interface AIBatchWaitingCheckResult {
+  ended: number;
+  open: number;
+  failed: number;
 }
 
 // What a settle pass did: batches it billed (`settled`), batches still
@@ -419,6 +442,44 @@ export async function getAIBatchRequests(
   let requests =
     typeof row.requests === 'string' ? JSON.parse(row.requests) : row.requests;
   return Array.isArray(requests) ? (requests as AIBatchRequest[]) : undefined;
+}
+
+// The open batches runs wait on: each waiting run's latest batch, while its
+// last recorded status isn't final and its deadline hasn't passed by `now`,
+// the ones read longest ago first. A batch past its deadline needs no read,
+// since its run's next pass starts at the deadline whatever its status.
+export async function listWaitingOpenAIBatches(
+  dbAdapter: DBAdapter,
+  { now, limit }: { now: Date; limit: number },
+): Promise<AIBatch[]> {
+  let rows = await query(dbAdapter, [
+    'SELECT b.* FROM automation_runs r',
+    'JOIN LATERAL (SELECT * FROM ai_batches WHERE run_id = r.id ORDER BY submitted_at DESC LIMIT 1) b ON true',
+    "WHERE r.state = 'waiting' AND b.state NOT IN (",
+    ...finalStatesList(),
+    ') AND b.deadline >',
+    param(now.toISOString()),
+    '::timestamptz ORDER BY b.state_read_at, b.submitted_at LIMIT',
+    param(limit),
+  ]);
+  return rows.map((row) => batchFromRow(row));
+}
+
+// Records that the completion webhook delivery keyed `key` was handled for
+// the batch. Returns false when there is no such batch.
+export async function recordAIBatchCallback(
+  dbAdapter: DBAdapter,
+  batchId: string,
+  key: string,
+): Promise<boolean> {
+  let [row] = await query(dbAdapter, [
+    'UPDATE ai_batches SET callback_key =',
+    param(key),
+    ', callback_received_at = now() WHERE batch_id =',
+    param(batchId),
+    'RETURNING batch_id',
+  ]);
+  return Boolean(row);
 }
 
 // Drops the requests held for each batch whose run has ended: no pass will
@@ -709,6 +770,8 @@ function batchFromRow(row: Record<string, PgPrimitive>): AIBatch {
     deadlineMissedAt: iso(row.deadline_missed_at),
     resultsReadAt: iso(row.results_read_at),
     settleReadAt: iso(row.settle_read_at),
+    callbackKey: row.callback_key == null ? null : String(row.callback_key),
+    callbackReceivedAt: iso(row.callback_received_at),
     settledAt: iso(row.settled_at),
     billedUsd: row.billed_usd == null ? null : Number(row.billed_usd),
     billedAtEstimate:

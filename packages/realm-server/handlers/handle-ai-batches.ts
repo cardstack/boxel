@@ -147,6 +147,9 @@ export interface AIBatchHandlerArgs {
   reportRunChange?: ReportRunChange;
   // Whether this server submits batches. `aiBatchSubmitsEnabled` when absent.
   submitsEnabled?: () => boolean;
+  // The `callback_url` a submit carries (`aiBatchCallbackURL`); none when
+  // absent.
+  callbackURL?: string;
 }
 
 export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
@@ -307,7 +310,11 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
     let answer = await sendToOpenRouter(ctxt, dbAdapter, {
       url: OPENROUTER_BATCHES_URL,
       method: 'POST',
-      body: openRouterBatchSubmitBody({ model, requests }),
+      body: openRouterBatchSubmitBody({
+        model,
+        requests,
+        callbackURL: args.callbackURL,
+      }),
     });
     if (answer.kind === 'not-sent') {
       await release();
