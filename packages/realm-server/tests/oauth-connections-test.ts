@@ -1888,6 +1888,81 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test("a share swapped to another app for the same service shows the payer's connection as needing a reconnect, offered only while the payer reads the realm", async function (assert) {
+      let { share, keyId } = await teammateThroughSharedClient();
+      let theirs = await anotherApp();
+      await swapIntoShare(OWNER, share.id, theirs.id);
+
+      let listed = await request
+        .get(`/_user-keys/${keyId}`)
+        .set('Authorization', `Bearer ${createJWT(realm, TEAMMATE, [])}`);
+      assert.strictEqual(listed.status, 200, listed.text);
+      assert.strictEqual(
+        listed.body.data.attributes.oauth.connection.status,
+        'app-replaced',
+        'the key page offers a reconnect, not an administrator',
+      );
+
+      await dbAdapter.execute(
+        `UPDATE realm_user_permissions SET read = false, write = false WHERE realm_url = $1 AND username = $2`,
+        { bind: [realmURL.href, TEAMMATE] },
+      );
+      assert.deepEqual(
+        await reconnectable(TEAMMATE, keyId),
+        [],
+        "the share's app isn't offered to someone who no longer reads the realm",
+      );
+      await dbAdapter.execute(
+        `UPDATE realm_user_permissions SET read = true, write = true WHERE realm_url = $1 AND username = $2`,
+        { bind: [realmURL.href, TEAMMATE] },
+      );
+      assert.deepEqual(await reconnectable(TEAMMATE, keyId), ['their-app']);
+    });
+
+    test("a share swapped to another service's app tells the payer to connect again, and refuses a reconnect through it", async function (assert) {
+      let { share, keyId } = await teammateThroughSharedClient();
+      provider.clients.push({ clientId: 'elsewhere', clientSecret: 'other' });
+      let elsewhere = await addOAuthClient(dbAdapter, keyring, {
+        owner: OWNER,
+        name: 'another service',
+        value: 'other',
+        oauth: clientSettings({
+          clientId: 'elsewhere',
+          authorizeUrl: 'https://other-service.example/authorize',
+          tokenUrl: 'https://other-service.example/token',
+          apiHosts: ['https://other-service.example/api/'],
+        }),
+        ticket: await ticket(OWNER, 'add'),
+      });
+      await swapIntoShare(OWNER, share.id, elsewhere.id);
+
+      let refused = await call(TEAMMATE);
+      assert.strictEqual(refused.run.state, 'error', 'the run ended');
+      assert.deepEqual(await notices(refused.run), [
+        {
+          kind: 'connect-again',
+          recipients: [TEAMMATE],
+          keyId,
+          cause: 'share-holds-no-app',
+        },
+      ]);
+      assert.deepEqual(
+        await reconnectable(TEAMMATE, keyId),
+        [],
+        "another service's app isn't offered for a reconnect",
+      );
+      let moved = await connect(
+        TEAMMATE,
+        { kind: 'share', shareId: share.id },
+        { reconnect: keyId },
+      );
+      assert.strictEqual(
+        moved.started.status,
+        409,
+        "a reconnect keeps the connection's grants, so it never signs in to another service",
+      );
+    });
+
     test('a share swapped to a key nobody signs in through tells the payer to connect through a client that exists', async function (assert) {
       let { share, keyId } = await teammateThroughSharedClient();
       let token = await addUserKey(dbAdapter, keyring, {

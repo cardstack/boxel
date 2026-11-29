@@ -2578,6 +2578,58 @@ module('Acceptance | automation view', function (hooks) {
           assert.strictEqual(fragment.get('realm'), testRealmURL);
         });
 
+        test('a notice about a run whose shared app a realm administrator replaced with no sign-in app for the service opens the connect page for the realm', async function (assert) {
+          let windowOpen = stubWindowOpen(windowMock);
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              notice: notice({
+                reason: 'credential-rejected',
+                audience: 'payer',
+                run: {
+                  runId: 'refused',
+                  reason: 'credential-rejected',
+                  message: 'The declared operation "fetch" was refused',
+                  finishedAt: '2030-01-01T08:31:00.000Z',
+                },
+                credential: {
+                  kind: 'connect-again',
+                  keyId: 'connection-1',
+                  cause: 'share-holds-no-app',
+                },
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice-action="connect"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice="credential-rejected"]')
+            .containsText(
+              'ended because a realm administrator replaced the workspace’s shared app with a shared key that isn’t a sign-in app for the same service.',
+            );
+          assert
+            .dom('[data-test-automation-notice-fix]')
+            .hasText(
+              'The payer should connect the account again through another sign-in app for the service, and then approve the automation for the new connection.',
+            );
+          await click('[data-test-automation-notice-action="connect"]');
+          let opened = new URL(windowOpen.calls[0].url);
+          assert.true(
+            opened.pathname.endsWith('/connect'),
+            'on the connect page',
+          );
+          let fragment = new URLSearchParams(opened.hash.slice(1));
+          assert.strictEqual(fragment.get('realm'), testRealmURL);
+          assert.strictEqual(
+            fragment.get('reconnect'),
+            null,
+            'to connect a new account, not to reconnect',
+          );
+        });
+
         test('a notice about a run whose shared app a realm administrator replaced opens the secure window’s connect page to reconnect', async function (assert) {
           let windowOpen = stubWindowOpen(windowMock);
           answer = {

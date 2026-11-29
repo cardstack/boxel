@@ -349,7 +349,9 @@ export async function addOAuthClient(
 // What the key listing says about an OAuth key, beside its metadata: for a
 // client, its settings and state; for a connection, the client it was made
 // through, the scopes granted, and whether it needs reconnecting
-// (`rejected`) or an administrator (`needs-admin`).
+// (`rejected`, or `app-replaced`: its share holds another app for the same
+// service, which a reconnect signs in through) or an administrator
+// (`needs-admin`).
 export interface OAuthKeyDescription {
   client?: OAuthClientSettings & { state: OAuthClientState };
   connection?: {
@@ -361,7 +363,7 @@ export interface OAuthKeyDescription {
       ref: ClientRef | null;
     };
     scopes: string;
-    status: 'active' | 'rejected' | 'needs-admin';
+    status: 'active' | 'rejected' | 'app-replaced' | 'needs-admin';
   };
 }
 
@@ -418,7 +420,9 @@ export async function describeOAuthKeys(
               ? 'rejected'
               : client.usable
                 ? 'active'
-                : 'needs-admin',
+                : clientFixOf(row)?.kind === 'connection'
+                  ? 'app-replaced'
+                  : 'needs-admin',
         },
       });
     }
@@ -793,6 +797,7 @@ export async function listConnectableClients(
     realmURL,
     destination,
     reconnect,
+    mayUseShare = async () => false,
   }: {
     owner: string;
     realmURL?: string;
@@ -800,6 +805,10 @@ export async function listConnectableClients(
     // A connection of the owner's: only the client it signs in through,
     // which a reconnect must use, wherever that client is shared.
     reconnect?: string;
+    // Whether the owner may sign in through a share of the realm at
+    // `realmURL`, as starting a sign-in asks: a reconnect through a share
+    // offers its client only then.
+    mayUseShare?: (realmURL: string) => Promise<boolean>;
   },
 ): Promise<ConnectableClient[]> {
   // A client that names no API hosts isn't held to any, as a key's API hosts
@@ -843,12 +852,22 @@ export async function listConnectableClients(
       param(owner),
     ]);
     let ref = row ? clientRefOf(row) : null;
+    if (!row || !ref) {
+      return [];
+    }
     // A reconnect is what pins the connection to the client its reference
-    // names now, so the client is offered whichever app's tokens the
-    // connection holds: a share that holds another working sign-in app
-    // offers that app.
-    let resolved = row ? resolvedClientOfRef(row) : undefined;
-    if (!ref || !resolved?.usable || !resolved.authorizeURL) {
+    // names now, so a share that holds another working sign-in app for the
+    // connection's service offers that app (`clientFixOf` answers
+    // `app-replaced`), to an owner who may still sign in through the share.
+    let fix = clientFixOf(row);
+    let resolved = resolvedClientOfRef(row);
+    if (
+      (fix && fix.kind !== 'connection') ||
+      !resolved.usable ||
+      !resolved.authorizeURL ||
+      (ref.kind === 'share' &&
+        !(await mayUseShare(row.share_realm_url as string)))
+    ) {
       return [];
     }
     return [
@@ -1121,13 +1140,16 @@ function clientFixOf(
         realmURL: row.share_realm_url as string,
       };
     }
-    // An active share that holds a key nobody signs in through (a
-    // `client_credentials` client, or a key that isn't a client at all)
-    // offers no app to sign in again through, so the payer connects through
-    // a client that exists.
+    // An active share that holds no sign-in app for the connection's service
+    // (a `client_credentials` client, a key that isn't a client at all, or
+    // another service's app) offers no app to sign in again through: a
+    // reconnect keeps the connection's grants, which were approved for its
+    // service's destinations. The payer connects through a client that
+    // exists, and approves the operation for the new connection.
     if (
       row.shared_key_id == null ||
-      row.shared_grant_type !== 'authorization_code'
+      row.shared_grant_type !== 'authorization_code' ||
+      !sameTokenOrigin(row.pinned_token_url, row.shared_token_url)
     ) {
       return { kind: 'gone', cause: 'share-holds-no-app' };
     }
@@ -1140,15 +1162,33 @@ function clientFixOf(
         owner: row.shared_owner as string,
       };
     }
-    // The share holds a working sign-in app other than the one the
-    // connection's tokens were issued to. Signing in again through the share
-    // issues tokens from that app and pins the connection to it.
+    // The share holds a working sign-in app for the same service (its token
+    // endpoint on the same origin) other than the one the connection's tokens
+    // were issued to. Signing in again through the share issues tokens from
+    // that app and pins the connection to it.
     return { kind: 'connection', cause: 'app-replaced' };
   }
   if (row.platform_client_id) {
     return usable ? undefined : { kind: 'platform' };
   }
   return { kind: 'gone' };
+}
+
+// Whether a connection pinned to the token endpoint `pinned` belongs to the
+// same service as a client whose token endpoint is `tokenURL`: the two
+// endpoints share an origin. A connection that records no endpoint is
+// judged by its client alone.
+function sameTokenOrigin(pinned: unknown, tokenURL: unknown): boolean {
+  if (pinned == null) {
+    return true;
+  }
+  try {
+    return (
+      new URL(pinned as string).origin === new URL(tokenURL as string).origin
+    );
+  } catch {
+    return false;
+  }
 }
 
 function resolvedClientOfRef(row: Record<string, unknown>): ResolvedClient {
@@ -1598,13 +1638,14 @@ export async function startConnect(
   },
 ): Promise<{ authorizeURL: string; expiresAt: string }> {
   let reconnects: string | null = null;
+  let reconnectsTokenURL: string | null = null;
   let validName: string;
   if (reconnect !== undefined) {
     if (typeof reconnect !== 'string') {
       throw new UserKeyError(400, 'a reconnect names the connection');
     }
     let [key] = await query(dbAdapter, [
-      `SELECT k.name, k.kind, n.client_key_id, n.client_share_id, n.platform_client_id
+      `SELECT k.name, k.kind, n.client_key_id, n.client_share_id, n.platform_client_id, n.token_url
          FROM user_keys k LEFT JOIN oauth_connections n ON n.key_id = k.id
         WHERE k.id = `,
       param(reconnect),
@@ -1616,7 +1657,9 @@ export async function startConnect(
     }
     // A reconnect signs in through the client the connection was made
     // through, and no other: the connection keeps its grants, which were
-    // approved for that client's service.
+    // approved for that client's service. A share that holds another app
+    // since must hold one for the same service (checked once the client is
+    // opened).
     let current = clientRefOf(key);
     if (!current || JSON.stringify(current) !== JSON.stringify(client)) {
       throw new UserKeyError(
@@ -1627,6 +1670,7 @@ export async function startConnect(
       );
     }
     reconnects = reconnect;
+    reconnectsTokenURL = (key.token_url as string | null) ?? null;
     validName = key.name as string;
   } else {
     validName = validateUserKeyName(name);
@@ -1694,6 +1738,12 @@ export async function startConnect(
       throw new UserKeyError(
         400,
         'a client_credentials client has no sign-in to connect through',
+      );
+    }
+    if (reconnects && !sameTokenOrigin(reconnectsTokenURL, opened.tokenURL)) {
+      throw new UserKeyError(
+        409,
+        "the app this connection's share holds signs in to another service; connect a new account instead",
       );
     }
     await txQuery([

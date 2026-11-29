@@ -332,7 +332,7 @@ function credentialHappened(notice: AutomationNotice, name: string): string {
         : `A run of ${name} ended because the service refused the payer’s connection.`;
     case 'connect-again':
       return credential.cause === 'share-holds-no-app'
-        ? `A run of ${name} ended because a realm administrator replaced the workspace’s shared app with a key that nobody signs in through.`
+        ? `A run of ${name} ended because a realm administrator replaced the workspace’s shared app with a shared key that isn’t a sign-in app for the same service.`
         : `A run of ${name} ended because the app that the payer’s connection signed in through no longer exists.`;
     case 'fix-client':
       return `A run of ${name} ended because the app that the connection signs in through is broken.`;
@@ -352,7 +352,9 @@ function credentialFix(notice: AutomationNotice): string {
         ? 'The payer should reconnect the account through the workspace’s shared app.'
         : 'The payer should reconnect the account.';
     case 'connect-again':
-      return 'The payer should connect the account again through an app that exists.';
+      return credential.cause === 'share-holds-no-app'
+        ? 'The payer should connect the account again through another sign-in app for the service, and then approve the automation for the new connection.'
+        : 'The payer should connect the account again through an app that exists.';
     case 'fix-client':
       return 'The app’s owner should replace the app’s secret.';
     case 'fix-share':
