@@ -3461,7 +3461,7 @@ module('Acceptance | automation view', function (hooks) {
         assert
           .dom('[data-test-automation-switch-on-payer-approves]')
           .includesText(
-            'Turning on the automation opens Boxel’s secure window, where you approve the calls the automation makes with your keys.',
+            'Turning on the automation opens a popup, where you approve the calls the automation makes with your keys.',
           );
         await click('[data-test-automation-switch-on-confirm]');
         await waitFor('[data-test-automation-switch-on-waiting]', {
@@ -3480,7 +3480,7 @@ module('Acceptance | automation view', function (hooks) {
         );
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Approve the calls in the secure window');
+          .includesText('Approve the calls in the popup');
         assert.deepEqual(keyStates(), ['Approved', 'Waiting for you']);
 
         estimateAnswer = estimate({
@@ -3528,16 +3528,18 @@ module('Acceptance | automation view', function (hooks) {
         await settled();
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Open the secure window')
-          .includesText(
-            'The browser kept Boxel from opening the secure window.',
-          );
+          .includesText('The browser blocked the popup')
+          .includesText('The browser kept Boxel from opening the popup.')
+          .doesNotIncludeText('secure window');
+        assert
+          .dom('[data-test-automation-switch-on-reopen-window]')
+          .hasText('Approve');
         stub.state.blocked = false;
         await click('[data-test-automation-switch-on-reopen-window]');
         await waitUntil(() => stub.calls.length === 2, { timeout: 10000 });
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Boxel opened the secure window');
+          .includesText('Boxel opened a popup');
       });
 
       test('a suspended share waits on the share’s owner, and never opens the secure window for the payer', async function (assert) {
@@ -3870,6 +3872,9 @@ module('Acceptance | automation view', function (hooks) {
       await waitFor('[data-test-automation-key-approval-fix="approve"]', {
         timeout: 10000,
       });
+      assert
+        .dom('[data-test-automation-key-approval-fix="approve"]')
+        .hasText('Approve your keys');
       assert.true(
         slotText('userKey')?.includes(
           'You need to approve the automation’s use of the key.',
