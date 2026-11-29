@@ -3,11 +3,11 @@
 // user as its owner, so the cards using it keep working unchanged. A share
 // stops working when it is suspended, or when the service refuses the key it
 // holds (`keyRefused`), which leaves it active. A working share takes no other
-// key. Only a key the user already
-// has goes in: adding one is a change of its own, made on the key page. A
-// share a realm administrator suspended can instead be resumed as it is, with
-// its own key. Only a direct writer of the realm may swap a key in or resume
-// the share; anyone else is told an administrator needs to set it up.
+// key. Only a key the user already has goes in: adding one is a change of its
+// own, made on the key page. A share a realm administrator suspended can
+// instead be resumed as it is, with its own key. Only a direct writer of the
+// realm may swap a key in or resume the share; anyone else is told an
+// administrator needs to set it up.
 //
 // Opened by `boxel keys swap` (`#cli_port=…&cli_state=…`), for a swap that
 // grants the key a destination it has none for, the page tells the CLI's
