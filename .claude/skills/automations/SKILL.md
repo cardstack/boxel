@@ -421,7 +421,7 @@ The row's `realm` is what every later check asks about, so switch-on refuses a r
 
 **Every pause and every remove cancels the automation's pending and running runs** in the same transaction (`cancelUnfinishedAutomationRuns`), whatever paused or removed it: a person, a raised cap, the payer losing access, archiving, or the index hook. A pending run never starts. A running run stops as a canceled one does (see _Canceling a run_): its overlay is discarded, the realm server refuses its next call, and its tab stops the script. A running run whose commit was claimed is left to finish, since its writes may already be landing. A run that a person's pause or remove canceled names them in `canceled_by`; one any other pause or remove canceled has no `canceled_by` and carries the reason in `error_reason`. Each canceled run's log ends with a `finish` line saying so, written once the transaction commits (a log line locks the run's row, which the transaction holds).
 
-**A pause holds a run that waits on a batch instead of canceling it** (ADR 030 §1.5), whatever paused the automation. A `waiting` run stays waiting: the tick passes over it while the automation is paused or waiting for key approval. A run that has waited (its `overlay_base_attempt` is set) and is pending or running, its commit not claimed, goes back to `waiting` (`holdWaitedAutomationRuns` in `automation-runs.ts`, called from `pause()` and from the key-approval wait, with `cancelUnfinishedAutomationRuns`'s `keepWaited`): the pass's staged files are dropped, its base kept, its admission, version and credit hold cleared, so the realm server refuses the pass's next call and its tab stops the script. A pause that leaves running runs to finish (`invalid-declaration`) and the key-approval wait leave a running pass to finish too, and hold only a pending one. The run's log gets a `trigger` line with `data.held: true`. A job of a waited run that starts while the automation is paused or waiting is held again at admission (`automation-paused` / `waiting-for-key-approval` with `hold`; the attempt calls `returnAutomationRunToWaiting` and answers `{ state: 'waiting', reason }`), and reconcile holds a lost one rather than ending it. **Resume** (`resumeAutomation`) makes the person who resumed the `acts_as` of each of the automation's waiting runs, so from then on each acts as, and is billed to, them; each batch stays billed to whom the run acted as when it was submitted. The resume route then calls `startResumedWaitingRuns`, which starts at once the next pass of each waiting run whose batch's deadline passed or that reached a final status; the rest start as the tick finds them due. **Remove** cancels a waiting run with the other runs; the settle job still bills its batches.
+**A pause holds a run that waits on a batch instead of canceling it** (ADR 030 §1.5), whatever paused the automation. A `waiting` run stays waiting: the tick passes over it while the automation is paused or waiting for key approval. A run that has waited (its `overlay_base_attempt` is set) and is pending goes back to `waiting` (`holdWaitedAutomationRuns` in `automation-runs.ts`, called from `pause()` and from the key-approval wait with `pendingOnly`, and `cancelUnfinishedAutomationRuns`'s `keepWaited`): its admission, version and credit hold are cleared and its base kept. A pass of such a run that is running is left to finish, or to end on another batch, whatever the pause: its calls since its last batch are in no journal, so holding it would send them again when the run replays. The run's log gets a `trigger` line with `data.held: true`. A job of a waited run that starts while the automation is paused or waiting is held again at admission (`automation-paused` / `waiting-for-key-approval` with `hold`; the attempt calls `returnAutomationRunToWaiting` and answers `{ state: 'waiting', reason }`), and reconcile holds a lost one rather than ending it. **Resume** (`resumeAutomation`) makes the person who resumed the `acts_as` of each of the automation's waiting runs, so from then on each acts as, and is billed to, them; each batch stays billed to whom the run acted as when it was submitted. The resume route then calls `startResumedWaitingRuns`, which starts at once the next pass of each waiting run whose batch's deadline passed or that reached a final status; the rest start as the tick finds them due. **Remove** cancels a waiting run with the other runs; the settle job still bills its batches.
 
 ### Inspecting an automation
 
@@ -1228,20 +1228,24 @@ where it stopped. The console shows one run.
   Preview, for an automation whose caps snapshot has `batchedAI` off, for a
   run at `MAX_RUN_BATCHES`, and for a run whose earlier batch no pass has
   read yet (409). It checks the journal waits on exactly the batch's
-  requests and holds at most `MAX_RUN_JOURNAL_CHARS`, keeps it
-  (`saveRunJournal`, `automation_run_journals`) before sending, reserves the
-  batch on `aiCredits` (_The AI spending cap_), and counts each request
+  requests and holds at most `MAX_RUN_JOURNAL_CHARS`, reserves the batch on
+  `aiCredits` (_The AI spending cap_), and counts each request
   against `resolveCalls` (`countRunCall` with a call count): a batch past
   the cap ends the run with `hit-a-cap`, releases its reservation and sends
-  nothing. A refused submit costs the run nothing: the tab sends the held
+  nothing. Once OpenRouter accepts the batch and it is recorded,
+  `keepRunJournalAndBase` keeps the journal (`automation_run_journals`) and
+  makes the files the pass staged the run's base (`overlay_base_attempt`) in
+  one transaction, so an attempt that takes the pass over, or a pause,
+  never replays this journal over an older base. A refused submit costs the
+  run nothing: the tab sends the held
   requests at the normal price, logs why, and batches no more in that pass.
   So does a journal that would pass its size limit.
 - **The wait.** The tab answers `{ state: 'waiting', batchId }`, and the
   worker calls `waitAutomationRun`: the run's state is `waiting`, its
   `pass_started_at`, admission and version are cleared, its credit hold is
-  released, the files the pass staged become its base
-  (`overlay_base_attempt`), and the job's input goes on the journal row
-  (`job_input`). The run's log says it waits on the batch. The tick starts
+  released, the tab time its passes took so far is kept
+  (`passes_tab_ms`), and the job's input and the script's hash go on the
+  journal row (`job_input`, `script_hash`). The run's log says it waits on the batch. The tick starts
   its next pass (_The tick: enqueueing due runs_, _Waiting runs_).
 - **The completion webhook.** A realm server whose `serverURL` is public
   HTTPS submits each batch with a `callback_url` of
@@ -1289,9 +1293,12 @@ signature doesn't verify`, `… isn't set, so it can't be verified`), and:
 
 - **The next pass.** `startAutomationRunAttempt` copies the base's staged
   files to the new attempt (keeping the base for any attempt that takes the
-  pass over), keeps the run's milestones, and sets `pass_started_at`, from
-  which the pass gets the whole time limit. The worker passes `replayFrom`
-  (the run's first start). Before the script runs, the tab reads
+  pass over), keeps the run's milestones, and sets `pass_started_at`. The
+  run's passes share its time limit: the pass gets the limit less
+  `passes_tab_ms`, counted from `pass_started_at`, and its token expires
+  with it. A script whose hash isn't the journal's ends the run
+  (`script-changed`), since only the same script makes the same calls. The
+  worker passes `replayFrom` (the run's first start). Before the script runs, the tab reads
   `GET /_run-journal` with the run's token (`handleRunJournal`, answering a
   `RunJournalRead`). When the journal waits on a batch, the handler reads the
   run's latest batch from OpenRouter, retrying a network error, 5xx or 429
@@ -1307,6 +1314,10 @@ signature doesn't verify`, `… isn't set, so it can't be verified`), and:
     staged lands, the batch's `follow_up_unreadable_count` goes up, and the
     tick starts the pass again only after `follow_up_retry_at` (1, 5, 15,
     then 60 minutes, `recordAIBatchUnreadable`).
+  - A batch still open whose deadline hasn't come, as for an attempt that
+    took a pass over right after its submit, is answered 425: the tab
+    answers `{ state: 'waiting', batchNotDue: true }`, and the run waits on
+    it again (`batch-not-due`).
   - Any other batch is `late` (still open, `failed`, `expired`,
     `cancelled`, `404`/`410` as `gone`, unreadable while not completed as
     `unread`, or already fallen back): the handler sets the batch's
@@ -2092,8 +2103,10 @@ for a run row its trigger has already made with `createAutomationRun`:
 2. Reads the card's declaration and the run's limits from the index. A card
    that doesn't read as an automation ends the run (`not-an-automation`).
    Then admits the run's identity and the automation's row (_Admission_). A
-   retry gets what is left of the run's time, counted from its first start,
-   never a fresh limit; none left ends it (`timed-out`).
+   retry gets what is left of its pass's time, counted from the pass's
+   start, never a fresh limit, and a later pass of a run that waited on a
+   batch gets what the earlier passes left of the run's limit; none left
+   ends it (`timed-out`).
 3. Mints the run's token with the worker's `mintRunToken`
    (`buildMintRunToken` in `realm-server/lib/run-token.ts`, wired in
    `worker.ts`). Read realms are `RUN_READ_REALMS`, the base and catalog

@@ -1314,6 +1314,124 @@ return 'done';`);
     assert.deepEqual(writes, []);
   });
 
+  // The ticket a `realm.resolve` chat completion body asks about.
+  function ticketOf(body: Record<string, unknown>): string {
+    let [, user] = body.messages as { content: string }[];
+    return (JSON.parse(user.content) as { input: { ticket: string } }).input
+      .ticket;
+  }
+
+  test('one realm.resolve script runs to the same result and writes with batched AI off, against the model at the normal price, and on, against a batch', async function (assert) {
+    // One mocked model, which labels each ticket, answers both ways.
+    let labelFor = (ticket: string) => `label-${ticket}`;
+
+    // Batched AI on: the first pass sends both requests as one batch and
+    // ends; the batch answers them; the next pass replays and finishes.
+    let first = batchingPass(LABELS_SCRIPT);
+    let firstResult = await first.done;
+    assert.strictEqual(firstResult.waitingOn, 'batch_1', 'on: the run waits');
+    let [batch] = first.submitted;
+    let next = batchingPass(LABELS_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: batch.requests.map(({ customId, body }) => ({
+            customId,
+            body,
+            answer: chatAnswer(
+              JSON.stringify({ label: labelFor(ticketOf(body)) }),
+            ),
+          })),
+        },
+      }),
+    });
+    let onResult = await next.done;
+    assert.deepEqual(
+      [...first.sentNow, ...next.sentNow],
+      [],
+      'on: nothing goes at the normal price',
+    );
+
+    // Batched AI off: each realm.resolve goes to the model at the normal
+    // price, in one pass.
+    let off = batchingPass(LABELS_SCRIPT, {
+      batching: false,
+      resolve: async (request) => ({
+        output: {
+          label: labelFor((request.input as { ticket: string }).ticket),
+        },
+        model: 'test/model',
+      }),
+    });
+    let offResult = await off.done;
+    assert.strictEqual(off.submitted.length, 0, 'off: no batch is sent');
+    assert.deepEqual(
+      off.sentNow,
+      [{ ticket: 'one' }, { ticket: 'two' }],
+      'off: each request goes at the normal price',
+    );
+
+    assert.deepEqual(
+      JSON.parse(onResult.scriptResult),
+      JSON.parse(offResult.scriptResult),
+      'the script returns the same either way',
+    );
+    assert.deepEqual(JSON.parse(offResult.scriptResult), [
+      'label-one',
+      'label-two',
+    ]);
+    assert.deepEqual(
+      [...first.writes, ...next.writes],
+      ['out/started.txt', 'out/labels.json'],
+      'batched, the run writes each file once across its passes, as it does in one pass',
+    );
+  });
+
+  test('a later pass that batches again names the milestone its script entered before the point where the last pass stopped', async function (assert) {
+    let script = `
+      realm.progress.milestone('classify tickets');
+      const one = await realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } });
+      const two = await realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'two' } });
+      return [one.output.label, two.output.label];
+    `;
+    let first = batchingPass(script);
+    await first.done;
+    let [batch] = first.submitted;
+    assert.strictEqual(batch.milestone, 'classify tickets');
+
+    let second = batchingPass(script, {
+      submit: async () => ({ id: 'batch_2' }),
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: [
+            {
+              customId: '0',
+              body: bodyFor('one'),
+              answer: chatAnswer('{"label":"bug"}'),
+            },
+          ],
+        },
+      }),
+    });
+    let result = await second.done;
+
+    assert.strictEqual(result.waitingOn, 'batch_2');
+    assert.strictEqual(
+      second.submitted[0]?.milestone,
+      'classify tickets',
+      'the second batch names the milestone the replay passed through',
+    );
+  });
+
   test("the progress sink is flushed before each call the realm server logs, so the run's log keeps one order", async function (assert) {
     let order: string[] = [];
     let { done } = run(

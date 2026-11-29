@@ -3630,6 +3630,13 @@ async function runAutomationPass(
         ),
       ),
       milestone: () => milestone,
+      // A milestone the script entered before the point where the last pass
+      // stopped is the one a batch from here names.
+      observe: (method, args) => {
+        if (method === 'progress.milestone' && typeof args[0] === 'string') {
+          milestone = args[0];
+        }
+      },
       flush: flushProgress,
       note: (line) => record({ kind: 'task', at: Date.now(), text: line }),
       signal: stop,
@@ -3752,6 +3759,11 @@ const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
 // read from OpenRouter: the pass asks again, and the run goes back to
 // waiting when no try reads it.
 export class BatchNotReadableYet extends Error {}
+
+// The realm server's answer for a batch still being answered and not yet
+// due, as for an attempt that took a pass over right after its submit: the
+// run goes back to waiting on it.
+export class BatchNotDueYet extends Error {}
 
 // Settles as `work` does, or rejects once the run's time limit passes or
 // `signal` aborts, whichever comes first.

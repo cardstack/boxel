@@ -191,7 +191,14 @@ export type AutomationScriptOutcome = (
   // batch the pass sent (`batchId`), or, when the pass couldn't read the
   // answers of a batch that completed (`batchUnreadable`), on that batch
   // still. Nothing the pass staged is committed (ADR 030 §1.2).
-  | { state: 'waiting'; batchId?: string; batchUnreadable?: boolean }
+  // A pass whose batch is still being answered and isn't due yet
+  // (`batchNotDue`) waits on it again too.
+  | {
+      state: 'waiting';
+      batchId?: string;
+      batchUnreadable?: boolean;
+      batchNotDue?: boolean;
+    }
   | {
       state: 'error';
       reason: AutomationScriptErrorReason;
@@ -272,7 +279,8 @@ export function isAutomationScriptOutcome(
   if (outcome.state === 'waiting') {
     return (
       (typeof outcome.batchId === 'string' && outcome.batchId.length > 0) ||
-      outcome.batchUnreadable === true
+      outcome.batchUnreadable === true ||
+      outcome.batchNotDue === true
     );
   }
   return (

@@ -6,7 +6,6 @@ import {
   cancelAutomationRun,
   createAutomationRun,
   dbAdapterQuerier,
-  finishAutomationRun,
   param,
   startAutomationRunAttempt,
   recordAIBatch,
@@ -1523,7 +1522,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
       });
 
-      test('a pass going when the pause comes ends, and the run waits again with the base its batch left, until a resume starts it acting as whoever resumed', async function (assert) {
+      test('a pass going when the pause comes runs on, since holding it would send its calls again, and the pause holds the run once it waits on another batch', async function (assert) {
         await switchOn();
         let run = await waitingRun();
         await stage(run, 1, 'notes/base.md');
@@ -1538,12 +1537,7 @@ module(basename(import.meta.filename), function (hooks) {
           ],
           'the pass starts from the base its batch left',
         );
-        // The pass staged a file and ran for a while before the pause.
         await stage(run, 3, 'notes/pass.md');
-        await query(dbAdapter, [
-          'UPDATE automation_runs SET prerender_tab_ms = 4000 WHERE id =',
-          param(run.id),
-        ]);
 
         await pauseAutomation(
           dbAdapter,
@@ -1551,56 +1545,41 @@ module(basename(import.meta.filename), function (hooks) {
           options(),
         );
 
-        let held = (await getAutomationRun(dbAdapter, run.id))!;
+        let going = (await getAutomationRun(dbAdapter, run.id))!;
         assert.deepEqual(
-          {
-            state: held.state,
-            actsAs: held.actsAs,
-            passStartedAt: held.passStartedAt,
-            overlayBaseAttempt: held.overlayBaseAttempt,
-            prerenderTabMs: held.prerenderTabMs,
-          },
-          {
-            state: 'waiting',
-            actsAs: OWNER,
-            passStartedAt: null,
-            overlayBaseAttempt: 1,
-            prerenderTabMs: 4000,
-          },
-          'the run waits again, keeping what it used and its base',
+          { state: going.state, attempt: going.attempt },
+          { state: 'running', attempt: 3 },
+          'the pass goes on, owned by its attempt',
         );
         assert.deepEqual(
           await overlayFiles(run),
-          [[1, 'notes/base.md']],
-          'what the pass staged is dropped, and the base is kept',
-        );
-        assert.strictEqual(
-          await finishAutomationRun(dbAdapter, run.id, 3, {
-            state: 'complete',
-          }),
-          undefined,
-          'the attempt that ran the pass can’t finish the run',
-        );
-        let log = await readRunLog(dbAdapter, run.id);
-        assert.true(
-          (log?.lines ?? []).some((line) => line.data?.held === true),
-          'its log says the pause held it',
-        );
-        assert.strictEqual(
-          (await runs()).length,
-          1,
-          'no other run takes its place',
+          [
+            [1, 'notes/base.md'],
+            [3, 'notes/base.md'],
+            [3, 'notes/pass.md'],
+          ],
+          'what the pass staged stays',
         );
 
-        await resume(ADMIN, ONE + 180);
-        let resumed = (await getAutomationRun(dbAdapter, run.id))!;
+        // The pass ends on another batch: the run waits, and the pause holds
+        // it there until a resume.
+        let waited = await waitAutomationRun(dbAdapter, run.id, 3, {
+          runId: run.id,
+          scheduledAt: run.slot,
+          dryRun: false,
+        });
+        assert.strictEqual(waited?.state, 'waiting');
         assert.deepEqual(
-          { state: resumed.state, actsAs: resumed.actsAs },
-          { state: 'pending', actsAs: ADMIN },
+          await startDue(ONE + 7200),
+          [],
+          'the tick leaves the run waiting while the automation is paused',
+        );
+        await resume(ADMIN, ONE + 7200);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.actsAs,
+          ADMIN,
           'the run acts as whoever resumed',
         );
-        let again = await startAutomationRunAttempt(dbAdapter, run.id, 9);
-        assert.strictEqual(again.kind, 'run', 'a new attempt takes it');
       });
 
       test('a job enqueued before the pause can’t take the run the pause put back to waiting, and the resume starts it acting as whoever resumed', async function (assert) {

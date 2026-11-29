@@ -6,6 +6,8 @@ scope:
   - packages/host/app/lib/realm-runner/runner.ts
   - packages/host/app/lib/realm-runner/worker.ts
   - packages/host/app/lib/realm-runner/run-journal.ts
+  - packages/host/app/lib/realm-runner/run-batching.ts
+  - packages/host/app/tools/run-automation.ts
   - packages/realm-server/handlers/handle-request-forward.ts
   - packages/realm-server/lib/allowed-proxy-destinations.ts
   - packages/realm-server/**/*ai-batch*
@@ -75,9 +77,12 @@ and no credit hold. Its overlay MUST be kept as the pass left it (ADR 027
 another run to carry the batch's answers.
 
 The run's next pass MUST start at the batch's deadline, at most 24 hours after
-the submit, or earlier when the batch reaches a final state. Each pass MUST
-get the run's whole time limit. The run MUST commit at most once, after the
-pass in which its script finishes (ADR 027 §1.4).
+the submit, or earlier when the batch reaches a final state. A run's passes
+MUST share its time limit: each pass gets what the earlier passes' tab time
+left of it, so a run costs no more than one run's ceiling (ADR 029 §1.5).
+The journal a batch carries and the files its pass staged MUST become what
+the next pass replays and starts from in one step. The run MUST commit at
+most once, after the pass in which its script finishes (ADR 027 §1.4).
 
 OpenRouter's completion webhook MUST start the next pass only after its
 `X-OpenRouter-Signature` checks out, and MUST drop a repeat by its
@@ -107,16 +112,19 @@ counts once. That factor bounds spending and MUST NOT be charged.
 ### 1.5. Pause holds a waiting run, remove ends it
 
 A waiting run MUST NOT start its next pass while its automation is paused,
-and a pause MUST NOT end a run that has submitted a batch. A pause that
-comes while such a run's pass is going MUST end that pass without committing
-and put the run back to waiting, with the overlay and journal its last batch
-left. A resume MUST start each run the pause held: at once when its batch has
-reached a final state or its deadline has passed, and otherwise as §1.2 says.
+and a pause MUST NOT end a run that has submitted a batch. A pause MUST put
+such a run whose next pass hasn't started back to waiting, with the overlay
+and journal its last batch left, and MUST let a pass that is going finish,
+or end on another batch: holding it would send its calls again (§1.6). A
+resume MUST start each run the pause held: at once when its batch has
+reached a final state or its deadline has passed, and otherwise as §1.2
+says.
 
 A resume MUST make the person who resumed the automation the identity of each
-run it holds, from the resume on: the run's later passes act as, and its
-charge is billed to, that person. Each batch MUST stay billed to the identity
-of the run that submitted it (§1.4).
+run it holds, from the resume on: the run's later passes act as that person,
+and the run's charge, which covers all its passes, is billed to them. The
+resume MUST tell them so before they confirm. Each batch MUST stay billed to
+the identity of the run that submitted it (§1.4).
 
 A pass that starts after its batch's deadline MUST use the batch's results
 when the batch has completed and OpenRouter still holds them. Otherwise,
@@ -142,8 +150,9 @@ A later pass MUST NOT record again the progress and console lines an earlier
 pass recorded: it MUST drop them until every journaled call has been
 answered or the script makes a call the journal doesn't hold. A pass that
 ends with journaled calls the script never made MUST end the run as an error
-that says the script took another path, and MUST NOT commit. The script's
-clock MUST read the time the run's first pass started, plus the time spent in
+that says the script took another path, and MUST NOT commit. A later pass
+whose script isn't the one its earlier passes ran MUST end the run the same
+way. The script's clock MUST read the time the run's first pass started, plus the time spent in
 the current pass, so a script that names the date in a request asks the same
 thing again.
 
@@ -177,6 +186,14 @@ day, and a tab is one run's unit of isolation, so it can't be shared while it
 waits. The run's credit hold, overlay commit and time limit are all sized for
 minutes, not a day. So the run can't stay in memory: the script has to run
 again, and get back what it had.
+
+A pass that is going when a pause comes is left to finish because the
+calls it has made since its journal was kept are recorded nowhere: put back
+to waiting, the run would replay its last journal and send each of them
+again. The run's charge goes to whoever resumes, all its passes together,
+since a run carries one charge; the resume says so, and the batches, the
+large part of a batched run's cost, stay with whom the run acted as when
+they were sent.
 
 Replaying the script from its start with a journal is how a durable
 execution engine resumes a function: every call that has an effect or reads
@@ -268,6 +285,10 @@ run that the platform will bill and replay.
 - **Let a waiting run go on while its automation is paused.** It would spend
   and write after a person, or the platform for the payer, stopped the
   automation, including while a raised cap waits for the payer to confirm.
+- **Put a running pass back to waiting at a pause.** Its calls since its
+  last batch are in no journal, so the replay would send them again.
+- **Give each pass the whole time limit.** A run could then take its
+  ceiling once per pass, past what its minimum balance and estimate hold.
 - **Bill only completed batches.** An expired or late batch we stopped
   waiting for may still cost us, and we would not recover it.
 

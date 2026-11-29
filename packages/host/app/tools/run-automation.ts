@@ -30,6 +30,7 @@ import { RealmCallFailure, RealmScriptError } from '../lib/realm-runner/runner';
 import { claimsFromRawToken } from '../services/realm';
 
 import RunRealmCodeTool, {
+  BatchNotDueYet,
   BatchNotReadableYet,
   runAutomationScript,
   type AutomationRealmIO,
@@ -116,6 +117,9 @@ export default class RunAutomationTool extends HostBaseTool<
     // completed but unreadable, so the worker puts the run back to waiting
     // rather than ending it.
     let batchUnreadable = false;
+    // Whether the read found the run's batch still being answered, so the
+    // run waits on it again.
+    let batchNotDue = false;
     let io: AutomationRealmIO = {
       ...runner.automationRealmIO(realmURL),
       resolve: (request, signal) => resolveJSON(request, send, signal),
@@ -128,6 +132,7 @@ export default class RunAutomationTool extends HostBaseTool<
           return read;
         } catch (error) {
           batchUnreadable = error instanceof BatchNotReadableYet;
+          batchNotDue = error instanceof BatchNotDueYet;
           throw error;
         }
       },
@@ -204,6 +209,8 @@ export default class RunAutomationTool extends HostBaseTool<
         batchId: waitingOn,
         timing: outcome.timing,
       };
+    } else if (batchNotDue && outcome.state === 'error') {
+      outcome = { state: 'waiting', batchNotDue: true, timing: outcome.timing };
     } else if (batchUnreadable && outcome.state === 'error') {
       outcome = {
         state: 'waiting',
@@ -308,6 +315,11 @@ export default class RunAutomationTool extends HostBaseTool<
         signal,
       });
       let text = await response.text();
+      if (response.status === 425) {
+        throw new BatchNotDueYet(
+          `The run's batch isn't due yet: ${batchRefusal(text)}`,
+        );
+      }
       if (response.status === 503) {
         throw new BatchNotReadableYet(
           `The run couldn't read its batch yet: ${batchRefusal(text)}`,

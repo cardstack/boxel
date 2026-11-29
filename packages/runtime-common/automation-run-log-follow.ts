@@ -5,8 +5,8 @@
 // run starts, reaches a milestone and ends, and never carries log text, so it
 // is the cue to start following and to read at once (`wake`). Between events
 // the follower asks for the lines past the last page every `intervalMs` while
-// the run is pending, running or waiting on a batch, and reads on at once
-// while a page says the log holds more. The realm server writes the run's
+// the run is pending or running, and reads on at once while a page says the
+// log holds more. While the run waits on a batch, only a wake reads again. The realm server writes the run's
 // `finish` line just after the run's row ends, so once a page finds the run
 // ended with nothing more to read, the follower reads once more an interval
 // later, and then stops. A finished run's log is read the same way.
@@ -123,15 +123,17 @@ export function followAutomationRunLog({
 
   // Waits an interval. `wakeable` lets a wake end it early; the wait after
   // the run has ended is not wakeable, so the realm server has the interval
-  // to write the run's last lines.
-  let wait = (wakeable: boolean) =>
+  // to write the run's last lines. `untilWoken` waits for a wake alone: a
+  // run waiting on a batch writes nothing until it goes on, which its `job`
+  // event announces.
+  let wait = (wakeable: boolean, untilWoken = false) =>
     new Promise<void>((resolve) => {
       if (stopped || (wakeable && woken)) {
         woken = false;
         resolve();
         return;
       }
-      let timer = setTimeout(finish, intervalMs);
+      let timer = untilWoken ? undefined : setTimeout(finish, intervalMs);
       function finish() {
         clearTimeout(timer);
         wakeUp = undefined;
@@ -197,11 +199,12 @@ export function followAutomationRunLog({
         continue;
       }
       // A run waiting on a batch hasn't ended: its log goes on once the run
-      // does (ADR 030 §1.2).
-      let ended =
-        page.state !== 'pending' &&
-        page.state !== 'running' &&
-        page.state !== 'waiting';
+      // does (ADR 030 §1.2), and the run's `job` event wakes the follower.
+      if (page.state === 'waiting') {
+        await wait(true, true);
+        continue;
+      }
+      let ended = page.state !== 'pending' && page.state !== 'running';
       if (ended) {
         endedReads++;
         if (endedReads > 1) {

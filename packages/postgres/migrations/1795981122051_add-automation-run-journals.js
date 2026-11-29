@@ -8,6 +8,10 @@
 //   running now keeps its first start as its pass's start.
 // - `automation_runs.overlay_base_attempt` names the attempt whose staged
 //   files a run that has waited starts each later pass from.
+// - `automation_runs.passes_tab_ms` is the tab time a run's passes took
+//   before its current one, which comes off the time limit its passes share.
+// - `automation_run_journals.script_hash` is the hash of the script the
+//   journal was made with: a later pass of an edited script doesn't replay.
 // - `automation_run_journals` keeps a waiting run's journal, one row per run,
 //   with the job input its next pass is enqueued with. It goes with its run.
 // - `ai_batches.results_read_at` records when a pass of the batch's run first
@@ -21,7 +25,8 @@ exports.up = (pgm) => {
       ADD CONSTRAINT automation_runs_state_check
         CHECK (state IN ('pending', 'running', 'waiting', 'complete', 'error', 'canceled')),
       ADD COLUMN IF NOT EXISTS pass_started_at timestamptz,
-      ADD COLUMN IF NOT EXISTS overlay_base_attempt bigint
+      ADD COLUMN IF NOT EXISTS overlay_base_attempt bigint,
+      ADD COLUMN IF NOT EXISTS passes_tab_ms bigint NOT NULL DEFAULT 0
   `);
   pgm.sql(`
     UPDATE automation_runs SET pass_started_at = started_at
@@ -38,6 +43,7 @@ exports.up = (pgm) => {
       entries jsonb NOT NULL,
       chars integer NOT NULL,
       job_input jsonb,
+      script_hash text,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
     )
@@ -68,6 +74,7 @@ exports.down = (pgm) => {
       ADD CONSTRAINT automation_runs_state_check
         CHECK (state IN ('pending', 'running', 'complete', 'error', 'canceled')),
       DROP COLUMN IF EXISTS pass_started_at,
-      DROP COLUMN IF EXISTS overlay_base_attempt
+      DROP COLUMN IF EXISTS overlay_base_attempt,
+      DROP COLUMN IF EXISTS passes_tab_ms
   `);
 };
