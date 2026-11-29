@@ -1639,7 +1639,13 @@ module('Acceptance | automation view', function (hooks) {
             return null;
           }
           runsAsked.push(url);
-          let page = url.searchParams.get('page') ?? '1';
+          let named = url.searchParams.get('run');
+          let page =
+            (named &&
+              [...pages].find(([, runs]) =>
+                runs.some(({ id }) => id === named),
+              )?.[0]) ||
+            (url.searchParams.get('page') ?? '1');
           let runs = pages.get(page) ?? [];
           return new Response(
             JSON.stringify(
