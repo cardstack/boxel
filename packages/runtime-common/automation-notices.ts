@@ -97,15 +97,21 @@ export type AutomationNoticeAudience =
 //
 // - `reconnect`: the vendor no longer accepts the payer's OAuth connection.
 //   The payer signs in again from the secure window (`#reconnect=<keyId>`).
+//   With `cause: 'app-replaced'`, the realm's share the connection signed in
+//   through holds another sign-in app than the one the connection's tokens
+//   were issued to, and signing in again through the share pins the
+//   connection to that app.
 // - `connect-again`: the client the payer's connection signed in through was
-//   deleted, so the payer connects through a client that exists.
+//   deleted, or, with `cause: 'share-holds-no-app'`, the realm's share of it
+//   holds a key nobody signs in through, so the payer connects through a
+//   client that exists.
 // - `fix-client`: the OAuth client the credential mints through is broken,
 //   and its owner replaces the client's secret.
 // - `fix-share`: the realm's share is broken, and a direct writer resumes it
 //   or swaps a working key into it.
 export type AutomationCredentialFix =
-  | { kind: 'reconnect'; keyId: string }
-  | { kind: 'connect-again'; keyId: string }
+  | { kind: 'reconnect'; keyId: string; cause?: 'app-replaced' }
+  | { kind: 'connect-again'; keyId: string; cause?: 'share-holds-no-app' }
   | { kind: 'fix-client'; clientKeyId: string }
   | { kind: 'fix-share'; shareId: string };
 

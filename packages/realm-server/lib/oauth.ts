@@ -843,7 +843,11 @@ export async function listConnectableClients(
       param(owner),
     ]);
     let ref = row ? clientRefOf(row) : null;
-    let resolved = row ? resolvedClientOf(row) : undefined;
+    // A reconnect is what pins the connection to the client its reference
+    // names now, so the client is offered whichever app's tokens the
+    // connection holds: a share that holds another working sign-in app
+    // offers that app.
+    let resolved = row ? resolvedClientOfRef(row) : undefined;
     if (!ref || !resolved?.usable || !resolved.authorizeURL) {
       return [];
     }
@@ -1088,10 +1092,10 @@ function resolvedClientOf(row: Record<string, unknown>): ResolvedClient {
 function clientFixOf(
   row: Record<string, unknown>,
   resolved = resolvedClientOfRef(row),
-): Exclude<MintingFix, { kind: 'connection' }> | undefined {
+): MintingFix | undefined {
   // A connection is pinned to the client its tokens were issued to: one
   // whose share now holds another client (another id, another token
-  // endpoint) can't mint through it, and needs an administrator.
+  // endpoint) can't mint through it.
   let pinnedElsewhere =
     row.pinned_client_id != null &&
     (resolved.clientId !== row.pinned_client_id ||
@@ -1110,24 +1114,33 @@ function clientFixOf(
     if (usable) {
       return undefined;
     }
-    // The share still holds the app the connection signed in through, and
-    // only that app is broken.
-    let holdsItsClient =
-      row.share_state === 'active' &&
-      row.shared_key_id != null &&
-      row.shared_grant_type === 'authorization_code' &&
-      !pinnedElsewhere;
-    return holdsItsClient
-      ? {
-          kind: 'client',
-          clientKeyId: row.shared_key_id as string,
-          owner: row.shared_owner as string,
-        }
-      : {
-          kind: 'share',
-          shareId: row.client_share_id as string,
-          realmURL: row.share_realm_url as string,
-        };
+    if (row.share_state !== 'active' || row.shared_key_id == null) {
+      return {
+        kind: 'share',
+        shareId: row.client_share_id as string,
+        realmURL: row.share_realm_url as string,
+      };
+    }
+    // An active share that holds a key nobody signs in through (a
+    // `client_credentials` client, or a key that isn't a client at all)
+    // offers no app to sign in again through, so the payer connects through
+    // a client that exists.
+    if (row.shared_grant_type !== 'authorization_code') {
+      return { kind: 'gone', cause: 'share-holds-no-app' };
+    }
+    // The share holds a sign-in app that is broken, whichever app it is:
+    // that app's owner replaces its secret.
+    if (row.shared_state !== 'active') {
+      return {
+        kind: 'client',
+        clientKeyId: row.shared_key_id as string,
+        owner: row.shared_owner as string,
+      };
+    }
+    // The share holds a working sign-in app other than the one the
+    // connection's tokens were issued to. Signing in again through the share
+    // issues tokens from that app and pins the connection to it.
+    return { kind: 'connection', cause: 'app-replaced' };
   }
   if (row.platform_client_id) {
     return usable ? undefined : { kind: 'platform' };
@@ -2084,23 +2097,27 @@ export async function mintingRefusal(
 // and so whose action fixes it, read from the database as `mintingRefusal`
 // reads it:
 // - `connection`: the vendor refused the connection, or its access-only token
-//   expired; its owner signs in again.
-// - `client`: the client it mints through is broken, or is a share's key
-//   that no longer is an active authorization-code client; the client key's
-//   owner replaces its secret.
-// - `share`: the realm's share of the client is suspended, unshared, holds
-//   no key, or holds another app than the one the connection's tokens were
-//   issued to; a direct writer of the share's realm resumes it, or swaps the
-//   app back in.
+//   expired; its owner signs in again. With `cause: 'app-replaced'`, the
+//   realm's share of the client holds another working sign-in app than the
+//   one the connection's tokens were issued to; its owner signs in again
+//   through the share, which issues tokens from the app the share holds.
+// - `client`: the client it mints through is broken: its own, the platform
+//   client aside, or the sign-in app a share holds; the client key's owner
+//   replaces its secret.
+// - `share`: the realm's share of the client is suspended, unshared or holds
+//   no key; a direct writer of the share's realm resumes it, or swaps a key
+//   in.
 // - `platform`: a platform client is broken; an operator replaces its secret.
-// - `gone`: the client the connection signed in through was deleted.
+// - `gone`: the client the connection signed in through was deleted, or,
+//   with `cause: 'share-holds-no-app'`, the realm's share of it holds a key
+//   nobody signs in through; its owner connects through a client that exists.
 // Nothing when the key may mint, or no longer exists.
 export type MintingFix =
-  | { kind: 'connection' }
+  | { kind: 'connection'; cause?: 'app-replaced' }
   | { kind: 'client'; clientKeyId: string; owner: string }
   | { kind: 'share'; shareId: string; realmURL: string }
   | { kind: 'platform' }
-  | { kind: 'gone' };
+  | { kind: 'gone'; cause?: 'share-holds-no-app' };
 
 export async function mintingFix(
   dbAdapter: DBAdapter,
