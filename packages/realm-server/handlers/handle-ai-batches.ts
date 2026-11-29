@@ -9,6 +9,7 @@ import {
   recordAIBatchFallback,
   listAIBatchesForRun,
   recordAIBatchReadByRun,
+  recordAIBatchResultsRead,
   reserveAutomationRunAICredits,
   isSessionRevoked,
   logger,
@@ -493,6 +494,9 @@ export function handleAIBatchFollowUp(args: AIBatchHandlerArgs) {
       // No later attempt switches to the batch's results once its requests
       // have gone at the normal price.
       await recordAIBatchFallback(dbAdapter, batch.batchId);
+    } else {
+      // What the console reads a batch as completed from.
+      await recordAIBatchResultsRead(dbAdapter, batch.batchId);
     }
     let milestone = batch.milestone ?? DEFAULT_BATCH_MILESTONE;
     let plan = submitting?.plan ?? [];

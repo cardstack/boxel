@@ -404,6 +404,41 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert.dom('[data-test-new-automation]').exists();
     });
 
+    test('an active automation waiting on batched AI says so with the earliest deadline, unless the next run comes first', async function (assert) {
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            openBatches: { count: 2, nextDeadline: '2030-01-01T09:30:00.000Z' },
+          }),
+        ],
+      };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation-waiting-batch]');
+      assert
+        .dom('[data-test-realm-automation-waiting-batch]')
+        .includesText('Waiting for batched AI, due Jan 1, 2030');
+      assert
+        .dom('[data-test-realm-automation-next-run]')
+        .doesNotExist('the wait for batched AI takes the next run’s place');
+
+      answer = {
+        status: 200,
+        data: [
+          summary(NIGHTLY, {
+            ...(ACTIVE.attributes as Record<string, unknown>),
+            openBatches: { count: 1, nextDeadline: '2030-01-01T11:00:00.000Z' },
+          }),
+        ],
+      };
+      sendRealmEvent({ eventName: 'automation', automation: NIGHTLY });
+      await waitFor('[data-test-realm-automation-next-run]');
+      assert
+        .dom('[data-test-realm-automation-waiting-batch]')
+        .doesNotExist('a next run before the deadline shows as the next run');
+    });
+
     test('a job or automation event updates the list live', async function (assert) {
       answer = { status: 200, data: [ACTIVE] };
       await visitConfig();

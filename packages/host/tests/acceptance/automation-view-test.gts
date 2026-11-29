@@ -1482,7 +1482,7 @@ module('Acceptance | automation view', function (hooks) {
         openBatches: [
           {
             batchId: 'batch_soon',
-            deadline: '2030-01-01T11:00:00.000Z',
+            deadline: '2030-01-01T09:30:00.000Z',
             requestCount: 3,
             followUpHeld: false,
           },
@@ -1507,6 +1507,35 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-fitted-next]')
       .doesNotExist('the wait for batched AI takes the next run’s place');
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        openBatches: [
+          {
+            batchId: 'batch_due',
+            deadline: '2020-01-01T09:30:00.000Z',
+            requestCount: 3,
+            followUpHeld: false,
+          },
+        ],
+        openBatchCount: 1,
+      },
+    };
+    await openFormat('fitted');
+    await waitUntil(
+      () =>
+        text('[data-test-automation-fitted-waiting-batch]')?.includes(
+          'follow-up run to start',
+        ),
+      { timeout: 10000, timeoutMessage: 'the past deadline never showed' },
+    );
+    assert
+      .dom('[data-test-automation-fitted-waiting-batch]')
+      .hasText(
+        'Waiting for the batched AI follow-up run to start',
+        'a deadline already past says the follow-up is about to start, not when the batch was due',
+      );
   });
 
   test('a paused automation shows no next run in the fitted and embedded views', async function (assert) {
@@ -3164,7 +3193,7 @@ module('Acceptance | automation view', function (hooks) {
           stateReadAt: '2030-01-01T08:40:00.000Z',
           outcome: 'waiting',
           followUp: null,
-          followUpHeld: false,
+          followUpHold: null,
           cost: { kind: 'pending' },
         };
         const SUBMITTED = milestones('submit', 'complete', [
@@ -3383,6 +3412,67 @@ module('Acceptance | automation view', function (hooks) {
           assert
             .dom('[data-test-automation-run-batch-left]')
             .doesNotExist('a batch past the deadline has no time left');
+        });
+
+        test('a batch the AI provider ended reads by the provider’s status, a follow-up that ended first says so, and a held follow-up says why', async function (assert) {
+          list([run('submit', { step: 'commit', milestones: SUBMITTED })]);
+          let shown = async (batch: Record<string, unknown>) => {
+            reports.set(
+              'submit',
+              report({
+                milestones: SUBMITTED,
+                batches: [{ ...BATCH, ...batch }],
+                followUpOf: null,
+              }),
+            );
+          };
+          await shown({ state: 'expired', outcome: 'provider-ended' });
+          await openRun('submit', 'Complete');
+          await waitFor(
+            '[data-test-automation-run-batch-outcome="provider-ended"]',
+            {
+              timeout: 10000,
+            },
+          );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="submit"] [data-test-automation-milestone-list]',
+            )
+            .includesText('Batch expired');
+          assert.true(
+            batchText('submit').includes(
+              'The AI provider ended the batch without results, so the follow-up run sent the requests again at the normal price.',
+            ),
+          );
+
+          await shown({
+            outcome: 'follow-up-ended',
+            followUp: { runId: 'follow', state: 'canceled' },
+          });
+          sendJobEvent('submit', 'complete');
+          await waitFor(
+            '[data-test-automation-run-batch-outcome="follow-up-ended"]',
+            {
+              timeout: 10000,
+            },
+          );
+          assert.true(
+            batchText('submit').includes(
+              'The follow-up run ended before reading the batch’s results.',
+            ),
+          );
+
+          await shown({ followUpHold: 'retrying' });
+          sendJobEvent('submit', 'complete');
+          await waitUntil(
+            () => batchText('submit').includes('tries again in a few minutes'),
+            { timeout: 10000, timeoutMessage: 'the retry hold never showed' },
+          );
+          assert.true(
+            batchText('submit').includes(
+              'Boxel couldn’t read the batch’s results yet, so Boxel holds the follow-up run and tries again in a few minutes.',
+            ),
+          );
         });
       });
     });
@@ -4946,6 +5036,13 @@ module('Acceptance | automation view', function (hooks) {
         )
         .hasText('Completed');
 
+      assert
+        .dom('[data-test-automation-open-batch-run="submit-1"]')
+        .hasAttribute(
+          'aria-label',
+          /^Show the run that submitted the batch due /,
+          'each row’s button names the batch the row is for',
+        );
       await click('[data-test-automation-open-batch-run="submit-2"]');
       await waitFor('[data-test-automation-run-timeline="submit-2"]', {
         timeout: 10000,

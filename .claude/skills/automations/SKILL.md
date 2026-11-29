@@ -1970,12 +1970,14 @@ A batch of AI requests (_Batched AI: `realm.resolve.batch`_) shows on the run ti
 
 - **On the run that submitted the batch**, the milestone reads by the batch's `outcome`, which `readRunAIBatches` works out from the row:
 
-  | `outcome`          | When                                                                                                                            | The milestone reads                                        |
-  | ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-  | `waiting`          | no follow-up has used the batch yet, whatever OpenRouter's status reads                                                         | **Waiting for batched AI**, marked running, with time left |
-  | `completed`        | the follow-up started and OpenRouter reports the batch `completed`, and no run found the batch late                             | **Batch completed**                                        |
-  | `deadline-reached` | `deadline_missed_at` is set: a run found the batch open at the deadline, or the follow-up sent the requests at the normal price | **Deadline reached**                                       |
-  | `dropped`          | `follow_up_dropped_at` is set: turning off the automation dropped the follow-up                                                 | **Follow-up dropped**                                      |
+  | `outcome`          | When                                                                                                                                                | The milestone reads                                        |
+  | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+  | `waiting`          | the follow-up hasn't read the batch and hasn't ended, whatever OpenRouter's status reads                                                            | **Waiting for batched AI**, marked running, with time left |
+  | `completed`        | `follow_up_results_read_at` is set: the follow-up read handler (`handleAIBatchFollowUp`) handed the follow-up the batch's results                   | **Batch completed**                                        |
+  | `deadline-reached` | `deadline_missed_at` is set: a run found the batch open at the deadline, or the follow-up sent the requests at the normal price                     | **Deadline reached**                                       |
+  | `provider-ended`   | the same fallback, for a batch OpenRouter had already ended `failed`, `expired` or `cancelled` (`finalized_at` at or before `deadline_missed_at`)   | **Batch failed**, **Batch expired** or **Batch canceled**  |
+  | `follow-up-ended`  | the follow-up run ended (complete, error or canceled) before reading the batch, as a follow-up canceled while waiting, or one a hold replaced, does | **Follow-up ended**                                        |
+  | `dropped`          | `follow_up_dropped_at` is set: turning off the automation dropped the follow-up                                                                     | **Follow-up dropped**                                      |
 
   A run that failed or stopped inside the milestone keeps the milestone's own failed or stopped mark, and the batch shows under it.
 
@@ -1983,7 +1985,7 @@ A batch of AI requests (_Batched AI: `realm.resolve.batch`_) shows on the run ti
 - **The two runs link both ways.** The submitting run's batch has **Show the follow-up run** once the follow-up started, and the follow-up's has **Show the run that submitted the batch**. Each opens that run's row through the run list's `run` lookup, whatever page lists the run. A follow-up's row in the list reads **Batched AI follow-up**.
 - **The Cost tab** leaves a pending batch out of the receipt, and says which batches are pending under it; the `batched_ai` line fills in once the settle job writes the charge, on the submitting run.
 - **The Batched AI section** of the isolated view lists the automation's open batches from `_automation-status`'s `openBatches` (each with **Show the run**, the request count, the submission time, the deadline, OpenRouter's status, whether a pause holds the follow-up, and the cost), whenever the card turns on batched AI or any batch is open, with a Pret UI `EmptyState` when none is.
-- **The fitted and embedded views**, and the realm config's Automations entry, read **Waiting for batched AI, due …** with the earliest open batch's deadline while the automation is active and no run is in progress. The fitted view shows the wait in place of the next run; a card that doesn't load falls back to `_automations`' `openBatches`.
+- **The fitted and embedded views**, and the realm config's Automations entry, read **Waiting for batched AI, due …** with the earliest open batch's deadline while the automation is active, no run is in progress, and no next run comes before that deadline; past the deadline they read **Waiting for the batched AI follow-up run to start**. The fitted view shows the wait in place of the next run; a card that doesn't load falls back to `_automations`' `openBatches`.
 
 To see why a batch reads as it does, read its row with the query under _Batched AI_, and the charge:
 
@@ -2540,7 +2542,7 @@ returning the lines. The attributes:
   a `costInUsd` from a stored line's `data` (ADR 049 §1.4). A transform runs in the tab
   and has no platform line; the run's one `transform` script line tallies its
   transforms;
-- `batches` and `followUpOf`: the batches of AI requests the run submitted, oldest first, and, for a batch's follow-up run, the batch the run picks up, or null (`readRunAIBatches` in `ai-batches.ts`). Each is a `RunAIBatch`: `batchId`, `runId` (the submitting run), `milestone`, `requestCount`, `submittedAt`, `deadline`, `finalizedAt`, `state` and `stateReadAt` (OpenRouter's status as last read), `outcome`, `followUp` (`{ runId, state }` once the follow-up started), `followUpHeld`, and `cost` (`pending`, or `settled` with the credits of the batch's `batched_ai` charge and whether the settle job billed the estimate). _Reading a batch in the console_ says how the card shows them;
+- `batches` and `followUpOf`: the batches of AI requests the run submitted, oldest first, and, for a batch's follow-up run, the batch the run picks up, or null (`readRunAIBatches` in `ai-batches.ts`). Each is a `RunAIBatch`: `batchId`, `runId` (the submitting run), `milestone`, `requestCount`, `submittedAt`, `deadline`, `finalizedAt`, `state` and `stateReadAt` (OpenRouter's status as last read), `outcome`, `followUp` (`{ runId, state }` once the follow-up started), `followUpHold` (for a waiting batch, why the follow-up waits on more than the deadline, counted as the status route counts `followUpHeld`: `paused` or `waiting-for-key-approval` while the automation is and the follow-up hasn't started, `retrying` for a hold the batch records, such as a completed batch the follow-up couldn't read waiting for its retry; else null), and `cost` (`pending`, or `settled` with the credits of the batch's `batched_ai` charge and whether the settle job billed the estimate). _Reading a batch in the console_ says how the card shows them;
 - `writes`: `count` (the row's `writes`), plus `staged` and
   `stagedReplacedBy` for a complete Preview and `committed` for a run whose
   commit landed, as `stagedFiles`, `stagedFilesReplacedBy` and

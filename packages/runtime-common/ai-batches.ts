@@ -867,7 +867,7 @@ export type AIBatchCharge =
 // The credits a batch's `batched_ai` charge took, as `charged_credits`,
 // for a query whose batch is `b`.
 const BATCH_CHARGED_CREDITS =
-  "(SELECT -SUM(l.credit_amount) FROM credits_ledger l WHERE l.charge_kind = 'batched_ai' AND l.batch_id = b.batch_id) AS charged_credits";
+  "(SELECT -SUM(l.credit_amount) FROM credits_ledger l WHERE l.charge_kind = 'batched_ai' AND l.run_id = b.run_id AND l.batch_id = b.batch_id) AS charged_credits";
 
 function chargeOf(row: Record<string, PgPrimitive>): AIBatchCharge {
   if (row.settled_at == null) {
@@ -881,17 +881,24 @@ function chargeOf(row: Record<string, PgPrimitive>): AIBatchCharge {
 }
 
 // How a batch ended for the run that waits on the batch's results:
-// - `waiting`: the follow-up hasn't used the batch yet, so the batch's
-//   results still count, whatever OpenRouter's status for the batch reads;
-// - `completed`: the follow-up started with the batch's results;
-// - `deadline-reached`: a run found the batch still open at the deadline,
-//   or the follow-up sent the batch's requests at the normal price, so the
+// - `waiting`: the follow-up hasn't read the batch yet, and hasn't ended;
+// - `completed`: the follow-up read the batch and got the batch's results
+//   (`follow_up_results_read_at`);
+// - `deadline-reached`: a run found the batch still open at the deadline, or
+//   the follow-up sent the batch's requests at the normal price, so the
 //   batch's results are never used (`deadlineMissedAt`);
+// - `provider-ended`: the same fallback, for a batch OpenRouter had already
+//   ended as failed, expired or cancelled when a run first found the batch
+//   unusable;
+// - `follow-up-ended`: the follow-up run ended before reading the batch, as
+//   a follow-up canceled while waiting does;
 // - `dropped`: turning off the automation dropped the follow-up.
 export type RunAIBatchOutcome =
   | 'waiting'
   | 'completed'
   | 'deadline-reached'
+  | 'provider-ended'
+  | 'follow-up-ended'
   | 'dropped';
 
 // A batch as the console's timeline shows the batch, on the run that
@@ -915,9 +922,20 @@ export interface RunAIBatch {
   // The batch's follow-up run, once the follow-up has started, and whether
   // the follow-up waits on a hold besides the batch's deadline.
   followUp: { runId: string; state: string } | null;
-  followUpHeld: boolean;
+  // Why the follow-up waits on more than the deadline, as the status route's
+  // open batches count a hold: the automation is paused or waiting for a key
+  // approval and the follow-up hasn't started, or the batch records a hold of
+  // its own (`retrying`: the follow-up couldn't read a completed batch and
+  // waits for its retry, or a hold the automation's state no longer explains).
+  // Null when nothing holds the follow-up, or the batch is no longer waiting.
+  followUpHold: AIBatchFollowUpHold | null;
   cost: AIBatchCharge;
 }
+
+export type AIBatchFollowUpHold =
+  | 'paused'
+  | 'waiting-for-key-approval'
+  | 'retrying';
 
 // The batches a run submitted, oldest first, and, for a batch's follow-up
 // run, the batch the run follows up. A follow-up that a hold replaced keeps
@@ -930,9 +948,10 @@ export async function readRunAIBatches(
   let followedBatchId =
     run.trigger === BATCH_RUN_TRIGGER ? batchIdOfFollowUpSlot(run.slot) : null;
   let rows = await query(dbAdapter, [
-    'SELECT b.*, r.state AS follow_up_state,',
+    'SELECT b.*, r.state AS follow_up_state, a.state AS automation_state,',
     BATCH_CHARGED_CREDITS,
     'FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.follow_up_run_id',
+    'LEFT JOIN automations a ON a.automation_id = b.automation_id',
     'WHERE b.run_id =',
     param(run.id),
     ...(followedBatchId
@@ -964,16 +983,7 @@ function runBatchFromRow(row: Record<string, PgPrimitive>): RunAIBatch {
     row.follow_up_run_id == null || followUpState === null
       ? null
       : { runId: String(row.follow_up_run_id), state: followUpState };
-  let outcome: RunAIBatchOutcome =
-    batch.deadlineMissedAt !== null
-      ? 'deadline-reached'
-      : row.follow_up_dropped_at != null
-        ? 'dropped'
-        : followUp !== null &&
-            followUp.state !== 'pending' &&
-            batch.state === 'completed'
-          ? 'completed'
-          : 'waiting';
+  let outcome = runBatchOutcome(batch, row, followUp);
   return {
     batchId: batch.batchId,
     runId: batch.runId,
@@ -986,7 +996,67 @@ function runBatchFromRow(row: Record<string, PgPrimitive>): RunAIBatch {
     stateReadAt: batch.stateReadAt,
     outcome,
     followUp,
-    followUpHeld: row.follow_up_held_at != null,
+    followUpHold: outcome === 'waiting' ? followUpHoldOf(row, followUp) : null,
     cost: chargeOf(row),
   };
+}
+
+function runBatchOutcome(
+  batch: AIBatch,
+  row: Record<string, PgPrimitive>,
+  followUp: { state: string } | null,
+): RunAIBatchOutcome {
+  if (batch.deadlineMissedAt !== null) {
+    // OpenRouter had ended the batch without results before any run found
+    // the batch unusable.
+    let endedFirst =
+      batch.state !== 'completed' &&
+      isFinalAIBatchState(batch.state) &&
+      batch.finalizedAt !== null &&
+      Date.parse(batch.finalizedAt) <= Date.parse(batch.deadlineMissedAt);
+    return endedFirst ? 'provider-ended' : 'deadline-reached';
+  }
+  if (row.follow_up_results_read_at != null) {
+    return 'completed';
+  }
+  if (row.follow_up_dropped_at != null) {
+    return 'dropped';
+  }
+  if (
+    followUp &&
+    (followUp.state === 'complete' ||
+      followUp.state === 'error' ||
+      followUp.state === 'canceled')
+  ) {
+    return 'follow-up-ended';
+  }
+  return 'waiting';
+}
+
+// The hold on a waiting batch's follow-up, counted as `readOpenAIBatches`
+// counts `followUpHeld`.
+function followUpHoldOf(
+  row: Record<string, PgPrimitive>,
+  followUp: { state: string } | null,
+): AIBatchFollowUpHold | null {
+  let unstarted = followUp === null || followUp.state === 'pending';
+  if (unstarted && row.automation_state === 'paused') {
+    return 'paused';
+  }
+  if (unstarted && row.automation_state === 'waiting-for-key-approval') {
+    return 'waiting-for-key-approval';
+  }
+  return row.follow_up_held_at != null ? 'retrying' : null;
+}
+
+// Records that the batch's follow-up read the batch and got the batch's
+// results, the first time that happens.
+export async function recordAIBatchResultsRead(
+  dbAdapter: DBAdapter,
+  batchId: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    'UPDATE ai_batches SET follow_up_results_read_at = COALESCE(follow_up_results_read_at, now()) WHERE batch_id =',
+    param(batchId),
+  ]);
 }
