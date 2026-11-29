@@ -198,10 +198,13 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
             {{/if}}
             {{#if this.form.stillSuspended}}
               <Alert @tone='warning' role='status'>
-                <span data-test-swap-key-still-suspended tabindex='-1'>Boxel
-                  couldn’t resume the shared key, because the person who shared
-                  the key is no longer a realm administrator. Choose one of your
-                  keys, and then select Replace with this key.</span>
+                <span
+                  data-still-suspended
+                  data-test-swap-key-still-suspended
+                  tabindex='-1'
+                >Boxel couldn’t resume the shared key, because the person who
+                  shared the key is no longer a realm administrator. Choose one
+                  of your keys, and then select Replace with this key.</span>
               </Alert>
             {{/if}}
             {{#if this.form.error}}
@@ -501,9 +504,7 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
           // warning, which a screen reader then reads.
           schedule('afterRender', () =>
             document
-              .querySelector<HTMLElement>(
-                '[data-test-swap-key-still-suspended]',
-              )
+              .querySelector<HTMLElement>('[data-still-suspended]')
               ?.focus(),
           );
           return;
