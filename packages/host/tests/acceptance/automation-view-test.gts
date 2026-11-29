@@ -3913,6 +3913,9 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-key-approvals-window-failure]')
         .includesText('Boxel couldn’t open the popup')
         .includesText('the popup failed');
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .doesNotExist('a failed opening replaces the blocked state');
     });
 
     test('waiting on someone else: the row names who acts, only under ADR 011, and offers no link', async function (assert) {
