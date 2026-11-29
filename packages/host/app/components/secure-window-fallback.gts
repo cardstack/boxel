@@ -38,8 +38,8 @@ export default class SecureWindowFallback extends Component {
       >
         <:content>
           <p>
-            You enter and share your keys in a Boxel popup. The button below
-            opens the popup.
+            You manage your keys, approvals and connected accounts in a Boxel
+            popup. Click “Open the popup” to continue.
           </p>
           <p>
             Before you type a key into the popup, check that the popup's address

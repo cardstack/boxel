@@ -4123,7 +4123,7 @@ module('Integration | key pages', function (hooks) {
       assert
         .dom('[data-test-replace-key-not-yours]')
         .includesText(
-          'weather.co.uk rejected the workspace’s key “Team weather”. Only the person who shared it can replace it.',
+          'weather.co.uk rejected the workspace’s key “Team weather”. Only the person who shared the key can replace the key.',
         );
       assert
         .dom('[data-test-replace-key-owner]')
@@ -4155,12 +4155,12 @@ module('Integration | key pages', function (hooks) {
       assert
         .dom('[data-test-replace-key-not-yours]')
         .includesText(
-          'weather.co.uk rejected the workspace’s key. Only the person who shared it can replace it.',
+          'weather.co.uk rejected the workspace’s key. Only the person who shared the key can replace the key.',
           'names no share the reader can’t see',
         );
       assert
         .dom('[data-test-replace-key-not-yours]')
-        .includesText('Ask someone with direct write access to Team Workspace');
+        .includesText('Ask a realm administrator of Team Workspace');
     });
 
     test('a slot nothing is bound to has nothing to replace', async function (assert) {
