@@ -320,7 +320,8 @@ export class RealmKeyShareOperationField extends FieldDef {
 // `suspensionReason` (`owner-lost-write`, `suspended-by-writer` or
 // `key-deleted`), and `suspendedBy` names the writer who suspended it.
 // `keyRefused` says the service refused the key an active share holds, so
-// every call through it is refused until a writer replaces the key. `own`
+// calls through it to where the service refused it are refused until the
+// key is replaced or the service accepts it again. `own`
 // says the share holds the signed-in user's key, so they may unshare it, and
 // `suspendedByYou` that the signed-in user is the writer who suspended it.
 export class RealmKeyShareField extends FieldDef {

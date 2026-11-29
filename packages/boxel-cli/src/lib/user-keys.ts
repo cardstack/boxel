@@ -153,6 +153,9 @@ export interface KeyShare {
   // In a realm's listing: the operations the share is approved for there,
   // each with where it sends, as last approved.
   operations?: KeyShareOperation[];
+  // In a realm's listing: whether the service refused the key an active
+  // share holds, which a direct writer replaces as for a suspended share.
+  keyRefused?: boolean;
 }
 
 // How much of a key interactive calls may spend: a token bucket per caller

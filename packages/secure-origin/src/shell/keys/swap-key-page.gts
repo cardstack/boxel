@@ -393,7 +393,11 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
         this.args.api.visit.loaded();
         return;
       }
-      let keys = await listKeys(config);
+      // The key the service refused is not offered again: swapping it back
+      // in would leave the share refused.
+      let keys = (await listKeys(config)).filter(
+        (k) => !(share.keyRefused && k.id === share.keyId),
+      );
       this.form.keys = keys;
       let offered = keys.find((k) => k.id === this.opened.key)?.id;
       this.form.selected =

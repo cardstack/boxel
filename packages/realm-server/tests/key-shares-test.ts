@@ -939,6 +939,19 @@ module(basename(import.meta.filename), function () {
         'nobody suspended the share',
       );
 
+      let before = await shareState(shareId);
+      let sameKey = await swap(OWNER, shareId, before!.keyId as string);
+      assert.strictEqual(
+        sameKey.status,
+        409,
+        'putting the refused key back would leave the share refused',
+      );
+      assert.deepEqual(
+        await shareState(shareId),
+        before,
+        'nothing of the refused swap is kept',
+      );
+
       let swapped = await swap(WRITER, shareId, writerKey);
       assert.strictEqual(swapped.status, 200, swapped.text);
       assert.deepEqual(await shareState(shareId), {

@@ -641,7 +641,7 @@ module('Acceptance | realm config | API Keys', function (hooks) {
       assert
         .dom(`${share('Geocode')} [data-test-realm-key-share-key-refused]`)
         .hasText(
-          'The service refused the shared key, so every call that sends the shared key fails until a realm administrator replaces the shared key.',
+          'The service refused the shared key, so calls that send the shared key to that service fail. A realm administrator can replace the shared key.',
         );
       assert
         .dom(`${share('Geocode')} [data-test-realm-key-share-reason]`)

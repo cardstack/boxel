@@ -35,8 +35,9 @@ import { mintingFix } from './oauth.ts';
 //   key or another app, or holding a key the vendor refused, everywhere or at
 //   a destination one of the share's own bindings sends it to
 //   (`shareKeyRefusedSQL`). The realm's direct writers resume it or swap a
-//   working key in, which the realm server takes for a refused share as for
-//   a suspended one.
+//   working key in: the realm server takes a swap into a suspended share or
+//   a refused one, and not into an active share holding another app, which
+//   the `swap-key` page answers has nothing to replace.
 //
 // A platform client that is broken is the operators' to fix, and tells no
 // one here. A personal key that isn't a connection, refused at its

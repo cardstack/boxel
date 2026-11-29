@@ -137,8 +137,9 @@ const SHARE_COLUMNS = `id, realm_url, label, owner, key_id, state, suspension_re
 // Whether the service refused the key a share holds: everywhere the key is
 // sent (`user_keys.state`), or at a destination one of the share's own
 // bindings sends it to (a rejected grant). Such a share stays active, since
-// nobody suspended it, yet every call through it is refused, so the realm's
-// direct writers are told to fix it and may swap a working key in. `share`
+// nobody suspended it, yet calls through it to where the service refused it
+// are refused, so the realm's direct writers are told to fix it and may swap
+// a working key in. `share`
 // names the `key_shares` row in the surrounding query.
 export function shareKeyRefusedSQL(share: string): string {
   return `(EXISTS (SELECT 1 FROM user_keys refused_key
@@ -632,6 +633,22 @@ export async function swapKeyIntoShare(
       throw notADirectWriter();
     }
     if (row.state !== 'suspended') {
+      // Whether the service refused the share's key is read from the key and
+      // the grants its bindings send under, so those rows are held until the
+      // swap commits: a replace of the key's value, or a probe the service
+      // accepts, that would make the share work again waits for it.
+      await txQuery([
+        `SELECT 1 FROM user_keys WHERE id = `,
+        param(row.key_id as string),
+        ` FOR SHARE`,
+      ]);
+      await txQuery([
+        `SELECT 1 FROM user_key_grants g JOIN key_bindings b ON b.grant_id = g.id WHERE b.share_id = `,
+        param(shareId),
+        ` AND g.key_id = `,
+        param(row.key_id as string),
+        ` FOR SHARE OF g`,
+      ]);
       let [{ refused }] = await txQuery([
         `SELECT ${shareKeyRefusedSQL('key_shares')} AS refused FROM key_shares WHERE id = `,
         param(shareId),
@@ -689,6 +706,19 @@ export async function swapKeyIntoShare(
       owner: user,
       via,
     });
+    // A key the service has refused too, everywhere or at a destination the
+    // share's bindings send to (a rejected grant the move reused), leaves the
+    // share refused, so the swap is refused and nothing of it is kept.
+    let [{ refused: stillRefused }] = await txQuery([
+      `SELECT ${shareKeyRefusedSQL('key_shares')} AS refused FROM key_shares WHERE id = `,
+      param(shareId),
+    ]);
+    if (stillRefused === true) {
+      throw new UserKeyError(
+        409,
+        'the service refused the chosen key as well, so the shared key would still fail; choose another key',
+      );
+    }
     return {
       share: toShare(updated, { withKey: true }),
       reapprovedBindings: moved,

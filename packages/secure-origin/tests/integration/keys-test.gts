@@ -3753,6 +3753,27 @@ module('Integration | key pages', function (hooks) {
       assert.deepEqual(navigations, [{ how: 'close' }]);
     });
 
+    test('the key the service refused is not offered to replace a refused share', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          owner: '@me:example.test',
+          keyId: 'key-1',
+          state: 'active',
+          suspensionReason: null,
+          keyRefused: true,
+        }),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert
+        .dom('[data-test-key-choice="Weather service"]')
+        .doesNotExist('the refused key would leave the share refused');
+      assert.dom('[data-test-key-choice="Maps"]').exists();
+    });
+
     test('a reader who isn’t a direct writer is told someone with direct write access must set it up', async function (assert) {
       serve({
         'POST _secure-window/context': () =>

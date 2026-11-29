@@ -40,13 +40,25 @@ and it resumes when they write again.
 A share stays `active` when the service refuses the key it holds: everywhere
 the key is sent (`user_keys.state = 'rejected'`), or at a destination one of
 the share's own bindings sends it to (a rejected grant). Nobody suspended it,
-yet every call through it is refused `credential-rejected`. One rule,
+yet calls through it to where the service refused it are refused
+`credential-rejected` (calls the share's other bindings send elsewhere keep
+working, and a probe the service accepts clears the refusal). One rule,
 `shareKeyRefusedSQL` in `lib/key-shares.ts`, says when that is so, and three
 things read it: the automation notice that tells the realm's direct writers
 to fix the share (`fix-share`, `lib/automation-credential-notices.ts`), the
 realm's listing (`keyRefused` on each share), and the swap, which takes a key
 into such a share as into a suspended one. A working active share takes no
 other key (409): a writer who means to take one over suspends it first.
+A swap that would leave the share refused, because the service refused the
+key swapped in too (the same key, or a key with a rejected grant where the
+share's bindings send), is refused 409 and changes nothing, and the
+`swap-key` page doesn't offer the share's current key. The rows that decide
+the refusal (the key and the bindings' grants) are locked `FOR SHARE` for the
+swap, so a concurrent replace of the key's value or a probe the service
+accepts waits for it. Taking over a refused share records no
+`key_share_notices` row, since the share is never suspended: the realm's
+listing shows its new owner, and the `re-approved` rows in
+`key_binding_approvals` name who approved its operations for the new key.
 
 A suspension keeps the share's place, label and history: only its owner's
 unshare, or deleting its realm, deletes a share, so cards that name it by

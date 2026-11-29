@@ -934,9 +934,9 @@ export default class RealmApiKeys extends GlimmerComponent<RealmApiKeysSignature
                       </p>
                     {{else if share.keyRefused}}
                       <p class='note' data-test-realm-key-share-key-refused>
-                        The service refused the shared key, so every call that
-                        sends the shared key fails until a realm administrator
-                        replaces the shared key.
+                        The service refused the shared key, so calls that send
+                        the shared key to that service fail. A realm
+                        administrator can replace the shared key.
                       </p>
                     {{/if}}
                     {{#if share.operations.length}}
