@@ -295,6 +295,7 @@ module(basename(import.meta.filename), function () {
               },
             },
             operations: [],
+            keyRefused: false,
           },
         ],
         `another writer sees the share's owner, state and limits, not its key`,
