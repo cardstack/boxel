@@ -3275,7 +3275,7 @@ module('Acceptance | automation view', function (hooks) {
           for (let part of [
             'Requests 4',
             'AI provider status In progress',
-            'The run goes on with the batch’s results at the deadline, or sooner once the AI provider returns the results.',
+            'The run continues as soon as the AI provider returns the results, or at the deadline, whichever comes first.',
             'Boxel charges for the batch once the AI provider reports what the batch cost.',
           ]) {
             assert.true(facts.includes(part), `the batch says “${part}”`);
