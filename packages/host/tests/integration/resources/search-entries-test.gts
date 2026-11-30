@@ -1293,9 +1293,10 @@ module('Integration | search-entries resource', function (hooks) {
     });
 
     test('an item-only fieldset takes the coarse re-run — render errors can flip its membership', async function (assert) {
-      // Without the html branch the search runs the live-search projection,
-      // which excludes rows with an effective error — and a render error
-      // lands on the prerendered_html channel. So a prerender_html event can
+      // Without the html branch the search runs the data-only projection,
+      // which excludes file rows with an effective error and whose full-text
+      // `matches` reads the render channel — and a render error lands on the
+      // prerendered_html channel. So a prerender_html event can
       // change this query's membership and a per-member refresh would miss
       // that. The doc content is irrelevant to the routing decision under
       // test.
