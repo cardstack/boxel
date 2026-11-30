@@ -660,6 +660,46 @@ export async function save(
   await response.text();
 }
 
+// Creates a card through the realm's atomic endpoint, without waiting for its
+// index pass.
+export async function create(
+  stack: Stack,
+  id: string,
+  type: string,
+  attributes: Record<string, unknown>,
+): Promise<void> {
+  let response = await bounded(
+    stack.realm.handle(
+      new Request(`${stack.realmURL}_atomic`, {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.JSONAPI,
+          'Content-Type': SupportedMimeType.JSONAPI,
+          [SKIP_INDEX_WAIT_HEADER]: 'true',
+        },
+        body: JSON.stringify({
+          'atomic:operations': [
+            {
+              op: 'add',
+              href: `${id}.json`,
+              data: {
+                type: 'card',
+                attributes,
+                meta: { adoptsFrom: { module: rri('../cards'), name: type } },
+              },
+            },
+          ],
+        }),
+      }),
+    ),
+    `the create of ${id}`,
+  );
+  if (!response || response.status >= 300) {
+    throw new Error(`the create of ${id} answered ${response?.status}`);
+  }
+  await response.text();
+}
+
 export interface Row {
   search_doc: Record<string, any>;
   pristine_doc: { attributes: Record<string, any>; relationships?: any };
