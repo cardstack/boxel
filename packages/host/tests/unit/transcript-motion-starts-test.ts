@@ -19,16 +19,23 @@ interface Message {
 }
 
 // a scroller as startsOf reads it: its scroll position and whether the
-// transcript follows
+// transcript follows. startsOf remembers what it saw of a scroller by its
+// element, so every pass over one scroller hands it the same element.
+const scrollerElements = new WeakMap<FakeScroller, object>();
 function scrollerElement(scroller: FakeScroller) {
-  return {
-    get scrollTop() {
-      return scroller.scrollTop;
-    },
-    getAttribute: (name: string) =>
-      name === 'data-following' ? String(scroller.following) : null,
-    addEventListener() {},
-  };
+  let element = scrollerElements.get(scroller);
+  if (!element) {
+    element = {
+      get scrollTop() {
+        return scroller.scrollTop;
+      },
+      getAttribute: (name: string) =>
+        name === 'data-following' ? String(scroller.following) : null,
+      addEventListener() {},
+    };
+    scrollerElements.set(scroller, element);
+  }
+  return element;
 }
 
 // one pass over hand-built sprites, every one inside the scroller
