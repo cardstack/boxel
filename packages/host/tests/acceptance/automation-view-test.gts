@@ -2938,7 +2938,7 @@ module('Acceptance | automation view', function (hooks) {
             'Boxel charges for every day the automation exists, whatever the automation’s status: On, paused, waiting for credits, waiting for key approval or done.',
           )
           .includesText(
-            'Boxel stops charging only when a realm administrator removes the automation, or when someone deletes the files.',
+            'Boxel stops charging only when a realm administrator turns off the automation, or when someone deletes the files.',
           );
       });
 
@@ -3207,7 +3207,7 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-switch-on-payer]')
         .includesText('Boxel charges every scheduled run')
         .includesText(
-          'Pausing the automation doesn’t stop the storage charge; removing the automation or deleting the files does.',
+          'Pausing the automation doesn’t stop the storage charge; turning off the automation or deleting the files does.',
         );
       assert.dom('[data-test-automation-switch-on-reconfirm]').doesNotExist();
     });
@@ -4459,7 +4459,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-storage-lead]')
         .includesText(
-          'Pausing the automation doesn’t stop the storage charge; removing the automation or deleting the files does.',
+          'Pausing the automation doesn’t stop the storage charge; turning off the automation or deleting the files does.',
         );
     });
 
