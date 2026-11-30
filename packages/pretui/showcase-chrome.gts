@@ -117,12 +117,14 @@ export class SpecCatalog {
       let prose = words(`${spec.cardTitle ?? ''} ${spec.brief ?? ''}`);
       let scores = terms.map((term): number =>
         name.includes(term)
-          ? 3
+          ? 4
           : name.some((word) => word.startsWith(term))
-            ? 2
-            : prose.some((word) => word.startsWith(term))
-              ? 1
-              : 0,
+            ? 3
+            : name.some((word) => word.includes(term))
+              ? 2
+              : prose.some((word) => word.startsWith(term))
+                ? 1
+                : 0,
       );
       let score = scores.reduce((sum, s) => sum + s, 0);
       if (!score) continue;

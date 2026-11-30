@@ -202,10 +202,19 @@ module('Pretui | showcase', function (hooks) {
       ['f', 'e', 'c'],
       'the exact name first, then a longer name, then a brief',
     );
-    assert.deepEqual(ids('pin'), ['h'], 'a word inside a name is no match');
+    assert.deepEqual(
+      ids('pin'),
+      ['h', 'g'],
+      'a name word ranks above a match inside a name word',
+    );
     assert.deepEqual(
       ids('date pick'),
       ['b'],
+      'a search word can be the start of a name word',
+    );
+    assert.deepEqual(
+      ids('toolbar row'),
+      ['f', 'c'],
       'every word must match when some component matches them all',
     );
     assert.deepEqual(
