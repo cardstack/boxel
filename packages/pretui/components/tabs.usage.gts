@@ -88,7 +88,7 @@ export class TabsUsage extends GlimmerComponent {
         />
         <Args.String
           @name='overflow'
-          @description="'scroll' lets a list that doesn't fit scroll sideways: a thin scrollbar only where a mouse is present, an edge fade on each side that hides tabs, and the selected tab kept in view. The fade width is the --pretui-tabs-fade knob (default 1.5rem). Unset, the tabs shrink to fit and long labels wrap."
+          @description="'scroll' lets an overflowing list scroll sideways, keeping the selected tab in view; unset, tabs shrink to fit."
           @value={{this.overflow}}
           @options={{OVERFLOW_OPTIONS}}
           @onInput={{this.setOverflow}}
