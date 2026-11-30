@@ -5581,7 +5581,7 @@ module('Acceptance | automation view', function (hooks) {
         return `[data-test-automation-run-timeline="${id}"]`;
       }
 
-      test('a complete Preview is marked as a Preview in the run list and on the run, says what a Preview doesn’t hold back, and lists the files the Preview staged', async function (assert) {
+      test('a complete Preview is marked as a Preview in the run list and on the run, says what a Preview doesn’t save and who pays, and lists the files the Preview staged', async function (assert) {
         listedRuns = [preview('run-preview')];
         reports.set(
           'run-preview',
@@ -5617,9 +5617,18 @@ module('Acceptance | automation view', function (hooks) {
             'A Preview still calls outside services and costs credits',
           )
           .includesText(
-            'charges the person who started the Preview for the calls',
+            'A Preview saves none of the files the script writes to the workspace.',
           )
-          .includesText('realm.current.automation.dryRun');
+          .includesText(
+            'charges you for the calls and the AI requests.',
+            'the Preview charges the viewer, who started the Preview',
+          );
+        assert
+          .dom('[data-test-automation-run="run-preview"]')
+          .includesText(
+            'You previewed the script and pay for the Preview.',
+            'the run list names the viewer as the person who previewed',
+          );
         assert
           .dom(
             `${detail('run-preview')} [data-test-automation-run-writes-sentence]`,
@@ -5753,7 +5762,10 @@ module('Acceptance | automation view', function (hooks) {
             startedAt: '2030-01-01T09:30:05.000Z',
             finishedAt: '2030-01-01T09:31:00.000Z',
           }),
-          preview('run-preview'),
+          preview('run-preview', {
+            actsAs: '@colleague:localhost',
+            viewerIsActsAs: false,
+          }),
         ];
         reports.set(
           'run-now',
@@ -5793,12 +5805,12 @@ module('Acceptance | automation view', function (hooks) {
         assert
           .dom('[data-test-automation-run="run-now"]')
           .includesText(
-            'A Run now saves what the script writes to the workspace.',
+            'You ran the automation by hand and pay for the run. A Run now saves what the script writes to the workspace.',
           );
         assert
           .dom('[data-test-automation-run="run-preview"]')
           .includesText(
-            'A Preview saves nothing to the workspace, and still calls outside services and costs credits.',
+            '@colleague:localhost previewed the script and pays for the Preview. A Preview saves nothing to the workspace, and still calls outside services.',
           );
 
         await openWrites('run-now');
@@ -5829,6 +5841,38 @@ module('Acceptance | automation view', function (hooks) {
           .exists(
             'the Preview lists the same file as staged, beside the Run now',
           );
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-preview-outside-calls]`,
+          )
+          .includesText(
+            'charges @colleague:localhost for the calls and the AI requests.',
+            'the Preview names the person who started the Preview as the payer',
+          );
+      });
+
+      test('a Preview by a person who shares no workspace with the viewer says so, without naming the person', async function (assert) {
+        listedRuns = [
+          preview('run-preview', { actsAs: null, viewerIsActsAs: false }),
+        ];
+        reports.set(
+          'run-preview',
+          manualReport({ writes: { count: 0, staged: [] } }),
+        );
+        await openRunsSection();
+        assert
+          .dom('[data-test-automation-run="run-preview"]')
+          .includesText(
+            'A person who shares no workspace with you previewed the script and pays for the Preview.',
+          );
+        await openWrites('run-preview');
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-preview-outside-calls]`,
+          )
+          .includesText(
+            'charges a person who shares no workspace with you for the calls and the AI requests.',
+          );
       });
 
       test('Preview’s confirmation says a Preview still calls outside services and costs credits', async function (assert) {
@@ -5841,7 +5885,7 @@ module('Acceptance | automation view', function (hooks) {
           .includesText(
             'A Preview still calls outside services and costs credits',
           )
-          .includesText('realm.current.automation.dryRun');
+          .includesText('charges you for the calls and the AI requests.');
         await click(
           '[data-test-automation-confirm="preview"] [data-test-pretui-alertdialog-cancel]',
         );
