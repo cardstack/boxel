@@ -1,6 +1,9 @@
 import { module, test } from 'qunit';
 
-import { startsOf } from '@cardstack/host/components/ai-assistant/motion/transcript-motion';
+import {
+  startsOf,
+  watchScroll,
+} from '@cardstack/host/components/ai-assistant/motion/transcript-motion';
 
 type Changeset = Parameters<typeof startsOf>[0];
 
@@ -86,6 +89,24 @@ module('Unit | transcript motion starts', function () {
       starts,
       [0, 0, 0, 0],
       'the follow lands, and the arrival starts where it lands',
+    );
+  });
+
+  test('following, the first follow after the region wakes lands', function (assert) {
+    let scroller = { scrollTop: 500, following: true };
+    // the region wakes once the room has settled, before any pass
+    watchScroll(scrollerElement(scroller) as unknown as HTMLElement);
+    // the reader sent a prompt: the follow scrolled 97 to the new end
+    scroller.scrollTop = 597;
+    let starts = pass(scroller, [
+      { type: 'kept', y: 0, height: 100, moved: -97 },
+      { type: 'kept', y: 110, height: 100, moved: -97 },
+      { type: 'inserted', y: 220, height: 40 },
+    ]);
+    assert.deepEqual(
+      starts,
+      [0, 0, 0],
+      'the first pass lands the follow like any later one, rather than gliding it',
     );
   });
 

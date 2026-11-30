@@ -48,21 +48,26 @@ const startsByPass = new WeakMap<Changeset, Map<Sprite, Start>>();
 /** each scroller's position after the last pass or scroll this layer saw */
 const scrollSeen = new WeakMap<HTMLElement, number>();
 
-/** How far the scroller moved since the last pass, and note where it is. */
-function scrolledSince(scroller: HTMLElement): number {
-  let now = scroller.scrollTop;
-  let before = scrollSeen.get(scroller);
-  if (before === undefined) {
-    // the reader's own scrolls between passes are not this pass's
+/**
+ * Note where the scroller is, and from then on where each scroll between
+ * passes leaves it: the reader's own scrolls are not a pass's.
+ */
+export function watchScroll(scroller: HTMLElement) {
+  if (!scrollSeen.has(scroller)) {
     scroller.addEventListener(
       'scroll',
       () => scrollSeen.set(scroller, scroller.scrollTop),
       { passive: true },
     );
-    before = now;
   }
-  scrollSeen.set(scroller, now);
-  return now - before;
+  scrollSeen.set(scroller, scroller.scrollTop);
+}
+
+/** How far the scroller moved since the last pass, and note where it is. */
+function scrolledSince(scroller: HTMLElement): number {
+  let before = scrollSeen.get(scroller);
+  watchScroll(scroller);
+  return before === undefined ? 0 : scroller.scrollTop - before;
 }
 
 /**
@@ -216,7 +221,7 @@ export class TranscriptMotion extends Component<Signature> {
   // first render, and the cards and images it loads, are not changes
   private wakeWhenReady = modifier(
     (
-      _element: HTMLElement,
+      element: HTMLElement,
       [ready, roomId]: [boolean | undefined, string | undefined],
     ) => {
       let alive = () => !this.isDestroying && !this.isDestroyed;
@@ -232,6 +237,12 @@ export class TranscriptMotion extends Component<Signature> {
       }
       let timer = setTimeout(() => {
         if (alive()) {
+          // the first pass measures the follow's scroll from where the room
+          // settled, so the first follow lands like every other (§1.22)
+          let scroller = element.closest<HTMLElement>('[data-following]');
+          if (scroller) {
+            watchScroll(scroller);
+          }
           this.settledRoom = roomId;
         }
       }, SETTLE_AFTER_MS);
@@ -307,20 +318,6 @@ export class TranscriptMotion extends Component<Signature> {
          the messages below crawled, then snapped into place. */
       .transcript-region {
         --pretui-disclosure-duration: 0s;
-        /* A move starts each message where it was painted: after a follow
-           that is below where it now lives, so the last message's
-           translate reaches past the end of the content. Unclipped, that
-           overflow counts toward the scroller's height, and the end
-           StickToBottom follows moves with every frame of the flight: the
-           settle that holds the end scrolls past it, the next pass
-           measures from there and launches a longer flight, and as the
-           translates shrink the browser clamps the scroll back by the
-           same amount, so what the reader sees is one jump and no glide.
-           Clipped, the flights stay paint: the end is where layout puts
-           it. Only the vertical axis is clipped, so rings and insets
-           still hang into the gutter, and popups are fixed or portaled,
-           out of reach of the clip. */
-        overflow-y: clip;
       }
     </style>
   </template>
