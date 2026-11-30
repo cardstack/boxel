@@ -391,7 +391,7 @@ async function startFollowUp(
       {
         kind: 'trigger',
         level: 'info',
-        message: `The automation is active again, so this held follow-up of batch ${batchId} starts again, acting as ${run.actsAs}`,
+        message: `The automation is active again, so this held follow-up of batch ${batchId} starts again, acting as the person who resumed the automation`,
         data: {
           trigger: BATCH_RUN_TRIGGER,
           slot: batchId,

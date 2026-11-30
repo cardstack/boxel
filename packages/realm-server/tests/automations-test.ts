@@ -1147,7 +1147,7 @@ module(basename(import.meta.filename), function () {
                 'A realm administrator paused the automation, which canceled the run',
             },
           ],
-          'its log ends with who canceled it',
+          'its log ends with how the pause canceled it, naming no one',
         );
       });
 

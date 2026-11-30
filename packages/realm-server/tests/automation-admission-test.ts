@@ -459,6 +459,38 @@ module(basename(import.meta.filename), function (hooks) {
   // was asked anything.
   // The follow-up was refused for `reason`, which paused its automation, and
   // the pause held it: it never ran, and its batch waits for a resume.
+  // Every direct writer of the realm reads a run's row and log, and a
+  // person's Matrix id shows only to a viewer who shares a named realm grant
+  // with that person (ADR 011 §1.2). So neither names the person the run acts
+  // as, the automation's payer, or whom the batch's follow-up acts as.
+  async function assertNamesNoOne(assert: Assert, run: AutomationRun) {
+    let [automation] = await query(dbAdapter, [
+      'SELECT payer FROM automations WHERE automation_id =',
+      param(run.automationId),
+    ]);
+    let [batch] = await query(dbAdapter, [
+      'SELECT follow_up_acts_as FROM ai_batches WHERE batch_id =',
+      param(run.slot),
+    ]);
+    let people = [
+      run.actsAs,
+      automation?.payer,
+      batch?.follow_up_acts_as,
+    ].filter((person): person is string => typeof person === 'string');
+    let row = await getAutomationRun(dbAdapter, run.id);
+    let texts = [
+      row?.errorMessage ?? '',
+      ...((await readRunLog(dbAdapter, run.id))?.lines ?? []).map(
+        (line) => line.message,
+      ),
+    ];
+    assert.deepEqual(
+      people.filter((person) => texts.some((text) => text.includes(person))),
+      [],
+      'neither the run’s error message nor its log names a person',
+    );
+  }
+
   async function assertHeldFor(
     assert: Assert,
     run: AutomationRun,
@@ -478,6 +510,7 @@ module(basename(import.meta.filename), function (hooks) {
       param(run.slot),
     ]);
     assert.notStrictEqual(batch.follow_up_held_at, null);
+    await assertNamesNoOne(assert, run);
   }
 
   async function assertRefused(
@@ -499,18 +532,7 @@ module(basename(import.meta.filename), function (hooks) {
       [reason],
       'the run’s log says admission refused it, and why',
     );
-    // Every direct writer of the realm reads the run's row and log, and a
-    // person's Matrix id shows only to a viewer who shares a named realm
-    // grant with that person (ADR 011 §1.2).
-    assert.false(
-      [
-        row?.errorMessage ?? '',
-        ...((await readRunLog(dbAdapter, run.id))?.lines ?? []).map(
-          (line) => line.message,
-        ),
-      ].some((text) => text.includes(run.actsAs)),
-      'neither the refusal nor the log line names the person the run acts as',
-    );
+    await assertNamesNoOne(assert, run);
   }
 
   test('a run that passes every check is admitted, recorded on its row and in its log, and runs', async function (assert) {
@@ -1119,6 +1141,7 @@ module(basename(import.meta.filename), function (hooks) {
       (await admissionLines(followUp.id)).map((line) => line.data?.reason),
       ['follow-up-identity-changed'],
     );
+    await assertNamesNoOne(assert, followUp);
   });
 
   test('a follow-up refused because its payer lost access is held by the pause that refusal makes, not ended', async function (assert) {
