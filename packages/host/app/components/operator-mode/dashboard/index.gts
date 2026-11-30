@@ -928,7 +928,7 @@ export default class Dashboard extends Component<Signature> {
                 @onOpenChange={{this.setArchivedExpanded}}
               >
                 <:trigger>
-                  <span class='group-head'>
+                  <span class='group-head archived-head'>
                     <ArchiveIcon
                       class='group-icon'
                       width='14'
@@ -1233,6 +1233,11 @@ export default class Dashboard extends Component<Signature> {
         gap: var(--boxel-sp-xs);
         margin: 0;
         font: inherit;
+      }
+      /* Added to the Collapsible's own gap, so the caret sits about as far
+         from the icon as the icon does from the title. */
+      .archived-head {
+        margin-inline-start: var(--boxel-sp-4xs);
       }
       .group-title,
       .group-count {
