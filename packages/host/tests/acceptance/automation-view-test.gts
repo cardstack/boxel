@@ -4600,6 +4600,9 @@ module('Acceptance | automation view', function (hooks) {
     let posted: { route: string; body: any }[];
     let postAnswer: { status: number; body: Record<string, unknown> };
     let listedRuns: Run[];
+    // The runs a page lists, by page number, when the runs fill more than
+    // one page; otherwise `listedRuns` is the one page.
+    let pagedRuns: Run[][] | undefined;
     // Each run's report, and each staged file's bytes by path, as the realm
     // server's console reads answer them.
     let reports: Map<string, Record<string, unknown>>;
@@ -4618,6 +4621,7 @@ module('Acceptance | automation view', function (hooks) {
       posted = [];
       postAnswer = { status: 200, body: { data: { type: 'automation' } } };
       listedRuns = [];
+      pagedRuns = undefined;
       reports = new Map();
       previewFiles = new Map();
       getService('network').virtualNetwork.mount(
@@ -4625,18 +4629,20 @@ module('Acceptance | automation view', function (hooks) {
           let url = new URL(request.url);
           let route = url.pathname.split('/').pop() ?? '';
           if (route === '_automation-runs') {
+            let page = Number(url.searchParams.get('page') ?? '1');
+            let runs = pagedRuns ? (pagedRuns[page - 1] ?? []) : listedRuns;
             return new Response(
               JSON.stringify({
-                data: listedRuns.map(({ id, ...attributes }) => ({
+                data: runs.map(({ id, ...attributes }) => ({
                   type: 'automation-run-item',
                   id,
                   attributes,
                 })),
                 meta: {
                   directWriter: true,
-                  page: 1,
-                  pages: 1,
-                  total: listedRuns.length,
+                  page,
+                  pages: pagedRuns?.length ?? 1,
+                  total: pagedRuns ? pagedRuns.flat().length : runs.length,
                 },
               }),
               {
@@ -5302,6 +5308,358 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-run-writes-sentence]')
         .includesText('when Boxel turned off the automation.');
       assert.dom('[data-test-automation-run-staged-kept]').doesNotExist();
+    });
+
+    module('Previews', function () {
+      // A Preview's report, or a Run now's with `dryRun: false`.
+      function manualReport(attributes: Record<string, unknown>) {
+        return {
+          dryRun: true,
+          state: 'complete',
+          timings: {
+            createdAt: '2030-01-01T08:30:00.000Z',
+            startedAt: '2030-01-01T08:30:05.000Z',
+            commitStartedAt: null,
+            committedAt: null,
+            finishedAt: '2030-01-01T08:31:00.000Z',
+            queuedMs: 5000,
+            runMs: 55000,
+            commitMs: null,
+          },
+          log: { lines: 0, dropped: 0, byLevel: {}, byKind: {} },
+          callApiCalls: [],
+          resolveCalls: [],
+          writes: { count: 0 },
+          cost: {
+            credits: 0,
+            creditsByKind: {},
+            callApiCalls: 0,
+            callApiResponseBytes: 0,
+            resolveCalls: 0,
+            writes: 0,
+            aiCreditsSpent: 0,
+            aiCreditsReserved: 0,
+          },
+          ...attributes,
+        };
+      }
+
+      function preview(id: string, attributes: Record<string, unknown> = {}) {
+        return run(id, {
+          startedBy: 'preview',
+          trigger: null,
+          slot: null,
+          ...attributes,
+        });
+      }
+
+      async function openRunsSection() {
+        await openControls(ACTIVE);
+        await click(
+          '[data-test-automation-runs-section] [data-test-pretui-section-toggle]',
+        );
+        await waitFor('[data-test-automation-runs]', { timeout: 10000 });
+      }
+
+      // Opens the run's row and the run's Writes tab.
+      async function openWrites(id: string) {
+        await waitFor(`[data-test-automation-run="${id}"]`, {
+          timeout: 10000,
+        });
+        let expander = document
+          .querySelector(`[data-test-automation-run="${id}"]`)
+          ?.closest('li')
+          ?.querySelector<HTMLElement>('button[aria-expanded]');
+        await click(expander as HTMLElement);
+        await waitFor(
+          `[data-test-automation-run-timeline="${id}"] [data-test-automation-run-tabs]`,
+          { timeout: 10000 },
+        );
+        let tab = [
+          ...document.querySelectorAll(
+            `[data-test-automation-run-timeline="${id}"] [data-test-automation-run-tabs] [role="tab"]`,
+          ),
+        ].find((element) => element.textContent?.trim() === 'Writes');
+        await click(tab as HTMLElement);
+        await waitFor(
+          `[data-test-automation-run-timeline="${id}"] [data-test-automation-run-writes-sentence]`,
+          { timeout: 10000 },
+        );
+      }
+
+      function detail(id: string) {
+        return `[data-test-automation-run-timeline="${id}"]`;
+      }
+
+      test('a complete Preview is marked as a Preview in the run list and on the run, says what a Preview doesn’t hold back, and lists the files the Preview staged', async function (assert) {
+        listedRuns = [preview('run-preview')];
+        reports.set(
+          'run-preview',
+          manualReport({
+            writes: {
+              count: 2,
+              staged: [
+                { path: 'digests/today.md', size: 30 },
+                { path: 'digests/week.md', size: 120 },
+              ],
+              stagedKeptUntil: '2030-01-06T08:31:00.000Z',
+            },
+          }),
+        );
+        await openRunsSection();
+        assert
+          .dom('[data-test-automation-run-preview-badge="run-preview"]')
+          .hasText('Preview', 'the run list marks the Preview');
+        await openWrites('run-preview');
+        assert
+          .dom(`${detail('run-preview')} [data-test-automation-run-preview]`)
+          .includesText('A Preview saves nothing to the workspace.');
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-run-preview-badge]`,
+          )
+          .hasText('Preview', 'the opened run marks the Preview');
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-preview-outside-calls]`,
+          )
+          .includesText(
+            'A Preview still calls outside services and costs credits',
+          )
+          .includesText(
+            'charges the person who started the Preview for the calls',
+          )
+          .includesText('realm.current.automation.dryRun');
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-run-writes-sentence]`,
+          )
+          .hasText(
+            'The Preview staged 2 files, and saved nothing to the workspace.',
+          );
+        assert.deepEqual(
+          [
+            ...document.querySelectorAll(
+              `${detail('run-preview')} [data-test-automation-run-staged]`,
+            ),
+          ].map((row) => row.getAttribute('data-test-automation-run-staged')),
+          ['digests/today.md', 'digests/week.md'],
+        );
+        assert
+          .dom(`${detail('run-preview')} [data-test-automation-run-saved]`)
+          .doesNotExist('a Preview lists no saved files');
+      });
+
+      test('a Preview that staged nothing says so', async function (assert) {
+        listedRuns = [preview('run-preview')];
+        reports.set(
+          'run-preview',
+          manualReport({ writes: { count: 0, staged: [] } }),
+        );
+        await openRunsSection();
+        await openWrites('run-preview');
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-run-writes-sentence]`,
+          )
+          .hasText('The script staged no files.');
+        assert
+          .dom(`${detail('run-preview')} [data-test-automation-run-staged]`)
+          .doesNotExist();
+      });
+
+      test('a Preview that ended in an error says Boxel kept no files, and is still marked as a Preview', async function (assert) {
+        listedRuns = [
+          preview('run-preview', {
+            state: 'error',
+            errorReason: 'script-error',
+            errorMessage: 'boom',
+            scriptLine: 12,
+          }),
+        ];
+        reports.set(
+          'run-preview',
+          manualReport({ state: 'error', writes: { count: 0 } }),
+        );
+        await openRunsSection();
+        assert
+          .dom('[data-test-automation-run-preview-badge="run-preview"]')
+          .exists();
+        await openWrites('run-preview');
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-run-writes-sentence]`,
+          )
+          .hasText(
+            'The Preview ended before completing, so Boxel kept none of the files the script staged.',
+          );
+        assert
+          .dom(`${detail('run-preview')} [data-test-automation-run-staged]`)
+          .doesNotExist('an empty file list never shows');
+        assert
+          .dom(`${detail('run-preview')} [data-test-automation-run-preview]`)
+          .exists();
+      });
+
+      test('a Preview a later Preview replaced says so, and Show the later Preview opens the later Preview, paging back to the page that lists the later Preview', async function (assert) {
+        pagedRuns = [
+          [
+            preview('run-later', {
+              createdAt: '2030-01-02T08:30:00.000Z',
+              startedAt: '2030-01-02T08:30:05.000Z',
+              finishedAt: '2030-01-02T08:31:00.000Z',
+            }),
+          ],
+          [preview('run-replaced')],
+        ];
+        reports.set(
+          'run-replaced',
+          manualReport({
+            writes: { count: 1, stagedReplacedBy: 'run-later' },
+          }),
+        );
+        reports.set(
+          'run-later',
+          manualReport({
+            writes: {
+              count: 1,
+              staged: [{ path: 'digests/today.md', size: 30 }],
+            },
+          }),
+        );
+        await openRunsSection();
+        await click('[data-test-automation-runs-pager] [aria-label="Page 2"]');
+        await openWrites('run-replaced');
+        assert
+          .dom(
+            `${detail('run-replaced')} [data-test-automation-run-writes-sentence]`,
+          )
+          .hasText(
+            'A later Preview of the automation replaced the files the Preview staged, and Boxel keeps only the later Preview’s files.',
+          );
+        assert
+          .dom(`${detail('run-replaced')} [data-test-automation-run-staged]`)
+          .doesNotExist();
+
+        await click(
+          '[data-test-automation-run-staged-replaced-by="run-later"]',
+        );
+        await waitFor(detail('run-later'), { timeout: 10000 });
+        assert
+          .dom('[data-test-automation-run="run-later"]')
+          .exists(
+            'the list paged back to the page that lists the later Preview',
+          );
+        assert.dom(detail('run-later')).exists('the later Preview opens');
+      });
+
+      test('a Run now beside a Preview: only the Preview is marked, and the Run now lists the files the run saved', async function (assert) {
+        listedRuns = [
+          run('run-now', {
+            startedBy: 'run-now',
+            trigger: null,
+            slot: null,
+            createdAt: '2030-01-01T09:30:00.000Z',
+          }),
+          preview('run-preview'),
+        ];
+        reports.set(
+          'run-now',
+          manualReport({
+            dryRun: false,
+            timings: {
+              createdAt: '2030-01-01T09:30:00.000Z',
+              startedAt: '2030-01-01T09:30:05.000Z',
+              commitStartedAt: '2030-01-01T09:30:58.000Z',
+              committedAt: '2030-01-01T09:30:59.000Z',
+              finishedAt: '2030-01-01T09:31:00.000Z',
+              queuedMs: 5000,
+              runMs: 55000,
+              commitMs: 1000,
+            },
+            writes: { count: 1, committed: ['digests/today.md'] },
+          }),
+        );
+        reports.set(
+          'run-preview',
+          manualReport({
+            writes: {
+              count: 1,
+              staged: [{ path: 'digests/today.md', size: 30 }],
+            },
+          }),
+        );
+        await openRunsSection();
+        assert
+          .dom('[data-test-automation-run-preview-badge="run-preview"]')
+          .exists();
+        assert
+          .dom(
+            '[data-test-automation-run="run-now"] [data-test-automation-run-preview-badge]',
+          )
+          .doesNotExist('a Run now gets no Preview badge');
+        assert
+          .dom('[data-test-automation-run="run-now"]')
+          .includesText(
+            'A Run now saves what the script writes to the workspace.',
+          );
+        assert
+          .dom('[data-test-automation-run="run-preview"]')
+          .includesText(
+            'A Preview saves nothing to the workspace, and still calls outside services and costs credits.',
+          );
+
+        await openWrites('run-now');
+        assert
+          .dom(`${detail('run-now')} [data-test-automation-run-preview]`)
+          .doesNotExist();
+        assert
+          .dom(
+            `${detail('run-now')} [data-test-automation-preview-outside-calls]`,
+          )
+          .doesNotExist();
+        assert
+          .dom(
+            `${detail('run-now')} [data-test-automation-run-writes-sentence]`,
+          )
+          .hasText('The run saved 1 file to the workspace.');
+        assert
+          .dom(
+            `${detail('run-now')} [data-test-automation-run-saved="digests/today.md"]`,
+          )
+          .exists();
+
+        await openWrites('run-preview');
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-run-staged="digests/today.md"]`,
+          )
+          .exists(
+            'the Preview lists the same file as staged, beside the Run now',
+          );
+      });
+
+      test('Preview’s confirmation says a Preview still calls outside services and costs credits', async function (assert) {
+        await openControls(ACTIVE);
+        await ask('preview');
+        assert
+          .dom(
+            '[data-test-automation-confirm="preview"] [data-test-automation-preview-outside-calls]',
+          )
+          .includesText(
+            'A Preview still calls outside services and costs credits',
+          )
+          .includesText('realm.current.automation.dryRun');
+        await click(
+          '[data-test-automation-confirm="preview"] [data-test-pretui-alertdialog-cancel]',
+        );
+        await ask('run-now');
+        assert
+          .dom(
+            '[data-test-automation-confirm="run-now"] [data-test-automation-preview-outside-calls]',
+          )
+          .doesNotExist('Run now’s confirmation has no Preview warning');
+      });
     });
 
     test('a paused automation holding more follow-ups than the status lists says how many more', async function (assert) {
