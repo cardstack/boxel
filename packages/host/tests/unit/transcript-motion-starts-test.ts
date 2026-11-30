@@ -97,4 +97,22 @@ module('Unit | transcript motion starts', function () {
       'the message below glides up from where it was painted',
     );
   });
+
+  test('following, a close-up at the end glides', function (assert) {
+    let scroller = { scrollTop: 560, following: true };
+    pass(scroller, [{ type: 'kept', y: 0, height: 100 }]);
+    // a row folded in the last reply, which went from 115 to 56 high; the
+    // follow scrolled back 59, so every message moved down 59 on screen
+    scroller.scrollTop = 501;
+    let starts = pass(scroller, [
+      { type: 'kept', y: 59, height: 100, moved: 59 },
+      { type: 'kept', y: 169, height: 100, moved: 59 },
+      { type: 'kept', y: 279, height: 56, moved: 59 },
+    ]);
+    assert.deepEqual(
+      starts,
+      [-59, -59, -59],
+      'every message starts where it was painted, rather than dropping 59 in one frame',
+    );
+  });
 });

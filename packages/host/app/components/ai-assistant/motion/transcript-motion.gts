@@ -77,14 +77,17 @@ function scrolledSince(scroller: HTMLElement): number {
  * grew pushes the ones below down at once, as layout does, and a message
  * that shrank lets them glide up.
  *
- * When the follow scrolled, the end is where the reader looks, and it
- * stays put (ADR 013 §1.22): what the follow's scroll moved lands with it, and the newest
- * message never starts below the view's edge. What changed above the end
- * still moves (a turn folding), relative to the end. Played as a glide,
- * the follow kept the newest lines out of view for a move's length on
- * every update, and a cap opening under the transcript moved it a pixel a
- * frame. Only the scroll lands: in a transcript too short to scroll, a
- * message that moved up because one above it shrank still glides.
+ * When the follow scrolled down to a new end, the end is where the reader
+ * looks, and it stays put (ADR 013 §1.22): what the follow's scroll moved
+ * lands with it, and the newest message never starts below the view's
+ * edge. What changed above the end still moves (a turn folding), relative
+ * to the end. Played as a glide, the follow kept the newest lines out of
+ * view for a move's length on every update, and a cap opening under the
+ * transcript moved it a pixel a frame. Only the scroll lands: in a
+ * transcript too short to scroll, a message that moved up because one
+ * above it shrank still glides. A close-up at the end (a row folding in
+ * the reply being followed) scrolls back up, and glides like any other
+ * close-up: landed, it dropped every message above it in one frame.
  *
  * Not following, an arrival is fixed to the block above the same way: it
  * starts where that block's move puts it and travels on its clock; with
@@ -105,16 +108,13 @@ export function startsOf(changeset: Changeset): Map<Sprite, Start> {
   let scroller = stack[0]?.element.closest<HTMLElement>('[data-following]');
   let scrolled = scroller ? scrolledSince(scroller) : 0;
   let following = scroller?.getAttribute('data-following') === 'true';
-  if (following && scrolled !== 0) {
-    // the end holds: what the bottom kept message moved on screen, as far
-    // as the scroll moved it, lands; from the bottom up no message starts
-    // below the one under it
+  if (following && scrolled > 0) {
+    // the end holds: what the bottom kept message moved up on screen, as
+    // far as the scroll moved it, lands; from the bottom up no message
+    // starts below the one under it
     let kept = stack.filter((s) => s.type === 'kept');
     let bottom = kept.length ? painted(kept[kept.length - 1]!) : 0;
-    let base =
-      Math.sign(bottom) === Math.sign(scrolled)
-        ? Math.sign(bottom) * Math.min(Math.abs(bottom), Math.abs(scrolled))
-        : 0;
+    let base = bottom > 0 ? Math.min(bottom, scrolled) : 0;
     let below: number | undefined;
     for (let i = stack.length - 1; i >= 0; i--) {
       let s = stack[i]!;
