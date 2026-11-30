@@ -291,6 +291,12 @@ export class Collapsible extends Component<CollapsibleSignature> {
            would be immediate and the content would spill out of the
            still-growing fold, so those browsers keep the clip. */
         @supports (transition-behavior: allow-discrete) {
+          /* A collapse cancels a lift still pending from an interrupted
+             expand, so a quick reopen waits the full morph again. */
+          .pretui-collapsible-inner {
+            transition: overflow 0s;
+            transition-behavior: allow-discrete;
+          }
           .pretui-collapsible-fold[data-state='open']
             > .pretui-collapsible-inner {
             overflow: visible;
