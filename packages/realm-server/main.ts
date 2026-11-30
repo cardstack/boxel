@@ -96,7 +96,7 @@ import {
 import { buildLinkShapePolicy } from './search-inflight.ts';
 import { startEventLoopHeartbeat } from './liveness/event-loop-heartbeat.ts';
 import { startLivenessResponder } from './liveness/index.ts';
-import { installTransformPool } from './lattice/transform-pool.ts';
+import { installTransformPool } from './derived-fields/transform-pool.ts';
 import { resolveFullIndexOnStartup } from './lib/full-index-on-startup.ts';
 import {
   matrixFederationAllowlistFromEnv,
@@ -567,7 +567,7 @@ const livenessResponder =
     ? startLivenessResponder({ buffer: heartbeat.buffer, port: livenessPort })
     : undefined;
 
-// What a realm with Lattice on runs its rules' transforms with. Nothing
+// What a realm with derived fields on runs its rules' transforms with. Nothing
 // starts until such a realm refreshes a rule that has one.
 installTransformPool();
 

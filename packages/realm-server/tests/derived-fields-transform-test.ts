@@ -7,14 +7,14 @@ import {
   type Definition,
 } from '@cardstack/runtime-common';
 import { ruleTransforms } from '@cardstack/runtime-common/invalidation/transform';
-import type { TransformError } from '../lattice/transform-pool.ts';
+import type { TransformError } from '../derived-fields/transform-pool.ts';
 import {
   TransformPool,
   defaultThreads,
   installTransformPool,
   removeTransformPool,
-} from '../lattice/transform-pool.ts';
-import { inspectTransform } from '../lattice/transform-bxl.ts';
+} from '../derived-fields/transform-pool.ts';
+import { inspectTransform } from '../derived-fields/transform-bxl.ts';
 import {
   bounded,
   field,
@@ -24,7 +24,7 @@ import {
   type World,
   withDerived,
   type DerivedDeclarations,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // A rule's transform as the realm server runs it: a BXL program over the
 // rows the rule selected, in a worker thread, with limits. The realm, worker,
@@ -248,7 +248,7 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
   let value = (id: string, name: string) =>
     watch(stack, id, name).then((w) => w.value);
   let settle = () =>
-    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    bounded(stack.realm.derivedFieldsSettled(), 'derived fields to settle');
   let item = (id: string, attributes: Record<string, unknown>) =>
     save(stack, `Item/${id}`, { attributes }, { type: 'Item' });
 

@@ -237,17 +237,17 @@ export async function removeLapsedStandIns(
 ): Promise<string[]> {
   let standIns = `${realmURL}${LIVE_QUERY_PATH}%`;
   await run([
-    `DELETE FROM lattice_live_query_holders
+    `DELETE FROM live_query_holders
       WHERE expires_at < now() AND owner_url LIKE`,
     param(standIns),
   ] as Expression);
   let rows = await run([
     `WITH gone AS (
-       DELETE FROM lattice_live_queries q
+       DELETE FROM live_queries q
         WHERE q.realm_url =`,
     param(realmURL),
     `AND NOT EXISTS (
-            SELECT 1 FROM lattice_live_query_holders h
+            SELECT 1 FROM live_query_holders h
              WHERE h.owner_url = q.owner_url)
        RETURNING q.owner_url),
      locked AS MATERIALIZED (
@@ -309,13 +309,13 @@ export async function removeTombstonedOwners(
 }
 
 // Whether the realm keeps values its rules filled beside the index, as an
-// index commit can tell: it turns Lattice on in its own `realm.json` row, as
+// index commit can tell: it turns derived fields on in its own `realm.json` row, as
 // this pass staged it or as the index holds it, or it holds values filled
-// while it had Lattice on. A pass runs in a worker that has no realm to ask,
+// while it had derived fields on. A pass runs in a worker that has no realm to ask,
 // and a pass rebuilding an emptied index has no live row to read, so both
 // rows are looked at.
 //
-// A realm that turned Lattice off keeps what was filled: its fields are no
+// A realm that turned derived fields off keeps what was filled: its fields are no
 // longer refreshed, but a pass rebuilding a card from its file, which does
 // not hold them, must not erase them from the row, just as a field that is
 // no longer derived keeps its last value. Turned on again, the realm takes
@@ -343,8 +343,6 @@ export async function realmFillsValues(
     param(config),
     `) d
       WHERE d.pristine_doc #> '{attributes,config,derivedFields}' = 'true'::jsonb
-         -- The spelling this replaced, read for one release.
-         OR d.pristine_doc #> '{attributes,config,lattice}' = 'true'::jsonb
      UNION ALL
      SELECT 1 FROM invalidation_watches w
       WHERE w.computed_generation IS NOT NULL AND w.realm_url =`,
@@ -359,9 +357,9 @@ export async function realmFillsValues(
 // refresh that follows stores its value and puts it in the row even when it
 // computes the same one. A row loses a filled value when a pass rebuilds it
 // from the card's file without the values put back in, as a pass did while
-// a realm had Lattice off before such passes kept them. Run when a realm's
+// a realm had derived fields off before such passes kept them. Run when a realm's
 // watches are reconciled in full: at its first look in a process, and when
-// Lattice is turned on again. A value of JSON null and no value are the
+// derived fields are turned on again. A value of JSON null and no value are the
 // same here. Returns how many were marked.
 export async function markDiffering(
   run: Run,
@@ -796,7 +794,7 @@ const watchColumns = `w.owner_url, w.field, w.rule_id, w.key_value, w.value,
 // The owner's row, and for a live query's stand-in record, which has none,
 // the record: its fields are the values bound to the query's parameters.
 const ownerJoins = `LEFT JOIN boxel_index i ON ${liveOwner}
-   LEFT JOIN lattice_live_queries q ON q.owner_url = w.owner_url`;
+   LEFT JOIN live_queries q ON q.owner_url = w.owner_url`;
 
 function watchRow(row: Record<string, any>): WatchRow {
   return {

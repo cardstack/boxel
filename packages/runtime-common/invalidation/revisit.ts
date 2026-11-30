@@ -3,7 +3,7 @@
 // A row patch names the cards it changed in the commit ledger, so that a pass
 // in flight that read one of them before the write visits it again rather
 // than promote a row older than the patch. But a write's own pass can begin
-// before the write's patch commits: Lattice patches the rows from the write
+// before the write's patch commits: the refresher patches the rows from the write
 // path while the pass is queued, and either can reach the index first. That
 // pass read the bytes the patch was built from, and visiting the card again
 // renders the same file a second time for nothing.

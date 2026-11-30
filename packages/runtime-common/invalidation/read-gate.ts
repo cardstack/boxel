@@ -1,15 +1,15 @@
 // Whether a card read has to wait for the index passes its requester's
 // writes are behind.
 //
-// Without Lattice, a writer's next read waits for the pass that indexes the
+// Without derived fields, a writer's next read waits for the pass that indexes the
 // write, because until then the index row holds what the card held before.
-// With Lattice, the stored fields a write changed are put into the row as
+// With derived fields, the stored fields a write changed are put into the row as
 // soon as the write is durable, and the owners whose rules read the card are
 // refreshed from there. So once that patch has committed the rows already
 // hold what was written, and the pass has only the card's computed fields
 // and its HTML left to bring. A read does not wait for those.
 //
-// A write Lattice could not patch in full still holds the reads of the cards
+// A write the refresher could not patch in full still holds the reads of the cards
 // it wrote for the pass: one a later write overtook, one whose row records a
 // failed pass or could not be built, and one that changed a field the patch
 // leaves to the pass. It holds no read of any other card.
@@ -17,10 +17,10 @@
 import type { CardWriteOutcome } from './write.ts';
 
 // The passes a read of one card might wait for. A pass behind a write
-// Lattice took holds nothing but the cards that write changed: an owner
+// the refresher took holds nothing but the cards that write changed: an owner
 // whose derived field reads the written card is refreshed from the patched
 // row, not by that pass, so its read has nothing to wait for there. A pass
-// that is not Lattice's holds every read, as it does with Lattice off.
+// that is not the refresher's holds every read, as it does with derived fields off.
 export function passesHolding<Pass extends PendingPass & { urls: string[] }>(
   passes: Pass[],
   cardURL: string,
@@ -38,7 +38,7 @@ export interface PendingPass {
   // Resolves when the pass has landed or failed.
   landed: Promise<void>;
   // Given for a pass whose every change is a card its write handed to
-  // Lattice. Resolves once the write's patch has committed or failed: true
+  // the refresher. Resolves once the write's patch has committed or failed: true
   // when every card's row holds what the write stored.
   rowsRight?: Promise<boolean>;
 }
@@ -118,8 +118,8 @@ function isNothing(value: unknown): boolean {
 }
 
 // True when none of these passes needs waiting for: each is either landed or
-// behind a write whose rows Lattice has patched in full. False when one is
-// not Lattice's, when a patch left something to its pass, or when a patch has
+// behind a write whose rows the refresher has patched in full. False when one is
+// not the refresher's, when a patch left something to its pass, or when a patch has
 // not said either way by `deadline` (milliseconds since the epoch).
 export async function rowsAlreadyRight(
   passes: PendingPass[],

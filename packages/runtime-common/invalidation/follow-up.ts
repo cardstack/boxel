@@ -4,7 +4,7 @@
 // times, then commits what it has and enqueues, in the same transaction, a
 // job that indexes what was left stale again. A row it commits can be older
 // than the row a later write's patch had put in, and the follow-up puts it
-// right. Both are commits Lattice did not make, so the fields that read
+// right. Both are commits the refresher did not make, so the fields that read
 // their rows have to be made due against each. The pass's own landing is
 // told by whoever waited for it; nothing waits for the follow-up, so this
 // does, and tells its landing the same way, and that of any follow-up it in

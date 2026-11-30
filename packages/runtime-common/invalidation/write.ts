@@ -1,4 +1,4 @@
-// What Lattice does when a card is written.
+// What derived fields do when a card is written.
 //
 // A refresh queries the index. If the written card's row waited for its
 // render-based index pass, the refresh would wait too. So the stored fields a
@@ -326,7 +326,7 @@ export interface WriteOutcome {
   cards: CardWriteOutcome[];
 }
 
-// What Lattice knows of the request behind a write, for the event that
+// What the refresher knows of the request behind a write, for the event that
 // announces the write's own cards.
 export interface WriteContext {
   // The id the writer's client gave its request. A tab that recognizes it
@@ -379,7 +379,7 @@ export interface Announcement {
   states?: Record<string, DerivedFieldStates>;
 }
 
-// What Lattice needs of the realm it runs in.
+// What the refresher needs of the realm it runs in.
 export interface DerivedFieldsHost {
   realmURL: string;
   lookupDefinition(ref: {
@@ -443,7 +443,7 @@ export interface DerivedFieldsHost {
   indexJobsSettled?(): Promise<boolean>;
 }
 
-// How many bounded waits for the realm's index jobs a starting Lattice makes
+// How many bounded waits for the realm's index jobs a starting refresher makes
 // before it stops waiting for them.
 const RECOVERY_WAITS = 20;
 
@@ -574,7 +574,7 @@ export class DerivedFields {
   }
 
   // The realm's rules with the rule of each live query its tabs hold. A
-  // realm with Lattice off has no rules, and holds no live query. The held
+  // realm with derived fields off has no rules, and holds no live query. The held
   // shapes are read from the database at each look, so a query another
   // process holds is matched against the writes this one handles.
   #liveQueryRules:
@@ -643,7 +643,7 @@ export class DerivedFields {
   // shape to a rule, gives the holder a lease, and gives its stand-in record
   // a watch, due, unless it has one. Answers the hash the tab holds it
   // under, or why it is refused, in which case the tab searches as it does
-  // without Lattice. Without a holder no lease is taken, and the record
+  // without derived fields. Without a holder no lease is taken, and the record
   // stays until it is released some other way.
   async holdQuery(
     query: Query,
@@ -781,9 +781,9 @@ export class DerivedFields {
     await this.refresher?.reconcile();
   }
 
-  // Stops this Lattice for good: its timers, and whatever it was holding
+  // Stops this refresher for good: its timers, and whatever it was holding
   // for an index pass. For a realm that is going away. Nothing it held is
-  // lost, because none of it lives only here: the next Lattice for the realm
+  // lost, because none of it lives only here: the next refresher for the realm
   // finds what is due in the watch rows and what moved in the index.
   stop(): void {
     this.#stopped = true;
@@ -889,7 +889,7 @@ export class DerivedFields {
     return run;
   }
 
-  // What a Lattice does once, when it is first used: picks up what an
+  // What a refresher does once, when it is first used: picks up what an
   // earlier one for this realm left unfinished when its process stopped.
   // Fields that were due are still marked, and the reconcile that the first
   // use runs gives them their timers or runs them. A change that was being

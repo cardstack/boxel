@@ -7,7 +7,7 @@ scope:
   - packages/runtime-common/definitions.ts
   - packages/runtime-common/invalidation/**
   - packages/runtime-common/derived-fields/**
-  - packages/realm-server/lattice/**
+  - packages/realm-server/derived-fields/**
 ---
 
 # Declare a derived field as data in `rollupVia`
@@ -146,21 +146,21 @@ How a derived field stands (due, its lag, its last error) MUST reach a
 template as the field's `derived` annotation, carried in the document's
 `meta.annotations`, and by no other accessor or document member.
 
-### 1.7. "Lattice" is internal
+### 1.7. The mechanism's name stays internal
 
-The subsystem is called Lattice in some class names, logs, test files and
-environment variables. Its code folders (`invalidation/`, `derived-fields/`),
-its tables (`invalidation_watches`, `derived_field_accepted_rules`) and its
-routes (`_derived-field-status`, `_derived-write-result`) do not say
-"lattice". Nothing a card author or an API client reads or writes MAY say
-"lattice". The public surface is:
+The code names the subsystem by what it does: its folders (`invalidation/`,
+`derived-fields/`), tables (`invalidation_watches`,
+`derived_field_accepted_rules`, `live_queries`, `live_query_holders`) and
+routes (`_derived-field-status`, `_derived-write-result`). Nothing a card
+author or an API client reads or writes MAY name the mechanism. The public
+surface is:
 the `rollupVia` field option, `FieldDefinition.rollupVia`,
 `FieldDefinition.computeVia` as an expression's program, the `derived`
 annotation, the `derived-field-refused` finding, the request header
 `x-boxel-fresh-read`, and `config.derivedFields` in `realm.json`.
 
 `config.derivedFields` is a rollout switch. It SHOULD be removed once what
-Lattice costs a realm is keyed on the realm declaring such a field.
+derived fields cost a realm is keyed on the realm declaring such a field.
 
 ## 2. Rationale
 
@@ -195,7 +195,7 @@ a field derived from other cards, survives a change of mechanism.
 - **An object form of `computeVia`.** What this draft first chose. Rejected:
   a field current with its card and one that can lag read the same at the
   declaration, and `FieldDefinition.computeVia` held two kinds of thing.
-- **A class-level static** (`static latticeRules = { field: { query } }`).
+- **A class-level static** (`static <name> = { field: { query } }`).
   What this replaces. Rejected: the declaration sits away from the field it
   fills, nothing ties the two names together until the server refuses one, the
   field looked like a stored field to the tab (editable, saved), and the name
@@ -213,9 +213,9 @@ a field derived from other cards, survives a change of mechanism.
 
 A realm's definitions say which fields are derived, so tools can list them
 without the server. A change to what lowering accepts needs no rebuild of the
-host. The class-level static is not read. `config.lattice` and the request
-header `x-boxel-lattice-fresh` are read for one release as aliases and then
-removed.
+host. The earlier spellings (a class-level static, a realm config key and a
+request header that named the mechanism) were never released and are not
+read.
 The object form of `computeVia` is not an alias: a module that still uses it
 is refused, field by field, until it is rewritten with `rollupVia`.
 

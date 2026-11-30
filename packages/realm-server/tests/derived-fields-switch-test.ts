@@ -5,7 +5,7 @@ import { rri, type Definition } from '@cardstack/runtime-common';
 import {
   installTransformPool,
   removeTransformPool,
-} from '../lattice/transform-pool.ts';
+} from '../derived-fields/transform-pool.ts';
 import {
   bounded,
   field,
@@ -17,7 +17,7 @@ import {
   type Stack,
   type World,
   bxl,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 import { realmConfigCardJSON } from './helpers/index.ts';
 
 // The realm's switch, `derivedFields` in `realm.json`, turned off and on
@@ -112,14 +112,14 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   let settle = () =>
-    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    bounded(stack.realm.derivedFieldsSettled(), 'derived fields to settle');
   // Writes `realm.json` with the switch as given, waits for its index pass,
   // and reads the switch, as the realm's next request would.
   async function turn(on: boolean) {
     await stack.realm.write(
       'realm.json',
       realmConfigCardJSON({
-        name: 'Lattice switch',
+        name: 'derived-field switch',
         config: { derivedFields: on },
       }),
     );

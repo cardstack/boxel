@@ -14,11 +14,11 @@ import {
   setupStack,
   type Stack,
   type World,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // L2: a holder registers its live query with the realm and is given the
 // query's hash; the query's watch goes when its last holder's lease lapses.
-// A query Lattice refuses is answered with the reason, and nothing is kept.
+// A query the rules refuse is answered with the reason, and nothing is kept.
 
 const CARDS = (realmURL: string) => `${realmURL}cards`;
 
@@ -93,7 +93,10 @@ module(basename(import.meta.filename), function () {
 
     async function settle() {
       await open(stack);
-      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+      await bounded(
+        stack.realm.derivedFieldsSettled(),
+        'derived fields to settle',
+      );
     }
 
     test('a holder registers a query and is given its hash; a second holder of it is given the same', async function (assert) {
@@ -111,14 +114,14 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(a.json.hash, b.json.hash);
       assert.true(a.json.leaseMs > 0, 'it is told how long its lease runs');
       await settle();
-      assert.strictEqual(await count(stack, 'lattice_live_queries'), 1);
+      assert.strictEqual(await count(stack, 'live_queries'), 1);
       assert.strictEqual(await count(stack, 'invalidation_watches'), 1);
-      assert.strictEqual(await count(stack, 'lattice_live_query_holders'), 2);
+      assert.strictEqual(await count(stack, 'live_query_holders'), 2);
     });
 
-    test('a query Lattice refuses is answered with the reason, and nothing is kept for it', async function (assert) {
+    test('a query the rules refuse is answered with the reason, and nothing is kept for it', async function (assert) {
       await settle();
-      let before = await count(stack, 'lattice_live_queries');
+      let before = await count(stack, 'live_queries');
       let on = { module: rri(CARDS(REALM_URL)), name: 'Task' };
       let refused = await ask(stack, {
         query: { filter: { on, range: { points: { gt: 3 } } } },
@@ -127,7 +130,7 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(refused.status, 200);
       assert.strictEqual(refused.json.refused, 'filter-form');
       assert.strictEqual(typeof refused.json.message, 'string');
-      assert.strictEqual(await count(stack, 'lattice_live_queries'), before);
+      assert.strictEqual(await count(stack, 'live_queries'), before);
     });
 
     test("the query's watch goes when its last holder's lease lapses, and not before", async function (assert) {
@@ -186,7 +189,7 @@ module(basename(import.meta.filename), function () {
       });
       assert.strictEqual(answer.status, 200);
       assert.strictEqual(answer.json.refused, 'unavailable');
-      assert.strictEqual(await count(stack, 'lattice_live_queries'), 0);
+      assert.strictEqual(await count(stack, 'live_queries'), 0);
     });
   });
 });

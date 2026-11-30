@@ -9,15 +9,10 @@
 // result.
 
 export const FRESH_READ_HEADER = 'x-boxel-fresh-read';
-// The spelling this replaced, read for one release.
-const LEGACY_FRESH_READ_HEADER = 'x-boxel-lattice-fresh';
 export const FRESH_READ_BUDGET_MS = 5000;
 
 export function asksForFresh(request: Request): boolean {
-  return (
-    request.headers.get(FRESH_READ_HEADER)?.toLowerCase() === 'true' ||
-    request.headers.get(LEGACY_FRESH_READ_HEADER)?.toLowerCase() === 'true'
-  );
+  return request.headers.get(FRESH_READ_HEADER)?.toLowerCase() === 'true';
 }
 
 // Runs `refresh` and waits for it up to `budgetMs`. Answers whether the read

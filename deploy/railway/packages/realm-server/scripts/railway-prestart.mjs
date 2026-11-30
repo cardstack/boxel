@@ -45,7 +45,7 @@ function checkSettings() {
     'MATRIX_URL',
     'MATRIX_SERVER_NAME',
     'PRERENDER_MANAGER_URL',
-    'LATTICE_REALM_SERVER_ORIGIN',
+    'DERIVED_REALM_SERVER_ORIGIN',
     'PGHOST',
     'PGDATABASE',
     'PGUSER',
@@ -53,9 +53,9 @@ function checkSettings() {
     required(name);
   if (role === 'realm')
     for (let name of [
-      'LATTICE_HOST_ORIGIN',
+      'DERIVED_HOST_ORIGIN',
       'SECURE_ORIGIN_URL',
-      'LATTICE_SITES_DOMAIN',
+      'DERIVED_SITES_DOMAIN',
       'BOXEL_HOST_URL',
     ])
       required(name);
@@ -160,7 +160,7 @@ async function bootstrapMatrix(REALM_USERS) {
 // are mounted at their public URL. Must match start-railway-staging-body.sh.
 function sharedRealmURL(stem) {
   if (stem === 'base') return 'https://cardstack.com/base/';
-  return new URL(`/${stem}/`, process.env.LATTICE_REALM_SERVER_ORIGIN).href;
+  return new URL(`/${stem}/`, process.env.DERIVED_REALM_SERVER_ORIGIN).href;
 }
 
 // The same grants lattice-infra's bootstrap-db.mjs gives the Query V2

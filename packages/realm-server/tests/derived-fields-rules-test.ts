@@ -33,12 +33,12 @@ import {
   withDerived,
   type DerivedDeclarations,
   bxl,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // Lowering works from stored definitions alone, so these tests build the
 // definitions by hand and need no realm, database or render.
 
-const realm = 'http://lattice-rules/';
+const realm = 'http://derived-fields-rules/';
 const cards = `${realm}cards`;
 
 function field(
@@ -122,7 +122,7 @@ const codes = (r: ReturnType<typeof lowerList>) =>
   Object.fromEntries(r.refused.map((x) => [x.field, x.code]));
 
 module(basename(import.meta.filename), function () {
-  module('Lattice rules: lowering from definitions', function () {
+  module('derived-field rules: lowering from definitions', function () {
     test('a rule with an equality on the owner is keyed and runs at once', function (assert) {
       let { rules, refused } = lowerList({
         openCount: {
@@ -322,7 +322,7 @@ module(basename(import.meta.filename), function () {
     });
   });
 
-  module('Lattice rules: plain field types', function () {
+  module('derived-field rules: plain field types', function () {
     let typed = (module: string, name: string) =>
       field('', { fieldOrCard: { module: rri(module), name } as any });
 
@@ -379,7 +379,7 @@ module(basename(import.meta.filename), function () {
     });
   });
 
-  module('Lattice rules: naming, capture and the flag', function () {
+  module('derived-field rules: naming, capture and the flag', function () {
     test('a queried type is named from the owner’s module', function (assert) {
       let owner = `${realm}board/app`;
       assert.strictEqual(resolveRuleType('Task', owner), `${owner}/Task`);
@@ -537,10 +537,6 @@ module(basename(import.meta.filename), function () {
     test('the flag is on only for an explicit true', function (assert) {
       assert.true(derivedFieldsEnabled({ derivedFields: true }));
       assert.false(derivedFieldsEnabled({ derivedFields: 'true' }));
-      assert.true(
-        derivedFieldsEnabled({ lattice: true }),
-        'the spelling this replaced is still read',
-      );
       assert.false(derivedFieldsEnabled({}));
       assert.false(derivedFieldsEnabled(undefined));
     });
@@ -553,9 +549,9 @@ module(basename(import.meta.filename), function () {
   // what is under test here.
   for (let enabled of [true, false]) {
     module(
-      `Lattice rules: a realm with the flag ${enabled ? 'on' : 'off'}`,
+      `derived-field rules: a realm with the flag ${enabled ? 'on' : 'off'}`,
       function (hooks) {
-        let realmURL = `http://lattice-rules-${enabled ? 'on' : 'off'}/`;
+        let realmURL = `http://derived-fields-rules-${enabled ? 'on' : 'off'}/`;
         let cardsModule = `${realmURL}cards`;
         let realm: Realm;
         let dbAdapter: DBAdapter;
@@ -648,7 +644,7 @@ module(basename(import.meta.filename), function () {
               definitionLookup: lookup(),
               fileSystem: {
                 'realm.json': realmConfigCardJSON({
-                  name: 'Lattice rules',
+                  name: 'derived-field rules',
                   config: enabled ? { derivedFields: true } : {},
                 }),
                 'cards.gts': `export class TodoList {} export class Task {}`,

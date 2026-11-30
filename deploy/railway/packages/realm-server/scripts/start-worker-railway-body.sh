@@ -13,10 +13,10 @@ export PATH
 # the Query V2 stack's names refused) by railway-prestart.mjs before this runs.
 : "${MATRIX_URL:?set MATRIX_URL (the shared Synapse)}"
 : "${MATRIX_SERVER_NAME:?set MATRIX_SERVER_NAME (the shared Synapse)}"
-: "${LATTICE_REALM_SERVER_ORIGIN:?set LATTICE_REALM_SERVER_ORIGIN}"
+: "${DERIVED_REALM_SERVER_ORIGIN:?set DERIVED_REALM_SERVER_ORIGIN}"
 : "${PRERENDER_MANAGER_URL:?set PRERENDER_MANAGER_URL}"
 : "${REALM_SERVER_MATRIX_USERNAME:?set REALM_SERVER_MATRIX_USERNAME}"
-CATALOG_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/catalog/"
+CATALOG_REALM_URL="$DERIVED_REALM_SERVER_ORIGIN/catalog/"
 
 echo "[start-worker-railway] pid=$$ ppid=$PPID about to exec node at $(date -Iseconds)" >&2
 
@@ -38,7 +38,7 @@ NODE_NO_WARNINGS=1 \
   REALM_SERVER_MATRIX_USERNAME="$REALM_SERVER_MATRIX_USERNAME" \
   MATRIX_SERVER_NAME="$MATRIX_SERVER_NAME" \
   LOW_CREDIT_THRESHOLD=2000 \
-  OPENROUTER_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/openrouter/" \
+  OPENROUTER_REALM_URL="$DERIVED_REALM_SERVER_ORIGIN/openrouter/" \
   exec node worker-manager.ts \
   --allPriorityCount="${WORKER_ALL_PRIORITY_COUNT:-1}" \
   --highPriorityCount="${WORKER_HIGH_PRIORITY_COUNT:-0}" \
@@ -47,16 +47,16 @@ NODE_NO_WARNINGS=1 \
   --matrixURL="$MATRIX_URL" \
   \
   --fromUrl='https://cardstack.com/base/' \
-  --toUrl="$LATTICE_REALM_SERVER_ORIGIN/base/" \
+  --toUrl="$DERIVED_REALM_SERVER_ORIGIN/base/" \
   \
   --fromUrl='@cardstack/catalog/' \
   --toUrl="${CATALOG_REALM_URL}" \
   \
   --fromUrl='@cardstack/skills/' \
-  --toUrl="$LATTICE_REALM_SERVER_ORIGIN/skills/" \
+  --toUrl="$DERIVED_REALM_SERVER_ORIGIN/skills/" \
   \
   --fromUrl='@cardstack/pretui/' \
-  --toUrl="$LATTICE_REALM_SERVER_ORIGIN/pretui/" \
+  --toUrl="$DERIVED_REALM_SERVER_ORIGIN/pretui/" \
   \
   --fromUrl='@cardstack/openrouter/' \
-  --toUrl="$LATTICE_REALM_SERVER_ORIGIN/openrouter/"
+  --toUrl="$DERIVED_REALM_SERVER_ORIGIN/openrouter/"

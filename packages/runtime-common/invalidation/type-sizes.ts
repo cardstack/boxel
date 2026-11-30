@@ -23,7 +23,7 @@ import type { Run } from './watches.ts';
 
 // Below this many rows of the queried type, a rule with no key runs at the
 // lag it declares. From the in-process measurement of the refresh searches
-// (`lattice-s0-bench-test.ts`, module "keyless"): reading every row of a
+// (`derived-fields-s0-bench-test.ts`, module "keyless"): reading every row of a
 // type of 2,000 cards of about 1.5 KB takes 17 ms (p95 20 ms), a count or a
 // filtered or sorted read of it 2 to 8 ms; at 5,000 the whole read is 45 ms.
 export const SMALL_TYPE_ROWS = 2000;

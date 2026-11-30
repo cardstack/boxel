@@ -9,7 +9,7 @@ import {
 import {
   installTransformPool,
   removeTransformPool,
-} from '../lattice/transform-pool.ts';
+} from '../derived-fields/transform-pool.ts';
 import {
   bounded,
   field,
@@ -20,7 +20,7 @@ import {
   type World,
   withDerived,
   bxl,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // A rule edited in code: the realm's module is written with a changed
 // declaration, as an editor saves it, and the index pass of that write is
@@ -176,7 +176,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   let edits = 0;
   // Saves the module as an editor would, with these definitions, and waits
-  // for its index pass and what Lattice does after it.
+  // for its index pass and what the refresher does after it.
   async function writeModule(next: Record<string, Definition>) {
     Object.assign(shared.byName, next);
     let source =
@@ -205,7 +205,10 @@ module(basename(import.meta.filename), function (hooks) {
       stack.realm.incrementalIndexing() ?? Promise.resolve(),
       'the index pass',
     );
-    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    await bounded(
+      stack.realm.derivedFieldsSettled(),
+      'derived fields to settle',
+    );
   };
   let value = async (id: string, name: string) =>
     (await watch(stack, id, name))?.value;
@@ -384,7 +387,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a process that starts with the edit still refused keeps the last good rule from the database', async function (assert) {
-    // The edit of the test before is still refused. A new Lattice and rule
+    // The edit of the test before is still refused. A new refresher and rule
     // registry stand for the next process, which has no earlier look of its
     // own to carry the rule from.
     let id = `${realmURL}cards/List.total`;

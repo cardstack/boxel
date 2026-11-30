@@ -80,11 +80,11 @@ export interface IncrementalIndexOptions {
   // next successful swap. Best-effort: a hook failure is logged and the
   // job's own rejection still propagates through `settled`.
   onFailed?: (error: unknown) => Promise<void> | void;
-  // True when the write behind this pass handed its cards to Lattice itself,
-  // so the landing is not reported as one Lattice has yet to hear of. See
+  // True when the write behind this pass handed its cards to the refresher itself,
+  // so the landing is not reported as one the refresher has yet to hear of. See
   // `RealmIndexUpdater.onPassLanded`.
   derivedHandled?: boolean;
-  // For such a pass: resolves once Lattice has patched the write's cards into
+  // For such a pass: resolves once the refresher has patched the write's cards into
   // their index rows, true when every row holds what the write stored. A card
   // read does not wait for a pass that says true. See `invalidation/read-gate.ts`.
   derivedRowsRight?: Promise<boolean>;
@@ -425,8 +425,8 @@ export class RealmIndexUpdater {
   }
 
   // The incremental passes `incrementalIndexingInitiatedBy(user)` awaits, or
-  // with no user every one in flight, each with what Lattice says of the
-  // write behind it. For the read gate of a realm with Lattice on.
+  // with no user every one in flight, each with what the refresher says of the
+  // write behind it. For the read gate of a realm with derived fields on.
   pendingIncrementalPasses(
     user?: string,
   ): { landed: Promise<void>; rowsRight?: Promise<boolean>; urls: string[] }[] {
@@ -746,7 +746,7 @@ export class RealmIndexUpdater {
         } = await job.done;
         // A pass whose validation rounds ran out committed rows that a later
         // write's patch may already have replaced with newer ones, so it is
-        // told of even when its own write handed its cards to Lattice.
+        // told of even when its own write handed its cards to the refresher.
         let followUpJobId = phaseTimings?.followUpJobId;
         if (!opts?.derivedHandled || followUpJobId !== undefined) {
           this.onPassLanded?.({

@@ -559,20 +559,20 @@ module(basename(import.meta.filename), function () {
 
     // A browser asks for current filled fields with one header and reads
     // whether the answer is behind from another.
-    test('preflight approves the Lattice fresh-read header, and a response exposes the behind header', async function (assert) {
+    test('preflight approves the fresh-read header, and a response exposes the behind header', async function (assert) {
       let preflight = await serverRequest
         .options('/test/preflight.png')
         .set('Origin', 'https://app.example')
         .set('Access-Control-Request-Method', 'GET')
-        .set('Access-Control-Request-Headers', 'x-boxel-lattice-fresh');
+        .set('Access-Control-Request-Headers', 'x-boxel-fresh-read');
       assert.strictEqual(preflight.status, 204, 'HTTP 204 status');
       let allowed = (preflight.headers['access-control-allow-headers'] ?? '')
         .toLowerCase()
         .split(/,\s*/);
-      assert.true(allowed.includes('x-boxel-lattice-fresh'));
+      assert.true(allowed.includes('x-boxel-fresh-read'));
 
-      await uploadSample('/cors-lattice.png');
-      let response = await getSample('/cors-lattice.png').set(
+      await uploadSample('/cors-derived.png');
+      let response = await getSample('/cors-derived.png').set(
         'Origin',
         'https://app.example',
       );

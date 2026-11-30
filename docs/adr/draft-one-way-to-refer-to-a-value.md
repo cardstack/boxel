@@ -56,7 +56,7 @@ The invoking user MUST be read as `actor()`.
 
 Queries are about to take parameters so that two tabs asking for the same thing hold one query. The first sketch invented `$param.p1`. Contract operations already had the answer: `params` typed by fields, `$name` for a parameter or a `let` binding, `.field` for state, no interpolation. Query V2's `let` bindings are already `$name`, and its expressions are BXL formulas whose bare labels compile to `.field`. A derived field's transform is already `map(.seats) | add`, with `$today` as a reserved binding. Written down, the rule turns out to be what three of the four surfaces do.
 
-One rule also serves the aim of the Lattice add-on series: one lowering and one matcher for every declaration that names what it reads.
+One rule also serves the aim of the derived-fields series: one lowering and one matcher for every declaration that names what it reads.
 
 ## 3. Considered options
 
@@ -71,11 +71,11 @@ A query can be lifted into a shape and its arguments without new syntax. A named
 
 ## 5. Sources
 
-- `contract-api.gts` and `samples/certified/01-milestone-bounty-escrow-v2.gts` in the staging realm `ctse/contractdef`: `params`, `$name`, `.field`, `actor()`, and the `bxl` tag's refusal of interpolations.
+- `contract-api.gts` and `samples/certified/01-milestone-bounty-escrow-v2.gts` in a staging realm: `params`, `$name`, `.field`, `actor()`, and the `bxl` tag's refusal of interpolations.
 - `docs/search.md` on the Query V2 work, sections "Bindings", "Query-backed fields" and "Ranking by an expression": `let` as `$name`, `$this`, `$literal`, expressions in BXL's score profile.
 - The `bxl-authoring` skill: a bare label in the formula dialect resolves to `.field`.
 - The `card-operations-authoring` skill: `params()`, `instance()`, `actor()`.
-- Chris Tse, 2026-11-29: a query's parameters must share ContractDef's BXL substitution.
+- Chris Tse, 2026-11-29: a query's parameters must share the BXL substitution an operation's `params` use.
 
 ## 6. Open questions
 

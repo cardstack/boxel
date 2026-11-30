@@ -17,7 +17,7 @@ import {
   withDerived,
   type Stack,
   type World,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // A rule with no equality on its owner reads the whole queried type at each
 // refresh. Asked for at once, it runs at once while that type is small, and
@@ -174,7 +174,7 @@ module(basename(import.meta.filename), function (hooks) {
   let status = (id: string, value: string) =>
     save(stack, id, { attributes: { status: value } }, { type: 'Person' });
   let settle = () =>
-    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    bounded(stack.realm.derivedFieldsSettled(), 'derived fields to settle');
   let refresher = () => stack.realm.derivedFields.refresher!;
   let lagShown = async () =>
     (await stack.realm.derivedFields.fieldStates(desk))?.inTheBuilding?.lag;

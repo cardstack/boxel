@@ -13,7 +13,7 @@ import {
   type World,
   withDerived,
   type DerivedDeclarations,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // A rendered owner shows the values its rules filled. The realm, worker,
 // index writer and queue are the real ones. The prerenderer is the stand-in,
@@ -132,7 +132,10 @@ module(basename(import.meta.filename), function (hooks) {
         (!visitType || visit.visitType === visitType),
     );
   let settle = async () => {
-    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    await bounded(
+      stack.realm.derivedFieldsSettled(),
+      'derived fields to settle',
+    );
     await bounded(rendered(stack), 'the renders');
   };
 

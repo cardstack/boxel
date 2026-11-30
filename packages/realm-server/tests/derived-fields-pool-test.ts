@@ -11,7 +11,7 @@ import {
   setupStack,
   thing,
   type Stack,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // Many writers at once against a small connection pool. Each write holds one
 // pooled connection for its file locks, so a write that then waits on
@@ -83,7 +83,7 @@ async function createTogether(stack: Stack, round: number): Promise<number[]> {
 
 for (let derivedFields of [false, true]) {
   module(
-    `${basename(import.meta.filename)} with Lattice ${derivedFields ? 'on' : 'off'}`,
+    `${basename(import.meta.filename)} with derived fields ${derivedFields ? 'on' : 'off'}`,
     function (hooks) {
       smallPool(hooks);
       let stack = setupStack(

@@ -4,7 +4,7 @@ import type {
   IncrementalIndexEventContent,
   RealmEventContent,
 } from '@cardstack/base/matrix-event';
-import { field, type World } from './lattice-stack.ts';
+import { field, type World } from './derived-fields-stack.ts';
 
 // A busy realm for the live-query measurements and checks: tasks in lists,
 // some notes, the live searches a set of open tabs holds, and a stream of

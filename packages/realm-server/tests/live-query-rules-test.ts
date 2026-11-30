@@ -16,7 +16,7 @@ import {
   setupStack,
   type Stack,
   type World,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // L1: a live query is put in one canonical form, its values lifted out as
 // parameters, and its shape held as an ordinary rule whose owner is a
@@ -96,7 +96,10 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function settle() {
     await open(stack);
-    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    await bounded(
+      stack.realm.derivedFieldsSettled(),
+      'derived fields to settle',
+    );
   }
 
   async function watchRows(): Promise<

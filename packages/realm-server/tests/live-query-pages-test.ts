@@ -11,7 +11,7 @@ import {
   save,
   setupStack,
   type Stack,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 import {
   incremental,
   TASKS,

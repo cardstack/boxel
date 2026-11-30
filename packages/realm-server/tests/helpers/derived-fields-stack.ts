@@ -70,7 +70,7 @@ export function withDerived(
   return { ...definition, fieldDefs };
 }
 
-// A realm for the Lattice tests that need a real write path and index but no
+// A realm for the derived-field tests that need a real write path and index but no
 // rendering stack. The realm, worker, queue, index runner and index writer
 // are the real ones. The prerenderer is a stand-in that answers a visit with
 // the card's stored fields, and can be held shut so a test reads the index
@@ -283,7 +283,7 @@ export interface Hold {
   ) => Record<string, unknown>;
 }
 
-const renderJitterMs = Number(process.env.LATTICE_JITTER_MS ?? 0) || 0;
+const renderJitterMs = Number(process.env.DERIVED_FIELD_JITTER_MS ?? 0) || 0;
 
 export function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
   let { cards } = definitions(realmURL);
@@ -305,7 +305,7 @@ export function standInPrerenderer(realmURL: string, hold: Hold): Prerenderer {
       if (hold.shut && (!hold.only || hold.only === args.url)) {
         await hold.shut;
       }
-      // With LATTICE_JITTER_MS set, a render takes a random moment, so index
+      // With DERIVED_FIELD_JITTER_MS set, a render takes a random moment, so index
       // passes land at varied points among the refreshes.
       if (renderJitterMs > 0) {
         await new Promise((resolve) =>
@@ -482,7 +482,7 @@ export function setupStack(
         definitionLookup: stack.definitionLookup,
         fileSystem: {
           'realm.json': realmConfigCardJSON({
-            name: 'Lattice row patch',
+            name: 'derived-field row patch',
             config: derivedFields ? { derivedFields: true } : {},
           }),
           ...(world
@@ -527,7 +527,7 @@ export function setupStack(
   return stack;
 }
 
-// A second Lattice over the stack's realm and database, as another realm
+// A second refresher over the stack's realm and database, as another realm
 // server process serving the same realm would hold: its own refresher, its
 // own queue and timers, the same tables. `search` stands in for its search
 // when a test wants to hold one.
@@ -575,7 +575,7 @@ export function replica(
   return derivedFields;
 }
 
-// Hands each write the realm makes to the Lattice `choose` answers with, in
+// Hands each write the realm makes to the refresher `choose` answers with, in
 // place of the realm's own, until the returned function is called.
 export function route(stack: Stack, choose: () => DerivedFields): () => void {
   let own = stack.realm.derivedFields;
@@ -601,7 +601,7 @@ export function shut(stack: Stack): void {
   (stack.hold as any).release = release;
 }
 
-// Lets the held passes run, and waits for them and for Lattice.
+// Lets the held passes run, and waits for them and for the refresher.
 export async function open(stack: Stack): Promise<void> {
   (stack.hold as any).release?.();
   stack.hold.shut = undefined;
@@ -610,7 +610,7 @@ export async function open(stack: Stack): Promise<void> {
     Promise.resolve(stack.realm.incrementalIndexing()),
     'indexing to settle',
   );
-  await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+  await bounded(stack.realm.derivedFieldsSettled(), 'derived fields to settle');
 }
 
 export async function save(
@@ -730,7 +730,7 @@ export async function realmGeneration(stack: Stack): Promise<number> {
   return found?.generation ?? 0;
 }
 
-// Collects the outcome of each write Lattice handles while `work` runs.
+// Collects the outcome of each write the refresher handles while `work` runs.
 export async function outcomesOf(
   stack: Stack,
   work: () => Promise<void>,
@@ -739,14 +739,17 @@ export async function outcomesOf(
   stack.realm.derivedFields.observer = (outcome) => seen.push(outcome);
   try {
     await work();
-    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    await bounded(
+      stack.realm.derivedFieldsSettled(),
+      'derived fields to settle',
+    );
   } finally {
     stack.realm.derivedFields.observer = undefined;
   }
   return seen;
 }
 
-// Runs `work` with Lattice's start replaced, so the writes it makes are handed
+// Runs `work` with the refresher's start replaced, so the writes it makes are handed
 // back unhandled and the test can run their patches when and in the order it
 // chooses.
 export async function withheld(

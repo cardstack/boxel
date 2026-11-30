@@ -18,7 +18,7 @@ import {
   type DerivedDeclarations,
   type Stack,
   type World,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // The realm events one save sends when the fields it wakes are one, two or
 // three levels deep. A refresh runs level by level; what it announces is one
@@ -143,7 +143,10 @@ module(basename(import.meta.filename), function (hooks) {
   let stack: Stack = setupStack(hooks, REALM_URL, true, world(REALM_URL));
 
   async function settle() {
-    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    await bounded(
+      stack.realm.derivedFieldsSettled(),
+      'derived fields to settle',
+    );
   }
 
   for (let depth of [1, 2, 3]) {
@@ -176,7 +179,7 @@ module(basename(import.meta.filename), function (hooks) {
       stack.events.push = push;
       let gaps = at.slice(1).map((t, i) => Math.round(t - at[i]));
       console.log(
-        `# LATTICE events depth=${depth}: ${atCommit.length} before the pass [${kinds(
+        `# DERIVED FIELDS events depth=${depth}: ${atCommit.length} before the pass [${kinds(
           atCommit,
         ).join(
           ', ',

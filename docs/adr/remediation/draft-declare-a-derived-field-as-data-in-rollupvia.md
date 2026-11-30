@@ -5,15 +5,6 @@ Places where the code does not meet
 yet (ADR 001 §1.6). Each entry names a file by its path from the repository
 root, in backticks, and the requirement it breaks.
 
-The aliases kept for one release, each of which breaks §1.7 by reading a
-spelling that says "lattice":
-
-- `packages/runtime-common/invalidation/flag.ts` (`derivedFieldsEnabled`) and
-  `packages/runtime-common/invalidation/watches.ts` (`realmFillsValues`):
-  `config.lattice`.
-- `packages/runtime-common/invalidation/read.ts` (`asksForFresh`): the request
-  header `x-boxel-lattice-fresh`.
-
 `packages/runtime-common/definitions.ts`:
 
 - `Definition.derivedRefused` is a member the public surface of §1.7 does
@@ -98,7 +89,7 @@ spelling that says "lattice":
   itself, so two processes can disagree about a type at the threshold for as
   long.
 - The threshold is one number, from a measurement of cards of up to 1.5 KB
-  (`lattice-s0-bench-test.ts`, module "keyless"). A realm whose cards are much
+  (`derived-fields-s0-bench-test.ts`, module "keyless"). A realm whose cards are much
   wider reaches 25 ms per refresh with fewer rows; nothing measures that.
 - A type not counted yet is taken as large, so a rule is held until the
   refresher's first look at the realm.

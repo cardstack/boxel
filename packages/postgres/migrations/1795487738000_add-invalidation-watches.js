@@ -1,4 +1,4 @@
-// What Lattice keeps for each card field a rule fills from a query.
+// What invalidation keeps for each card field a rule fills from a query.
 //
 // One row per filled field of an owner card: the rule that fills it, the key
 // the rule's query is run with, and the value it last produced. The value is

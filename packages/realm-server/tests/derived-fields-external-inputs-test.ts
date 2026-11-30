@@ -10,7 +10,7 @@ import {
 import {
   installTransformPool,
   removeTransformPool,
-} from '../lattice/transform-pool.ts';
+} from '../derived-fields/transform-pool.ts';
 import {
   bounded,
   field,
@@ -21,7 +21,7 @@ import {
   type Stack,
   type World,
   bxl,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // Derived fields over cards that stand for data fetched from outside the
 // realm. A `Block` is such a card: its `timestamp` is the fact, and its
@@ -232,7 +232,10 @@ module(basename(import.meta.filename), function (hooks) {
       stack.realm.incrementalIndexing() ?? Promise.resolve(),
       'the index pass',
     );
-    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    await bounded(
+      stack.realm.derivedFieldsSettled(),
+      'derived fields to settle',
+    );
   };
   let refused = async () =>
     ((await stack.realm.derivedFieldRules())?.refused ?? []).map(

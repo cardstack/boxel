@@ -11,7 +11,7 @@ import {
 import {
   installTransformPool,
   removeTransformPool,
-} from '../lattice/transform-pool.ts';
+} from '../derived-fields/transform-pool.ts';
 import {
   bounded,
   field,
@@ -21,7 +21,7 @@ import {
   type Stack,
   type World,
   bxl,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // A save that writes a derived field, sent as an agent or a script would
 // send it: a PATCH or POST whose attributes name the field. The realm,
@@ -168,7 +168,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   let settle = () =>
-    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    bounded(stack.realm.derivedFieldsSettled(), 'derived fields to settle');
   let list = (id: string, attributes: Record<string, unknown>) =>
     save(
       stack,

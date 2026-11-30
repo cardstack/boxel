@@ -3,7 +3,7 @@ import { SupportedMimeType } from '@cardstack/runtime-common';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 
 // A live search the realm holds as a rule (see the realm server's
-// `lattice/live-queries.ts`). The tab registers its query and renews its
+// `invalidation/live-queries.ts`). The tab registers its query and renews its
 // lease by the query's hash; the realm answers with the page its watch keeps.
 // When the realm's index event names the query's stand-in record, the page
 // moved, and the tab reads it instead of searching.

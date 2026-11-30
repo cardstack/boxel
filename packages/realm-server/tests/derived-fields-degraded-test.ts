@@ -18,7 +18,7 @@ import {
   type World,
   withDerived,
   type DerivedDeclarations,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // A type whose definition cannot be learned is not a type without rules. The
 // realm, worker, index writer and search are the real ones. The definition
@@ -151,7 +151,7 @@ module(basename(import.meta.filename), function (hooks) {
   let values = async () =>
     Object.fromEntries((await kept(stack)).map((w) => [w.owner_url, w.value]));
   let settle = () =>
-    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+    bounded(stack.realm.derivedFieldsSettled(), 'derived fields to settle');
 
   hooks.before(async function () {
     await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
@@ -175,7 +175,7 @@ module(basename(import.meta.filename), function (hooks) {
     let before = await kept(stack);
     assert.strictEqual(before.length, 2);
 
-    // The lookup has nothing for the owner type, and the realm's Lattice
+    // The lookup has nothing for the owner type, and the realm's refresher
     // starts again with nothing in memory, as after its process was stopped.
     hidden.push('List');
     stack.realm.stopDerivedFields();

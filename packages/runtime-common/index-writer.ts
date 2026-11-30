@@ -1538,10 +1538,10 @@ export class Batch {
     return ensureFileCreatedAt(this.#dbAdapter, this.realmURL.href, localPath);
   }
 
-  // The card document a render of `url` is handed. In a realm with Lattice on
+  // The card document a render of `url` is handed. In a realm with derived fields on
   // that is the stored one with the values its rules filled put in, since the
   // file does not hold them. In any other realm it is the stored one. Whether
-  // the realm has Lattice on is asked once for the batch.
+  // the realm has derived fields on is asked once for the batch.
   #fillsValues: Promise<boolean> | undefined;
   async sourceForRender(url: string, source: string): Promise<string> {
     if (this.#dbAdapter.kind !== 'pg') {
@@ -1569,7 +1569,7 @@ export class Batch {
     }
     return await sourceWithFilledValues(run, this.realmURL.href, url, source);
   }
-  // By card URL, the file each render was handed in a realm with Lattice on,
+  // By card URL, the file each render was handed in a realm with derived fields on,
   // as its realm-relative path and the hash of the bytes read. The latest
   // read wins.
   #readSources = new Map<string, { path: string; contentHash: string }>();
@@ -3005,7 +3005,7 @@ export class Batch {
           ].sort();
           // In a realm with derived fields, a card a peer committed since
           // this pass read it keeps its live row: that row was written
-          // later, often by a write's row patch that Lattice has already
+          // later, often by a write's row patch that the refresher has already
           // refreshed the fields that read it from, and promoting the older
           // one would put back what the patch replaced. The follow-up job
           // indexes it again either way.
@@ -4658,7 +4658,7 @@ export class Batch {
     prerenderedHtml: string[];
   }) {
     if (this.#invalidations.size > 0) {
-      // A realm with Lattice on keeps values its rules filled beside the
+      // A realm with derived fields on keeps values its rules filled beside the
       // index. The rows staged here were built from files, which do not hold
       // them, so they are merged in before the rows are promoted.
       if (this.#dbAdapter.kind === 'pg') {

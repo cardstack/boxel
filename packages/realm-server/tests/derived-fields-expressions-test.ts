@@ -16,8 +16,8 @@ import {
   bxlRuleTransforms,
   installTransformPool,
   removeTransformPool,
-} from '../lattice/transform-pool.ts';
-import { inspectExpression } from '../lattice/transform-bxl.ts';
+} from '../derived-fields/transform-pool.ts';
+import { inspectExpression } from '../derived-fields/transform-bxl.ts';
 import {
   bounded,
   field,
@@ -29,7 +29,7 @@ import {
   shut,
   type World,
   bxl as transformOf,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // A card's same-card expressions as the realm server computes them: at the
 // write, in a worker thread, from the program the field's definition records.
@@ -461,7 +461,7 @@ module(basename(import.meta.filename), function () {
     });
 
     let settle = () =>
-      bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+      bounded(stack.realm.derivedFieldsSettled(), 'derived fields to settle');
     let item = (id: string, attributes: Record<string, unknown>) =>
       save(stack, `Item/${id}`, { attributes }, { type: 'Item' });
     let doc = async (id: string) => (await row(stack, id)).search_doc;
@@ -702,7 +702,7 @@ module(basename(import.meta.filename), function () {
         let started = Date.now();
         for (let n = 1; n <= 4; n++) {
           await post(`Window ${n}`);
-          // Each value is waited for in the index, not through Lattice,
+          // Each value is waited for in the index, not through the refresher,
           // which would ask for the renders at once.
           await until(
             `value ${n} to be stored`,

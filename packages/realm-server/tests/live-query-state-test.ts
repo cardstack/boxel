@@ -17,7 +17,7 @@ import {
   setupStack,
   type Stack,
   type World,
-} from './helpers/lattice-stack.ts';
+} from './helpers/derived-fields-stack.ts';
 
 // L4: a live result carries the derived annotation of its page, so a list
 // can show "updating" while its page is due, and a holder that needs a
@@ -120,7 +120,10 @@ module(basename(import.meta.filename), function (hooks) {
       );
       // The write's matching, not its period: a period that has not passed
       // is not waited for.
-      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+      await bounded(
+        stack.realm.derivedFieldsSettled(),
+        'derived fields to settle',
+      );
       let due = await ask({ hash: held.hash, holder: 'tab-a' });
       assert.true(due.derived?.pending, 'due while its period runs');
       assert.deepEqual(due.page, first.page, 'still the old page');

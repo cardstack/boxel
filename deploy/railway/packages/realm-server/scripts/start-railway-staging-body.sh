@@ -23,10 +23,10 @@ pnpm setup:openrouter-in-deployment || exit 1
 : "${MATRIX_SERVER_NAME:?set MATRIX_SERVER_NAME (the shared Synapse)}"
 # The realm server people open, the static host build it serves the app
 # from, and the stack's own secure origin (a proxy to this realm server).
-: "${LATTICE_REALM_SERVER_ORIGIN:?set LATTICE_REALM_SERVER_ORIGIN}"
-: "${LATTICE_HOST_ORIGIN:?set LATTICE_HOST_ORIGIN}"
+: "${DERIVED_REALM_SERVER_ORIGIN:?set DERIVED_REALM_SERVER_ORIGIN}"
+: "${DERIVED_HOST_ORIGIN:?set DERIVED_HOST_ORIGIN}"
 : "${SECURE_ORIGIN_URL:?set SECURE_ORIGIN_URL}"
-: "${LATTICE_SITES_DOMAIN:?set LATTICE_SITES_DOMAIN}"
+: "${DERIVED_SITES_DOMAIN:?set DERIVED_SITES_DOMAIN}"
 # Only the prerenderer reads BOXEL_HOST_URL; set here to match it.
 : "${BOXEL_HOST_URL:?set BOXEL_HOST_URL}"
 : "${PRERENDER_MANAGER_URL:?set PRERENDER_MANAGER_URL}"
@@ -40,7 +40,7 @@ S="$REALM_MATRIX_USERNAME_SUFFIX"
 # holds a build of its own sources, so this normally only checks it.
 pnpm build:secure-origin:if-stale || exit 1
 
-CATALOG_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/catalog/"
+CATALOG_REALM_URL="$DERIVED_REALM_SERVER_ORIGIN/catalog/"
 
 # The app origins that may frame the secure origin's credential fields,
 # besides --serverURL's: the host PR previews, and a host app served from the
@@ -57,14 +57,14 @@ NODE_NO_WARNINGS=1 \
   MATRIX_SERVER_NAME="$MATRIX_SERVER_NAME" \
   BOXEL_HOST_URL="$BOXEL_HOST_URL" \
   REALM_SERVER_MATRIX_USERNAME="$REALM_SERVER_MATRIX_USERNAME" \
-  PUBLISHED_REALM_BOXEL_SPACE_DOMAIN="$LATTICE_SITES_DOMAIN" PUBLISHED_REALM_BOXEL_SPACE_BASE_URL="https://$LATTICE_SITES_DOMAIN/" \
-  PUBLISHED_REALM_BOXEL_SITE_DOMAIN="$LATTICE_SITES_DOMAIN" \
+  PUBLISHED_REALM_BOXEL_SPACE_DOMAIN="$DERIVED_SITES_DOMAIN" PUBLISHED_REALM_BOXEL_SPACE_BASE_URL="https://$DERIVED_SITES_DOMAIN/" \
+  PUBLISHED_REALM_BOXEL_SITE_DOMAIN="$DERIVED_SITES_DOMAIN" \
   exec node main.ts \
   --port=3000 \
   --livenessPort=3010 \
   --matrixURL="$MATRIX_URL" \
   --realmsRootPath='/persistent/realms' \
-  --serverURL="$LATTICE_REALM_SERVER_ORIGIN" \
+  --serverURL="$DERIVED_REALM_SERVER_ORIGIN" \
   --prerendererUrl="$PRERENDER_MANAGER_URL" \
   --secureOriginURL="$SECURE_ORIGIN_URL" \
   --secureOriginAppOrigin='https://*.boxel-host-preview.stack.cards' \
@@ -72,14 +72,14 @@ NODE_NO_WARNINGS=1 \
   --secureOriginAppOrigin='https://127.0.0.1:*' \
   --secureOriginAppOrigin='http://localhost:*' \
   --secureOriginAppOrigin='http://127.0.0.1:*' \
-  --secureOriginAppOrigin="$LATTICE_REALM_SERVER_ORIGIN" \
-  --secureOriginAppOrigin="$LATTICE_HOST_ORIGIN" \
+  --secureOriginAppOrigin="$DERIVED_REALM_SERVER_ORIGIN" \
+  --secureOriginAppOrigin="$DERIVED_HOST_ORIGIN" \
   \
   --path='/persistent/base' \
   --username="base${S}_realm" \
-  --distURL="$LATTICE_HOST_ORIGIN" \
+  --distURL="$DERIVED_HOST_ORIGIN" \
   --fromUrl='https://cardstack.com/base/' \
-  --toUrl="$LATTICE_REALM_SERVER_ORIGIN/base/" \
+  --toUrl="$DERIVED_REALM_SERVER_ORIGIN/base/" \
   \
   --path='/persistent/catalog' \
   --username="catalog${S}_realm" \
@@ -89,14 +89,14 @@ NODE_NO_WARNINGS=1 \
   --path='/persistent/skills' \
   --username="skills${S}_realm" \
   --fromUrl='@cardstack/skills/' \
-  --toUrl="$LATTICE_REALM_SERVER_ORIGIN/skills/" \
+  --toUrl="$DERIVED_REALM_SERVER_ORIGIN/skills/" \
   \
   --path='/persistent/pretui' \
   --username="pretui${S}_realm" \
   --fromUrl='@cardstack/pretui/' \
-  --toUrl="$LATTICE_REALM_SERVER_ORIGIN/pretui/" \
+  --toUrl="$DERIVED_REALM_SERVER_ORIGIN/pretui/" \
   \
   --path='/persistent/openrouter' \
   --username="openrouter${S}_realm" \
   --fromUrl='@cardstack/openrouter/' \
-  --toUrl="$LATTICE_REALM_SERVER_ORIGIN/openrouter/"
+  --toUrl="$DERIVED_REALM_SERVER_ORIGIN/openrouter/"

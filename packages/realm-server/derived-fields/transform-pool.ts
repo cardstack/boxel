@@ -311,7 +311,7 @@ export function bxlRuleTransforms(): RuleTransforms {
   };
 }
 
-// Called once as the realm server starts. A realm with Lattice off never
+// Called once as the realm server starts. A realm with derived fields off never
 // reaches it.
 export function installTransformPool(): void {
   installRuleTransforms(bxlRuleTransforms());

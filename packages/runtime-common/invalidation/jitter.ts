@@ -4,18 +4,19 @@
 // purpose rather than by luck.
 //
 // Off unless a test sets a hook, or the process is started with
-// LATTICE_JITTER_MS set to the longest wait, in milliseconds
-// (LATTICE_COMMIT_JITTER_MS, given, for the wait before an index pass's
+// DERIVED_FIELD_JITTER_MS set to the longest wait, in milliseconds
+// (DERIVED_FIELD_COMMIT_JITTER_MS, given, for the wait before an index pass's
 // commit). With nothing set, `pause` resolves at once and costs nothing else.
 
 const env = (globalThis as { process?: { env?: Record<string, unknown> } })
   .process?.env;
 
-const jitterMs = Number(env?.LATTICE_JITTER_MS ?? 0) || 0;
+const jitterMs = Number(env?.DERIVED_FIELD_JITTER_MS ?? 0) || 0;
 // The longest wait before an index pass tries its commit, when it should
 // differ from the others: a longer one lets more writes land between a
 // pass's validation rounds, so passes run out of rounds and commit stale.
-const commitJitterMs = Number(env?.LATTICE_COMMIT_JITTER_MS ?? 0) || jitterMs;
+const commitJitterMs =
+  Number(env?.DERIVED_FIELD_COMMIT_JITTER_MS ?? 0) || jitterMs;
 
 export type PausePoint =
   // A refresh has read the due watches, and not yet the realm's generation.
@@ -85,9 +86,9 @@ export function pause(point: PausePoint, info: PauseInfo = {}): Promise<void> {
 }
 
 // How many validation rounds an index pass runs before it commits stale, when
-// a hunt wants fewer than the index writer's own: with LATTICE_COMMIT_ROUNDS
+// a hunt wants fewer than the index writer's own: with DERIVED_FIELD_COMMIT_ROUNDS
 // set, passes run out of rounds far more often. Undefined when it is not set.
-const commitRounds = env?.LATTICE_COMMIT_ROUNDS;
+const commitRounds = env?.DERIVED_FIELD_COMMIT_ROUNDS;
 export const validationRounds: number | undefined =
   commitRounds !== undefined &&
   commitRounds !== '' &&
@@ -100,8 +101,8 @@ export const pausing = (): boolean =>
 
 // One log line a step, for reading back how two refreshers and the writes
 // between them interleaved. Off unless the process is started with
-// LATTICE_TRACE set.
-export const tracing = Boolean(env?.LATTICE_TRACE);
+// DERIVED_FIELD_TRACE set.
+export const tracing = Boolean(env?.DERIVED_FIELD_TRACE);
 
 export function trace(event: string, data: Record<string, unknown>): void {
   if (!tracing) {
@@ -109,6 +110,6 @@ export function trace(event: string, data: Record<string, unknown>): void {
   }
 
   console.log(
-    `LATTICE-TRACE ${performance.now().toFixed(1)} ${event} ${JSON.stringify(data)}`,
+    `DERIVED-FIELD-TRACE ${performance.now().toFixed(1)} ${event} ${JSON.stringify(data)}`,
   );
 }

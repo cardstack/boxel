@@ -28,7 +28,7 @@ root, in backticks, and the requirement it breaks.
   same-card expression is refused (`downstream-unread`): the check that
   something reads it does not look through expressions. Breaks §1.7.
 
-`packages/realm-server/tests/lattice-expressions-test.ts`:
+`packages/realm-server/tests/derived-fields-expressions-test.ts`:
 
 - "A value a render computes MUST agree" is tested against the compute
   functions `expression()` makes, run on the document a render is handed,

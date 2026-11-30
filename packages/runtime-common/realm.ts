@@ -3625,7 +3625,7 @@ export class Realm {
   // broadcast. The updater's own record of the pass ends when the pass lands,
   // which is before that broadcast, so `incrementalIndexing()` folds these in.
   #landingsAfterAnswer = new Set<Promise<void>>();
-  // What Lattice does after a write, for a realm that turns it on (see
+  // What the refresher does after a write, for a realm that turns it on (see
   // `invalidation/write.ts`). Built on first use.
   #derivedFields: DerivedFields | undefined;
   // Card documents as a batch handed them over to be serialized for their
@@ -3633,7 +3633,7 @@ export class Realm {
   // batch that never commits leaves its entry, so the map is emptied when it
   // grows large.
   #derivedFieldsSent = new Map<string, unknown>();
-  // Index landings Lattice has been told of and has not finished with.
+  // Index landings the refresher has been told of and has not finished with.
   #derivedFieldsLandings = new Set<Promise<void>>();
   // Owners waiting to be indexed again, and the loop that indexes them. See
   // `#derivedFieldsIndexAgain`.
@@ -6822,20 +6822,20 @@ export class Realm {
     // Audited once the drain has settled what the realm resolves against and
     // before any byte is written, so a refusal leaves the realm as it was.
     let policyShareAudit = await this.#auditPolicyWrite(files, options);
-    // The cards this commit changes, for a realm with Lattice on. Undefined
+    // The cards this commit changes, for a realm with derived fields on. Undefined
     // otherwise, and every use below is skipped.
-    // How many cards this commit handed to Lattice. A pass of exactly those
-    // cards is one Lattice has matched already; any other is reported to it
+    // How many cards this commit handed to the refresher. A pass of exactly those
+    // cards is one the refresher has matched already; any other is reported to it
     // when it lands.
     let derivedWritten = 0;
     let derivedHandles = (changes: IndexChange[]) =>
       derivedWritten > 0 && derivedWritten === changes.length;
-    // Settled by Lattice once it has patched this write's cards into their
+    // Settled by the refresher once it has patched this write's cards into their
     // index rows: true when every row holds what the write stored. A card read
     // does not wait for a pass of exactly those cards once this says true.
     let derivedRowsRight: Deferred<boolean> | undefined;
     // The generation this write's own pass committed at, once it has, for
-    // Lattice (see `derivedPass` below).
+    // the refresher (see `derivedPass` below).
     let derivedPassGeneration: number | undefined;
     let derivedHandled = (changes: IndexChange[]) =>
       derivedHandles(changes)
@@ -7507,7 +7507,7 @@ export class Realm {
     // the two.
     options?.onDurable?.();
     // Fulfilled when this write's own index pass has landed or failed, with
-    // the generation it committed at when that is known. A change Lattice
+    // the generation it committed at when that is known. A change the refresher
     // holds for the pass waits for this, not for whichever passes happen to
     // be in flight.
     let derivedPass: Deferred<number | undefined> | undefined;
@@ -7679,7 +7679,7 @@ export class Realm {
             ...(clientAuthored ? { clientAuthored } : {}),
             broadcastRealmEvents,
             initiatedBy: initiatingUser,
-            // With Lattice on, the write's held changes are matched against
+            // With derived fields on, the write's held changes are matched against
             // the index once this pass lands, so it cannot be settled by a
             // pass that read the file before these bytes did.
             ...(derivedPass ? { readsOwnWrite: true } : {}),
@@ -7723,7 +7723,7 @@ export class Realm {
             },
           },
         ).catch((error: unknown) => {
-          // Nothing was queued, so no pass is coming for Lattice to wait for.
+          // Nothing was queued, so no pass is coming for the refresher to wait for.
           derivedPassLanded();
           throw error;
         });
@@ -10609,7 +10609,7 @@ export class Realm {
     }
 
     // A realm that is indexed and never written to still has fields to fill.
-    // A brand-new index was awaited above, and its pass told Lattice it
+    // A brand-new index was awaited above, and its pass told the refresher it
     // landed (`onPassLanded`), so it is not told twice: the second telling
     // would start a second look at the rules once the boot pass's cache wipe
     // has let the first one begin.
@@ -10685,7 +10685,7 @@ export class Realm {
     }
     let response = await this.internalHandle(request, false);
     // A write that keeps its events for its writer says where to ask for
-    // them. Only a realm with Lattice on keeps any.
+    // them. Only a realm with derived fields on keeps any.
     let requestId = request.headers.get('X-Boxel-Client-Request-Id');
     if (
       requestId &&
@@ -20293,7 +20293,7 @@ export class Realm {
   // Every read that arrives while incremental indexing is pending emits one
   // `realm:read-index-gate` key=value line (`outcome=` skipped-prerender /
   // skipped-not-writer / settled / budget-expired, with `waitMs=` and the
-  // requester principal on the waited outcomes; with Lattice on also
+  // requester principal on the waited outcomes; with derived fields on also
   // skipped-derived-patched, see `invalidation/read-gate.ts`) — the skipped
   // outcomes count
   // reads an unscoped gate would have parked, the waited ones measure what
@@ -20302,7 +20302,7 @@ export class Realm {
   private async drainRequestersOwnIndexing(
     request: Request,
     requestContext: RequestContext,
-    // Given for a read of one card: the card. With Lattice on, such a read
+    // Given for a read of one card: the card. With derived fields on, such a read
     // is not held for a write of another card.
     card?: URL,
   ): Promise<void> {
@@ -20344,10 +20344,10 @@ export class Realm {
       scope = 'all';
     }
     let waitStartedAt = Date.now();
-    // With Lattice on, a pass whose write has been patched into the index
+    // With derived fields on, a pass whose write has been patched into the index
     // rows in full holds no read: the rows already hold what was written. A
-    // pass that is not Lattice's, or whose patch left something to it, holds
-    // the read as it does with Lattice off.
+    // pass that is not the refresher's, or whose patch left something to it, holds
+    // the read as it does with derived fields off.
     if (
       (requester !== undefined || this.#landingsAfterAnswer.size === 0) &&
       (await this.derivedFieldsEnabled())
@@ -20647,7 +20647,7 @@ export class Realm {
   ): Promise<Response> {
     let fresh = await this.#derivedFieldsFreshRead(request, requestContext);
     let behind = fresh?.behind === true;
-    // With Lattice on, a card that has derived fields says how each stands
+    // With derived fields on, a card that has derived fields says how each stands
     // in its document's `meta.annotations`. See `derived-fields/field-state.ts`.
     let states = await this.#derivedFieldStates(request, requestContext);
     if (behind && states) {
@@ -20681,7 +20681,7 @@ export class Realm {
   }
 
   // For a card read that asks for its filled fields to be current, in a realm
-  // with Lattice on: refreshes them before the read, for up to the budget.
+  // with derived fields on: refreshes them before the read, for up to the budget.
   // Answers whether the read that follows is behind and how many fields were
   // refreshed, or undefined for any other read, which is not touched.
   async #derivedFieldsFreshRead(
@@ -20706,7 +20706,7 @@ export class Realm {
   }
 
   // The state of each rule field of the card a read names, in a realm with
-  // Lattice on. Undefined for any other read, which is then not touched.
+  // derived fields on. Undefined for any other read, which is then not touched.
   async #derivedFieldStates(
     request: Request,
     requestContext: RequestContext,
@@ -20736,7 +20736,7 @@ export class Realm {
     }
   }
 
-  // What Lattice keeps for a realm that turns it on: how many fields are
+  // What the refresher keeps for a realm that turns it on: how many fields are
   // watched, due and failed, for each rule how long its longest-waiting field
   // has been due, and the rules that were refused. For operators: a card's
   // own read says how its fields stand.
@@ -20845,7 +20845,7 @@ export class Realm {
 
   // One card's card+json document as a GET of it gives this caller an
   // indexed card: the read operation, under this caller's permissions and the
-  // realm's policy, over the card's index row, with the field states Lattice
+  // realm's policy, over the card's index row, with the field states the refresher
   // keeps for it. Only a card the index already holds is answered, and the
   // read runs no request handler, so that it cannot start work a read of a
   // card may start. Undefined for anything that is not a card document this
@@ -21967,7 +21967,7 @@ export class Realm {
       : await this.#derivedFieldsAnnotatePage(doc);
   }
 
-  // With Lattice on, each card of a search's page says how its derived fields
+  // With derived fields on, each card of a search's page says how its derived fields
   // stand, as its own read does: one lookup for the whole page. A realm with
   // the switch off, or a page none of whose cards has a derived field, is
   // answered as it was.
@@ -22355,7 +22355,7 @@ export class Realm {
     }
   }
 
-  // Holds a tab's live search as a rule (see `lattice/live-queries.ts`). The
+  // Holds a tab's live search as a rule (see `invalidation/live-queries.ts`). The
   // body is `{ query, holder }` to register it, or `{ hash, holder }` to renew
   // the holder's lease, with `settled: true` to wait until the page is not due
   // first. The answer is `{ hash, leaseMs, page, generation, derived }`, where
@@ -24187,7 +24187,7 @@ export class Realm {
     return structuredClone((await this.#parsedRealmInfo()).config);
   }
 
-  // Whether this realm's `realm.json` turns Lattice on. Every Lattice entry
+  // Whether this realm's `realm.json` turns derived fields on. Every derived-field entry
   // point asks first, so a realm without the setting does what it always did.
   //
   // The write path asks while it holds a pooled connection for its file
@@ -24239,7 +24239,7 @@ export class Realm {
     return on;
   }
 
-  // What Lattice does after a write to this realm. Only a realm with Lattice
+  // What the refresher does after a write to this realm. Only a realm with derived fields
   // on reaches it from the write path.
   get derivedFields(): DerivedFields {
     return (this.#derivedFields ??= new DerivedFields({
@@ -24284,7 +24284,7 @@ export class Realm {
       },
       // The index passes in flight, without the automation key-approval
       // follows `incrementalIndexing()` also holds: those move no index row,
-      // and while one runs Lattice would take a pass to be still landing and
+      // and while one runs the refresher would take a pass to be still landing and
       // stop waiting for the changes it holds for that pass.
       indexing: () => this.#indexPassesInFlight(),
       indexJobsSettled: () =>
@@ -24343,7 +24343,7 @@ export class Realm {
     }));
   }
 
-  // Resolves once Lattice has handled every write made and every index pass
+  // Resolves once the refresher has handled every write made and every index pass
   // landed so far. Tests await it where they await `incrementalIndexing()`.
   async derivedFieldsSettled(): Promise<void> {
     while (this.#derivedFieldsLandings.size > 0) {
@@ -24356,8 +24356,8 @@ export class Realm {
   // computed only a render gives a value. One pass runs at a time: owners
   // asked for while it runs wait for the next, each once, so a burst of
   // refreshes of one card is one more pass of it. The pass is nobody's
-  // write, so no read waits for it, and Lattice is not told of its landing:
-  // the stored fields it read are the ones Lattice already matched.
+  // write, so no read waits for it, and the refresher is not told of its landing:
+  // the stored fields it read are the ones the refresher already matched.
   #derivedFieldsIndexAgain(ownerUrls: string[]): void {
     for (let url of ownerUrls) {
       this.#derivedFieldsIndexWaiting.add(url);
@@ -24399,10 +24399,10 @@ export class Realm {
     });
   }
 
-  // Tells Lattice the index moved without a write handing it the cards: the
+  // Tells the refresher the index moved without a write handing it the cards: the
   // realm has started, a from-scratch pass landed, or an incremental pass
   // landed that no write announced (a reindex, a file changed on disk, a
-  // module). Lattice gives new owners their watches, marks the fields whose
+  // module). The refresher gives new owners their watches, marks the fields whose
   // inputs moved, and refreshes what is due at once. Not awaited by the
   // pass; `derivedFieldsSettled()` waits for it. `scope` is what an incremental
   // pass invalidated; without it everything is looked at.
@@ -24432,7 +24432,7 @@ export class Realm {
   }
 
   // Waits for the follow-up job of a pass whose validation rounds ran out,
-  // which nothing else waits for, and tells Lattice of its landing as of any
+  // which nothing else waits for, and tells the refresher of its landing as of any
   // pass no write announced (see `invalidation/follow-up.ts`).
   #derivedFieldsFollowUp(jobId: number): void {
     let landing = (async () => {
@@ -24465,7 +24465,7 @@ export class Realm {
   }
 
   // Writes values into their cards' files as stored fields, in one write.
-  // Lattice calls it for fields that are no longer derived, to keep the last
+  // The refresher calls it for fields that are no longer derived, to keep the last
   // value each was filled with.
   async #keepAsStored(
     values: { ownerUrl: string; field: string; value: unknown }[],
@@ -24496,7 +24496,7 @@ export class Realm {
   }
 
   // The rules this realm's card types declare, lowered, with the ones that
-  // were refused and why. Undefined when Lattice is off for the realm. Found
+  // were refused and why. Undefined when derived fields are off for the realm. Found
   // from the types the index holds instances of, and kept until one of the
   // things that can change them happens (see `RuleRegistry`).
   async derivedFieldRules(): Promise<LoweredRealmRules | undefined> {
@@ -24527,7 +24527,7 @@ export class Realm {
     }));
   }
 
-  // Stops this realm's Lattice and lets go of it, as the process stopping
+  // Stops this realm's refresher and lets go of it, as the process stopping
   // would. The next use builds another, which picks up from the watch rows
   // and the index.
   stopDerivedFields(): void {

@@ -138,7 +138,7 @@ const MESSAGES: Record<RuleRefusal, string> = {
     'sort names one field of the queried type and a direction of "asc" or "desc"',
 };
 
-// A type's name everywhere in Lattice: its module without the extension, a
+// A type's name everywhere in invalidation: its module without the extension, a
 // slash, and its export. The same string the definition cache keys by.
 export function ruleTypeKey(ref: { module: string; name: string }): string {
   return `${trimExecutableExtension(ref.module)}/${ref.name}`;

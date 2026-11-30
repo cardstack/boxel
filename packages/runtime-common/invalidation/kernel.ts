@@ -1,9 +1,8 @@
-// Copied from the Lattice v2 kernel (christse/lattice, branch spec-v2, commit
-// d750eb8bd0), less its rules over logs. Edit it there, where its fuzzer and
-// scenarios run, and copy it again. The server lifts the pure functions; it does not run Kernel.
+// Copied from the reference kernel, less its rules over logs. Edit it there,
+// where its fuzzer and scenarios run, and copy it again. The server lifts the pure functions; it does not run Kernel.
 
-// Lattice v2: the server spec ("Lattice in the realm server") as an executable
-// kernel. A query-filled field is declared as data, `{ query, transform, lag }`.
+// The server spec for derived fields as an executable kernel.
+// A query-filled field is declared as data, `{ query, transform, lag }`.
 // Its value lives beside the index row, not in the card's file. Everything
 // starts when a write lands: the row is patched, a fact is recorded under a
 // generation, owners are matched by join key, and each field refreshes by its

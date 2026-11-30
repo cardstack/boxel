@@ -1,4 +1,4 @@
-// The generation of the commit that last marked a Lattice watch as due.
+// The generation of the commit that last marked an invalidation watch as due.
 //
 // A refresh notes it when it starts reading and clears the mark only if it
 // has not moved since, in the statement that stores the value. That is what

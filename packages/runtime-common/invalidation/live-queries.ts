@@ -5,7 +5,7 @@
 // parameters, and what is left, the shape, is hashed. The shape is one rule,
 // lowered by `rules.ts`, matched by `match.ts` and refreshed by `refresh.ts`.
 // Each set of values bound to the shape's parameters is a stand-in record: a
-// row of `lattice_live_queries` that owns one watch of that rule, as a card
+// row of `live_queries` that owns one watch of that rule, as a card
 // owns the watch of each of its derived fields, with the values as its fields.
 // The watch's value is the page of ids and the total count. However many tabs
 // hold one query, there is one watch; tabs whose queries differ only in a
@@ -376,7 +376,7 @@ export type ParameterType = 'string' | 'number' | 'boolean';
 // A query with its values lifted out: the shape, which is hashed and lowered
 // once, and the values bound to its parameters.
 export interface LiveQueryShape {
-  // Each parameter's name and type, as ContractDef declares `params`.
+  // Each parameter's name and type, as an operation declares `params`.
   params: Record<string, ParameterType>;
   // The rule's query, referring to each parameter by name.
   query: RuleQuery;
@@ -639,7 +639,7 @@ export async function recordLiveQuery(
 ): Promise<boolean> {
   let text = stableJSON(form.shape);
   let held = await run([
-    `SELECT query FROM lattice_live_queries
+    `SELECT query FROM live_queries
       WHERE realm_url =`,
     param(realmURL),
     `AND query_hash =`,
@@ -650,7 +650,7 @@ export async function recordLiveQuery(
     return false;
   }
   await run([
-    `INSERT INTO lattice_live_queries
+    `INSERT INTO live_queries
        (realm_url, owner_url, query_hash, query, params)
      VALUES (`,
     param(realmURL),
@@ -680,7 +680,7 @@ export async function heldShapes(
 ): Promise<HeldShape[]> {
   let rows = await run([
     `SELECT DISTINCT ON (query_hash) query_hash, query
-       FROM lattice_live_queries WHERE realm_url =`,
+       FROM live_queries WHERE realm_url =`,
     param(realmURL),
     `ORDER BY query_hash`,
   ] as Expression);
@@ -703,7 +703,7 @@ export async function renewHolder(
   leaseMs: number,
 ): Promise<void> {
   await run([
-    `INSERT INTO lattice_live_query_holders (owner_url, holder, expires_at)
+    `INSERT INTO live_query_holders (owner_url, holder, expires_at)
      VALUES (`,
     param(ownerUrl),
     `,`,
@@ -718,7 +718,7 @@ export async function renewHolder(
 // Whether a stand-in record is held.
 export async function isRecorded(run: Run, ownerUrl: string): Promise<boolean> {
   let rows = await run([
-    `SELECT 1 FROM lattice_live_queries WHERE owner_url =`,
+    `SELECT 1 FROM live_queries WHERE owner_url =`,
     param(ownerUrl),
   ] as Expression);
   return rows.length > 0;

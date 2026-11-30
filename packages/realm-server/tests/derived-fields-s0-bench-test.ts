@@ -35,16 +35,16 @@ import {
   setupDB,
 } from './helpers/index.ts';
 
-// Lattice S0: measurements, not assertions. Each test prints a table to stdout
+// Derived fields S0: measurements, not assertions. Each test prints a table to stdout
 // (lines prefixed `# S0`) and asserts only that it ran. Nothing here is product
 // code; the numbers decide the shape of the row patch (a small index commit)
 // and the refresh query.
 //
-// Off by default: a normal suite run skips the module. Set LATTICE_S0_BENCH=1
+// Off by default: a normal suite run skips the module. Set DERIVED_FIELD_S0_BENCH=1
 // to run it, against a private Postgres (see the module's commit message).
 
-const ENABLED = process.env.LATTICE_S0_BENCH === '1';
-const SIZES = (process.env.LATTICE_S0_SIZES ?? '1000,10000,50000')
+const ENABLED = process.env.DERIVED_FIELD_S0_BENCH === '1';
+const SIZES = (process.env.DERIVED_FIELD_S0_SIZES ?? '1000,10000,50000')
   .split(',')
   .map((s) => Number(s.trim()))
   .filter((n) => n > 0);
@@ -52,7 +52,7 @@ const COMMITS = 30;
 const QUERY_RUNS = 30;
 const ROWS_PER_KEY = 20;
 
-const realmURL = 'http://lattice-s0-bench/';
+const realmURL = 'http://derived-fields-s0-bench/';
 const stringRef = ref('@cardstack/base/card-api', 'StringField');
 const numberRef = ref('@cardstack/base/number', 'default');
 const orderRef = ref(`${realmURL}order`, 'Order');
@@ -359,7 +359,7 @@ function instanceEntry(
 
 module(basename(import.meta.filename), function (hooks) {
   if (!ENABLED) {
-    test('skipped (set LATTICE_S0_BENCH=1 to run the Lattice S0 benchmark)', function (assert) {
+    test('skipped (set DERIVED_FIELD_S0_BENCH=1 to run the derived-field S0 benchmark)', function (assert) {
       assert.ok(true);
     });
     return;

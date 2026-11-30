@@ -4,7 +4,7 @@
 // document, whether each such field is due a refresh, how it lags and why its
 // last refresh failed, as the field's `derived` annotation, so an app can
 // show "updating" without a second request. It comes from the card's watch rows, in one query, and a
-// card with none is answered as it would be without Lattice.
+// card with none is answered as it would be without derived fields.
 //
 // A field becoming due moves no index row, so the card's validator would not
 // move with it. The state is therefore folded into the ETag the read answers
