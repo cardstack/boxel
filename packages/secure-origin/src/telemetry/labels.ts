@@ -15,6 +15,7 @@ const REALM_SERVER_ENDPOINTS = [
   '_user-keys/:id/limits',
   '_key-shares',
   '_key-shares/:id/swap',
+  '_key-shares/:id/resume',
   '_key-shares/:id/usage',
   '_key-shares/:id/limits',
   '_key-write-tickets',

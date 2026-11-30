@@ -2438,6 +2438,7 @@ module('Acceptance | automation view', function (hooks) {
             forViewer: true,
             run: null,
             operation: null,
+            shareId: null,
             credential: null,
             ...attributes,
           };
@@ -2561,6 +2562,75 @@ module('Acceptance | automation view', function (hooks) {
             'for the automation itself, which approving ends the wait',
           );
           assert.strictEqual(fragment.get('operation'), null);
+        });
+
+        test('a suspended share notice opens the secure window’s swap page on the share it names', async function (assert) {
+          let windowOpen = stubWindowOpen(windowMock);
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              state: 'waiting-for-key-approval',
+              notice: notice({
+                reason: 'share-suspended',
+                audience: 'direct-writers',
+                run: {
+                  runId: 'refused',
+                  reason: 'share-suspended',
+                  message: 'The declared operation "fetch" was refused',
+                  finishedAt: '2030-01-01T08:31:00.000Z',
+                },
+                operation: {
+                  name: 'fetch',
+                  module: `${testRealmURL}weather`,
+                  typeName: 'Weather',
+                },
+                shareId: 'share-1',
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice-action="swap-key"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice-action="swap-key"]')
+            .hasText('Replace the key');
+          await click('[data-test-automation-notice-action="swap-key"]');
+          assert.strictEqual(
+            windowOpen.calls.length,
+            1,
+            'the secure window opens',
+          );
+          let opened = new URL(windowOpen.calls[0].url);
+          assert.true(
+            opened.pathname.endsWith('/swap-key'),
+            'on the swap page',
+          );
+          let fragment = new URLSearchParams(opened.hash.slice(1));
+          assert.strictEqual(fragment.get('share'), 'share-1', 'for the share');
+          assert.strictEqual(fragment.get('realm'), testRealmURL);
+        });
+
+        test('a suspended share notice that names no share offers no fix', async function (assert) {
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              state: 'waiting-for-key-approval',
+              notice: notice({
+                reason: 'share-suspended',
+                audience: 'direct-writers',
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice="share-suspended"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice-action]')
+            .doesNotExist('no share to open the swap page on');
         });
 
         test('a notice for someone else shows no notice', async function (assert) {
@@ -4093,7 +4163,7 @@ module('Acceptance | automation view', function (hooks) {
         assert
           .dom('[data-test-automation-switch-on-key-detail]')
           .hasText(
-            '@testuser:localhost resumes the share Team GitHub before anyone approves the call.',
+            'A realm administrator resumes the shared key Team GitHub, or replaces the shared key with another key, before anyone approves the call.',
           );
         assert
           .dom('[data-test-automation-switch-on-payer-approves]')
