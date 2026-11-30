@@ -35,7 +35,9 @@ import { modifier } from 'ember-modifier';
  * `revealIn` names the element's own scrolling list (a menu panel) by a
  * selector. Focus then scrolls nothing, and only that list scrolls, by the
  * least amount that shows the element. A plain focus() scrolls every
- * scrollable ancestor it can, which moves the page under a floating panel. */
+ * scrollable ancestor it can, which moves the page under a floating panel.
+ * An element that already has focus is left alone, as focus() leaves it, so
+ * a redraw doesn't pull a scrolled list back to it. */
 export const focusWhen = modifier(
   (el: HTMLElement, [should]: [boolean], { revealIn }: { revealIn?: string }) => {
     if (!should) {
@@ -43,6 +45,9 @@ export const focusWhen = modifier(
     }
     if (!revealIn) {
       el.focus();
+      return;
+    }
+    if (el.matches(':focus')) {
       return;
     }
     el.focus({ preventScroll: true });

@@ -338,8 +338,10 @@ const MenuInShortScroller: TemplateOnlyComponent<{ Args: { items: MenuEntry[] } 
 /** Opens a menu whose panel scrolls its own rows. The panel's stylesheet caps
  * its height, and this harness applies no component styles, so the cap is set
  * here, along with any transform the panel is caught under. */
-async function openScrollingPanel(transform = ''): Promise<HTMLElement> {
-  let state = new MenuState();
+async function openScrollingPanel(
+  state: MenuState,
+  transform = '',
+): Promise<HTMLElement> {
   await render(
     <template>
       <Menu @items={{state.items}}>
@@ -639,7 +641,7 @@ module('Pretui | menu | render', function (hooks) {
   });
 
   test('a long menu keeps the focused row in view inside its own list', async function (assert) {
-    let panel = await openScrollingPanel();
+    let panel = await openScrollingPanel(new MenuState());
     await triggerKeyEvent(panel, 'keydown', 'End');
     assert.true(panel.scrollTop > 0, 'the list scrolled');
     assert.true(shows(panel, byLabel('Delete')), 'the focused row is in view');
@@ -648,9 +650,23 @@ module('Pretui | menu | render', function (hooks) {
   test('a scaled menu scrolls its list far enough to show the focused row', async function (assert) {
     // A panel scales in as it opens, so its rows measure smaller than the
     // distance its list has to scroll.
-    let panel = await openScrollingPanel('scale(0.5)');
+    let panel = await openScrollingPanel(new MenuState(), 'scale(0.5)');
     await triggerKeyEvent(panel, 'keydown', 'End');
     assert.true(shows(panel, byLabel('Delete')), 'the focused row is in view');
+  });
+
+  test('redrawing the rows leaves a scrolled list where it is', async function (assert) {
+    let state = new MenuState();
+    let panel = await openScrollingPanel(state);
+    await triggerKeyEvent(panel, 'keydown', 'End');
+    let row = byLabel('Delete');
+    panel.scrollTop = 0;
+    // New items redraw the rows, which runs the focused row's modifier again
+    // while it still has focus.
+    state.bold = true;
+    await settled();
+    assert.strictEqual(document.activeElement, row, 'the row kept focus');
+    assert.strictEqual(panel.scrollTop, 0, 'the list stayed where it was scrolled');
   });
 });
 
