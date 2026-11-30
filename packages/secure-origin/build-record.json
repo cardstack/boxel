@@ -669,12 +669,12 @@
       ]
     },
     "session.js": {
-      "bytes": 6834,
+      "bytes": 7355,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/session.js",
-          "size": 10769
+          "size": 11683
         }
       ]
     },
@@ -2115,7 +2115,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 651849,
+      "bytes": 652271,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2788,7 +2788,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/keys-window.gts",
-          "size": 5905
+          "size": 6176
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3018,7 +3018,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/telemetry.ts",
-          "size": 680
+          "size": 926
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3033,7 +3033,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/telemetry/instrument.ts",
-          "size": 13644
+          "size": 13769
         },
         {
           "package": "@cardstack/secure-origin",
