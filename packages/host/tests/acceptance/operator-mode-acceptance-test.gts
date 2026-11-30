@@ -1858,7 +1858,10 @@ module('Acceptance | operator mode tests', function (hooks) {
         stacks: [[{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }]],
       });
       if (deviceId) {
-        getService('matrix-service').client.getDeviceId = () => deviceId;
+        let matrixService = getService('matrix-service') as unknown as {
+          client: { getDeviceId(): string | null };
+        };
+        matrixService.client.getDeviceId = () => deviceId;
       }
       await click('[data-test-profile-icon-button]');
       let signedOut = click('[data-test-signout-button]');
