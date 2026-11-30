@@ -208,7 +208,7 @@ export function setupMockMatrix(
     for (let entry of getTestRealmRegistry().values()) {
       try {
         await entry.realm.incrementalIndexing();
-        await entry.realm.latticeSettled();
+        await entry.realm.derivedFieldsSettled();
       } catch {
         // Indexing errors are surfaced via error_doc in the worker; the
         // drain itself swallows them so a single in-flight failure can't

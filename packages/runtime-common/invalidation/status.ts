@@ -2,7 +2,7 @@
 // for the whole realm. A card's own read says how its fields stand, in its
 // document's `meta.annotations`.
 
-import type { LatticeStatus } from '../derived-fields/refresh.ts';
+import type { DerivedFieldsStatus } from '../derived-fields/refresh.ts';
 import type { RefusedRule, DerivedFieldRule, UnresolvedType } from './rules.ts';
 import type { FieldStatus } from './watches.ts';
 
@@ -56,7 +56,7 @@ export function cardFieldStatus(
 
 export function realmStatusDocument(
   realmURL: string,
-  status: LatticeStatus,
+  status: DerivedFieldsStatus,
   refused: RefusedRule[],
   // The card types whose definitions could not be had, so whose rules are
   // not known.
@@ -68,7 +68,7 @@ export function realmStatusDocument(
 ) {
   return {
     data: {
-      type: 'lattice-status',
+      type: 'derived-field-status',
       id: realmURL,
       attributes: { ...status, degraded, refused, unresolved },
     },

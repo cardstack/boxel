@@ -150,10 +150,11 @@ module(basename(import.meta.filename), function (hooks) {
   let listType = `${realmURL}cards/List`;
   let values = async () =>
     Object.fromEntries((await kept(stack)).map((w) => [w.owner_url, w.value]));
-  let settle = () => bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+  let settle = () =>
+    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
 
   hooks.before(async function () {
-    await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
   });
   hooks.after(function () {
     hidden.length = 0;
@@ -177,7 +178,7 @@ module(basename(import.meta.filename), function (hooks) {
     // The lookup has nothing for the owner type, and the realm's Lattice
     // starts again with nothing in memory, as after its process was stopped.
     hidden.push('List');
-    stack.realm.stopLattice();
+    stack.realm.stopDerivedFields();
 
     let now = await status(stack);
     assert.true(now.degraded, 'the status says the rules are not all known');
@@ -240,7 +241,7 @@ module(basename(import.meta.filename), function (hooks) {
   test('a status that says the rules are all known again is answered only once the catch-up it calls for is counted as outstanding', async function (assert) {
     // Degraded again, with a write made meanwhile, as in the tests above.
     hidden.push('List');
-    stack.realm.stopLattice();
+    stack.realm.stopDerivedFields();
     assert.true((await status(stack)).degraded);
     await save(
       stack,

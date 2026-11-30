@@ -31,7 +31,7 @@ export async function refreshedWithin(
   let done = refresh().then(
     () => ({ behind: false }),
     (error: unknown) => {
-      logError('Lattice could not refresh a card for a read', error);
+      logError('Derived fields could not refresh a card for a read', error);
       return { behind: true };
     },
   );

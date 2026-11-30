@@ -171,7 +171,7 @@ export interface RefreshCounters {
   byItems: number;
 }
 
-export interface LatticeStatus {
+export interface DerivedFieldsStatus {
   watches: number;
   pending: number;
   errored: number;
@@ -343,7 +343,7 @@ export class Refresher {
       ]),
     );
     this.#host.logError(
-      `Lattice could not mark the fields that read ${[...urls].join(', ')} in ${this.#host.realmURL}; they are matched again at its next step`,
+      `Derived fields could not mark the fields that read ${[...urls].join(', ')} in ${this.#host.realmURL}; they are matched again at its next step`,
       error,
     );
     this.#owedLater();
@@ -369,7 +369,7 @@ export class Refresher {
           rules = await this.#rules();
         } catch (error) {
           this.#host.logError(
-            `Lattice could not read the rules of ${this.#host.realmURL} to match again the changes it owes`,
+            `Derived fields could not read the rules of ${this.#host.realmURL} to match again the changes it owes`,
             error,
           );
           this.#owedLater();
@@ -380,7 +380,7 @@ export class Refresher {
         }
       }).catch((error: unknown) =>
         this.#host.logError(
-          `Lattice could not match again the changes it owes in ${this.#host.realmURL}`,
+          `Derived fields could not match again the changes it owes in ${this.#host.realmURL}`,
           error,
         ),
       );
@@ -446,7 +446,7 @@ export class Refresher {
       .call(this.#host, [...rules.keys()])
       .catch((error: unknown) =>
         this.#host.logError(
-          `Lattice could not hand over the values of fields no longer derived in ${this.#host.realmURL}`,
+          `Derived fields could not hand over the values of fields no longer derived in ${this.#host.realmURL}`,
           error,
         ),
       );
@@ -480,7 +480,7 @@ export class Refresher {
       this.newDay()
         .catch((error: unknown) =>
           this.#host.logError(
-            `Lattice could not refresh the fields that read today's date in ${this.#host.realmURL}`,
+            `Derived fields could not refresh the fields that read today's date in ${this.#host.realmURL}`,
             error,
           ),
         )
@@ -953,7 +953,7 @@ export class Refresher {
     });
   }
 
-  async status(): Promise<LatticeStatus> {
+  async status(): Promise<DerivedFieldsStatus> {
     let rules = await watchStatus(this.#host.run, this.#host.realmURL);
     let total = { watches: 0, pending: 0, errored: 0, behind: 0 };
     for (let status of rules.values()) {
@@ -1153,7 +1153,7 @@ export class Refresher {
         .announceDue([...waiting])
         .catch((error) =>
           this.#host.logError(
-            `Lattice could not announce the fields newly due in ${realmURL}`,
+            `Derived fields could not announce the fields newly due in ${realmURL}`,
             error,
           ),
         );
@@ -1258,7 +1258,7 @@ export class Refresher {
         }
       }).catch((error: unknown) =>
         this.#host.logError(
-          `Lattice could not refresh ${ruleId} in ${this.#host.realmURL} when its period passed`,
+          `Derived fields could not refresh ${ruleId} in ${this.#host.realmURL} when its period passed`,
           error,
         ),
       );
@@ -1385,7 +1385,7 @@ export class Refresher {
           announceStored.call(this.#host, commits);
         } catch (error) {
           this.#host.logError(
-            `Lattice could not announce the fields it refreshed in ${this.#host.realmURL}`,
+            `Derived fields could not announce the fields it refreshed in ${this.#host.realmURL}`,
             error,
           );
         }
@@ -1626,7 +1626,7 @@ export class Refresher {
           await this.#host.announceDue([...quiet]);
         } catch (error) {
           this.#host.logError(
-            `Lattice could not announce the fields it settled in ${realmURL}`,
+            `Derived fields could not announce the fields it settled in ${realmURL}`,
             error,
           );
         }

@@ -15,7 +15,7 @@ spelling that says "lattice":
   (`derivedRefused`) and reported as `derived-field-refused`. An entry's
   transform is held to §1.1 as a `rollupVia`'s is, so an entry with a plain
   string transform is refused as `transform-not-bxl-tagged`.
-- `packages/runtime-common/invalidation/flag.ts` (`latticeEnabled`) and
+- `packages/runtime-common/invalidation/flag.ts` (`derivedFieldsEnabled`) and
   `packages/runtime-common/invalidation/watches.ts` (`realmFillsValues`):
   `config.lattice`.
 - `packages/runtime-common/invalidation/read.ts` (`asksForFresh`): the request

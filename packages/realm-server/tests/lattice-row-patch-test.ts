@@ -174,7 +174,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       'Thing 2',
     );
 
-    let later = await stack.realm.lattice.onWrite(second);
+    let later = await stack.realm.derivedFields.onWrite(second);
     assert.strictEqual(later.cards[0].row, 'patched');
     assert.strictEqual(
       (await row(stack, 'Thing/2')).search_doc.title,
@@ -182,7 +182,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     );
 
     let generation = await realmGeneration(stack);
-    let earlier = await stack.realm.lattice.onWrite(first);
+    let earlier = await stack.realm.derivedFields.onWrite(first);
     assert.strictEqual(earlier.cards[0].row, 'superseded');
     assert.false(earlier.committed);
     assert.deepEqual(
@@ -216,7 +216,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(indexed.search_doc.title, 'By the pass');
     let generation = await realmGeneration(stack);
 
-    let outcome = await stack.realm.lattice.onWrite(write);
+    let outcome = await stack.realm.derivedFields.onWrite(write);
     assert.false(outcome.committed);
     assert.strictEqual(outcome.cards[0].row, 'unchanged');
     assert.deepEqual(outcome.cards[0].oldValues, { title: 'By the pass' });
@@ -263,7 +263,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       { attributes: { title: 'In full' } },
       { headers },
     );
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
     let full = get('Thing/6');
     assert.false(await held(full, 2_000), 'a patched write holds no read');
     assert.strictEqual((await full).title, 'In full');
@@ -276,7 +276,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       { attributes: { due: '2027-03-03', title: 'With a date' } },
       { headers },
     );
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
     let reading = get('Thing/6');
     assert.true(await held(reading, 750), 'the read is held for the pass');
     // Another card is not: the pass brings nothing a read of it shows.
@@ -356,7 +356,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       { attributes: { title: 'Date taken away', due: null } },
       { headers },
     );
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
     let emptied = get('Thing/19');
     assert.true(await held(emptied, 750), 'the read is held for the pass');
     await open(stack);
@@ -495,7 +495,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       }
       await new Promise((r) => setTimeout(r, 5));
     }
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
     let seenBefore = titles().length;
 
     let [outcome] = await outcomesOf(stack, () =>
@@ -1011,7 +1011,7 @@ module(
       (await row(stack, `PlayerSeason/${player}`)).search_doc.games;
 
     test('a changed list of compounds is in the row before the pass, what is keyed by a value inside it is refreshed before the pass, and the pass leaves the row as the patch wrote it', async function (assert) {
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       assert.deepEqual(
         [await games('p1'), await games('p2'), await games('p3')],
         [2, 1, 0],
@@ -1053,7 +1053,7 @@ module(
     });
 
     test('a list emptied is null in the search doc and an empty list in the card resource, and nothing keyed by it finds the card', async function (assert) {
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       shut(stack);
       let [outcome] = await outcomesOf(stack, () =>
         save(stack, 'Game/2', { attributes: { lines: [] } }, { type: 'Game' }),
@@ -1129,7 +1129,7 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
     let generation = await realmGeneration(stack);
     shut(stack);
     await save(stack, 'Thing/1', { attributes: { title: 'Unpatched' } });
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
     assert.strictEqual(stack.patchCalls.length, 0, 'patchRows was not called');
     assert.strictEqual(
       (await row(stack, 'Thing/1')).search_doc.title,

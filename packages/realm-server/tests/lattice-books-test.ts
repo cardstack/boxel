@@ -171,7 +171,7 @@ async function settle(stack: Stack): Promise<void> {
     Promise.resolve(stack.realm.incrementalIndexing()),
     'indexing to settle',
   );
-  await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+  await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
 }
 
 // Creates an entry with a field that is no plain one, as a card a browser
@@ -270,7 +270,7 @@ module(
         undefined,
         'a quarter that reads no due statement is not behind',
       );
-      let status = await await stack.realm.lattice.status();
+      let status = await await stack.realm.derivedFields.status();
       assert.deepEqual(
         [status.pending, status.behind],
         [1, 2],
@@ -329,7 +329,7 @@ module(
         [115, false, undefined],
         'nor is the quarter beneath it',
       );
-      status = await stack.realm.lattice.status();
+      status = await stack.realm.derivedFields.status();
       assert.deepEqual([status.pending, status.behind], [0, 0]);
     });
 
@@ -365,7 +365,7 @@ module(
         `# LATTICE create answer to owner GET with the new value, pass held: median ${median(times).toFixed(1)}ms over ${times.length} creates (min ${Math.min(...times).toFixed(1)}, max ${Math.max(...times).toFixed(1)})`,
       );
       let id = await create(stack, 'cash-apr', 1, headers);
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       let own = read(stack, id, headers);
       let waited = await Promise.race([
         own.then(() => false),
@@ -508,7 +508,7 @@ module(
       shut(stack);
       stack.events.length = 0;
       let id = await create(stack, 'cash-apr', 2);
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       assert.strictEqual(stack.hold.visits, visits, 'no visit has run');
       let [created] = announced(id);
       assert.ok(created, 'the new card is named in an event');
@@ -533,7 +533,7 @@ module(
         'the DELETE to answer',
       );
       assert.strictEqual(response?.status, 204);
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       let [removed] = announced(id);
       assert.ok(removed, 'the removed card is named in an event');
       assert.true(
@@ -608,7 +608,7 @@ module(
         })),
       );
       assert.strictEqual(added.status, 201);
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       assert.strictEqual(stack.hold.visits, visits, 'no visit has run');
       assert.strictEqual(atCommit().length, 1, 'the adds are announced once');
       assert.strictEqual(
@@ -642,7 +642,7 @@ module(
         })),
         'each removal is reported',
       );
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       assert.strictEqual(stack.hold.visits, visits, 'no visit has run');
       assert.strictEqual(
         atCommit().length,

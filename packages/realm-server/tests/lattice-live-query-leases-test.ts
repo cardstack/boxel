@@ -93,7 +93,7 @@ module(basename(import.meta.filename), function () {
 
     async function settle() {
       await open(stack);
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
     }
 
     test('a holder registers a query and is given its hash; a second holder of it is given the same', async function (assert) {
@@ -132,9 +132,9 @@ module(basename(import.meta.filename), function () {
 
     test("the query's watch goes when its last holder's lease lapses, and not before", async function (assert) {
       await settle();
-      let lattice = stack.realm.lattice;
-      let leaseMs = lattice.liveQueryLeaseMs;
-      lattice.liveQueryLeaseMs = 300;
+      let derivedFields = stack.realm.derivedFields;
+      let leaseMs = derivedFields.liveQueryLeaseMs;
+      derivedFields.liveQueryLeaseMs = 300;
       try {
         let query = inList(REALM_URL, 'list-1');
         let a = await ask(stack, { query, holder: 'tab-a' });
@@ -155,11 +155,11 @@ module(basename(import.meta.filename), function () {
         let renewed = await ask(stack, { hash: a.json.hash, holder: 'tab-a' });
         assert.strictEqual(renewed.json.hash, a.json.hash);
         await new Promise((resolve) => setTimeout(resolve, 200));
-        await lattice.releaseLapsed();
+        await derivedFields.releaseLapsed();
         assert.true(await watched(), 'one holder still holds it');
 
         await new Promise((resolve) => setTimeout(resolve, 400));
-        await lattice.releaseLapsed();
+        await derivedFields.releaseLapsed();
         await settle();
         assert.false(await watched(), 'its watch went with its last holder');
         let again = await ask(stack, { hash: a.json.hash, holder: 'tab-a' });
@@ -169,7 +169,7 @@ module(basename(import.meta.filename), function () {
           'a renewal after the lapse is told to register again',
         );
       } finally {
-        lattice.liveQueryLeaseMs = leaseMs;
+        derivedFields.liveQueryLeaseMs = leaseMs;
       }
     });
   });

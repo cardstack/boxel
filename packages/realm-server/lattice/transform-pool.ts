@@ -86,7 +86,8 @@ export class TransformPool {
   ended = 0;
 
   constructor(
-    size = Number(process.env.LATTICE_TRANSFORM_THREADS) || defaultThreads(),
+    size = Number(process.env.DERIVED_FIELD_TRANSFORM_THREADS) ||
+      defaultThreads(),
   ) {
     this.#size = Math.max(1, Math.floor(size));
   }

@@ -1052,16 +1052,18 @@ async function withTimeout<T>(work: Promise<T>, what: string): Promise<T> {
 // transform, page size 0), every row that matches a filter for a transform,
 // every row of the type, and a sorted page. Rows are seeded at two widths:
 // about 0.3 KB of notes, the size of the demo apps' cards, and about 1.5 KB.
-// Off by default; LATTICE_KEYLESS_BENCH=1 runs it.
+// Off by default; DERIVED_FIELD_KEYLESS_BENCH=1 runs it.
 module(`${basename(import.meta.filename)} keyless`, function (hooks) {
-  const KEYLESS = process.env.LATTICE_KEYLESS_BENCH === '1';
+  const KEYLESS = process.env.DERIVED_FIELD_KEYLESS_BENCH === '1';
   if (!KEYLESS) {
-    test('skipped (set LATTICE_KEYLESS_BENCH=1 to run the keyless refresh measurement)', function (assert) {
+    test('skipped (set DERIVED_FIELD_KEYLESS_BENCH=1 to run the keyless refresh measurement)', function (assert) {
       assert.ok(true);
     });
     return;
   }
-  const sizes = (process.env.LATTICE_KEYLESS_SIZES ?? '100,500,2000,5000,10000')
+  const sizes = (
+    process.env.DERIVED_FIELD_KEYLESS_SIZES ?? '100,500,2000,5000,10000'
+  )
     .split(',')
     .map((s) => Number(s.trim()))
     .filter((n) => n > 0);

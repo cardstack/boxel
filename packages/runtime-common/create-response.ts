@@ -76,7 +76,7 @@ export function createResponse({
       // OAuth refusal's challenge (RFC 6750 §3), which names the resource's
       // metadata and the scopes a client should ask for.
       'Access-Control-Expose-Headers':
-        'X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate,X-Boxel-Lattice-Behind,X-Boxel-Derived-Write',
+        'X-Boxel-Realm-Url,X-Boxel-Realm-Public-Readable,X-Boxel-Realm-Archived,X-Boxel-Canonical-Path,X-Boxel-Not-Ready,Authorization,Cache-Control,ETag,Retry-After,Content-Range,Accept-Ranges,Content-Length,Content-Disposition,WWW-Authenticate,X-Boxel-Derived-Behind,X-Boxel-Derived-Write',
     },
   });
 }

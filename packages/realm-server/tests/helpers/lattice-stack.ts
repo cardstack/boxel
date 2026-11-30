@@ -17,8 +17,8 @@ import {
 import type { PgAdapter } from '@cardstack/postgres';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import {
-  Lattice,
-  type LatticeHost,
+  DerivedFields,
+  type DerivedFieldsHost,
   type WriteOutcome,
   type WrittenCard,
 } from '@cardstack/runtime-common/invalidation/write';
@@ -434,7 +434,7 @@ export interface Stack {
 export function setupStack(
   hooks: NestedHooks,
   realmURL: string,
-  lattice: boolean,
+  derivedFields: boolean,
   world?: World,
 ): Stack {
   let stack = {
@@ -483,7 +483,7 @@ export function setupStack(
         fileSystem: {
           'realm.json': realmConfigCardJSON({
             name: 'Lattice row patch',
-            config: lattice ? { derivedFields: true } : {},
+            config: derivedFields ? { derivedFields: true } : {},
           }),
           ...(world
             ? {
@@ -509,15 +509,15 @@ export function setupStack(
       created.adapter.broadcastRealmEvent = async (event) => {
         stack.events.push(event);
       };
-      if (lattice && world?.transforms) {
-        stack.realm.lattice.transforms = world.transforms;
+      if (derivedFields && world?.transforms) {
+        stack.realm.derivedFields.transforms = world.transforms;
       }
       await bounded(stack.realm.start(), 'the realm to start');
     },
     after: async () => {
       // A period that has not passed would otherwise fire into a database
       // that is gone.
-      stack.realm?.stopLattice();
+      stack.realm?.stopDerivedFields();
       IndexWriter.prototype.patchRows = original;
     },
   });
@@ -531,12 +531,12 @@ export function setupStack(
 // server process serving the same realm would hold: its own refresher, its
 // own queue and timers, the same tables. `search` stands in for its search
 // when a test wants to hold one.
-export type Search = NonNullable<LatticeHost['search']>;
+export type Search = NonNullable<DerivedFieldsHost['search']>;
 
 export function replica(
   stack: Stack,
   opts: { search?: (query: Query, real: Search) => ReturnType<Search> } = {},
-): Lattice {
+): DerivedFields {
   let { realm, dbAdapter, virtualNetwork, definitionLookup } = stack;
   let real: Search = async (query) => {
     let { cards, meta } = await new IndexQueryEngine(
@@ -546,7 +546,7 @@ export function replica(
     ).searchCards(new URL(stack.realmURL), query);
     return { cards, total: meta.page.total };
   };
-  let lattice = new Lattice({
+  let derivedFields = new DerivedFields({
     realmURL: stack.realmURL,
     lookupDefinition: (ref) =>
       definitionLookup.lookupDefinition(ref as ResolvedCodeRef),
@@ -564,21 +564,21 @@ export function replica(
         patchOpts,
       ),
     run: runOn(dbAdapter),
-    rules: async () => (await realm.latticeRules())?.rules,
+    rules: async () => (await realm.derivedFieldRules())?.rules,
     search: (query) => (opts.search ? opts.search(query, real) : real(query)),
     indexing: () => realm.incrementalIndexing(),
     broadcast: async () => {},
     announce: () => {},
     logError: (message, error) => console.error(message, error),
   });
-  lattice.transforms = realm.lattice.transforms;
-  return lattice;
+  derivedFields.transforms = realm.derivedFields.transforms;
+  return derivedFields;
 }
 
 // Hands each write the realm makes to the Lattice `choose` answers with, in
 // place of the realm's own, until the returned function is called.
-export function route(stack: Stack, choose: () => Lattice): () => void {
-  let own = stack.realm.lattice;
+export function route(stack: Stack, choose: () => DerivedFields): () => void {
+  let own = stack.realm.derivedFields;
   let start = own.start;
   own.start = (cards, write, indexed, patched) => {
     let target = choose();
@@ -610,7 +610,7 @@ export async function open(stack: Stack): Promise<void> {
     Promise.resolve(stack.realm.incrementalIndexing()),
     'indexing to settle',
   );
-  await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+  await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
 }
 
 export async function save(
@@ -736,12 +736,12 @@ export async function outcomesOf(
   work: () => Promise<void>,
 ): Promise<WriteOutcome[]> {
   let seen: WriteOutcome[] = [];
-  stack.realm.lattice.observer = (outcome) => seen.push(outcome);
+  stack.realm.derivedFields.observer = (outcome) => seen.push(outcome);
   try {
     await work();
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   } finally {
-    stack.realm.lattice.observer = undefined;
+    stack.realm.derivedFields.observer = undefined;
   }
   return seen;
 }
@@ -753,17 +753,17 @@ export async function withheld(
   stack: Stack,
   work: () => Promise<void>,
 ): Promise<WrittenCard[][]> {
-  let lattice = stack.realm.lattice;
-  let start = lattice.start;
+  let derivedFields = stack.realm.derivedFields;
+  let start = derivedFields.start;
   let writes: WrittenCard[][] = [];
-  lattice.start = (cards) => {
+  derivedFields.start = (cards) => {
     writes.push(cards);
     return Promise.resolve(undefined);
   };
   try {
     await work();
   } finally {
-    lattice.start = start;
+    derivedFields.start = start;
   }
   return writes;
 }

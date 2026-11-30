@@ -414,7 +414,7 @@ export class RuleRegistry {
           },
           (error: unknown) => {
             this.#args.logError?.(
-              `Lattice could not read the rules of ${realm} again`,
+              `Derived fields could not read the rules of ${realm} again`,
               error,
             );
             // A look that failed outright scheduled nothing, and this does
@@ -473,7 +473,7 @@ export class RuleRegistry {
     // rules put back, and the realm told when its rules are all known again.
     // A caller handed the rules any sooner could see a realm whose rules are
     // all known while the catch-up that calls for has not begun, so nothing
-    // it waits for (`latticeSettled()`, a fresh read) counts that catch-up.
+    // it waits for (`derivedFieldsSettled()`, a fresh read) counts that catch-up.
     let holding: HeldLook = {
       generation,
       types: '',
@@ -528,7 +528,7 @@ export class RuleRegistry {
       // The rules still run; only a later process could not find the
       // last good ones.
       this.#args.logError?.(
-        `Lattice could not keep the rules of ${realmURL} in the database`,
+        `Derived fields could not keep the rules of ${realmURL} in the database`,
         error,
       );
     }

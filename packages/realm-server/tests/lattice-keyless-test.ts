@@ -173,10 +173,11 @@ module(basename(import.meta.filename), function (hooks) {
   let searches = 0;
   let status = (id: string, value: string) =>
     save(stack, id, { attributes: { status: value } }, { type: 'Person' });
-  let settle = () => bounded(stack.realm.latticeSettled(), 'Lattice to settle');
-  let refresher = () => stack.realm.lattice.refresher!;
+  let settle = () =>
+    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
+  let refresher = () => stack.realm.derivedFields.refresher!;
   let lagShown = async () =>
-    (await stack.realm.lattice.fieldStates(desk))?.inTheBuilding?.lag;
+    (await stack.realm.derivedFields.fieldStates(desk))?.inTheBuilding?.lag;
   // Settled, nothing due and no period waiting.
   let quiet = () =>
     until('the desk to be current', async () => {
@@ -190,7 +191,7 @@ module(basename(import.meta.filename), function (hooks) {
         searches++;
       }
     };
-    await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
   });
   hooks.beforeEach(async function () {
     refresher().typeSizes.smallTypeRows = 2000;

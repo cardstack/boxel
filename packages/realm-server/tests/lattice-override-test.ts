@@ -161,13 +161,14 @@ module(basename(import.meta.filename), function (hooks) {
   let realmURL = 'http://127.0.0.1:4463/override/';
   let stack = setupStack(hooks, realmURL, true, world(realmURL));
   hooks.before(async function () {
-    await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
   });
   hooks.after(async function () {
     await removeTransformPool();
   });
 
-  let settle = () => bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+  let settle = () =>
+    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   let list = (id: string, attributes: Record<string, unknown>) =>
     save(
       stack,
@@ -304,7 +305,7 @@ module(basename(import.meta.filename), function (hooks) {
       lag: 'immediate',
     });
     await bounded(
-      stack.realm.lattice.readFresh(`${realmURL}List/b.json`),
+      stack.realm.derivedFields.readFresh(`${realmURL}List/b.json`),
       'the fresh read',
     );
     let after = await read(stack, 'List/b');

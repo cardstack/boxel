@@ -81,15 +81,15 @@ async function createTogether(stack: Stack, round: number): Promise<number[]> {
   }
 }
 
-for (let lattice of [false, true]) {
+for (let derivedFields of [false, true]) {
   module(
-    `${basename(import.meta.filename)} with Lattice ${lattice ? 'on' : 'off'}`,
+    `${basename(import.meta.filename)} with Lattice ${derivedFields ? 'on' : 'off'}`,
     function (hooks) {
       smallPool(hooks);
       let stack = setupStack(
         hooks,
-        `http://127.0.0.1:4461/pool-${lattice ? 'on' : 'off'}/`,
-        lattice,
+        `http://127.0.0.1:4461/pool-${derivedFields ? 'on' : 'off'}/`,
+        derivedFields,
       );
 
       test(`${WRITERS} simultaneous creates against a pool of ${POOL} all answer, round after round`, async function (assert) {

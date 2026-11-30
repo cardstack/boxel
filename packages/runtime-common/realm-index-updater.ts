@@ -83,11 +83,11 @@ export interface IncrementalIndexOptions {
   // True when the write behind this pass handed its cards to Lattice itself,
   // so the landing is not reported as one Lattice has yet to hear of. See
   // `RealmIndexUpdater.onPassLanded`.
-  latticeHandled?: boolean;
+  derivedHandled?: boolean;
   // For such a pass: resolves once Lattice has patched the write's cards into
   // their index rows, true when every row holds what the write stored. A card
   // read does not wait for a pass that says true. See `invalidation/read-gate.ts`.
-  latticeRowsRight?: Promise<boolean>;
+  derivedRowsRight?: Promise<boolean>;
   clientRequestId?: string | null;
   // Recorded on this caller's entry in the job so whichever caller announces
   // a shared pass can say what each writer authored. See CoalescedCaller.
@@ -152,8 +152,8 @@ type IncrementalPass = PendingPass & {
   jobType: 'incremental-index';
   initiatedBy?: string;
   affectsStaging?: boolean;
-  // See `IncrementalIndexOptions.latticeRowsRight`.
-  latticeRowsRight?: Promise<boolean>;
+  // See `IncrementalIndexOptions.derivedRowsRight`.
+  derivedRowsRight?: Promise<boolean>;
   // The files the pass was asked to index.
   urls: string[];
 };
@@ -434,10 +434,10 @@ export class RealmIndexUpdater {
       .filter(
         ([, { initiatedBy }]) => user === undefined || initiatedBy === user,
       )
-      .map(([deferred, { latticeRowsRight, urls }]) => ({
+      .map(([deferred, { derivedRowsRight, urls }]) => ({
         landed: deferred.promise,
         urls,
-        ...(latticeRowsRight ? { rowsRight: latticeRowsRight } : {}),
+        ...(derivedRowsRight ? { rowsRight: derivedRowsRight } : {}),
       }));
   }
 
@@ -655,8 +655,8 @@ export class RealmIndexUpdater {
       firstFile: changes[0]?.url.href,
       urls: changes.map(({ url }) => url.href),
       initiatedBy: opts?.initiatedBy ?? undefined,
-      ...(opts?.latticeHandled && opts.latticeRowsRight
-        ? { latticeRowsRight: opts.latticeRowsRight }
+      ...(opts?.derivedHandled && opts.derivedRowsRight
+        ? { derivedRowsRight: opts.derivedRowsRight }
         : {}),
       // A removal counts the same as a write: a module that is gone changes
       // what resolves just as surely as one whose bytes moved.
@@ -748,7 +748,7 @@ export class RealmIndexUpdater {
         // write's patch may already have replaced with newer ones, so it is
         // told of even when its own write handed its cards to Lattice.
         let followUpJobId = phaseTimings?.followUpJobId;
-        if (!opts?.latticeHandled || followUpJobId !== undefined) {
+        if (!opts?.derivedHandled || followUpJobId !== undefined) {
           this.onPassLanded?.({
             kind: 'incremental',
             urls: invalidations,
@@ -844,8 +844,8 @@ export class RealmIndexUpdater {
       | 'readsOwnWrite'
       | 'modulesWithoutSchemaChange'
       | 'runIndexing'
-      | 'latticeHandled'
-      | 'latticeRowsRight'
+      | 'derivedHandled'
+      | 'derivedRowsRight'
     >,
   ): Promise<void> {
     let { settled } = await this.enqueueChanges(changes, opts);

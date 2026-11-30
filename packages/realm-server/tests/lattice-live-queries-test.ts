@@ -96,7 +96,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function settle() {
     await open(stack);
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   }
 
   async function watchRows(): Promise<
@@ -180,9 +180,15 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a held query is a rule whose stand-in record holds the page the search gives, one watch however often it is held', async function (assert) {
     await settle();
-    let first = held(await stack.realm.lattice.holdQuery(openInList('list-1')));
-    let again = held(await stack.realm.lattice.holdQuery(openInList('list-1')));
-    let other = held(await stack.realm.lattice.holdQuery(openInList('list-2')));
+    let first = held(
+      await stack.realm.derivedFields.holdQuery(openInList('list-1')),
+    );
+    let again = held(
+      await stack.realm.derivedFields.holdQuery(openInList('list-1')),
+    );
+    let other = held(
+      await stack.realm.derivedFields.holdQuery(openInList('list-2')),
+    );
     await settle();
     assert.strictEqual(first.hash, again.hash);
     assert.strictEqual(first.ruleId, other.ruleId, 'one rule for the shape');
@@ -193,18 +199,18 @@ module(basename(import.meta.filename), function (hooks) {
       [first.ruleId],
     );
     assert.deepEqual(
-      await stack.realm.lattice.storedPage(first.hash),
+      await stack.realm.derivedFields.storedPage(first.hash),
       await searched(openInList('list-1')),
       'the stored page is what the search gives',
     );
     assert.deepEqual(
-      await stack.realm.lattice.storedPage(other.hash),
+      await stack.realm.derivedFields.storedPage(other.hash),
       await searched(openInList('list-2')),
     );
 
     // The realm's own rules know nothing of it: no type to look up, nothing
     // degraded.
-    let lowered = (await stack.realm.latticeRules())!;
+    let lowered = (await stack.realm.derivedFieldRules())!;
     assert.notOk(lowered.degraded, 'the rules are whole');
     assert.deepEqual(lowered.unresolved, []);
     assert.false(
@@ -212,16 +218,18 @@ module(basename(import.meta.filename), function (hooks) {
     );
     // A full reconcile, which hands over the values of rules no declaration
     // names, leaves the stand-in records' watches alone.
-    await stack.realm.lattice.reconcile();
+    await stack.realm.derivedFields.reconcile();
     await settle();
     assert.strictEqual((await watchRows()).length, 2);
   });
 
   test('a write that moves a held page refreshes it, and one to a field the query does not read runs no search for it', async function (assert) {
     await settle();
-    let query = held(await stack.realm.lattice.holdQuery(openInList('list-1')));
+    let query = held(
+      await stack.realm.derivedFields.holdQuery(openInList('list-1')),
+    );
     await settle();
-    let refresher = stack.realm.lattice.refresher!;
+    let refresher = stack.realm.derivedFields.refresher!;
     let searches: string[] = [];
     refresher.onQuery = (ruleId, ownerUrl) => {
       if (ruleId === query.ruleId && ownerUrl.endsWith(query.hash)) {
@@ -229,7 +237,7 @@ module(basename(import.meta.filename), function (hooks) {
       }
     };
     try {
-      let [top] = (await stack.realm.lattice.storedPage(query.hash))!.ids;
+      let [top] = (await stack.realm.derivedFields.storedPage(query.hash))!.ids;
       let id = top.slice(REALM_URL.length);
       await save(
         stack,
@@ -251,7 +259,7 @@ module(basename(import.meta.filename), function (hooks) {
         1,
         'closing a task on the page runs one',
       );
-      let page = await stack.realm.lattice.storedPage(query.hash);
+      let page = await stack.realm.derivedFields.storedPage(query.hash);
       assert.false(page!.ids.includes(top), 'it left the page');
       assert.deepEqual(page, await searched(openInList('list-1')));
 

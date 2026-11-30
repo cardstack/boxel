@@ -3,7 +3,7 @@
 // once what Lattice costs a realm is keyed on "this realm declares such
 // fields". Every Lattice entry point asks this first, so a realm without the
 // setting behaves exactly as it did before any of this code existed.
-export function latticeEnabled(
+export function derivedFieldsEnabled(
   config: Record<string, unknown> | undefined,
 ): boolean {
   return (

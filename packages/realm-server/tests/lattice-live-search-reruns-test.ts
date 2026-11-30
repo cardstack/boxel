@@ -126,6 +126,6 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.ok(reruns > 0, 'some writes woke holders');
     assert.strictEqual(passedGate, reruns);
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   });
 });

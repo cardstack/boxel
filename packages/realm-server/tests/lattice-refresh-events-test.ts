@@ -143,7 +143,7 @@ module(basename(import.meta.filename), function (hooks) {
   let stack: Stack = setupStack(hooks, REALM_URL, true, world(REALM_URL));
 
   async function settle() {
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   }
 
   for (let depth of [1, 2, 3]) {

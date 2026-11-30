@@ -93,7 +93,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('a held page says when it is due and how it lags, an event says so too, and a holder can ask for it settled', async function (assert) {
     await open(stack);
-    let refresher = stack.realm.lattice.refresher!;
+    let refresher = stack.realm.derivedFields.refresher!;
     let small = refresher.typeSizes.smallTypeRows;
     refresher.typeSizes.smallTypeRows = 5;
     try {
@@ -120,7 +120,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
       // The write's matching, not its period: a period that has not passed
       // is not waited for.
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       let due = await ask({ hash: held.hash, holder: 'tab-a' });
       assert.true(due.derived?.pending, 'due while its period runs');
       assert.deepEqual(due.page, first.page, 'still the old page');

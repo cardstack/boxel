@@ -99,7 +99,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     let before = await row(stack, 'Thing/1');
     assert.strictEqual(before.search_doc.total, undefined);
 
-    let { stored, result } = await stack.realm.lattice.storeFilled([
+    let { stored, result } = await stack.realm.derivedFields.storeFilled([
       filled(stack, 'Thing/1', 7, generation),
     ]);
     assert.strictEqual(stored.length, 1);
@@ -145,7 +145,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   });
 
   test('an incremental pass of the owner keeps the filled value', async function (assert) {
-    await stack.realm.lattice.storeFilled([
+    await stack.realm.derivedFields.storeFilled([
       filled(stack, 'Thing/2', 12, await realmGeneration(stack)),
     ]);
     let patched = await row(stack, 'Thing/2');
@@ -181,10 +181,10 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
         }
         await new Promise((r) => setTimeout(r, 5));
       }
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       let seenBefore = visits().length;
 
-      let { result } = await stack.realm.lattice.storeFilled([
+      let { result } = await stack.realm.derivedFields.storeFilled([
         filled(stack, 'Thing/5', 30, await realmGeneration(stack)),
       ]);
       assert.true(result.committed, 'the value was committed under the pass');
@@ -248,7 +248,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
         await new Promise((r) => setTimeout(r, 5));
       }
       release();
-      await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
       let patch = stack.patchCalls.at(-1)!.result;
       assert.true(patch.committed, 'the patch committed under the pass');
       assert.deepEqual(
@@ -290,11 +290,11 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
 
   test('a value computed at an older generation does not replace a newer one', async function (assert) {
     let generation = await realmGeneration(stack);
-    await stack.realm.lattice.storeFilled([
+    await stack.realm.derivedFields.storeFilled([
       filled(stack, 'Thing/3', 9, generation + 50),
     ]);
     let committed = await realmGeneration(stack);
-    let older = await stack.realm.lattice.storeFilled([
+    let older = await stack.realm.derivedFields.storeFilled([
       filled(stack, 'Thing/3', 3, generation + 10),
     ]);
     assert.deepEqual(older.stored, [], 'the older value was not kept');
@@ -303,7 +303,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual((await row(stack, 'Thing/3')).search_doc.total, 9);
     assert.strictEqual((await watches(stack, 'Thing/3'))[0].value, 9);
 
-    let newer = await stack.realm.lattice.storeFilled([
+    let newer = await stack.realm.derivedFields.storeFilled([
       filled(stack, 'Thing/3', 11, generation + 60),
     ]);
     assert.strictEqual(newer.stored.length, 1);
@@ -311,7 +311,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   });
 
   test('deleting the owner removes what was kept for it', async function (assert) {
-    await stack.realm.lattice.storeFilled([
+    await stack.realm.derivedFields.storeFilled([
       filled(stack, 'Thing/20', 4, await realmGeneration(stack)),
     ]);
     assert.strictEqual((await watches(stack, 'Thing/20')).length, 1);
@@ -332,7 +332,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   // Last in the module: it empties the realm's index.
   test('a from-scratch index of an emptied index puts the filled values back', async function (assert) {
     assert.timeout(WAIT_MS);
-    await stack.realm.lattice.storeFilled([
+    await stack.realm.derivedFields.storeFilled([
       filled(stack, 'Thing/4', 21, await realmGeneration(stack)),
     ]);
     assert.strictEqual((await row(stack, 'Thing/4')).search_doc.total, 21);

@@ -105,13 +105,14 @@ module(basename(import.meta.filename), function (hooks) {
   let realmURL = 'http://127.0.0.1:4464/switch/';
   let stack = setupStack(hooks, realmURL, true, world(realmURL));
   hooks.before(async function () {
-    await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
   });
   hooks.after(async function () {
     await removeTransformPool();
   });
 
-  let settle = () => bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+  let settle = () =>
+    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   // Writes `realm.json` with the switch as given, waits for its index pass,
   // and reads the switch, as the realm's next request would.
   async function turn(on: boolean) {
@@ -126,7 +127,7 @@ module(basename(import.meta.filename), function (hooks) {
     // A reading that finds the realm's settings dropped answers with the
     // last one and reads them again behind it.
     let started = Date.now();
-    while ((await stack.realm.latticeEnabled()) !== on) {
+    while ((await stack.realm.derivedFieldsEnabled()) !== on) {
       assert(
         Date.now() - started < 10_000,
         `the switch reads ${on ? 'on' : 'off'}`,
@@ -148,7 +149,7 @@ module(basename(import.meta.filename), function (hooks) {
     save(stack, `${type}/${id}`, { attributes }, { type, waitForIndex: true });
 
   hooks.afterEach(async function () {
-    if (!(await stack.realm.latticeEnabled())) {
+    if (!(await stack.realm.derivedFieldsEnabled())) {
       await turn(true);
     }
   });

@@ -579,7 +579,7 @@ module(basename(import.meta.filename), function () {
       let exposed = (response.headers['access-control-expose-headers'] ?? '')
         .toLowerCase()
         .split(/,\s*/);
-      assert.true(exposed.includes('x-boxel-lattice-behind'));
+      assert.true(exposed.includes('x-boxel-derived-behind'));
     });
 
     // The card+source GET is the other route that serves a path's stored

@@ -80,7 +80,7 @@ module(basename(import.meta.filename), function (hooks) {
         : await searched(queries[tab.name]);
     }
     await open(stack);
-    let refresher = stack.realm.lattice.refresher!;
+    let refresher = stack.realm.derivedFields.refresher!;
     let searches = 0;
     refresher.onQuery = (ruleId) => {
       if (ruleId.includes('/_live-query/')) {

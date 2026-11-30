@@ -226,16 +226,16 @@ module(basename(import.meta.filename), function (hooks) {
   let shared = world();
   let stack = setupStack(hooks, realmURL, true, shared);
   let searches: Record<string, number> = {};
-  let refresher = () => stack.realm.lattice.refresher!;
+  let refresher = () => stack.realm.derivedFields.refresher!;
   let settle = async () => {
     await bounded(
       stack.realm.incrementalIndexing() ?? Promise.resolve(),
       'the index pass',
     );
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   };
   let refused = async () =>
-    ((await stack.realm.latticeRules())?.refused ?? []).map(
+    ((await stack.realm.derivedFieldRules())?.refused ?? []).map(
       (r: { field: string; code: string }) => [r.field, r.code],
     );
   hooks.before(async function () {
@@ -243,7 +243,7 @@ module(basename(import.meta.filename), function (hooks) {
       let name = ruleId.split('.').pop()!;
       searches[name] = (searches[name] ?? 0) + 1;
     };
-    await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
     await settle();
   });
   hooks.after(async function () {

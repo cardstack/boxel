@@ -451,14 +451,17 @@ module(basename(import.meta.filename), function () {
     // Before the realm starts, so its first index pass renders them too.
     stack.hold.computed = rendered;
     hooks.before(async function () {
-      await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+      await bounded(
+        stack.realm.derivedFields.reconcile(),
+        'the first reconcile',
+      );
     });
     hooks.after(async function () {
       await removeTransformPool();
     });
 
     let settle = () =>
-      bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+      bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
     let item = (id: string, attributes: Record<string, unknown>) =>
       save(stack, `Item/${id}`, { attributes }, { type: 'Item' });
     let doc = async (id: string) => (await row(stack, id)).search_doc;
@@ -667,10 +670,10 @@ module(basename(import.meta.filename), function () {
 
     test('the owners of values stored in a burst are followed up once, when the window closes: by an index pass where the type has a function computed of its own, by a render of the HTML alone elsewhere', async function (assert) {
       await open(stack);
-      let lattice = stack.realm.lattice;
-      let window = lattice.followUpWindowMs;
+      let derivedFields = stack.realm.derivedFields;
+      let window = derivedFields.followUpWindowMs;
       // Long enough that the four writes below land inside one window.
-      lattice.followUpWindowMs = 4000;
+      derivedFields.followUpWindowMs = 4000;
       let visitsOf = (id: string) =>
         stack
           .hold!.rendered!.filter((r) => r.url === `${realmURL}${id}.json`)
@@ -708,7 +711,7 @@ module(basename(import.meta.filename), function () {
               (await doc('List/b')).sum === sum + n,
           );
         }
-        let inside = Date.now() - started < lattice.followUpWindowMs;
+        let inside = Date.now() - started < derivedFields.followUpWindowMs;
         assert.true(inside, 'the four values were stored inside one window');
         assert.deepEqual(
           [visitsOf('Shelf/b'), visitsOf('List/b')],
@@ -750,7 +753,7 @@ module(basename(import.meta.filename), function () {
           'from the last value stored',
         );
       } finally {
-        lattice.followUpWindowMs = window;
+        derivedFields.followUpWindowMs = window;
         stack.hold.rendered = undefined;
       }
       await open(stack);

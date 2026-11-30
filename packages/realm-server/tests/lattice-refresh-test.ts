@@ -399,7 +399,7 @@ async function indexed(stack: Stack): Promise<Indexed[]> {
 }
 
 async function rulesOf(stack: Stack): Promise<Map<string, DerivedFieldRule>> {
-  return (await stack.realm.latticeRules())!.rules;
+  return (await stack.realm.derivedFieldRules())!.rules;
 }
 
 // What a rule gives for one owner, worked out from scratch over the index
@@ -676,7 +676,7 @@ async function stillRunningAfter(
 }
 
 async function settle(stack: Stack): Promise<void> {
-  await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+  await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
 }
 
 async function until(
@@ -726,15 +726,15 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     );
 
   hooks.before(async function () {
-    let lattice = stack.realm.lattice;
-    lattice.transforms = runner;
-    lattice.refresher!.onQuery = (ruleId, ownerUrl) =>
+    let derivedFields = stack.realm.derivedFields;
+    derivedFields.transforms = runner;
+    derivedFields.refresher!.onQuery = (ruleId, ownerUrl) =>
       queries.push(
         `${ruleId.split('.').pop()} ${ownerUrl
           .slice(stack.realmURL.length)
           .replace(/\.json$/, '')}`,
       );
-    await bounded(lattice.reconcile(), 'the first reconcile');
+    await bounded(derivedFields.reconcile(), 'the first reconcile');
   });
   hooks.beforeEach(function () {
     queries.length = 0;
@@ -796,7 +796,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   });
 
   test('interest: a card that fails the filter before and after marks nothing', async function (assert) {
-    let counters = stack.realm.lattice.refresher!.counters;
+    let counters = stack.realm.derivedFields.refresher!.counters;
     let asleep = counters.byInterest;
     // Player 6 is inactive, so it is outside the scan of the active sum.
     await player(6, { points: 4 });
@@ -831,9 +831,9 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   });
 
   test("a row handed to a transform carries its card's URL, without the file extension", async function (assert) {
-    let lattice = stack.realm.lattice;
+    let derivedFields = stack.realm.derivedFields;
     let urls: unknown[] = [];
-    lattice.transforms = (source, rows, owner, ctx) => {
+    derivedFields.transforms = (source, rows, owner, ctx) => {
       urls.push(...rows.map((row) => row.url));
       return runner(source, rows, owner, ctx);
     };
@@ -842,7 +842,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       await player(1, { points: was + 1 });
       await settle(stack);
     } finally {
-      lattice.transforms = runner;
+      derivedFields.transforms = runner;
     }
     assert.true(urls.length > 0, 'transforms ran');
     assert.true(urls.includes(`${stack.realmURL}Player/1`));
@@ -861,7 +861,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   });
 
   test('a top-three board: a change below the page runs no query, a change into the page does, and a tie wakes it', async function (assert) {
-    let counters = stack.realm.lattice.refresher!.counters;
+    let counters = stack.realm.derivedFields.refresher!.counters;
     assert.deepEqual((await watch(stack, 'Team/a', 'top')).threshold, {
       score: 11,
       members: 3,
@@ -911,7 +911,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   test('a downstream field under a reader that waits for a read does not move until it is read', async function (assert) {
     let east = `${stack.realmURL}League/east.json`;
     let first = await bounded(
-      stack.realm.lattice.readFresh(east, ['lazy']),
+      stack.realm.derivedFields.readFresh(east, ['lazy']),
       'the read',
     );
     assert.deepEqual(first, {
@@ -931,7 +931,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.strictEqual(await value('League/east', 'lazy'), first.lazy);
 
     let second = await bounded(
-      stack.realm.lattice.readFresh(east, ['lazy']),
+      stack.realm.derivedFields.readFresh(east, ['lazy']),
       'the read',
     );
     assert.strictEqual(await value('Team/a', 'quiet'), quiet - 1);
@@ -946,7 +946,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       await settle(stack);
       return (
         !(await watch(stack, 'League/east', 'population')).pending &&
-        stack.realm.lattice.refresher!.timers === 0
+        stack.realm.derivedFields.refresher!.timers === 0
       );
     });
     let before = (await value('League/east', 'population')) as number;
@@ -961,7 +961,11 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       'due, and waiting for its period',
     );
     assert.strictEqual(ran('population'), 0, 'nothing ran during the burst');
-    assert.strictEqual(stack.realm.lattice.refresher!.timers, 1, 'one timer');
+    assert.strictEqual(
+      stack.realm.derivedFields.refresher!.timers,
+      1,
+      'one timer',
+    );
     await until('the period to pass', async () => {
       await settle(stack);
       return !(await watch(stack, 'League/west', 'population')).pending;
@@ -976,7 +980,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   });
 
   test('twenty saves in one batch are one patch commit and one values commit', async function (assert) {
-    let counters = stack.realm.lattice.refresher!.counters;
+    let counters = stack.realm.derivedFields.refresher!.counters;
     let calls = stack.patchCalls.length;
     let commits = counters.valueCommits;
     shut(stack);
@@ -1030,7 +1034,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       await settle(stack);
       return (
         !(await watch(stack, 'League/east', 'population')).pending &&
-        stack.realm.lattice.refresher!.timers === 0
+        stack.realm.derivedFields.refresher!.timers === 0
       );
     });
     let before = await value('League/east', 'population');
@@ -1070,7 +1074,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     );
 
     // A field named as due whose refresh fails is named with the error.
-    stack.realm.lattice.refresher!.noteAnnouncedDue([
+    stack.realm.derivedFields.refresher!.noteAnnouncedDue([
       { ownerUrl: `${east}.json`, field: 'checked' },
     ]);
     state.explode = true;
@@ -1105,7 +1109,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     // the process before a restart), is named as settled when a read finds
     // its value unchanged.
     await bounded(
-      stack.realm.lattice.readFresh(`${east}.json`, ['lazy']),
+      stack.realm.derivedFields.readFresh(`${east}.json`, ['lazy']),
       'the first read',
     );
     await stack.dbAdapter.execute(
@@ -1115,7 +1119,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     );
     stack.events.length = 0;
     await bounded(
-      stack.realm.lattice.readFresh(`${east}.json`, ['lazy']),
+      stack.realm.derivedFields.readFresh(`${east}.json`, ['lazy']),
       'the read',
     );
     let lazy = reloads(stack)
@@ -1147,7 +1151,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       ((await value('League/west', 'standings')) as unknown[]).length,
       3,
     );
-    let status = await stack.realm.lattice.status();
+    let status = await stack.realm.derivedFields.status();
     assert.strictEqual(status.errored, 2);
     let rule = status.rules[`${stack.realmURL}cards/League.checked`];
     assert.deepEqual(
@@ -1176,7 +1180,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
 
     // A read runs it again.
     await bounded(
-      stack.realm.lattice.readFresh(`${stack.realmURL}League/east.json`),
+      stack.realm.derivedFields.readFresh(`${stack.realmURL}League/east.json`),
       'the read',
     );
     let east = await watch(stack, 'League/east', 'checked');
@@ -1200,13 +1204,13 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     let west = await watch(stack, 'League/west', 'checked');
     assert.strictEqual(west.value, 2);
     assert.strictEqual(west.last_error, null);
-    assert.strictEqual((await stack.realm.lattice.status()).errored, 0);
+    assert.strictEqual((await stack.realm.derivedFields.status()).errored, 0);
     assert.deepEqual((await compare(stack, runner)).wrong, []);
   });
 
   test('a rule with a transform and nothing to run it fails with a stored reason and keeps its value', async function (assert) {
     let before = await value('Team/a', 'summary');
-    stack.realm.lattice.transforms = undefined;
+    stack.realm.derivedFields.transforms = undefined;
     try {
       await player(1, { points: 13 });
       await settle(stack);
@@ -1218,7 +1222,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       assert.false(sum.pending);
       assert.strictEqual(ran('summary'), 0, 'no query was spent on it');
     } finally {
-      stack.realm.lattice.transforms = runner;
+      stack.realm.derivedFields.transforms = runner;
     }
     await player(1, { points: 14 });
     await settle(stack);
@@ -1376,9 +1380,9 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     // The later write's patch commits first. It carries only the points, so
     // the row is patched without the move, and the move's own patch finds a
     // later write on record and writes nothing.
-    let lattice = stack.realm.lattice;
-    await bounded(lattice.onWrite(points), 'the later write');
-    let moved = await bounded(lattice.onWrite(move), 'the earlier write');
+    let derivedFields = stack.realm.derivedFields;
+    await bounded(derivedFields.onWrite(points), 'the later write');
+    let moved = await bounded(derivedFields.onWrite(move), 'the earlier write');
     assert.strictEqual(moved.cards[0].row, 'superseded');
     await settle(stack);
     assert.strictEqual((await row(stack, 'Player/3')).search_doc.team, 'a');
@@ -1416,9 +1420,9 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     // The later write's patch commits first, onto a row that still holds the
     // old team. So the index shows the card active in the team it has left,
     // which is a state neither write's own before and after describe.
-    let lattice = stack.realm.lattice;
-    await bounded(lattice.onWrite(activate), 'the later write');
-    let moved = await bounded(lattice.onWrite(move), 'the earlier write');
+    let derivedFields = stack.realm.derivedFields;
+    await bounded(derivedFields.onWrite(activate), 'the later write');
+    let moved = await bounded(derivedFields.onWrite(move), 'the earlier write');
     assert.strictEqual(moved.cards[0].row, 'superseded');
     await settle(stack);
     assert.strictEqual(
@@ -1492,7 +1496,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     );
     let stale = await watch(stack, 'Team/a', 'top');
     assert.notStrictEqual(stale.threshold, null);
-    await bounded(stack.realm.lattice.reconcile(), 'the reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the reconcile');
     let fresh = await watch(stack, 'Team/a', 'top');
     let rule = (await rulesOf(stack)).get(`${stack.realmURL}cards/Team.top`)!;
     assert.strictEqual(fresh.fingerprint, rule.fingerprint);
@@ -1687,14 +1691,14 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     stack.events.length = 0;
     await player(3, { points: before.best + 51 });
     assert.false(
-      stack.realm.lattice.keepsWriteEvents(''),
+      stack.realm.derivedFields.keepsWriteEvents(''),
       'no request id, nothing kept',
     );
     let player3 = (await indexed(stack)).find((r) =>
       r.url.endsWith('Player/3.json'),
     )!;
     assert.false(
-      await stack.realm.lattice.mayMove([
+      await stack.realm.derivedFields.mayMove([
         {
           url: player3.url,
           path: 'Player/3.json',
@@ -1883,7 +1887,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     let from = moving.team as string;
     let to = from === 'c' ? 'd' : 'c';
     let seen: { cards: any[] }[] = [];
-    stack.realm.lattice.observer = (outcome) => seen.push(outcome as any);
+    stack.realm.derivedFields.observer = (outcome) => seen.push(outcome as any);
     try {
       await atomic(
         stack,
@@ -1902,7 +1906,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       );
       await settle(stack);
     } finally {
-      stack.realm.lattice.observer = undefined;
+      stack.realm.derivedFields.observer = undefined;
     }
     let card = seen.flatMap((outcome) => outcome.cards)[0];
     assert.deepEqual(
@@ -2108,8 +2112,8 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
   test('a field that waits for a read is stale in a plain GET and current in one that asks for fresh', async function (assert) {
     let fresh = { 'x-boxel-fresh-read': 'true' };
     let east = `${stack.realmURL}League/east.json`;
-    let lattice = stack.realm.lattice;
-    await bounded(lattice.readFresh(east, ['lazy']), 'the read');
+    let derivedFields = stack.realm.derivedFields;
+    await bounded(derivedFields.readFresh(east, ['lazy']), 'the read');
     let was = (await value('League/east', 'lazy')) as number;
     let teams = (await indexed(stack)).filter(
       (r) => r.url.includes('/Team/') && r.doc.league === 'east',
@@ -2154,13 +2158,13 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     // A refresh that outlasts the budget: the read answers with what is kept
     // and says so.
     await flip(Boolean(mover.doc.active));
-    lattice.freshReadBudgetMs = 0;
+    derivedFields.freshReadBudgetMs = 0;
     try {
       let late = await read(stack, 'League/east', fresh);
       assert.strictEqual(late.attributes.lazy, was + step, 'what was there');
       assert.true(late.derived.lazy.pending, 'and says it may be behind');
     } finally {
-      lattice.freshReadBudgetMs = 5000;
+      derivedFields.freshReadBudgetMs = 5000;
     }
     // The refresh it started carries on, and the next read finds its result.
     let next = await read(stack, 'League/east', fresh);
@@ -2183,7 +2187,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       return { response, meta };
     };
     await bounded(
-      stack.realm.lattice.readFresh(`${stack.realmURL}League/east.json`),
+      stack.realm.derivedFields.readFresh(`${stack.realmURL}League/east.json`),
       'the read',
     );
     await until('the period to pass', async () => {
@@ -2241,7 +2245,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     // is read.
     await until('no period to be running', async () => {
       await settle(stack);
-      return stack.realm.lattice.refresher!.timers === 0;
+      return stack.realm.derivedFields.refresher!.timers === 0;
     });
     let active = (await read(stack, 'Player/2')).attributes.active;
     await player(2, { active: !active });
@@ -2297,12 +2301,12 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     let response = await statusOf(stack);
     assert.strictEqual(response.status, 200);
     let { data } = await response.json();
-    assert.strictEqual(data.type, 'lattice-status');
+    assert.strictEqual(data.type, 'derived-field-status');
     assert.strictEqual(data.id, stack.realmURL);
     assert.deepEqual(data.attributes, {
-      ...(await stack.realm.lattice.status()),
+      ...(await stack.realm.derivedFields.status()),
       degraded: false,
-      refused: (await stack.realm.latticeRules())!.refused,
+      refused: (await stack.realm.derivedFieldRules())!.refused,
       unresolved: [],
     });
     assert.strictEqual(data.attributes.watches, (await watches(stack)).length);
@@ -2342,7 +2346,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     // The route answers for the realm whatever card is named: a card's own
     // read says how its fields stand.
     let named = await statusOf(stack, '?url=League/east');
-    assert.strictEqual((await named.json()).data.type, 'lattice-status');
+    assert.strictEqual((await named.json()).data.type, 'derived-field-status');
   });
 });
 
@@ -2370,15 +2374,15 @@ module(
       assert.deepEqual((await compare(stack, runner)).wrong, []);
 
     hooks.before(async function () {
-      let lattice = stack.realm.lattice;
-      lattice.transforms = runner;
-      lattice.refresher!.onQuery = (ruleId, ownerUrl) =>
+      let derivedFields = stack.realm.derivedFields;
+      derivedFields.transforms = runner;
+      derivedFields.refresher!.onQuery = (ruleId, ownerUrl) =>
         queries.push(
           `${ruleId.split('.').pop()} ${ownerUrl
             .slice(stack.realmURL.length)
             .replace(/\.json$/, '')}`,
         );
-      await bounded(lattice.reconcile(), 'the first reconcile');
+      await bounded(derivedFields.reconcile(), 'the first reconcile');
       // The realm's start is taken up on its own, and may still be running.
       await settle(stack);
     });
@@ -2387,7 +2391,7 @@ module(
     });
 
     test('one changed item refreshes the owner keyed by it and no other owner the list names', async function (assert) {
-      let counters = stack.realm.lattice.refresher!.counters;
+      let counters = stack.realm.derivedFields.refresher!.counters;
       let asleep = counters.byItems;
       assert.strictEqual(
         (await watch(stack, 'Scorer/2', 'scored')).value,
@@ -2672,10 +2676,10 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
       },
     ]);
     await open(stack);
-    assert.strictEqual(await stack.realm.latticeRules(), undefined);
+    assert.strictEqual(await stack.realm.derivedFieldRules(), undefined);
     assert.deepEqual(await watches(stack), []);
     assert.strictEqual(stack.patchCalls.length, 0, 'no patch, no values');
-    let refresher = stack.realm.lattice.refresher!;
+    let refresher = stack.realm.derivedFields.refresher!;
     assert.strictEqual(refresher.counters.queries, 0);
     assert.strictEqual(refresher.counters.refreshes, 0);
     assert.strictEqual(refresher.timers, 0);
@@ -2699,7 +2703,10 @@ module(`${basename(import.meta.filename)} with Lattice off`, function (hooks) {
     });
     assert.strictEqual(attributes.lazy, undefined);
     assert.deepEqual(await watches(stack), []);
-    assert.strictEqual(stack.realm.lattice.refresher!.counters.queries, 0);
+    assert.strictEqual(
+      stack.realm.derivedFields.refresher!.counters.queries,
+      0,
+    );
 
     let document = await bounded(
       stack.realm.handle(
@@ -2861,7 +2868,7 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
     passOf(stack, paths, opts);
 
   hooks.before(function () {
-    stack.realm.lattice.refresher!.onQuery = () => queries++;
+    stack.realm.derivedFields.refresher!.onQuery = () => queries++;
   });
 
   test('a realm built from files has every field filled once its first index has landed', async function (assert) {
@@ -2875,7 +2882,7 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
     let result = await current(assert, 'with no write made');
     assert.true(result.compared >= 26, `${result.compared} fields compared`);
     assert.strictEqual((await value('Team/a', 'players')) as number, 6);
-    assert.strictEqual((await stack.realm.lattice.status()).errored, 0);
+    assert.strictEqual((await stack.realm.derivedFields.status()).errored, 0);
     assert.strictEqual(await moduleRows(stack), 0, 'no module was cached');
     assert.deepEqual(
       await refusals(stack),
@@ -2887,7 +2894,7 @@ module(`${basename(import.meta.filename)} with no write`, function (hooks) {
   test('a landing that changes nothing runs no search', async function (assert) {
     await current(assert, 'before');
     let before = queries;
-    await bounded(stack.realm.lattice.indexLanded(), 'the reconcile');
+    await bounded(stack.realm.derivedFields.indexLanded(), 'the reconcile');
     await settle(stack);
     assert.strictEqual(queries, before, 'no owner was queried');
   });
@@ -3284,7 +3291,7 @@ module(`${basename(import.meta.filename)} two refreshers`, function (hooks) {
   test('interleaved saves through two refreshers that queue nothing end equal to a from-scratch recompute', async function (assert) {
     assert.timeout(5 * 60 * 1000);
     await open(stack);
-    let own = stack.realm.lattice;
+    let own = stack.realm.derivedFields;
     let other = replica(stack);
     // Neither queues its steps, so drains overlap inside each as well as
     // across the two.
@@ -3552,7 +3559,11 @@ module(`${basename(import.meta.filename)} a stale commit`, function (hooks) {
       restore();
     }
     assert.strictEqual(failures, 1, 'a mark failed');
-    assert.strictEqual(stack.realm.lattice.refresher!.owed, 0, 'none is owed');
+    assert.strictEqual(
+      stack.realm.derivedFields.refresher!.owed,
+      0,
+      'none is owed',
+    );
     await allCurrent(stack, runner, assert, 'at the end');
   });
 });
@@ -3607,9 +3618,9 @@ module(`${basename(import.meta.filename)} a restart`, function (hooks) {
 
     // The Lattice stops with that in hand, and another starts as a realm's
     // does when its process comes up.
-    let stopped = stack.realm.lattice;
-    stack.realm.stopLattice();
-    let started = stack.realm.lattice;
+    let stopped = stack.realm.derivedFields;
+    stack.realm.stopDerivedFields();
+    let started = stack.realm.derivedFields;
     assert.notStrictEqual(started, stopped, 'a new Lattice');
     started.transforms = runner;
     void started.indexLanded();
@@ -3633,11 +3644,11 @@ module(`${basename(import.meta.filename)} a restart`, function (hooks) {
 
 // A scripted run of random saves, moves, creates, deletes and team changes,
 // and with `lists` of writes to the matches and their scorers.
-// The seed is printed by its callers, and `LATTICE_ORACLE_SEED` sets it, so a
+// The seed is printed by its callers, and `DERIVED_FIELD_ORACLE_SEED` sets it, so a
 // failing run can be run again. Each write is decided when it is asked for
 // and made when it is run, so a caller can run several at once.
 function randomWrites(stack: Stack, lists = false) {
-  let seed = Number(process.env.LATTICE_ORACLE_SEED ?? 20261123);
+  let seed = Number(process.env.DERIVED_FIELD_ORACLE_SEED ?? 20261123);
   let firstSeed = seed;
   let random = () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -3861,12 +3872,12 @@ module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
 
   test(`${WRITES} writes sent ${AT_ONCE} at a time are refreshed by a few drains, each owner once a drain, and every field ends right`, async function (assert) {
     assert.timeout(2 * 60 * 1000);
-    let lattice = stack.realm.lattice;
-    lattice.transforms = runner;
-    await bounded(lattice.reconcile(), 'the first reconcile');
+    let derivedFields = stack.realm.derivedFields;
+    derivedFields.transforms = runner;
+    await bounded(derivedFields.reconcile(), 'the first reconcile');
     await settle(stack);
     await open(stack);
-    let refresher = lattice.refresher!;
+    let refresher = derivedFields.refresher!;
     let ran = new Map<string, number>();
     refresher.onQuery = (ruleId, ownerUrl) =>
       ran.set(
@@ -3957,8 +3968,8 @@ module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
 
   test('a drain runs eight refreshes at once, and two from the moment a write is handed over until writes stop', async function (assert) {
     assert.timeout(2 * 60 * 1000);
-    let lattice = stack.realm.lattice;
-    lattice.transforms = runner;
+    let derivedFields = stack.realm.derivedFields;
+    derivedFields.transforms = runner;
     await settle(stack);
     await open(stack);
     shut(stack);
@@ -3997,7 +4008,7 @@ module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
       let arrivals: number[] = [];
       let handOver = () => {
         arrivals.push(Date.now());
-        void lattice.refresher!.changed([]);
+        void derivedFields.refresher!.changed([]);
       };
       let handing = setInterval(handOver, 40);
       onTransform = handOver;
@@ -4047,9 +4058,9 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
 
   test(`${STEPS} random saves, moves, creates and deletes leave every field that is not due equal to a from-scratch recompute`, async function (assert) {
     assert.timeout(10 * 60 * 1000);
-    let lattice = stack.realm.lattice;
-    await bounded(lattice.reconcile(), 'the first reconcile');
-    let counters = lattice.refresher!.counters;
+    let derivedFields = stack.realm.derivedFields;
+    await bounded(derivedFields.reconcile(), 'the first reconcile');
+    let counters = derivedFields.refresher!.counters;
     let queriesBefore = counters.queries;
     // What the first Lattice counted before it stopped.
     let earlier: typeof counters | undefined;
@@ -4083,11 +4094,11 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
       // whatever it holds for passes still to land, and another starts.
       if (step === 150) {
         earlier = { ...counters };
-        stack.realm.stopLattice();
-        lattice = stack.realm.lattice;
-        lattice.transforms = runner;
-        void lattice.indexLanded();
-        counters = lattice.refresher!.counters;
+        stack.realm.stopDerivedFields();
+        derivedFields = stack.realm.derivedFields;
+        derivedFields.transforms = runner;
+        void derivedFields.indexLanded();
+        counters = derivedFields.refresher!.counters;
       }
       // An owner comes and goes on disk, by passes no write announced: a
       // fifth team, which owns the players of team "nobody".
@@ -4164,7 +4175,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     });
     for (let league of leagues) {
       await bounded(
-        lattice.readFresh(`${stack.realmURL}League/${league}.json`),
+        derivedFields.readFresh(`${stack.realmURL}League/${league}.json`),
         'the read',
       );
     }
@@ -4172,7 +4183,7 @@ module(`${basename(import.meta.filename)} oracle`, function (hooks) {
     assert.deepEqual(all.wrong, [], 'and every field, once all are current');
     assert.deepEqual(all.pending, [], 'nothing is left due');
     assert.deepEqual(all.failed, [], 'and a read ran each failed field again');
-    assert.strictEqual((await lattice.status()).errored, 0);
+    assert.strictEqual((await derivedFields.status()).errored, 0);
 
     let sum = (name: keyof typeof counters) =>
       counters[name] + (earlier?.[name] ?? 0);
@@ -4334,13 +4345,16 @@ module(
     });
 
     hooks.before(async function () {
-      stack.realm.lattice.transforms = runner;
-      await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+      stack.realm.derivedFields.transforms = runner;
+      await bounded(
+        stack.realm.derivedFields.reconcile(),
+        'the first reconcile',
+      );
       await settle(stack);
     });
 
     test('the fields of every owner due in a level with the same filter are answered by one search, and all are right', async function (assert) {
-      let counters = stack.realm.lattice.refresher!.counters;
+      let counters = stack.realm.derivedFields.refresher!.counters;
       let before = { ...counters };
       // Match 1 names players 2, 3 and 4: each one's `scored` and
       // `scoredAgain` are due, with the same query.

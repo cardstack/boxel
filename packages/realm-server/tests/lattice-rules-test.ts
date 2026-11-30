@@ -20,7 +20,7 @@ import {
   legacyClassDeclarations,
 } from '@cardstack/runtime-common/invalidation/capture';
 import { getFieldDefinitions } from '@cardstack/runtime-common/definitions';
-import { latticeEnabled } from '@cardstack/runtime-common/invalidation/flag';
+import { derivedFieldsEnabled } from '@cardstack/runtime-common/invalidation/flag';
 import {
   lowerRealmRules,
   resolveRuleType,
@@ -623,14 +623,14 @@ module(basename(import.meta.filename), function () {
     });
 
     test('the flag is on only for an explicit true', function (assert) {
-      assert.true(latticeEnabled({ derivedFields: true }));
-      assert.false(latticeEnabled({ derivedFields: 'true' }));
+      assert.true(derivedFieldsEnabled({ derivedFields: true }));
+      assert.false(derivedFieldsEnabled({ derivedFields: 'true' }));
       assert.true(
-        latticeEnabled({ lattice: true }),
+        derivedFieldsEnabled({ lattice: true }),
         'the spelling this replaced is still read',
       );
-      assert.false(latticeEnabled({}));
-      assert.false(latticeEnabled(undefined));
+      assert.false(derivedFieldsEnabled({}));
+      assert.false(derivedFieldsEnabled(undefined));
     });
   });
 
@@ -758,12 +758,12 @@ module(basename(import.meta.filename), function () {
         });
 
         test(`rules are ${enabled ? 'lowered and refusals reported' : 'not read'}`, async function (assert) {
-          assert.strictEqual(await realm.latticeEnabled(), enabled);
-          let rules = await realm.latticeRules();
+          assert.strictEqual(await realm.derivedFieldsEnabled(), enabled);
+          let rules = await realm.derivedFieldRules();
           // The refresh the realm runs at start searches the queried type,
           // and that search asks for the type's definition too. Count once
           // it has finished, so the number does not depend on how far it got.
-          await realm.latticeSettled();
+          await realm.derivedFieldsSettled();
           let response = await realm.handle(
             new Request(`${realmURL}_indexing-errors`, {
               headers: { Accept: SupportedMimeType.JSONAPI },

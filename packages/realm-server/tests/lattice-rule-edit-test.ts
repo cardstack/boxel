@@ -168,7 +168,7 @@ module(basename(import.meta.filename), function (hooks) {
   Object.assign(shared.byName, definitionsOf(realmURL));
   let stack = setupStack(hooks, realmURL, true, shared);
   hooks.before(async function () {
-    await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
   });
   hooks.after(async function () {
     await removeTransformPool();
@@ -205,11 +205,11 @@ module(basename(import.meta.filename), function (hooks) {
       stack.realm.incrementalIndexing() ?? Promise.resolve(),
       'the index pass',
     );
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   };
   let value = async (id: string, name: string) =>
     (await watch(stack, id, name))?.value;
-  let rules = async () => (await stack.realm.latticeRules())!;
+  let rules = async () => (await stack.realm.derivedFieldRules())!;
   // As for a realm whose cards were written a while ago: every field is
   // refreshed again more than a second after the last file write. A pass
   // after a module write tells a card file written since a rule's fields
@@ -221,7 +221,7 @@ module(basename(import.meta.filename), function (hooks) {
       `UPDATE invalidation_watches SET pending_since = now() WHERE realm_url = $1`,
       { bind: [realmURL] },
     );
-    await bounded(stack.realm.lattice.reconcile(), 'the reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the reconcile');
     await settle();
   };
   // A card's file as the realm holds it.
@@ -404,7 +404,7 @@ module(basename(import.meta.filename), function (hooks) {
       lastGood,
       'the database keeps the last good version of the rule',
     );
-    stack.realm.stopLattice();
+    stack.realm.stopDerivedFields();
     let lowered = await rules();
     assert.deepEqual(
       lowered.refused.map((r) => [r.field, r.code]),

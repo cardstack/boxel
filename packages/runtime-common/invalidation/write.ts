@@ -45,7 +45,7 @@ import {
 import {
   Refresher,
   type LandedScope,
-  type LatticeStatus,
+  type DerivedFieldsStatus,
 } from '../derived-fields/refresh.ts';
 import {
   resolveRuleType,
@@ -340,7 +340,7 @@ export interface WriteContext {
   // Given when the writer may ask for the events of its write before its
   // realm events reach it: the name it asks under, which is its request id.
   // The events the write's patch and its at-once refreshes send are then
-  // kept for it, for a while. See `Lattice.writeEvents`.
+  // kept for it, for a while. See `DerivedFields.writeEvents`.
   followUp?: string;
 }
 
@@ -380,7 +380,7 @@ export interface Announcement {
 }
 
 // What Lattice needs of the realm it runs in.
-export interface LatticeHost {
+export interface DerivedFieldsHost {
   realmURL: string;
   lookupDefinition(ref: {
     module: string;
@@ -466,8 +466,8 @@ interface Parked {
   landed?: string[];
 }
 
-export class Lattice {
-  #host: LatticeHost;
+export class DerivedFields {
+  #host: DerivedFieldsHost;
   #settling = new Set<Promise<WriteOutcome | undefined>>();
   // Changes waiting for their cards' index passes.
   #awaitingIndex = new Set<Promise<void>>();
@@ -504,7 +504,7 @@ export class Lattice {
   // that announces the commit.
   #standInsStored = new WeakMap<PatchRowsResult, string[]>();
 
-  constructor(host: LatticeHost) {
+  constructor(host: DerivedFieldsHost) {
     this.#host = host;
   }
 
@@ -732,7 +732,7 @@ export class Lattice {
       () => {
         this.releaseLapsed().catch((error: unknown) =>
           this.#host.logError(
-            `Lattice could not release the lapsed live queries of ${this.#host.realmURL}`,
+            `Derived fields could not release the lapsed live queries of ${this.#host.realmURL}`,
             error,
           ),
         );
@@ -915,7 +915,7 @@ export class Lattice {
       }
     })().catch((error: unknown) =>
       this.#host.logError(
-        `Lattice could not pick up what was left unfinished in ${this.#host.realmURL}`,
+        `Derived fields could not pick up what was left unfinished in ${this.#host.realmURL}`,
         error,
       ),
     );
@@ -933,7 +933,7 @@ export class Lattice {
       () => undefined,
       (error: unknown) => {
         this.#host.logError(
-          `Lattice could not reconcile ${this.#host.realmURL} after an index pass`,
+          `Derived fields could not reconcile ${this.#host.realmURL} after an index pass`,
           error,
         );
         return undefined;
@@ -1094,7 +1094,7 @@ export class Lattice {
       }
     } catch (error) {
       this.#host.logError(
-        `Lattice could not announce the index rows it changed in ${this.#host.realmURL}`,
+        `Derived fields could not announce the index rows it changed in ${this.#host.realmURL}`,
         error,
       );
     }
@@ -1232,7 +1232,7 @@ export class Lattice {
 
   // How many fields are watched, how many are due, how many last failed, and
   // for each rule how long its longest-waiting field has been due.
-  async status(): Promise<LatticeStatus> {
+  async status(): Promise<DerivedFieldsStatus> {
     return (
       (await this.refresher?.status()) ?? {
         watches: 0,
@@ -1258,7 +1258,7 @@ export class Lattice {
         : undefined;
     } catch (error) {
       this.#host.logError(
-        `Lattice could not read the rules of ${this.#host.realmURL}`,
+        `Derived fields could not read the rules of ${this.#host.realmURL}`,
         error,
       );
       return undefined;
@@ -1278,7 +1278,7 @@ export class Lattice {
         () => undefined,
         (error: unknown) => {
           this.#host.logError(
-            `Lattice could not take up the derived fields written to ${sent.map((c) => c.url).join(', ')} in ${this.#host.realmURL}`,
+            `Derived fields could not take up the derived fields written to ${sent.map((c) => c.url).join(', ')} in ${this.#host.realmURL}`,
             error,
           );
           return undefined;
@@ -1339,7 +1339,7 @@ export class Lattice {
             : plainTypeOf(entry!.definition.fieldDefs[id]);
         if (value !== null && kind && typeof value !== kind) {
           this.#host.logError(
-            `Lattice left ${rule.field} of ${card.url} as it was`,
+            `Derived fields left ${rule.field} of ${card.url} as it was`,
             `a save wrote a value that is not a ${kind}`,
           );
           continue;
@@ -1544,7 +1544,7 @@ export class Lattice {
         // refresher could not match is kept for its next step and does not
         // come here.
         this.#host.logError(
-          `Lattice could not finish handling the write of ${cards.map((c) => c.url).join(', ')} in ${this.#host.realmURL}; their index pass builds any row it did not patch`,
+          `Derived fields could not finish handling the write of ${cards.map((c) => c.url).join(', ')} in ${this.#host.realmURL}; their index pass builds any row it did not patch`,
           error,
         );
         return undefined;
@@ -1616,7 +1616,7 @@ export class Lattice {
       })
       .catch((error: unknown) =>
         this.#host.logError(
-          `Lattice could not match ${parked.map((p) => p.url).join(', ')} in ${this.#host.realmURL} after their index pass`,
+          `Derived fields could not match ${parked.map((p) => p.url).join(', ')} in ${this.#host.realmURL} after their index pass`,
           error,
         ),
       );
@@ -1766,7 +1766,7 @@ export class Lattice {
         });
         for (let left of leftOut) {
           this.#host.logError(
-            `Lattice could not evaluate ${left.field} of ${ownerUrl}`,
+            `Derived fields could not evaluate ${left.field} of ${ownerUrl}`,
             left.reason,
           );
         }

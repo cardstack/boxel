@@ -132,13 +132,13 @@ module(basename(import.meta.filename), function (hooks) {
         (!visitType || visit.visitType === visitType),
     );
   let settle = async () => {
-    await bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+    await bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
     await bounded(rendered(stack), 'the renders');
   };
 
   hooks.before(async function () {
     stack.hold.rendered = seen;
-    await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
     await settle();
   });
   hooks.beforeEach(function () {

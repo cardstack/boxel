@@ -239,7 +239,7 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
   let realmURL = 'http://127.0.0.1:4461/transform/';
   let stack = setupStack(hooks, realmURL, true, world(realmURL));
   hooks.before(async function () {
-    await bounded(stack.realm.lattice.reconcile(), 'the first reconcile');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the first reconcile');
   });
   hooks.after(async function () {
     await removeTransformPool();
@@ -247,7 +247,8 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
 
   let value = (id: string, name: string) =>
     watch(stack, id, name).then((w) => w.value);
-  let settle = () => bounded(stack.realm.latticeSettled(), 'Lattice to settle');
+  let settle = () =>
+    bounded(stack.realm.derivedFieldsSettled(), 'Lattice to settle');
   let item = (id: string, attributes: Record<string, unknown>) =>
     save(stack, `Item/${id}`, { attributes }, { type: 'Item' });
 
@@ -284,7 +285,7 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
   });
 
   test('a transform reads the owner through $this, and runs again when that field changes', async function (assert) {
-    let rules = (await stack.realm.latticeRules())!.rules;
+    let rules = (await stack.realm.derivedFieldRules())!.rules;
     assert.deepEqual(rules.get(`${realmURL}cards/List.scaled`)!.ownerReads, [
       'rate',
     ]);
@@ -313,7 +314,7 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
       ['recursive', 'transform-profile'],
       ['timed', 'transform-profile'],
     ]);
-    let rules = (await stack.realm.latticeRules())!.rules;
+    let rules = (await stack.realm.derivedFieldRules())!.rules;
     assert.false(rules.has(`${realmURL}cards/List.recursive`));
     assert.true(rules.has(`${realmURL}cards/List.total`), 'the others stand');
   });
@@ -328,8 +329,8 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
   };
 
   test('a transform reads the day as $today, the number its filter is bound to, and the fields that read it are due when the day changes', async function (assert) {
-    let refresher = stack.realm.lattice.refresher!;
-    let rules = (await stack.realm.latticeRules())!.rules;
+    let refresher = stack.realm.derivedFields.refresher!;
+    let rules = (await stack.realm.derivedFieldRules())!.rules;
     let reads = (name: string) =>
       rules.get(`${realmURL}cards/List.${name}`)!.readsToday;
     assert.true(reads('day'), 'a transform that reads it');
@@ -392,10 +393,13 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
       { bind: [`${realmURL}List/b.json`, TODAY - 1] },
     );
     let ran: string[] = [];
-    let refresher = stack.realm.lattice.refresher!;
+    let refresher = stack.realm.derivedFields.refresher!;
     refresher.onQuery = (ruleId, owner) => ran.push(`${owner}#${ruleId}`);
     try {
-      await bounded(stack.realm.lattice.reconcile(), 'the reconcile at start');
+      await bounded(
+        stack.realm.derivedFields.reconcile(),
+        'the reconcile at start',
+      );
       await settle();
     } finally {
       refresher.onQuery = undefined;
@@ -473,7 +477,7 @@ module(`${basename(import.meta.filename)} the pool`, function (hooks) {
     assert.strictEqual(defaultThreads(64), 8);
     let sized = new TransformPool();
     let expected =
-      Number(process.env.LATTICE_TRANSFORM_THREADS) || defaultThreads();
+      Number(process.env.DERIVED_FIELD_TRANSFORM_THREADS) || defaultThreads();
     try {
       assert.strictEqual(sized.size, expected);
     } finally {

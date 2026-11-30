@@ -2250,7 +2250,7 @@ module('Integration | Store', function (hooks) {
         return new Response(
           JSON.stringify({
             data: {
-              type: 'lattice-write',
+              type: 'derived-write-result',
               id: 'test',
               attributes: {
                 // Announced after the batch's own commit.
@@ -2342,7 +2342,7 @@ module('Integration | Store', function (hooks) {
       assert.strictEqual(readThen.data.attributes.name, 'Bad');
       answerBody = JSON.stringify({
         data: {
-          type: 'lattice-write',
+          type: 'derived-write-result',
           id: 'typing',
           attributes: {
             // A refresh's event naming the card, after the save's commit.
