@@ -6,6 +6,10 @@ FROM node:24.22.1-slim AS build
 WORKDIR /boxel
 RUN apt-get update && apt-get install -y ca-certificates git && rm -rf /var/lib/apt/lists/*
 RUN npm install -g pnpm@12.7.0
+# The host build never launches a browser. Without this, puppeteer's
+# postinstall downloads Chrome during `pnpm fetch` and fails: the image has
+# no unzip.
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 COPY pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./
 COPY patches/ ./patches
 RUN CI=1 pnpm fetch
