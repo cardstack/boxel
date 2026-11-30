@@ -297,6 +297,23 @@ module('Pretui | React-dialect aliases — controls', function (hooks) {
     }
     await click(buttons(qty!)[1]!);
     assert.dom('input', qty).hasValue('3', 'the buttons still click');
+    let input = qty!.querySelector('input') as HTMLInputElement;
+    assert.strictEqual(
+      input.labels?.[0]?.textContent?.trim(),
+      'Quantity',
+      '@label names the input when there is no @controlId',
+    );
+  });
+
+  test('Stepper leaves the input name to a wrapper label when given @controlId', async function (assert) {
+    await render(
+      <template>
+        <label for='seats-input'>Seats</label>
+        <Stepper @controlId='seats-input' @label='Seats' />
+      </template>,
+    );
+    let input = document.getElementById('seats-input') as HTMLInputElement;
+    assert.strictEqual(input.labels?.length, 1, 'only the wrapper label');
   });
 
   // ── feedback ───────────────────────────────────────────────────────────

@@ -21,7 +21,6 @@ class StepperUsage extends Component {
   setDisabled = (v: boolean) => (this.disabled = v);
   get usage() {
     let bits = [
-      "@controlId='quantity-input'",
       "@label='Quantity'",
       `@value={{${this.value}}}`,
       `@min={{${this.min}}}`,
@@ -30,7 +29,7 @@ class StepperUsage extends Component {
     if (this.step !== 1) bits.push(`@step={{${this.step}}}`);
     if (this.disabled) bits.push('@disabled={{true}}');
     bits.push('@onValueChange={{this.setValue}}');
-    return `<label for='quantity-input'>Quantity</label>\n<Stepper ${bits.join(' ')} />`;
+    return `<Stepper ${bits.join(' ')} />`;
   }
   <template>
     <FreestyleUsage
@@ -39,9 +38,7 @@ class StepperUsage extends Component {
       @source={{this.usage}}
     >
       <:example>
-        <label for='stepper-usage-input'>Quantity</label>
         <Stepper
-          @controlId='stepper-usage-input'
           @label='Quantity'
           @value={{this.value}}
           @min={{this.min}}
@@ -92,7 +89,7 @@ class StepperUsage extends Component {
         />
         <Args.String
           @name='label'
-          @description='The field name. The buttons read Decrease <label> and Increase <label>. Name the input itself with a label wired through controlId.'
+          @description='The field name. Names the input through a visually-hidden label when there is no controlId; the buttons read Decrease <label> and Increase <label>.'
         />
         <Args.String
           @name='decrementLabel'
@@ -104,7 +101,7 @@ class StepperUsage extends Component {
         />
         <Args.String
           @name='controlId'
-          @description="The input's id for label wiring — supplied by a wrapping Field's yielded controlId."
+          @description="The input's id for label wiring — supplied by a wrapping Field's yielded controlId. When set, the wrapper's label names the input and @label names only the buttons."
         />
         <Args.Action
           @name='onValueChange'

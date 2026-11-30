@@ -2,7 +2,9 @@
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
+import { guidFor } from '@ember/object/internals';
 import { emit, firstDefined } from '../pretui-primitives';
+import { VisuallyHidden } from './visually-hidden';
 
 // Fresh — the property-panel number control neither library ships
 // standalone: a centered number input flanked by −/+ buttons sharing one
@@ -20,8 +22,11 @@ export interface StepperSignature {
     max?: number;
     step?: number;
     disabled?: boolean;
+    /** supplied by `Field`; when absent and `@label` is set, the Stepper owns
+     * the input's id and renders its own visually-hidden label */
     controlId?: string;
-    /** the field's name; the buttons read "Decrease <label>" / "Increase <label>" */
+    /** the field's name: names the input when there is no `@controlId`, and the
+     * buttons read "Decrease <label>" / "Increase <label>" */
     label?: string;
     /** overrides the whole accessible name of the − / + button */
     decrementLabel?: string;
@@ -37,6 +42,13 @@ export interface StepperSignature {
 export class Stepper extends Component<StepperSignature> {
   @tracked internal = this.args.defaultValue ?? this.args.min ?? 0;
 
+  get inputId() {
+    return this.args.controlId ?? `${guidFor(this)}-input`;
+  }
+  /** a wrapper's `<label for>` already names the input when it hands us an id */
+  get ownsLabel() {
+    return this.args.controlId === undefined && Boolean(this.args.label);
+  }
   get value() {
     return this.args.value ?? this.internal;
   }
@@ -111,14 +123,18 @@ export class Stepper extends Component<StepperSignature> {
       data-test-pretui-stepper
       ...attributes
     >
+      {{#if this.ownsLabel}}
+        <label for={{this.inputId}}><VisuallyHidden
+          >{{@label}}</VisuallyHidden></label>
+      {{/if}}
       <button
         type='button'
         class='pretui-stepper-btn'
         aria-label={{this.decLabel}}
         tabindex='-1'
-        data-test-pretui-stepper-decrement
         disabled={{this.decDisabled}}
         {{on 'click' this.decrement}}
+        data-test-pretui-stepper-decrement
       >
         <svg width='10' height='10' viewBox='0 0 10 10' aria-hidden='true'><path
             d='M2 5h6'
@@ -129,7 +145,7 @@ export class Stepper extends Component<StepperSignature> {
           /></svg>
       </button>
       <input
-        id={{@controlId}}
+        id={{this.inputId}}
         class='pretui-stepper-input'
         type='number'
         value={{this.value}}
@@ -144,9 +160,9 @@ export class Stepper extends Component<StepperSignature> {
         class='pretui-stepper-btn'
         aria-label={{this.incLabel}}
         tabindex='-1'
-        data-test-pretui-stepper-increment
         disabled={{this.incDisabled}}
         {{on 'click' this.increment}}
+        data-test-pretui-stepper-increment
       >
         <svg width='10' height='10' viewBox='0 0 10 10' aria-hidden='true'><path
             d='M5 2v6M2 5h6'
