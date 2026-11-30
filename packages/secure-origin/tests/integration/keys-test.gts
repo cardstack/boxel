@@ -3531,6 +3531,25 @@ module('Integration | key pages', function (hooks) {
       assert.dom('[data-test-swap-key-resume]').doesNotExist();
     });
 
+    test('a window the CLI opened offers no resume, even on a share a realm administrator suspended', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          suspensionReason: 'suspended-by-writer',
+        }),
+      });
+      visitShell(
+        `swap-key#realm=${encodeURIComponent(REALM)}&share=share-4&cli_port=51234&cli_state=${'c'.repeat(32)}`,
+      );
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert
+        .dom('[data-test-swap-key-resume]')
+        .doesNotExist('the CLI waits on a replacement alone');
+      assert.dom('[data-test-swap-key-save]').hasText('Replace with this key');
+    });
+
     test('in a workspace that lets people who aren’t signed in use shared keys, a key is swapped in only if it allows them, and the page says they will use it', async function (assert) {
       let allowing = KEYS.map((k) =>
         k.id === 'key-1' ? { ...k, anonymous: true, anonymousDailyCap: 50 } : k,
