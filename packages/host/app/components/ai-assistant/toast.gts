@@ -1,4 +1,8 @@
-import { isDestroyed, registerDestructor } from '@ember/destroyable';
+import {
+  isDestroyed,
+  isDestroying,
+  registerDestructor,
+} from '@ember/destroyable';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
@@ -10,6 +14,7 @@ import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
 
 import { format as formatDate, formatISO, isAfter, subMinutes } from 'date-fns';
+import { modifier } from 'ember-modifier';
 
 import { BoxelButton, IconButton } from '@cardstack/boxel-ui/components';
 import { IconX } from '@cardstack/boxel-ui/icons';
@@ -41,6 +46,8 @@ export default class AiAssistantToast extends Component<Signature> {
       inert={{unless this.isVisible true}}
       {{on 'mouseenter' this.blockResetStateValue}}
       {{on 'mouseleave' this.unBlockResetStateValue}}
+      {{on 'focusout' this.resumeAutoHideOnFocusOut}}
+      {{this.captureRoot}}
       data-test-ai-assistant-toast-root
       data-test-ai-assistant-toast={{this.isVisible}}
     >
@@ -237,8 +244,38 @@ export default class AiAssistantToast extends Component<Signature> {
     if (this.isResetStateValueBlocked) {
       return;
     }
+    // Focus holds it up for as long as it stays inside, checked again each
+    // time the delay runs out, so hiding doesn't depend on hearing it leave.
+    if (this.hasFocusWithin) {
+      this.scheduleAutoHide();
+      return;
+    }
     this.isForcedHidden = true;
   };
+
+  private rootElement: HTMLElement | undefined;
+  private captureRoot = modifier((element: HTMLElement) => {
+    this.rootElement = element;
+  });
+
+  // Read when the timer fires. Focus is checked first, so a tick with focus
+  // elsewhere doesn't read `latestUnseenMessage` and take in a reply that
+  // hasn't rendered yet.
+  private get hasFocusWithin() {
+    return (
+      !!this.rootElement?.contains(document.activeElement) && this.isVisible
+    );
+  }
+
+  // Moves focus off a button of a toast that is about to hide, rather than
+  // leaving that to the browser, so it can't stay inside the hidden toast and
+  // hold up the next one.
+  private releaseFocus() {
+    let active = document.activeElement;
+    if (active instanceof HTMLElement && this.rootElement?.contains(active)) {
+      active.blur();
+    }
+  }
 
   private get roomId() {
     return this.latestUnseenMessage?.roomId ?? '';
@@ -276,13 +313,38 @@ export default class AiAssistantToast extends Component<Signature> {
     }
   }
 
+  // Focus inside the toast holds it up as the pointer does, so a keyboard
+  // user on its buttons doesn't lose it. Once focus leaves, the full delay
+  // starts again.
+  @action
+  private resumeAutoHideOnFocusOut(event: Event) {
+    if (isDestroying(this) || isDestroyed(this)) {
+      return;
+    }
+    let next = event instanceof FocusEvent ? event.relatedTarget : null;
+    if (next instanceof Node && this.rootElement?.contains(next)) {
+      return;
+    }
+    if (this.isResetStateValueBlocked) {
+      return;
+    }
+    if (this.latestUnseenMessage && !this.isForcedHidden) {
+      this.scheduleAutoHide();
+    }
+  }
+
   @action
   private viewInChat() {
+    this.releaseFocus();
     this.localPersistenceService.setCurrentRoomId(this.roomId);
     this.args.onViewInChatClick();
   }
 
   private closeToast = () => {
+    // Hidden at once, not when the read receipt lands, so a slow receipt
+    // doesn't leave it up.
+    this.isForcedHidden = true;
+    this.releaseFocus();
     let message = this.unseenMessage;
 
     let matrixEvent = {

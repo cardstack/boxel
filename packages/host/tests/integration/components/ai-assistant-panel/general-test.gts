@@ -1,6 +1,8 @@
 import {
+  blur,
   click,
   find,
+  focus,
   waitFor,
   waitUntil,
   triggerEvent,
@@ -36,6 +38,7 @@ import {
   APP_BOXEL_REASONING_CONTENT_KEY,
 } from '@cardstack/runtime-common/matrix-constants';
 
+import { AUTO_HIDE_MS } from '@cardstack/host/components/ai-assistant/toast';
 import OperatorMode from '@cardstack/host/components/operator-mode/container';
 
 import type LocalPersistenceService from '@cardstack/host/services/local-persistence-service';
@@ -1135,6 +1138,106 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
       () => !document.querySelector('[data-test-ai-assistant-toast]'),
     );
     assert.dom('[data-test-ai-assistant-toast]').doesNotExist();
+  });
+
+  test('the toast stays up while focus is inside it, and hides once focus leaves', async function (assert) {
+    setCardInOperatorModeState();
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await openAiAssistant();
+    await click('[data-test-close-ai-assistant]');
+    let roomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'Another Room',
+    });
+    let sendReply = (body: string) =>
+      simulateRemoteMessage(
+        roomId,
+        '@aibot:localhost',
+        {
+          body,
+          msgtype: 'm.text',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+        },
+        { origin_server_ts: subMinutes(new Date(), 1).getTime() },
+      );
+    let outlastAutoHide = () =>
+      new Promise((resolve) => setTimeout(resolve, AUTO_HIDE_MS + 500));
+    let toastHides = () =>
+      waitUntil(() => !find('[data-test-ai-assistant-toast]'), {
+        timeout: AUTO_HIDE_MS * 2,
+      });
+
+    sendReply('A reply to read from the keyboard.');
+    await waitFor('[data-test-ai-assistant-toast]');
+    await focus('[data-test-ai-assistant-toast-button]');
+    // The auto-hide timer started when the toast showed, before the focus, so
+    // it is due before this wait ends.
+    await outlastAutoHide();
+    await settled();
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .exists('the toast stays up while one of its buttons has focus');
+    assert.dom('[data-test-ai-assistant-toast-button]').isFocused();
+
+    await blur('[data-test-ai-assistant-toast-button]');
+    await toastHides();
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .doesNotExist('it hides once focus leaves it');
+
+    // Closing the toast from its close button hides it while that button has
+    // focus, so the next toast must not be held open by focus inside a hidden
+    // toast.
+    sendReply('Another reply.');
+    await waitFor('[data-test-ai-assistant-toast]');
+    await click('[data-test-close-toast]');
+    await waitUntil(() => !find('[data-test-ai-assistant-toast]'));
+    sendReply('A third reply.');
+    await waitFor('[data-test-ai-assistant-toast]');
+    await toastHides();
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .doesNotExist('the next toast hides on its own');
+  });
+
+  test('closing the toast hides it before its read receipt lands', async function (assert) {
+    setCardInOperatorModeState();
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await openAiAssistant();
+    await click('[data-test-close-ai-assistant]');
+    let roomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'Another Room',
+    });
+    // A read receipt that never lands.
+    getService('matrix-service').sendReadReceipt = () =>
+      new Promise<never>(() => {});
+    simulateRemoteMessage(
+      roomId,
+      '@aibot:localhost',
+      {
+        body: 'A reply to close.',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+      },
+      { origin_server_ts: subMinutes(new Date(), 1).getTime() },
+    );
+    await waitFor('[data-test-ai-assistant-toast]');
+
+    await click('[data-test-close-toast]');
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .doesNotExist('the toast hides as soon as it is closed');
   });
 
   test('continuation events should be combined into one message that uses `created` from the oldest message', async function (assert) {
