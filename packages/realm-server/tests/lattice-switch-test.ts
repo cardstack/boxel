@@ -16,6 +16,7 @@ import {
   withDerived,
   type Stack,
   type World,
+  bxl,
 } from './helpers/lattice-stack.ts';
 import { realmConfigCardJSON } from './helpers/index.ts';
 
@@ -67,7 +68,7 @@ function world(realmURL: string): World {
         {
           total: {
             query: { ...ofList, select: ['amount'] },
-            transform: 'map(.amount) | add',
+            transform: bxl`map(.amount) | add`,
             lag: 0,
           },
         },

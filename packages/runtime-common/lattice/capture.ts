@@ -1,5 +1,5 @@
 // What a field's definition records for a derived field: a plain copy of the
-// `computeVia` object the field was declared with, or a sentence saying why
+// `rollupVia` object the field was declared with, or a sentence saying why
 // it could not be copied. Nothing is judged here. The realm server lowers the
 // copy (rules.ts), so a change to lowering needs no rebuild of the host and
 // no re-render of the module.
@@ -11,12 +11,30 @@ export interface DerivedDeclaration {
   // The query, with the type it names as `{ module, name }`, the name of an
   // export of the owner's module, or `'./module/Name'`.
   query: Record<string, unknown>;
-  transform?: string;
+  // The program, written with the `bxl` tag of `@cardstack/base/operations`,
+  // which records it as `{ $bxl }`. A plain string is recorded as written and
+  // refused when the declaration is lowered.
+  transform?: BxlTransform | string;
   // As the author wrote it: 0, a period such as '5s', 'with-reader' or
   // 'on-read'.
   lag?: 0 | string;
   // The queried type is restricted and the field discloses an aggregate of it.
   discloses?: true;
+}
+
+// What the `bxl` tag gives: the program's source, as written.
+export interface BxlTransform {
+  $bxl: string;
+}
+
+export function isBxlTransform(value: unknown): value is BxlTransform {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 1 &&
+    typeof (value as { $bxl?: unknown }).$bxl === 'string'
+  );
 }
 
 export type DerivedDefinition = DerivedDeclaration | { invalid: string };
@@ -45,7 +63,7 @@ export function captureDerivedDeclaration(
     typeof query !== 'object' ||
     Array.isArray(query)
   ) {
-    return { invalid: 'computeVia needs a query object' };
+    return { invalid: 'rollupVia needs a query object' };
   }
   if (typeof query.type === 'function') {
     let ref: { module: string; name: string } | undefined;
@@ -65,11 +83,11 @@ export function captureDerivedDeclaration(
   try {
     json = JSON.stringify({ ...decl, query });
   } catch (err: any) {
-    return { invalid: `computeVia is not plain data: ${err?.message ?? err}` };
+    return { invalid: `rollupVia is not plain data: ${err?.message ?? err}` };
   }
   if (json.length > MAX_DERIVED_DECLARATION_BYTES) {
     return {
-      invalid: `computeVia is larger than ${MAX_DERIVED_DECLARATION_BYTES} bytes`,
+      invalid: `rollupVia is larger than ${MAX_DERIVED_DECLARATION_BYTES} bytes`,
     };
   }
   return JSON.parse(json) as DerivedDeclaration;
@@ -122,7 +140,7 @@ export function captureExpression(
 
 // The spelling this replaced, read for one release: a class's
 // `static latticeRules`, an object of declarations keyed by field name. Each
-// entry is read as if it were that field's `computeVia`. Anything else on the
+// entry is read as if it were that field's `rollupVia`. Anything else on the
 // static is not a declaration and is ignored.
 export function legacyClassDeclarations(
   cardClass: unknown,
@@ -138,8 +156,23 @@ export function legacyClassDeclarations(
 // Why an entry of the older spelling fills nothing, in the words the realm
 // reports a refused derived field with.
 export interface LegacyRefusal {
-  code: 'bad-declaration' | 'field-type';
+  code: 'bad-declaration' | 'field-type' | 'use-rollupVia';
   detail: string;
+}
+
+// Why a field's own declaration fills nothing, as recorded on the field where
+// its class was read (`derivedRefusal` in card-api).
+export function derivedRefusal(code: string): LegacyRefusal | undefined {
+  switch (code) {
+    case 'use-rollupVia':
+      return {
+        code: 'use-rollupVia',
+        detail:
+          'the field gives its query to computeVia, which takes a function or an expression',
+      };
+    default:
+      return undefined;
+  }
 }
 
 export function legacyRefusal(
@@ -160,7 +193,7 @@ export function legacyRefusal(
       return {
         code: 'field-type',
         detail:
-          'static latticeRules names a field that already has a computeVia or a query',
+          'static latticeRules names a field that already has a computeVia, a rollupVia or a query',
       };
     default:
       return undefined;

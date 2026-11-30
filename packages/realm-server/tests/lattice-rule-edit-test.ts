@@ -19,6 +19,7 @@ import {
   type Stack,
   type World,
   withDerived,
+  bxl,
 } from './helpers/lattice-stack.ts';
 
 // A rule edited in code: the realm's module is written with a changed
@@ -99,7 +100,7 @@ function definitionsOf(
       {
         total: {
           query: { type: 'Item', filter: ofList, select: ['amount'] },
-          transform: list.total ?? 'map(.amount) | add',
+          transform: { $bxl: list.total ?? 'map(.amount) | add' },
           lag: 0,
         },
         count: {
@@ -110,7 +111,7 @@ function definitionsOf(
           ? {
               biggest: {
                 query: { type: 'Item', filter: ofList, select: ['amount'] },
-                transform: 'map(.amount) | max',
+                transform: bxl`map(.amount) | max`,
                 lag: 0,
               },
             }
@@ -128,7 +129,7 @@ function definitionsOf(
             filter: { eq: { summary: '$this.key' } },
             select: ['total'],
           },
-          transform: 'map(.total) | add',
+          transform: bxl`map(.total) | add`,
           lag: 0,
         },
       },

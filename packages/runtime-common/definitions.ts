@@ -12,6 +12,7 @@ import type { OperationDefinition } from './card-operations/types.ts';
 import {
   captureDerivedDeclaration,
   captureExpression,
+  derivedRefusal,
   legacyClassDeclarations,
   legacyRefusal,
   type DerivedDefinition,
@@ -37,15 +38,15 @@ export interface FieldDefinition {
   // plain JSON in `modules.definitions`; omitted when the field declares none.
   searchable?: Searchable;
   // Present for a derived field, one the realm server fills from a query: the
-  // `computeVia` object it was declared with, as plain data, or why that
-  // could not be copied. `isComputed` is true for such a field, so whatever
-  // leaves a computed out of what a card stores leaves this out too. Omitted
-  // for every other field, whose entry is unchanged.
-  //
-  // Present too for a computed declared with `expression()`: the program, as
-  // `{ expression, compiled }`. A computed that is a plain function has no
-  // member, as before.
-  computeVia?: DerivedDefinition | ExpressionDefinition;
+  // `rollupVia` object it was declared with, as plain data, or why that could
+  // not be copied. `isComputed` is true for such a field, so whatever leaves a
+  // computed out of what a card stores leaves this out too. Omitted for every
+  // other field, whose entry is unchanged.
+  rollupVia?: DerivedDefinition;
+  // Present for a computed declared with `expression()`: the program, as
+  // `{ expression, compiled }`, which the server evaluates at a write. A
+  // computed that is a plain function has no member, as before.
+  computeVia?: ExpressionDefinition;
 }
 
 // Which of the three `BaseDef` families a definition describes. A card has its
@@ -99,10 +100,12 @@ export interface Definition {
   // Omitted when the type declares no operations, which keeps the entry for
   // every other type unchanged.
   operations?: { [operationName: string]: OperationDefinition };
-  // The entries of the type's older class-level declaration of derived
-  // fields (`static latticeRules`) that name no field a rule could fill, by
-  // the name each gave, with why. The realm reports each as a refused derived
-  // field. Omitted for every type without such an entry.
+  // The fields whose declaration of a derived field is refused before
+  // lowering, by name, with why: a `computeVia` written in the shape of a
+  // `rollupVia` (`use-rollupVia`), and each entry of the type's older
+  // class-level declaration (`static latticeRules`) that names no field a
+  // rule could fill. The realm reports each as a refused derived field.
+  // Omitted for every type without one.
   derivedRefused?: { [fieldName: string]: LegacyRefusal };
 }
 
@@ -165,8 +168,9 @@ export function getFieldDefinitions(
     // The field's own declaration, or the one the older class-level spelling
     // gives a `contains` or `containsMany` field that has none.
     let declared =
-      field.derived ??
+      (field.derivedRefusal ? undefined : field.derived) ??
       (!field.computeVia &&
+      !field.derived &&
       !field.queryDefinition &&
       (field.fieldType === 'contains' || field.fieldType === 'containsMany') &&
       Object.prototype.hasOwnProperty.call(legacy, fieldName)
@@ -179,7 +183,10 @@ export function getFieldDefinitions(
     let def: FieldDefinition = {
       type: field.fieldType,
       isPrimitive,
-      isComputed: Boolean(field.computeVia) || declared !== undefined,
+      isComputed:
+        Boolean(field.computeVia) ||
+        declared !== undefined ||
+        field.derivedRefusal !== undefined,
       fieldOrCard: identifyCard(field.card)!,
       serializerName:
         fieldSerializer in field.card
@@ -189,7 +196,7 @@ export function getFieldDefinitions(
       searchable: field.searchable,
     };
     if (declared !== undefined) {
-      def.computeVia = captureDerivedDeclaration(declared, refOf);
+      def.rollupVia = captureDerivedDeclaration(declared, refOf);
     } else {
       // A computed declared with `expression()` carries its program as data.
       let program = captureExpression(field.computeVia);
@@ -200,11 +207,25 @@ export function getFieldDefinitions(
     fields[fieldName] = intern(def);
   }
 
+  // A field whose declaration is refused where the class is read: one that
+  // gave its query to `computeVia`.
+  let derivedRefused: NonNullable<Definition['derivedRefused']> = {};
+  for (let [name, field] of Object.entries(immediateFields)) {
+    let refusal = field.derivedRefusal
+      ? derivedRefusal(field.derivedRefusal)
+      : undefined;
+    if (refusal) {
+      derivedRefused[name] = refusal;
+    }
+  }
+
   // An entry of the older spelling that no field took up: it names a field
   // the class does not declare, or one a rule cannot fill.
-  let derivedRefused: NonNullable<Definition['derivedRefused']> = {};
   for (let name of Object.keys(legacy)) {
     let field = immediateFields[name];
+    if (derivedRefused[name]) {
+      continue;
+    }
     let refusal = legacyRefusal(
       !field
         ? 'undeclared'

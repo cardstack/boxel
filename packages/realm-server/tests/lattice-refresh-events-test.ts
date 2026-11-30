@@ -69,7 +69,7 @@ function world(realmURL: string): World {
         filter: { eq: { up: '$this.key' } },
         select: [select],
       },
-      transform: `sum:${select}`,
+      transform: { $bxl: `sum:${select}` },
       lag: 0 as const,
     },
   });
