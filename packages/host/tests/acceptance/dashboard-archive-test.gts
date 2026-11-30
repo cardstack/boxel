@@ -279,7 +279,7 @@ module('Acceptance | dashboard archive', function (hooks) {
 
     assert
       .dom('[data-test-archived-section]')
-      .doesNotExist('Hosted hides the Archived section');
+      .isNotVisible('Hosted hides the Archived section');
 
     await clickScopeOption('all');
 
@@ -288,7 +288,42 @@ module('Acceptance | dashboard archive', function (hooks) {
       .dom(
         '[data-test-archived-list] [data-test-archived-workspace="Workspace A"]',
       )
-      .exists('All shows the section again, still expanded');
+      .isVisible('All shows the section again, still expanded');
+  });
+
+  test('a restore that fails while Hosted is selected shows its error back under All', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveOwnedWorkspace();
+    await expandArchived();
+
+    // Holds the restore until the scope has changed.
+    let realmServer = this.owner.lookup(
+      'service:realm-server',
+    ) as RealmServerService;
+    let fail!: () => void;
+    realmServer.unarchiveRealm = () =>
+      new Promise((_resolve, reject) => {
+        fail = () =>
+          reject(new Error("Could not restore realm 'Workspace A': 403"));
+      });
+
+    await click(`[data-test-restore-workspace-btn="${ownedRealmURL}"]`);
+    await clickScopeOption('hosted');
+    fail();
+    await settled();
+    await clickScopeOption('all');
+
+    assert
+      .dom('[data-test-restore-workspace-error]')
+      .hasText(
+        "Could not restore realm 'Workspace A': 403",
+        'the restore failure is shown on the archived workspace',
+      );
+    assert
+      .dom(
+        '[data-test-archived-list] [data-test-archived-workspace="Workspace A"]',
+      )
+      .isVisible('the workspace stays in the Archived section');
   });
 });
 

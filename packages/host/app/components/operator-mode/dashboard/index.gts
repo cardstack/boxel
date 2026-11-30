@@ -170,9 +170,10 @@ export default class Dashboard extends Component<Signature> {
   }
 
   // Archived workspaces aren't hosted workspaces, so Hosted hides the
-  // section.
-  private get isArchivedShown() {
-    return this.scope !== 'hosted';
+  // section. It hides rather than unmounts, so a row's restore in flight
+  // keeps its state, and a failure still shows once All is back.
+  private get isArchivedHidden() {
+    return this.scope === 'hosted';
   }
 
   @tracked private isArchivedExpanded = false;
@@ -916,78 +917,73 @@ export default class Dashboard extends Component<Signature> {
               {{/if}}
             </div>
 
-            {{#if this.isArchivedShown}}
-              <div
-                class='group'
-                data-archived-section
-                data-test-archived-section
+            <div
+              class='group'
+              hidden={{this.isArchivedHidden}}
+              data-archived-section
+              data-test-archived-section
+            >
+              <Collapsible
+                @open={{this.isArchivedExpanded}}
+                @onOpenChange={{this.setArchivedExpanded}}
               >
-                <Collapsible
-                  @open={{this.isArchivedExpanded}}
-                  @onOpenChange={{this.setArchivedExpanded}}
-                >
-                  <:trigger>
-                    <span class='group-head'>
-                      <ArchiveIcon
-                        class='group-icon'
-                        width='14'
-                        height='14'
-                        aria-hidden='true'
+                <:trigger>
+                  <span class='group-head'>
+                    <ArchiveIcon
+                      class='group-icon'
+                      width='14'
+                      height='14'
+                      aria-hidden='true'
+                    />
+                    <span class='group-title'>Archived</span>
+                    {{#if this.showArchivedCount}}
+                      <span
+                        class='group-count'
+                      >{{this.archivedRealms.length}}</span>
+                    {{/if}}
+                  </span>
+                </:trigger>
+                <:default>
+                  <div class='archived-content'>
+                    {{#if this.loadArchivedRealmsTask.isRunning}}
+                      <Spinner
+                        @size={{20}}
+                        aria-label='Loading archived workspaces'
+                        data-test-archived-loading
                       />
-                      <span class='group-title'>Archived</span>
-                      {{#if this.showArchivedCount}}
-                        <span
-                          class='group-count'
-                        >{{this.archivedRealms.length}}</span>
-                      {{/if}}
-                    </span>
-                  </:trigger>
-                  <:default>
-                    <div class='archived-content'>
-                      {{#if this.loadArchivedRealmsTask.isRunning}}
-                        <Spinner
-                          @size={{20}}
-                          aria-label='Loading archived workspaces'
-                          data-test-archived-loading
-                        />
-                      {{else if this.archivedRealms.length}}
-                        <ul
-                          class='row-list'
-                          role='list'
-                          data-test-archived-list
-                        >
-                          {{#each this.archivedRealms as |archivedRealm|}}
-                            <li class='list-item'>
-                              <ArchivedWorkspace
-                                @archivedRealm={{archivedRealm}}
-                                @onRestore={{this.restoreWorkspace}}
-                              />
-                            </li>
-                          {{/each}}
-                        </ul>
-                      {{else if this.archivedLoadFailed}}
-                        <p
-                          class='group-empty'
-                          role='alert'
-                          data-test-archived-error
-                        >
-                          Couldn’t load archived workspaces.
-                          <Button
-                            @tone='primary'
-                            @appearance='link'
-                            {{on 'click' this.loadArchivedRealms}}
-                            data-test-archived-retry
-                          >Try again</Button>
-                        </p>
-                      {{else}}
-                        <p class='group-empty' data-test-archived-empty>No
-                          archived workspaces</p>
-                      {{/if}}
-                    </div>
-                  </:default>
-                </Collapsible>
-              </div>
-            {{/if}}
+                    {{else if this.archivedRealms.length}}
+                      <ul class='row-list' role='list' data-test-archived-list>
+                        {{#each this.archivedRealms as |archivedRealm|}}
+                          <li class='list-item'>
+                            <ArchivedWorkspace
+                              @archivedRealm={{archivedRealm}}
+                              @onRestore={{this.restoreWorkspace}}
+                            />
+                          </li>
+                        {{/each}}
+                      </ul>
+                    {{else if this.archivedLoadFailed}}
+                      <p
+                        class='group-empty'
+                        role='alert'
+                        data-test-archived-error
+                      >
+                        Couldn’t load archived workspaces.
+                        <Button
+                          @tone='primary'
+                          @appearance='link'
+                          {{on 'click' this.loadArchivedRealms}}
+                          data-test-archived-retry
+                        >Try again</Button>
+                      </p>
+                    {{else}}
+                      <p class='group-empty' data-test-archived-empty>No
+                        archived workspaces</p>
+                    {{/if}}
+                  </div>
+                </:default>
+              </Collapsible>
+            </div>
           </section>
 
           <CatalogSection
@@ -1225,6 +1221,9 @@ export default class Dashboard extends Component<Signature> {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-lg);
+      }
+      .group[hidden] {
+        display: none;
       }
       /* The text, not the icon, sets the head's baseline, which the
          Archived fold's caret lines up with. */
