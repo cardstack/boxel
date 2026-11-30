@@ -1261,10 +1261,15 @@ where it stopped. The console shows one run.
     platform secret `openrouter-batch-webhook-signing` (the OpenRouter
     workspace's webhook signing secret; see the `secrets-at-rest` skill for
     setting it), and refuses a timestamp more than 5 minutes off with 401.
-    With the secret unset it answers 503.
-  - A delivery whose `X-OpenRouter-Idempotency-Key` (`<batch id>-<status>`)
-    the batch already records in `ai_batches.callback_key` is a repeat: 200,
-    nothing read or started.
+    With the secret unset it answers 503, logging an error once per process
+    and a warning after that, since anyone can post to the route.
+  - A delivery whose event `id` (shared by every delivery of the event and
+    covered by the signature; for an event without one, its
+    `X-OpenRouter-Idempotency-Key`, `<batch id>-<status>`) the batch already
+    records in `ai_batches.callback_key` is a repeat: 200, nothing read or
+    started. The dedupe only saves a read: starting a pass holds the
+    automation's row and moves only a run still waiting, so a replayed
+    delivery can't start a run twice.
   - It reads the batch with `GET /api/v1/batches/{id}`, trying twice more
     (after 1 and 3 seconds) while the `GET` doesn't show a final status yet,
     records the status, and starts the run's next pass at once

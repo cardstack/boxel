@@ -78,10 +78,10 @@ export interface AIBatch {
   resultsReadAt: string | null;
   // When the settle job last tried to read the batch.
   settleReadAt: string | null;
-  // The `X-OpenRouter-Idempotency-Key` of the completion webhook delivery
-  // that last started the batch's run, and when it arrived. A delivery
-  // carrying the same key again is a repeat. Null until a delivery has been
-  // handled.
+  // The event id (or, for an event without one, the
+  // `X-OpenRouter-Idempotency-Key`) of the completion webhook delivery the
+  // batch last handled, and when it arrived. A delivery carrying the same key
+  // again is a repeat. Null until a delivery has been handled.
   callbackKey: string | null;
   callbackReceivedAt: string | null;
   // When the settle job billed the batch, and what it billed, in USD: the

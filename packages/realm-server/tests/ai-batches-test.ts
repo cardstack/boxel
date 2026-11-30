@@ -163,6 +163,8 @@ module(basename(import.meta.filename), function () {
     let statusAnswer: { status: number; body: unknown };
     // Answers for the next status reads, in order, before `statusAnswer`.
     let statusQueue: { status: number; body: unknown }[];
+    // The queue the realm server publishes to.
+    let queuePublisher: QueuePublisher;
     // `AI_BATCH_SUBMITS_ENABLED` as the test found it.
     let submitsEnabled: string | undefined;
 
@@ -212,6 +214,7 @@ module(basename(import.meta.filename), function () {
       templateDatabase,
       beforeEach: async (_dbAdapter, publisher, runner) => {
         dbAdapter = _dbAdapter;
+        queuePublisher = publisher;
         submitsEnabled = process.env.AI_BATCH_SUBMITS_ENABLED;
         process.env.AI_BATCH_SUBMITS_ENABLED = 'true';
         await insertProxyEndpoints(dbAdapter, [
@@ -1715,12 +1718,18 @@ module(basename(import.meta.filename), function () {
           type = 'batch.completed',
           batchId = 'batch_123',
           key,
-        }: { type?: string; batchId?: string; key?: string } = {},
+          eventId = 'evt_7f3a',
+        }: {
+          type?: string;
+          batchId?: string;
+          key?: string;
+          eventId?: string | null;
+        } = {},
         sign: (body: string) => string = (body) => signature(body),
       ) {
         let idempotencyKey = key ?? `${batchId}-${type.replace('batch.', '')}`;
         let body = JSON.stringify({
-          id: 'evt_7f3a',
+          ...(eventId === null ? {} : { id: eventId }),
           object: 'event',
           type,
           created_at: Math.floor(Date.now() / 1000),
@@ -1777,7 +1786,11 @@ module(basename(import.meta.filename), function () {
 
         let batch = await getAIBatch(dbAdapter, 'batch_123');
         assert.strictEqual(batch?.state, 'completed', 'the status is recorded');
-        assert.strictEqual(batch?.callbackKey, 'batch_123-completed');
+        assert.strictEqual(
+          batch?.callbackKey,
+          'evt_7f3a',
+          "the event's id is recorded",
+        );
         assert.notStrictEqual(
           (await getAutomationRun(dbAdapter, run.id))?.state,
           'waiting',
@@ -1865,6 +1878,68 @@ module(basename(import.meta.filename), function () {
           (await runJobs(run)).length,
           jobsAfterFirst,
           'and enqueues nothing',
+        );
+      });
+
+      test('a signed delivery replayed under another idempotency key is still a repeat, since its event id is signed', async function (assert) {
+        await waiting();
+        statusAnswer = completed();
+        assert.strictEqual((await deliver()).status, 200);
+        let readsAfterFirst = await gets();
+
+        let replay = await deliver({ key: 'batch_123-replayed' });
+        assert.strictEqual(replay.status, 200);
+        assert.deepEqual(replay.body, { batchId: 'batch_123', repeat: true });
+        assert.strictEqual(await gets(), readsAfterFirst, 'nothing is read');
+      });
+
+      test('a delivery whose event has no id is deduped by its idempotency key, and one with neither is ignored', async function (assert) {
+        await waiting();
+        statusAnswer = completed();
+        assert.strictEqual((await deliver({ eventId: null })).status, 200);
+        assert.strictEqual(
+          (await getAIBatch(dbAdapter, 'batch_123'))?.callbackKey,
+          'batch_123-completed',
+        );
+        let repeat = await deliver({ eventId: null });
+        assert.true(repeat.body.repeat, 'the same key is a repeat');
+
+        let neither = await deliver({ eventId: null, key: '' });
+        assert.strictEqual(neither.status, 200);
+        assert.deepEqual(neither.body, { ignored: true });
+      });
+
+      test('a delivery whose run fails to start is answered 500 and not recorded, and its redelivery starts the run', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        let publish = sinon
+          .stub(queuePublisher, 'publish')
+          .rejects(new Error('the queue is down'));
+        let failed;
+        try {
+          failed = await deliver();
+        } finally {
+          publish.restore();
+        }
+        assert.strictEqual(failed.status, 500, failed.text);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+          'the run keeps waiting',
+        );
+        let batch = await getAIBatch(dbAdapter, 'batch_123');
+        assert.strictEqual(batch?.state, 'completed', 'the status is recorded');
+        assert.strictEqual(
+          batch?.callbackKey,
+          null,
+          'the delivery is not taken as handled',
+        );
+
+        let redelivered = await deliver();
+        assert.strictEqual(redelivered.status, 200, redelivered.text);
+        assert.true(
+          redelivered.body.runStarted,
+          'the redelivery starts the run',
         );
       });
 
@@ -2028,7 +2103,7 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(batch?.state, 'completed');
         assert.strictEqual(
           batch?.callbackKey,
-          'batch_123-completed',
+          'evt_7f3a',
           'the delivery is handled, so OpenRouter stops delivering it',
         );
 

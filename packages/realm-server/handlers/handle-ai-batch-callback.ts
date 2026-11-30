@@ -23,6 +23,10 @@ import {
 
 const log = logger('ai-batch-callback');
 
+// Anyone can post to this route, so a missing signing secret is reported as
+// an error once per process and as a warning after that.
+let reportedMissingSecret = false;
+
 // The events OpenRouter sends a batch's `callback_url`, one per final status.
 const BATCH_EVENTS = new Set([
   'batch.completed',
@@ -55,8 +59,8 @@ export interface AIBatchCallbackArgs {
 // with this server's `callback_url` reaches a final status (ADR 030 §1.2).
 // The delivery must carry an `X-OpenRouter-Signature` that the workspace's
 // signing secret, a platform secret, verifies over its raw body. A delivery
-// whose `X-OpenRouter-Idempotency-Key` the batch already recorded is a repeat
-// and is dropped. Otherwise the handler reads the batch from OpenRouter,
+// whose event id (or, lacking one, `X-OpenRouter-Idempotency-Key`) the batch
+// already recorded is a repeat and is dropped. Otherwise the handler reads the batch from OpenRouter,
 // records its status, and starts the next pass of the run waiting on it, so
 // the run goes on without waiting for the minute tick.
 //
@@ -66,8 +70,8 @@ export interface AIBatchCallbackArgs {
 // (no signing secret set, OpenRouter's `GET` not showing a final status, no
 // record of the batch yet) is answered 404 or 503 for a redelivery; the
 // minute tick reads the batch's status whatever comes of the webhook. A
-// signed delivery that no redelivery could act on (not a batch event, or no
-// idempotency key) is answered 200 and ignored.
+// signed delivery that no redelivery could act on (not a batch event, or
+// neither an event id nor an idempotency key) is answered 200 and ignored.
 export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     let { dbAdapter, queue, virtualNetwork, reportRunChange } = args;
@@ -87,7 +91,9 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
       log.error(`could not read the batch webhook signing secret:`, error);
     }
     if (!secret) {
-      log.error(
+      let report = reportedMissingSecret ? log.warn : log.error;
+      reportedMissingSecret = true;
+      report(
         `a batch webhook arrived and the platform secret ${AI_BATCH_WEBHOOK_SECRET_NAME} isn't set, so it can't be verified; the minute tick reads the batch's status instead`,
       );
       send(ctxt, 503, { error: 'The webhook signing secret is not set' });
@@ -105,7 +111,9 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
       return;
     }
 
-    let event: { type?: unknown; data?: { id?: unknown } } | undefined;
+    let event:
+      | { id?: unknown; type?: unknown; data?: { id?: unknown } }
+      | undefined;
     try {
       event = JSON.parse(rawBody.toString('utf8'));
     } catch {
@@ -113,7 +121,16 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
     }
     let batchId = event?.data?.id;
     let type = event?.type;
-    let key = ctxt.get('X-OpenRouter-Idempotency-Key');
+    // A repeat is recognized by the event's `id`, which every delivery of
+    // the event shares and the signature covers, or, for an event without
+    // one, by `X-OpenRouter-Idempotency-Key`, which it doesn't. Either way the
+    // dedupe only saves a read: a delivery replayed under another key reads
+    // the batch again and finds its run already started, since starting a
+    // pass holds the automation's row and moves only a run still waiting.
+    let key =
+      typeof event?.id === 'string' && event.id
+        ? event.id
+        : ctxt.get('X-OpenRouter-Idempotency-Key');
     if (
       typeof batchId !== 'string' ||
       !batchId ||
@@ -125,7 +142,7 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
       // redelivery of it could be acted on, so it is answered 2xx: OpenRouter
       // redelivers any other answer.
       log.warn(
-        `ignored a signed webhook that isn't a batch event with an id and an idempotency key (type ${String(type)})`,
+        `ignored a signed webhook that isn't a batch event with a batch id and an event id or idempotency key (type ${String(type)})`,
       );
       send(ctxt, 200, { ignored: true });
       return;

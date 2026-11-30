@@ -1,7 +1,7 @@
-// `ai_batches.callback_key` holds the `X-OpenRouter-Idempotency-Key` of the
-// completion webhook delivery that started the batch's run, and
-// `callback_received_at` when it arrived. A delivery whose key matches is a
-// repeat, and is dropped. `waiting_checked_at` records when the minute
+// `ai_batches.callback_key` holds the event id (or, for an event without
+// one, the `X-OpenRouter-Idempotency-Key`) of the completion webhook
+// delivery the batch handled, and `callback_received_at` when it arrived. A
+// delivery whose key matches is a repeat, and is dropped. `waiting_checked_at` records when the minute
 // tick last tried to read the batch's status for its waiting run, whatever
 // came of it, so the tick reads the batches it tried longest ago first.
 
