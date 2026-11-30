@@ -1,0 +1,21 @@
+# Railway host: static dist with deploy.js's cache headers (assets/** immutable, everything else revalidated),
+# CORS for the realm-served shell, SPA fallback. Reconstructed from the live responses on 2026-11-11.
+{
+	admin off
+}
+:{$PORT:8080} {
+	root * /srv
+	header {
+		Access-Control-Allow-Origin "*"
+		Access-Control-Allow-Headers "Origin, X-Requested-With, Content-Type, Accept, Range, Authorization"
+		Document-Policy "js-profiling"
+	}
+	@assets path /assets/*
+	header @assets Cache-Control "max-age=63072000, public, immutable"
+	@notassets not path /assets/*
+	header @notassets Cache-Control "no-cache, max-age=0, must-revalidate"
+	@options method OPTIONS
+	respond @options 204
+	try_files {path} /index.html
+	file_server
+}

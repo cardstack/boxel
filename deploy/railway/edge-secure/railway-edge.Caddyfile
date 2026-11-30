@@ -1,0 +1,12 @@
+{
+	admin off
+	auto_https off
+}
+
+:{$PORT} {
+	# UPSTREAM is the derived realm server's private address, for example
+	# realm-derived.railway.internal:3000. No default.
+	reverse_proxy {$UPSTREAM} {
+		header_up X-Forwarded-Proto https
+	}
+}
