@@ -503,11 +503,24 @@ async function attemptRun(
       'This worker has no way to mint a run token, so it runs no automation',
     );
   }
+  // The realms the token lets the run read besides its own: the card's, held
+  // to the ones the payer agreed to for a run that acts as the payer, so a
+  // card edit the index hook hasn't paused the automation for yet reaches no
+  // realm the payer didn't agree to. A run someone started by hand acts as
+  // them, and admission checked that they administer each realm the card
+  // names.
+  let agreedRealms =
+    kind !== 'manual' && identity.ok && identity.automation
+      ? new Set(identity.automation.capsSnapshot.readRealms)
+      : undefined;
+  let grantedRealms = declaration.declaration.realms
+    .map(({ realm }) => realm as string)
+    .filter((realm) => !agreedRealms || agreedRealms.has(realm));
   let token = ctx.mintRunToken({
     run,
     realmURL,
     readRealms: RUN_READ_REALMS,
-    grantedRealms: declaration.declaration.realms.map(({ realm }) => realm),
+    grantedRealms,
     writesCap: caps.writes,
     timeLimitSeconds,
   });
@@ -594,21 +607,15 @@ async function attemptRun(
     kind: 'admission',
     level: 'info',
     message: `Admitted the run as ${run.actsAs}, with ${operationsAdmitted.operations} declared ${operationsAdmitted.operations === 1 ? 'operation' : 'operations'} checked${
-      declaration.declaration.realms.length > 0
-        ? `, reading ${declaration.declaration.realms.map(({ realm }) => realm).join(', ')} besides its own realm`
+      grantedRealms.length > 0
+        ? `, reading ${grantedRealms.join(', ')} besides its own realm`
         : ''
     }`,
     data: {
       admitted: true,
       actsAs: run.actsAs,
       operations: operationsAdmitted.operations,
-      ...(declaration.declaration.realms.length > 0
-        ? {
-            readRealms: declaration.declaration.realms.map(
-              ({ realm }) => realm,
-            ),
-          }
-        : {}),
+      ...(grantedRealms.length > 0 ? { readRealms: grantedRealms } : {}),
     },
   });
   let recorded = await recordAutomationRunScript(dbAdapter, runId, attempt, {

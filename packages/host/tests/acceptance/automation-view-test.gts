@@ -221,6 +221,16 @@ module('Acceptance | automation view', function (hooks) {
           "realm.progress.milestone('Fetch open issues');",
           '',
         ].join('\n'),
+        'automations/reads-roster.json': {
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              realms: [{ realm: 'http://test-realm/roster/' }],
+            },
+          },
+        },
         'automations/planned.json': {
           ...automationJSON,
           data: {
@@ -380,6 +390,35 @@ module('Acceptance | automation view', function (hooks) {
       .dom('[data-test-note]')
       .hasText('Loaded beside the automation', 'the other card loads');
     assert.dom('[data-test-automation]').exists();
+  });
+
+  test('the isolated view lists the other workspaces the runs read, and says so when there are none', async function (assert) {
+    answer = {
+      status: 200,
+      attributes: { switchedOn: false, lastRun: null, currentRun: null },
+    };
+    await openIsolated(`${testRealmURL}automations/reads-roster`);
+    await waitFor('[data-test-automation-read-realm]');
+    assert
+      .dom('[data-test-automation-read-realms]')
+      .includesText(
+        'The runs read the cards and files of each workspace below and never change those workspaces.',
+      );
+    assert
+      .dom('[data-test-automation-read-realm]')
+      .includesText('http://test-realm/roster/');
+
+    await openIsolated();
+    await waitFor('[data-test-automation-read-realms]');
+    assert
+      .dom('[data-test-automation-read-realms]')
+      .includesText('The runs read only this workspace.');
+  });
+
+  test('the fitted view names the other workspace the runs read', async function (assert) {
+    await openFormat('fitted', `${testRealmURL}automations/reads-roster`);
+    await waitFor('[data-test-automation-fitted-read-realms]');
+    assert.dom('[data-test-automation-fitted-read-realms]').hasText('roster');
   });
 
   test('an automation nobody has switched on reads as off', async function (assert) {

@@ -177,9 +177,11 @@ export type AutomationProblemCode =
   | 'own-realm'
   | 'always-readable-realm'
   | 'duplicate-realm'
-  // The payer isn't a direct writer of a realm the card names. The reader
-  // never reports it, since it reads the card alone; switch-on and resume
-  // check the payer against the database (`unwritableRealmProblems`).
+  // A realm the card names isn't one this realm server serves, or the payer
+  // isn't a direct writer of it. The reader never reports these, since it
+  // reads the card alone; switch-on and resume check them against the
+  // database (`unadministeredRealmProblems`).
+  | 'unknown-realm'
   | 'realm-not-administered';
 
 export interface AutomationProblem {

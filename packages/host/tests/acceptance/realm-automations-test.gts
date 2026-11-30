@@ -132,6 +132,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
   // What the realm's `_automations-reading` route answers: the automations in
   // other realms whose runs read this one.
   let readers: Record<string, unknown>[];
+  let readersStatus: number;
 
   setupApplicationTest(hooks);
   setupCatalogTestSubset(hooks);
@@ -165,6 +166,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
     // route answers.
     answer = { status: 200, directWriter: false };
     readers = [];
+    readersStatus = 200;
     asked = 0;
     statusForWriter = false;
     getService('network').virtualNetwork.mount(
@@ -199,6 +201,12 @@ module('Acceptance | realm config | Automations', function (hooks) {
           });
         }
         if (url.href === `${testRealmURL}_automations-reading`) {
+          if (readersStatus !== 200) {
+            return new Response(JSON.stringify({ errors: [] }), {
+              status: readersStatus,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
           let directWriter = answer.directWriter ?? true;
           return new Response(
             JSON.stringify({
@@ -479,6 +487,19 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .containsText(
           'No automation in another workspace reads this workspace.',
         );
+    });
+
+    test('sees an error, not an empty list, when the automations in other workspaces can’t be read', async function (assert) {
+      readersStatus = 500;
+      answer = { status: 200, data: [] };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation-readers-error]');
+      assert
+        .dom('[data-test-realm-automation-readers-error]')
+        .containsText(
+          'Boxel couldn’t read the automations in other workspaces',
+        );
+      assert.dom('[data-test-realm-automation-readers-empty]').doesNotExist();
     });
 
     test('sees an empty state when the realm has no automations', async function (assert) {

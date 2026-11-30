@@ -674,6 +674,28 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
+  test('a run that acts as the payer reaches only the realms the payer agreed to, whatever the card names', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await switchOn(READS_ROSTER);
+    // A card edit the index hook hasn't paused the automation for yet: the
+    // card names a realm the snapshot lacks.
+    await query(dbAdapter, [
+      "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{readRealms}', '[]'::jsonb) WHERE automation_id =",
+      param(automationId(READS_ROSTER)),
+    ]);
+    let run = await newRun(READS_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    assert.strictEqual(result.state, 'complete');
+    let [token] = Object.values(JSON.parse(calls[0].auth)) as string[];
+    let claims = JSON.parse(
+      Buffer.from(token.split('.')[1], 'base64url').toString(),
+    );
+    assert.deepEqual(claims.run.grantedRealms, []);
+  });
+
   test('a payer who no longer administers a realm the automation reads is refused, and the automation pauses with realm-access-lost', async function (assert) {
     await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
       [OWNER]: ['read', 'write'],

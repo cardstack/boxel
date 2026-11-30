@@ -2576,6 +2576,53 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        test('switch-on refuses a realm this realm server doesn’t serve', async function (assert) {
+          let elsewhere = 'http://127.0.0.1:4444/no-such-workspace/';
+          let result = await switchOnAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              realm: REALM,
+              user: OWNER,
+              declaration: reading(ROSTER_URL, elsewhere),
+            },
+            options,
+          );
+          let refusal = result as {
+            reason: string;
+            problems: { code: string; path: string }[];
+          };
+          assert.strictEqual(refusal.reason, 'unadministered-realm');
+          assert.deepEqual(
+            refusal.problems.map(({ code, path }) => ({ code, path })),
+            [{ code: 'unknown-realm', path: 'realms.1.realm' }],
+          );
+        });
+
+        test('dropping a realm from the card drops the realm from the snapshot, so the realm stops listing the automation and naming the realm again pauses', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL, CALENDAR_URL));
+          let narrowed = await sync(indexed({ realms: [ROSTER_URL] }));
+          assert.notStrictEqual(narrowed?.kind, 'paused');
+          assert.deepEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.capsSnapshot
+              .readRealms,
+            [ROSTER_URL],
+          );
+          let calendar = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(CALENDAR_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: OWNER,
+          });
+          assert.deepEqual(calendar.document.data, []);
+
+          let widened = await sync(
+            indexed({ realms: [ROSTER_URL, CALENDAR_URL] }),
+          );
+          assert.strictEqual(widened?.automation.pauseReason, 'realms-changed');
+        });
+
         test('a snapshot from before the card named any realm agrees to none', async function (assert) {
           await switchOn(OWNER);
           await dbAdapter.execute(

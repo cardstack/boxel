@@ -24,7 +24,7 @@ import {
   isDirectWriter,
   isDirectWriterLocked,
 } from './db-queries/realm-permission-queries.ts';
-import type { Querier } from './expression.ts';
+import { param, type Querier } from './expression.ts';
 import type { RealmIdentifier } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
@@ -46,10 +46,12 @@ export function readRealmsWidenedFrom(
   return declaredReadRealms(card).some((realm) => !agreedRealms.has(realm));
 }
 
-// A problem for each realm the card names whose permission rows don't make
-// `user` a direct writer. Asked inside the caller's transaction, with each of
-// the user's permission rows locked until it ends, so a loss of write
-// meanwhile waits for the caller's change to commit and then counts.
+// A problem for each realm the card names that this realm server doesn't
+// serve (`unknown-realm`: no permission rows name it), or whose permission
+// rows don't make `user` a direct writer (`realm-not-administered`). Asked
+// inside the caller's transaction, with each of the user's permission rows
+// locked until it ends, so a loss of write meanwhile waits for the caller's
+// change to commit and then counts.
 export async function unadministeredRealmProblems(
   txQuery: Querier,
   declaration: Pick<AutomationDeclaration, 'realms'>,
@@ -68,7 +70,16 @@ export async function unadministeredRealmProblems(
     try {
       realmURL = virtualNetwork.toURL(realm);
     } catch {
-      problems.push(notAdministered(index, realm));
+      problems.push(unknownRealm(index, realm));
+      continue;
+    }
+    let [served] = await txQuery([
+      'SELECT 1 FROM realm_user_permissions WHERE realm_url =',
+      param(realmURL.href),
+      'LIMIT 1',
+    ]);
+    if (!served) {
+      problems.push(unknownRealm(index, realm));
       continue;
     }
     if (
@@ -112,6 +123,14 @@ export async function realmsNotAdministered(
     }
   }
   return missing;
+}
+
+function unknownRealm(index: number, realm: string): AutomationProblem {
+  return {
+    code: 'unknown-realm',
+    path: `realms.${index}.realm`,
+    message: `Boxel serves no workspace at ${realm} here, so the runs can’t read ${realm}`,
+  };
 }
 
 function notAdministered(index: number, realm: string): AutomationProblem {

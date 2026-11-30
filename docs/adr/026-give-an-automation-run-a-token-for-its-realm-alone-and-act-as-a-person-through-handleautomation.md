@@ -26,6 +26,8 @@ scope:
   - packages/host/app/routes/command-runner.ts
   - packages/host/app/services/realm.ts
   - packages/host/app/tools/run-automation.ts
+  - packages/host/app/tools/run-realm-code.ts
+  - packages/runtime-common/automation-admission.ts
   - packages/runtime-common/automation-read-realms.ts
   - packages/runtime-common/automation-reader-list.ts
 ---
@@ -129,7 +131,9 @@ NOT make a user a payer or a run's identity.
 ### 1.6. Other realms a run reaches
 
 An automation's card MAY name other realms for its runs to reach, each with
-an access of `read` or `write`. A named realm MUST NOT be the automation's own
+an access of `read` or `write`. A named realm MUST be served by the realm
+server that serves the automation's realm, and switching on and resuming MUST
+refuse one it doesn't serve. A named realm MUST NOT be the automation's own
 realm, the base realm or the catalog realm, and the card MUST NOT name a
 realm twice. The server MUST read the named realms from the indexed card, as
 data, like the rest of the declaration (§1.4).
@@ -146,7 +150,10 @@ The caps snapshot MUST record the realms the payer agreed to and the access
 of each (ADR 028 §1.3). A card edit that names a realm the snapshot lacks, or
 asks for `write` where the snapshot holds `read`, MUST pause the automation
 until a resume. A card edit that drops a realm or lowers its access MUST NOT
-pause it.
+pause it, and the snapshot MUST drop that realm or access too. A token for a
+run that acts as the payer MUST admit only what both the card and the
+snapshot name, so an edit the server hasn't yet paused the automation for
+reaches nothing the payer didn't agree to.
 
 A run MUST read a named realm only as data: file text, card documents as the
 realm serves them, directory listings and search results. A run MUST NOT
@@ -238,6 +245,10 @@ ADR 021 §1.6 sets the same limit for OAuth tokens, which also act as a
 person. A card that loads a module from another realm would be refused on
 every run, so it is refused once, when it is switched on.
 
+A realm server knows who administers only the realms it serves, and a run's
+token is checked by the realm server that minted it, so a named realm is one
+the automation's realm server serves.
+
 A realm the card names is reached by an unattended run, in the payer's
 name, for as long as the automation stays on. Direct write is administration
 (ADR 024 §1.3), and administering a realm is the standing to decide what
@@ -255,8 +266,8 @@ code the payer's authority in the run (§1.2). Data needs no module: the realm
 serves its card documents with their computed fields, and its index answers
 searches. So a run reads a named realm as data and loads nothing from it.
 
-Realms commit separately, and they can be served by different realm servers,
-so no one transaction covers a run's writes to two realms. A run's state is
+Realms commit separately, each under its own write lock and index pass, so no
+one transaction covers a run's writes to two realms. A run's state is
 its realms' files and its paths come from stable keys (ADR 027), so a run
 that commits some realms and not others is followed by one that finds those
 writes in place and finishes the rest. Committing the named realms before

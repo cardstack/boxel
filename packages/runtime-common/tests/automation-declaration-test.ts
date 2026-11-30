@@ -220,6 +220,47 @@ const tests = Object.freeze({
     assert.deepEqual(none.ok && none.declaration.realms, []);
   },
 
+  'keeps each realm as its canonical identifier, so a URL and its prefix are one realm':
+    async (assert) => {
+      let rosterURL = 'https://roster.example.test/';
+      let network = new PrefixRealmNetwork({
+        '@cardstack/catalog/': 'https://catalog.example.test/',
+        '@school/roster/': rosterURL,
+      });
+      let result = readAutomationDeclaration(
+        entry({
+          attributes: {
+            realms: [{ realm: `${rosterURL}` }, { realm: '@school/roster' }],
+          },
+        }),
+        { automationTypeKey: TYPE_KEY, virtualNetwork: network },
+      );
+      assert.deepEqual(
+        codes(result),
+        [['duplicate-realm', 'realms.1.realm']],
+        'the URL and the prefix name one realm',
+      );
+      let single = readAutomationDeclaration(
+        entry({ attributes: { realms: [{ realm: rosterURL }] } }),
+        { automationTypeKey: TYPE_KEY, virtualNetwork: network },
+      );
+      assert.deepEqual(
+        single.ok &&
+          single.declaration.realms.map(({ realm }) => realm as string),
+        ['@school/roster/'],
+        'a realm named by its URL is kept by its prefix',
+      );
+      let catalog = readAutomationDeclaration(
+        entry({
+          attributes: { realms: [{ realm: 'https://catalog.example.test/' }] },
+        }),
+        { automationTypeKey: TYPE_KEY, virtualNetwork: network },
+      );
+      assert.deepEqual(codes(catalog), [
+        ['always-readable-realm', 'realms.0.realm'],
+      ]);
+    },
+
   'refuses a realm that is no URL, the automation’s own, one every run reads, or one named twice':
     async (assert) => {
       let result = read(

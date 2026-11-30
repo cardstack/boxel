@@ -1821,6 +1821,7 @@ class RealmFsSession {
       case 'fs.exists': {
         let other = this.inOtherRealm(args[0]);
         if (other) {
+          this.countOtherFile(other.url);
           let read = await this.otherRealms!.readSource(other.url);
           if (read.status === 404) {
             return false;
@@ -3259,32 +3260,47 @@ class RealmFsSession {
     };
   }
 
-  // The URL a path names, and the realm holding it, when the path is a URL
-  // or a prefix-form path in another realm this run reads. A relative path
-  // is always this realm's.
+  // The URL a path names, and the realm holding it, when the path is an
+  // absolute identifier (a URL or a prefix-form path) in another realm this
+  // run reads. A relative path is always this realm's. The network resolves
+  // the identifier, and `RealmPaths` decides which realm holds it (ADR 002
+  // §1.2).
   private inOtherRealm(
     path: unknown,
   ): { url: string; realm: string } | undefined {
     if (
       !this.otherRealms ||
       typeof path !== 'string' ||
-      !(/^[a-z][a-z0-9+.-]*:/i.test(path) || isPrefixForm(path))
+      !isAbsoluteIdentifier(path)
     ) {
       return undefined;
     }
-    let url: string;
+    let url: URL;
     try {
-      url = isPrefixForm(path) ? this.resolveURL(path) : new URL(path).href;
+      url = new URL(this.resolveURL(path));
     } catch {
       return undefined;
     }
-    if (url.startsWith(this.realmURL)) {
+    if (new RealmPaths(new URL(this.realmURL)).inRealm(url)) {
       return undefined;
     }
-    let realm = this.otherRealms.realms.find(
-      (realm) => url.startsWith(realm) || `${url}/` === realm,
+    let realm = this.otherRealms.realms.find((realm) =>
+      new RealmPaths(new URL(realm)).inRealm(url),
     );
-    return realm ? { url, realm } : undefined;
+    return realm ? { url: url.href, realm } : undefined;
+  }
+
+  // The realm a script names in a search, resolved by the network and
+  // ending in a slash, or undefined when the network can't resolve it.
+  private namedRealm(realm: unknown): string | undefined {
+    if (typeof realm !== 'string' || !isAbsoluteIdentifier(realm)) {
+      return undefined;
+    }
+    try {
+      return ensureTrailingSlash(this.resolveURL(realm));
+    } catch {
+      return undefined;
+    }
   }
 
   // Why realm.cards.get found no card, with the next step that helps: a read
@@ -3360,19 +3376,7 @@ class RealmFsSession {
     if ('realm' in raw) {
       let { realm, ...rest } = raw as Record<string, unknown>;
       raw = rest;
-      let named: string | undefined;
-      try {
-        named =
-          typeof realm === 'string'
-            ? ensureTrailingSlash(
-                isPrefixForm(realm)
-                  ? this.resolveURL(realm)
-                  : new URL(realm).href,
-              )
-            : undefined;
-      } catch {
-        named = undefined;
-      }
+      let named = this.namedRealm(realm);
       if (named !== this.realmURL) {
         if (named === undefined || !this.otherRealms!.realms.includes(named)) {
           throw new Error(
@@ -3524,6 +3528,7 @@ class RealmFsSession {
   // and held nowhere: the run never writes it, so no later write needs its
   // content to check against.
   private async readOtherText(url: string): Promise<string> {
+    this.countOtherFile(url);
     let source = await this.otherRealms!.readSource(url);
     if (source.status === 404) {
       throw new Error(`File not found: ${url}`);
@@ -3542,6 +3547,25 @@ class RealmFsSession {
       this.bytesRead += source.content.length;
     }
     return source.content;
+  }
+
+  // A file another realm holds counts toward the surface's file limit, as a
+  // file in this realm does, the first time the run reads the file.
+  private otherFiles = new Set<string>();
+
+  private countOtherFile(url: string) {
+    if (this.otherFiles.has(url)) {
+      return;
+    }
+    if (
+      this.known.size + this.binary.size + this.otherFiles.size >=
+      this.surface.limits.files
+    ) {
+      throw new Error(
+        `Realm code may touch at most ${this.surface.limits.files} files`,
+      );
+    }
+    this.otherFiles.add(url);
   }
 
   private async load(url: string): Promise<string | undefined> {
@@ -3571,7 +3595,10 @@ class RealmFsSession {
     if (this.binary.has(url)) {
       return BINARY;
     }
-    if (this.known.size + this.binary.size >= this.surface.limits.files) {
+    if (
+      this.known.size + this.binary.size + this.otherFiles.size >=
+      this.surface.limits.files
+    ) {
       throw new Error(
         `Realm code may touch at most ${this.surface.limits.files} files`,
       );

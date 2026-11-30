@@ -187,7 +187,7 @@ const PAUSED_BECAUSE: Record<string, string> = {
   'payer-lost-access':
     'Boxel paused the automation because the payer’s account can no longer pay for runs.',
   'realms-changed':
-    'Boxel paused the automation because a realm administrator added a workspace for the automation to read that the payer didn’t agree to.',
+    'Boxel paused the automation because someone added a workspace for the automation to read that the payer didn’t agree to.',
   'realm-access-lost':
     'Boxel paused the automation because the payer is no longer a realm administrator of a workspace the automation reads.',
   'realm-archived':
@@ -440,6 +440,9 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   // The automations whose cards live in other workspaces and whose runs read
   // this realm (ADR 026 §1.6).
   @tracked private readers: AutomationReaderResource[] = [];
+  // Whether the last read of those automations failed, so the section says
+  // so rather than that no automation reads the realm.
+  @tracked private readersFailed = false;
   @tracked private loadFailed = false;
   @tracked private createFailed = false;
   // The automation an automation card opened the console on, which the
@@ -518,6 +521,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                     []),
                 ]
               : [];
+          this.readersFailed = this.visible && !readers.ok;
           this.loadFailed = false;
         } else if (result.status === 401 || result.status === 403) {
           this.visible = false;
@@ -775,12 +779,30 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               Automations in other workspaces that read this workspace
             </h3>
             <p class='readers-hint'>
-              Each automation below lives in another workspace. The runs of each
-              automation read the cards and files of this workspace, and the
-              payer of each automation is a realm administrator of this
-              workspace.
+              Each automation below lives in another workspace, and the runs of
+              each automation read the cards and files of this workspace. Boxel
+              runs each automation only while the payer of the automation is a
+              realm administrator of this workspace.
             </p>
-            {{#if this.readers.length}}
+            {{#if this.readersFailed}}
+              <Alert
+                @tone='danger'
+                @title='Boxel couldn’t read the automations in other workspaces'
+                data-test-realm-automation-readers-error
+              >
+                <:default>Check your connection, then try again.</:default>
+                <:action>
+                  <Button
+                    @size='s'
+                    @busy={{this.load.isRunning}}
+                    {{on 'click' this.retryLoad}}
+                    data-test-realm-automation-readers-retry
+                  >
+                    Try again
+                  </Button>
+                </:action>
+              </Alert>
+            {{else if this.readers.length}}
               <List
                 @items={{this.readers}}
                 @label='Automations in other workspaces that read this workspace'

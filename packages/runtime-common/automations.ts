@@ -1661,6 +1661,24 @@ export async function syncAutomationWithCard(
       ]);
       automation = automationFromRow(updated);
     }
+    // A card that drops a realm its runs read gives up what the payer agreed
+    // to there: the snapshot keeps only the realms the card still names, so a
+    // later edit that names the realm again pauses the automation, and the
+    // realm no longer lists the automation as one that reads it.
+    let stillRead = new Set(declaredReadRealms(declaration));
+    let keptRealms = automation.capsSnapshot.readRealms.filter((realm) =>
+      stillRead.has(realm),
+    );
+    if (keptRealms.length < automation.capsSnapshot.readRealms.length) {
+      let [updated] = await txQuery([
+        "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{readRealms}',",
+        param(JSON.stringify(keptRealms)),
+        '::jsonb), updated_at = now() WHERE automation_id =',
+        param(automationId),
+        'RETURNING *',
+      ]);
+      automation = automationFromRow(updated);
+    }
     if (automation.pauseReason === 'invalid-declaration') {
       let raised = agreementExceededBy(automation.capsSnapshot, declaration);
       if (raised) {
