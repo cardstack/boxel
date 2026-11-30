@@ -129,6 +129,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
   // Whether the Automation card's status route answers that the viewer is a
   // direct writer.
   let statusForWriter: boolean;
+  // What the realm's `_automations-reading` route answers: the automations in
+  // other realms whose runs read this one.
+  let readers: Record<string, unknown>[];
 
   setupApplicationTest(hooks);
   setupCatalogTestSubset(hooks);
@@ -161,6 +164,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
     // which an in-browser test realm doesn't have. Each test says what the
     // route answers.
     answer = { status: 200, directWriter: false };
+    readers = [];
     asked = 0;
     statusForWriter = false;
     getService('network').virtualNetwork.mount(
@@ -193,6 +197,19 @@ module('Acceptance | realm config | Automations', function (hooks) {
             status: 404,
             headers: { 'content-type': 'application/json' },
           });
+        }
+        if (url.href === `${testRealmURL}_automations-reading`) {
+          let directWriter = answer.directWriter ?? true;
+          return new Response(
+            JSON.stringify({
+              data: directWriter ? readers : [],
+              meta: { directWriter },
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
         }
         if (url.href !== `${testRealmURL}_automations`) {
           return null;
@@ -391,6 +408,76 @@ module('Acceptance | realm config | Automations', function (hooks) {
           'aria-current',
           'true',
           'the console opens with the automation marked',
+        );
+    });
+
+    test('sees the automations in other workspaces that read this workspace', async function (assert) {
+      let roster = 'http://localhost:4202/test/roster/';
+      readers = [
+        {
+          type: 'automation-reader',
+          id: `${roster}Automation/attendance-cross-check`,
+          attributes: {
+            realm: roster,
+            state: 'active',
+            pauseReason: null,
+            payer: '@ana:localhost',
+            viewerIsPayer: false,
+            lastResult: 'complete',
+            lastFinishedAt: '2026-11-29T11:30:00.000Z',
+          },
+        },
+        {
+          type: 'automation-reader',
+          id: `${roster}Automation/leave-sync`,
+          attributes: {
+            realm: roster,
+            state: 'paused',
+            pauseReason: 'realm-access-lost',
+            payer: null,
+            viewerIsPayer: true,
+            lastResult: null,
+            lastFinishedAt: null,
+          },
+        },
+      ];
+      answer = { status: 200, data: [ACTIVE] };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation-reader]');
+
+      assert
+        .dom('[data-test-realm-automation-readers] h3')
+        .hasText('Automations in other workspaces that read this workspace');
+      let check = `[data-test-realm-automation-reader="${roster}Automation/attendance-cross-check"]`;
+      assert.dom(check).containsText('attendance-cross-check');
+      assert
+        .dom(`${check} [data-test-realm-automation-reader-realm]`)
+        .hasText(`Lives in ${roster}`);
+      assert
+        .dom(`${check} [data-test-realm-automation-reader-payer]`)
+        .containsText('@ana:localhost pays for the runs');
+      assert
+        .dom(`${check} [data-test-realm-automation-reader-state="On"]`)
+        .exists();
+      let sync = `[data-test-realm-automation-reader="${roster}Automation/leave-sync"]`;
+      assert
+        .dom(`${sync} [data-test-realm-automation-reader-payer]`)
+        .containsText('You pay for the runs');
+      assert
+        .dom(`${sync} [data-test-realm-automation-reader-paused]`)
+        .containsText(
+          'Paused: the payer no longer administers a workspace the automation reads',
+        );
+    });
+
+    test('sees that no automation in another workspace reads this workspace', async function (assert) {
+      answer = { status: 200, data: [] };
+      await visitConfig();
+      await waitFor('[data-test-realm-automation-readers-empty]');
+      assert
+        .dom('[data-test-realm-automation-readers-empty]')
+        .containsText(
+          'No automation in another workspace reads this workspace.',
         );
     });
 

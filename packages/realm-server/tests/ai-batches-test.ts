@@ -94,6 +94,7 @@ function declaration(
       },
     ],
     operations: [],
+    realms: [],
     caps: {
       callApiCalls: 20,
       responseBytes: 1_000_000,

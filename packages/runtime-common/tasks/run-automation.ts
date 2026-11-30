@@ -602,7 +602,13 @@ async function attemptRun(
       admitted: true,
       actsAs: run.actsAs,
       operations: operationsAdmitted.operations,
-      readRealms: declaration.declaration.realms.map(({ realm }) => realm),
+      ...(declaration.declaration.realms.length > 0
+        ? {
+            readRealms: declaration.declaration.realms.map(
+              ({ realm }) => realm,
+            ),
+          }
+        : {}),
     },
   });
   let recorded = await recordAutomationRunScript(dbAdapter, runId, attempt, {

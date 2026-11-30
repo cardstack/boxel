@@ -134,6 +134,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
               },
             ],
             operations: [],
+            realms: [],
             caps: {
               callApiCalls: 1,
               responseBytes: 1000,

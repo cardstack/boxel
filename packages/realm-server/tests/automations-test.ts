@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
+import { answerAutomationReaderList } from '@cardstack/runtime-common/automation-reader-list';
 import {
   claimAutomationRunCommit,
   createAutomationRun,
@@ -141,6 +142,7 @@ function declaration(
       },
     ],
     operations: [],
+    realms: [],
     caps: CAPS,
     params: {},
     batchedAI: false,
@@ -887,6 +889,7 @@ module(basename(import.meta.filename), function () {
           ...CAPS,
           batchedAI: false,
           webhookPaths: [],
+ readRealms: [],
         });
         assert.deepEqual(
           runCounts(automation),
@@ -1261,6 +1264,7 @@ module(basename(import.meta.filename), function () {
           ...lowered,
           batchedAI: true,
           webhookPaths: [],
+ readRealms: [],
         });
         assert.strictEqual(
           automation.scheduledSince,
@@ -1662,6 +1666,7 @@ module(basename(import.meta.filename), function () {
           dailyCredits: null,
           batchedAI: false,
           webhookPaths: [],
+ readRealms: [],
         };
         assert.strictEqual(
           capsRaisedAbove(snapshot, {
@@ -1750,6 +1755,7 @@ module(basename(import.meta.filename), function () {
           caps?: AutomationCaps;
           batchedAI?: boolean;
           types?: string[];
+          realms?: string[];
         } = {},
       ): AutomationIndexEntry {
         return {
@@ -1764,6 +1770,7 @@ module(basename(import.meta.filename), function () {
               operations: [],
               caps: overrides.caps ?? CAPS,
               params: [],
+              realms: (overrides.realms ?? []).map((realm) => ({ realm })),
               batchedAI: overrides.batchedAI ?? false,
               batchDeadlineMinutes: null,
             },
@@ -2392,6 +2399,194 @@ module(basename(import.meta.filename), function () {
       test('a card whose automation is not switched on is left alone', async function (assert) {
         assert.strictEqual(await sync(indexed()), undefined);
         assert.strictEqual(await sync(undefined), undefined);
+      });
+
+      module('other realms the runs read', function (hooks) {
+        const ROSTER_URL = 'http://127.0.0.1:4444/roster/';
+        const CALENDAR_URL = 'http://127.0.0.1:4444/calendar/';
+
+        hooks.beforeEach(async function () {
+          await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+            [OWNER]: ['read', 'write'],
+            [ADMIN]: ['read', 'write'],
+          });
+          await insertPermissions(dbAdapter, new URL(CALENDAR_URL), {
+            [OWNER]: ['read', 'write'],
+            [ADMIN]: ['read'],
+          });
+        });
+
+        function reading(...realms: string[]) {
+          return declaration({
+            realms: realms.map((realm) => ({ realm: ri(realm) })),
+          });
+        }
+
+        test('switch-on snapshots the realms a payer administers', async function (assert) {
+          let automation = await switchOn(
+            OWNER,
+            reading(ROSTER_URL, CALENDAR_URL),
+          );
+          assert.deepEqual(automation.capsSnapshot.readRealms, [
+            CALENDAR_URL,
+            ROSTER_URL,
+          ]);
+        });
+
+        test('switch-on refuses a realm the payer only reads, naming the realm', async function (assert) {
+          let result = await switchOnAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              realm: REALM,
+              user: ADMIN,
+              declaration: reading(ROSTER_URL, CALENDAR_URL),
+            },
+            options,
+          );
+          assert.false(result.ok);
+          let refusal = result as {
+            reason: string;
+            problems: { code: string; path: string; message: string }[];
+          };
+          assert.strictEqual(refusal.reason, 'unadministered-realm');
+          assert.deepEqual(
+            refusal.problems.map(({ code, path }) => ({ code, path })),
+            [{ code: 'realm-not-administered', path: 'realms.1.realm' }],
+          );
+          assert.ok(refusal.problems[0].message.includes(CALENDAR_URL));
+          assert.strictEqual(
+            await getAutomation(dbAdapter, AUTOMATION),
+            undefined,
+            'nothing is switched on',
+          );
+        });
+
+        test('naming another realm pauses a switched-on automation until a resume, and dropping one does not', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL));
+          let narrowed = await sync(indexed({ realms: [] }));
+          assert.notStrictEqual(
+            narrowed?.kind,
+            'paused',
+            'reading fewer realms asks the payer for nothing',
+          );
+
+          let widened = await sync(
+            indexed({ realms: [ROSTER_URL, CALENDAR_URL] }),
+          );
+          assert.strictEqual(widened?.kind, 'paused');
+          assert.strictEqual(
+            widened?.automation.pauseReason,
+            'realms-changed',
+          );
+
+          let refused = await resumeAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              user: ADMIN,
+              declaration: reading(ROSTER_URL, CALENDAR_URL),
+              admit: admitAnyPayer,
+            },
+            options,
+          );
+          assert.strictEqual(
+            (refused as { reason: string }).reason,
+            'unadministered-realm',
+            'a direct writer who only reads a named realm cannot become the payer',
+          );
+
+          let resumed = await resumeAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              user: OWNER,
+              declaration: reading(ROSTER_URL, CALENDAR_URL),
+              admit: admitAnyPayer,
+            },
+            options,
+          );
+          assert.true(resumed.ok);
+          assert.deepEqual(
+            (resumed as { automation: AutomationRow }).automation.capsSnapshot
+              .readRealms,
+            [CALENDAR_URL, ROSTER_URL],
+          );
+          let after = await sync(
+            indexed({ realms: [ROSTER_URL, CALENDAR_URL] }),
+          );
+          assert.notStrictEqual(
+            after?.kind,
+            'paused',
+            'the realms the payer agreed to don’t pause the automation again',
+          );
+        });
+
+        test('a realm lists, to its realm administrators, the automations in other realms that read the realm', async function (assert) {
+          await switchOn(OWNER, reading(ROSTER_URL));
+          let listed = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(ROSTER_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: ADMIN,
+          });
+          assert.true(listed.document.meta.directWriter);
+          assert.deepEqual(
+            listed.document.data.map(({ id, attributes }) => ({
+              id,
+              realm: attributes.realm,
+              state: attributes.state,
+              payer: attributes.payer,
+              viewerIsPayer: attributes.viewerIsPayer,
+            })),
+            [
+              {
+                id: AUTOMATION,
+                realm: REALM_URL,
+                state: 'active',
+                payer: OWNER,
+                viewerIsPayer: false,
+              },
+            ],
+            'the payer administers the realm too, so the two share a grant and the payer is named',
+          );
+
+          let calendar = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(CALENDAR_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: OWNER,
+          });
+          assert.deepEqual(
+            calendar.document.data,
+            [],
+            'a realm the automation doesn’t read lists nothing',
+          );
+
+          let reader = await answerAutomationReaderList({
+            dbAdapter,
+            realmURL: new URL(CALENDAR_URL),
+            matrixServerName: 'localhost',
+            virtualNetwork: options.virtualNetwork,
+            viewer: ADMIN,
+          });
+          assert.deepEqual(
+            reader.document,
+            { data: [], meta: { directWriter: false } },
+            'someone who only reads the realm is listed nothing',
+          );
+        });
+
+        test('a snapshot from before the card named any realm agrees to none', async function (assert) {
+          await switchOn(OWNER);
+          await dbAdapter.execute(
+            `UPDATE automations SET caps_snapshot = caps_snapshot - 'readRealms'`,
+          );
+          let result = await sync(indexed({ realms: [ROSTER_URL] }));
+          assert.strictEqual(result?.automation.pauseReason, 'realms-changed');
+        });
       });
 
       module('webhook triggers', function (hooks) {

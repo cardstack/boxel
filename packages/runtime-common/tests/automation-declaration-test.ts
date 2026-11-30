@@ -163,6 +163,7 @@ const tests = Object.freeze({
           operation: 'openIssues',
         },
       ],
+      realms: [],
       caps: CAPS,
       params: { owner: 'cardstack' },
       batchedAI: true,
@@ -195,6 +196,53 @@ const tests = Object.freeze({
     assert.true(result.ok);
     assert.false(result.ok && result.declaration.batchedAI);
   },
+
+  'reads the other realms the runs read, each with a trailing slash': async (
+    assert,
+  ) => {
+    let result = read(
+      entry({
+        attributes: {
+          realms: [
+            { realm: 'https://realm.example/roster' },
+            { realm: 'https://realm.example/calendar/' },
+          ],
+        },
+      }),
+    );
+    assert.true(result.ok, JSON.stringify(codes(result)));
+    assert.deepEqual(result.ok && result.declaration.realms, [
+      { realm: 'https://realm.example/roster/' },
+      { realm: 'https://realm.example/calendar/' },
+    ]);
+    let none = read(entry());
+    assert.deepEqual(none.ok && none.declaration.realms, []);
+  },
+
+  'refuses a realm that is no URL, the automation’s own, one every run reads, or one named twice':
+    async (assert) => {
+      let result = read(
+        entry({
+          attributes: {
+            realms: [
+              { realm: 'roster' },
+              { realm: '' },
+              { realm: REALM },
+              { realm: '@cardstack/catalog/' },
+              { realm: 'https://realm.example/roster/' },
+              { realm: 'https://realm.example/roster' },
+            ],
+          },
+        }),
+      );
+      assert.deepEqual(codes(result), [
+        ['invalid-realm', 'realms.0.realm'],
+        ['invalid-realm', 'realms.1.realm'],
+        ['own-realm', 'realms.2.realm'],
+        ['always-readable-realm', 'realms.3.realm'],
+        ['duplicate-realm', 'realms.5.realm'],
+      ]);
+    },
 
   'an until time is read in the trigger time zone': async (assert) => {
     let result = read(
