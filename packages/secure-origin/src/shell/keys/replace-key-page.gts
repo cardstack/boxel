@@ -310,9 +310,10 @@ class SlotPanel extends Component<{
           <p class='message' data-test-replace-key-not-yours>
             {{#if this.someoneElses.suspended}}
               The workspace’s key{{this.quotedLabel}}
-              is suspended. Someone with direct write access to
+              is suspended. A realm administrator of
               <strong>{{@context.realm.name}}</strong>
-              can put a key of their own in its place.
+              can replace the suspended key with one of the administrator’s own
+              keys.
             {{else}}
               {{#if this.someoneElses.rejected}}
                 {{this.serviceName}}
@@ -320,17 +321,18 @@ class SlotPanel extends Component<{
               {{else}}
                 This request uses the workspace’s key{{this.quotedLabel}}.
               {{/if}}
-              Only the person who shared it can replace it.
+              Only the person who shared the key can replace the key.
               {{#if this.someoneElses.owner}}
                 Ask
                 <strong
                   data-test-replace-key-owner
                 >{{this.someoneElses.owner}}</strong>
-                to replace it in their secure window.
+                to replace the key.
               {{else}}
-                Ask someone with direct write access to
+                Ask a realm administrator of
                 <strong>{{@context.realm.name}}</strong>
-                (<span>{{addressOf @context.realm.url}}</span>) who shared it.
+                (<span>{{addressOf @context.realm.url}}</span>) who shared the
+                key.
               {{/if}}
             {{/if}}
           </p>
