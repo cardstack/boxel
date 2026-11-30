@@ -1810,7 +1810,7 @@ module('Acceptance | automation view', function (hooks) {
       assert.notOk(runText('running').includes('delivery-7'));
       assert.ok(runText('preview').includes('Preview'));
       assert.ok(
-        runText('preview').includes('a Preview saves nothing'),
+        runText('preview').includes('A Preview saves nothing to the workspace'),
         'a Preview says the Preview saves nothing',
       );
       assert.ok(runText('by-hand').includes('Run now'));
@@ -5559,7 +5559,10 @@ module('Acceptance | automation view', function (hooks) {
             startedBy: 'run-now',
             trigger: null,
             slot: null,
+            step: 'commit',
             createdAt: '2030-01-01T09:30:00.000Z',
+            startedAt: '2030-01-01T09:30:05.000Z',
+            finishedAt: '2030-01-01T09:31:00.000Z',
           }),
           preview('run-preview'),
         ];
