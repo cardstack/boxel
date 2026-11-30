@@ -67,6 +67,10 @@ export interface DerivedFieldRule extends LoweredRule {
   // the day does with nothing written. Such a rule's fields are due again
   // each new day.
   readsToday: boolean;
+  // The rule is a live query held by tabs, and its owner is the query's
+  // stand-in record rather than a card (see `live-queries.ts`). Its value is
+  // the page of ids and the total count.
+  standIn?: true;
 }
 
 export interface RefusedRule {
@@ -585,7 +589,7 @@ function withInputs(rule: LoweredRule, types: Map<string, RuleType>): string {
   return `${rule.fingerprint}:${digest(stableJSON(inputs))}`;
 }
 
-function stableJSON(value: unknown): string {
+export function stableJSON(value: unknown): string {
   return JSON.stringify(value, (_key, inner) =>
     inner && typeof inner === 'object' && !Array.isArray(inner)
       ? Object.fromEntries(
@@ -599,7 +603,7 @@ function stableJSON(value: unknown): string {
 
 // A short digest of a string (53-bit cyrb53), enough to tell two inputs
 // apart in a fingerprint; this runs in the browser too, so no crypto module.
-function digest(text: string): string {
+export function digest(text: string): string {
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {

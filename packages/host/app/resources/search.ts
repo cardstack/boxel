@@ -50,6 +50,14 @@ import {
 import type { Filter, Query } from '@cardstack/runtime-common/query';
 
 import {
+  askLiveQuery,
+  heldQueryState,
+  liveQueryCheckEnabled,
+  namesHeldQuery,
+  type HeldPage,
+  type HeldState,
+} from '../lib/live-query-holding';
+import {
   LIVE_SEARCH_HASTE_GAP_MS,
   LIVE_SEARCH_PROMPT_REFRESH_MAX_JITTER_MS,
   LIVE_SEARCH_REFRESH_WINDOW_MS,
@@ -344,6 +352,25 @@ export class SearchResource<
   // to anything that asked early.
   @tracked private seedTotalUnknown = true;
   #doWhileRefreshing: (() => void) | undefined;
+  // The live query the searched realm holds as a rule for this search, when
+  // it holds one: the hash it is held under, and the generation and text of
+  // the last page read. While it is held, an incremental index event moves
+  // the result set only by naming the query, and the set is then the page
+  // the realm keeps, read without a search. A query the realm refuses, a
+  // search over several realms, and every render event keep the type gate
+  // and the search below.
+  #held:
+    | { realm: string; hash: string; generation: number; page: string }
+    | undefined;
+  // Bumped whenever what is held stops describing the query.
+  #holdEpoch = 0;
+  // The held page's state: due or not, its lag, its last error. Undefined
+  // for a search the realm does not hold.
+  @tracked private heldState: HeldState | undefined;
+  #holdRenewal: ReturnType<typeof setInterval> | undefined;
+  // Names this search as a holder of its query, so the realm can tell its
+  // lease from another tab's.
+  #holder = `search-${Math.random().toString(36).slice(2)}`;
   #previousQuery: Query | undefined;
   #previousQueryString: string | undefined;
   #previousRealms: string[] | undefined;
@@ -520,6 +547,7 @@ export class SearchResource<
       this.#unregisterCoverage = undefined;
       this.#refreshScheduler.cancel();
       this.#typeGate.forget();
+      this.#letGoOfHold();
       for (let instance of this._instances) {
         this.runtimeStore.dropReference(instance.id);
       }
@@ -698,6 +726,27 @@ export class SearchResource<
             if (this.#previousQuery === undefined) {
               return;
             }
+            // A query the realm holds is told by name when its page moves:
+            // the event names its stand-in record. Every other incremental
+            // event leaves its result set alone, so it runs no search for
+            // one, and the type gate below is not consulted. A pass too large
+            // to list what it touched says nothing, and takes the search.
+            if (
+              this.#held &&
+              event.eventName === 'index' &&
+              (!('indexType' in event) || event.indexType === 'incremental') &&
+              !('realmWide' in event)
+            ) {
+              // An event that carries the page's state says only that it
+              // became due or settled unchanged: nothing to read.
+              let state = heldQueryState(event, this.#held.hash);
+              if (state) {
+                this.heldState = state;
+              } else if (namesHeldQuery(event, this.#held.hash)) {
+                void this.#readHeldPage();
+              }
+              return;
+            }
             // Re-run on incremental index events (the search doc changed)
             // and on prerender_html events. The latter matter even to
             // structured queries: this search excludes rows with an
@@ -810,6 +859,9 @@ export class SearchResource<
     );
     this.#pendingRefreshFloors = new Map();
     this.trackStoreLoad(this.search.perform(query, floors), 'search');
+    if (isLive) {
+      void this.#hold(query);
+    }
   }
 
   // Take `query` as the one this resource is running.
@@ -827,6 +879,140 @@ export class SearchResource<
   #adoptQuery(query: Query): void {
     this.#previousQuery = structuredClone(query);
     this.#typeGate.forget();
+    this.#letGoOfHold();
+  }
+
+  // Stops reading the page a realm holds for a query this search no longer
+  // runs. The realm's lease lapses on its own.
+  #letGoOfHold(): void {
+    this.#held = undefined;
+    this.heldState = undefined;
+    this.#holdEpoch++;
+    clearInterval(this.#holdRenewal);
+    this.#holdRenewal = undefined;
+  }
+
+  // Asks the searched realm to hold the query as a rule. Only a search of
+  // one realm is held: a query over several is matched once a realm and
+  // merged here, which is not built.
+  async #hold(query: Query): Promise<void> {
+    let realms = this.realmsToSearch;
+    if (realms.length !== 1 || !/^https?:\/\//.test(realms[0])) {
+      return;
+    }
+    let realm = realms[0];
+    let epoch = ++this.#holdEpoch;
+    let token = waiter.beginAsync();
+    try {
+      let answer = await askLiveQuery(this.network.authedFetch, realm, {
+        query,
+        holder: this.#holder,
+      });
+      if (
+        epoch !== this.#holdEpoch ||
+        isDestroyed(this) ||
+        isDestroying(this) ||
+        !answer ||
+        'refused' in answer
+      ) {
+        return;
+      }
+      this.#held = {
+        realm,
+        hash: answer.hash,
+        generation: answer.generation ?? -1,
+        page: answer.page ? JSON.stringify(answer.page) : '',
+      };
+      this.heldState = answer.derived;
+      // Each renewal brings the page back too, so one that missed an event
+      // catches up within a renewal.
+      this.#holdRenewal = setInterval(
+        () => void this.#readHeldPage(),
+        Math.max(1000, answer.leaseMs / 3),
+      );
+    } finally {
+      waiter.endAsync(token);
+    }
+  }
+
+  // Whether the result set is known to be behind: the realm holds the query
+  // and its page is due a refresh. A list can show "updating" from this.
+  get isUpdating(): boolean {
+    return this.heldState?.pending === true;
+  }
+
+  // The held page's state, as a derived field states its own: whether it is
+  // due, how it lags, and why its last refresh failed. Undefined for a
+  // search the realm does not hold.
+  get liveState(): HeldState | undefined {
+    return this.heldState;
+  }
+
+  // Brings the result set to a settled answer: for a held query, the realm
+  // refreshes the page now if it is due and the page is shown; for any other
+  // live search, the search runs again.
+  async settle(): Promise<void> {
+    if (this.#held) {
+      await this.#readHeldPage({ settled: true });
+    } else if (this.#previousQuery) {
+      this.trackStoreLoad(
+        this.search.perform(this.#previousQuery),
+        'live-refresh',
+      );
+    }
+    await this.loaded;
+  }
+
+  // Reads the page the realm keeps for the held query, renewing the lease,
+  // and shows it when it is newer than the one last read.
+  async #readHeldPage(opts: { settled?: true } = {}): Promise<void> {
+    let held = this.#held;
+    if (!held) {
+      return;
+    }
+    let epoch = this.#holdEpoch;
+    let token = waiter.beginAsync();
+    try {
+      let answer = await askLiveQuery(this.network.authedFetch, held.realm, {
+        hash: held.hash,
+        holder: this.#holder,
+        ...opts,
+      });
+      if (
+        epoch !== this.#holdEpoch ||
+        isDestroyed(this) ||
+        isDestroying(this)
+      ) {
+        return;
+      }
+      if (!answer || 'refused' in answer) {
+        // No longer held, or not answered: the search runs as it would
+        // without the realm's help, and the query is registered again.
+        this.#letGoOfHold();
+        this.#refreshScheduler.schedule({ prompt: true });
+        if (this.#previousQuery) {
+          void this.#hold(this.#previousQuery);
+        }
+        return;
+      }
+      this.heldState = answer.derived;
+      let text = answer.page ? JSON.stringify(answer.page) : '';
+      if (
+        !answer.page ||
+        (answer.generation ?? -1) < held.generation ||
+        text === held.page
+      ) {
+        return;
+      }
+      held.generation = answer.generation ?? held.generation;
+      held.page = text;
+      this.trackStoreLoad(
+        this.applyHeldPage.perform(answer.page, held.hash),
+        'live-refresh',
+      );
+    } finally {
+      waiter.endAsync(token);
+    }
   }
 
   // Spelling-tolerant query identity, so a server-produced seed query
@@ -1383,6 +1569,71 @@ export class SearchResource<
       'live-refresh',
     );
   }
+
+  // Shows the page the realm keeps for the held query: its cards, read by
+  // id, in its order, with its total. A card of it that cannot be read puts
+  // the search back in charge. In the check mode the search also runs, and
+  // a page that differs from it is logged and the search's answer shown.
+  private applyHeldPage = restartableTask(
+    async (page: HeldPage, hash: string) => {
+      let token = waiter.beginAsync();
+      try {
+        let dependencyTrackingContext = this.dependencyTrackingContext(
+          'search-resource:held-page',
+        );
+        let cards = await Promise.all(
+          page.ids.map(async (id) => {
+            try {
+              return await this.runtimeStore.get(id, {
+                dependencyTrackingContext,
+              });
+            } catch {
+              return undefined;
+            }
+          }),
+        );
+        if (
+          cards.some(
+            (card) =>
+              card == null ||
+              (card as unknown as { type?: string }).type === 'card-error',
+          )
+        ) {
+          this.#refreshScheduler.schedule({ prompt: true });
+          return;
+        }
+        let total = page.total;
+        if (liveQueryCheckEnabled() && this.#previousQuery) {
+          let { instances, meta } = await this.runtimeStore.searchWithMeta(
+            this.#previousQuery,
+            this.realmsToSearch,
+            { live: true },
+          );
+          let searched = {
+            ids: instances.map((instance) => instance.id),
+            total: meta.page.total,
+          };
+          if (!isEqual(searched, { ids: page.ids, total: page.total })) {
+            this.#log.warn(
+              `live query ${hash}: the page the realm keeps differs from the search; kept ${JSON.stringify(page)}, searched ${JSON.stringify(searched)}`,
+            );
+            cards = instances as typeof cards;
+            total = meta.page.total;
+          }
+        }
+        this.seedTotalUnknown = false;
+        this.#appliedSeedIdentity = undefined;
+        this._meta = { page: { total } };
+        this._errors = undefined;
+        await this.updateInstances(
+          cards as unknown as T[],
+          dependencyTrackingContext,
+        );
+      } finally {
+        waiter.endAsync(token);
+      }
+    },
+  );
 
   private search = restartableTask(
     async (query: Query, refreshFloors?: Map<RealmIdentifier, number>) => {

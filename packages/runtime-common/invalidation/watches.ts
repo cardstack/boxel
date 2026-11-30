@@ -13,6 +13,7 @@ import type { DBAdapter } from '../db.ts';
 import { param, query, type Expression } from '../expression.ts';
 import { ALL_TYPES_KEY } from '../index-structure.ts';
 import { pause, pausing } from './jitter.ts';
+import { LIVE_QUERY_PATH } from './live-queries.ts';
 
 export type Run = (
   expression: Expression,
@@ -223,6 +224,44 @@ export async function valuesFor(
     found.set(row.owner_url, fields);
   }
   return found;
+}
+
+// Forgets the leases of a realm's live queries that have lapsed, then every
+// stand-in record no lease holds, with its watch. The record and its watch go
+// in one statement, so a holder that registers the query again while this
+// runs either keeps the record or makes it, and its watch, anew. Returns the
+// records that went.
+export async function removeLapsedStandIns(
+  run: Run,
+  realmURL: string,
+): Promise<string[]> {
+  let standIns = `${realmURL}${LIVE_QUERY_PATH}%`;
+  await run([
+    `DELETE FROM lattice_live_query_holders
+      WHERE expires_at < now() AND owner_url LIKE`,
+    param(standIns),
+  ] as Expression);
+  let rows = await run([
+    `WITH gone AS (
+       DELETE FROM lattice_live_queries q
+        WHERE q.realm_url =`,
+    param(realmURL),
+    `AND NOT EXISTS (
+            SELECT 1 FROM lattice_live_query_holders h
+             WHERE h.owner_url = q.owner_url)
+       RETURNING q.owner_url),
+     locked AS MATERIALIZED (
+       SELECT w.owner_url, w.field FROM invalidation_watches w
+        WHERE w.owner_url IN (SELECT g.owner_url FROM gone g)
+        ORDER BY w.owner_url COLLATE "C", w.field COLLATE "C"
+        FOR UPDATE OF w),
+     removed AS (
+       DELETE FROM invalidation_watches w
+        WHERE (w.owner_url, w.field) IN
+              (SELECT l.owner_url, l.field FROM locked l))
+     SELECT owner_url FROM gone`,
+  ] as Expression);
+  return rows.map((row) => String(row.owner_url));
 }
 
 // Forgets everything kept for owners that no longer exist.
@@ -463,6 +502,44 @@ export async function upsertOwners(
   return rows.length;
 }
 
+// Gives each owner a watch for the rule, due, unless it has one already, in
+// which case the watch is left as it is. For a live query's stand-in record,
+// which a holder may hold again any number of times.
+export async function addOwners(
+  run: Run,
+  realmURL: string,
+  rule: { id: string; field: string; fingerprint: string },
+  owners: OwnerKey[],
+): Promise<number> {
+  if (owners.length === 0) {
+    return 0;
+  }
+  let rows = await run([
+    `INSERT INTO invalidation_watches
+       (realm_url, owner_url, field, rule_id, fingerprint, key_value,
+        pending_since, marked_generation)
+     SELECT`,
+    param(realmURL),
+    `, o.url,`,
+    param(rule.field),
+    `,`,
+    param(rule.id),
+    `,`,
+    param(rule.fingerprint),
+    `, o.key, now(),
+        (SELECT g.current_generation FROM realm_generations g
+          WHERE g.realm_url =`,
+    param(realmURL),
+    `)
+       FROM (SELECT * FROM jsonb_to_recordset(`,
+    param(JSON.stringify(owners)),
+    `::jsonb) AS r(url text, key text) ORDER BY r.url COLLATE "C") o
+     ON CONFLICT (owner_url, field) DO NOTHING
+     RETURNING owner_url`,
+  ] as Expression);
+  return rows.length;
+}
+
 // The generation the realm's index is at, as a mark records it.
 const realmGeneration = `(SELECT g.current_generation FROM realm_generations g
                            WHERE g.realm_url = w.realm_url)`;
@@ -611,7 +688,8 @@ export async function filesWrittenSinceRuns(
 }
 
 // The kept values of rules not among `ruleIds`: what a realm's watches hold
-// for fields that are no longer derived.
+// for fields that are no longer derived. A live query's watch is not one:
+// it goes when its last holder does, not when a declaration does.
 export async function watchesOfOtherRules(
   run: Run,
   realmURL: string,
@@ -631,6 +709,8 @@ export async function watchesOfOtherRules(
        FROM invalidation_watches w
       WHERE w.realm_url =`,
     param(realmURL),
+    `AND w.owner_url NOT LIKE`,
+    param(`${realmURL}${LIVE_QUERY_PATH}%`),
     ...(ruleIds.length > 0
       ? [`AND w.rule_id NOT IN`, ...urlList(ruleIds)]
       : []),
@@ -711,7 +791,12 @@ const watchColumns = `w.owner_url, w.field, w.rule_id, w.key_value, w.value,
    w.computed_generation IS NOT NULL AS computed,
    w.pending_since IS NOT NULL AS pending, w.threshold,
    w.marked_generation,
-   i.search_doc AS owner_doc, i.types AS owner_types`;
+   COALESCE(i.search_doc, q.params) AS owner_doc, i.types AS owner_types`;
+
+// The owner's row, and for a live query's stand-in record, which has none,
+// the record: its fields are the values bound to the query's parameters.
+const ownerJoins = `LEFT JOIN boxel_index i ON ${liveOwner}
+   LEFT JOIN lattice_live_queries q ON q.owner_url = w.owner_url`;
 
 function watchRow(row: Record<string, any>): WatchRow {
   return {
@@ -744,7 +829,7 @@ export async function candidates(
   let rows = await run([
     `SELECT ${watchColumns}
        FROM invalidation_watches w
-       LEFT JOIN boxel_index i ON ${liveOwner}
+       ${ownerJoins}
       WHERE w.realm_url =`,
     param(realmURL),
     `AND w.rule_id =`,
@@ -766,7 +851,7 @@ export async function pendingWatches(
   let rows = await run([
     `SELECT ${watchColumns}
        FROM invalidation_watches w
-       LEFT JOIN boxel_index i ON ${liveOwner}
+       ${ownerJoins}
       WHERE w.pending_since IS NOT NULL AND w.realm_url =`,
     param(realmURL),
     `AND w.rule_id IN`,

@@ -34,11 +34,12 @@ import {
   type PlannedExpression,
 } from './expressions.ts';
 import { ruleTransforms, type RuleTransformRunner } from './transform.ts';
-import { fieldsRulesRead, type ChangeFact } from './match.ts';
+import { fieldsRulesRead, ownerKey, type ChangeFact } from './match.ts';
 import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
 import { rowIsRight } from './read-gate.ts';
 import {
   fieldStates,
+  type DerivedFieldState,
   type DerivedFieldStates,
 } from '../derived-fields/field-state.ts';
 import {
@@ -62,12 +63,31 @@ import {
   type CompoundLookup,
 } from './stored-values.ts';
 import {
+  heldForm,
+  heldShapes,
+  isLiveQueryRefusal,
+  isRecorded,
+  keptPage,
+  PAGE_FIELD,
+  LIVE_QUERY_LEASE_MS,
+  renewHolder,
+  isStandIn,
+  lowerLiveQuery,
+  recordLiveQuery,
+  standInUrl,
+  type HeldShape,
+  type LiveQueryRefusal,
+  type StoredPage,
+} from './live-queries.ts';
+import {
+  addOwners,
   currentGeneration,
   heldFields,
   indexedCards,
   overrideValues,
   ownerStatus,
   ownersStatus,
+  removeLapsedStandIns,
   removeOwners,
   removeRuleWatches,
   resumeFields,
@@ -480,6 +500,9 @@ export class Lattice {
   // The events of recent writes whose writers may ask for them, by the
   // request id they ask under.
   #writeRecords = new Map<string, WriteRecord>();
+  // The live queries whose pages each value commit stored, for the event
+  // that announces the commit.
+  #standInsStored = new WeakMap<PatchRowsResult, string[]>();
 
   constructor(host: LatticeHost) {
     this.#host = host;
@@ -495,11 +518,16 @@ export class Lattice {
     return (this.#refresher ??= new Refresher({
       realmURL: this.#host.realmURL,
       run,
-      rules: () => rules.call(this.#host),
+      rules: async () => this.#withLiveQueries(await rules.call(this.#host)),
       search: (query, definitions) =>
         search.call(this.#host, query, definitions),
       storeFilled: (values, opts) => this.storeFilled(values, opts),
-      announceStored: (results) => this.#announce(oneCommit(results)),
+      announceStored: (results) =>
+        this.#announce(
+          oneCommit(results),
+          undefined,
+          results.flatMap((result) => this.#standInsStored.get(result) ?? []),
+        ),
       transforms: () => this.transforms ?? ruleTransforms()?.run,
       announceDue: (ownerUrls) => this.#announceDue(run, ownerUrls),
       retire: (ruleIds) => this.#retire(run, ruleIds),
@@ -545,6 +573,207 @@ export class Lattice {
     ]);
   }
 
+  // The realm's rules with the rule of each live query its tabs hold. A
+  // realm with Lattice off has no rules, and holds no live query. The held
+  // shapes are read from the database at each look, so a query another
+  // process holds is matched against the writes this one handles.
+  #liveQueryRules:
+    | {
+        base: Map<string, DerivedFieldRule>;
+        signature: string;
+        merged: Map<string, DerivedFieldRule>;
+      }
+    | undefined;
+  async #withLiveQueries(
+    base: Map<string, DerivedFieldRule> | undefined,
+  ): Promise<Map<string, DerivedFieldRule> | undefined> {
+    let run = this.#host.run;
+    if (!base || !run) {
+      return base;
+    }
+    let shapes = await heldShapes(run, this.#host.realmURL);
+    if (shapes.length === 0) {
+      return base;
+    }
+    let signature = shapes.map((shape) => shape.hash).join('\n');
+    let cached = this.#liveQueryRules;
+    if (cached && cached.base === base && cached.signature === signature) {
+      return cached.merged;
+    }
+    let merged = new Map(base);
+    for (let held of shapes) {
+      let rule = await this.#lowerShape(held);
+      if (!isLiveQueryRefusal(rule)) {
+        merged.set(rule.id, rule);
+      }
+    }
+    this.#liveQueryRules = { base, signature, merged };
+    return merged;
+  }
+
+  async #lowerShape(
+    held: HeldShape,
+  ): Promise<ReturnType<typeof lowerLiveQuery>> {
+    let type = held.shape.query.type;
+    let definition =
+      type === undefined
+        ? undefined
+        : await this.#host
+            .lookupDefinition(ruleTypeRef(type))
+            .catch(() => undefined);
+    if (!definition) {
+      return {
+        refused: 'unknown-type',
+        message: 'the queried type could not be found',
+      };
+    }
+    return lowerLiveQuery(
+      this.#host.realmURL,
+      held.hash,
+      held.shape,
+      definition,
+    );
+  }
+
+  // How long a holder's lease on a live query runs.
+  liveQueryLeaseMs = LIVE_QUERY_LEASE_MS;
+  #leaseSweep: ReturnType<typeof setInterval> | undefined;
+
+  // Holds a live query for a tab: puts it in its canonical form, lowers its
+  // shape to a rule, gives the holder a lease, and gives its stand-in record
+  // a watch, due, unless it has one. Answers the hash the tab holds it
+  // under, or why it is refused, in which case the tab searches as it does
+  // without Lattice. Without a holder no lease is taken, and the record
+  // stays until it is released some other way.
+  async holdQuery(
+    query: Query,
+    holder?: string,
+  ): Promise<
+    { hash: string; ruleId: string; leaseMs: number } | LiveQueryRefusal
+  > {
+    let run = this.#host.run;
+    let refresher = this.refresher;
+    if (!run || !refresher || !(await this.#host.rules?.())) {
+      return {
+        refused: 'unavailable',
+        message: 'this realm does not refresh derived values',
+      };
+    }
+    let form = heldForm(query, this.#host.realmURL);
+    if ('refused' in form) {
+      return form;
+    }
+    let rule = await this.#lowerShape({
+      hash: form.shapeHash,
+      shape: form.shape,
+    });
+    if (isLiveQueryRefusal(rule)) {
+      return 'refused' in rule
+        ? rule
+        : { refused: rule.code, message: rule.message };
+    }
+    let url = standInUrl(this.#host.realmURL, form.hash);
+    // The lease first: a sweep that runs meanwhile then finds the record
+    // held, or removes it before it is made again below.
+    if (holder !== undefined) {
+      await renewHolder(run, url, holder, this.liveQueryLeaseMs);
+      this.#sweepLeases();
+    }
+    if (!(await recordLiveQuery(run, this.#host.realmURL, form))) {
+      return {
+        refused: 'hash-collision',
+        message: 'another query is held under the same hash',
+      };
+    }
+    if (
+      (await addOwners(run, this.#host.realmURL, rule, [
+        { url, key: ownerKey(rule, form.values) },
+      ])) > 0
+    ) {
+      await refresher.due([rule.id]);
+    }
+    return { hash: form.hash, ruleId: rule.id, leaseMs: this.liveQueryLeaseMs };
+  }
+
+  // Renews a holder's lease on a query it registered, by its hash. A query
+  // whose record has gone, because every lease on it lapsed, is not held,
+  // and the holder registers it again.
+  async renewQuery(
+    hash: string,
+    holder: string,
+  ): Promise<{ hash: string; leaseMs: number } | LiveQueryRefusal> {
+    let run = this.#host.run;
+    let url = standInUrl(this.#host.realmURL, hash);
+    if (!run || !(await isRecorded(run, url))) {
+      return {
+        refused: 'not-held',
+        message: 'no holder holds this query any more; register it again',
+      };
+    }
+    await renewHolder(run, url, holder, this.liveQueryLeaseMs);
+    this.#sweepLeases();
+    return { hash, leaseMs: this.liveQueryLeaseMs };
+  }
+
+  // Forgets the live queries whose every lease has lapsed, with their
+  // watches. Run on a timer while this process holds any.
+  async releaseLapsed(): Promise<string[]> {
+    let run = this.#host.run;
+    return run ? await removeLapsedStandIns(run, this.#host.realmURL) : [];
+  }
+
+  // Keeps a timer that releases lapsed queries, at half a lease, from the
+  // first lease this process gives until it stops.
+  #sweepLeases(): void {
+    if (this.#leaseSweep || this.#stopped) {
+      return;
+    }
+    this.#leaseSweep = setInterval(
+      () => {
+        this.releaseLapsed().catch((error: unknown) =>
+          this.#host.logError(
+            `Lattice could not release the lapsed live queries of ${this.#host.realmURL}`,
+            error,
+          ),
+        );
+      },
+      Math.max(1000, this.liveQueryLeaseMs / 2),
+    );
+    this.#leaseSweep.unref?.();
+  }
+
+  // The page a held query's watch keeps, or undefined when no tab holds it
+  // or its first refresh has not run.
+  async storedPage(hash: string): Promise<StoredPage | undefined> {
+    return (await this.keptPage(hash))?.page;
+  }
+
+  // The state of a held query's page, as a derived field's annotation
+  // states its own: whether it is due, its lag, its last error.
+  async queryState(hash: string): Promise<DerivedFieldState | undefined> {
+    let url = standInUrl(this.#host.realmURL, hash);
+    return (await this.fieldStatesOf([url])).get(url)?.[PAGE_FIELD];
+  }
+
+  // Refreshes a held query's page now if it is due, whatever its lag, and
+  // returns once it is not.
+  async settleQuery(hash: string): Promise<void> {
+    await this.refresher?.readFresh(standInUrl(this.#host.realmURL, hash), [
+      PAGE_FIELD,
+    ]);
+  }
+
+  // The same, with the realm generation the page was read at, which a
+  // holder orders pages by.
+  async keptPage(
+    hash: string,
+  ): Promise<{ page: StoredPage; generation: number } | undefined> {
+    let run = this.#host.run;
+    return run
+      ? await keptPage(run, standInUrl(this.#host.realmURL, hash))
+      : undefined;
+  }
+
   // Gives every indexed owner its watches and runs what is due at once. A
   // write does this on its own the first time; this is for a realm that
   // wants its fields filled before anything is written.
@@ -558,6 +787,8 @@ export class Lattice {
   // finds what is due in the watch rows and what moved in the index.
   stop(): void {
     this.#stopped = true;
+    clearInterval(this.#leaseSweep);
+    this.#leaseSweep = undefined;
     this.#refresher?.stop();
     if (this.#followUpTimer) {
       clearTimeout(this.#followUpTimer);
@@ -811,8 +1042,17 @@ export class Lattice {
   }
 
   // Announces the rows of a commit that were changed, as one event.
-  #announce(result: PatchRowsResult, write?: WriteContext): void {
-    if (!result.committed || write?.realmEvents === false) {
+  // `standIns` are the live queries whose pages the commit stored. They move
+  // no index row, so the event names them beside the rows it does name.
+  #announce(
+    result: PatchRowsResult,
+    write?: WriteContext,
+    standIns: string[] = [],
+  ): void {
+    if (
+      (!result.committed && standIns.length === 0) ||
+      write?.realmEvents === false
+    ) {
       return;
     }
     // A row built for a new card and a row marked deleted are changes too:
@@ -825,7 +1065,7 @@ export class Lattice {
         row.outcome === 'created' ||
         row.outcome === 'removed',
     );
-    if (changed.length === 0) {
+    if (changed.length === 0 && standIns.length === 0) {
       return;
     }
     // The writes this commit belongs to: the write itself, for its patch,
@@ -837,7 +1077,7 @@ export class Lattice {
       : this.#recordsNow();
     try {
       let sent = this.#host.announce({
-        urls: changed.map((row) => row.url),
+        urls: [...changed.map((row) => row.url), ...new Set(standIns)],
         generation: result.generation,
         types: [...new Set(changed.flatMap((row) => row.types))],
         ...(changed.some((row) => row.outcome === 'removed')
@@ -1010,7 +1250,7 @@ export class Lattice {
       return undefined;
     }
     try {
-      let rules = await this.#host.rules!();
+      let rules = await this.#withLiveQueries(await this.#host.rules!());
       // With the lag each rule with no key runs at now, which is what a
       // field's state reports.
       return rules && rules.size > 0
@@ -1570,6 +1810,11 @@ export class Lattice {
         prepared = since(preparing);
         let byOwner = new Map<string, Record<string, unknown>>();
         for (let value of stored) {
+          // A live query's stand-in record has no index row to patch: its
+          // page is kept in its watch alone.
+          if (isStandIn(value.ownerUrl)) {
+            continue;
+          }
           let fields = byOwner.get(value.ownerUrl) ?? {};
           fields[value.field] = value.value ?? null;
           byOwner.set(value.ownerUrl, fields);
@@ -1587,6 +1832,15 @@ export class Lattice {
       },
     });
     let committedMs = since(began);
+    let standIns = stored
+      .filter((value) => isStandIn(value.ownerUrl))
+      .map((value) => value.ownerUrl);
+    if (standIns.length > 0) {
+      this.#standInsStored.set(result, standIns);
+      if (!result.committed && opts.announce !== false) {
+        this.#announce(result, undefined, standIns);
+      }
+    }
     if (result.committed) {
       let broadcasting = performance.now();
       await this.#host.broadcast();
@@ -1599,7 +1853,7 @@ export class Lattice {
       });
       // One event for every owner this commit filled.
       if (opts.announce !== false) {
-        this.#announce(result);
+        this.#announce(result, undefined, standIns);
       }
       let changed = result.rows
         .filter((row) => row.outcome === 'patched')
