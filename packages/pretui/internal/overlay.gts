@@ -226,20 +226,21 @@ export const anchorTo = modifier(
       // paints at 160px and slides off its anchor. `transform` leaves the
       // used position alone, and getBoundingClientRect reports post-transform
       // boxes, so the flip/shift maths below measures the box the reader
-      // actually sees. Clamped 0.4–2.5 (the fork's range).
+      // sees once the panel settles. Clamped 0.4–2.5 (the fork's range).
+      let settledScale = 1;
       if (scale !== undefined && scale !== 1) {
-        let s = Math.min(2.5, Math.max(0.4, scale));
+        settledScale = Math.min(2.5, Math.max(0.4, scale));
         el.style.transformOrigin = 'top left';
-        el.style.transform = `scale(${s})`;
+        el.style.transform = `scale(${settledScale})`;
       }
       if (matchWidth) {
         el.style.minWidth = `${anchor.getBoundingClientRect().width}px`;
       }
-      let r = el.getBoundingClientRect();
+      let { width, height } = settledSize(el, settledScale);
       let p = positionPopup(
         anchor.getBoundingClientRect(),
-        r.width,
-        r.height,
+        width,
+        height,
         placement,
         distance,
       );
@@ -255,6 +256,22 @@ export const anchorTo = modifier(
     };
   },
 );
+
+// The panel's box at the scale it settles at. A panel measured mid-way
+// through an opening transition reads smaller than it will be, and stays
+// placed for that size until something measures it again, so its own
+// current scale is divided out. An ancestor's transform stays in.
+function settledSize(el: HTMLElement, settledScale: number) {
+  let r = el.getBoundingClientRect();
+  let transform = getComputedStyle(el).transform;
+  let m = transform === 'none' ? undefined : new DOMMatrixReadOnly(transform);
+  let sx = m ? Math.hypot(m.a, m.b) : 1;
+  let sy = m ? Math.hypot(m.c, m.d) : 1;
+  return {
+    width: sx ? (r.width / sx) * settledScale : r.width,
+    height: sy ? (r.height / sy) * settledScale : r.height,
+  };
+}
 
 // Provided by a surface whose rules a wormholed popup would break: a modal
 // <dialog> makes everything outside it inert, and an editor that commits on
