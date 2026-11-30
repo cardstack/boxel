@@ -352,7 +352,7 @@ function iso(value: unknown): string | null {
 // lateral join reads one run per automation through the runs'
 // `(automation_id, finished_at)` index, so the cost doesn't grow with an
 // automation's run history.
-async function readLastRunsOf(
+export async function readLastRunsOf(
   querier: Querier,
   ids: string[],
 ): Promise<

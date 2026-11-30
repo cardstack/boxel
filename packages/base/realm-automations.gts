@@ -14,6 +14,10 @@ import type {
   AutomationSummaryResource,
 } from '@cardstack/runtime-common/automation-list';
 import type { AutomationNotice } from '@cardstack/runtime-common/automation-notices';
+import type {
+  AutomationReaderListDocument,
+  AutomationReaderResource,
+} from '@cardstack/runtime-common/automation-reader-list';
 import { cn, eq } from '@cardstack/boxel-ui/helpers';
 import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
@@ -50,6 +54,10 @@ type Tone = 'neutral' | 'success' | 'warning' | 'info';
 // `automation-list.ts` names it. That module reads the database, so the card
 // imports its types alone.
 const AUTOMATION_LIST_PATH = '_automations';
+// The automations in other realms that read the realm, as
+// `AUTOMATION_READER_LIST_PATH` in runtime-common's `automation-reader-list.ts`
+// names the route.
+const AUTOMATION_READER_LIST_PATH = '_automations-reading';
 
 // The catalog's Automation type, as `automationRef` in runtime-common's
 // `automation-declaration.ts` names it.
@@ -178,6 +186,10 @@ const PAUSED_BECAUSE: Record<string, string> = {
     'Boxel paused the automation because the person who made a trigger’s incoming webhook is no longer a realm administrator.',
   'payer-lost-access':
     'Boxel paused the automation because the payer’s account can no longer pay for runs.',
+  'realms-changed':
+    'Boxel paused the automation because the automation now reads a workspace the payer didn’t agree to.',
+  'realm-access-lost':
+    'Boxel paused the automation because the payer is no longer a realm administrator of a workspace the automation reads.',
   'realm-archived':
     'Boxel paused the automation because someone archived this workspace.',
   'repeated-failures':
@@ -198,6 +210,10 @@ const PAUSED_SHORT: Record<string, string> = {
   'webhook-owner-lost-access':
     'Paused: the maker of a trigger’s webhook is no longer a realm administrator',
   'payer-lost-access': 'Paused: the payer’s account can no longer pay for runs',
+  'realms-changed':
+    'Paused: the automation reads a workspace the payer didn’t agree to',
+  'realm-access-lost':
+    'Paused: the payer no longer administers a workspace the automation reads',
   'realm-archived': 'Paused: someone archived this workspace',
   'repeated-failures': 'Paused: the runs failed several times in a row',
   'invalid-declaration': 'Paused: the automation’s settings have problems',
@@ -266,6 +282,16 @@ export function automationNoticeText(
       return {
         happened: paused(notice.reason),
         fix: 'The payer should resume the automation to agree to the new webhook.',
+      };
+    case 'realms-changed':
+      return {
+        happened: paused(notice.reason),
+        fix: 'The payer should resume the automation to agree to the workspaces the automation reads.',
+      };
+    case 'realm-access-lost':
+      return {
+        happened: paused(notice.reason),
+        fix: 'A realm administrator of the workspace should make the payer a realm administrator again, or a realm administrator should remove the workspace from the automation, and then the payer should resume the automation.',
       };
     case 'webhook-owner-lost-access':
       return {
@@ -411,6 +437,9 @@ interface RealmAutomationsSignature {
 export default class RealmAutomations extends GlimmerComponent<RealmAutomationsSignature> {
   @tracked private visible = false;
   @tracked private automations: Automation[] = [];
+  // The automations whose cards live in other workspaces and whose runs read
+  // this realm (ADR 026 §1.6).
+  @tracked private readers: AutomationReaderResource[] = [];
   @tracked private loadFailed = false;
   @tracked private createFailed = false;
   // The automation an automation card opened the console on, which the
@@ -465,20 +494,35 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         await timeout(250);
       }
       try {
-        let result = await new AuthedFetchTool(toolContext).execute({
-          url: `${realm}${AUTOMATION_LIST_PATH}`,
-          acceptHeader: 'application/json',
-        });
+        let fetchTool = new AuthedFetchTool(toolContext);
+        let [result, readers] = await Promise.all([
+          fetchTool.execute({
+            url: `${realm}${AUTOMATION_LIST_PATH}`,
+            acceptHeader: 'application/json',
+          }),
+          fetchTool.execute({
+            url: `${realm}${AUTOMATION_READER_LIST_PATH}`,
+            acceptHeader: 'application/json',
+          }),
+        ]);
         if (result.ok) {
           let document = result.body as AutomationListDocument;
           // The route lists nothing to a viewer who isn't a direct writer,
           // and says so, so that viewer sees no section.
           this.visible = document?.meta?.directWriter === true;
           this.automations = this.visible ? [...(document?.data ?? [])] : [];
+          this.readers =
+            this.visible && readers.ok
+              ? [
+                  ...((readers.body as AutomationReaderListDocument)?.data ??
+                    []),
+                ]
+              : [];
           this.loadFailed = false;
         } else if (result.status === 401 || result.status === 403) {
           this.visible = false;
           this.automations = [];
+          this.readers = [];
           this.loadFailed = false;
         } else {
           // A failed read says so with a way to try again, but only in a
@@ -584,6 +628,12 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       };
     },
   );
+
+  // A click on an automation in another workspace, or Enter on the row,
+  // opens the automation's card, for a viewer who can read that workspace.
+  private openReader = (reader: AutomationReaderResource) => {
+    this.openCard.perform(reader.id);
+  };
 
   private openCard = task(async (cardId: string) => {
     let toolContext = this.toolContext;
@@ -715,6 +765,45 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
             Boxel lists the automation here.
           </EmptyState>
         {{/if}}
+        {{#unless this.loadFailed}}
+          <section
+            class='readers'
+            aria-labelledby='realm-automation-readers-title'
+            data-test-realm-automation-readers
+          >
+            <h3 id='realm-automation-readers-title' class='readers-title'>
+              Automations in other workspaces that read this workspace
+            </h3>
+            <p class='readers-hint'>
+              Each automation below lives in another workspace. The runs of
+              each automation read the cards and files of this workspace, and
+              the payer of each automation is a realm administrator of this
+              workspace.
+            </p>
+            {{#if this.readers.length}}
+              <List
+                @items={{this.readers}}
+                @label='Automations in other workspaces that read this workspace'
+                @rowLabel={{readerTitle}}
+                @divided={{false}}
+                @onActivate={{this.openReader}}
+                data-test-realm-automation-readers-list
+              >
+                <:item as |reader|>
+                  <ReaderGlance @reader={{reader}} />
+                </:item>
+              </List>
+            {{else}}
+              <EmptyState
+                @title='No automations in other workspaces'
+                @size='s'
+                data-test-realm-automation-readers-empty
+              >
+                No automation in another workspace reads this workspace.
+              </EmptyState>
+            {{/if}}
+          </section>
+        {{/unless}}
       {{/if}}
     </section>
     <style scoped>
@@ -735,6 +824,21 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         font-weight: 600;
         font-size: var(--boxel-font-size);
         margin: 0;
+      }
+      .readers {
+        display: grid;
+        gap: var(--boxel-sp-xs);
+        margin-block-start: var(--boxel-sp);
+      }
+      .readers-title {
+        font-weight: 600;
+        font-size: var(--boxel-font-size-sm);
+        margin: 0;
+      }
+      .readers-hint {
+        margin: 0;
+        color: var(--muted-foreground);
+        font-size: var(--boxel-font-size-sm);
       }
       .notices {
         display: grid;
@@ -1024,5 +1128,95 @@ class AutomationSlot extends GlimmerComponent<AutomationSlotSignature> {
         block-size: 6.5625rem;
       }
     </style>
+  </template>
+}
+
+// An automation in another workspace that reads this realm, named by its
+// card's file name: the card lives in a workspace the viewer may not read, so
+// the realm's list names the card by its URL alone.
+function readerTitle(reader: AutomationReaderResource): string {
+  let path = new URL(reader.id).pathname.replace(/\/$/, '');
+  return decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+}
+
+// The state of an automation in another workspace, as a chip.
+function readerStateLook(reader: AutomationReaderResource): StateLook {
+  switch (reader.attributes.state) {
+    case 'paused':
+      return { label: 'Paused', tone: 'warning', dot: true };
+    case 'waiting-for-credits':
+      return { label: 'Waiting for credits', tone: 'warning', dot: true };
+    case 'waiting-for-key-approval':
+      return { label: 'Waiting for key approval', tone: 'warning', dot: true };
+    case 'done':
+      return { label: 'Done', tone: 'neutral', dot: true };
+    default:
+      return { label: 'On', tone: 'success', dot: true };
+  }
+}
+
+interface ReaderGlanceSignature {
+  Args: { reader: AutomationReaderResource };
+}
+
+// One automation in another workspace that reads this realm: the
+// automation's name, the workspace that holds the automation card, who pays,
+// and the automation's state.
+class ReaderGlance extends GlimmerComponent<ReaderGlanceSignature> {
+  private get look() {
+    return readerStateLook(this.args.reader);
+  }
+
+  private get payer() {
+    let { attributes } = this.args.reader;
+    if (attributes.viewerIsPayer) {
+      return 'You pay for the runs';
+    }
+    return attributes.payer
+      ? `${attributes.payer} pays for the runs`
+      : undefined;
+  }
+
+  private get paused() {
+    let { attributes } = this.args.reader;
+    return attributes.state === 'paused'
+      ? automationPausedReason(attributes.pauseReason)
+      : undefined;
+  }
+
+  <template>
+    <Item
+      @title={{readerTitle @reader}}
+      @wrap={{true}}
+      data-test-realm-automation-reader={{@reader.id}}
+    >
+      <:description>
+        <span data-test-realm-automation-reader-realm>
+          Lives in
+          {{@reader.attributes.realm}}
+        </span>
+        {{#if this.payer}}
+          <span data-test-realm-automation-reader-payer>
+            ·
+            {{this.payer}}
+          </span>
+        {{/if}}
+        {{#if this.paused}}
+          <span data-test-realm-automation-reader-paused>
+            ·
+            {{this.paused}}
+          </span>
+        {{/if}}
+      </:description>
+      <:trailing>
+        <Chip
+          @tone={{this.look.tone}}
+          @dot={{this.look.dot}}
+          data-test-realm-automation-reader-state={{this.look.label}}
+        >
+          {{this.look.label}}
+        </Chip>
+      </:trailing>
+    </Item>
   </template>
 }

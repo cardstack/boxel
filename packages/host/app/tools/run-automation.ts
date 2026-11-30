@@ -89,8 +89,18 @@ export default class RunAutomationTool extends HostBaseTool<
       );
     }
     let secrets = [runToken];
-    let { run } = claimsFromRawToken(runToken) as { run?: { id?: unknown } };
+    let { run } = claimsFromRawToken(runToken) as {
+      run?: { id?: unknown; readRealms?: unknown; grantedRealms?: unknown };
+    };
     let runId = typeof run?.id === 'string' ? run.id : 'unknown';
+    // The other realms the token lets the run read: the realms its cards'
+    // modules load from, and the realms the automation's card names (ADR 026
+    // §1.6). The realm each read reaches checks the token again.
+    let otherRealms = [run?.readRealms, run?.grantedRealms].flatMap((list) =>
+      Array.isArray(list)
+        ? list.filter((realm): realm is string => typeof realm === 'string')
+        : [],
+    );
     let endsAt = Date.parse(scriptInput.endsAt);
     // The run's console lines, progress and the error it ends with go to its
     // run log, sent with the run's token through the same network as the
@@ -111,7 +121,7 @@ export default class RunAutomationTool extends HostBaseTool<
     // unreadable, so the worker holds the follow-up rather than ending it.
     let batchUnreadable = false;
     let io: AutomationRealmIO = {
-      ...runner.automationRealmIO(realmURL),
+      ...runner.automationRealmIO(realmURL, { runToken, otherRealms }),
       resolve: (request, signal) => resolveJSON(request, send, signal),
       resolveChat: (body, signal) => resolveChat(body, send, signal),
       resolveBatch: this.runTokenBatchSubmit(runToken),

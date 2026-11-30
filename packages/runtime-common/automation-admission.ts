@@ -27,6 +27,9 @@
 // 2. The run's identity: the person the run acts as (the payer, or whoever
 //    clicked).
 //    - They are still a direct writer of the realm (`not-a-direct-writer`).
+//    - They are a direct writer of every other realm the card names for its
+//      runs to read (`realm-not-administered`, ADR 026 §1.6). When the run
+//      acts as the payer, the automation pauses with `realm-access-lost`.
 //    - Their sessions weren't revoked since the run was given their
 //      authority (`session-revoked`): since they switched the automation on
 //      or last resumed it, for a run of its triggers; since the submitting
@@ -88,12 +91,17 @@ import {
   runActsAsDirectWriter,
   type AutomationRun,
 } from './automation-runs.ts';
-import type { AutomationCaps } from './automation-declaration.ts';
+import type {
+  AutomationCaps,
+  AutomationDeclaration,
+} from './automation-declaration.ts';
+import { realmsNotAdministered } from './automation-read-realms.ts';
 import { KEY_APPROVAL_REFUSAL_REASONS } from './automation-key-approval.ts';
 import {
   checkAutomationPayer,
   getAutomation,
   pauseForPayerLostAccess,
+  pauseForRealmAccessLost,
   setAutomationWaitingForCredits,
   waitForKeyApproval,
   SPENDING_REFUSAL_REASONS,
@@ -192,7 +200,14 @@ export type AdmittedRunKind = 'manual' | 'batch' | 'trigger';
 export async function admitRunIdentity(
   ctx: AdmissionContext,
   run: AutomationRun,
-  { kind }: { kind: AdmittedRunKind },
+  {
+    kind,
+    declaration,
+  }: {
+    kind: AdmittedRunKind;
+    // The card as the attempt read it: the other realms its runs read.
+    declaration?: Pick<AutomationDeclaration, 'realms'>;
+  },
 ): Promise<
   | { ok: true; automation: AutomationRow | undefined }
   | ({
@@ -319,6 +334,28 @@ export async function admitRunIdentity(
             }),
         }
       : refusal;
+  }
+  if (declaration && declaration.realms.length > 0) {
+    let missing = await realmsNotAdministered(dbAdapter, declaration, actsAs, {
+      matrixServerName,
+      virtualNetwork,
+    });
+    if (missing.length > 0) {
+      let refusal = refuse(
+        'realm-not-administered',
+        `${actsAs}, whom the run acts as, is not a realm administrator of ${missing.join(', ')}, which the automation reads`,
+      );
+      return isPayer
+        ? {
+            ...refusal,
+            pause: () =>
+              pauseForRealmAccessLost(dbAdapter, run.automationId, actsAs, {
+                reportRunChange,
+                reportAutomationChange,
+              }),
+          }
+        : refusal;
+    }
   }
 
   // The moment the run was given its identity's authority: the payer's

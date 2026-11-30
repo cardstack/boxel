@@ -77,6 +77,8 @@ export type MintRunToken = (args: {
   // The URL the automation's realm is served at.
   realmURL: string;
   readRealms: string[];
+  // The other realms the automation's card names for its runs to read.
+  grantedRealms?: string[];
   writesCap: number;
   timeLimitSeconds: number;
 }) => string;
@@ -445,7 +447,10 @@ async function attemptRun(
     return now?.state === 'paused' || now?.state === 'waiting-for-key-approval';
   };
 
-  let identity = await admitRunIdentity(admission, run, { kind });
+  let identity = await admitRunIdentity(admission, run, {
+    kind,
+    declaration: declaration.declaration,
+  });
   if (!identity.ok && identity.hold) {
     return await hold(identity.reason, identity.message);
   }
@@ -502,6 +507,7 @@ async function attemptRun(
     run,
     realmURL,
     readRealms: RUN_READ_REALMS,
+    grantedRealms: declaration.declaration.realms.map(({ realm }) => realm),
     writesCap: caps.writes,
     timeLimitSeconds,
   });

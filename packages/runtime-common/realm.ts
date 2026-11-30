@@ -4136,6 +4136,16 @@ export class Realm {
         this.automationList.bind(this),
         AUTOMATION_VIEW_ROUTE,
       )
+      // The switched-on automations in other realms whose runs read this
+      // realm, for the realm config's Automations section. A caller who isn't
+      // a direct writer, including one the realm hands to its policy, is
+      // listed nothing (see `automation-reader-list.ts`).
+      .get(
+        '/_automations-reading',
+        SupportedMimeType.JSON,
+        this.automationReaderList.bind(this),
+        AUTOMATION_VIEW_ROUTE,
+      )
       // An automation's runs, newest first, a page at a time, for the
       // Automation card's isolated view. A caller who isn't a direct writer,
       // including one the realm hands to its policy, is listed nothing (see
@@ -13917,7 +13927,9 @@ export class Realm {
   // the request is judged, so no policy grant can admit a call the run's row
   // refuses. The token must verify under the run-token key and within its
   // expiry, which is the run's time limit. This realm must be the run's own,
-  // or, for a read, one the token lets the run read. The person the run acts
+  // or, for a read, one the token lets the run read: the base and catalog
+  // realms, or a realm the automation's card names, whose direct writer the
+  // person the run acts as must be (ADR 026 §1.6). The person the run acts
   // as must not have had their sessions revoked since the token was minted.
   // The run's row must say the run is running, owned by the attempt the
   // token names, in the realm and as the person the token names. And that
@@ -13967,10 +13979,19 @@ export class Realm {
     let ownRealm =
       realmURL !== undefined &&
       this.#sameRealmSpelling(context.realm) === realmURL;
+    let granted =
+      !ownRealm &&
+      realmURL !== undefined &&
+      context.grantedRealms.some(
+        (r) => this.#sameRealmSpelling(r) === realmURL,
+      );
     let readOnly =
       !ownRealm &&
       realmURL !== undefined &&
-      context.readRealms.some((r) => this.#sameRealmSpelling(r) === realmURL);
+      (granted ||
+        context.readRealms.some(
+          (r) => this.#sameRealmSpelling(r) === realmURL,
+        ));
     if (!ownRealm && !readOnly) {
       return refuse(
         `run ${context.runId} is in realm ${context.realm}, not ${this.url}`,
@@ -14000,7 +14021,7 @@ export class Realm {
     // Each is one indexed row read, and none depends on another's answer, so
     // they go to the database together and a call waits about as long as it
     // would for one of them.
-    let [revoked, call, directWriter] = await Promise.all([
+    let [revoked, call, directWriter, grantedWriter] = await Promise.all([
       isSessionRevoked(this.#dbAdapter, context.actsAs, context.iat),
       automationRunForCall(this.#dbAdapter, context.runId, context.attempt),
       runActsAsDirectWriter(
@@ -14013,6 +14034,16 @@ export class Realm {
         // answer is read only once it has.
         { realm: ri(context.realm), actsAs: context.actsAs },
       ),
+      granted
+        ? runActsAsDirectWriter(
+            {
+              dbAdapter: this.#dbAdapter,
+              virtualNetwork: this.#virtualNetwork,
+              matrixServerName: this.#matrixClient.serverName,
+            },
+            { realm: ri(this.url), actsAs: context.actsAs },
+          )
+        : Promise.resolve(true),
     ]);
     if (revoked) {
       return refuse(
@@ -14055,6 +14086,18 @@ export class Realm {
       }
       throw new RunActsAsNoDirectWriter(
         "The person this run acts as is not a direct writer of the automation's workspace, so the run may not continue",
+      );
+    }
+    // A realm the card names is read only while the run's identity
+    // administers it. Losing that refuses the call, and the next run's
+    // admission pauses the automation; the run itself may go on in its own
+    // realm.
+    if (!grantedWriter) {
+      this.#log.warn(
+        `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${this.url}, which the automation reads`,
+      );
+      throw new AuthorizationError(
+        'The person this automation run acts as is not a realm administrator of this workspace',
       );
     }
     return {
@@ -22342,6 +22385,34 @@ export class Realm {
           'content-type': SupportedMimeType.JSON,
           // Webhooks come and go, and permission rows change, without the
           // realm hearing of it.
+          'cache-control': 'no-store',
+        },
+      },
+      requestContext,
+    });
+  }
+
+  private async automationReaderList(
+    _request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    // Loaded on first use: only a realm server has the automations' rows.
+    let { answerAutomationReaderList } = await import(
+      './automation-reader-list.ts'
+    );
+    let answer = await answerAutomationReaderList({
+      dbAdapter: this.#dbAdapter,
+      realmURL: new URL(this.url),
+      matrixServerName: this.#matrixClient.serverName,
+      virtualNetwork: this.#virtualNetwork,
+      viewer: await this.#statusViewer(requestContext),
+    });
+    return createResponse({
+      body: JSON.stringify(answer.document),
+      init: {
+        headers: {
+          'content-type': SupportedMimeType.JSON,
+          // Rows change with every run, pause and resume.
           'cache-control': 'no-store',
         },
       },

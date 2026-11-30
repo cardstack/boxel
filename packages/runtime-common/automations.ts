@@ -31,9 +31,12 @@
 // waits for the change to commit. Whoever switches it on or resumes it becomes its
 // payer, and their caps are snapshotted. Two changes pause it without a
 // person asking: a card edit that raises a cap above the snapshot, turns on
-// `batchedAI` (`checkAutomationCaps`) or names an incoming webhook the
-// snapshot doesn't (`webhooksChangedFrom`), and the payer no longer being a direct
-// writer (`checkAutomationPayer`). Archiving the automation's realm pauses it
+// `batchedAI` (`checkAutomationCaps`), names an incoming webhook the
+// snapshot doesn't (`webhooksChangedFrom`) or names another realm to read
+// that the snapshot doesn't (`readRealmsWidenedFrom`), and the payer no
+// longer being a direct writer of the automation's realm
+// (`checkAutomationPayer`) or of a realm its runs read
+// (`pauseForRealmAccessLost`). Archiving the automation's realm pauses it
 // too, and so does a streak of its own runs failing
 // (`pauseAfterRepeatedFailures`). Each ends only through a resume, which makes
 // its caller the payer, takes a new snapshot and starts the failure streak
@@ -101,6 +104,11 @@ import {
   type TriggerRunState,
 } from './automation-schedule.ts';
 import {
+  declaredReadRealms,
+  readRealmsWidenedFrom,
+  unadministeredRealmProblems,
+} from './automation-read-realms.ts';
+import {
   declaredWebhookPaths,
   unusableWebhookProblems,
 } from './automation-webhooks.ts';
@@ -146,6 +154,10 @@ export type AutomationState =
 //   triggers names, and the person who made that webhook is no longer a
 //   direct writer of its realm (see `takeWebhookDelivery`). The realm can't
 //   use the webhook, so the delivery starts no run.
+// - `realms-changed`: its card names a realm for its runs to read that the
+//   snapshot doesn't (see `automation-read-realms.ts`).
+// - `realm-access-lost`: its payer is no longer a direct writer of a realm
+//   its card names for its runs to read, which a run's admission learns.
 // - `realm-archived`: its realm was archived.
 // - `repeated-failures`: its own runs failed `AUTOMATION_FAILURES_BEFORE_PAUSE`
 //   times in a row (see `pauseAfterRepeatedFailures`).
@@ -161,6 +173,8 @@ export type AutomationPauseReason =
   | 'batched-ai-enabled'
   | 'webhook-changed'
   | 'webhook-owner-lost-access'
+  | 'realms-changed'
+  | 'realm-access-lost'
   | 'realm-archived'
   | 'repeated-failures'
   | 'invalid-declaration';
@@ -209,13 +223,15 @@ const UNCOUNTED_FAILURE_REASONS: readonly string[] = [
 ];
 
 // The caps the payer agreed to pay for when they switched the automation on
-// or resumed it, whether it used batched AI then, and the incoming webhooks
-// its triggers named (`declaredWebhookPaths`). The payer agreed to those
-// webhooks and no others: a stored snapshot without `webhookPaths` reads as
-// agreeing to none (`capsSnapshotFromJSON`).
+// or resumed it, whether it used batched AI then, the incoming webhooks its
+// triggers named (`declaredWebhookPaths`), and the other realms its runs
+// read (`declaredReadRealms`). The payer agreed to those webhooks and realms
+// and no others: a stored snapshot without `webhookPaths` or `readRealms`
+// reads as agreeing to none (`capsSnapshotFromJSON`).
 export type AutomationCapsSnapshot = AutomationCaps & {
   batchedAI: boolean;
   webhookPaths: string[];
+  readRealms: string[];
 };
 
 // A trigger's run state as the row keeps it: what the schedule reads, plus
@@ -317,6 +333,9 @@ export interface AutomationActorOptions extends AutomationReporters {
 // - `unusable-webhook`: switch-on or resume found a webhook trigger naming a
 //   webhook the realm can't use (see `automation-webhooks.ts`). `problems`
 //   says which trigger and why.
+// - `unadministered-realm`: switch-on or resume found the card naming a realm
+//   for its runs to read that the caller isn't a direct writer of (see
+//   `automation-read-realms.ts`). `problems` says which.
 // - `not-admitted`: resume's admission of the caller as the payer refused
 //   them (see `admitPayer`). `refusal` holds the code their first run would
 //   end with, and why.
@@ -337,7 +356,7 @@ export type AutomationRefusal =
     }
   | {
       ok: false;
-      reason: 'unusable-webhook';
+      reason: 'unusable-webhook' | 'unadministered-realm';
       problems: AutomationProblem[];
     }
   | {
@@ -409,6 +428,19 @@ export async function switchOnAutomation(
     let problems = await webhookProblems(txQuery, realm, declaration, options);
     if (problems.length) {
       return { ok: false, reason: 'unusable-webhook', problems };
+    }
+    let realmProblems = await unadministeredRealmProblems(
+      txQuery,
+      declaration,
+      user,
+      options,
+    );
+    if (realmProblems.length) {
+      return {
+        ok: false,
+        reason: 'unadministered-realm',
+        problems: realmProblems,
+      };
     }
     let [inserted] = await txQuery([
       'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since, next_run) VALUES (',
@@ -642,7 +674,8 @@ async function resumeInTransaction(
         'shared',
       );
     }
-    // The webhooks' owners' permission rows lock before the automation's row,
+    // The webhooks' owners' permission rows, and the caller's in each realm
+    // the card names for its runs to read, lock before the automation's row,
     // the order every change takes a permission row and an automation row in.
     // The problems are reported only to a direct writer, below.
     let problems = seen
@@ -652,6 +685,9 @@ async function resumeInTransaction(
           declaration,
           options,
         )
+      : [];
+    let realmProblems = seen
+      ? await unadministeredRealmProblems(txQuery, declaration, user, options)
       : [];
     let found = await lockForDirectWriter(txQuery, automationId, user, options);
     if (!found.ok) {
@@ -665,6 +701,13 @@ async function resumeInTransaction(
     }
     if (problems.length) {
       return { ok: false, reason: 'unusable-webhook', problems };
+    }
+    if (realmProblems.length) {
+      return {
+        ok: false,
+        reason: 'unadministered-realm',
+        problems: realmProblems,
+      };
     }
     if (!admitted) {
       return 'admit-first';
@@ -837,26 +880,35 @@ export function webhooksChangedFrom(
 }
 
 // The reason a switched-on automation pauses for a card that asks for more
-// than its payer agreed to (`capsRaisedAbove`, `webhooksChangedFrom`), or
-// undefined when the card asks for no more.
+// than its payer agreed to (`capsRaisedAbove`, `webhooksChangedFrom`,
+// `readRealmsWidenedFrom`), or undefined when the card asks for no more.
 function agreementExceededBy(
   snapshot: AutomationCapsSnapshot,
-  declaration: Pick<AutomationDeclaration, 'caps' | 'batchedAI' | 'triggers'>,
+  declaration: Pick<
+    AutomationDeclaration,
+    'caps' | 'batchedAI' | 'triggers' | 'realms'
+  >,
 ):
   | Extract<
       AutomationPauseReason,
-      'caps-raised' | 'batched-ai-enabled' | 'webhook-changed'
+      'caps-raised' | 'batched-ai-enabled' | 'webhook-changed' | 'realms-changed'
     >
   | undefined {
   return (
     capsRaisedAbove(snapshot, declaration) ??
-    (webhooksChangedFrom(snapshot, declaration) ? 'webhook-changed' : undefined)
+    (webhooksChangedFrom(snapshot, declaration)
+      ? 'webhook-changed'
+      : undefined) ??
+    (readRealmsWidenedFrom(snapshot.readRealms, declaration)
+      ? 'realms-changed'
+      : undefined)
   );
 }
 
 // Checks the automation's card, as just indexed, against its caps snapshot,
-// and pauses it when the card asks for more (`capsRaisedAbove`, and
-// `webhooksChangedFrom` when `card` carries its triggers). An
+// and pauses it when the card asks for more (`capsRaisedAbove`,
+// `webhooksChangedFrom` when `card` carries its triggers, and
+// `readRealmsWidenedFrom` when it carries its realms). An
 // automation already paused keeps the reason it has: a resume takes a new
 // snapshot whatever paused it. Returns the row, or undefined when the
 // automation isn't switched on.
@@ -864,7 +916,7 @@ export async function checkAutomationCaps(
   dbAdapter: DBAdapter,
   automationId: RealmResourceIdentifier,
   card: Pick<AutomationDeclaration, 'caps' | 'batchedAI'> &
-    Partial<Pick<AutomationDeclaration, 'triggers'>>,
+    Partial<Pick<AutomationDeclaration, 'triggers' | 'realms'>>,
   reporters: AutomationReporters = {},
 ): Promise<AutomationRow | undefined> {
   return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
@@ -879,6 +931,7 @@ export async function checkAutomationCaps(
     let reason = agreementExceededBy(automation.capsSnapshot, {
       ...card,
       triggers: card.triggers ?? [],
+      realms: card.realms ?? [],
     });
     if (!reason) {
       return automation;
@@ -944,6 +997,31 @@ export async function pauseForPayerLostAccess(
       return automation;
     }
     return await pause(txQuery, changes, automationId, 'payer-lost-access');
+  });
+}
+
+// Pauses the automation with `realm-access-lost` when `payer` is still its
+// payer: they are no longer a direct writer of a realm its card names for its
+// runs to read, which a run's admission learns (`realmsNotAdministered`). An
+// automation already paused keeps the reason it has, and one a resume gave
+// another payer is left alone. Returns the row, or undefined when the
+// automation isn't switched on.
+export async function pauseForRealmAccessLost(
+  dbAdapter: DBAdapter,
+  automationId: RealmResourceIdentifier,
+  payer: string,
+  reporters: AutomationReporters = {},
+): Promise<AutomationRow | undefined> {
+  return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
+    let row = await selectAutomation(txQuery, automationId, { lock: true });
+    if (!row) {
+      return undefined;
+    }
+    let automation = automationFromRow(row);
+    if (automation.state === 'paused' || automation.payer !== payer) {
+      return automation;
+    }
+    return await pause(txQuery, changes, automationId, 'realm-access-lost');
   });
 }
 
@@ -1134,7 +1212,10 @@ export async function takeWebhookDelivery(
     // Who made the incoming webhook the delivery came to.
     owner: string;
     // The automation's card, as the caller read it.
-    declaration: Pick<AutomationDeclaration, 'caps' | 'batchedAI' | 'triggers'>;
+    declaration: Pick<
+      AutomationDeclaration,
+      'caps' | 'batchedAI' | 'triggers' | 'realms'
+    >;
     triggers: string[];
     // Each run's slot: the delivery's (`webhookDeliverySlot`).
     slot: string;
@@ -2170,10 +2251,14 @@ function startSchedule(
   };
 }
 
-// The card's caps, keyed by name, its `batchedAI`, and the incoming webhooks
-// its triggers name. Only the caps the declaration names are kept.
+// The card's caps, keyed by name, its `batchedAI`, the incoming webhooks its
+// triggers name, and the other realms its runs read. Only the caps the
+// declaration names are kept.
 function snapshotCaps(
-  declaration: Pick<AutomationDeclaration, 'caps' | 'batchedAI' | 'triggers'>,
+  declaration: Pick<
+    AutomationDeclaration,
+    'caps' | 'batchedAI' | 'triggers' | 'realms'
+  >,
 ): AutomationCapsSnapshot {
   return {
     ...Object.fromEntries(
@@ -2181,6 +2266,7 @@ function snapshotCaps(
     ),
     batchedAI: declaration.batchedAI,
     webhookPaths: declaredWebhookPaths(declaration),
+    readRealms: declaredReadRealms(declaration),
   } as AutomationCapsSnapshot;
 }
 
@@ -2205,12 +2291,22 @@ async function webhookProblems(
 
 // A stored caps snapshot. One without `webhookPaths` agreed to no webhook, so
 // any webhook its card names pauses the automation with `webhook-changed`,
-// and no delivery starts its run (`startWebhookAutomationRuns`).
+// and no delivery starts its run (`startWebhookAutomationRuns`). One without
+// `readRealms` agreed to no other realm, so any realm its card names for its
+// runs to read pauses the automation with `realms-changed`.
 function capsSnapshotFromJSON(value: PgPrimitive): AutomationCapsSnapshot {
-  let snapshot = json(value) as Omit<AutomationCapsSnapshot, 'webhookPaths'> & {
+  let snapshot = json(value) as Omit<
+    AutomationCapsSnapshot,
+    'webhookPaths' | 'readRealms'
+  > & {
     webhookPaths?: string[];
+    readRealms?: string[];
   };
-  return { ...snapshot, webhookPaths: snapshot.webhookPaths ?? [] };
+  return {
+    ...snapshot,
+    webhookPaths: snapshot.webhookPaths ?? [],
+    readRealms: snapshot.readRealms ?? [],
+  };
 }
 
 export function automationFromRow(
