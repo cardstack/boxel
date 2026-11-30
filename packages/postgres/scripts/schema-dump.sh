@@ -53,10 +53,12 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=key_binding_approvals \
   --exclude-table-and-children=key_binding_notices \
   --exclude-table-and-children=automation_key_approvals \
+  --exclude-table-and-children=automation_key_approval_notices \
   --exclude-table-and-children=user_key_grant_notices \
   --exclude-table-and-children=key_limit_notices \
   --exclude-table-and-children=key_uses \
   --exclude-table-and-children=automation_runs \
+  --exclude-table-and-children=automation_state_changes \
   --exclude-table-and-children=run_overlay_files \
   --exclude-table-and-children=automation_preview_files \
   --exclude-table-and-children=automation_run_log \
@@ -65,6 +67,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=automations \
   --exclude-table-and-children=ai_batches \
   --exclude-table-and-children=unrecorded_ai_batches \
+  --exclude-table-and-children=ai_batch_requests \
   --exclude-table-and-children=automation_files \
   --exclude-table-and-children=automation_storage_days \
   --exclude-table-and-children=key_policy_notices \

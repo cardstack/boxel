@@ -42,8 +42,12 @@
 // Pausing and removing cancel the automation's pending run, so nothing it
 // queued starts once it stops, and its running run, which the realm server
 // refuses from its next call and its tab stops (unless the run already
-// claimed its commit). A person cancels one run, leaving the automation as it
-// is, with `cancelAutomationRunFor`.
+// claimed its commit). A pause holds a batch's follow-up instead, pending or
+// running, and so does a wait for a key approval
+// (`holdAutomationFollowUpRuns`): the batch is paid for either way, and a
+// resume, or the automation going active again, starts the follow-up (ADR 030
+// §1.5). Remove drops it with the automation's other runs. A person cancels
+// one run, leaving the automation as it is, with `cancelAutomationRunFor`.
 //
 // The tick, the card's index hook and the run task own `next_run`,
 // `trigger_runs`, *waiting for credits*, *done* and the `last_*` columns once
@@ -80,10 +84,13 @@ import {
   reportRunChanges,
   type ReportRunChange,
 } from './automation-run-events.ts';
+import { logRunPlatformLine } from './automation-run-log.ts';
 import {
   cancelAutomationRunIn,
   cancelUnfinishedAutomationRuns,
   getAutomationRun,
+  holdAutomationFollowUpRuns,
+  insertOrFindAutomationRun,
   logAutomationRunEnded,
   type AutomationRun,
 } from './automation-runs.ts';
@@ -134,6 +141,10 @@ export type AutomationState =
 // - `webhook-changed`: its card names an incoming webhook the snapshot
 //   doesn't, either a trigger pointed at another webhook or a new webhook
 //   trigger. Deliveries to that webhook would start runs the payer pays for.
+// - `webhook-owner-lost-access`: a delivery arrived at a webhook one of its
+//   triggers names, and the person who made that webhook is no longer a
+//   direct writer of its realm (see `takeWebhookDelivery`). The realm can't
+//   use the webhook, so the delivery starts no run.
 // - `realm-archived`: its realm was archived.
 // - `repeated-failures`: its own runs failed `AUTOMATION_FAILURES_BEFORE_PAUSE`
 //   times in a row (see `pauseAfterRepeatedFailures`).
@@ -148,6 +159,7 @@ export type AutomationPauseReason =
   | 'caps-raised'
   | 'batched-ai-enabled'
   | 'webhook-changed'
+  | 'webhook-owner-lost-access'
   | 'realm-archived'
   | 'repeated-failures'
   | 'invalid-declaration';
@@ -197,11 +209,12 @@ const UNCOUNTED_FAILURE_REASONS: readonly string[] = [
 
 // The caps the payer agreed to pay for when they switched the automation on
 // or resumed it, whether it used batched AI then, and the incoming webhooks
-// its triggers named (`declaredWebhookPaths`). A snapshot taken before the
-// webhooks were recorded has no `webhookPaths`, and limits no webhook.
+// its triggers named (`declaredWebhookPaths`). The payer agreed to those
+// webhooks and no others: a stored snapshot without `webhookPaths` reads as
+// agreeing to none (`capsSnapshotFromJSON`).
 export type AutomationCapsSnapshot = AutomationCaps & {
   batchedAI: boolean;
-  webhookPaths?: string[];
+  webhookPaths: string[];
 };
 
 // A trigger's run state as the row keeps it: what the schedule reads, plus
@@ -434,9 +447,10 @@ export async function switchOnAutomation(
   });
 }
 
-// Pauses an automation for `user`, a direct writer of its realm, and cancels
-// its pending run and its running one (see `cancelUnfinishedAutomationRuns`).
-// An automation that is paused already keeps the reason it has.
+// Pauses an automation for `user`, a direct writer of its realm, cancels its
+// pending run and its running one (see `cancelUnfinishedAutomationRuns`), and
+// holds its batch follow-ups (`holdAutomationFollowUpRuns`). An automation
+// that is paused already keeps the reason it has.
 export async function pauseAutomation(
   dbAdapter: DBAdapter,
   {
@@ -471,7 +485,12 @@ export async function pauseAutomation(
 // the card now) sets. Its schedule starts again now, so the slots that passed
 // while it was paused don't run. Each trigger keeps its run count. Its
 // failure streak starts afresh: runs created before the resume no longer
-// count toward a pause for repeated failures.
+// count toward a pause for repeated failures. Each batch follow-up the pause
+// held acts as, and is billed to, `user` from the resume on
+// (`follow_up_acts_as`), its authority dating from the resume
+// (`follow_up_resumed_at`); the batch itself stays billed to the submitting
+// run's identity (ADR 030 §1.5). The caller then starts those follow-ups
+// (`startResumedAIBatchFollowUps`).
 //
 // `admit` admits `user` as the payer the way a run of the automation's
 // triggers would be admitted (`admitPayer`), told when the automation's
@@ -670,6 +689,16 @@ async function resumeInTransaction(
       param(automationId),
       'RETURNING *',
     ]);
+    await txQuery([
+      'UPDATE ai_batches b SET follow_up_acts_as =',
+      param(user),
+      ', follow_up_resumed_at =',
+      param(unixSecondsToISO(now)),
+      '::timestamptz WHERE b.automation_id =',
+      param(automationId),
+      'AND',
+      ...followUpNotStarted(),
+    ]);
     let automation = automationFromRow(row);
     changes.automations.push(automation);
     return { ok: true, automation };
@@ -698,6 +727,7 @@ export async function removeAutomation(
         canceledBy: user,
       })),
     );
+    await dropHeldFollowUps(txQuery, automationId);
     await txQuery([
       'DELETE FROM automations WHERE automation_id =',
       param(automationId),
@@ -794,18 +824,11 @@ export function capsRaisedAbove(
 
 // Whether the card names an incoming webhook the snapshot doesn't, and so
 // pauses with `webhook-changed`. Removing a webhook trigger asks for nothing
-// more. A snapshot without `webhookPaths` predates the record, and limits no
-// webhook. Such an automation's webhooks were never checked against the
-// ownership rule at switch-on, so whatever starts a run from a delivery checks
-// the delivery's webhook against `unusableWebhookProblems` itself rather than
-// trusting the snapshot.
+// more.
 export function webhooksChangedFrom(
   snapshot: AutomationCapsSnapshot,
   card: Pick<AutomationDeclaration, 'triggers'>,
 ): boolean {
-  if (!snapshot.webhookPaths) {
-    return false;
-  }
   let agreed = new Set(snapshot.webhookPaths);
   return declaredWebhookPaths(card).some((path) => !agreed.has(path));
 }
@@ -1052,6 +1075,131 @@ export async function pauseAfterRepeatedFailures(
   });
 }
 
+// What a webhook delivery did to one automation (`takeWebhookDelivery`):
+//
+// - `started`: the automation takes the delivery. `runs` holds a run for each
+//   of the triggers named, acting as the payer, with the delivery's slot. A run is `created` by this call, or found: a redelivery finds the
+//   run the first delivery made, whatever its state.
+// - `paused`: the webhook's owner is no longer a direct writer of the
+//   automation's realm, so the automation paused with
+//   `webhook-owner-lost-access` and the delivery starts no run.
+// - `skipped`: the automation takes no delivery. It isn't switched
+//   on (`not-switched-on`); it is paused, waiting for key approval or *done*
+//   (`not-active`); or its card asks for more than the caps snapshot agreed
+//   to (`agreement-exceeded`), which the card's index hook pauses it for.
+export type WebhookDeliveryTaken =
+  | {
+      kind: 'started';
+      automation: AutomationRow;
+      runs: { run: AutomationRun; created: boolean }[];
+    }
+  | { kind: 'paused'; automation: AutomationRow }
+  | {
+      kind: 'skipped';
+      reason: 'not-switched-on' | 'not-active' | 'agreement-exceeded';
+      automation: AutomationRow | undefined;
+    };
+
+// Takes a delivery to an incoming webhook, which `owner` made, for the
+// automation, whose card names the webhook in the triggers labeled
+// `triggers`. Only an automation that is active or *waiting for credits*,
+// and whose card asks for no more than its caps snapshot agreed to, takes a
+// delivery; the run's admission then decides whether the run goes ahead, as
+// it does for a scheduled run.
+//
+// The webhook must be one the realm can use, which switch-on and resume
+// check (`unusableWebhookProblems`) and which can stop being true while the
+// automation is on: the owner can lose write. So each delivery asks again.
+// An owner who is no longer a direct writer pauses the automation with
+// `webhook-owner-lost-access`, cancelling its unfinished runs as any pause
+// does, and starts nothing. A direct writer resumes it once the trigger names
+// a webhook the realm can use.
+//
+// The owner's permission row is locked before the automation's row, the
+// order every change here takes them in, so an owner who loses write
+// meanwhile waits for this delivery to commit, and the next one pauses.
+export async function takeWebhookDelivery(
+  dbAdapter: DBAdapter,
+  {
+    automationId,
+    owner,
+    declaration,
+    triggers,
+    slot,
+  }: {
+    automationId: RealmResourceIdentifier;
+    // Who made the incoming webhook the delivery came to.
+    owner: string;
+    // The automation's card, as the caller read it.
+    declaration: Pick<AutomationDeclaration, 'caps' | 'batchedAI' | 'triggers'>;
+    triggers: string[];
+    // Each run's slot: the delivery's (`webhookDeliverySlot`).
+    slot: string;
+  },
+  options: Omit<AutomationActorOptions, 'now'>,
+): Promise<WebhookDeliveryTaken> {
+  return await withChanges(dbAdapter, options, async (txQuery, changes) => {
+    let seen = await selectAutomation(txQuery, automationId);
+    if (!seen) {
+      return {
+        kind: 'skipped',
+        reason: 'not-switched-on',
+        automation: undefined,
+      };
+    }
+    let { realm } = automationFromRow(seen);
+    let ownerWrites = await isDirectWriterOf(txQuery, realm, owner, options);
+    let row = await selectAutomation(txQuery, automationId, { lock: true });
+    if (!row) {
+      return {
+        kind: 'skipped',
+        reason: 'not-switched-on',
+        automation: undefined,
+      };
+    }
+    let automation = automationFromRow(row);
+    if (
+      automation.state !== 'active' &&
+      automation.state !== 'waiting-for-credits'
+    ) {
+      return { kind: 'skipped', reason: 'not-active', automation };
+    }
+    if (agreementExceededBy(automation.capsSnapshot, declaration)) {
+      return { kind: 'skipped', reason: 'agreement-exceeded', automation };
+    }
+    if (!ownerWrites) {
+      return {
+        kind: 'paused',
+        automation: await pause(
+          txQuery,
+          changes,
+          automationId,
+          'webhook-owner-lost-access',
+        ),
+      };
+    }
+    let runs: { run: AutomationRun; created: boolean }[] = [];
+    for (let trigger of triggers) {
+      runs.push(
+        await insertOrFindAutomationRun(txQuery, {
+          automationId,
+          realm: automation.realm,
+          trigger,
+          slot,
+          actsAs: automation.payer,
+        }),
+      );
+    }
+    if (runs.some(({ created }) => created)) {
+      await txQuery([
+        'UPDATE automations SET last_enqueued_at = now(), updated_at = now() WHERE automation_id =',
+        param(automationId),
+      ]);
+    }
+    return { kind: 'started', automation, runs };
+  });
+}
+
 // Moves an active automation to *waiting for credits* (`waiting: true`), or a
 // waiting one back to active (`waiting: false`), when `payer` is still its
 // payer. A run's admission makes both moves: a run of the payer's that the
@@ -1122,7 +1270,10 @@ export type KeyApprovalFollow = {
 // landing and an edit that follow each other leave the row on the later one.
 // It answers undefined when the card doesn't read as a declaration, which
 // leaves the row as it is. Returns what it did, or undefined when the
-// automation isn't switched on.
+// automation isn't switched on. `inTransaction` runs last in the same
+// transaction, with the row still locked and what the follow did, so whatever
+// it writes from the check commits with the row and in the order the checks
+// ran.
 export async function followKeyApprovals(
   dbAdapter: DBAdapter,
   automationId: RealmResourceIdentifier,
@@ -1131,50 +1282,77 @@ export async function followKeyApprovals(
   ) => Promise<
     { approved: boolean; declaration: AutomationDeclaration } | undefined
   >,
-  options: AutomationReporters & { now?: number } = {},
+  options: AutomationReporters & {
+    now?: number;
+    inTransaction?: (
+      txQuery: Querier,
+      followed: KeyApprovalFollow | undefined,
+    ) => Promise<void>;
+  } = {},
 ): Promise<KeyApprovalFollow | undefined> {
-  let now = options.now ?? currentUnixSeconds();
   return await withChanges(dbAdapter, options, async (txQuery, changes) => {
-    let row = await selectAutomation(txQuery, automationId, { lock: true });
-    if (!row) {
-      return undefined;
-    }
-    let automation = automationFromRow(row);
-    if (automation.state === 'paused') {
-      return { kind: 'unchanged', automation };
-    }
-    let checked = await check(automation);
-    if (!checked) {
-      return { kind: 'unchanged', automation };
-    }
-    if (checked.approved) {
-      if (automation.state !== 'waiting-for-key-approval') {
-        return { kind: 'unchanged', automation };
-      }
-      let schedule = restartSchedule(checked.declaration, now, automation);
-      let [updated] = await txQuery([
-        'UPDATE automations SET state =',
-        param(schedule.state),
-        ', trigger_runs =',
-        param(JSON.stringify(schedule.triggerRuns)),
-        '::jsonb, next_run =',
-        param(schedule.nextRun),
-        '::timestamptz, updated_at = now() WHERE automation_id =',
-        param(automationId),
-        'RETURNING *',
-      ]);
-      let approved = automationFromRow(updated);
-      changes.automations.push(approved);
-      return { kind: 'approved', automation: approved };
-    }
-    if (!LEAVES_FOR_KEY_APPROVAL.includes(automation.state)) {
-      return { kind: 'unchanged', automation };
-    }
-    return {
-      kind: 'waiting',
-      automation: await toKeyApprovalWait(txQuery, changes, automationId),
-    };
+    let followed = await followLocked(
+      txQuery,
+      changes,
+      automationId,
+      check,
+      options.now ?? currentUnixSeconds(),
+    );
+    await options.inTransaction?.(txQuery, followed);
+    return followed;
   });
+}
+
+async function followLocked(
+  txQuery: Querier,
+  changes: AutomationChanges,
+  automationId: RealmResourceIdentifier,
+  check: (
+    automation: AutomationRow,
+  ) => Promise<
+    { approved: boolean; declaration: AutomationDeclaration } | undefined
+  >,
+  now: number,
+): Promise<KeyApprovalFollow | undefined> {
+  let row = await selectAutomation(txQuery, automationId, { lock: true });
+  if (!row) {
+    return undefined;
+  }
+  let automation = automationFromRow(row);
+  if (automation.state === 'paused') {
+    return { kind: 'unchanged', automation };
+  }
+  let checked = await check(automation);
+  if (!checked) {
+    return { kind: 'unchanged', automation };
+  }
+  if (checked.approved) {
+    if (automation.state !== 'waiting-for-key-approval') {
+      return { kind: 'unchanged', automation };
+    }
+    let schedule = restartSchedule(checked.declaration, now, automation);
+    let [updated] = await txQuery([
+      'UPDATE automations SET state =',
+      param(schedule.state),
+      ', trigger_runs =',
+      param(JSON.stringify(schedule.triggerRuns)),
+      '::jsonb, next_run =',
+      param(schedule.nextRun),
+      '::timestamptz, updated_at = now() WHERE automation_id =',
+      param(automationId),
+      'RETURNING *',
+    ]);
+    let approved = automationFromRow(updated);
+    changes.automations.push(approved);
+    return { kind: 'approved', automation: approved };
+  }
+  if (!LEAVES_FOR_KEY_APPROVAL.includes(automation.state)) {
+    return { kind: 'unchanged', automation };
+  }
+  return {
+    kind: 'waiting',
+    automation: await toKeyApprovalWait(txQuery, changes, automationId),
+  };
 }
 
 // Moves the automation to *waiting for key approval* when `payer` is still
@@ -1205,9 +1383,10 @@ export async function waitForKeyApproval(
   });
 }
 
-// Moves the locked row to *waiting for key approval*, with no next run, and
-// cancels its pending runs. A running run finishes: its calls are checked
-// as every call is.
+// Moves the locked row to *waiting for key approval*, with no next run,
+// cancels its pending runs and holds its pending batch follow-ups
+// (`holdAutomationFollowUpRuns`), which start again once it is active. A
+// running run finishes: its calls are checked as every call is.
 async function toKeyApprovalWait(
   txQuery: Querier,
   changes: AutomationChanges,
@@ -1223,9 +1402,14 @@ async function toKeyApprovalWait(
       txQuery,
       automationId,
       { reason: 'waiting-for-key-approval' },
-      { pendingOnly: true },
+      { pendingOnly: true, keepFollowUps: true },
     )),
   );
+  let waitHeld = await holdAutomationFollowUpRuns(txQuery, automationId, {
+    pendingOnly: true,
+  });
+  changes.held.push(...waitHeld.held);
+  changes.canceled.push(...waitHeld.ended);
   let waiting = automationFromRow(row);
   changes.automations.push(waiting);
   return waiting;
@@ -1591,6 +1775,7 @@ async function removeForCard(
       reason,
     })),
   );
+  await dropHeldFollowUps(txQuery, automation.automationId);
   await txQuery([
     'DELETE FROM automations WHERE automation_id =',
     param(automation.automationId),
@@ -1691,9 +1876,10 @@ export function lastDeclaredLabels(
     .map(([label]) => label);
 }
 
-// Pauses the row and cancels its pending and running runs. A run a person's
-// pause cancels names them in `canceled_by`; one any other pause cancels
-// names no one, and carries the pause's reason in `error_reason`.
+// Pauses the row, cancels its pending and running runs, and holds its batch
+// follow-ups, pending or running (`holdAutomationFollowUpRuns`). A run a
+// person's pause cancels names them in `canceled_by`; one any other pause
+// cancels names no one, and carries the pause's reason in `error_reason`.
 async function pause(
   txQuery: Querier,
   changes: AutomationChanges,
@@ -1706,7 +1892,8 @@ async function pause(
   }: {
     pausedBy?: string;
     problems?: AutomationProblem[];
-    // Leave a running run to finish, and cancel only pending ones.
+    // Leave a running run to finish, a follow-up among them, and cancel or
+    // hold only pending ones.
     keepRunning?: boolean;
   } = {},
 ): Promise<AutomationRow> {
@@ -1726,18 +1913,24 @@ async function pause(
       txQuery,
       automationId,
       pausedBy ? { canceledBy: pausedBy } : { reason },
-      { pendingOnly: keepRunning },
+      { pendingOnly: keepRunning, keepFollowUps: true },
     )),
   );
+  let pauseHeld = await holdAutomationFollowUpRuns(txQuery, automationId, {
+    pendingOnly: keepRunning,
+  });
+  changes.held.push(...pauseHeld.held);
+  changes.canceled.push(...pauseHeld.ended);
   let paused = automationFromRow(row);
   changes.automations.push(paused);
   return paused;
 }
 
-// What a change did, for its reporters: the runs it canceled and the
-// automations whose rows it changed.
+// What a change did, for its reporters: the runs it canceled, the batch
+// follow-ups it held, and the automations whose rows it changed.
 interface AutomationChanges {
   canceled: AutomationRun[];
+  held: AutomationRun[];
   automations: ChangedAutomation[];
 }
 
@@ -1788,15 +1981,27 @@ async function withChanges<T>(
   { reportRunChange, reportAutomationChange }: AutomationReporters,
   change: (txQuery: Querier, changes: AutomationChanges) => Promise<T>,
 ): Promise<T> {
-  let changes: AutomationChanges = { canceled: [], automations: [] };
+  let changes: AutomationChanges = { canceled: [], held: [], automations: [] };
   let result = await dbAdapter.withTransaction((txQuery) => {
-    changes = { canceled: [], automations: [] };
+    changes = { canceled: [], held: [], automations: [] };
     return change(txQuery, changes);
   });
   for (let run of changes.canceled) {
     await logAutomationRunEnded(dbAdapter, run);
   }
-  await reportRunChanges(reportRunChange, changes.canceled);
+  for (let run of changes.held) {
+    await logRunPlatformLine(dbAdapter, run.id, {
+      kind: 'trigger',
+      level: 'info',
+      message:
+        "The automation stopped, so this batch's follow-up is held: it starts again once the automation is resumed or active again",
+      data: { held: true },
+    });
+  }
+  await reportRunChanges(reportRunChange, [
+    ...changes.canceled,
+    ...changes.held,
+  ]);
   await reportAutomationChanges(reportAutomationChange, changes.automations);
   return result;
 }
@@ -1989,6 +2194,16 @@ async function webhookProblems(
   );
 }
 
+// A stored caps snapshot. One without `webhookPaths` agreed to no webhook, so
+// any webhook its card names pauses the automation with `webhook-changed`,
+// and no delivery starts its run (`startWebhookAutomationRuns`).
+function capsSnapshotFromJSON(value: PgPrimitive): AutomationCapsSnapshot {
+  let snapshot = json(value) as Omit<AutomationCapsSnapshot, 'webhookPaths'> & {
+    webhookPaths?: string[];
+  };
+  return { ...snapshot, webhookPaths: snapshot.webhookPaths ?? [] };
+}
+
 export function automationFromRow(
   row: Record<string, PgPrimitive>,
 ): AutomationRow {
@@ -2003,7 +2218,7 @@ export function automationFromRow(
       row.pause_reason === 'invalid-declaration' && row.pause_problems != null
         ? (json(row.pause_problems) as AutomationProblem[])
         : null,
-    capsSnapshot: json(row.caps_snapshot) as AutomationCapsSnapshot,
+    capsSnapshot: capsSnapshotFromJSON(row.caps_snapshot),
     triggerRuns: json(row.trigger_runs) as Record<
       string,
       AutomationTriggerRuns
@@ -2043,4 +2258,34 @@ function unixSecondsToISO(seconds: number): string {
 
 function currentUnixSeconds(): number {
   return Math.floor(Date.now() / 1000);
+}
+
+// A batch of the automation, aliased `b`, whose follow-up hasn't started: it
+// has none yet and none was dropped, or the one it has is held, or pending
+// (enqueued and not yet taken). A held follow-up counts whatever its run's
+// state: a job enqueued before the pause can take the run just before the
+// resume, and admission then holds it again for the identity the resume
+// sets. Its batch was submitted since the automation was last switched on,
+// so it can still get a follow-up.
+function followUpNotStarted(): Expression {
+  return [
+    'b.follow_up_dropped_at IS NULL',
+    'AND b.submitted_at >= (SELECT a.switched_on_at FROM automations a WHERE a.automation_id = b.automation_id)',
+    'AND (b.follow_up_held_at IS NOT NULL OR b.follow_up_run_id IS NULL OR EXISTS (SELECT 1 FROM automation_runs r',
+    "WHERE r.id = b.follow_up_run_id AND r.state = 'pending'))",
+  ];
+}
+
+// Clears the hold on each batch of a removed automation: its follow-up was
+// canceled with the automation's other runs, and nothing starts it again.
+// The batch is still settled and billed.
+async function dropHeldFollowUps(
+  txQuery: Querier,
+  automationId: RealmResourceIdentifier,
+): Promise<void> {
+  await txQuery([
+    'UPDATE ai_batches SET follow_up_held_at = NULL WHERE automation_id =',
+    param(automationId),
+    'AND follow_up_held_at IS NOT NULL',
+  ]);
 }

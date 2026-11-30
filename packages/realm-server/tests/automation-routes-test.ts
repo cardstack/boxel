@@ -1,7 +1,8 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import { basename } from 'path';
-import { randomUUID } from 'crypto';
+import { basename, join } from 'path';
+import { writeFileSync } from 'fs';
+import { createHmac, randomUUID } from 'crypto';
 import type { SuperTest, Test } from 'supertest';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
@@ -9,13 +10,16 @@ import {
   getUserByMatrixUserId,
 } from '@cardstack/billing/billing-queries';
 import {
+  insertPermissions,
   archiveRealm,
   createAutomationRun,
   getAutomationRun,
   ri,
   rri,
+  SupportedMimeType,
   type AutomationRun,
   type DefinitionLookup,
+  type QueuePublisher,
   type Realm,
   type SpendCharge,
   type VirtualNetwork,
@@ -25,7 +29,20 @@ import {
   waitForKeyApproval,
 } from '@cardstack/runtime-common/automations';
 import { syncAutomationsAfterIndex } from '@cardstack/runtime-common/automation-index-hook';
+import type {
+  AutomationKeyApprovalStatus,
+  SlotKeyApprovalStatus,
+} from '@cardstack/runtime-common/automation-key-approval-status';
 import { MANUAL_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
+import { recordAutomationRunVersion } from '@cardstack/runtime-common/automation-runs';
+import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
+import { MAX_WEBHOOK_PAYLOAD_CHARS } from '@cardstack/runtime-common/automation-run-command';
+import {
+  INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
+  indexingConcurrencyGroup,
+  makeIncrementalArgsWithCallerMetadata,
+  systemInitiatedIndexPriority,
+} from '@cardstack/runtime-common/jobs/indexing';
 import {
   appendRunLog,
   type RunLogLine,
@@ -47,6 +64,7 @@ import {
 import {
   automationFixture,
   createAutomationRunToken,
+  createJWT,
   ensureTestUser,
   insertIncomingWebhookRow,
   realmSecretSeed,
@@ -60,10 +78,16 @@ import {
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
+import {
+  keyApprovalNoticeSendsSettled,
+  setKeyApprovalNoticeSender,
+} from '../lib/automation-key-approval-notices.ts';
+import { KEY_NOTICES_UPDATED_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import { configureOutbound, resetOutbound } from '../lib/outbound/client.ts';
 import { secretsKeyring } from '../lib/secrets-at-rest/index.ts';
 import { addUserKey, mintKeyWriteTicket } from '../lib/user-keys.ts';
 import { shareKey } from '../lib/key-shares.ts';
+import { fillSlots } from '../lib/key-bindings.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { checkPricingAtStartup, currentPricing } from '../lib/pricing.ts';
 import { runCostCeiling } from '../lib/automation-estimate.ts';
@@ -120,9 +144,47 @@ const inboxModule = `
 // An automation declaring an operation whose request carries the realm's
 // shared key, so the share's key owner approves it.
 const SHARED = 'automation/shared';
+// An automation declaring two operations whose requests carry the realm's
+// shared key, on two card types.
+const SHARED_TWO = 'automation/shared-two';
+const OUTBOX = { module: `${realmURL.href}outbox`, name: 'Outbox' };
+const outboxModule = `
+  import { CardDef } from "@cardstack/base/card-api";
+  import { operation } from "@cardstack/base/operations";
+
+  export class Outbox extends CardDef {
+    @operation static post = {
+      base: 'callApi',
+      url: '${VENDOR}/echo/post',
+      headers: { authorization: 'Bearer {{apiKey}}' },
+    };
+  }
+`;
 // An automation declaring the keyed operation first, then one the Inbox
 // doesn't define.
 const KEYED_THEN_MISSING = 'automation/keyed-then-missing';
+// An automation declaring the keyed operation and the shared one, so one
+// approval can land while the other is still missing.
+const KEYED_AND_SHARED = 'automation/keyed-and-shared';
+
+// The card of the automation declaring two shared-key operations, with the
+// operations `operations` declares.
+function sharedTwoFixture(
+  operations: { type: { module: string; name: string }; names: string[] }[],
+) {
+  return automationFixture({
+    operations,
+    path: SHARED_TWO,
+    triggers: [
+      {
+        kind: 'cron',
+        label: 'daily',
+        expression: '0 9 * * *',
+        timeZone: 'UTC',
+      },
+    ],
+  });
+}
 
 // The keyed automation's card and script, as the realm starts with them.
 function keyedFixture() {
@@ -145,6 +207,8 @@ module(basename(import.meta.filename), function (hooks) {
   let dbAdapter: PgAdapter;
   let request: SuperTest<Test>;
   let virtualNetwork: VirtualNetwork;
+  let testRealmPath: string;
+  let publisher: QueuePublisher;
 
   setupProcessPricing(hooks, 'automation-routes-test');
 
@@ -191,6 +255,25 @@ module(basename(import.meta.filename), function (hooks) {
         ],
       }),
       [`${SHARED}-script.js`]: `return 'ok';`,
+      'outbox.gts': outboxModule,
+      ...sharedTwoFixture([
+        { type: INBOX, names: ['shared'] },
+        { type: OUTBOX, names: ['post'] },
+      ]),
+      [`${SHARED_TWO}-script.js`]: `return 'ok';`,
+      ...automationFixture({
+        operations: [{ type: INBOX, names: ['list', 'shared'] }],
+        path: KEYED_AND_SHARED,
+        triggers: [
+          {
+            kind: 'cron',
+            label: 'daily',
+            expression: '0 9 * * *',
+            timeZone: 'UTC',
+          },
+        ],
+      }),
+      [`${KEYED_AND_SHARED}-script.js`]: `return 'ok';`,
       ...automationFixture({
         operations: [{ type: INBOX, names: ['list', 'nowhere'] }],
         path: KEYED_THEN_MISSING,
@@ -276,12 +359,15 @@ module(basename(import.meta.filename), function (hooks) {
           { kind: 'webhook', label: 'deliveries', webhookPath: HOOK_PATH },
         ],
       }),
+      [`${HOOKED}-script.js`]: `return 'ok';`,
     },
     onRealmSetup(args) {
       realm = args.testRealm;
       dbAdapter = args.dbAdapter;
       request = args.request;
       virtualNetwork = args.virtualNetwork;
+      testRealmPath = args.testRealmPath;
+      publisher = args.publisher;
     },
   });
 
@@ -395,7 +481,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   async function keyWriteTicket(
     user: string,
-    action: 'add' | 'share' | 'delete',
+    action: 'add' | 'share' | 'delete' | 'replace',
     { keyId = null }: { keyId?: string | null } = {},
   ) {
     return (
@@ -596,25 +682,6 @@ module(basename(import.meta.filename), function (hooks) {
       assert.true(batched.credits > plain.credits);
     });
 
-    test('the estimate says webhook triggers start no runs, for a card with one', async function (assert) {
-      let hooked = await request
-        .get(AUTOMATION_SWITCH_ON_PATH)
-        .query({ realm: realm.url, automation: cardURL(HOOKED) })
-        .set('Authorization', auth(OWNER));
-      assert.strictEqual(hooked.status, 200, hooked.text);
-      assert.deepEqual(
-        hooked.body.data.attributes.notices.map(
-          ({ code }: { code: string }) => code,
-        ),
-        ['webhook-triggers-start-no-runs'],
-      );
-      let daily = await request
-        .get(AUTOMATION_SWITCH_ON_PATH)
-        .query({ realm: realm.url, automation: cardURL() })
-        .set('Authorization', auth(OWNER));
-      assert.deepEqual(daily.body.data.attributes.notices, []);
-    });
-
     test('a caller who is not a direct writer is refused', async function (assert) {
       let response = await request
         .get(AUTOMATION_SWITCH_ON_PATH)
@@ -674,7 +741,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test("switch-on refuses a webhook trigger naming a webhook the realm can't use, and says webhook triggers start no runs once on", async function (assert) {
+    test("switch-on refuses a webhook trigger naming a webhook the realm can't use", async function (assert) {
       let switchOnHooked = () =>
         post(
           AUTOMATION_SWITCH_ON_PATH,
@@ -697,7 +764,7 @@ module(basename(import.meta.filename), function (hooks) {
       let foreign = await switchOnHooked();
       assert.strictEqual(foreign.status, 422, foreign.text);
       assert.ok(
-        foreign.text.includes('doesn’t belong to a workspace administrator'),
+        foreign.text.includes('doesn’t belong to a realm administrator'),
         foreign.text,
       );
       assert.strictEqual(
@@ -719,10 +786,6 @@ module(basename(import.meta.filename), function (hooks) {
         on.status,
         201,
         `another direct writer's webhook is the realm's: ${on.text}`,
-      );
-      assert.deepEqual(
-        on.body.meta.notices.map(({ code }: { code: string }) => code),
-        ['webhook-triggers-start-no-runs'],
       );
     });
 
@@ -807,6 +870,283 @@ module(basename(import.meta.filename), function (hooks) {
         { id: 'http://127.0.0.1:4444/another-realm/automation/daily' },
       );
       assert.strictEqual(response.status, 400, response.text);
+    });
+  });
+
+  module('webhook deliveries', function (hooks) {
+    // The incoming webhook the hooked automation's trigger names, made by a
+    // direct writer who isn't the payer.
+    const SECRET = 'writer-secret';
+
+    hooks.beforeEach(async function () {
+      await insertIncomingWebhookRow(dbAdapter, {
+        username: WRITER,
+        webhookPath: HOOK_PATH,
+        signingSecret: SECRET,
+      });
+    });
+
+    async function switchOnHooked() {
+      await fund(OWNER);
+      await switchOn(OWNER, HOOKED);
+    }
+
+    async function deliver(deliveryId: string, payload: unknown) {
+      let body = JSON.stringify(payload);
+      let signature =
+        'sha256=' +
+        createHmac('sha256', SECRET).update(body, 'utf8').digest('hex');
+      return await request
+        .post(`/_webhooks/${HOOK_PATH}`)
+        .set('Content-Type', 'application/json')
+        .set('X-Hub-Signature-256', signature)
+        .set('X-GitHub-Delivery', deliveryId)
+        .send(body);
+    }
+
+    async function runsOfHooked(): Promise<AutomationRun[]> {
+      let rows = (await dbAdapter.execute(
+        `SELECT id FROM automation_runs WHERE automation_id = $1 ORDER BY created_at`,
+        { bind: [automationId(HOOKED)] },
+      )) as { id: string }[];
+      return (await Promise.all(
+        rows.map(({ id }) => getAutomationRun(dbAdapter, id)),
+      )) as AutomationRun[];
+    }
+
+    test('a delivery starts a run of the webhook trigger with the payload, acting as the payer', async function (assert) {
+      await switchOnHooked();
+      let payload = { action: 'opened', number: 7 };
+      let response = await deliver('delivery-1', payload);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.automationRunsStarted, 1);
+
+      let [run, ...others] = await runsOfHooked();
+      assert.strictEqual(others.length, 0, 'one run');
+      assert.strictEqual(run.trigger, 'deliveries', 'the webhook trigger');
+      assert.strictEqual(
+        run.slot,
+        'delivery:delivery-1',
+        "the slot is the delivery's id",
+      );
+      assert.strictEqual(
+        run.actsAs,
+        OWNER,
+        "it acts as the payer, not the webhook's owner",
+      );
+      let [job] = (await dbAdapter.execute(
+        `SELECT args FROM jobs WHERE args->>'dedupeKey' = $1`,
+        {
+          bind: [
+            `automation:${automationId(HOOKED)}:deliveries:delivery:delivery-1`,
+          ],
+        },
+      )) as { args: { commandInput: Record<string, unknown> } }[];
+      assert.deepEqual(
+        job?.args.commandInput.webhookPayload,
+        payload,
+        "the run's job carries the payload",
+      );
+      let ranAs = await ended(run.id);
+      assert.strictEqual(
+        ranAs.state,
+        'complete',
+        `it runs (${ranAs.errorReason}: ${ranAs.errorMessage})`,
+      );
+    });
+
+    test('a delivery whose body is too large starts a run that ends saying so, without the body', async function (assert) {
+      await switchOnHooked();
+      let payload = { blob: 'x'.repeat(MAX_WEBHOOK_PAYLOAD_CHARS) };
+      let response = await deliver('delivery-too-large', payload);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.automationRunsStarted, 1);
+
+      let [run] = await runsOfHooked();
+      let [job] = (await dbAdapter.execute(
+        `SELECT args FROM jobs WHERE args->>'dedupeKey' = $1`,
+        {
+          bind: [
+            `automation:${automationId(HOOKED)}:deliveries:delivery:delivery-too-large`,
+          ],
+        },
+      )) as { args: { commandInput: Record<string, unknown> } }[];
+      assert.strictEqual(
+        job?.args.commandInput.webhookPayload,
+        undefined,
+        "the run's job doesn't carry the body",
+      );
+      assert.strictEqual(
+        job?.args.commandInput.webhookPayloadChars,
+        JSON.stringify(payload).length,
+        "the run's job carries the body's length",
+      );
+      let ranAs = await ended(run.id);
+      assert.strictEqual(ranAs.state, 'error');
+      assert.strictEqual(ranAs.errorReason, 'webhook-payload-too-large');
+    });
+
+    test('a redelivery joins the run the first delivery started', async function (assert) {
+      await switchOnHooked();
+      let first = await deliver('delivery-2', { attempt: 1 });
+      assert.strictEqual(first.body.automationRunsStarted, 1, first.text);
+      let again = await deliver('delivery-2', { attempt: 2 });
+      assert.strictEqual(again.status, 200, again.text);
+      assert.strictEqual(again.body.automationRunsStarted, 0);
+      let runs = await runsOfHooked();
+      assert.strictEqual(runs.length, 1, 'no second run');
+      await ended(runs[0].id);
+      let late = await deliver('delivery-2', { attempt: 3 });
+      assert.strictEqual(late.body.automationRunsStarted, 0, late.text);
+      assert.strictEqual(
+        (await runsOfHooked()).length,
+        1,
+        'a redelivery after the run ended starts nothing either',
+      );
+    });
+
+    test('a paused automation takes no delivery', async function (assert) {
+      await switchOnHooked();
+      let paused = await post(
+        AUTOMATION_PAUSE_PATH,
+        OWNER,
+        {},
+        { id: cardURL(HOOKED) },
+      );
+      assert.strictEqual(paused.status, 200, paused.text);
+      let response = await deliver('delivery-3', { paused: true });
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.automationRunsStarted, 0);
+      assert.deepEqual(await runsOfHooked(), [], 'no run');
+    });
+
+    test('a delivery to a webhook whose owner lost write pauses the automation and starts no run', async function (assert) {
+      await switchOnHooked();
+      await dbAdapter.execute(
+        `DELETE FROM realm_user_permissions WHERE username = $1 AND realm_url = $2`,
+        { bind: [WRITER, realm.url] },
+      );
+      let response = await deliver('delivery-4', { foreign: true });
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.automationRunsStarted, 0);
+      assert.deepEqual(await runsOfHooked(), [], 'no run');
+      let automation = await getAutomation(dbAdapter, automationId(HOOKED));
+      assert.strictEqual(automation?.state, 'paused');
+      assert.strictEqual(automation?.pauseReason, 'webhook-owner-lost-access');
+    });
+
+    test('an automation whose snapshot has no webhookPaths takes no delivery, even to a webhook its card names', async function (assert) {
+      await switchOnHooked();
+      await dbAdapter.execute(
+        `UPDATE automations SET caps_snapshot = caps_snapshot - 'webhookPaths' WHERE automation_id = $1`,
+        { bind: [automationId(HOOKED)] },
+      );
+      let response = await deliver('delivery-6', { unagreed: true });
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.automationRunsStarted, 0);
+      assert.deepEqual(await runsOfHooked(), [], 'no run');
+    });
+
+    test('an automation that is off takes no delivery', async function (assert) {
+      let response = await deliver('delivery-5', { off: true });
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.body.automationRunsStarted, 0);
+      assert.deepEqual(await runsOfHooked(), []);
+    });
+
+    // Makes every automation take of a delivery fail, by refusing the run
+    // row the take inserts, for the length of `fn`.
+    async function whileRunsAreRefused(fn: () => Promise<void>) {
+      await dbAdapter.execute(
+        `CREATE OR REPLACE FUNCTION refuse_automation_run() RETURNS trigger AS $$
+         BEGIN RAISE EXCEPTION 'the test refuses every automation run'; END
+         $$ LANGUAGE plpgsql`,
+      );
+      await dbAdapter.execute(
+        `CREATE TRIGGER refuse_automation_run BEFORE INSERT ON automation_runs
+         FOR EACH ROW EXECUTE FUNCTION refuse_automation_run()`,
+      );
+      try {
+        await fn();
+      } finally {
+        await dbAdapter.execute(
+          `DROP TRIGGER IF EXISTS refuse_automation_run ON automation_runs`,
+        );
+        await dbAdapter.execute(
+          `DROP FUNCTION IF EXISTS refuse_automation_run()`,
+        );
+      }
+    }
+
+    test('a delivery with the sender’s id that no automation could take, and that enqueued no command, answers 500', async function (assert) {
+      await switchOnHooked();
+      await whileRunsAreRefused(async () => {
+        let response = await deliver('delivery-7', { refused: true });
+        assert.strictEqual(
+          response.status,
+          500,
+          'the sender delivers it again',
+        );
+      });
+      assert.deepEqual(await runsOfHooked(), [], 'no run');
+      let again = await deliver('delivery-7', { refused: false });
+      assert.strictEqual(again.status, 200, again.text);
+      assert.strictEqual(
+        again.body.automationRunsStarted,
+        1,
+        'the redelivery starts the run',
+      );
+      await ended((await runsOfHooked())[0].id);
+    });
+
+    test('a delivery with no id from the sender answers 200 when no automation could take it', async function (assert) {
+      await switchOnHooked();
+      let body = JSON.stringify({ unnamed: true });
+      let signature =
+        'sha256=' +
+        createHmac('sha256', SECRET).update(body, 'utf8').digest('hex');
+      await whileRunsAreRefused(async () => {
+        let response = await request
+          .post(`/_webhooks/${HOOK_PATH}`)
+          .set('Content-Type', 'application/json')
+          .set('X-Hub-Signature-256', signature)
+          .send(body);
+        assert.strictEqual(
+          response.status,
+          200,
+          'a redelivery would get a new id and start a second run, so the sender is not asked to deliver again',
+        );
+        assert.strictEqual(response.body.automationRunsStarted, 0);
+      });
+    });
+
+    test('a delivery that enqueued a command answers 200 when no automation could take it', async function (assert) {
+      await switchOnHooked();
+      let [webhook] = (await dbAdapter.execute(
+        `SELECT id FROM incoming_webhooks WHERE webhook_path = $1`,
+        { bind: [HOOK_PATH] },
+      )) as { id: string }[];
+      await dbAdapter.execute(
+        `INSERT INTO webhook_commands (id, incoming_webhook_id, command, command_filter, created_at, updated_at)
+         VALUES ($1, $2, $3, NULL, NOW(), NOW())`,
+        {
+          bind: [
+            randomUUID(),
+            webhook.id,
+            'http://test-realm/commands/process-github-event',
+          ],
+        },
+      );
+      await whileRunsAreRefused(async () => {
+        let response = await deliver('delivery-8', { withCommand: true });
+        assert.strictEqual(
+          response.status,
+          200,
+          'a redelivery would enqueue the command twice, so the sender is not asked to deliver again',
+        );
+        assert.strictEqual(response.body.commandsExecuted, 1);
+        assert.strictEqual(response.body.automationRunsStarted, 0);
+      });
     });
   });
 
@@ -896,7 +1236,11 @@ module(basename(import.meta.filename), function (hooks) {
       operations: {
         operation: string;
         state: string;
-        missing?: { slot: string; canApprove: string }[];
+        missing?: {
+          slot: string;
+          canApprove: string;
+          shares?: { id: string; label: string; owner: string | null }[];
+        }[];
       }[];
     }) {
       return keyApprovals.operations.map(({ operation, state, missing }) => ({
@@ -930,6 +1274,61 @@ module(basename(import.meta.filename), function (hooks) {
         );
       }
       return approved;
+    }
+
+    // A run of the automation at `path` acting as `actsAs`, whose attempt
+    // read the automation at `version` (`<versionKey>.<callApiCalls>`, as
+    // switch-on answers it), and the operations its card declares now, and
+    // recorded them. `manual` makes it a Preview's or a Run now's.
+    async function runReading(
+      path: string,
+      actsAs: string,
+      version: string,
+      { manual = false }: { manual?: boolean } = {},
+    ) {
+      let { token, run } = await createAutomationRunToken(
+        dbAdapter,
+        realm,
+        actsAs,
+        { automation: path },
+      );
+      if (manual) {
+        await dbAdapter.execute(
+          `UPDATE automation_runs SET trigger = $1 WHERE id = $2`,
+          { bind: [MANUAL_RUN_TRIGGER, run.id] },
+        );
+      }
+      let read = await readRunDeclaration({
+        dbAdapter,
+        definitionLookup: {} as DefinitionLookup,
+        virtualNetwork,
+        automationId: automationId(path),
+      });
+      if (!read.ok) {
+        throw new Error(`the card doesn't read: ${read.message}`);
+      }
+      let [versionKey, callApiCalls] = version.split('.');
+      let recorded = await recordAutomationRunVersion(
+        dbAdapter,
+        run.id,
+        run.attempt!,
+        { versionKey, callApiCalls: Number(callApiCalls) },
+        read.declaration.operations,
+      );
+      return { token, run: recorded! };
+    }
+
+    // The realm's answer to the run's admission request.
+    async function admit(token: string) {
+      let response = (await realm.handleAutomation(
+        new Request(`${realm.url}_run-admission`, {
+          headers: {
+            Accept: 'application/vnd.api+json',
+            Authorization: `Bearer ${token}`,
+          },
+        }),
+      ))!;
+      return (await response.json()).data.attributes;
     }
 
     // Runs the index hook over the keyed card, as the pass after an edit
@@ -1016,7 +1415,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
 
     test('a missing approval another key owner must give, and one the payer gives for their own share', async function (assert) {
-      await shareOwnKey(WRITER);
+      let writers = await shareOwnKey(WRITER);
       let response = await switchOn(OWNER, SHARED);
       assert.strictEqual(
         response.body.data.attributes.state,
@@ -1026,21 +1425,313 @@ module(basename(import.meta.filename), function (hooks) {
         {
           operation: 'shared',
           state: 'missing',
-          missing: [{ slot: 'apiKey', canApprove: 'another-key-owner' }],
+          missing: [
+            {
+              slot: 'apiKey',
+              canApprove: 'another-key-owner',
+              shares: [
+                {
+                  id: writers.id,
+                  label: 'Vendor automation-routes-writer',
+                  owner: WRITER,
+                },
+              ],
+            },
+          ],
         },
       ]);
 
-      await shareOwnKey(OWNER);
+      let owners = await shareOwnKey(OWNER);
       assert.deepEqual(
         operationStates(await keyApprovalsOf(SHARED)),
         [
           {
             operation: 'shared',
             state: 'missing',
-            missing: [{ slot: 'apiKey', canApprove: 'payer' }],
+            missing: [
+              {
+                slot: 'apiKey',
+                canApprove: 'payer',
+                shares: [
+                  {
+                    id: owners.id,
+                    label: 'Vendor automation-routes-owner',
+                    owner: OWNER,
+                  },
+                ],
+              },
+            ],
           },
         ],
         'a share whose key the payer owns is the payer’s to approve',
+      );
+    });
+
+    test('a share’s owner is named only to a caller ADR 011 lets see them', async function (assert) {
+      let share = await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      await dbAdapter.execute(
+        `UPDATE key_shares SET owner = $1 WHERE id = $2`,
+        { bind: [OUTSIDER, share.id] },
+      );
+      let [missing] = (await keyApprovalsOf(SHARED)).operations[0].missing;
+      assert.strictEqual(missing.canApprove, 'another-key-owner');
+      assert.deepEqual(
+        missing.shares,
+        [
+          {
+            id: share.id,
+            label: 'Vendor automation-routes-writer',
+            owner: null,
+          },
+        ],
+        'the share is named, its owner is not',
+      );
+    });
+
+    test('an automation’s approval batch holds the missing approvals the caller can give, and the confirmation makes the automation active', async function (assert) {
+      let shown = (await switchOn(OWNER, KEYED)).body.meta.keyApprovals;
+      let key = await addKey(OWNER);
+      let authorization = await secureSessionAuth(dbAdapter, OWNER);
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', authorization)
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let batch = asked.body.data.attributes;
+      assert.deepEqual(batch.automation, {
+        id: cardURL(KEYED),
+        version: shown.version,
+      });
+      let operations = batch.groups.flatMap(
+        (g: { operations: unknown[] }) => g.operations,
+      );
+      assert.deepEqual(
+        operations.map(
+          (o: {
+            name: string;
+            key: string;
+            card: { exportName: string };
+            slots: { slot: string; status: string }[];
+          }) => [
+            o.name,
+            o.card.exportName,
+            o.slots.map((s) => `${s.slot}:${s.status}`),
+          ],
+        ),
+        [['list', 'Inbox', ['1.userKey:new']]],
+        'the operation the automation is missing, on its own card type, its slot chosen apart from other card types’',
+      );
+      assert.strictEqual(operations[0].slots[0].token, 'userKey');
+      assert.deepEqual(batch.fillers.automations['1.userKey'], [key.id]);
+
+      let other = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, WRITER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(other.status, 200, other.text);
+      assert.deepEqual(
+        other.body.data.attributes.groups,
+        [],
+        'the payer’s own key is nobody else’s to approve',
+      );
+
+      let approved = await approveOperation(
+        OWNER,
+        'list',
+        { keyId: key.id },
+        { id: cardURL(KEYED), version: batch.automation.version },
+      );
+      assert.strictEqual(approved.status, 201, approved.text);
+      await reachesState(KEYED, 'active');
+      let again = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', authorization)
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.deepEqual(
+        again.body.data.attributes.groups,
+        [],
+        'nothing is left once the approval lands',
+      );
+    });
+
+    test('a binding approved without naming the automation is in the automation’s batch as approved for cards, not yet for the automation', async function (assert) {
+      let key = await addKey(OWNER);
+      let approved = await approveOperation(OWNER, 'list', { keyId: key.id });
+      assert.strictEqual(approved.status, 201, approved.text);
+      await switchOn(OWNER, KEYED);
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let [operation] = asked.body.data.attributes.groups[0].operations;
+      assert.strictEqual(operation.status, 'automation');
+      assert.strictEqual(operation.slots[0].approved.keyId, key.id);
+    });
+
+    test('a share owner’s batch for an automation holds the slots the owner’s share fills, and approving the batch makes the automation active', async function (assert) {
+      let share = await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      let ask = async (attributes: Record<string, unknown>) =>
+        await request
+          .post('/_key-bindings/batch')
+          .set('Authorization', await secureSessionAuth(dbAdapter, WRITER))
+          .set('Content-Type', 'application/vnd.api+json')
+          .send({ data: { type: 'key-binding-batch', attributes } });
+      let asked = await ask({ automation: cardURL(SHARED) });
+      assert.strictEqual(asked.status, 200, asked.text);
+      let batch = asked.body.data.attributes;
+      let [operation] = batch.groups.flatMap(
+        (g: { operations: unknown[] }) => g.operations,
+      );
+      assert.strictEqual(operation.name, 'shared');
+      assert.deepEqual(
+        operation.slots.map((s: { slot: string; token: string }) => [
+          s.slot,
+          s.token,
+        ]),
+        [['1.apiKey', 'apiKey']],
+      );
+      assert.deepEqual(batch.fillers.automations['1.apiKey'], [share.id]);
+
+      let weighed = await ask({
+        automation: cardURL(SHARED),
+        operations: [operation.key],
+      });
+      assert.strictEqual(weighed.status, 200, weighed.text);
+      assert.deepEqual(
+        weighed.body.data.attributes.fillers.automations['1.apiKey'],
+        [share.id],
+        'the operations filter names an operation by its key',
+      );
+
+      let approved = await approveOperation(
+        WRITER,
+        'shared',
+        { shareId: share.id },
+        { id: cardURL(SHARED), version: batch.automation.version },
+      );
+      assert.strictEqual(approved.status, 201, approved.text);
+      await reachesState(SHARED, 'active');
+    });
+
+    test('an automation’s batch says which operations the realm’s policy opens to people who aren’t signed in, per card type', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      let asked: { module: string; name: string }[] = [];
+      let opened: string[] = [];
+      let original = realm.sharedKeyOperationsOpenToAnonymous.bind(realm);
+      realm.sharedKeyOperationsOpenToAnonymous = async (type) => {
+        asked.push({ module: String(type.module), name: type.name });
+        return opened;
+      };
+      let openToAnonymous = async () => {
+        let batch = await request
+          .post('/_key-bindings/batch')
+          .set('Authorization', await secureSessionAuth(dbAdapter, WRITER))
+          .set('Content-Type', 'application/vnd.api+json')
+          .send({
+            data: {
+              type: 'key-binding-batch',
+              attributes: { automation: cardURL(SHARED) },
+            },
+          });
+        assert.strictEqual(batch.status, 200, batch.text);
+        let [operation] = batch.body.data.attributes.groups[0].operations;
+        assert.strictEqual(operation.name, 'shared');
+        return operation.openToAnonymous;
+      };
+      try {
+        assert.false(
+          await openToAnonymous(),
+          'an operation the policy doesn’t open to them is not',
+        );
+        opened = ['shared'];
+        assert.true(
+          await openToAnonymous(),
+          'an operation the policy opens to them is, so the approve page warns about approving it for open cards',
+        );
+        assert.deepEqual(
+          asked.map(({ name }) => name),
+          ['Inbox', 'Inbox'],
+          'the realm is asked about the card type the operation is on, once per batch',
+        );
+        assert.true(
+          asked.every(({ module }) => module.endsWith('/inbox')),
+          'with the type’s own module',
+        );
+      } finally {
+        realm.sharedKeyOperationsOpenToAnonymous = original;
+      }
+    });
+
+    test('an automation that is not switched on has no approval batch', async function (assert) {
+      let asked = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: { automation: cardURL(KEYED) },
+          },
+        });
+      assert.strictEqual(asked.status, 404, asked.text);
+      let mixed = await request
+        .post('/_key-bindings/batch')
+        .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+        .set('Content-Type', 'application/vnd.api+json')
+        .send({
+          data: {
+            type: 'key-binding-batch',
+            attributes: {
+              automation: cardURL(KEYED),
+              target: { kind: 'instance', url: cardURL(KEYED) },
+            },
+          },
+        });
+      assert.strictEqual(mixed.status, 400, mixed.text);
+    });
+
+    test('a share whose key doesn’t fit the slot is no share the slot can use', async function (assert) {
+      let share = await shareOwnKey(WRITER);
+      // The shared key becomes an OAuth app's, good only at another host.
+      await dbAdapter.execute(
+        `INSERT INTO oauth_clients (key_id, client_id, grant_type, token_url, token_auth, api_hosts) VALUES ($1, 'elsewhere', 'client_credentials', $2, 'client_secret_post', ARRAY['api.github.com'])`,
+        { bind: [share.keyId!, `${VENDOR}/token`] },
+      );
+      let response = await switchOn(OWNER, SHARED);
+      assert.deepEqual(
+        response.body.meta.keyApprovals.operations[0].missing.map(
+          (m: { canApprove: string }) => m.canApprove,
+        ),
+        ['nobody-yet'],
+        'nobody can approve the slot until a share whose key fits it is shared',
       );
     });
 
@@ -1407,29 +2098,11 @@ module(basename(import.meta.filename), function (hooks) {
 
     test('an approval that ended after switch-on is caught by a run’s admission in the realm', async function (assert) {
       await switchOnApproved();
-      let ask = async ({ manual = false }: { manual?: boolean } = {}) => {
-        let { token, run } = await createAutomationRunToken(
-          dbAdapter,
-          realm,
-          OWNER,
-          { automation: KEYED },
+      let { version } = await keyApprovalsOf(KEYED);
+      let ask = async ({ manual = false }: { manual?: boolean } = {}) =>
+        await admit(
+          (await runReading(KEYED, OWNER, version, { manual })).token,
         );
-        if (manual) {
-          await dbAdapter.execute(
-            `UPDATE automation_runs SET trigger = $1 WHERE id = $2`,
-            { bind: [MANUAL_RUN_TRIGGER, run.id] },
-          );
-        }
-        let response = (await realm.handleAutomation(
-          new Request(`${realm.url}_run-admission`, {
-            headers: {
-              Accept: 'application/vnd.api+json',
-              Authorization: `Bearer ${token}`,
-            },
-          }),
-        ))!;
-        return (await response.json()).data.attributes;
-      };
       assert.deepEqual(await ask(), { refusal: null, operations: 1 });
 
       await dbAdapter.execute(
@@ -1442,8 +2115,337 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(
         await ask({ manual: true }),
         { refusal: null, operations: 1 },
-        'a run started by hand needs no automation approval',
+        'a run started by hand is served by the key its starter owns',
       );
+    });
+
+    module('what serves a run’s calls', function () {
+      // The Inbox's `operation` filled as a call of `run` makes it, acting
+      // as `caller`, without sending anything.
+      async function fillFor(run: AutomationRun, operation: string) {
+        let definition =
+          (await realm.operationCore.definitionLookup.lookupDefinition({
+            module: rri(INBOX.module),
+            name: INBOX.name,
+          }))!.operations![operation];
+        return await fillSlots(dbAdapter, secretsKeyring, {
+          realmURL: realm.url,
+          type: INBOX,
+          operation,
+          caller: run.actsAs,
+          mode: 'automation',
+          runId: run.id,
+          request: definition.callApi!,
+        });
+      }
+
+      // The run's script invoking the Inbox's `operation` through the realm,
+      // with the run's token; answers the response's body.
+      async function invokeAs(token: string, operation: string) {
+        let response = (await realm.handleAutomation(
+          new Request(`${realm.url}_operations`, {
+            method: 'POST',
+            headers: {
+              Accept: SupportedMimeType.BoxelOperations,
+              'Content-Type': SupportedMimeType.BoxelOperations,
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              'boxel:operations': [
+                {
+                  op: 'invoke',
+                  'boxel:name': operation,
+                  data: { meta: { adoptsFrom: INBOX } },
+                },
+              ],
+            }),
+          }),
+        ))!;
+        return JSON.parse(await response.text());
+      }
+
+      async function refusalOf(promise: Promise<unknown>) {
+        try {
+          await promise;
+        } catch (e: any) {
+          return e.error?.code ?? String(e);
+        }
+        return undefined;
+      }
+
+      test('a binding revoked mid-run refuses the run’s next call', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { run } = await runReading(KEYED, OWNER, version);
+        let [filled] = await fillFor(run, 'list');
+        assert.strictEqual(filled.name, 'userKey', 'the first call is served');
+
+        let [{ binding_id }] = await dbAdapter.execute(
+          `SELECT binding_id FROM automation_key_approvals WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let revoked = await request
+          .delete(`/_key-bindings/${binding_id}`)
+          .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+          .set('Origin', secureOriginURL.origin);
+        assert.strictEqual(revoked.status, 204, revoked.text);
+        assert.strictEqual(
+          await refusalOf(fillFor(run, 'list')),
+          'binding-not-approved',
+          'the run’s next call is refused',
+        );
+      });
+
+      test('an approval that ends mid-run, its binding still active, refuses the run’s next call', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { run } = await runReading(KEYED, OWNER, version);
+        await fillFor(run, 'list');
+        await dbAdapter.execute(
+          `DELETE FROM automation_key_approvals WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        assert.strictEqual(
+          await refusalOf(fillFor(run, 'list')),
+          'key-approval-ended',
+        );
+      });
+
+      test('a run’s call is served only by an approval that matches the version the run read', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let [versionKey, cap] = version.split('.');
+        let { run: other } = await runReading(
+          KEYED,
+          OWNER,
+          `${'0'.repeat(versionKey.length)}.${cap}`,
+        );
+        assert.strictEqual(
+          await refusalOf(fillFor(other, 'list')),
+          'key-approval-ended',
+          'a run that read another version is refused',
+        );
+        let { run: lower } = await runReading(
+          KEYED,
+          OWNER,
+          `${versionKey}.${Number(cap) - 1}`,
+        );
+        assert.strictEqual(
+          (await fillFor(lower, 'list')).length,
+          1,
+          'a run that read a lower callApiCalls cap is served',
+        );
+        let { run: unrecorded } = await createAutomationRunToken(
+          dbAdapter,
+          realm,
+          OWNER,
+          { automation: KEYED },
+        );
+        assert.strictEqual(
+          await refusalOf(fillFor(unrecorded, 'list')),
+          'key-approval-ended',
+          'a run whose attempt recorded no version is refused',
+        );
+      });
+
+      test('an operation an edit adds after the attempt’s read isn’t checked at that run’s admission', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { token } = await runReading(KEYED, OWNER, version);
+        await editCard(KEYED, (attributes) => {
+          attributes.operations = [
+            { targetType: INBOX, operation: 'list' },
+            { targetType: INBOX, operation: 'shared' },
+          ];
+        });
+        assert.deepEqual(await admit(token), {
+          refusal: null,
+          operations: 1,
+        });
+      });
+
+      test('a call refused for a key approval ends the run uncounted, and moves the automation to waiting for key approval', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { token, run } = await runReading(KEYED, OWNER, version);
+        await dbAdapter.execute(
+          `DELETE FROM automation_key_approvals WHERE automation_id = $1`,
+          { bind: [automationId(KEYED)] },
+        );
+        let body = await invokeAs(token, 'list');
+        assert.strictEqual(
+          body.errors?.[0]?.code,
+          'key-approval-ended',
+          JSON.stringify(body),
+        );
+        let ended = await getAutomationRun(dbAdapter, run.id);
+        assert.strictEqual(ended?.state, 'error');
+        assert.strictEqual(ended?.errorReason, 'key-approval-ended');
+        let row = await getAutomation(dbAdapter, automationId(KEYED));
+        assert.strictEqual(row?.state, 'waiting-for-key-approval');
+        assert.strictEqual(row?.nextRun, null);
+      });
+
+      test('an edit between the attempt’s read and the realm’s check is compared against the attempt’s read', async function (assert) {
+        await switchOnApproved();
+        let { version } = await keyApprovalsOf(KEYED);
+        let { token: readBefore } = await runReading(KEYED, OWNER, version);
+        await editCard(KEYED, (attributes) => {
+          attributes.params = [{ name: 'place', value: 'elsewhere' }];
+        });
+        let edited = (await keyApprovalsOf(KEYED)).version;
+        assert.notStrictEqual(edited, version, 'the edit changed the version');
+        assert.deepEqual(
+          await admit(readBefore),
+          { refusal: null, operations: 1 },
+          'a run that read the card before the edit is admitted',
+        );
+        let { token: readAfter } = await runReading(KEYED, OWNER, edited);
+        assert.strictEqual(
+          (await admit(readAfter)).refusal?.code,
+          'key-approval-ended',
+          'a run that read the edited card is refused',
+        );
+      });
+
+      module('Preview and Run now', function (hooks) {
+        let shareId: string;
+        hooks.beforeEach(async function () {
+          // The realm's key is the owner's, approved for automations only.
+          shareId = (await shareOwnKey(OWNER)).id;
+          let approved = await approveOperation(OWNER, 'shared', { shareId });
+          assert201(approved);
+        });
+
+        function assert201(response: { status: number; text: string }) {
+          if (response.status !== 201) {
+            throw new Error(
+              `approving answered ${response.status}: ${response.text}`,
+            );
+          }
+        }
+
+        // A Preview of the shared automation started by `user`, its attempt
+        // having read the card with `user` as payer.
+        async function previewBy(user: string) {
+          let { version } = await keyApprovalsOf(SHARED, user);
+          return await runReading(SHARED, user, version, { manual: true });
+        }
+
+        test('a Preview using another owner’s automations-only binding is refused, at admission and at the call', async function (assert) {
+          let { token, run } = await previewBy(WRITER);
+          assert.strictEqual(
+            await refusalOf(fillFor(run, 'shared')),
+            'interactive-use-not-approved',
+          );
+          assert.strictEqual(
+            (await admit(token)).refusal?.code,
+            'interactive-use-not-approved',
+          );
+        });
+
+        test('a Preview’s call refused for a key approval ends the run, and leaves the automation as it is', async function (assert) {
+          // The automation is active with the Preview's starter as payer, so
+          // a run of its triggers refused the same way would move it to
+          // waiting for key approval.
+          await fund(WRITER);
+          let shown = (await switchOn(WRITER, SHARED)).body.meta.keyApprovals;
+          assert201(
+            await approveOperation(
+              OWNER,
+              'shared',
+              { shareId },
+              { id: cardURL(SHARED), version: shown.version },
+            ),
+          );
+          let before = await getAutomation(dbAdapter, automationId(SHARED));
+          assert.strictEqual(before?.state, 'active');
+          let [versionKey, cap] = shown.version.split('.');
+          let { token, run } = await runReading(
+            SHARED,
+            WRITER,
+            `${'0'.repeat(versionKey.length)}.${cap}`,
+            { manual: true },
+          );
+          let body = await invokeAs(token, 'shared');
+          assert.strictEqual(
+            body.errors?.[0]?.code,
+            'interactive-use-not-approved',
+            JSON.stringify(body),
+          );
+          let ended = await getAutomationRun(dbAdapter, run.id);
+          assert.strictEqual(ended?.state, 'error');
+          assert.strictEqual(
+            ended?.errorReason,
+            'interactive-use-not-approved',
+          );
+          let after = await getAutomation(dbAdapter, automationId(SHARED));
+          assert.strictEqual(after?.state, 'active');
+          assert.strictEqual(after?.nextRun, before?.nextRun);
+        });
+
+        test('a Preview using a key its starter owns is served', async function (assert) {
+          let { token, run } = await previewBy(OWNER);
+          assert.strictEqual((await fillFor(run, 'shared')).length, 1);
+          assert.deepEqual(await admit(token), {
+            refusal: null,
+            operations: 1,
+          });
+        });
+
+        test('a Preview using a binding approved for interactive use is served, and counts against the share’s budget', async function (assert) {
+          await dbAdapter.execute(
+            `UPDATE key_bindings SET interactive = true WHERE share_id = $1`,
+            { bind: [shareId] },
+          );
+          await dbAdapter.execute(
+            `UPDATE key_shares SET daily_budget = 10 WHERE id = $1`,
+            { bind: [shareId] },
+          );
+          let budgetUsed = async () => {
+            let [row] = await dbAdapter.execute(
+              `SELECT count FROM rate_limit_budgets WHERE budget_key = $1 AND period = 'day'`,
+              { bind: [JSON.stringify(['key-limit', 'share', shareId])] },
+            );
+            return row ? Number(row.count) : 0;
+          };
+          let { run } = await previewBy(WRITER);
+          assert.strictEqual((await fillFor(run, 'shared')).length, 1);
+          assert.strictEqual(
+            await budgetUsed(),
+            1,
+            'a Preview served through interactive use counts as an interactive call',
+          );
+          let { run: owners } = await previewBy(OWNER);
+          await fillFor(owners, 'shared');
+          assert.strictEqual(
+            await budgetUsed(),
+            1,
+            'the key’s owner’s own Preview counts against nothing',
+          );
+        });
+
+        test('a Preview using an approval that matches the card with its starter as payer is served', async function (assert) {
+          await fund(WRITER);
+          let shown = (await switchOn(WRITER, SHARED)).body.meta.keyApprovals;
+          let { run: unapproved } = await previewBy(WRITER);
+          assert.strictEqual(
+            await refusalOf(fillFor(unapproved, 'shared')),
+            'interactive-use-not-approved',
+            'refused before the key’s owner approves the automation',
+          );
+          assert201(
+            await approveOperation(
+              OWNER,
+              'shared',
+              { shareId },
+              { id: cardURL(SHARED), version: shown.version },
+            ),
+          );
+          let { run } = await previewBy(WRITER);
+          assert.strictEqual((await fillFor(run, 'shared')).length, 1);
+        });
+      });
     });
 
     // The automations the realm sends an `automation` event for while `act`
@@ -1603,6 +2605,365 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    // Changes a file of the realm on disk, as an edit made while no realm
+    // server watched the files does: no incremental pass indexes it, and the
+    // realm holds none of its earlier bytes, so a from-scratch pass is the
+    // first to index it.
+    function editUnwatched(path: string, content: string) {
+      writeFileSync(join(testRealmPath, path), content);
+      realm.clearLocalSourceCaches();
+    }
+
+    // Runs a from-scratch pass over the realm, whose worker asks the realm to
+    // check its automations' key approvals once the pass's hook has synced
+    // them, and answers how many checks the realm ran. With `realmChecks`
+    // false the realm answers the request without checking, which leaves the
+    // automations as the hook alone moves them.
+    async function fromScratchPass({ realmChecks = true } = {}) {
+      let checks: Promise<void>[] = [];
+      let original = realm.followAutomationKeyApprovalsAfterFromScratchPass;
+      realm.followAutomationKeyApprovalsAfterFromScratchPass = function () {
+        let check = realmChecks ? original.call(realm) : Promise.resolve();
+        checks.push(check);
+        return check;
+      };
+      try {
+        await realm.reindex();
+        await Promise.all(checks);
+      } finally {
+        realm.followAutomationKeyApprovalsAfterFromScratchPass = original;
+      }
+      return checks.length;
+    }
+
+    test('a revert a from-scratch pass is the first to index runs a waiting automation again, with nobody asked to approve it again', async function (assert) {
+      await switchOnApproved();
+      let approvals = await approvalRowsOf(KEYED);
+      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await reachesState(KEYED, 'waiting-for-key-approval');
+      // The realm's own check after that pass reads the script as the realm
+      // holds it, so it settles before the file changes under it.
+      await realm.incrementalIndexing();
+      editUnwatched(`${KEYED}-script.js`, `return 'ok';`);
+
+      assert.strictEqual(
+        await fromScratchPass({ realmChecks: false }),
+        1,
+        'the worker asks the realm once',
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(KEYED)))?.state,
+        'waiting-for-key-approval',
+        "the worker's index hook alone leaves it waiting",
+      );
+
+      await fromScratchPass();
+      let row = await reachesState(KEYED, 'active');
+      assert.notStrictEqual(row.nextRun, null, 'its schedule starts again');
+      assert.deepEqual(
+        await approvalRowsOf(KEYED),
+        approvals,
+        'the approval its key owner gave matches again, unchanged',
+      );
+    });
+
+    test('an edit a from-scratch pass is the first to index, adding an operation needing a key to an automation with no approval, moves it to waiting for key approval', async function (assert) {
+      let switchedOn = await switchOn(OWNER, DAILY);
+      assert.strictEqual(switchedOn.body.data.attributes.state, 'active');
+      editUnwatched(
+        `${DAILY}.json`,
+        automationFixture({
+          operations: [{ type: INBOX, names: ['list'] }],
+          path: DAILY,
+          triggers: [
+            {
+              kind: 'cron',
+              label: 'daily',
+              expression: '0 9 * * *',
+              timeZone: 'UTC',
+            },
+          ],
+        })[`${DAILY}.json`],
+      );
+
+      await fromScratchPass();
+      let row = await reachesState(DAILY, 'waiting-for-key-approval');
+      assert.strictEqual(row.nextRun, null);
+      assert.deepEqual(operationStates(await keyApprovalsOf(DAILY)), [
+        {
+          operation: 'list',
+          state: 'missing',
+          missing: [{ slot: 'userKey', canApprove: 'payer' }],
+        },
+      ]);
+    });
+
+    test('a from-scratch pass leaves a paused automation paused', async function (assert) {
+      await switchOnApproved();
+      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await reachesState(KEYED, 'waiting-for-key-approval');
+      await realm.incrementalIndexing();
+      assert.strictEqual(
+        (await post(AUTOMATION_PAUSE_PATH, OWNER, {}, { id: cardURL(KEYED) }))
+          .status,
+        200,
+      );
+      editUnwatched(`${KEYED}-script.js`, `return 'ok';`);
+
+      assert.strictEqual(
+        await fromScratchPass(),
+        0,
+        'the worker asks nothing of a realm whose automations are all paused',
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(KEYED)))?.state,
+        'paused',
+      );
+    });
+
+    test('the request to check the automations’ key approvals takes a caller the realm grants write', async function (assert) {
+      let path = `${new URL(realm.url).pathname}_follow-automation-key-approvals`;
+      let refused = await request
+        .post(path)
+        .set('Accept', 'application/vnd.api+json')
+        .set('Authorization', `Bearer ${createJWT(realm, READER, ['read'])}`);
+      assert.strictEqual(refused.status, 403, refused.text);
+      let answered = await request
+        .post(path)
+        .set('Accept', 'application/vnd.api+json')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(realm, WRITER, ['read', 'write'])}`,
+        );
+      assert.strictEqual(answered.status, 202, answered.text);
+    });
+
+    // Runs an incremental pass over `paths` that no realm awaits, enqueued
+    // the way the prerender reconcile retries a transient failure, whose
+    // worker asks the realm to check the key approvals of the automations
+    // the pass touched, and waits for the check the request started. Answers
+    // the automation ids of each request the realm got. With `realmChecks`
+    // false the realm answers without checking, which leaves the automations
+    // as the hook alone moves them.
+    async function workerPass(paths: string[], { realmChecks = true } = {}) {
+      let asked: string[][] = [];
+      let original = realm.followAutomationKeyApprovalsAfterWorkerPass;
+      realm.followAutomationKeyApprovalsAfterWorkerPass = function (
+        automationIds,
+        opts,
+      ) {
+        asked.push([...automationIds]);
+        return realmChecks
+          ? original.call(realm, automationIds, opts)
+          : Promise.resolve();
+      };
+      try {
+        let job = await publisher.publish({
+          jobType: 'incremental-index',
+          concurrencyGroup: indexingConcurrencyGroup(realm.url),
+          timeout: INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
+          priority: systemInitiatedIndexPriority(realm.url),
+          args: makeIncrementalArgsWithCallerMetadata(
+            {
+              realmURL: realm.url,
+              realmUsername: await realm.getRealmOwnerUsername(),
+              changes: paths.map((path) => ({
+                url: `${realm.url}${path}`,
+                operation: 'update' as const,
+              })),
+              ignoreData: {},
+            },
+            null,
+          ),
+        });
+        // The worker waits for the realm's answer before it settles the job,
+        // and the check the answer started is among the realm's indexing.
+        await job.done;
+        await realm.incrementalIndexing();
+      } finally {
+        realm.followAutomationKeyApprovalsAfterWorkerPass = original;
+      }
+      return asked;
+    }
+
+    test("a revert a worker's incremental pass is the first to index runs a waiting automation again, with nobody asked to approve it again", async function (assert) {
+      await switchOnApproved();
+      let approvals = await approvalRowsOf(KEYED);
+      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await reachesState(KEYED, 'waiting-for-key-approval');
+      // The realm's own check after that pass reads the script as the realm
+      // holds it, so it settles before the file changes under it.
+      await realm.incrementalIndexing();
+      editUnwatched(`${KEYED}-script.js`, `return 'ok';`);
+
+      assert.deepEqual(
+        await workerPass([`${KEYED}-script.js`], { realmChecks: false }),
+        [[automationId(KEYED)]],
+        'the worker asks the realm once, naming the automation whose script the pass touched',
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(KEYED)))?.state,
+        'waiting-for-key-approval',
+        "the worker's index hook alone leaves it waiting",
+      );
+
+      await workerPass([`${KEYED}-script.js`]);
+      let row = await reachesState(KEYED, 'active');
+      assert.notStrictEqual(row.nextRun, null, 'its schedule starts again');
+      assert.deepEqual(
+        await approvalRowsOf(KEYED),
+        approvals,
+        'the approval its key owner gave matches again, unchanged',
+      );
+    });
+
+    test("an edit a worker's incremental pass is the first to index, adding an operation needing a key to an automation with no approval, moves it to waiting for key approval", async function (assert) {
+      let switchedOn = await switchOn(OWNER, DAILY);
+      assert.strictEqual(switchedOn.body.data.attributes.state, 'active');
+      editUnwatched(
+        `${DAILY}.json`,
+        automationFixture({
+          operations: [{ type: INBOX, names: ['list'] }],
+          path: DAILY,
+          triggers: [
+            {
+              kind: 'cron',
+              label: 'daily',
+              expression: '0 9 * * *',
+              timeZone: 'UTC',
+            },
+          ],
+        })[`${DAILY}.json`],
+      );
+
+      await workerPass([`${DAILY}.json`]);
+      let row = await reachesState(DAILY, 'waiting-for-key-approval');
+      assert.strictEqual(row.nextRun, null);
+      assert.deepEqual(operationStates(await keyApprovalsOf(DAILY)), [
+        {
+          operation: 'list',
+          state: 'missing',
+          missing: [{ slot: 'userKey', canApprove: 'payer' }],
+        },
+      ]);
+    });
+
+    test("a worker's incremental pass doesn't ask the realm to check a paused automation", async function (assert) {
+      await switchOnApproved();
+      await switchOn(OWNER, DAILY);
+      assert.strictEqual(
+        (await post(AUTOMATION_PAUSE_PATH, OWNER, {}, { id: cardURL(KEYED) }))
+          .status,
+        200,
+      );
+
+      assert.deepEqual(
+        await workerPass([`${KEYED}-script.js`, `${DAILY}.json`]),
+        [[automationId(DAILY)]],
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(KEYED)))?.state,
+        'paused',
+      );
+    });
+
+    test("an incremental pass the realm awaits is checked by the realm and at its worker's request, and the second check moves and reports nothing", async function (assert) {
+      await switchOnApproved();
+      await realm.write(`${KEYED}-script.js`, `return 'changed';`);
+      await reachesState(KEYED, 'waiting-for-key-approval');
+      await realm.incrementalIndexing();
+
+      let asked: string[][] = [];
+      let original = realm.followAutomationKeyApprovalsAfterWorkerPass;
+      realm.followAutomationKeyApprovalsAfterWorkerPass = function (
+        automationIds,
+        opts,
+      ) {
+        asked.push([...automationIds]);
+        return original.call(realm, automationIds, opts);
+      };
+      let sent: string[];
+      try {
+        sent = await automationEventsDuring(async () => {
+          await realm.write(`${KEYED}-script.js`, `return 'ok';`);
+          await realm.incrementalIndexing();
+        });
+      } finally {
+        realm.followAutomationKeyApprovalsAfterWorkerPass = original;
+      }
+      assert.deepEqual(
+        asked,
+        [[automationId(KEYED)]],
+        "the realm's own pass asks the realm too",
+      );
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(KEYED)))?.state,
+        'active',
+      );
+      assert.deepEqual(
+        sent,
+        [automationId(KEYED)],
+        'one automation event, for the one move',
+      );
+    });
+
+    test('the request to check the automations’ key approvals starts checking only the automations its body names, and refuses a body that names none', async function (assert) {
+      let path = `${new URL(realm.url).pathname}_follow-automation-key-approvals`;
+      let auth = `Bearer ${createJWT(realm, WRITER, ['read', 'write'])}`;
+      let asked: { automationIds: string[]; reportChanges: boolean }[] = [];
+      let fromScratch = 0;
+      let original = realm.followAutomationKeyApprovalsAfterWorkerPass;
+      let originalFromScratch =
+        realm.followAutomationKeyApprovalsAfterFromScratchPass;
+      realm.followAutomationKeyApprovalsAfterWorkerPass = async function (
+        automationIds,
+        { reportChanges },
+      ) {
+        asked.push({ automationIds: [...automationIds], reportChanges });
+      };
+      realm.followAutomationKeyApprovalsAfterFromScratchPass =
+        async function () {
+          fromScratch++;
+        };
+      try {
+        let answered = await request
+          .post(path)
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', auth)
+          .send(
+            JSON.stringify({
+              automationIds: [automationId(KEYED)],
+              reportChanges: false,
+            }),
+          );
+        assert.strictEqual(answered.status, 202, answered.text);
+        for (let body of [
+          'not json',
+          '{}',
+          '{"automationIds":[1]}',
+          '{"automationIds":[]}',
+          '{"automationIds":["x"],"reportChanges":"no"}',
+        ]) {
+          let refused = await request
+            .post(path)
+            .set('Accept', 'application/vnd.api+json')
+            .set('Content-Type', 'application/json')
+            .set('Authorization', auth)
+            .send(body);
+          assert.strictEqual(refused.status, 400, `${body}: ${refused.text}`);
+        }
+      } finally {
+        realm.followAutomationKeyApprovalsAfterWorkerPass = original;
+        realm.followAutomationKeyApprovalsAfterFromScratchPass =
+          originalFromScratch;
+      }
+      assert.deepEqual(asked, [
+        { automationIds: [automationId(KEYED)], reportChanges: false },
+      ]);
+      assert.strictEqual(fromScratch, 0, 'it checks no other automation');
+    });
+
     test('approving a slot again with another key sends an automation event for the automation whose approval it ended', async function (assert) {
       await switchOnApproved();
       let other = await addKey(OWNER, 'vendor-backup');
@@ -1721,6 +3082,558 @@ module(basename(import.meta.filename), function (hooks) {
         { bind: [automationId(KEYED)] },
       );
       assert.strictEqual(n, 0);
+    });
+  });
+
+  module('key approvals on the automation status', function (hooks) {
+    hooks.beforeEach(function () {
+      configureOutbound({ devAllowlist: ['127.0.0.1', 'localhost'] });
+    });
+    hooks.afterEach(function () {
+      resetOutbound();
+    });
+
+    // The automation's key approvals as `viewer`, a direct writer, reads
+    // them on its card's status.
+    async function statusKeyApprovals(
+      path: string,
+      viewer = OWNER,
+      { ask = true }: { ask?: boolean } = {},
+    ) {
+      let query = new URLSearchParams({ automation: cardURL(path) });
+      if (ask) {
+        query.set('keyApprovals', 'true');
+      }
+      let response = await request
+        .get(`${new URL(realm.url).pathname}_automation-status?${query}`)
+        .set('Accept', 'application/json')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(realm, viewer, ['read', 'write'])}`,
+        );
+      if (response.status !== 200) {
+        throw new Error(
+          `the status answered ${response.status}: ${response.text}`,
+        );
+      }
+      return response.body.data.attributes.keyApprovals;
+    }
+
+    // Each slot of each operation, without the time it was approved.
+    function slotsOf(keyApprovals: AutomationKeyApprovalStatus): {
+      operation: string;
+      slots: (Omit<SlotKeyApprovalStatus, 'approvedAt' | 'share'> & {
+        share?: string;
+      })[];
+    }[] {
+      return keyApprovals.operations.map(({ operation, slots }) => ({
+        operation,
+        slots: slots.map(({ approvedAt: _approvedAt, share, ...slot }) => ({
+          ...slot,
+          ...(share ? { share: share.label } : {}),
+        })),
+      }));
+    }
+
+    async function approveSharedFor(path: string, version: string) {
+      let share = await shareOwnKey(WRITER);
+      let approved = await approveOperation(
+        WRITER,
+        'shared',
+        { shareId: share.id },
+        { id: cardURL(path), version },
+      );
+      if (approved.status !== 201) {
+        throw new Error(
+          `approving shared answered ${approved.status}: ${approved.text}`,
+        );
+      }
+      return share;
+    }
+
+    async function automationEventsDuring(act: () => Promise<unknown>) {
+      let sent: string[] = [];
+      let original = realm.broadcastAutomationEvent;
+      realm.broadcastAutomationEvent = async (event) => {
+        sent.push(event.automation);
+        return await original.call(realm, event);
+      };
+      try {
+        await act();
+      } finally {
+        realm.broadcastAutomationEvent = original;
+      }
+      return sent;
+    }
+
+    test('the status carries key approvals only when asked, and only for a switched-on automation', async function (assert) {
+      assert.strictEqual(
+        await statusKeyApprovals(KEYED),
+        undefined,
+        'an automation that is off has no payer to check approvals for',
+      );
+      await switchOn(OWNER, KEYED);
+      assert.strictEqual(
+        await statusKeyApprovals(KEYED, OWNER, { ask: false }),
+        undefined,
+        'a status read that does not ask checks nothing',
+      );
+      assert.false((await statusKeyApprovals(KEYED)).approved);
+    });
+
+    test('every key approved: each slot names its key and when its owner approved the automation', async function (assert) {
+      let shown = (await switchOn(OWNER, KEYED)).body.meta.keyApprovals;
+      let key = await addKey(OWNER, 'Vendor key');
+      let approved = await approveOperation(
+        OWNER,
+        'list',
+        { keyId: key.id },
+        { id: cardURL(KEYED), version: shown.version },
+      );
+      assert.strictEqual(approved.status, 201, approved.text);
+      await reachesState(KEYED, 'active');
+      let keyApprovals = await statusKeyApprovals(KEYED);
+      assert.true(keyApprovals.approved);
+      assert.deepEqual(slotsOf(keyApprovals), [
+        {
+          operation: 'list',
+          slots: [
+            {
+              slot: 'userKey',
+              kind: 'userKey',
+              state: 'approved',
+              key: { name: 'Vendor key' },
+              viewerIsKeyOwner: true,
+              keyOwner: OWNER,
+            },
+          ],
+        },
+      ]);
+      let [{ updated_at }] = await dbAdapter.execute(
+        `SELECT updated_at FROM automation_key_approvals WHERE automation_id = $1`,
+        { bind: [automationId(KEYED)] },
+      );
+      assert.strictEqual(
+        keyApprovals.operations[0].slots[0].approvedAt,
+        new Date(updated_at as string).toISOString(),
+        'the slot says when the key’s owner approved the automation',
+      );
+      assert.deepEqual(
+        slotsOf(await statusKeyApprovals(KEYED, WRITER))[0].slots[0],
+        {
+          slot: 'userKey',
+          kind: 'userKey',
+          state: 'approved',
+          viewerIsKeyOwner: false,
+          keyOwner: OWNER,
+        },
+        'a personal key’s name is shown to its owner alone',
+      );
+    });
+
+    test('an approval waiting on the viewer links the viewer to the approve page', async function (assert) {
+      await switchOn(OWNER, KEYED);
+      assert.deepEqual(slotsOf(await statusKeyApprovals(KEYED)), [
+        {
+          operation: 'list',
+          slots: [
+            {
+              slot: 'userKey',
+              kind: 'userKey',
+              state: 'waiting',
+              viewerIsKeyOwner: true,
+              keyOwner: OWNER,
+              fix: 'approve',
+            },
+          ],
+        },
+      ]);
+    });
+
+    test('an approval waiting on someone else names who acts, and links only the key’s owner', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      assert.deepEqual(
+        slotsOf(await statusKeyApprovals(SHARED, OWNER)),
+        [
+          {
+            operation: 'shared',
+            slots: [
+              {
+                slot: 'apiKey',
+                kind: 'apiKey',
+                state: 'waiting',
+                viewerIsKeyOwner: false,
+                keyOwner: WRITER,
+                actor: 'key-owner',
+              },
+            ],
+          },
+        ],
+        'the payer is told the share’s owner approves, and gets no link',
+      );
+      assert.deepEqual(
+        slotsOf(await statusKeyApprovals(SHARED, WRITER))[0].slots[0],
+        {
+          slot: 'apiKey',
+          kind: 'apiKey',
+          state: 'waiting',
+          viewerIsKeyOwner: true,
+          keyOwner: WRITER,
+          fix: 'approve',
+        },
+        'the share’s owner gets the approve link',
+      );
+    });
+
+    test('an approved share names the share and its owner', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      let sent = await automationEventsDuring(() =>
+        approveSharedFor(SHARED, shown.version),
+      );
+      assert.deepEqual(
+        sent.filter((id) => id === automationId(SHARED)),
+        [automationId(SHARED)],
+        'an approval that makes the automation active is reported once',
+      );
+      await reachesState(SHARED, 'active');
+      assert.deepEqual(slotsOf(await statusKeyApprovals(SHARED)), [
+        {
+          operation: 'shared',
+          slots: [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'approved',
+              share: 'Vendor automation-routes-writer',
+              viewerIsKeyOwner: false,
+              keyOwner: WRITER,
+            },
+          ],
+        },
+      ]);
+    });
+
+    test('a binding that needs reapproval links its key’s owner to review the changes', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      await approveSharedFor(SHARED, shown.version);
+      await dbAdapter.execute(
+        `UPDATE key_bindings SET state = 'needs-reapproval' WHERE realm_url = $1 AND operation_name = 'shared'`,
+        { bind: [realmURL.href] },
+      );
+      let [ownerView] = slotsOf(await statusKeyApprovals(SHARED, OWNER));
+      assert.deepEqual(
+        [ownerView.slots[0].state, ownerView.slots[0].actor],
+        ['needs-reapproval', 'key-owner'],
+      );
+      let [writerView] = slotsOf(await statusKeyApprovals(SHARED, WRITER));
+      assert.deepEqual(
+        [writerView.slots[0].state, writerView.slots[0].fix],
+        ['needs-reapproval', 'review-changes'],
+      );
+    });
+
+    test('a suspended share links any realm administrator to swap a key in', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      let share = await approveSharedFor(SHARED, shown.version);
+      let sent = await automationEventsDuring(async () => {
+        let suspended = await request
+          .post(`/_key-shares/${share.id}/suspend`)
+          .set('Authorization', auth(OWNER));
+        assert.strictEqual(suspended.status, 200, suspended.text);
+      });
+      assert.deepEqual(
+        sent.filter((id) => id === automationId(SHARED)),
+        [automationId(SHARED)],
+        'suspending the share tells the realm’s direct writers once',
+      );
+      let [{ slots }] = slotsOf(await statusKeyApprovals(SHARED, OWNER));
+      assert.deepEqual(
+        [slots[0].state, slots[0].share, slots[0].fix],
+        ['share-suspended', 'Vendor automation-routes-writer', 'swap-key'],
+      );
+      let [full] = (await statusKeyApprovals(SHARED, OWNER)).operations;
+      assert.deepEqual(
+        full.slots[0].share,
+        {
+          id: share.id,
+          label: 'Vendor automation-routes-writer',
+          suspensionReason: 'suspended-by-writer',
+          suspendedBy: OWNER,
+          suspendedByViewer: true,
+        },
+        'the slot says why the share is suspended, and who suspended it',
+      );
+    });
+
+    test('a rejected key keeps its approval and links its owner to replace the key', async function (assert) {
+      let shown = (await switchOn(OWNER, KEYED)).body.meta.keyApprovals;
+      let key = await addKey(OWNER);
+      let approved = await approveOperation(
+        OWNER,
+        'list',
+        { keyId: key.id },
+        { id: cardURL(KEYED), version: shown.version },
+      );
+      assert.strictEqual(approved.status, 201, approved.text);
+      await dbAdapter.execute(
+        `UPDATE user_key_grants SET state = 'rejected', rejected_at = now(), last_probe_at = now() WHERE key_id = $1`,
+        { bind: [key.id] },
+      );
+      let keyApprovals = await statusKeyApprovals(KEYED);
+      let [slot] = keyApprovals.operations[0].slots;
+      assert.deepEqual(
+        [slot.state, slot.fix, typeof slot.approvedAt],
+        ['key-rejected', 'replace-key', 'string'],
+      );
+      assert.true(
+        keyApprovals.approved,
+        'a rejected key ends no approval, so the automation is still approved',
+      );
+      let [{ slots }] = slotsOf(await statusKeyApprovals(KEYED, WRITER));
+      assert.deepEqual(
+        [slots[0].state, slots[0].fix, slots[0].actor, slots[0].keyOwner],
+        ['key-rejected', undefined, 'key-owner', OWNER],
+        'another realm administrator is told the key’s owner replaces the key',
+      );
+    });
+
+    test('an {{apiKey}} slot with no share links any realm administrator to share a key', async function (assert) {
+      await switchOn(OWNER, SHARED);
+      assert.deepEqual(slotsOf(await statusKeyApprovals(SHARED)), [
+        {
+          operation: 'shared',
+          slots: [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'no-share',
+              viewerIsKeyOwner: false,
+              keyOwner: null,
+              fix: 'share-key',
+            },
+          ],
+        },
+      ]);
+    });
+
+    test('sharing a key tells the realm’s direct writers, and the slot then waits on the share’s owner', async function (assert) {
+      await switchOn(OWNER, SHARED);
+      await shareOwnKey(WRITER);
+      let key = await addKey(OWNER, 'second');
+      let routeSent = await automationEventsDuring(async () => {
+        let shared = await request
+          .post('/_key-shares')
+          .set('Authorization', await secureSessionAuth(dbAdapter, OWNER))
+          .set('Origin', secureOriginURL.origin)
+          .set('Content-Type', 'application/json')
+          .send({
+            data: {
+              type: 'key-share',
+              attributes: {
+                realm: realmURL.href,
+                keyId: key.id,
+                label: 'Owner vendor',
+              },
+            },
+            meta: {
+              ticket: await keyWriteTicket(OWNER, 'share', { keyId: key.id }),
+            },
+          });
+        assert.strictEqual(shared.status, 201, shared.text);
+      });
+      assert.deepEqual(
+        routeSent.filter((id) => id === automationId(SHARED)),
+        [automationId(SHARED)],
+        'sharing a key through the route tells the realm’s direct writers once',
+      );
+      let [{ slots }] = slotsOf(await statusKeyApprovals(SHARED, OWNER));
+      assert.deepEqual(
+        [
+          slots[0].state,
+          slots[0].keyOwner,
+          slots[0].viewerIsKeyOwner,
+          slots[0].fix,
+          slots[0].actor,
+        ],
+        ['waiting', null, true, 'approve', undefined],
+        'with shares of two people, no one owner is named, and the viewer who owns one approves',
+      );
+    });
+
+    test('a share of a sign-in app is no share an automation can send', async function (assert) {
+      let share = await shareOwnKey(WRITER);
+      await dbAdapter.execute(
+        `INSERT INTO oauth_clients (key_id, client_id, grant_type, token_url, authorize_url, token_auth) VALUES ($1, 'sign-in', 'authorization_code', $2, $3, 'client_secret_post')`,
+        { bind: [share.keyId!, `${VENDOR}/token`, `${VENDOR}/authorize`] },
+      );
+      await switchOn(OWNER, SHARED);
+      let [{ slots }] = slotsOf(await statusKeyApprovals(SHARED, WRITER));
+      assert.deepEqual(
+        [slots[0].state, slots[0].fix],
+        ['no-share', 'share-key'],
+        'the app’s owner is offered no approval the approve page has nothing for',
+      );
+    });
+
+    test('a share whose key doesn’t fit the slot is no share the slot can use', async function (assert) {
+      let share = await shareOwnKey(WRITER);
+      // The share's key is good only at another API host than the one the
+      // operation calls, so the approve page offers the share for nothing.
+      await dbAdapter.execute(
+        `INSERT INTO oauth_clients (key_id, client_id, grant_type, token_url, token_auth, api_hosts) VALUES ($1, 'elsewhere', 'client_credentials', $2, 'client_secret_post', ARRAY['api.github.com'])`,
+        { bind: [share.keyId!, `${VENDOR}/token`] },
+      );
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      assert.deepEqual(
+        shown.operations.map(
+          ({ missing }: { missing: { canApprove: string }[] }) =>
+            missing.map(({ canApprove }) => canApprove),
+        ),
+        [['nobody-yet']],
+        'the switch-on screen finds nobody who can approve the slot',
+      );
+      let [{ slots }] = slotsOf(await statusKeyApprovals(SHARED, WRITER));
+      assert.deepEqual(
+        [slots[0].state, slots[0].fix],
+        ['no-share', 'share-key'],
+        'the section offers the share’s owner no approval the approve page can’t give',
+      );
+    });
+
+    test('resuming a suspended share tells the realm’s direct writers of an automation the suspension left active', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      let share = await approveSharedFor(SHARED, shown.version);
+      await reachesState(SHARED, 'active');
+      let suspended = await request
+        .post(`/_key-shares/${share.id}/suspend`)
+        .set('Authorization', auth(OWNER));
+      assert.strictEqual(suspended.status, 200, suspended.text);
+      let ticket = (
+        await mintKeyWriteTicket(dbAdapter, OWNER, {
+          action: 'resume',
+          keyId: null,
+          realmURL: null,
+          shareId: share.id,
+        })
+      ).ticket;
+      let sent = await automationEventsDuring(async () => {
+        let resumed = await request
+          .post(`/_key-shares/${share.id}/resume`)
+          .set('Authorization', auth(OWNER))
+          .set('Content-Type', 'application/json')
+          .send({ meta: { ticket } });
+        assert.strictEqual(resumed.status, 200, resumed.text);
+      });
+      assert.deepEqual(
+        sent.filter((id) => id === automationId(SHARED)),
+        [automationId(SHARED)],
+        'resuming the share tells the realm’s direct writers once',
+      );
+      let [{ slots }] = slotsOf(await statusKeyApprovals(SHARED));
+      assert.strictEqual(slots[0].state, 'approved');
+    });
+
+    test('replacing a key tells the direct writers of each realm whose bindings use the key', async function (assert) {
+      let shown = (await switchOn(OWNER, KEYED)).body.meta.keyApprovals;
+      let key = await addKey(OWNER);
+      let approved = await approveOperation(
+        OWNER,
+        'list',
+        { keyId: key.id },
+        { id: cardURL(KEYED), version: shown.version },
+      );
+      assert.strictEqual(approved.status, 201, approved.text);
+      let sent = await automationEventsDuring(async () => {
+        let replaced = await request
+          .patch(`/_user-keys/${key.id}`)
+          .set('Authorization', auth(OWNER))
+          .set('Content-Type', 'application/json')
+          .send({
+            data: {
+              type: 'user-key',
+              id: key.id,
+              attributes: { value: 'sk-replaced-routes-key' },
+            },
+            meta: {
+              ticket: await keyWriteTicket(OWNER, 'replace', { keyId: key.id }),
+            },
+          });
+        assert.strictEqual(replaced.status, 200, replaced.text);
+      });
+      assert.deepEqual(
+        sent.filter((id) => id === automationId(KEYED)),
+        [automationId(KEYED)],
+        'replacing the key tells the realm’s direct writers once',
+      );
+    });
+
+    test('a key’s owner who shares no realm grant with the viewer is not named (ADR 011)', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      await approveSharedFor(SHARED, shown.version);
+      // The share's owner leaves this realm, so the two share no realm at
+      // all.
+      await dbAdapter.execute(
+        `DELETE FROM realm_user_permissions WHERE username = $1 AND realm_url = $2`,
+        { bind: [WRITER, realm.url] },
+      );
+      let [{ slots }] = slotsOf(await statusKeyApprovals(SHARED, OWNER));
+      assert.deepEqual(
+        [slots[0].share, slots[0].viewerIsKeyOwner, slots[0].keyOwner],
+        ['Vendor automation-routes-writer', false, null],
+        'the viewer learns which share the slot sends, not whose key it holds',
+      );
+
+      // A share's owner is named as the realm's key-share listings name
+      // them: a grant naming both of them in another realm isn't enough.
+      await insertPermissions(
+        dbAdapter,
+        new URL('http://127.0.0.1:4444/automation-routes-elsewhere/'),
+        { [WRITER]: ['read'], [OWNER]: ['read'] },
+      );
+      [{ slots }] = slotsOf(await statusKeyApprovals(SHARED, OWNER));
+      assert.strictEqual(slots[0].keyOwner, null);
+      await insertPermissions(dbAdapter, realmURL, { [WRITER]: ['read'] });
+      [{ slots }] = slotsOf(await statusKeyApprovals(SHARED, OWNER));
+      assert.strictEqual(
+        slots[0].keyOwner,
+        WRITER,
+        'a row of the automation’s realm naming the share’s owner names them',
+      );
+    });
+
+    test('an approval that lands while another is still missing tells the realm’s direct writers', async function (assert) {
+      let shown = (await switchOn(OWNER, KEYED_AND_SHARED)).body.meta
+        .keyApprovals;
+      let key = await addKey(OWNER);
+      let sent = await automationEventsDuring(async () => {
+        let approved = await approveOperation(
+          OWNER,
+          'list',
+          { keyId: key.id },
+          { id: cardURL(KEYED_AND_SHARED), version: shown.version },
+        );
+        assert.strictEqual(approved.status, 201, approved.text);
+      });
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(KEYED_AND_SHARED)))?.state,
+        'waiting-for-key-approval',
+        'the shared operation still waits',
+      );
+      assert.deepEqual(
+        sent.filter((id) => id === automationId(KEYED_AND_SHARED)),
+        [automationId(KEYED_AND_SHARED)],
+        `one automation event names the automation: ${JSON.stringify(sent)}`,
+      );
+      assert.deepEqual(
+        slotsOf(await statusKeyApprovals(KEYED_AND_SHARED)).map(
+          ({ operation, slots }) => [operation, slots[0].state],
+        ),
+        [
+          ['list', 'approved'],
+          ['shared', 'no-share'],
+        ],
+      );
     });
   });
 
@@ -2751,6 +4664,425 @@ module(basename(import.meta.filename), function (hooks) {
         let response = await post(path, OWNER, { click: randomUUID() });
         assert.strictEqual(response.status, 409, `${path}: ${response.text}`);
       }
+    });
+  });
+
+  module('key approval notices', function (hooks) {
+    // Each recipient the notices told their key notices changed, in order.
+    let told: string[];
+
+    hooks.beforeEach(function () {
+      configureOutbound({ devAllowlist: ['127.0.0.1', 'localhost'] });
+      told = [];
+      setKeyApprovalNoticeSender(async (user, eventType) => {
+        if (eventType === KEY_NOTICES_UPDATED_EVENT_TYPE) {
+          told.push(user);
+        }
+      });
+    });
+    hooks.afterEach(async function () {
+      await keyApprovalNoticeSendsSettled();
+      setKeyApprovalNoticeSender(undefined);
+      resetOutbound();
+    });
+
+    // The user's key approval notices, as the app and the key page read them.
+    async function noticesOf(user: string) {
+      let response = await request
+        .get('/_key-approval-notices')
+        .set('Authorization', auth(user))
+        .set('Accept', 'application/vnd.api+json');
+      if (response.status !== 200) {
+        throw new Error(
+          `the notices answered ${response.status}: ${response.text}`,
+        );
+      }
+      return response.body as {
+        data: { id: string; attributes: Record<string, any> }[];
+        meta: { unread: number };
+      };
+    }
+
+    async function markRead(
+      user: string,
+      ids: string[],
+      authorization?: string,
+    ) {
+      return await request
+        .post('/_key-approval-notices/read')
+        .set(
+          'Authorization',
+          authorization ?? (await secureSessionAuth(dbAdapter, user)),
+        )
+        .set('Origin', secureOriginURL.origin)
+        .set('Content-Type', 'application/json')
+        .send({
+          data: ids.map((id) => ({ type: 'key-approval-notice', id })),
+        });
+    }
+
+    // Who was told, once every send so far has settled.
+    async function toldSoFar() {
+      await keyApprovalNoticeSendsSettled();
+      return [...new Set(told)].sort();
+    }
+
+    // Shares a key of `user`'s own into the realm through the route the
+    // secure window and the CLI use.
+    async function shareThroughRoute(user: string) {
+      let key = await addKey(user);
+      return await request
+        .post('/_key-shares')
+        .set('Authorization', await secureSessionAuth(dbAdapter, user))
+        .set('Origin', secureOriginURL.origin)
+        .set('Content-Type', 'application/json')
+        .send({
+          data: {
+            type: 'key-share',
+            attributes: {
+              realm: realmURL.href,
+              keyId: key.id,
+              label: 'Vendor via the route',
+            },
+          },
+          meta: {
+            ticket: await keyWriteTicket(user, 'share', { keyId: key.id }),
+          },
+        });
+    }
+
+    const SHARED_OPERATION = {
+      operation: 'shared',
+      targetType: INBOX,
+      destination: `${VENDOR}/echo/shared`,
+    };
+
+    test('switching on an automation that waits on another key owner records a notice for that owner, counted in the badge', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+
+      let { data, meta } = await noticesOf(WRITER);
+      assert.strictEqual(meta.unread, 1, 'the badge counts the notice');
+      assert.strictEqual(data.length, 1);
+      let [{ attributes }] = data;
+      assert.strictEqual(attributes.automation, cardURL(SHARED));
+      assert.strictEqual(attributes.realm, realm.url);
+      assert.strictEqual(
+        attributes.title,
+        'Test automation',
+        'the notice names the card by its indexed title',
+      );
+      assert.deepEqual(attributes.operations, [
+        { ...SHARED_OPERATION, ask: 'approve' },
+      ]);
+      assert.strictEqual(attributes.readAt, null);
+      assert.deepEqual(await toldSoFar(), [WRITER]);
+
+      let payer = await noticesOf(OWNER);
+      assert.deepEqual(payer.data, [], 'the payer gets no key-owner notice');
+      assert.strictEqual(payer.meta.unread, 0);
+    });
+
+    test('an automation whose only missing approval is the payer’s records no notice', async function (assert) {
+      await switchOn(OWNER, KEYED);
+      await reachesState(KEYED, 'waiting-for-key-approval');
+      for (let user of [OWNER, WRITER]) {
+        assert.deepEqual((await noticesOf(user)).data, [], user);
+      }
+      assert.deepEqual(await toldSoFar(), []);
+    });
+
+    test('the key page marks a notice read, and only a secure-origin session may', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      let [{ id }] = (await noticesOf(WRITER)).data;
+
+      let refused = await markRead(WRITER, [id], auth(WRITER));
+      assert.strictEqual(refused.status, 403, refused.text);
+      assert.strictEqual((await noticesOf(WRITER)).meta.unread, 1);
+
+      let marked = await markRead(WRITER, [id]);
+      assert.strictEqual(marked.status, 200, marked.text);
+      assert.deepEqual(marked.body.meta, { marked: 1, unread: 0 });
+      let { data, meta } = await noticesOf(WRITER);
+      assert.strictEqual(meta.unread, 0);
+      assert.strictEqual(data.length, 1, 'a read notice is still listed');
+      assert.strictEqual(typeof data[0].attributes.readAt, 'string');
+
+      let other = await markRead(OWNER, [id]);
+      assert.strictEqual(
+        other.body.meta.marked,
+        0,
+        'another user’s notice is passed over',
+      );
+    });
+
+    test('checking the automation again keeps one notice per owner, and its read mark', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      let [{ id }] = (await noticesOf(WRITER)).data;
+      await markRead(WRITER, [id]);
+      await toldSoFar();
+      told = [];
+
+      await realm.followAutomationKeyApprovals([automationId(SHARED)]);
+      await realm.followAutomationKeyApprovals([automationId(SHARED)]);
+
+      let { data, meta } = await noticesOf(WRITER);
+      assert.deepEqual(
+        data.map((notice) => notice.id),
+        [id],
+        'one notice per owner per automation',
+      );
+      assert.strictEqual(meta.unread, 0, 'the notice stays read');
+      assert.deepEqual(
+        await toldSoFar(),
+        [],
+        'an unchanged notice tells nobody',
+      );
+    });
+
+    test('an {{apiKey}} slot no share in the realm fills asks the realm’s direct writers to share a key', async function (assert) {
+      await switchOn(OWNER, SHARED);
+
+      let { data, meta } = await noticesOf(WRITER);
+      assert.strictEqual(meta.unread, 1);
+      assert.deepEqual(data[0].attributes.operations, [
+        { ...SHARED_OPERATION, ask: 'share-a-key' },
+      ]);
+      assert.deepEqual(
+        (await noticesOf(READER)).data,
+        [],
+        'a reader is not asked',
+      );
+      assert.deepEqual(
+        (await noticesOf(OWNER)).data,
+        [],
+        'the payer is not asked',
+      );
+      assert.deepEqual(await toldSoFar(), [WRITER]);
+    });
+
+    test('sharing a key into the realm turns the ask to share a key into an ask to approve', async function (assert) {
+      await switchOn(OWNER, SHARED);
+      let [before] = (await noticesOf(WRITER)).data;
+      await markRead(WRITER, [before.id]);
+      await toldSoFar();
+      told = [];
+
+      let shared = await shareThroughRoute(WRITER);
+      assert.strictEqual(shared.status, 201, shared.text);
+
+      let { data, meta } = await noticesOf(WRITER);
+      assert.deepEqual(data[0].attributes.operations, [
+        { ...SHARED_OPERATION, ask: 'approve' },
+      ]);
+      assert.strictEqual(
+        meta.unread,
+        1,
+        'a notice asking about something new is unread again',
+      );
+      assert.deepEqual(await toldSoFar(), [WRITER]);
+    });
+
+    test('resuming an automation into waiting for key approval records the notice again', async function (assert) {
+      await fund(OWNER);
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      let paused = await post(
+        AUTOMATION_PAUSE_PATH,
+        OWNER,
+        {},
+        { id: cardURL(SHARED) },
+      );
+      assert.strictEqual(paused.status, 200, paused.text);
+      assert.deepEqual((await noticesOf(WRITER)).data, []);
+      await toldSoFar();
+      told = [];
+
+      let resumed = await resume(OWNER, SHARED);
+      assert.strictEqual(resumed.status, 200, resumed.text);
+      assert.strictEqual(
+        resumed.body.data.attributes.state,
+        'waiting-for-key-approval',
+      );
+
+      let { data, meta } = await noticesOf(WRITER);
+      assert.deepEqual(
+        data.map(({ attributes }) => attributes.operations),
+        [[{ ...SHARED_OPERATION, ask: 'approve' }]],
+      );
+      assert.strictEqual(meta.unread, 1);
+      assert.deepEqual(await toldSoFar(), [WRITER]);
+    });
+
+    test('a key owner who no longer writes the realm stops seeing the notice', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      assert.strictEqual((await noticesOf(WRITER)).data.length, 1);
+
+      await dbAdapter.execute(
+        `DELETE FROM realm_user_permissions WHERE username = $1 AND realm_url = $2`,
+        { bind: [WRITER, realm.url] },
+      );
+
+      let { data, meta } = await noticesOf(WRITER);
+      assert.deepEqual(data, [], 'nothing of the realm is listed');
+      assert.strictEqual(meta.unread, 0, 'nor counted');
+    });
+
+    test('a suspended share asks its owner for nothing, since no approval lifts a suspension', async function (assert) {
+      let share = await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      let { version } = await keyApprovalsOf(SHARED);
+      let approved = await approveOperation(
+        WRITER,
+        'shared',
+        { shareId: share.id },
+        { id: cardURL(SHARED), version },
+      );
+      assert.strictEqual(approved.status, 201, approved.text);
+      await reachesState(SHARED, 'active');
+      let suspended = await request
+        .post(`/_key-shares/${share.id}/suspend`)
+        .set('Authorization', auth(OWNER));
+      assert.strictEqual(suspended.status, 200, suspended.text);
+      await waitForKeyApproval(dbAdapter, automationId(SHARED), {
+        payer: OWNER,
+      });
+
+      await realm.followAutomationKeyApprovals([automationId(SHARED)]);
+
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(SHARED)))?.state,
+        'waiting-for-key-approval',
+      );
+      assert.deepEqual((await noticesOf(WRITER)).data, []);
+    });
+
+    test('an edit that takes one of two operations off the card narrows the notice, which stays read', async function (assert) {
+      await switchOn(OWNER, SHARED_TWO);
+      let [before] = (await noticesOf(WRITER)).data;
+      assert.deepEqual(
+        before.attributes.operations.map(
+          (o: { operation: string }) => o.operation,
+        ),
+        ['shared', 'post'],
+      );
+      await markRead(WRITER, [before.id]);
+      await toldSoFar();
+      told = [];
+
+      let edited = sharedTwoFixture([{ type: INBOX, names: ['shared'] }]);
+      await realm.write(`${SHARED_TWO}.json`, edited[`${SHARED_TWO}.json`]);
+      // Settles once the realm has checked the automations the pass touched.
+      await realm.incrementalIndexing();
+
+      let { data, meta } = await noticesOf(WRITER);
+      assert.strictEqual(
+        (await getAutomation(dbAdapter, automationId(SHARED_TWO)))?.state,
+        'waiting-for-key-approval',
+        'the automation still waits',
+      );
+      assert.deepEqual(
+        data.map(({ id, attributes }) => [
+          id,
+          attributes.operations.map((o: { operation: string }) => o.operation),
+        ]),
+        [[before.id, ['shared']]],
+        'the same notice names only the remaining operation',
+      );
+      assert.strictEqual(meta.unread, 0, 'and keeps its read mark');
+      assert.deepEqual(await toldSoFar(), [WRITER]);
+    });
+
+    test('the key owner’s approval landing ends the notice', async function (assert) {
+      let share = await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      await toldSoFar();
+      told = [];
+      let { version } = await keyApprovalsOf(SHARED);
+
+      let approved = await approveOperation(
+        WRITER,
+        'shared',
+        { shareId: share.id },
+        { id: cardURL(SHARED), version },
+      );
+      assert.strictEqual(approved.status, 201, approved.text);
+      await reachesState(SHARED, 'active');
+
+      let { data, meta } = await noticesOf(WRITER);
+      assert.deepEqual(data, []);
+      assert.strictEqual(meta.unread, 0);
+      assert.deepEqual(await toldSoFar(), [WRITER]);
+    });
+
+    test('removing the automation ends the notice', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      await toldSoFar();
+      told = [];
+
+      let removed = await post(
+        AUTOMATION_REMOVE_PATH,
+        OWNER,
+        {},
+        { id: cardURL(SHARED) },
+      );
+      assert.strictEqual(removed.status, 200, removed.text);
+
+      assert.deepEqual((await noticesOf(WRITER)).data, []);
+      let [{ n }] = await dbAdapter.execute(
+        `SELECT COUNT(*)::int AS n FROM automation_key_approval_notices WHERE automation_id = $1`,
+        { bind: [automationId(SHARED)] },
+      );
+      assert.strictEqual(n, 0, 'the row went with the automation');
+      assert.deepEqual(await toldSoFar(), [WRITER]);
+    });
+
+    test('pausing the automation ends the notice', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      await toldSoFar();
+      told = [];
+
+      let paused = await post(
+        AUTOMATION_PAUSE_PATH,
+        OWNER,
+        {},
+        { id: cardURL(SHARED) },
+      );
+      assert.strictEqual(paused.status, 200, paused.text);
+
+      assert.deepEqual((await noticesOf(WRITER)).data, []);
+      assert.deepEqual(await toldSoFar(), [WRITER]);
+    });
+
+    test('an edit that takes the operation off the card ends the notice', async function (assert) {
+      await shareOwnKey(WRITER);
+      await switchOn(OWNER, SHARED);
+      await toldSoFar();
+      told = [];
+
+      let edited = automationFixture({
+        operations: [],
+        path: SHARED,
+        triggers: [
+          {
+            kind: 'cron',
+            label: 'daily',
+            expression: '0 9 * * *',
+            timeZone: 'UTC',
+          },
+        ],
+      });
+      await realm.write(`${SHARED}.json`, edited[`${SHARED}.json`]);
+      await realm.indexing();
+      await reachesState(SHARED, 'active');
+
+      assert.deepEqual((await noticesOf(WRITER)).data, []);
+      assert.deepEqual(await toldSoFar(), [WRITER]);
     });
   });
 });

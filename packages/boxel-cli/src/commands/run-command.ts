@@ -5,6 +5,7 @@ import {
 } from '../lib/profile-manager.ts';
 import { FG_GREEN, FG_RED, FG_CYAN, DIM, RESET } from '../lib/colors.ts';
 import { cliLog } from '../lib/cli-log.ts';
+import { describeInsufficientScope } from '../lib/oauth-refusals.ts';
 import { resolveRealmIdentifier } from '../lib/resolve-realm-identifier.ts';
 import { describeFetchError } from '../lib/describe-fetch-error.ts';
 
@@ -79,6 +80,13 @@ export async function runCommand(
   }
 
   if (!response.ok) {
+    let insufficientScope = describeInsufficientScope(
+      response,
+      'Running a command',
+    );
+    if (insufficientScope) {
+      return { status: 'error', error: insufficientScope };
+    }
     let text = await response.text().catch(() => '(no body)');
     return {
       status: 'error',

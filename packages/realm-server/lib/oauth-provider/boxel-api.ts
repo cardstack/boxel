@@ -16,12 +16,18 @@ import {
   realmRouteScopes,
   type RealmOAuthResource,
 } from '@cardstack/runtime-common/oauth-route-admission';
-import { resolveOAuthAccessToken, type OAuthCaller } from './lookup.ts';
+import {
+  resolveOAuthAccessToken,
+  resolveOAuthGrant,
+  type OAuthCaller,
+} from './lookup.ts';
 import {
   boxelApiResource,
   oauthIssuer,
   type OAuthResource,
 } from './registry.ts';
+import { clientIdForLogs } from './client-metadata-document.ts';
+import { logCallerRefused } from './events.ts';
 import {
   bearerChallenge,
   bearerToken,
@@ -130,13 +136,21 @@ export function admitOAuthCaller(
   });
   if (!admitted.admitted) {
     if (admitted.scopes.length === 0) {
-      log.info(
+      logCallerRefused(
+        caller,
+        clientIdForLogs(caller.clientId),
+        'route-not-mapped',
+        'Boxel API',
         `token refused: route not mapped, Boxel API, client ${caller.clientId}`,
       );
       refuseOAuthToken(ctxt, api);
       return false;
     }
-    log.info(
+    logCallerRefused(
+      caller,
+      clientIdForLogs(caller.clientId),
+      'insufficient-scope',
+      'Boxel API',
       `token refused: insufficient scope, Boxel API, client ${caller.clientId}`,
     );
     ctxt.status = 403;
@@ -147,7 +161,13 @@ export function admitOAuthCaller(
         scope: admitted.scopes,
       }),
     );
-    ctxt.body = { error: 'insufficient_scope' };
+    // The body names the scope too, so a caller that only sees the body,
+    // such as a command whose tab called a route that spends AI credits, can
+    // tell the user which scope to sign in again with.
+    ctxt.body = {
+      error: 'insufficient_scope',
+      scope: admitted.scopes.join(' '),
+    };
     return false;
   }
   withoutAuthorization(ctxt.req);
@@ -164,5 +184,15 @@ export function boxelApiForRealms(api: BoxelApi): RealmOAuthResource {
     challenge: (options) => bearerChallenge(api.issuer, api.resource, options),
     resolve: (token) =>
       resolveOAuthAccessToken(api.dbAdapter, token, api.resource.id),
+    refused: (caller, reason) =>
+      logCallerRefused(
+        caller,
+        clientIdForLogs(caller.clientId),
+        reason,
+        'Boxel API',
+        `token refused: ${reason.replaceAll('-', ' ')}, Boxel API realm route, client ${caller.clientId}`,
+      ),
+    resolveGrant: (tabToken) =>
+      resolveOAuthGrant(api.dbAdapter, tabToken, api.resource.id),
   };
 }

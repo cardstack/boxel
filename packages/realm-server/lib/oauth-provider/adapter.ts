@@ -3,7 +3,7 @@
 // stores it. Clients registered dynamically and grants have tables of their
 // own. A kind with no table yet is refused, never kept in memory, which
 // would lose it on restart and differ between the realm server's processes.
-// Short-lived objects (interactions, sessions and authorization codes) share
+// Short-lived objects (interactions, sessions, authorization and device codes) share
 // `oauth_provider_objects` (`objects.ts`); access and refresh tokens are in
 // `oauth_provider_tokens` (`tokens.ts`).
 
@@ -18,12 +18,15 @@ import {
 import {
   asRecord,
   AuthorizationCodeAdapter,
+  DeviceCodeAdapter,
   InteractionAdapter,
   OAuthProviderAdapter,
   SessionAdapter,
 } from './objects.ts';
+import { logOAuthEvent, networkOf, pseudonym } from './events.ts';
 import { grantEndReasonOnRoute, TokenAdapter } from './tokens.ts';
 import { isDynamicClientId } from './dynamic-client-id.ts';
+import { DEVICE_CODE_GRANT_TYPE } from './pre-registered-clients.ts';
 
 export class OAuthProviderStorageError extends Error {
   name = 'OAuthProviderStorageError';
@@ -51,6 +54,8 @@ export function oauthProviderAdapter(
         return new SessionAdapter(dbAdapter);
       case 'AuthorizationCode':
         return new AuthorizationCodeAdapter(dbAdapter);
+      case 'DeviceCode':
+        return new DeviceCodeAdapter(dbAdapter);
       case 'AccessToken':
       case 'RefreshToken':
         return new TokenAdapter(dbAdapter, name);
@@ -191,6 +196,27 @@ class GrantAdapter extends OAuthProviderAdapter {
         `the OAuth provider ends a grant only on a reuse or a client's revocation`,
       );
     }
-    await endGrant(this.#dbAdapter, id, reason);
+    let ended = await endGrant(this.#dbAdapter, id, reason);
+    // The library found a spent code, or a used refresh token, before
+    // Boxel's own checks did: the same reuse they record.
+    if (ended && reason === 'reuse') {
+      let grantType = Provider.ctx?.oidc?.params?.grant_type;
+      let what =
+        grantType === 'refresh_token'
+          ? ('refresh token' as const)
+          : grantType === DEVICE_CODE_GRANT_TYPE
+            ? ('device code' as const)
+            : ('authorization code' as const);
+      logOAuthEvent(
+        'info',
+        {
+          event: 'reuse',
+          what,
+          grant: pseudonym(id),
+          network: Provider.ctx ? networkOf(Provider.ctx) : undefined,
+        },
+        `${what} reused`,
+      );
+    }
   }
 }

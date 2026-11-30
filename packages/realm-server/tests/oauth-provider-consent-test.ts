@@ -8,6 +8,7 @@ import type { QueuePublisher, QueueRunner } from '@cardstack/runtime-common';
 import {
   closeServer,
   ensureMatrixAdminUser,
+  insertUser,
   matrixRegistrationSecret,
   matrixURL,
   realmSecretSeed,
@@ -46,7 +47,10 @@ import {
   type AuthorizationErrorRecord,
   type ConsentDecisionRecord,
 } from '../lib/oauth-provider/objects.ts';
+import { pseudonym } from '../lib/oauth-provider/events.ts';
 import { buildRegistry } from '../lib/oauth-provider/registry.ts';
+import { logLinesDuring } from './helpers/log-capture.ts';
+import { oauthEvents } from './helpers/oauth-provider-events.ts';
 import { BOXEL_CLI_CLIENT_ID } from '../lib/oauth-provider/pre-registered-clients.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 
@@ -543,6 +547,53 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  module('after the secure session changes user', function () {
+    test('the next flow in the same browser shows consent for the new user, and gets their code', async function (assert) {
+      let accounts = await Promise.all(
+        ['first', 'second'].map(async (which) => {
+          let email = `${which}-${randomBytes(4).toString('hex')}@example.test`;
+          let matrixId = await matrixAccount({ email });
+          let { id } = await insertUser(db, matrixId, `cus_${matrixId}`, null);
+          return {
+            email,
+            id,
+            session: await secureSessionAuth(db, matrixId),
+          };
+        }),
+      );
+      let clientId = await register();
+      let browser = supertest.agent(server!);
+
+      for (let { email, session } of accounts) {
+        let uid = await startOAuthFlow(browser, clientId);
+        let shown = await details(uid, { authorization: session });
+        assert.strictEqual(shown.status, 200, shown.text);
+        assert.deepEqual(
+          shown.body.account,
+          { email },
+          `consent names the signed-in user: ${email}`,
+        );
+        let decided = await decide(uid, ALLOW, { authorization: session });
+        assert.strictEqual(decided.status, 201, decided.text);
+        let landed = await landOAuthFlow(browser, uid, decided.body.ticket);
+        assert.ok(landed.searchParams.get('code'), `a code: ${email}`);
+        assert.notOk(
+          landed.href.includes('end_session'),
+          "never the library's logout confirmation",
+        );
+      }
+      let codes = (await db.execute(
+        `SELECT payload->>'accountId' AS account FROM oauth_provider_objects
+           WHERE kind = 'AuthorizationCode' ORDER BY created_at`,
+      )) as { account: string }[];
+      assert.deepEqual(
+        codes.map(({ account }) => account),
+        accounts.map(({ id }) => id),
+        "the second code is the new user's, never the first's",
+      );
+    });
+  });
+
   module('decision', function () {
     test('Allow records the decision with the user and answers a ticket', async function (assert) {
       let user = await matrixAccount();
@@ -588,6 +639,44 @@ module(basename(import.meta.filename), function (hooks) {
       let decision = await findConsentDecision(db, uid);
       assert.false(decision!.allowed);
       assert.false(decision!.renew);
+    });
+
+    test('a decision is an event naming its client and user by pseudonym', async function (assert) {
+      let user = await matrixAccount();
+      // A user who consents has an account row, which names them in events.
+      let [{ id }] = (await db.execute(
+        `INSERT INTO users (matrix_user_id) VALUES ($1) RETURNING id`,
+        { bind: [user] },
+      )) as { id: string }[];
+      let clientId = await register();
+      let uid = await startFlow(clientId);
+      let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
+        let response = await decide(
+          uid,
+          { decision: 'deny', renew: false },
+          { authorization: await secureSessionAuth(db, user) },
+        );
+        assert.strictEqual(response.status, 201, response.text);
+      });
+      let [decided] = oauthEvents(lines).filter(
+        ({ event }) => event === 'consent',
+      );
+      assert.deepEqual(
+        {
+          outcome: decided?.outcome,
+          client: decided?.client,
+          user: decided?.user,
+          renew: decided?.renew,
+        },
+        {
+          outcome: 'denied',
+          client: clientId,
+          user: pseudonym(id),
+          renew: false,
+        },
+      );
+      let logged = lines.map(({ message }) => message).join('\n');
+      assert.false(logged.includes(user), 'no Matrix ID is logged');
     });
 
     test('a flow is decided once', async function (assert) {

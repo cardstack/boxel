@@ -33,6 +33,7 @@ import {
   type RealmIdentifier,
 } from '@cardstack/runtime-common';
 
+import { automationNoticeCount } from '@cardstack/host/components/operator-mode/dashboard/automation-notice-count';
 import ENV from '@cardstack/host/config/environment';
 import {
   realmURLDisplayText,
@@ -62,7 +63,10 @@ export const WORKSPACE_TILE_TARGET = '[data-workspace-tile] [data-nav-index]';
 // they return belong to that one item, and keeps only its markup.
 //
 // The component's element goes in `captureTile`, the options menu's trigger in
-// `captureMenuTrigger`, and `returnFocusTarget` to each modal.
+// `captureMenuTrigger`, and `returnFocusTarget` to each modal. Every list of
+// these workspaces is marked `data-workspace-list`, since each sits in a list
+// item of its own; the parent element stands in only for a workspace rendered
+// outside any list.
 export class WorkspaceActions {
   @service declare private workspaceDuplication: WorkspaceDuplicationService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -87,6 +91,13 @@ export class WorkspaceActions {
   @tracked reindexError: string | undefined;
 
   #getRealmIdentifier: () => RealmIdentifier;
+
+  // The count of the workspace's automation notices under Realm Settings,
+  // made once, so the menu doesn't remount it on every read of its items.
+  @cached
+  private get automationNoticeCount() {
+    return automationNoticeCount(this.realmIdentifier);
+  }
 
   // Destroyed with `parent`, which cancels its tasks.
   constructor(parent: object, getRealmIdentifier: () => RealmIdentifier) {
@@ -150,7 +161,9 @@ export class WorkspaceActions {
   }
 
   private rememberFocusContext() {
-    let list = this.tileElement?.parentElement;
+    let list =
+      this.tileElement?.closest<HTMLElement>('[data-workspace-list]') ??
+      this.tileElement?.parentElement;
     if (!list) {
       this.focusContext = undefined;
       return;
@@ -269,6 +282,7 @@ export class WorkspaceActions {
         label: 'Realm Settings',
         icon: FileSettingsIcon,
         action: this.openRealmConfig,
+        subtextComponent: this.automationNoticeCount,
       }),
     );
     if (this.canPublish) {
