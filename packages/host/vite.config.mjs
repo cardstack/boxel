@@ -245,6 +245,33 @@ function quietOptimizedDepSourcemapWarnings() {
   };
 }
 
+// The dev server sends every file with `Cache-Control: no-cache`, so on each
+// reload the browser asks for each font again before it can use it. A font is
+// requested only once the stylesheets have loaded and the text is laid out,
+// so the page paints in a fallback font first and then swaps (font-display:
+// swap). A build serves fonts with a long cache, and a reload uses them
+// straight from the cache. Let the browser cache fonts in dev for a day, so a
+// reload paints in the right font as it does on a built host. Font files
+// rarely change, and a hard reload fetches them again.
+const fontFileRE = /\.(?:woff2?|ttf|otf)$/;
+
+function cacheFontsInDev() {
+  return {
+    name: 'boxel-cache-fonts-in-dev',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (fontFileRE.test((req.url ?? '').split('?')[0])) {
+          // Vite's static file server keeps a Cache-Control header that is
+          // already set on the response.
+          res.setHeader('Cache-Control', 'max-age=86400');
+        }
+        next();
+      });
+    },
+  };
+}
+
 // A build extracts the stylesheets app/app.ts imports and links them in
 // index.html, so they apply from the first paint. The dev server adds them
 // from script only when the app starts, and until then the page has none of
@@ -417,6 +444,7 @@ export default defineConfig(({ mode }) => ({
     ember(),
     quietOptimizedDepSourcemapWarnings(),
     linkAppStylesheetsInDev(),
+    cacheFontsInDev(),
     // extra plugins here
     babel({
       babelHelpers: 'runtime',
