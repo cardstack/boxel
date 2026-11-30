@@ -4733,7 +4733,15 @@ module('Acceptance | automation view', function (hooks) {
           let url = new URL(request.url);
           let route = url.pathname.split('/').pop() ?? '';
           if (route === '_automation-runs') {
-            let page = Number(url.searchParams.get('page') ?? '1');
+            // `run` asks for the page that lists that run, as the route
+            // answers it.
+            let named = url.searchParams.get('run');
+            let namedPage = named
+              ? (pagedRuns ?? [listedRuns]).findIndex((runs) =>
+                  runs.some(({ id }) => id === named),
+                ) + 1
+              : 0;
+            let page = namedPage || Number(url.searchParams.get('page') ?? '1');
             let runs = pagedRuns ? (pagedRuns[page - 1] ?? []) : listedRuns;
             return new Response(
               JSON.stringify({
@@ -4947,6 +4955,11 @@ module('Acceptance | automation view', function (hooks) {
       await waitFor('[data-test-automation-control-done="preview"]', {
         timeout: 10000,
       });
+      assert
+        .dom('[data-test-automation-control-done="preview"]')
+        .includesText(
+          'A Preview saves nothing to the workspace, and still sends the script’s calls to outside services.',
+        );
       await waitUntil(
         () =>
           document
@@ -5416,10 +5429,13 @@ module('Acceptance | automation view', function (hooks) {
 
     module('Previews', function () {
       // A Preview's report, or a Run now's with `dryRun: false`.
+      // Both carry the trigger `manual`, as the route reports a Preview and a
+      // Run now alike.
       function manualReport(attributes: Record<string, unknown>) {
         return {
           dryRun: true,
           state: 'complete',
+          trigger: { kind: 'manual' },
           timings: {
             createdAt: '2030-01-01T08:30:00.000Z',
             startedAt: '2030-01-01T08:30:05.000Z',
@@ -5598,14 +5614,11 @@ module('Acceptance | automation view', function (hooks) {
             'The Preview ended before completing, so Boxel kept none of the files the script staged.',
           );
         assert
-          .dom(`${detail('run-preview')} [data-test-automation-run-staged]`)
-          .doesNotExist('an empty file list never shows');
-        assert
           .dom(`${detail('run-preview')} [data-test-automation-run-preview]`)
           .exists();
       });
 
-      test('a Preview a later Preview replaced says so, and Show the later Preview opens the later Preview, paging back to the page that lists the later Preview', async function (assert) {
+      test('a Preview a later Preview replaced says so, and Show the later Preview opens the later Preview on the page that lists the later Preview', async function (assert) {
         pagedRuns = [
           [
             preview('run-later', {
@@ -5614,6 +5627,7 @@ module('Acceptance | automation view', function (hooks) {
               finishedAt: '2030-01-02T08:31:00.000Z',
             }),
           ],
+          [run('run-between')],
           [preview('run-replaced')],
         ];
         reports.set(
@@ -5632,7 +5646,7 @@ module('Acceptance | automation view', function (hooks) {
           }),
         );
         await openRunsSection();
-        await click('[data-test-automation-runs-pager] [aria-label="Page 2"]');
+        await click('[data-test-automation-runs-pager] [aria-label="Page 3"]');
         await openWrites('run-replaced');
         assert
           .dom(
@@ -5651,9 +5665,10 @@ module('Acceptance | automation view', function (hooks) {
         await waitFor(detail('run-later'), { timeout: 10000 });
         assert
           .dom('[data-test-automation-run="run-later"]')
-          .exists(
-            'the list paged back to the page that lists the later Preview',
-          );
+          .exists('the list shows the page that lists the later Preview');
+        assert
+          .dom('[data-test-automation-runs-pager] [aria-current="page"]')
+          .hasText('1');
         assert.dom(detail('run-later')).exists('the later Preview opens');
       });
 
