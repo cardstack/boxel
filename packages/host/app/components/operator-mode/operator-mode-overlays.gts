@@ -57,7 +57,6 @@ import { detectStackItemTypeForTarget } from '../../lib/stack-item';
 
 import Overlays from './overlays';
 
-import type NetworkService from '../../services/network';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type StoreService from '../../services/store';
 import type WorkspacePinsService from '../../services/workspace-pins';
@@ -80,7 +79,6 @@ function shouldRenderCompact(width: number, height: number): boolean {
 
 export default class OperatorModeOverlays extends Overlays {
   overlayClassName = 'actions-overlay';
-  @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
   @service declare private workspacePins: WorkspacePinsService;
