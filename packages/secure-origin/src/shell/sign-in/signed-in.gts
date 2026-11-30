@@ -5,7 +5,10 @@
 // for the user to confirm it. A page that named the account it needs is
 // handed a sign-in only by that account: signed in as another, the window
 // says so and hands nothing over, and Cancel goes back to that page with no
-// login token. Otherwise the window says it is signed in, and
+// login token. When a site started this tab's sign-in to connect its visitor,
+// the window asks for a connect session for the site's page and goes back to
+// it with that; a site the realm server won't connect ends here, never going
+// back. Otherwise the window says it is signed in, and
 // offers a link to the key page: the app asks the realm server whether the
 // window has a session, rather than hearing it from the window.
 import { on } from '@ember/modifier';
@@ -22,6 +25,13 @@ import {
   pendingReturnUser,
   withoutHandOff,
 } from '../../security/app-handoff.js';
+import {
+  connectedURL,
+  forgetConnect,
+  isConnectRefusal,
+  mintConnectSession,
+  pendingConnect,
+} from '../../security/connect.js';
 import {
   loginToken,
   readConfig,
@@ -40,6 +50,8 @@ type State =
   | { name: 'signed-in' }
   | { name: 'confirming'; target: string; origin: string }
   | { name: 'handing-off' }
+  | { name: 'connecting' }
+  | { name: 'connect-refused' }
   | { name: 'wrong-account'; signedInAs: string; wanted: string }
   | { name: 'failed'; error: string };
 
@@ -95,6 +107,17 @@ export default class SignedIn extends Component {
       <AuthContainer>
         <BusyMessage @title='Signing you in…' data-test-secure-handing-off />
       </AuthContainer>
+    {{else if this.connecting}}
+      <AuthContainer>
+        <BusyMessage @title='Connecting you…' data-test-secure-connecting />
+      </AuthContainer>
+    {{else if this.connectRefused}}
+      <MessagePage @heading='This site can’t connect' @focus={{true}}>
+        <p class='info' data-test-secure-connect-refused>
+          The site that sent you here isn’t set up to let visitors connect their
+          Boxel account. Nothing was shared with it. You can close this window.
+        </p>
+      </MessagePage>
     {{else if this.failure}}
       <MessagePage @heading='That didn’t work'>
         <div class='error' role='alert' data-test-secure-error>
@@ -105,7 +128,7 @@ export default class SignedIn extends Component {
             type='button'
             @variant='secondary'
             data-test-secure-handoff-retry
-            {{on 'click' this.handOff}}
+            {{on 'click' this.retry}}
           >Try again</AuthButton>
         </div>
       </MessagePage>
@@ -161,12 +184,17 @@ export default class SignedIn extends Component {
   private signInPage = pageURL('sign-in');
   private target = pendingReturn(appOrigins(this.config));
   private wanted = this.target ? pendingReturnUser() : undefined;
+  private connect = pendingConnect();
   private page = trackedObject<{ state: State }>({
     state: { name: 'signed-in' },
   });
 
   constructor(owner: Owner, args: object) {
     super(owner, args);
+    if (this.connect) {
+      this.connectSite();
+      return;
+    }
     if (!this.target) {
       return;
     }
@@ -214,11 +242,21 @@ export default class SignedIn extends Component {
     return true;
   }
 
+  private get connecting() {
+    return this.page.state.name === 'connecting';
+  }
+
+  private get connectRefused() {
+    return this.page.state.name === 'connect-refused';
+  }
+
   private get failure() {
     return this.page.state.name === 'failed' ? this.page.state : undefined;
   }
 
   private confirm = () => this.handOff();
+
+  private retry = () => (this.connect ? this.connectSite() : this.handOff());
 
   // Declining a loopback hand-off leaves the user signed in here, handing
   // nothing over.
@@ -268,5 +306,34 @@ export default class SignedIn extends Component {
     // Replaced, not pushed: Back from the app mustn't land on this page, nor
     // on the app's address with the spent token in it.
     navigation.replace(handOffURL(target, minted.loginToken, minted.deviceId));
+  };
+
+  private connectSite = async () => {
+    let connect = this.connect;
+    if (!connect || !storedSession()) {
+      this.page.state = { name: 'signed-in' };
+      return;
+    }
+    this.page.state = { name: 'connecting' };
+    let minted;
+    try {
+      minted = await mintConnectSession(this.config, connect.page);
+    } catch (e: any) {
+      if (e.code === 'signed-out') {
+        // Signed in again, the connect this tab is waiting on follows.
+        navigation.replace(pageURL('sign-in'));
+        return;
+      }
+      if (isConnectRefusal(e)) {
+        forgetConnect();
+        this.page.state = { name: 'connect-refused' };
+        return;
+      }
+      this.page.state = { name: 'failed', error: asSentence(e.message) };
+      return;
+    }
+    forgetConnect();
+    // Replaced, not pushed: Back from the site mustn't land on this page.
+    navigation.replace(connectedURL(connect.page, minted.token, connect.nonce));
   };
 }

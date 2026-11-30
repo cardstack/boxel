@@ -1,6 +1,7 @@
 // The `sign-in` page: the window's own session. Signed in, the window says so,
-// or hands the sign-in over to the app page that sent the user here (the
-// `return` in the address's fragment); otherwise it shows the sign-in form.
+// hands the sign-in over to the app page that sent the user here (the
+// `return` in the address's fragment), or connects the site page that did
+// (`connect`, see `security/connect.js`); otherwise it shows the sign-in form.
 // A page that names the account it needs (`user`, beside `return`) gets that
 // account's form, filled in, when the window is signed in as another.
 import type Owner from '@ember/owner';
@@ -23,6 +24,7 @@ import {
   rememberReturn,
   withoutHandOff,
 } from '../../security/app-handoff.js';
+import { rememberConnect } from '../../security/connect.js';
 import AuthContainer from '../../components/auth-container.gts';
 import { navigation } from '../navigation.js';
 
@@ -99,6 +101,9 @@ export default class SignInPage extends Component {
 
   constructor(owner: Owner, args: object) {
     super(owner, args);
+    // Before `rememberReturn` takes a `return` out of the address: a new
+    // `return` forgets a connect kept before.
+    rememberConnect();
     rememberReturn(appOrigins(this.config));
     // The window has no sign-out control; this ends its session from the
     // browser's console. Signed out here, the window shows its sign-in again.
