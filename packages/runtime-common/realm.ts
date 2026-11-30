@@ -663,6 +663,7 @@ import { DirectoryViewRefresher } from './directory-view-refresher.ts';
 import { fetcher } from './fetcher.ts';
 import { RealmIndexQueryEngine } from './realm-index-query-engine.ts';
 import { latticeEnabled } from './lattice/flag.ts';
+import type { LiveQueryRefusal } from './lattice/live-queries.ts';
 import { RuleRegistry } from './lattice/registry.ts';
 import type { LoweredRealmRules } from './lattice/rules.ts';
 import { Lattice, WRITE_EVENTS_HEADER, WriteCapture } from './lattice/write.ts';
@@ -21183,16 +21184,28 @@ export class Realm {
     // One user's tabs are told apart by the holder they name; two users
     // never renew each other's leases.
     let holder = `${requestContext.authenticatedUser ?? ''}\n${body.holder}`;
+    let held: { hash: string; leaseMs: number } | LiveQueryRefusal;
     if (typeof body.hash === 'string') {
-      return answer(await this.lattice.renewQuery(body.hash, holder));
-    }
-    if (body.query === null || typeof body.query !== 'object') {
+      held = await this.lattice.renewQuery(body.hash, holder);
+    } else if (body.query !== null && typeof body.query === 'object') {
+      held = await this.lattice.holdQuery(body.query as Query, holder);
+    } else {
       return badRequest({
         message: 'a live query is given as `query` or renewed by `hash`',
         requestContext,
       });
     }
-    return answer(await this.lattice.holdQuery(body.query as Query, holder));
+    if ('refused' in held) {
+      return answer(held);
+    }
+    // The page the query's watch keeps, which the holder shows in place of
+    // a search of its own. Absent before the query's first refresh.
+    let kept = await this.lattice.keptPage(held.hash);
+    return answer({
+      hash: held.hash,
+      leaseMs: held.leaseMs,
+      ...(kept ? { page: kept.page, generation: kept.generation } : {}),
+    });
   }
 
   private async lint(

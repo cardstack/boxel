@@ -723,3 +723,26 @@ export async function isRecorded(run: Run, ownerUrl: string): Promise<boolean> {
   ] as Expression);
   return rows.length > 0;
 }
+
+// The page a stand-in record's watch keeps, with the realm generation it was
+// read at, or undefined before its first refresh.
+export async function keptPage(
+  run: Run,
+  ownerUrl: string,
+): Promise<{ page: StoredPage; generation: number } | undefined> {
+  let rows = await run([
+    `SELECT value, computed_generation FROM lattice_watches
+      WHERE computed_generation IS NOT NULL AND owner_url =`,
+    param(ownerUrl),
+    `AND field =`,
+    param(PAGE_FIELD),
+  ] as Expression);
+  let row = rows[0];
+  if (!row || !row.value) {
+    return undefined;
+  }
+  return {
+    page: row.value as StoredPage,
+    generation: Number(row.computed_generation),
+  };
+}

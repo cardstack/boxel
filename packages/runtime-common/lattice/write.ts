@@ -59,12 +59,12 @@ import {
   heldShapes,
   isLiveQueryRefusal,
   isRecorded,
+  keptPage,
   LIVE_QUERY_LEASE_MS,
   renewHolder,
   isStandIn,
   lowerLiveQuery,
   recordLiveQuery,
-  PAGE_FIELD,
   standInUrl,
   type HeldShape,
   type LiveQueryRefusal,
@@ -736,15 +736,18 @@ export class Lattice {
   // The page a held query's watch keeps, or undefined when no tab holds it
   // or its first refresh has not run.
   async storedPage(hash: string): Promise<StoredPage | undefined> {
+    return (await this.keptPage(hash))?.page;
+  }
+
+  // The same, with the realm generation the page was read at, which a
+  // holder orders pages by.
+  async keptPage(
+    hash: string,
+  ): Promise<{ page: StoredPage; generation: number } | undefined> {
     let run = this.#host.run;
-    if (!run) {
-      return undefined;
-    }
-    let url = standInUrl(this.#host.realmURL, hash);
-    let page = (await valuesFor(run, this.#host.realmURL, [url])).get(url)?.[
-      PAGE_FIELD
-    ];
-    return (page as StoredPage | undefined) ?? undefined;
+    return run
+      ? await keptPage(run, standInUrl(this.#host.realmURL, hash))
+      : undefined;
   }
 
   // Gives every indexed owner its watches and runs what is due at once. A
