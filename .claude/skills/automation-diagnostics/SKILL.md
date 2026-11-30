@@ -11,15 +11,18 @@ description: >-
   boundary a run crosses: enqueued, claimed, admitted, script, commit,
   finished, index-pass, charged, and the prerender server's run `capacity`),
   the ids every line of a run carries (automation, run, job, attempt), and
-  queue wait and prerender capacity for automation runs, and the five
-  scheduler alerts (tick stopped, runs made up by reconcile, pricing check
-  failed in the realm server or worker, pricing check failed in the prerender
-  server, runs waiting for a worker): what each means and the first steps for
-  it. Use when an operator
+  queue wait and prerender capacity for automation runs, the Automations
+  dashboard's Batched AI panels (Open Batched AI, completion time against
+  deadline, fallbacks to the normal price, Unsettled Batched AI), and the six
+  alerts (tick stopped, runs made up by reconcile, pricing check failed in
+  the realm server or worker, pricing check failed in the prerender server,
+  runs waiting for a worker, Batched AI unsettled 24 hours after submission):
+  what each means and the first steps for it. Use when an operator
   or a person asks why an automation didn't run, ran twice, ran late, failed,
   was slow, paused itself or charged what it did, or when automation runs'
-  queue wait or prerender capacity is in question, or when one of those
-  alerts fires.
+  queue wait or prerender capacity is in question, when a batch of AI
+  requests ran late, fell back to the normal price or stays unsettled, or when
+  one of those alerts fires.
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
@@ -361,7 +364,7 @@ _Prerender run capacity_, which reads Loki.
 | Question                                                             | Where on the dashboard                                                                                                                                                                                                                                                                                                                                            |
 | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Is the automation on, paused or waiting for credits? (step 1)        | _Now_: Active automations, Paused, Waiting for credits; the _Automations_ table shows each automation's state, pause reason, next run and last result                                                                                                                                                                                                             |
-| Did the automation's runs happen, and how did each run end? (step 3) | _Runs by state_ (by each run's current state); the _Runs_ table, one row per run with the run id                                                                                                                                                                                                                                                                  |
+| Did the automation's runs happen, and how did each run end? (step 3) | _Runs by state_ (by each run's current state, with `waiting` for a run that waits on a batch of AI requests); the _Runs_ table, one row per run with the run id                                                                                                                                                                                                   |
 | Why did runs fail? (step 3)                                          | _Errors by reason_ (`error_reason`); the _Runs_ table's error reason and error message                                                                                                                                                                                                                                                                            |
 | Did a slot start nothing because a run still waited to start?        | _Skipped slots_ (stat and panel, by trigger): the tick's `trigger` log lines with `skipped`                                                                                                                                                                                                                                                                       |
 | Does the tick run late? (step 2)                                     | _Queue wait and schedule lag_: schedule lag p95 measures a scheduled run's slot to the tick enqueuing the run                                                                                                                                                                                                                                                     |
@@ -372,6 +375,10 @@ _Prerender run capacity_, which reads Loki.
 | What did an automation or a run cost? (step 7)                       | _Credits charged_ and _AWS cost_ stats; _Credits charged by kind_ and _AWS cost by kind_; credits charged and AWS cost per automation (_Automations_) and per run with the run's pricing version (_Runs_)                                                                                                                                                         |
 | Which pricing version priced the charges?                            | _Pricing versions_ stat and table: per version and charge kind, the margin (1 for an AI kind, which records the writing process's version), the time a process first recorded the version, and the charges, credits charged and cost                                                                                                                              |
 | Does the margin cover our cost, and which kind charges too little?   | _Cost coverage_: the pricing skill's cost coverage report over the dashboard's time range, with the margin in credits beside coverage                                                                                                                                                                                                                             |
+| Are batches of AI requests open, and are any past the deadline?      | _Batched AI_ row: _Open Batched AI_, _Batched AI past the deadline_; the _Unsettled Batched AI_ table, one row per batch with OpenRouter's status as last read                                                                                                                                                                                                    |
+| Do batches end before the deadline?                                  | _Batched AI completion time against deadline_: submission → OpenRouter's final status p50, p95 and max, beside the median deadline                                                                                                                                                                                                                                |
+| Did runs send a batch's requests at the normal price, and why?       | _Batched AI fallbacks_ stat; _Batched AI fallbacks to the normal price_, split into **Deadline reached** and **Batched AI failed, expired or canceled**                                                                                                                                                                                                           |
+| Does a batch stay unbilled?                                          | _Batched AI unsettled after 24 hours_, which counts the batches the "Batched AI unsettled 24 hours after submission" alert fires for; _Batched AI still to bill_ and _OpenRouter Batched AI with no record_ (the `pricing` skill's runbook)                                                                                                                       |
 
 The cost panels attribute charges the way step 7 does: `run`, `run_indexing`
 and `batched_ai` by the run each charge names, `ai` when a run made the
@@ -382,6 +389,24 @@ pricing version (the `credit_charge_costs` view), so a charge with no usage
 rows or at an unrecorded version adds credits and no cost; _Cost coverage_
 counts such charges as unpriced. _Cost coverage_ covers every consumption
 charge, not only automation charges, and the filters do not narrow the report.
+
+The Batched AI panels read `ai_batches`, one row per batch of AI requests a
+run sent (the `pricing` skill covers the row). Realm, Automation and Payer
+narrow the Batched AI panels by the batch's own `realm`, `automation_id` and
+`acts_as`, and Trigger by the trigger of the batch's run. A batch is **open**
+while OpenRouter's status as last read is not final (`completed`, `failed`,
+`expired` or `cancelled`) and the settle job hasn't settled the batch. A
+**fallback** is a batch with `deadline_missed_at`: a run read the batch at or
+after the batch's deadline and found the batch unusable, so the run sent the
+batch's requests at the normal price and discarded the batch's results. The
+fallback is **Batched AI failed, expired or canceled** when OpenRouter had
+already ended the batch as `failed`, `expired` or `cancelled` by then
+(`finalized_at` at or before `deadline_missed_at`), and **Deadline reached**
+otherwise, including a `completed` batch whose results OpenRouter doesn't
+return. The console's run timeline makes the same split. The settle job bills
+a fallback batch like any batch. _Batched AI completion time against deadline_
+counts only batches OpenRouter has ended, by each batch's submission time; the
+open stats and the _Unsettled Batched AI_ table cover the rest.
 
 Use the dashboard to find a run, then follow the steps above: copy the run id
 from the _Runs_ table into step 4's query.
@@ -396,7 +421,8 @@ development_ covers it.
 
 ## Alerts
 
-Five Grafana alert rules watch the scheduler. They live in
+Six Grafana alert rules watch the scheduler and the batches of AI requests
+runs send. They live in
 `packages/observability/provisioning/alerting/automations-group.json`, carry
 the label `area=automations`, and go through Grafana's default notification
 policy. Each evaluates every minute, except the prerender server's pricing
@@ -404,15 +430,16 @@ check, which evaluates every 5 minutes because it reads the busiest stream on
 Loki. Each one's summary repeats the first steps below.
 A notification named `DatasourceError` with one of these rule names means
 Grafana couldn't run the query; the fault is the data source (Postgres or
-Loki), not the scheduler.
+Loki), not the scheduler or the batches.
 
-| Alert                                          | Fires when                                                                                                      | Reads                                                  |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `Automation tick stopped`                      | no `automation-tick` job has resolved for more than 300 s                                                       | Postgres `jobs`, `automations`                         |
-| `Automation runs made up by reconcile`         | a reconcile pass made up a run in the last 10 minutes                                                           | Loki, worker lines tagged `automation-reconcile:`      |
-| `Pricing check failed`                         | a realm-server or worker process logged `pricing check failed in` in the last 10 minutes; one alert per service | Loki                                                   |
-| `Pricing check failed in the prerender server` | a prerender process logged `pricing check failed in` in the last 6 minutes                                      | Loki                                                   |
-| `Automation runs waiting for a worker`         | the oldest automation run a worker could claim has waited more than 60 s, held for 5 minutes                    | Postgres `jobs`, `job_reservations`, `job_claim_holds` |
+| Alert                                            | Fires when                                                                                                      | Reads                                                  |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `Automation tick stopped`                        | no `automation-tick` job has resolved for more than 300 s                                                       | Postgres `jobs`, `automations`                         |
+| `Automation runs made up by reconcile`           | a reconcile pass made up a run in the last 10 minutes                                                           | Loki, worker lines tagged `automation-reconcile:`      |
+| `Pricing check failed`                           | a realm-server or worker process logged `pricing check failed in` in the last 10 minutes; one alert per service | Loki                                                   |
+| `Pricing check failed in the prerender server`   | a prerender process logged `pricing check failed in` in the last 6 minutes                                      | Loki                                                   |
+| `Automation runs waiting for a worker`           | the oldest automation run a worker could claim has waited more than 60 s, held for 5 minutes                    | Postgres `jobs`, `job_reservations`, `job_claim_holds` |
+| `Batched AI unsettled 24 hours after submission` | a batch the settle job hasn't settled is more than 24 hours old, held for 15 minutes; one instance per batch    | Postgres `ai_batches`                                  |
 
 ### Automation tick stopped
 
@@ -540,3 +567,67 @@ First steps:
   automations hold workers longest.
 - Once runs are claimed, the `claimed` events' `queueWaitMs` (the _Capacity_
   query above) show the waits they had.
+
+### Batched AI unsettled 24 hours after submission
+
+The settle job bills a batch once OpenRouter ends the batch, and reads every
+unsettled batch every five minutes (the `pricing` skill, _The settle job_).
+OpenRouter ends every batch within 24 hours, so a batch still unsettled 24
+hours after submission is a batch the settle job can't finish. The rule runs
+the `pricing` skill's "Batches still unsettled a day after submission" query
+with one row per batch, so each stuck batch is a separate alert instance,
+labelled `batch_id` and valued at the hours since submission. An instance
+fires once the batch stays unsettled for 15 minutes, three settle passes, so a
+batch that OpenRouter ends right at 24 hours and the next pass settles never
+fires. A batch that stays stuck keeps the batch's instance firing, and every
+other batch that gets stuck fires a separate instance with a separate
+notification. Until the settle job settles a batch, the batch's cost reads as
+pending, and the batch holds credits against the payer's balance and the
+automation's caps.
+
+Start from the dashboard's _Unsettled Batched AI_ table: OpenRouter's status as
+last read (`state`, `state_read_at`) and when the settle job last read the
+batch (`settle_read_at`).
+
+- **`settle_read_at` older than about 15 minutes**: no settle pass reaches the
+  batch. A pass reads up to 500 unsettled batches, those read longest ago
+  first, so a stale `settle_read_at` means passes aren't running, or more than
+  500 batches wait. Read the newest `ai-batch-settle` rows in `jobs`: none
+  recent means no worker manager's cron enqueues the job (the worker logs
+  `ai-batch-settle cron failed to enqueue job`), rows left `unfulfilled` mean
+  no worker claims the job, and `rejected` rows carry the pass's error.
+
+Otherwise a pass reads the batch every five minutes and can't finish the
+batch. A pass that only finds batches still open logs nothing at the default
+level, so look for the lines a failing read or bill writes, by the batch id:
+
+```bash
+packages/observability/scripts/tail-logs.sh --env staging --service worker \
+  --filter '<batch id>' --since 30m --no-follow
+```
+
+- **`OpenRouter answered 404 for batch <id>`**: OpenRouter doesn't know a
+  batch the platform recorded, so every pass reads the batch again and none
+  bills the batch, and no Grafana action settles the batch either. Find the
+  submit's line in the realm-server logs (`--filter '<batch id>'`: the run,
+  the batch, the request count and the estimate) and hand the batch to the
+  engineers who own the batch path.
+- **`OpenRouter withholds batch <id>'s results`**: OpenRouter ended the batch
+  and withholds the batch's cost because the platform's OpenRouter balance is
+  short (a `402`). Topping up the OpenRouter balance lets the next pass bill
+  the batch.
+- **`could not read batch <id> from OpenRouter`**, or
+  `OpenRouter answered <status> for batch <id>` with another status:
+  OpenRouter didn't answer usefully, so every pass leaves the batch for the
+  next pass. Check
+  OpenRouter's status and the system key the batch path uses.
+- **`could not settle batch <id>`**: the read works, and billing the batch
+  throws on every pass. Sentry holds the error, with the batch id in the
+  event's extras.
+- **No line, `state` still open and `state_read_at` recent**: OpenRouter still
+  reports the batch as running past 24 hours. OpenRouter stops working on the
+  batch at `expires_at`.
+
+The alert changes nothing for a batch's run: a run that reads the batch at or
+after the batch's deadline sends the batch's requests at the normal price,
+whether or not the settle job has billed the batch.
