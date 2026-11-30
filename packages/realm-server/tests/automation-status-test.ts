@@ -23,6 +23,10 @@ import {
   type Realm,
 } from '@cardstack/runtime-common';
 import {
+  OPEN_AI_BATCHES_LISTED,
+  recordAIBatch,
+} from '@cardstack/runtime-common/ai-batches';
+import {
   automationRef,
   readAutomationDeclaration,
   type AutomationDeclaration,
@@ -33,7 +37,14 @@ import type { AutomationListDocument } from '@cardstack/runtime-common/automatio
 import type { AutomationRunListDocument } from '@cardstack/runtime-common/automation-run-list';
 import { scriptErrorText } from '@cardstack/runtime-common/automation-run-command';
 import { tickAutomations } from '@cardstack/runtime-common/automation-tick';
-import { appendRunLog } from '@cardstack/runtime-common/automation-run-log';
+import {
+  appendRunLog,
+  logRunPlatformLine,
+} from '@cardstack/runtime-common/automation-run-log';
+import {
+  automationNotices,
+  type AutomationCredentialNotice,
+} from '@cardstack/runtime-common/automation-notices';
 import {
   cancelAutomationRun,
   createAutomationRun,
@@ -44,11 +55,13 @@ import {
 } from '@cardstack/runtime-common/automation-runs';
 import {
   checkAutomationCaps,
+  getAutomation,
   pauseAutomation,
   switchOnAutomation,
   type AutomationActorOptions,
 } from '@cardstack/runtime-common/automations';
 import type { RealmHttpServer as Server } from '../server.ts';
+import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import {
   closeServer,
   createJWT,
@@ -306,7 +319,6 @@ module(basename(import.meta.filename), function (hooks) {
           id: automationURL(),
           attributes: {
             switchedOn: false,
-            webhookDeliveriesStartRuns: false,
             lastRun: null,
             currentRun: null,
             lastRunUsage: null,
@@ -435,7 +447,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(attributes.currentRun, null, 'no run is in progress');
     });
 
-    test('a run in progress reads as currentRun, with the milestone it is in', async function (assert) {
+    test('a run in progress reads as currentRun, with the milestone it is in and the tasks inside it', async function (assert) {
       await writeAutomation();
       let created = await createAutomationRun(dbAdapter, {
         automationId: rri(automationURL()),
@@ -464,9 +476,9 @@ module(basename(import.meta.filename), function (hooks) {
         {
           at,
           source: 'script',
-          kind: 'count',
-          message: '3 of 9',
-          data: { done: 3, total: 9 },
+          kind: 'task',
+          message: 'Task: Imported the March invoices',
+          data: { text: 'Imported the March invoices' },
         },
       ]);
       let attributes = attributesOf(
@@ -477,7 +489,9 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(current.state, 'running');
       assert.strictEqual(current.current, 'Import');
       assert.deepEqual(current.ahead, ['Index']);
-      assert.strictEqual(current.milestones[0].done, 3);
+      assert.deepEqual(current.milestones[0].tasks, [
+        { text: 'Imported the March invoices', at: new Date(at).toISOString() },
+      ]);
       assert.strictEqual(current.milestones[0].endedAt, null);
       assert.strictEqual(attributes.lastRun, null, 'no run has ended');
     });
@@ -596,6 +610,230 @@ module(basename(import.meta.filename), function (hooks) {
           `reads as ${state}`,
         );
       }
+    });
+
+    test('a switched-on automation reads with its open batches, and a pause holds their follow-ups', async function (assert) {
+      await writeAutomation();
+      await switchOn();
+      let submitting = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'slot-submitting',
+        actsAs: PAYER,
+      });
+      async function submit(
+        batchId: string,
+        deadline: string,
+        submittedAt?: string,
+      ) {
+        await recordAIBatch(dbAdapter, {
+          batchId,
+          runId: submitting.id,
+          actsAs: PAYER,
+          realm: ri(testRealm.url),
+          automationId: rri(automationURL()),
+          model: 'openai/gpt-4.1-mini',
+          requestCount: 3,
+          estimatedUsd: 0.01,
+          runAIReservation: `reservation-${batchId}`,
+          reservedCredits: 2,
+          deadline: new Date(deadline),
+          expiresAt: null,
+          state: 'in_progress',
+          submittedAt: submittedAt ? new Date(submittedAt) : undefined,
+        });
+      }
+      await submit('batch_late', '2026-11-10T20:00:00.000Z');
+      await submit('batch_soon', '2026-11-10T19:00:00.000Z');
+      // A batch whose follow-up ran to the end is no longer open.
+      await submit('batch_done', '2026-11-10T18:30:00.000Z');
+      let followUp = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'batch',
+        slot: 'batch_done',
+        actsAs: PAYER,
+      });
+      await query(dbAdapter, [
+        `UPDATE automation_runs SET state = 'complete' WHERE id =`,
+        param(followUp.id),
+      ]);
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET follow_up_run_id =`,
+        param(followUp.id),
+        `WHERE batch_id = 'batch_done'`,
+      ]);
+      // A batch submitted before the automation's switch-on gets no
+      // follow-up, and neither does a batch marked dropped.
+      await submit(
+        'batch_before',
+        '2026-11-10T18:45:00.000Z',
+        '2020-01-01T00:00:00.000Z',
+      );
+      await submit('batch_dropped', '2026-11-10T18:50:00.000Z');
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET follow_up_dropped_at = now() WHERE batch_id = 'batch_dropped'`,
+      ]);
+
+      let active = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      );
+      assert.deepEqual(
+        active.switchedOn
+          ? [active.openBatches, active.openBatchCount]
+          : undefined,
+        [
+          [
+            {
+              batchId: 'batch_soon',
+              deadline: '2026-11-10T19:00:00.000Z',
+              requestCount: 3,
+              followUpHeld: false,
+            },
+            {
+              batchId: 'batch_late',
+              deadline: '2026-11-10T20:00:00.000Z',
+              requestCount: 3,
+              followUpHeld: false,
+            },
+          ],
+          2,
+        ],
+        'an active automation lists each open batch, earliest deadline first, its follow-up not held',
+      );
+
+      let paused = await pauseAutomation(
+        dbAdapter,
+        { automationId: rri(automationURL()), user: ADMIN },
+        options(),
+      );
+      assert.true(paused.ok, 'the automation pauses');
+      let held = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
+      assert.deepEqual(
+        held.switchedOn
+          ? held.openBatches.map(({ batchId, followUpHeld }) => [
+              batchId,
+              followUpHeld,
+            ])
+          : undefined,
+        [
+          ['batch_soon', true],
+          ['batch_late', true],
+        ],
+        'a paused automation holds the follow-up of each open batch',
+      );
+    });
+
+    test("an open batch's follow-up reads as held only while it waits: a held or unstarted follow-up does, one left running doesn't, and the count goes past the batches listed", async function (assert) {
+      await writeAutomation();
+      await switchOn();
+      let submitting = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'slot-submitting-2',
+        actsAs: PAYER,
+      });
+      async function submit(batchId: string, deadline: string) {
+        await recordAIBatch(dbAdapter, {
+          batchId,
+          runId: submitting.id,
+          actsAs: PAYER,
+          realm: ri(testRealm.url),
+          automationId: rri(automationURL()),
+          model: 'openai/gpt-4.1-mini',
+          requestCount: 2,
+          estimatedUsd: 0.01,
+          runAIReservation: `reservation-${batchId}`,
+          reservedCredits: 2,
+          deadline: new Date(deadline),
+          expiresAt: null,
+          state: 'in_progress',
+        });
+      }
+      async function followUp(batchId: string, state: string) {
+        let run = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'batch',
+          slot: batchId,
+          actsAs: PAYER,
+        });
+        await query(dbAdapter, [
+          `UPDATE automation_runs SET state =`,
+          param(state),
+          `WHERE id =`,
+          param(run.id),
+        ]);
+        await query(dbAdapter, [
+          `UPDATE ai_batches SET follow_up_run_id =`,
+          param(run.id),
+          `WHERE batch_id =`,
+          param(batchId),
+        ]);
+      }
+      // A follow-up that is running stays open; one still pending too.
+      await submit('batch_running', '2026-11-10T18:10:00.000Z');
+      await followUp('batch_running', 'running');
+      await submit('batch_pending', '2026-11-10T18:20:00.000Z');
+      await followUp('batch_pending', 'pending');
+      // A batch that couldn't be read records a hold while its automation
+      // is active, and waits for its retry.
+      await submit('batch_retry', '2026-11-10T18:30:00.000Z');
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET follow_up_held_at = now() WHERE batch_id = 'batch_retry'`,
+      ]);
+
+      async function held() {
+        let status = attributesOf(
+          (await statusOf(ADMIN, ['read', 'write'])).body,
+        );
+        return status.switchedOn
+          ? Object.fromEntries(
+              status.openBatches.map(({ batchId, followUpHeld }) => [
+                batchId,
+                followUpHeld,
+              ]),
+            )
+          : undefined;
+      }
+
+      assert.deepEqual(
+        await held(),
+        { batch_running: false, batch_pending: false, batch_retry: true },
+        'an active automation holds only the batch that records a hold',
+      );
+
+      // Waiting for a key approval holds pending follow-ups and leaves a
+      // running one to finish.
+      await query(dbAdapter, [
+        `UPDATE automations SET state = 'waiting-for-key-approval' WHERE automation_id =`,
+        param(automationURL()),
+      ]);
+      assert.deepEqual(
+        await held(),
+        { batch_running: false, batch_pending: true, batch_retry: true },
+        'a follow-up left running is not held',
+      );
+
+      // More open batches than the status lists: the count names them all.
+      for (let i = 0; i < OPEN_AI_BATCHES_LISTED; i++) {
+        await submit(
+          `batch_more_${String(i).padStart(2, '0')}`,
+          '2026-11-11T00:00:00.000Z',
+        );
+      }
+      let status = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      );
+      assert.deepEqual(
+        status.switchedOn
+          ? [status.openBatches.length, status.openBatchCount]
+          : undefined,
+        [OPEN_AI_BATCHES_LISTED, OPEN_AI_BATCHES_LISTED + 3],
+        'the status lists the earliest batches and counts every open one',
+      );
     });
 
     test('an automation paused for an invalid declaration reads with the problems the reader found', async function (assert) {
@@ -788,11 +1026,11 @@ module(basename(import.meta.filename), function (hooks) {
       let status = attributesOf(
         (await statusOf(ADMIN, ['read', 'write'])).body,
       );
-      // Without a declaration the route reports each trigger the row has
-      // counted. Switch-on records every trigger the card declared, and an
-      // edit that fails to read leaves the row as it was, so all four
-      // triggers report, with only their run counts. The row keeps its
-      // labels in jsonb's key order, so they are compared by label.
+      // Without a declaration the route reports each trigger of the card's
+      // last readable edit. Switch-on records every trigger the card
+      // declared, and an edit that fails to read leaves the row as it was,
+      // so all four triggers report, with only their run counts. The row
+      // keeps its labels in jsonb's key order, so they are compared by label.
       let [row] = await query(dbAdapter, [
         'SELECT trigger_runs FROM automations WHERE automation_id =',
         param(automationURL()),
@@ -809,6 +1047,60 @@ module(basename(import.meta.filename), function (hooks) {
           { label: 'push', runs: 0 },
         ],
         `each trigger the row counted reports its runs; the row's trigger_runs: ${JSON.stringify(row?.trigger_runs)}`,
+      );
+    });
+
+    test('a card that no longer reads as a declaration leaves out a trigger an earlier edit removed', async function (assert) {
+      await writeAutomation();
+      await switchOn();
+      await setRuns('hourly', 7);
+      // Spent, so not live, yet still declared.
+      await setRuns('nightly', 30);
+      function cardWith(triggers: Record<string, unknown>[]) {
+        return JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { ...attributes, triggers },
+            relationships: {
+              script: { links: { self: '../scripts/nightly-import.js' } },
+            },
+            meta: { adoptsFrom: automationRef },
+          },
+        });
+      }
+      let withoutHourly = attributes.triggers.filter(
+        (t: Record<string, unknown>) => t.label !== 'hourly',
+      );
+      // The first edit removes `hourly`, and the card reads.
+      await testRealm.write(
+        'automations/nightly.json',
+        cardWith(withoutHourly),
+      );
+      // The next edit leaves a cron trigger without an expression, so the
+      // card fails to read.
+      await testRealm.write(
+        'automations/nightly.json',
+        cardWith([...withoutHourly, trigger('cron', { label: 'half-typed' })]),
+      );
+      let status = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      );
+      let [row] = await query(dbAdapter, [
+        'SELECT trigger_runs FROM automations WHERE automation_id =',
+        param(automationURL()),
+      ]);
+      let labels = status.switchedOn
+        ? status.triggers.map(({ label }) => label).sort()
+        : [];
+      assert.deepEqual(
+        labels,
+        ['launch', 'nightly', 'push'],
+        `the removed trigger is left out; the row's trigger_runs: ${JSON.stringify(row?.trigger_runs)}`,
+      );
+      assert.strictEqual(
+        (row?.trigger_runs as Record<string, { runs: number }>)?.hourly?.runs,
+        7,
+        "the row keeps the removed trigger's count, should the label come back",
       );
     });
 
@@ -874,10 +1166,7 @@ module(basename(import.meta.filename), function (hooks) {
             owner: PAYER,
           },
         ]);
-        assert.deepEqual(response.body.meta, {
-          directWriter: true,
-          webhookDeliveriesStartRuns: false,
-        });
+        assert.deepEqual(response.body.meta, { directWriter: true });
         assert.notOk(
           JSON.stringify(response.body).includes('secret'),
           'no signing secret is listed',
@@ -1204,6 +1493,65 @@ module(basename(import.meta.filename), function (hooks) {
         );
       });
 
+      test('each run lists the tasks its script reported under the milestone each task belongs to', async function (assert) {
+        await writeAutomation();
+        let at = Date.parse('2026-11-10T18:00:00.000Z');
+        let line = (
+          offset: number,
+          kind: 'milestone' | 'task',
+          text: string,
+        ) => ({
+          at: at + offset,
+          source: 'script' as const,
+          kind,
+          message: `${kind === 'task' ? 'Task' : 'Milestone'}: ${text}`,
+          data: kind === 'task' ? { text } : { name: text },
+        });
+        let ended = await made('nightly', '2026-11-09T08:30:00.000Z', 20);
+        await recordAutomationRunAdmitted(dbAdapter, ended.id, 1);
+        await appendRunLog(dbAdapter, ended.id, [
+          line(0, 'milestone', 'Fetch open issues'),
+          line(100, 'task', 'Fetched 42 open issues'),
+          line(1_000, 'milestone', 'Group by label'),
+        ]);
+        let running = await made('nightly', '2026-11-10T08:30:00.000Z', 10);
+        await recordAutomationRunAdmitted(dbAdapter, running.id, 1);
+        await appendRunLog(dbAdapter, running.id, [
+          line(0, 'milestone', 'Fetch open issues'),
+          line(100, 'task', 'Skipped 3 archived issues'),
+          line(200, 'task', 'Fetched 17 open issues'),
+        ]);
+
+        let { data } = await listed();
+        let byRun = new Map(
+          data.map(({ id, attributes }) => [
+            id,
+            attributes.milestones?.milestones.map(({ name, tasks }) => [
+              name,
+              tasks.map(({ text }) => text),
+            ]),
+          ]),
+        );
+        assert.deepEqual(
+          byRun.get(running.id),
+          [
+            [
+              'Fetch open issues',
+              ['Skipped 3 archived issues', 'Fetched 17 open issues'],
+            ],
+          ],
+          'a running run lists the tasks of the milestone the run is in, in order',
+        );
+        assert.deepEqual(
+          byRun.get(ended.id),
+          [
+            ['Fetch open issues', ['Fetched 42 open issues']],
+            ['Group by label', []],
+          ],
+          'each task sits under the milestone the run was in when the script reported the task',
+        );
+      });
+
       test('every waiting run names the running run as what the run waits for, or waits for a worker when none runs', async function (assert) {
         await writeAutomation();
         let earlier = await made('nightly', '2026-11-10T08:30:00.000Z', 40, {
@@ -1285,6 +1633,28 @@ module(basename(import.meta.filename), function (hooks) {
           [own.canceledBy, own.viewerCanceled],
           [PAYER, true],
           'the person who canceled it reads as the viewer',
+        );
+      });
+
+      test("a person's pause lists them as who canceled each run, and the pause as why", async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let running = await made('nightly', '2026-11-10T08:30:00.000Z', 20);
+        let paused = await pauseAutomation(
+          dbAdapter,
+          { automationId: rri(automationURL()), user: ADMIN },
+          options(),
+        );
+        assert.true(paused.ok, 'the automation pauses');
+        let run = (await listed()).data.find(({ id }) => id === running.id);
+        assert.deepEqual(
+          [
+            run?.attributes.state,
+            run?.attributes.errorReason,
+            run?.attributes.canceledBy,
+            run?.attributes.canceledByAPerson,
+          ],
+          ['canceled', 'requested', ADMIN, true],
         );
       });
 
@@ -1452,6 +1822,449 @@ module(basename(import.meta.filename), function (hooks) {
 
     // The route the realm config's Automations entry and the automations
     // console list a realm's automations from.
+    module('automation notices', function () {
+      // A run of the automation's own (a trigger's), ended with `outcome`.
+      // A refusal at admission logs the operation it refused, as a run's
+      // admission does.
+      async function endedRun(
+        outcome:
+          | { state: 'complete' }
+          | { state: 'error'; reason: string; message: string },
+        refused?: {
+          operation: string;
+          module: string;
+          name: string;
+          shareId?: string;
+        },
+      ) {
+        let run = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'nightly',
+          slot: randomUUID(),
+          actsAs: PAYER,
+        });
+        await startAutomationRunAttempt(dbAdapter, run.id, 1);
+        if (refused) {
+          await logRunPlatformLine(dbAdapter, run.id, {
+            kind: 'admission',
+            level: 'error',
+            message: 'Admission refused the run',
+            data: {
+              admitted: false,
+              reason: outcome.state === 'error' ? outcome.reason : null,
+              actsAs: PAYER,
+              operation: refused.operation,
+              targetModule: refused.module,
+              targetName: refused.name,
+              ...(refused.shareId ? { shareId: refused.shareId } : {}),
+            },
+          });
+        } else {
+          await recordAutomationRunAdmitted(dbAdapter, run.id, 1);
+        }
+        await finishAutomationRun(dbAdapter, run.id, 1, outcome);
+        return run;
+      }
+
+      async function setState(
+        state: string,
+        pauseReason: string | null = null,
+      ) {
+        await query(dbAdapter, [
+          'UPDATE automations SET state =',
+          param(state),
+          ', pause_reason =',
+          param(pauseReason),
+          ', next_run = NULL, updated_at = clock_timestamp() WHERE automation_id =',
+          param(automationURL()),
+        ]);
+      }
+
+      async function noticeOf(user: string) {
+        let response = await statusOf(user, ['read', 'write']);
+        if (response.status !== 200) {
+          throw new Error(
+            `expected the status, got ${response.status}: ${response.text}`,
+          );
+        }
+        let attributes = attributesOf(response.body);
+        return attributes.switchedOn ? attributes.notice : undefined;
+      }
+
+      function noticesRoute(user: string) {
+        return request
+          .get('/_automation-notices')
+          .set('Accept', SupportedMimeType.JSONAPI)
+          .set(
+            'Authorization',
+            `Bearer ${createRealmServerJWT(
+              { user, sessionRoom: 'test-session' },
+              realmSecretSeed,
+            )}`,
+          );
+      }
+
+      test('an active automation whose runs complete has no notice', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await endedRun({ state: 'complete' });
+        assert.strictEqual(await noticeOf(PAYER), null);
+      });
+
+      test('a pause a realm administrator asked for raises no notice', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: rri(automationURL()), user: ADMIN },
+          options(),
+        );
+        assert.strictEqual(await noticeOf(PAYER), null);
+        assert.strictEqual(await noticeOf(ADMIN), null);
+      });
+
+      test('a pause after repeated failures tells the payer, with the last failed run, once however many runs failed', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await endedRun({
+          state: 'error',
+          reason: 'script-error',
+          message: 'first',
+        });
+        let last = await endedRun({
+          state: 'error',
+          reason: 'script-error',
+          message: 'second',
+        });
+        await setState('paused', 'repeated-failures');
+        let notice = await noticeOf(PAYER);
+        assert.strictEqual(notice?.reason, 'repeated-failures');
+        assert.strictEqual(notice?.audience, 'payer');
+        assert.true(notice?.forViewer, 'the payer is told');
+        assert.strictEqual(notice?.run?.runId, last.id, 'the last failure');
+        assert.strictEqual(notice?.run?.message, 'second');
+        let other = await noticeOf(ADMIN);
+        assert.strictEqual(other?.reason, 'repeated-failures');
+        assert.false(other?.forViewer, 'another direct writer is not told');
+
+        let listed = await noticesRoute(PAYER);
+        assert.strictEqual(listed.status, 200);
+        assert.deepEqual(
+          listed.body.data.map(
+            (resource: { id: string; attributes: { reason: string } }) => [
+              resource.id,
+              resource.attributes.reason,
+            ],
+          ),
+          [[automationURL(), 'repeated-failures']],
+          'one notice for the automation, not one per failed run',
+        );
+        assert.strictEqual(listed.body.meta.total, 1);
+        let other_ = await noticesRoute(ADMIN);
+        assert.deepEqual(other_.body.data, [], 'the route lists none to ADMIN');
+      });
+
+      test('a payer whose account can no longer pay leaves the notice to every direct writer', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await setState('paused', 'payer-lost-access');
+        let notice = await noticeOf(ADMIN);
+        assert.strictEqual(notice?.reason, 'payer-lost-access');
+        assert.strictEqual(notice?.audience, 'direct-writers');
+        assert.true(notice?.forViewer, 'another direct writer is told');
+        assert.true(
+          (await noticeOf(PAYER))?.forViewer,
+          'a payer who still writes the realm directly, whose sessions were revoked, is told too',
+        );
+        let listed = await noticesRoute(ADMIN);
+        assert.deepEqual(
+          listed.body.data.map(
+            (resource: { attributes: { realm: string } }) =>
+              resource.attributes.realm,
+          ),
+          [testRealm.url],
+          'the notice names the realm',
+        );
+      });
+
+      test('a pause a person has to act on tells the payer; a webhook whose owner lost access tells every direct writer', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        for (let reason of [
+          'caps-raised',
+          'batched-ai-enabled',
+          'webhook-changed',
+          'invalid-declaration',
+        ]) {
+          await setState('paused', reason);
+          let notice = await noticeOf(PAYER);
+          assert.strictEqual(notice?.reason, reason);
+          assert.true(notice?.forViewer, `${reason} tells the payer`);
+          assert.false(
+            (await noticeOf(ADMIN))?.forViewer,
+            `${reason} tells no one else`,
+          );
+        }
+        await setState('paused', 'webhook-owner-lost-access');
+        assert.true((await noticeOf(PAYER))?.forViewer);
+        assert.true((await noticeOf(ADMIN))?.forViewer);
+      });
+
+      test('waiting for key approval names the operation a refused run needs, and ends once the automation is active again', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await setState('waiting-for-key-approval');
+        let waiting = await noticeOf(PAYER);
+        assert.strictEqual(
+          waiting?.reason,
+          'waiting-for-key-approval',
+          'a wait from switch-on or an edit names no run',
+        );
+        assert.strictEqual(waiting?.run, null);
+
+        let refused = await endedRun(
+          {
+            state: 'error',
+            reason: 'binding-needs-reapproval',
+            message: 'The declared operation "fetch" was refused',
+          },
+          {
+            operation: 'fetch',
+            module: `${testRealm.url}weather`,
+            name: 'Weather',
+          },
+        );
+        let notice = await noticeOf(PAYER);
+        assert.strictEqual(notice?.reason, 'binding-needs-reapproval');
+        assert.strictEqual(notice?.run?.runId, refused.id);
+        assert.deepEqual(notice?.operation, {
+          name: 'fetch',
+          module: `${testRealm.url}weather`,
+          typeName: 'Weather',
+        });
+        assert.false((await noticeOf(ADMIN))?.forViewer);
+        assert.strictEqual(
+          notice?.shareId,
+          null,
+          'a refusal other than a suspended share names no share',
+        );
+
+        await endedRun(
+          {
+            state: 'error',
+            reason: 'share-suspended',
+            message: 'The share is suspended',
+          },
+          {
+            operation: 'fetch',
+            module: `${testRealm.url}weather`,
+            name: 'Weather',
+            shareId: 'share-1',
+          },
+        );
+        let suspended = await noticeOf(ADMIN);
+        assert.strictEqual(suspended?.reason, 'share-suspended');
+        assert.true(
+          suspended?.forViewer,
+          'a suspended share tells every direct writer',
+        );
+        assert.strictEqual(
+          suspended?.shareId,
+          'share-1',
+          'the notice names the suspended share, whose replace page the card opens',
+        );
+
+        await setState('active');
+        assert.strictEqual(
+          await noticeOf(PAYER),
+          null,
+          'the notice ends once the last approval lands',
+        );
+
+        // An edit puts the automation back in waiting for another
+        // operation: the earlier refusal belongs to a wait that ended.
+        await setState('waiting-for-key-approval');
+        let rewaiting = await noticeOf(PAYER);
+        assert.strictEqual(
+          rewaiting?.reason,
+          'waiting-for-key-approval',
+          'a refusal from an earlier wait names no operation',
+        );
+        assert.strictEqual(rewaiting?.operation, null);
+        assert.strictEqual(rewaiting?.run, null);
+      });
+
+      test('a run from before the automation’s latest switch-on or resume raises no notice', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let row = (await getAutomation(dbAdapter, rri(automationURL())))!;
+        await endedRun({
+          state: 'error',
+          reason: 'credential-rejected',
+          message: 'The vendor refused the connection',
+        });
+        let credentialNotices = async () => [
+          {
+            kind: 'reconnect' as const,
+            keyId: 'key-1',
+            recipients: [PAYER],
+          },
+        ];
+        assert.strictEqual(
+          (
+            await automationNotices(dbAdapter, [row], {
+              viewer: PAYER,
+              credentialNotices,
+            })
+          ).get(row.automationId)?.reason,
+          'credential-rejected',
+        );
+        // A resume (or a remove and a later switch-on) starts the schedule
+        // again.
+        await query(dbAdapter, [
+          'UPDATE automations SET scheduled_since = clock_timestamp() WHERE automation_id =',
+          param(automationURL()),
+        ]);
+        assert.strictEqual(
+          (
+            await automationNotices(dbAdapter, [row], {
+              viewer: PAYER,
+              credentialNotices,
+            })
+          ).get(row.automationId),
+          undefined,
+          'the run before the resume is not the automation’s latest run of its own',
+        );
+      });
+
+      test('waiting for credits tells the payer, and ends once a run is admitted', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let refused = await endedRun({
+          state: 'error',
+          reason: 'insufficient-credits',
+          message: 'The balance is short',
+        });
+        await setState('waiting-for-credits');
+        let notice = await noticeOf(PAYER);
+        assert.strictEqual(notice?.reason, 'waiting-for-credits');
+        assert.strictEqual(notice?.run?.runId, refused.id);
+        await setState('active');
+        assert.strictEqual(await noticeOf(PAYER), null);
+      });
+
+      test('a run that ended on a rejected credential tells whom the credential’s fix is for, until the credential is fixed or a later run gets past it', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let rejected = await endedRun({
+          state: 'error',
+          reason: 'credential-rejected',
+          message: 'The vendor refused the connection',
+        });
+        let row = (await getAutomation(dbAdapter, rri(automationURL())))!;
+        let current: AutomationCredentialNotice[] = [
+          { kind: 'reconnect', keyId: 'key-1', recipients: [PAYER] },
+        ];
+        let asked: string[] = [];
+        let credentialNotices = async (run: { id: string }) => {
+          asked.push(run.id);
+          return current;
+        };
+        let notice = (
+          await automationNotices(dbAdapter, [row], {
+            viewer: PAYER,
+            credentialNotices,
+          })
+        ).get(row.automationId);
+        assert.strictEqual(notice?.reason, 'credential-rejected');
+        assert.deepEqual(notice?.credential, {
+          kind: 'reconnect',
+          keyId: 'key-1',
+        });
+        assert.true(notice?.forViewer);
+        assert.strictEqual(notice?.run?.runId, rejected.id);
+        assert.deepEqual(asked, [rejected.id]);
+        assert.false(
+          (
+            await automationNotices(dbAdapter, [row], {
+              viewer: ADMIN,
+              credentialNotices,
+            })
+          ).get(row.automationId)?.forViewer,
+          'a reconnect is for the payer alone',
+        );
+
+        current = [];
+        assert.strictEqual(
+          (
+            await automationNotices(dbAdapter, [row], {
+              viewer: PAYER,
+              credentialNotices,
+            })
+          ).get(row.automationId),
+          undefined,
+          'a fixed credential ends the notice',
+        );
+
+        current = [
+          { kind: 'fix-share', shareId: 'share-1', recipients: [PAYER, ADMIN] },
+        ];
+        assert.true(
+          (
+            await automationNotices(dbAdapter, [row], {
+              viewer: ADMIN,
+              credentialNotices,
+            })
+          ).get(row.automationId)?.forViewer,
+          'a broken share tells the realm’s direct writers',
+        );
+
+        await endedRun({ state: 'complete' });
+        assert.strictEqual(
+          (
+            await automationNotices(dbAdapter, [row], {
+              viewer: ADMIN,
+              credentialNotices,
+            })
+          ).get(row.automationId),
+          undefined,
+          'a later run that completes ends the notice',
+        );
+      });
+
+      test('the automation list carries each automation’s notice', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await setState('paused', 'payer-lost-access');
+        let response = await request
+          .get('/_automations')
+          .set('Accept', SupportedMimeType.JSON)
+          .set(
+            'Authorization',
+            `Bearer ${createJWT(testRealm, ADMIN, ['read', 'write'])}`,
+          );
+        let [entry] = (response.body as AutomationListDocument).data;
+        assert.strictEqual(
+          entry.attributes.notice?.reason,
+          'payer-lost-access',
+        );
+        assert.true(entry.attributes.notice?.forViewer);
+      });
+
+      test('the notices route lists nothing to a reader or a stranger', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await setState('paused', 'webhook-owner-lost-access');
+        for (let user of [READER, STRANGER]) {
+          let response = await noticesRoute(user);
+          assert.strictEqual(response.status, 200);
+          assert.deepEqual(response.body, { data: [], meta: { total: 0 } });
+        }
+        assert.strictEqual((await noticesRoute(ADMIN)).body.meta.total, 1);
+      });
+    });
+
     module("the realm's automation list", function () {
       function list(user: string, permissions: ('read' | 'write')[]) {
         return request
@@ -1569,6 +2382,7 @@ module(basename(import.meta.filename), function (hooks) {
           lastResult: null,
           lastFinishedAt: null,
           currentRun: null,
+          notice: null,
         });
         assert.deepEqual(
           nightly.attributes.triggers.map(({ label, kind }) => [label, kind]),
@@ -1627,7 +2441,7 @@ module(basename(import.meta.filename), function (hooks) {
         );
       });
 
-      test('a paused, waiting or done automation lists that state, and a running one the milestone its run is in', async function (assert) {
+      test('a paused, waiting or done automation lists that state, and a running one the milestone its run is in with the last task inside it', async function (assert) {
         await writeAutomation();
         await switchOn();
         let paused = await pauseAutomation(
@@ -1684,9 +2498,9 @@ module(basename(import.meta.filename), function (hooks) {
           {
             at,
             source: 'script',
-            kind: 'count',
-            message: '3 of 9',
-            data: { done: 3, total: 9 },
+            kind: 'task',
+            message: 'Task: Imported the March invoices',
+            data: { text: 'Imported the March invoices' },
           },
         ]);
         [entry] = await entries();
@@ -1694,8 +2508,7 @@ module(basename(import.meta.filename), function (hooks) {
           runId: created.id,
           startedAt: entry.attributes.currentRun?.startedAt ?? null,
           milestone: 'Import',
-          done: 3,
-          total: 9,
+          task: 'Imported the March invoices',
         });
         assert.ok(entry.attributes.currentRun?.startedAt, 'with its start');
       });
@@ -1774,6 +2587,43 @@ module(basename(import.meta.filename), function (hooks) {
             ({ label, kind }) => label === 'nightly' && kind === null,
           ),
           'each trigger the row has counted, by its label',
+        );
+      });
+
+      test('an automation whose card the index lacks leaves out a trigger an earlier edit removed', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        await testRealm.write(
+          'automations/nightly.json',
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: {
+                ...attributes,
+                triggers: attributes.triggers.filter(
+                  (t: Record<string, unknown>) => t.label !== 'hourly',
+                ),
+              },
+              relationships: {
+                script: { links: { self: '../scripts/nightly-import.js' } },
+              },
+              meta: { adoptsFrom: automationRef },
+            },
+          }),
+        );
+        await query(dbAdapter, [
+          `UPDATE boxel_index SET is_deleted = TRUE WHERE url =`,
+          param(`${automationURL()}.json`),
+          `OR file_alias =`,
+          param(automationURL()),
+        ]);
+        let [entry] = await entries();
+        assert.deepEqual(
+          entry.attributes.triggers
+            .map(({ label }: { label: string }) => label)
+            .sort(),
+          ['launch', 'nightly', 'push'],
+          'the list names the triggers of the last edit the card read in',
         );
       });
 

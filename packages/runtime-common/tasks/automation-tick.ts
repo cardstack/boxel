@@ -10,6 +10,9 @@ import { taskAutomationChangeReporter } from '../automation-change-events.ts';
 import { taskRunChangeReporter } from '../automation-run-events.ts';
 import { tickAutomations } from '../automation-tick.ts';
 import { readRunDeclaration } from '../automation-run-limits.ts';
+import { startDueAIBatchFollowUps } from '../ai-batch-follow-ups.ts';
+import { dropExpiredPreviewFiles } from '../automation-runs.ts';
+import { now as clockNow } from '../clock.ts';
 
 // The cron enqueues this job with no arguments; the tick handles whatever is
 // due when it runs.
@@ -22,6 +25,9 @@ export interface AutomationTickResult extends JSONTypes.Object {
   unreadable: number;
   capsRaised: number;
   failed: number;
+  // Batches whose deadline passed, by what came of starting their follow-up.
+  followUpsStarted: number;
+  followUpsFailed: number;
 }
 
 export { automationTick };
@@ -90,6 +96,8 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
         unreadable: 0,
         capsRaised: 0,
         failed: 0,
+        followUpsStarted: 0,
+        followUpsFailed: 0,
       };
       for (let outcome of outcomes) {
         switch (outcome.kind) {
@@ -139,6 +147,66 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
         log.info(
           `${tag}: ${result.automations} due, ${result.started} started, ${result.skipped} skipped, ${result.unreadable} unreadable, ${result.capsRaised} caps raised, ${result.failed} failed`,
         );
+      }
+
+      // Each batch whose deadline has passed gets its follow-up run, which
+      // picks up the batch's results, and a follow-up a pause or a wait for
+      // a key approval held is enqueued again once its automation is active.
+      for (let followUp of await startDueAIBatchFollowUps(dbAdapter, {
+        queue: queuePublisher,
+        virtualNetwork,
+      })) {
+        switch (followUp.kind) {
+          case 'started':
+            result.followUpsStarted++;
+            await reportRunChange?.(followUp.runId);
+            log.info(
+              `${tag}: batch ${followUp.batchId} of automation ${followUp.automationId} reached its deadline and started follow-up run ${followUp.runId} (job ${followUp.jobId})`,
+            );
+            break;
+          case 'resumed':
+            await reportRunChange?.(followUp.runId);
+            log.info(
+              `${tag}: batch ${followUp.batchId} of automation ${followUp.automationId} had pending follow-up run ${followUp.runId}, held or from a tick that stopped; its job was enqueued again`,
+            );
+            break;
+          case 'held':
+            log.info(
+              `${tag}: batch ${followUp.batchId} of automation ${followUp.automationId} is held: the automation was paused, began waiting for a key approval or was removed as the tick reached it`,
+            );
+            break;
+          case 'found':
+            log.info(
+              `${tag}: batch ${followUp.batchId} of automation ${followUp.automationId} already has follow-up run ${followUp.runId}`,
+            );
+            break;
+          case 'failed':
+            result.followUpsFailed++;
+            log.error(
+              `${tag}: starting the follow-up of batch ${followUp.batchId} of automation ${followUp.automationId} failed:`,
+              followUp.error,
+            );
+            break;
+        }
+      }
+      // A Preview's staged files are temporary: each tick drops the files
+      // of every Preview that finished more than `PREVIEW_FILES_KEPT_DAYS`
+      // ago.
+      try {
+        let dropped = await dropExpiredPreviewFiles(
+          dbAdapter,
+          Math.floor(clockNow() / 1000),
+        );
+        for (let runId of dropped) {
+          await reportRunChange?.(runId);
+        }
+        if (dropped.length > 0) {
+          log.info(
+            `${tag}: dropped the staged files of ${dropped.length} Preview run(s) past the days Boxel keeps them`,
+          );
+        }
+      } catch (error) {
+        log.error(`${tag}: dropping expired Preview files failed:`, error);
       }
       return result;
     } finally {

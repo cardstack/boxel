@@ -58,6 +58,11 @@ const ALLOWED_FIELDS = [
   'scope',
 ] as const;
 
+const REGISTRABLE_GRANT_TYPES: ReadonlySet<unknown> = new Set([
+  'authorization_code',
+  'refresh_token',
+]);
+
 export type RegistrationCheck =
   | { allowed: true; registration: Record<string, unknown> }
   | {
@@ -108,6 +113,38 @@ export function checkRegistration(
   let refusal = redirectURIsRefusal(redirectURIs, hosts);
   if (refusal) {
     return refuse('invalid_redirect_uri', refusal);
+  }
+  // Only the code flow is served. The library would accept an empty list,
+  // and then refuse every authorization request from the client with an
+  // error it sends to the redirect URI (ADR 021 §1.8).
+  let responseTypes = body.response_types;
+  if (
+    responseTypes !== undefined &&
+    !(
+      Array.isArray(responseTypes) &&
+      responseTypes.length === 1 &&
+      responseTypes[0] === 'code'
+    )
+  ) {
+    return refuse(
+      'invalid_client_metadata',
+      'response_types must be ["code"]: this provider serves only the authorization code flow',
+    );
+  }
+  // Only Boxel's own apps may use device sign-in (ADR 021 §1.4), and no
+  // other grant is served, so a registration may ask only for these.
+  let grantTypes = body.grant_types;
+  if (
+    grantTypes !== undefined &&
+    !(
+      Array.isArray(grantTypes) &&
+      grantTypes.every((grantType) => REGISTRABLE_GRANT_TYPES.has(grantType))
+    )
+  ) {
+    return refuse(
+      'invalid_client_metadata',
+      'grant_types may list only authorization_code and refresh_token',
+    );
   }
   if (body.scope !== undefined && typeof body.scope !== 'string') {
     return refuse('invalid_client_metadata', 'scope must be a string');

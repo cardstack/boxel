@@ -36,6 +36,7 @@ Boxel tokens are derived credentials with their own, weaker retirement story.
 | publish-realm        | `handle-publish-realm` (in-process)                    | per-realm session shape                                                                     | `1h`                                                                       |
 | diagnostic           | `POST /_diagnostic-render-token` (operator token)      | prerender shape, plus `diagnostic: {id, note, card, scope, realm}`, `permissions: ['read']` | `DIAGNOSTIC_SESSION_LIFETIME_SEC` (15m)                                    |
 | run token            | `mintRunToken` (in-process, one per run attempt)       | `{user, realm, run: {id, attempt, readRealms, writesCap}}`, `permissions: []`               | the run's time limit                                                       |
+| tab token            | `buildCreateOAuthTabAuth` (in-process, one per realm)  | per-realm session shape, plus `oauthTab: {grant, scopes, purpose}`                          | one prerender request's time limit plus a minute                           |
 | OAuth access token   | `POST /_oauth-provider/token` (Boxel's OAuth provider) | none: an opaque value, looked up by its hash                                                | 10m on a renewing grant, 60m otherwise, never past the grant               |
 
 A **diagnostic session** is what an operator renders a live card under to see
@@ -58,10 +59,13 @@ A prerender session carries `realmAuthority: true` when what it renders is kept
 and served to others — indexing, the HTML render, a module's definition render,
 skill validation, a capture that persists — and not when the result goes back
 only to whoever asked (a command, a capture answered to its requester). The
-search routes read a request as a realm-authority principal when its session
-carries that claim **or** the request carries `x-boxel-during-prerender`: a
-render tab marks every request it sends, whatever session it holds, including
-one minted before its minter carried the claim. Such a principal's searches
+search routes read a request as a realm-authority principal only when its
+session carries that claim. `x-boxel-during-prerender`, which a render tab
+marks every request with whatever session it holds, never makes one: it changes
+how a search is served (cache-only definitions, no included closure, and a
+named query's unshareable formats served whole), never who is asking. An
+OAuth caller's search is never served a named query's unshareable formats
+whole, whatever it carries (ADR 021 §1.6). Such a principal's searches
 find what the realm ACL grants it and nothing more — no policy scopes them, and
 `policyQueryScope` throws `RealmAuthorityPolicyScopeError` if handed one. The
 claim is read on the search paths only: a single-card read is judged by the
@@ -73,6 +77,35 @@ The two lifetimes a browser holds live in `packages/runtime-common/session-token
 — a **leaf module with no imports**, so the CLI can read them without pulling the
 runtime-common barrel. Keep it that way: the barrel drags in base-realm type
 references that other packages can't resolve.
+
+A **tab token** is what the prerender tab of a command or capture an OAuth app
+starts holds in place of the user's sessions (ADR 021 §1.5;
+`packages/runtime-common/oauth-tab-token.ts` and
+`packages/realm-server/lib/oauth-tab-token.ts`). `/_run-command` and the
+worker's capture task mint one per realm the user's sessions would have
+covered, all naming the user and the OAuth grant, never the access token. Its
+`permissions` claim is only what the host reads; a realm reads the user's
+permissions fresh. A realm (`Realm.#admitOAuthToken`) and
+`multiRealmAuthorization` verify it under `oauthTabTokenSecret(seed)`, check
+its grant with `resolveOAuthGrant` (the access-token lookup's grant checks, by
+grant id), and judge the call as the same `oauthCaller` an access token gives:
+route map, scope ceiling (held to `read` for a capture's), §1.6 guard. One a
+realm can't admit (another server's, another realm's, expired, or whose grant
+is gone) is judged there as a session that doesn't verify: answered as nobody
+on a realm anyone may read, refused elsewhere. A tab reads the base realm on
+another server that way. `jwtMiddleware` admits a command's tab token on the
+routes that spend AI credits (`admitsCommandTabTokens`: `/_request-forward` and
+`/_openrouter/chat/completions`), the same way, where the grant must hold
+`boxel:spend-credit`; a capture's is refused there. Every other realm-server
+route refuses it on its signature, so a tab can't reach `_realm-auth`,
+`_server-session` or a key route. Like an access token, it is
+never asked about `isSessionRevoked`: disconnecting the app or revoking the
+user's OAuth grants ends it on its next call. Its tab holds it in memory only,
+on an affinity of its own (`<key>#oauth:...`, `isOAuthTabAffinityKey`), and the
+page pool never moves such a tab to another affinity, or gives it another's.
+The tab answers its auth service worker's ask for a token with one for that
+request only (`forThisRequestOnly`), which the worker uses and doesn't keep, so
+a private realm's images draw; a run's tab gives the worker nothing.
 
 A **run token** is what an automation run's calls carry (ADR 026;
 `packages/runtime-common/run-token.ts` and `packages/realm-server/lib/run-token.ts`).
@@ -89,8 +122,9 @@ and checks the run's row itself. The `automations` skill has how to trace one.
 
 **Every session token above is signed with `REALM_SECRET_SEED`** (the OAuth access token is no JWT, and nothing signs it) — both families,
 minted and verified with the same seed — except the diagnostic session, which is
-signed under `diagnosticSessionSecret(seed)`, and the run token, signed under
-`runTokenSecret(seed)`, each the seed with a family suffix.
+signed under `diagnosticSessionSecret(seed)`, the run token, signed under
+`runTokenSecret(seed)`, and the tab token, signed under
+`oauthTabTokenSecret(seed)`, each the seed with a family suffix.
 Because of that, every verifier that doesn't ask for one of them by name
 refuses it on its signature; a realm (`Realm.#verifySession`) and
 `multiRealmAuthorization` pick the key from the token's own `diagnostic` claim,
@@ -112,16 +146,42 @@ scopes. It is checked in one place, `resolveOAuthAccessToken`
 (`lookup.ts`), which reads the token, its grant and the user on every request
 and caches nothing, and only a resource's controller (`resource.ts`) calls
 it: the token must come in the `Authorization` header, be for that resource,
-and carry a scope that maps the route. A token the lookup refuses, or one on
-a route no scope maps, is answered 401 `invalid_token` whatever the reason; a
-scope the grant lacks, 403 `insufficient_scope`; a token sent in the query
-string or a form body, 400; a form body too large to read, 413. The only
-route behind a controller is the placeholder `POST /mcp`, served wherever the
-provider is on, which has no tools. The caller it yields never
-carries `secureSession` and is never turned into session claims. Nothing else
-accepts one yet: a realm (`Realm.#verifySession`), `jwtMiddleware` and
-`multiRealmAuthorization` refuse it as an invalid JWT (ADR 021's remediation
-file). Its revocation is its grant's: see "Revoking a user's sessions" below.
+and carry a scope that maps the route (`admitsRoute`, in
+`runtime-common/oauth-route-admission.ts`, shared by every controller). A
+token the lookup refuses, or one on a route no scope maps, is answered 401
+`invalid_token` whatever the reason; a scope the grant lacks, 403
+`insufficient_scope`; a token sent in the query string or a form body, 400; a
+form body too large to read, 413. The caller it yields never carries
+`secureSession` and is never turned into session claims. `/mcp`'s controller
+serves the placeholder `POST /mcp`, wherever the provider is on, which has no
+tools.
+
+The **Boxel API** is the resource boxel-cli calls realm and realm-server routes
+with. Its identifier is the issuer itself, and only pre-registered clients get
+its tokens. Its controllers are the three session checks: `jwtMiddleware`,
+`multiRealmAuthorization` and a realm's request authentication
+(`Realm.#admitOAuthToken`, with the lookup and the realm-route part of the map
+handed to the realm as its `oauth` option). Each tells an OAuth token from a
+session JWT by its shape (`isOAuthAccessTokenShaped`: anything that isn't three
+dot-separated segments), looks it up once, checks the route its router
+selected, removes the `Authorization` header, and carries the caller on
+(`ctxt.state.oauthCaller`, read through `requestUser(ctxt)`, or
+`RequestContext.oauthCaller`). The caller is then judged as its user, with the
+user's effective permissions read fresh, never `isSessionRevoked`, and never
+the exact permission match. Its scopes cap what a realm requires of it
+(`boxel:read` reads, `boxel:write` reads and writes, nothing administers;
+`boxel:spend-credit` admits nothing in a realm and reaches only the two routes
+that spend AI credits), and
+in a realm it can't change what a policy admits (ADR 021 §1.6). The map in
+`lib/oauth-provider/registry.ts` lists what each scope reaches; every other
+route refuses the token, including every key, secure-session, token-minting
+and permissions route. A route that checks a session token itself
+(`/_download-realm`, which shares `retrieveUserSessionClaim`) never calls the
+lookup and refuses it as an invalid JWT. One gap in "nothing administers": a
+`boxel:write` caller can write card and module code, and the indexer renders
+it with the realm owner's realm-authority session, which carries
+`realm-owner` (ADR 021's remediation file). Its revocation is its grant's: see
+"Revoking a user's sessions" below.
 
 ## What verification enforces
 
@@ -310,7 +370,11 @@ re-mint, while a legitimate device recovers without the user noticing.
 ## When changing any of this
 
 - Add a new endpoint behind `jwtMiddleware` or `multiRealmAuthorization` and the
-  revocation check comes with it. A handler that verifies its own token and
+  revocation check comes with it. It refuses OAuth tokens until a Boxel API
+  scope maps it in `lib/oauth-provider/registry.ts`; a handler a scope maps
+  reads its user through `requestUser(ctxt)`, since an OAuth caller has no
+  `ctxt.state.token`. Never map a key, secure-session, token-minting or
+  permissions route (ADR 021 §1.6). A handler that verifies its own token and
   acts as the user must call `retrieveUserSessionClaim`, which checks
   revocation and refuses a delegated session — `handle-download-realm` is the
   precedent. Calling `retrieveTokenClaim` alone accepts a delegated session as

@@ -80,7 +80,7 @@ every prerender server. The code holds no prices and no fallbacks.
   share, which never under-charges. `PRICING_WORKER_TASK_PROCESSES` is every
   worker process one worker task runs: `WORKER_ALL_PRIORITY_COUNT` plus
   `WORKER_AUTOMATION_PRIORITY_COUNT` plus `WORKER_HIGH_PRIORITY_COUNT`, plus the worker manager's `--userIndexCount`
-  when its start script passes one. When a task definition is resized or its
+  and `--systemIndexCount` when its start script passes them. When a task definition is resized or its
   pool or worker counts change, change its shape values in the same deploy,
   or a tab's or process's share of the task is wrong.
 - **Values are plain decimals**: digits, optionally a `.` and more digits.
@@ -758,7 +758,7 @@ charge. One that draws nothing, or whose payer has no `users` row, writes
 no ledger row, and the batch is still settled, so the job never reads it
 again; the cost coverage report lists it as unbilled (below), and
 _Batches the settle job reports_ says what an operator does about it. The
-job logs `settled batch <id> …` on the `ai-batch-settle` channel for each
+job logs `settled batch <id> …` in the worker logs for each
 batch, with what it billed and whether that was the estimate.
 
 **A late batch.** A run that reads a batch at or after its `deadline` and
@@ -815,18 +815,18 @@ ORDER BY submitted_at;
 The settle job finishes almost every batch on its own. Two cases it reports
 and leaves to an operator: a batch it billed whose charge drew nothing, and a
 batch OpenRouter lists that has no `ai_batches` row. Both are in the
-Automations dashboard's **Batches** row (Boxel Status folder), each with its
+Automations dashboard's **Batched AI** row (Boxel Status folder), each with its
 actions, and each action is a Grafana endpoint an operator can also call with
 the Grafana secret (`curl -X POST -H "Authorization: Bearer $GRAFANA_SECRET"
 "$REALM_SERVER/_grafana-…"`, as in the `indexing-diagnostics` skill). The
 endpoints are in `packages/realm-server/handlers/handle-ai-batch-operator.ts`
-and log on the `ai-batch-settle` channel. The dashboard's **Reason** box
+and log in the realm-server logs. The dashboard's **Reason** box
 holds the reason a write-off or a dismissal records; type it before
 clicking.
 
 ### A batch the payer couldn't pay for
 
-**Find it.** The _Batches still to bill_ panel lists every settled batch
+**Find it.** The _Batched AI still to bill_ panel lists every settled batch
 whose charge drew nothing although it cost a credit or more, oldest first,
 whatever the dashboard's time range. The settle job logged `settled batch
 <id> … nothing charged: the payer's balance held nothing` (or `… no payer`,
@@ -882,7 +882,7 @@ shortfall is the charge's `unpaid_credits` in `credit_charge_costs`.
 
 ### A batch OpenRouter lists with no record
 
-**Find it.** The _OpenRouter batches with no record_ panel lists the
+**Find it.** The _OpenRouter Batched AI with no record_ panel lists the
 unresolved `unrecorded_ai_batches` rows. Each was logged and sent to Sentry
 once, as `OpenRouter batch <id> has no ai_batches row, so nothing bills it`.
 
@@ -944,9 +944,10 @@ reported resolves on the next pass, so neither needs an operator.
 
 ## The daily storage charge
 
-An automation's payer pays, every day the automation is switched on, for the
-files its runs created and for their rows in the index. Each day is priced at
-what existed that day:
+An automation's payer pays, every day the automation is switched on, whatever
+its state, for the files the automation's runs created and for the files'
+rows in the index.
+Boxel prices each day at what existed that day:
 
 ```
 file GB-months     = Σ over the days charged of that day's file bytes  / BYTES_PER_GB / (1461/48)
@@ -984,14 +985,22 @@ and `AUTOMATION_STORAGE_CHARGE_CRON_TZ` override the schedule. The job names
 the UTC day that just ended and runs at the system tier. A backlog only
 delays it, since the day is in its arguments. Its task
 (`packages/runtime-common/automation-storage-charge.ts`) handles every
-automation switched on before that day ended, whatever its state. A paused
-automation still exists, so it is still charged. Removing an automation
-deletes its `automations` row, so it is no longer measured or charged.
+automation switched on before that day ended.
+
+**When the charge stops.** Only removing the automation, or deleting the
+files, stops the charge. A paused automation (for any pause reason), one
+waiting for credits or key approval, and a done automation keep the files, so
+the job measures and charges them every day as it does an active one. Pausing
+an automation until just before its next run would otherwise keep its files
+for free. Removing an automation deletes the automation's `automations` row,
+so the job no longer measures or charges the automation, and deletes its
+`automation_storage_days` rows measured since its last charge, which no
+charge will cover. Deleting a file stops that file counting.
 
 **A day is measured once.** For each automation, the job first records the
 day's measurement as an `automation_storage_days` row (automation, day, file
 bytes, index bytes). The first measurement of a day stands. A day the job
-never measured, because no job ran for it, is not charged.
+never measured, because no job ran for the day, is not charged.
 
 **A charge covers a span of days.** A day of a few small files costs a tiny
 fraction of a credit, and credits are whole numbers. So a charge covers every

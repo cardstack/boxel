@@ -815,6 +815,111 @@ module('Integration | key pages', function (hooks) {
       );
     });
 
+    test('lists automations waiting on the user, marks them read, and opens the approve page for the automation', async function (assert) {
+      let automation = `${REALM}automations/nightly-sync`;
+      serve({
+        'GET _key-approval-notices': () =>
+          json(200, {
+            data: [
+              {
+                type: 'key-approval-notice',
+                id: '7',
+                attributes: {
+                  automation,
+                  realm: REALM,
+                  title: 'Nightly sync',
+                  operations: [
+                    {
+                      operation: 'list',
+                      targetType: {
+                        module: `${REALM}inbox`,
+                        name: 'Inbox',
+                      },
+                      destination: 'https://api.vendor.example/v1/list',
+                      ask: 'approve',
+                    },
+                    {
+                      operation: 'post',
+                      targetType: {
+                        module: `${REALM}inbox`,
+                        name: 'Inbox',
+                      },
+                      destination: 'https://hooks.other.example/post',
+                      ask: 'share-a-key',
+                    },
+                  ],
+                  readAt: null,
+                  createdAt: '2026-11-25T12:00:00.000Z',
+                },
+              },
+            ],
+            meta: { unread: 1 },
+          }),
+        'POST _key-approval-notices/read': () =>
+          json(200, { meta: { marked: 1, unread: 0 } }),
+      });
+      visitShell('keys');
+      await render(KeyPage);
+      await waitFor('[data-test-key-approval-notices]');
+      await settled();
+
+      let approve =
+        '[data-test-key-approval-notice="Nightly sync"][data-test-key-approval-notice-ask="approve"]';
+      let share =
+        '[data-test-key-approval-notice="Nightly sync"][data-test-key-approval-notice-ask="share-a-key"]';
+      assert
+        .dom(approve)
+        .includesText(
+          'The automation “Nightly sync” in realm-server.test/someone/workspace/',
+        )
+        .includesText('waits for your approval to use your key.');
+      assert
+        .dom(`${approve} [data-test-key-approval-notice-operation="list"]`)
+        .hasText('list sends to https://api.vendor.example/v1/list');
+      assert
+        .dom(`${approve} [data-test-key-approval-notice-operation="post"]`)
+        .doesNotExist('each entry lists only what it asks about');
+      assert
+        .dom(share)
+        .includesText(
+          'needs a key that is not currently shared in the workspace.',
+        );
+      assert
+        .dom(`${share} [data-test-key-approval-notice-operation="post"]`)
+        .hasText('post sends to https://hooks.other.example/post');
+
+      assert.deepEqual(
+        requests
+          .filter(
+            (r) =>
+              r.method === 'POST' && r.path === '_key-approval-notices/read',
+          )
+          .map((r) => r.body),
+        [{ data: [{ type: 'key-approval-notice', id: '7' }] }],
+        'the unread notice it lists is marked read once',
+      );
+
+      await click(`${approve} [data-test-key-approval-notice-approve]`);
+      await click(`${share} [data-test-key-approval-notice-share]`);
+      assert.deepEqual(navigations, [
+        {
+          how: 'assign',
+          url: `/secure/approve#${new URLSearchParams({
+            automation,
+            then: 'keys',
+            back: 'keys',
+          })}`,
+        },
+        {
+          how: 'assign',
+          url: `/secure/share-key#${new URLSearchParams({
+            realm: REALM,
+            back: 'keys',
+          })}`,
+        },
+      ]);
+    });
+
     test('a page whose notices are all read marks nothing', async function (assert) {
       serve({
         'GET _key-policy-notices': () =>
@@ -1061,6 +1166,7 @@ module('Integration | key pages', function (hooks) {
           'GET _key-bindings',
           'GET _key-policy-notices',
           'GET _key-limit-notices',
+          'GET _key-approval-notices',
         ],
         'the page asks nothing per key',
       );
@@ -3331,6 +3437,119 @@ module('Integration | key pages', function (hooks) {
       assert.deepEqual(navigations, [{ how: 'close' }]);
     });
 
+    test('a share a realm administrator suspended is resumed as it is, with a ticket for that share', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          suspensionReason: 'suspended-by-writer',
+        }),
+        'POST _key-shares/share-4/resume': () =>
+          json(200, {
+            data: {
+              type: 'key-share',
+              id: 'share-4',
+              attributes: { ...SHARE, state: 'active', suspensionReason: null },
+            },
+          }),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert
+        .dom('[data-test-keys-heading]')
+        .hasText('Replace key', 'the page is named for replacing the key');
+      assert
+        .dom('[data-test-swap-key]')
+        .includesText(
+          'A realm administrator suspended this shared key, so you can also resume the shared key with the original key.',
+        );
+      await click('[data-test-swap-key-resume]');
+      await waitFor('[data-test-keys-done]');
+      assert.dom('[data-test-keys-heading]').hasText('Shared key resumed');
+      assert
+        .dom('[data-test-keys-done]')
+        .includesText('works again with the original key');
+      assert.deepEqual(ticketRequests(), [
+        { action: 'resume', shareId: 'share-4' },
+      ]);
+      assert.deepEqual(
+        requests.find((r) => r.path === '_key-shares/share-4/resume')!.body,
+        { meta: { ticket: 'ticket-1' } },
+      );
+      assert.deepEqual(navigations, [{ how: 'close' }]);
+    });
+
+    test('a resumed share whose owner lost direct write stays suspended, and the page offers only a replacement', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          suspensionReason: 'suspended-by-writer',
+        }),
+        'POST _key-shares/share-4/resume': () =>
+          json(200, {
+            data: {
+              type: 'key-share',
+              id: 'share-4',
+              attributes: { ...SHARE, suspensionReason: 'owner-lost-write' },
+            },
+          }),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-resume]');
+      await click('[data-test-swap-key-resume]');
+      await waitFor('[data-test-swap-key-still-suspended]');
+      assert
+        .dom('[data-test-swap-key-still-suspended]')
+        .includesText(
+          'Boxel couldn’t resume the shared key, because the person who shared the key is no longer a realm administrator. Choose one of your keys, and then select Replace with this key.',
+        );
+      assert.dom('[data-test-keys-done]').doesNotExist();
+      assert
+        .dom('[data-test-swap-key-still-suspended]')
+        .isFocused('focus moves from the removed Resume button to the warning');
+      assert.dom('[data-test-swap-key-save]').hasText('Replace with this key');
+      assert
+        .dom('[data-test-swap-key-resume]')
+        .doesNotExist('a share whose owner lost write takes only another key');
+      assert
+        .dom('[data-test-swap-share]')
+        .includesText('no longer has direct write access to this workspace');
+      assert.deepEqual(navigations, [], 'the window stays open');
+    });
+
+    test('a share suspended for another reason offers no resume', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares(SHARE),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert.dom('[data-test-swap-key-resume]').doesNotExist();
+    });
+
+    test('a window the CLI opened offers no resume, even on a share a realm administrator suspended', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          suspensionReason: 'suspended-by-writer',
+        }),
+      });
+      visitShell(
+        `swap-key#realm=${encodeURIComponent(REALM)}&share=share-4&cli_port=51234&cli_state=${'c'.repeat(32)}`,
+      );
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert
+        .dom('[data-test-swap-key-resume]')
+        .doesNotExist('the CLI waits on a replacement alone');
+      assert.dom('[data-test-swap-key-save]').hasText('Replace with this key');
+    });
+
     test('in a workspace that lets people who aren’t signed in use shared keys, a key is swapped in only if it allows them, and the page says they will use it', async function (assert) {
       let allowing = KEYS.map((k) =>
         k.id === 'key-1' ? { ...k, anonymous: true, anonymousDailyCap: 50 } : k,
@@ -4017,7 +4236,7 @@ module('Integration | key pages', function (hooks) {
       assert
         .dom('[data-test-replace-key-not-yours]')
         .includesText(
-          'weather.co.uk rejected the workspace’s key “Team weather”. Only the person who shared it can replace it.',
+          'weather.co.uk rejected the workspace’s key “Team weather”. Only the person who shared the key can replace the key.',
         );
       assert
         .dom('[data-test-replace-key-owner]')
@@ -4049,12 +4268,12 @@ module('Integration | key pages', function (hooks) {
       assert
         .dom('[data-test-replace-key-not-yours]')
         .includesText(
-          'weather.co.uk rejected the workspace’s key. Only the person who shared it can replace it.',
+          'weather.co.uk rejected the workspace’s key. Only the person who shared the key can replace the key.',
           'names no share the reader can’t see',
         );
       assert
         .dom('[data-test-replace-key-not-yours]')
-        .includesText('Ask someone with direct write access to Team Workspace');
+        .includesText('Ask a realm administrator of Team Workspace');
     });
 
     test('a slot nothing is bound to has nothing to replace', async function (assert) {

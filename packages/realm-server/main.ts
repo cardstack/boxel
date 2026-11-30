@@ -4,6 +4,7 @@ import './lib/wtfnode-on-signal.ts';
 import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
 import {
   readAuthorizationLimit,
+  readDeviceCodeLimit,
   readTokenLimit,
   readNewClientLimit,
   readOAuthProviderConfig,
@@ -78,6 +79,7 @@ import { createCallApiSender } from './lib/outbound/call-api-sender.ts';
 import { publishedMountOf } from './lib/published-realm.ts';
 import { createPolicyWriteAuditor } from './lib/policy-share-audit.ts';
 import { setKeyLimitNoticeSender } from './lib/key-limits.ts';
+import { setKeyApprovalNoticeSender } from './lib/automation-key-approval-notices.ts';
 import { createSendEvent } from '@cardstack/runtime-common/send-event';
 import { realmPolicyPointer } from './lib/realm-policy-pointer.ts';
 import { probeIntervalFromEnv } from './lib/key-grant-rejection.ts';
@@ -104,6 +106,8 @@ import { systemInitiatedIndexPriority } from '@cardstack/runtime-common/jobs/ind
 import { checkPricingAtStartup } from './lib/pricing.ts';
 import { recordCurrentPricing } from './lib/metered-charge.ts';
 import { transpilerIdentity } from './lib/transpiler-identity.ts';
+import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
+import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
 // FD-level synchronous stderr write — `writeSync(2, ...)` calls the
 // write(2) syscall directly, bypassing Node's stream layer.
@@ -512,6 +516,9 @@ const oauthAuthorizationLimit = oauthProvider
   ? readAuthorizationLimit(process.env)
   : undefined;
 const oauthTokenLimit = oauthProvider ? readTokenLimit(process.env) : undefined;
+const oauthDeviceCodeLimit = oauthProvider
+  ? readDeviceCodeLimit(process.env)
+  : undefined;
 
 let hrefs = urlMappings.map(([from, to]) => [from.href, to.href]);
 let publishableRealms = publishableRealmURLs.map((url) => new URL(String(url)));
@@ -890,6 +897,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // they have open shows that one is waiting.
   let sendKeyNoticeEvent = createSendEvent({ matrixClient, dbAdapter });
   setKeyLimitNoticeSender(sendKeyNoticeEvent);
+  setKeyApprovalNoticeSender(sendKeyNoticeEvent);
 
   // One for every realm this process serves: a policy card in one realm can
   // govern another, so the audit of a write looks across all of them.
@@ -910,6 +918,18 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
         : null,
     sendEvent: sendKeyNoticeEvent,
   });
+
+  // Each realm is one of the Boxel API's controllers while the OAuth provider
+  // is on (ADR 021 §1.5): it gets the realm routes the API's scopes map, and
+  // the shared lookup.
+  let realmOAuth = oauthProvider
+    ? boxelApiForRealms(
+        boxelApi(dbAdapter, {
+          issuer: oauthIssuer(serverURL),
+          registry: buildRegistry(oauthIssuer(serverURL)),
+        }),
+      )
+    : undefined;
 
   // Construct the reconciler before the server so the server can hold a
   // reference to it. The reconciler doesn't begin its background poll
@@ -979,6 +999,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
               : {}),
           }),
           policyWriteAuditor,
+          ...(realmOAuth ? { oauth: realmOAuth } : {}),
           ...(changeJournal ? { history: { journal: changeJournal } } : {}),
         },
         {
@@ -1064,6 +1085,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           oauthUnconnectedClientCap,
           oauthAuthorizationLimit,
           oauthTokenLimit,
+          oauthDeviceCodeLimit,
         }
       : {}),
   });

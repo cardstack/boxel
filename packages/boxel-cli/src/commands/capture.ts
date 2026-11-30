@@ -7,6 +7,11 @@ import {
   RealmPaths,
 } from '@cardstack/runtime-common/paths';
 import { resolveRealmAuthenticator } from '../lib/auth-resolver.ts';
+import {
+  OAUTH_HELP_NOTES,
+  OAUTH_REFUSALS,
+  describeInsufficientScope,
+} from '../lib/oauth-refusals.ts';
 import { cliLog } from '../lib/cli-log.ts';
 import { FG_CYAN, FG_GREEN, FG_RED, RESET } from '../lib/colors.ts';
 import { describeFetchError } from '../lib/describe-fetch-error.ts';
@@ -37,7 +42,9 @@ import {
  * skips bytes entirely and prints the served URLs; note a served URL is
  * only durable for captures the server persists (canonical captures) — a
  * capture returned inline-only has `url: null` and is reported as an error
- * in that mode.
+ * in that mode. The server answers a capture made with an OAuth token with
+ * its bytes and no URL, so a profile signed in with OAuth refuses
+ * `--url-only` before making a request.
  */
 
 const DEFAULT_MAX_WAIT_SECONDS = 120;
@@ -102,7 +109,7 @@ export interface CaptureOptions {
   asUser?: string;
   /** The name of the Matrix server paired with the realm server, for seed mode (default: `MATRIX_SERVER_NAME`). */
   matrixServerName?: string;
-  /** Realm-server base URL override (default: derived from each card's origin). */
+  /** Realm-server base URL override (default: the profile's realm server on a profile signed in with OAuth, otherwise derived from each card's origin). */
   realmServerUrl?: string;
   /** @internal Override the ProfileManager (tests). */
   profileManager?: ProfileManager;
@@ -158,6 +165,17 @@ export async function capture(
   cardUrl: string | undefined,
   options: CaptureOptions = {},
 ): Promise<CaptureResult> {
+  if (
+    options.urlOnly &&
+    !options.realmSecretSeed &&
+    !options.authenticator &&
+    !options.serverFetch &&
+    (options.profileManager ?? getProfileManager()).getActiveProfile()?.profile
+      .oauth
+  ) {
+    return topLevelError(OAUTH_REFUSALS.captureUrlOnly);
+  }
+
   // Assemble the jobs: one server request (one settle) per card.
   let jobs: CaptureJob[];
   if (options.specPath) {
@@ -228,6 +246,7 @@ export async function capture(
   let authenticator = resolution.authenticator;
 
   let serverFetch = options.serverFetch;
+  let realmServerUrl = options.realmServerUrl;
   if (!serverFetch) {
     if (options.realmSecretSeed) {
       // Seed mode mints one realm-server token for the whole invocation, so
@@ -274,6 +293,14 @@ export async function capture(
     } else {
       let pm = options.profileManager ?? getProfileManager();
       serverFetch = (url, init) => pm.authedRealmServerFetch(url, init);
+      // An OAuth access token is sent only to the profile's realm server, so
+      // the capture goes there rather than to the card's own origin (a
+      // published realm's host would get no token). The server takes the
+      // realm from the request body.
+      let active = pm.getActiveProfile();
+      if (active?.profile.oauth) {
+        realmServerUrl ??= active.profile.realmServerUrl;
+      }
     }
   }
 
@@ -290,7 +317,7 @@ export async function capture(
       authenticator,
       serverFetch,
       realmFlag,
-      realmServerUrl: options.realmServerUrl,
+      realmServerUrl,
       urlOnly: options.urlOnly === true,
       outDir,
       usedFileNames,
@@ -400,6 +427,13 @@ async function runJob(
     }
     let body = await response.text().catch(() => '');
     if (!response.ok) {
+      let insufficientScope = describeInsufficientScope(
+        response,
+        'Reading the card',
+      );
+      if (insufficientScope) {
+        return fail(insufficientScope);
+      }
       return fail(
         `Could not load card (HTTP ${response.status}): ${body.slice(0, 200)}`,
       );
@@ -480,6 +514,13 @@ async function runJob(
 
   let text = await response.text().catch(() => '');
   if (!response.ok) {
+    let insufficientScope = describeInsufficientScope(
+      response,
+      'Capturing a card',
+    );
+    if (insufficientScope) {
+      return fail(insufficientScope);
+    }
     return fail(`HTTP ${response.status}: ${text.slice(0, 300)}`);
   }
   let attrs: Record<string, unknown> | undefined;
@@ -733,6 +774,7 @@ export function registerCaptureCommand(program: Command): void {
     .description(
       'Capture a card via the realm server: writes image or PDF files (or prints served URLs) plus a per-capture manifest',
     )
+    .addHelpText('after', OAUTH_HELP_NOTES.capture)
     .argument(
       '[card-url]',
       'Card instance URL or @cardstack/<realm>/<path> identifier (omit when using --spec)',

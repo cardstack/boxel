@@ -863,61 +863,207 @@ export function resolveRequest(raw: unknown): ResolveRequest {
   };
 }
 
+// The chat completion request `realm.resolve` sends for `request`, and that
+// `realm.resolve.batch` sends for each of its requests.
+export function resolveChatBody(
+  request: ResolveRequest,
+): Record<string, unknown> {
+  let { instruction, input, error, outputSchema, maxTokens, webSearch } =
+    request;
+  return {
+    model: RESOLVE_LLM,
+    stream: false,
+    temperature: 0,
+    max_tokens: maxTokens,
+    messages: [
+      { role: 'system', content: SYSTEM_POLICY },
+      {
+        role: 'user',
+        content: JSON.stringify({ instruction, input, error }),
+      },
+    ],
+    response_format: {
+      type: 'json_schema',
+      json_schema: {
+        name: 'realm_resolution',
+        strict: true,
+        schema: outputSchema,
+      },
+    },
+    ...(webSearch
+      ? {
+          plugins: [
+            exaPlugin(
+              webSearch.maxResults,
+              webSearch.includeDomains,
+              webSearch.excludeDomains,
+            ),
+          ],
+        }
+      : {}),
+  };
+}
+
+// realm.resolve.batch: `realm.resolve` requests nobody is waiting on, sent
+// together as one batch at about half the price. An automation run submits
+// the batch and finishes; a follow-up run starts at the deadline the script
+// sets with `by`. Each request is one `realm.resolve` request, checked the
+// same way, and its answer is keyed by its position in the list.
+
+// The most requests one batch holds, and the most bytes their requests take
+// together, as JSON: the tab builds the whole batch before it sends it.
+export const MAX_RESOLVE_BATCH_REQUESTS = 500;
+export const MAX_RESOLVE_BATCH_BYTES = 4 * 1024 * 1024;
+// The latest deadline a batch may have, after it is submitted: OpenRouter
+// gives a batch 24 hours.
+export const MAX_RESOLVE_BATCH_DEADLINE_MS = 24 * 60 * 60 * 1000;
+// The run milestone a batch starts when the script names none.
+export const DEFAULT_BATCH_MILESTONE = 'batched AI';
+
+export interface ResolveBatchRequest {
+  requests: ResolveRequest[];
+  // When the follow-up run starts at the latest, as ms since the epoch.
+  deadline: number;
+  // The run milestone the batch starts.
+  milestone: string;
+}
+
+// Reads `realm.resolve.batch(requests, { by, milestone })`. `by` is the
+// deadline, as an ISO 8601 time or a Date, after `now` and at most 24 hours
+// after it; without it, the deadline is `defaultDeadlineMinutes` after
+// `now`. `milestone` names the run milestone the batch starts, at most
+// `maxMilestoneChars` long.
+export function resolveBatchRequest(
+  rawRequests: unknown,
+  rawOptions: unknown,
+  {
+    now,
+    defaultDeadlineMinutes,
+    maxMilestoneChars,
+  }: { now: number; defaultDeadlineMinutes: number; maxMilestoneChars: number },
+): ResolveBatchRequest {
+  if (
+    !Array.isArray(rawRequests) ||
+    rawRequests.length === 0 ||
+    rawRequests.length > MAX_RESOLVE_BATCH_REQUESTS
+  ) {
+    throw new TypeError(
+      `realm.resolve.batch expects a list of 1 to ${MAX_RESOLVE_BATCH_REQUESTS} realm.resolve requests`,
+    );
+  }
+  let requests = rawRequests.map((raw, index) => {
+    try {
+      return resolveRequest(raw);
+    } catch (error) {
+      let message = error instanceof Error ? error.message : String(error);
+      let wrapped = `realm.resolve.batch request ${index + 1}: ${message}`;
+      throw error instanceof TypeError
+        ? new TypeError(wrapped)
+        : new Error(wrapped);
+    }
+  });
+  if (jsonBytes(requests) > MAX_RESOLVE_BATCH_BYTES) {
+    throw new TypeError(
+      `realm.resolve.batch takes at most ${MAX_RESOLVE_BATCH_BYTES} bytes of requests in one batch; split them across runs`,
+    );
+  }
+  let options = optionsObject(rawOptions, 'realm.resolve.batch', [
+    'by',
+    'milestone',
+  ]);
+  let deadline = now + defaultDeadlineMinutes * 60 * 1000;
+  if (options.by !== undefined && options.by !== null) {
+    let by = typeof options.by === 'string' ? Date.parse(options.by) : NaN;
+    if (Number.isNaN(by)) {
+      throw new TypeError(
+        'realm.resolve.batch `by` must be a time, as an ISO 8601 string or a Date',
+      );
+    }
+    if (by <= now || by - now > MAX_RESOLVE_BATCH_DEADLINE_MS) {
+      throw new RangeError(
+        `realm.resolve.batch \`by\` must be after now and at most 24 hours from now, not ${new Date(by).toISOString()}`,
+      );
+    }
+    deadline = by;
+  }
+  let milestone = DEFAULT_BATCH_MILESTONE;
+  if (options.milestone !== undefined && options.milestone !== null) {
+    if (
+      typeof options.milestone !== 'string' ||
+      !options.milestone.trim() ||
+      options.milestone.length > maxMilestoneChars
+    ) {
+      throw new TypeError(
+        `realm.resolve.batch \`milestone\` must be a name of 1 to ${maxMilestoneChars} characters`,
+      );
+    }
+    milestone = options.milestone.trim();
+  }
+  return { requests, deadline, milestone };
+}
+
 export async function resolve(
   request: ResolveRequest,
   send: ProxySend,
   signal: AbortSignal,
 ): Promise<ResolveResult> {
-  let { instruction, input, error, outputSchema, maxTokens, webSearch } =
-    request;
+  return await resolveChat(resolveChatBody(request), send, signal);
+}
+
+// Sends a chat completion body `resolveChatBody` built, as `realm.resolve`
+// sends it, and reads its answer. A batch's follow-up sends its batch's
+// requests this way when the batch has no results to give.
+export async function resolveChat(
+  body: Record<string, unknown>,
+  send: ProxySend,
+  signal: AbortSignal,
+): Promise<ResolveResult> {
   let response: Response;
   try {
     response = await send({
       url: OPENROUTER_CHAT_URL,
-      requestBody: JSON.stringify({
-        model: RESOLVE_LLM,
-        stream: false,
-        temperature: 0,
-        max_tokens: maxTokens,
-        messages: [
-          { role: 'system', content: SYSTEM_POLICY },
-          {
-            role: 'user',
-            content: JSON.stringify({ instruction, input, error }),
-          },
-        ],
-        response_format: {
-          type: 'json_schema',
-          json_schema: {
-            name: 'realm_resolution',
-            strict: true,
-            schema: outputSchema,
-          },
-        },
-        ...(webSearch
-          ? {
-              plugins: [
-                exaPlugin(
-                  webSearch.maxResults,
-                  webSearch.includeDomains,
-                  webSearch.excludeDomains,
-                ),
-              ],
-            }
-          : {}),
-      }),
+      requestBody: JSON.stringify(body),
       signal,
     });
   } catch (cause) {
     throw serviceError('realm.resolve: OpenRouter', cause);
   }
-  let body = await response.json();
-  if (body?.error) {
+  return readResolveAnswer(body, await response.json());
+}
+
+// Reads the chat completion `answer` to the request `body`, which
+// `resolveChatBody` built: the JSON the model answered with, checked against
+// the request's output schema and token limit as `realm.resolve` checks it.
+// A batch's results are read this way too, one request's answer at a time.
+export function readResolveAnswer(
+  body: Record<string, unknown>,
+  answer: unknown,
+): ResolveResult {
+  let maxTokens = body.max_tokens;
+  let outputSchema = (
+    body.response_format as { json_schema?: { schema?: unknown } } | undefined
+  )?.json_schema?.schema;
+  if (
+    !outputSchema ||
+    typeof outputSchema !== 'object' ||
+    Array.isArray(outputSchema)
+  ) {
+    throw new Error('realm.resolve: the request names no output schema');
+  }
+  let reply = answer as {
+    error?: { message?: string };
+    model?: unknown;
+    choices?: {
+      finish_reason?: unknown;
+      message?: { refusal?: unknown; content?: unknown };
+    }[];
+  } | null;
+  if (reply?.error) {
     throw new Error(
-      `realm.resolve: OpenRouter failed: ${body.error.message ?? JSON.stringify(body.error)}`,
+      `realm.resolve: OpenRouter failed: ${reply.error.message ?? JSON.stringify(reply.error)}`,
     );
   }
-  let choice = body?.choices?.[0];
+  let choice = reply?.choices?.[0];
   if (choice?.finish_reason === 'length') {
     throw new Error(
       `realm.resolve reached its ${maxTokens}-token limit; ask for a smaller output or split the input`,
@@ -938,7 +1084,7 @@ export async function resolve(
   } catch {
     throw new Error('realm.resolve: the model did not answer with JSON');
   }
-  validateResolved(output, outputSchema);
+  validateResolved(output, outputSchema as Schema);
   if (jsonBytes(output) > RESOLVE_OUTPUT_BYTES) {
     throw new Error(
       `realm.resolve got an answer larger than ${RESOLVE_OUTPUT_BYTES} bytes`,
@@ -947,6 +1093,6 @@ export async function resolve(
   assertNoCode(output);
   return {
     output: output as Record<string, unknown>,
-    model: typeof body.model === 'string' ? body.model : RESOLVE_LLM,
+    model: typeof reply?.model === 'string' ? reply.model : RESOLVE_LLM,
   };
 }

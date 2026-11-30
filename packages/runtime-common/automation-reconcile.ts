@@ -15,7 +15,9 @@
 //   the make-up's slot is the missed instant and its trigger's count and
 //   cursor don't change. Its card's `seconds` cap sets the job's timeout; a
 //   card that can't be read gets the longest a run may take, and the run's
-//   admission then ends it with the reason the card doesn't read.
+//   admission then ends it with the reason the card doesn't read. A batch's
+//   follow-up (trigger `batch`) is enqueued again with the input the tick
+//   gave it, due at its batch's deadline (`aiBatchFollowUpInput`).
 //
 //   A **running** run is ended: an attempt had started it, and a retry gets
 //   only what is left of the run's time limit, counted from that first start,
@@ -27,8 +29,21 @@
 //   pauses if its own runs have failed too many times in a row
 //   (`pauseAfterRepeatedFailures`). A pending run
 //   whose extra job was lost too is ended the same way, as is a scheduled run
-//   whose automation is paused or no longer switched on, or whose trigger is
+//   whose automation is paused, waiting for key approval or no longer switched on, or whose trigger is
 //   gone from its card.
+//
+//   A batch's follow-up whose automation is paused or waiting for key
+//   approval is held instead, never ended (`holdAutomationFollowUpRuns`, ADR
+//   030 §1.5): a pause holds it, and the tick starts it again once the
+//   automation is active. A follow-up its batch records as held waits for
+//   the tick, not for a job, so the search for lost runs passes over it.
+//
+//   A webhook delivery's run is ended too, never enqueued again: its
+//   delivery's payload lived only in its job, so a job made again would run
+//   the script without it. Its slot says it is a delivery's
+//   (`isWebhookDeliverySlot`), whatever its card says now. A cron trigger on
+//   the same card is what makes up a delivery that was lost (see
+//   `automation-webhook-runs.ts`).
 // - **A due time that passed with nothing enqueued.** An automation whose
 //   next run is `graceSeconds` or more behind is one the minute tick missed
 //   (the tick was down, or its worker manager just started). Reconcile hands
@@ -44,12 +59,15 @@
 // An outage costs at most one late run per trigger, and because the realm is
 // the state, that run catches up on everything since.
 //
-// Other kinds of missed work, such as a batch's follow-up whose deadline
-// passed with nothing enqueued, register a step with
+// Other kinds of missed work register a step with
 // `registerAutomationReconcileStep`; each pass runs every registered step
-// after its own.
+// after its own. A batch whose deadline passed with no follow-up needs none:
+// the minute tick reads every such batch on each pass
+// (`startDueAIBatchFollowUps`).
 
+import { aiBatchFollowUpInput } from './ai-batch-follow-ups.ts';
 import {
+  BATCH_RUN_TRIGGER,
   MANUAL_RUN_TRIGGER,
   MAX_RUN_SECONDS,
 } from './automation-declaration.ts';
@@ -60,6 +78,8 @@ import { logRunPlatformLine } from './automation-run-log.ts';
 import {
   abandonAutomationRun,
   getAutomationRun,
+  holdAutomationFollowUpRuns,
+  logAutomationRunEnded,
   type AutomationRun,
 } from './automation-runs.ts';
 import {
@@ -69,8 +89,9 @@ import {
 } from './automation-tick.ts';
 import { pauseAfterRepeatedFailures } from './automations.ts';
 import type { DBAdapter } from './db.ts';
-import { param, query } from './expression.ts';
+import { param, query, type Querier } from './expression.ts';
 import { enqueueAutomationRunJob } from './jobs/run-command.ts';
+import { isWebhookDeliverySlot } from './automation-run-command.ts';
 import type { MeteredCharges } from './metered-charges.ts';
 import { ensureTrailingSlash } from './paths.ts';
 import type { QueuePublisher } from './queue.ts';
@@ -143,6 +164,13 @@ export type AutomationLostRunOutcome =
       kind: 'ended';
       run: AutomationRun;
       why: string;
+    }
+  | {
+      kind: 'held';
+      // The held follow-up, and the run that ended in its place when the
+      // lost run had used something (`holdAutomationFollowUpRuns`).
+      run: AutomationRun;
+      ended?: AutomationRun;
     }
   | {
       kind: 'failed';
@@ -248,6 +276,8 @@ async function reconcileLostRuns(
       param(madeBefore),
       '::timestamptz AND',
       ...noLiveJob(),
+      'AND',
+      ...notHeld(),
       ...(after ? ['AND r.id >', param(after), '::uuid'] : []),
       'ORDER BY r.id LIMIT',
       param(pageSize),
@@ -297,11 +327,29 @@ async function reconcileLostRun(
       param(runId),
       "::uuid AND r.state IN ('pending', 'running') AND",
       ...noLiveJob(),
+      'AND',
+      ...notHeld(),
     ]);
     if (!row) {
       return undefined;
     }
     let run = (await getAutomationRun(dbAdapter, runId))!;
+    // A batch's follow-up: its slot is its batch's id, and no trigger on the
+    // card names it.
+    let followUp = run.trigger === BATCH_RUN_TRIGGER;
+    if (
+      followUp &&
+      (automation?.state === 'paused' ||
+        automation?.state === 'waiting-for-key-approval')
+    ) {
+      let {
+        held: [held],
+        ended: [ended],
+      } = await holdAutomationFollowUpRuns(txQuery, automationId, { runId });
+      return held
+        ? ({ kind: 'held', run: held, ...(ended ? { ended } : {}) } as const)
+        : undefined;
+    }
     if (row.reconciled_at != null) {
       return await end(
         run,
@@ -315,12 +363,25 @@ async function reconcileLostRun(
       );
     }
     let scheduled = run.trigger !== MANUAL_RUN_TRIGGER;
-    if (scheduled && (!automation || automation.state === 'paused')) {
+    if (
+      scheduled &&
+      (!automation ||
+        automation.state === 'paused' ||
+        automation.state === 'waiting-for-key-approval')
+    ) {
       return await end(
         run,
-        automation
-          ? 'its automation is paused'
-          : 'its automation is no longer switched on',
+        !automation
+          ? 'its automation is no longer switched on'
+          : automation.state === 'paused'
+            ? 'its automation is paused'
+            : 'its automation is waiting for key approval',
+      );
+    }
+    if (scheduled && isWebhookDeliverySlot(run.slot)) {
+      return await end(
+        run,
+        "it is a webhook delivery's run, and the delivery's payload lived only in its job",
       );
     }
     // A card that can't be read still gets its run enqueued: the run's
@@ -330,6 +391,7 @@ async function reconcileLostRun(
     let declaration = read.ok ? read.declaration : undefined;
     if (
       scheduled &&
+      !followUp &&
       declaration &&
       !declaration.triggers.some(
         ({ label, kind }) =>
@@ -355,14 +417,19 @@ async function reconcileLostRun(
       trigger: run.trigger,
       slot: run.slot,
       secondsCap: declaration?.caps.seconds ?? MAX_RUN_SECONDS,
-      input: scheduled
-        ? { runId, scheduledAt: run.slot, dryRun: false }
-        : {
+      input: followUp
+        ? aiBatchFollowUpInput(
             runId,
-            scheduledAt: run.createdAt,
-            dryRun: run.dryRun,
-            triggerKind: 'manual',
-          },
+            (await aiBatchDeadline(txQuery, run.slot)) ?? run.createdAt,
+          )
+        : scheduled
+          ? { runId, scheduledAt: run.slot, dryRun: false }
+          : {
+              runId,
+              scheduledAt: run.createdAt,
+              dryRun: run.dryRun,
+              triggerKind: 'manual',
+            },
     });
     return {
       kind: 'requeued',
@@ -382,7 +449,28 @@ async function reconcileLostRun(
     return ended ? ({ kind: 'ended', run: ended, why } as const) : undefined;
   }
 
-  if (decided?.kind === 'requeued') {
+  if (decided?.kind === 'held') {
+    if (decided.ended) {
+      // The lost run's attempt is gone, so reconcile logs its end and
+      // charges what it used to whom it acted as.
+      await logAutomationRunEnded(dbAdapter, decided.ended);
+      await chargeAutomationRun({
+        dbAdapter,
+        meteredCharges: options.meteredCharges,
+        runId: decided.ended.id,
+        log: options.log,
+      });
+      await options.reportRunChange?.(decided.ended.id);
+    }
+    await logRunPlatformLine(dbAdapter, decided.run.id, {
+      kind: 'trigger',
+      level: 'info',
+      message:
+        "Reconcile found this batch's follow-up without a job while its automation is stopped, so it is held: it starts again once the automation is resumed or active again",
+      data: { reconciled: true, held: true },
+    });
+    await options.reportRunChange?.(decided.run.id);
+  } else if (decided?.kind === 'requeued') {
     await logRunPlatformLine(dbAdapter, runId, {
       kind: 'trigger',
       level: 'warn',
@@ -450,4 +538,31 @@ function noLiveJob(): string[] {
     "AND j.job_type = 'run-command'",
     "AND j.args->>'dedupeKey' = 'automation:' || r.automation_id || ':' || r.trigger || ':' || r.slot)",
   ];
+}
+
+// The run, aliased `r`, isn't a pending follow-up its batch records as held:
+// one that waits for its automation to be active again, when the tick
+// enqueues its job again, whatever job of it is or isn't still queued. A
+// held follow-up that is running isn't waiting for the tick: a job enqueued
+// before the hold took it, and when that job is lost the run is judged like
+// any lost follow-up, so it never stays running for good.
+function notHeld(): string[] {
+  return [
+    "(r.state <> 'pending' OR NOT EXISTS (SELECT 1 FROM ai_batches b WHERE",
+    "r.trigger = 'batch' AND b.batch_id = r.slot AND b.automation_id = r.automation_id",
+    'AND b.follow_up_held_at IS NOT NULL))',
+  ];
+}
+
+// The deadline of the batch a follow-up's slot names, as ISO text, or
+// undefined when no batch has that id.
+async function aiBatchDeadline(
+  txQuery: Querier,
+  batchId: string,
+): Promise<string | undefined> {
+  let [row] = await txQuery([
+    'SELECT deadline FROM ai_batches WHERE batch_id =',
+    param(batchId),
+  ]);
+  return row ? new Date(row.deadline as string).toISOString() : undefined;
 }

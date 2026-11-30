@@ -17,11 +17,17 @@ import {
 } from './automation-spend.ts';
 import {
   automationsInRealm,
+  lastDeclaredLabels,
   type AutomationPauseReason,
   type AutomationRow,
   type AutomationRunResult,
   type AutomationState,
 } from './automations.ts';
+import {
+  automationNotices,
+  type AutomationNotice,
+  type CredentialNotices,
+} from './automation-notices.ts';
 import { now as clockNow } from './clock.ts';
 import type { DBAdapter } from './db.ts';
 import {
@@ -61,13 +67,13 @@ export interface AutomationSummaryTrigger {
 }
 
 // The run in progress, and where it is: the run milestone its script last
-// reported, with the count inside it when the script counts.
+// reported, with the last task the script reported inside that milestone.
 export interface AutomationSummaryCurrentRun {
   runId: string;
   startedAt: string | null;
   milestone: string | null;
-  done?: number;
-  total?: number;
+  // Null before the script reports a task inside the milestone.
+  task: string | null;
 }
 
 export interface AutomationSummaryAttributes {
@@ -98,6 +104,9 @@ export interface AutomationSummaryAttributes {
   lastFinishedAt: string | null;
   // The automation's run in progress, leaving out a Preview, or null.
   currentRun: AutomationSummaryCurrentRun | null;
+  // What tells the realm's direct writers the automation stopped doing its
+  // job, and what fixes it (`automation-notices.ts`), or null.
+  notice: AutomationNotice | null;
 }
 
 export interface AutomationSummaryResource {
@@ -141,6 +150,7 @@ export async function answerAutomationList({
   automationTypeKey,
   viewer,
   listInstances,
+  credentialNotices,
   now = Math.floor(clockNow() / 1000),
 }: {
   dbAdapter: DBAdapter;
@@ -154,6 +164,9 @@ export async function answerAutomationList({
   // Every live instance in the realm whose adoption chain carries
   // `automationTypeKey`.
   listInstances: (typeKey: string) => Promise<IndexedInstanceSource[]>;
+  // Reads who a rejected credential's notice is for; absent where no realm
+  // server can (`automation-notices.ts`).
+  credentialNotices?: CredentialNotices;
   // Unix seconds; the realm's clock when absent.
   now?: number;
 }): Promise<AutomationListAnswer> {
@@ -195,11 +208,18 @@ export async function answerAutomationList({
   let querier = dbAdapterQuerier(dbAdapter);
   let ids = [...entries.keys()];
   // Each read below covers every listed automation at once, so a realm's
-  // list costs the same handful of queries however many automations it has.
-  let [lastRuns, currentRuns, spent] = await Promise.all([
+  // list costs the same handful of queries however many automations it has,
+  // besides a notice's own reads: the failure streak of an automation paused
+  // after repeated failures, and the credential of one whose latest run ended
+  // on a rejected credential.
+  let [lastRuns, currentRuns, spent, notices] = await Promise.all([
     readLastRunsOf(querier, ids),
     readCurrentRunsOf(querier, ids),
     automationCreditsSinceFor(querier, ids, utcMonthStart(now)),
+    automationNotices(dbAdapter, [...rows.values()], {
+      viewer,
+      credentialNotices,
+    }),
   ]);
   let payerShown = new Map<string, boolean>();
   let data: AutomationSummaryResource[] = [];
@@ -232,7 +252,7 @@ export async function answerAutomationList({
         pauseReason: row?.pauseReason ?? null,
         triggers: instance
           ? cardTriggers(attributes)
-          : Object.keys(row?.triggerRuns ?? {}).map((label) => ({
+          : lastDeclaredLabels(row?.triggerRuns ?? {}).map((label) => ({
               label,
               kind: null,
             })),
@@ -247,6 +267,7 @@ export async function answerAutomationList({
         lastResult: lastRun?.result ?? null,
         lastFinishedAt: lastRun?.finishedAt ?? null,
         currentRun: currentRuns.get(automationId) ?? null,
+        notice: notices.get(automationId) ?? null,
       },
     });
   }
@@ -378,7 +399,7 @@ async function readLastRunsOf(
 
 // Each automation's run in progress, leaving out Previews, as
 // `readCurrentRunMilestones` picks it, with the milestone its script last
-// reported and the count inside that milestone.
+// reported and the last task inside that milestone.
 async function readCurrentRunsOf(
   querier: Querier,
   ids: string[],
@@ -389,11 +410,15 @@ async function readCurrentRunsOf(
   }
   let rows = (await querier([
     'SELECT DISTINCT ON (r.automation_id) r.automation_id, r.id, r.started_at,',
-    'm.name, m.count_done, m.count_total',
+    'm.name, t.text AS task',
     'FROM automation_runs r LEFT JOIN LATERAL (',
-    'SELECT name, count_done, count_total FROM automation_run_milestones',
+    'SELECT position, name FROM automation_run_milestones',
     'WHERE run_id = r.id ORDER BY position DESC LIMIT 1',
-    ') m ON TRUE',
+    ') m ON TRUE LEFT JOIN LATERAL (',
+    'SELECT text FROM automation_run_tasks',
+    'WHERE run_id = r.id AND milestone_position = m.position',
+    'ORDER BY position DESC LIMIT 1',
+    ') t ON TRUE',
     'WHERE r.automation_id IN',
     ...inList(ids),
     "AND r.state = 'running' AND NOT r.dry_run",
@@ -403,19 +428,15 @@ async function readCurrentRunsOf(
     id: string;
     started_at: unknown;
     name: string | null;
-    count_done: number | null;
-    count_total: number | null;
+    task: string | null;
   }[];
   for (let row of rows) {
     let run: AutomationSummaryCurrentRun = {
       runId: row.id,
       startedAt: iso(row.started_at),
       milestone: row.name ?? null,
+      task: row.task ?? null,
     };
-    if (row.name && row.count_done !== null && row.count_total !== null) {
-      run.done = Number(row.count_done);
-      run.total = Number(row.count_total);
-    }
     currentRuns.set(row.automation_id, run);
   }
   return currentRuns;

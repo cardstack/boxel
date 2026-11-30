@@ -380,6 +380,101 @@
           },
           "isPaused": false,
           "notification_settings": null
+        },
+        {
+          "uid": "automations-ai-batch-unsettled",
+          "title": "Batched AI unsettled 24 hours after submission",
+          "folderUID": "defd2d156sav4d",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "cef5v5sl9k7i8f",
+              "model": {
+                "datasource": {
+                  "type": "grafana-postgresql-datasource",
+                  "uid": "cef5v5sl9k7i8f"
+                },
+                "editorMode": "code",
+                "format": "table",
+                "rawQuery": true,
+                "rawSql": "-- Each batch of AI requests the settle job hasn't settled 24 hours after\n-- submission, as its own alert instance labelled by batch_id, valued at\n-- the hours since submission. OpenRouter ends a batch within 24 hours,\n-- and the settle job reads every unsettled batch every five minutes, so\n-- a batch still unsettled then is a batch the settle job can't finish:\n-- OpenRouter doesn't know the batch (404), withholds the batch's cost\n-- while the platform's OpenRouter balance is short (402), doesn't answer,\n-- billing the batch fails, or no settle pass runs. A batch that stays\n-- stuck keeps the batch's own instance firing, and another batch that gets\n-- stuck notifies again. The partial index on unsettled batches serves\n-- the search.\nSELECT batch_id,\n       EXTRACT(EPOCH FROM now() - submitted_at) / 3600 AS hours_since_submission\n  FROM ai_batches\n WHERE settled_at IS NULL\n   AND submitted_at < now() - interval '24 hours';",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "A"
+              }
+            },
+            {
+              "refId": "B",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "A",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce",
+                "settings": {
+                  "mode": "replaceNN",
+                  "replaceWithValue": 0
+                }
+              }
+            },
+            {
+              "refId": "C",
+              "queryType": "",
+              "relativeTimeRange": {
+                "from": 0,
+                "to": 0
+              },
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [0],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "B",
+                "intervalMs": 1000,
+                "maxDataPoints": 43200,
+                "refId": "C",
+                "type": "threshold"
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "15m",
+          "annotations": {
+            "summary": "{{ if $values }}The settle job hasn't settled batch {{ $labels.batch_id }} {{ printf \"%.0f\" $values.B.Value }} hours after submission. The settle job bills a batch once OpenRouter ends the batch, and OpenRouter ends every batch within 24 hours, so the settle job can't finish batch {{ $labels.batch_id }}. Until the settle job bills the batch, the batch's cost reads as pending and the batch holds credits against the payer's balance and the automation's caps. The Automations dashboard's Unsettled Batched AI table shows OpenRouter's status as last read and when the settle job last read the batch: a settle job read older than about 15 minutes means no settle pass runs, so read the ai-batch-settle rows in jobs. Otherwise search the worker logs for the batch id: \"OpenRouter answered 404 for batch\" means OpenRouter doesn't know the batch; \"OpenRouter withholds batch\" means the platform's OpenRouter balance is short, and a top-up lets the next pass bill the batch; \"could not read batch\" means OpenRouter didn't answer; \"could not settle batch\" means billing the batch fails on every pass, and Sentry holds the error. The automation-diagnostics skill, section Alerts, gives the next steps.{{ else }}Grafana could not run this rule's query. This is the rule's DatasourceError alert, and its Error annotation gives the reason. It shows nothing about batches. The query reads Postgres through the boxel-db data source: check the database and the data source's connection.{{ end }}",
+            "runbook": "The automation-diagnostics skill, section Alerts."
+          },
+          "labels": {
+            "area": "automations"
+          },
+          "isPaused": false,
+          "notification_settings": null
         }
       ]
     },

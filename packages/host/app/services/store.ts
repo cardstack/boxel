@@ -147,6 +147,7 @@ import {
   withTimersBlocked,
 } from '../utils/render-timer-stub';
 
+import type { SearchResource } from '../resources/search';
 import type { CardSaveSubscriber } from './card-service';
 import type CardService from './card-service';
 import type ClientTelemetryService from './client-telemetry';
@@ -161,7 +162,6 @@ import type RealmService from './realm';
 import type RealmServerService from './realm-server';
 import type SessionService from './session';
 import type ToolService from './tool-service';
-import type { SearchResource } from '../resources/search';
 import type * as CardAPI from '@cardstack/base/card-api';
 import type { CardDef, BaseDef } from '@cardstack/base/card-api';
 import type { FileDef } from '@cardstack/base/file-api';
@@ -717,6 +717,13 @@ export default class StoreService extends Service implements StoreInterface {
   #identityEpoch = 0;
   protected isRenderStore = false;
 
+  // Which identity of the store's cards this is; see `#identityEpoch`. A
+  // reader that keeps what it learned from the store's cards keeps it only
+  // while this holds.
+  get identityEpoch(): number {
+    return this.#identityEpoch;
+  }
+
   // This is used for tests
   private onSaveSubscriber: CardSaveSubscriber | undefined;
   // An edited card waits here, keyed by local id, until typing pauses (see
@@ -1133,10 +1140,20 @@ export default class StoreService extends Service implements StoreInterface {
         }
       }
     } else {
-      this.subscribeToRealm(rri(id));
+      let subscribed = this.subscribeToRealm(rri(id), { warn: false });
       // intentionally not awaiting this. we keep track of the promise in
       // this.newReferencePromises
-      this.wireUpNewReference(id, readType);
+      let wired = this.wireUpNewReference(id, readType);
+      if (!subscribed) {
+        // A realm the user reaches only through its policy is unknown until
+        // the card's first load signs in to it, so subscribe once that's done,
+        // unless the reference was dropped while it loaded.
+        void wired.then(() => {
+          if ((this.referenceCount.get(id) ?? 0) > 0) {
+            this.subscribeToRealm(rri(id));
+          }
+        });
+      }
     }
   }
 
@@ -6846,17 +6863,23 @@ export default class StoreService extends Service implements StoreInterface {
     });
   }
 
-  private subscribeToRealm(url: RealmResourceIdentifier | URL) {
+  // Answers whether the realm is known, so a caller can try again once it is.
+  private subscribeToRealm(
+    url: RealmResourceIdentifier | URL,
+    { warn = true }: { warn?: boolean } = {},
+  ): boolean {
     if (this.hostModeService.isActive) {
-      return;
+      return true;
     }
 
     let realmURL = this.realm.realmOf(url);
     if (!realmURL) {
-      console.warn(
-        `could not determine realm for card ${url instanceof URL ? url.href : url} when trying to subscribe to realm`,
-      );
-      return;
+      if (warn) {
+        console.warn(
+          `could not determine realm for card ${url instanceof URL ? url.href : url} when trying to subscribe to realm`,
+        );
+      }
+      return false;
     }
     let subscription = this.subscriptions.get(realmURL);
     if (!subscription) {
@@ -6866,6 +6889,7 @@ export default class StoreService extends Service implements StoreInterface {
         ),
       });
     }
+    return true;
   }
 
   private async loadPatchedInstances(

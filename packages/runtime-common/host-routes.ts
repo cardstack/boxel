@@ -20,11 +20,11 @@
 
 import type { CodeRef, ResolvedCodeRef } from './code-ref.ts';
 import type { Definition, FieldDefinition } from './definitions.ts';
-import type { RawHostRoutingRule } from './realm.ts';
 import { assertQuery, type Filter } from './query.ts';
 import { isClientEvaluable } from './instance-filter-matcher.ts';
 import { RealmPaths } from './paths.ts';
 import { rri } from './realm-identifiers.ts';
+import type { VirtualNetwork } from './virtual-network.ts';
 import {
   DEFAULT_REDIRECT_STATUS,
   findRedirectCycles,
@@ -36,10 +36,83 @@ import {
 } from './host-routing-validation.ts';
 import {
   parseCardIdPattern,
+  matchRoutePathPattern,
   parseRoutePathPattern,
   type CardIdPattern,
   type RoutePathPattern,
 } from './route-pattern.ts';
+
+// One host routing rule as the indexed realm.json's search document holds it,
+// before any validation: a value can have any shape a hand-edited realm.json
+// gives it. Fields the rule leaves unset are absent. Two fields differ from
+// what realm.json says: `instance` is the linked card as the search document
+// flattens it (`{ id, ...its searchable fields }`, `id` absolute), and `type`
+// is a code ref whose module is absolute (the search document stores it as
+// one `module/name` string, which the read splits back). Any other field the
+// search document holds comes through under its own name.
+export interface RawHostRoutingRule {
+  [field: string]: unknown;
+  path?: unknown;
+  name?: unknown;
+  card?: unknown;
+  type?: unknown;
+  where?: unknown;
+  match?: unknown;
+  parent?: unknown;
+  instance?: unknown;
+  redirectTo?: unknown;
+  statusCode?: unknown;
+  routes?: RawHostRoutingRule[];
+}
+
+// Reads the `hostRoutingRules` of a RealmConfig search document, child routes
+// included, in authored order. Anything that isn't an object is skipped.
+export function readRawHostRoutingRules(
+  searchDoc: Record<string, unknown> | null | undefined,
+): RawHostRoutingRule[] {
+  return readRawRoutingRuleList(searchDoc?.hostRoutingRules);
+}
+
+function readRawRoutingRuleList(value: unknown): RawHostRoutingRule[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.flatMap((rule) =>
+    rule && typeof rule === 'object' && !Array.isArray(rule)
+      ? [readRawRoutingRule(rule as Record<string, unknown>)]
+      : [],
+  );
+}
+
+function readRawRoutingRule(rule: Record<string, unknown>): RawHostRoutingRule {
+  let raw: RawHostRoutingRule = {};
+  for (let [key, value] of Object.entries(rule)) {
+    if (value != null && key !== 'type' && key !== 'routes') {
+      raw[key] = value;
+    }
+  }
+  let type = rule.type;
+  if (typeof type === 'string') {
+    let slash = type.lastIndexOf('/');
+    raw.type =
+      slash > 0 && slash < type.length - 1
+        ? { module: type.slice(0, slash), name: type.slice(slash + 1) }
+        : type;
+  } else if (type != null) {
+    raw.type = type;
+  }
+  let routes = readRawRoutingRuleList(rule.routes);
+  if (routes.length > 0) {
+    raw.routes = routes;
+  }
+  return raw;
+}
+
+// The URL the index keys a realm's RealmConfig card by: its realm.json,
+// without the extension.
+export function realmConfigCardURL(realmURL: URL): URL {
+  return new URL('realm', realmURL);
+}
 
 // The most dynamic routes a realm may have. Routes after the limit, in
 // depth-first authored order, are dropped.
@@ -61,7 +134,9 @@ export interface HostRouteTypeInfo {
   // relies on a child type having the link field it inherits from its
   // parent type. `isPrimitive` is false for a link or a compound field.
   // `target` is the key of the card type a `linksTo` or `linksToMany`
-  // field points to.
+  // field points to. `isQueryBacked` is true for a link field declared with
+  // a `query`: its value comes from a search, so it can't be a nested
+  // route's parent link.
   fields: Readonly<Record<string, HostRouteTypeField>>;
 }
 
@@ -69,6 +144,7 @@ export interface HostRouteTypeField {
   type: FieldDefinition['type'];
   isPrimitive: boolean;
   target?: string;
+  isQueryBacked?: true;
 }
 
 // Builds a `HostRouteTypeInfo` from a type's indexed definition, and its
@@ -97,9 +173,13 @@ export function hostRouteTypeInfo(
       }
     }
     let isPrimitive = fieldDef.isPrimitive;
-    fields[name] = target
+    let field: HostRouteTypeField = target
       ? { type: fieldDef.type, isPrimitive, target }
       : { type: fieldDef.type, isPrimitive };
+    if (isLinkType(fieldDef.type) && fieldDef.query) {
+      field.isQueryBacked = true;
+    }
+    fields[name] = field;
   }
   let key = types[0] ?? keyFor(definition.codeRef);
   return {
@@ -111,15 +191,26 @@ export function hostRouteTypeInfo(
 }
 
 // The card types the field-match routes in `rules` name, each once, in the
-// order they first appear. A caller looks these up before it validates.
+// order they first appear, less those a route may not name
+// (`isAllowedRouteTypeModule`), whose routes are dropped without a read. A
+// caller looks these up before it validates.
 export function hostRouteTypeRefs(
   rules: readonly RawHostRoutingRule[],
+  realm: { realmURL: URL; virtualNetwork: VirtualNetwork },
 ): ResolvedCodeRef[] {
   let refs = new Map<string, ResolvedCodeRef>();
   let visit = (list: readonly RawHostRoutingRule[]) => {
     for (let rule of list) {
       let ref = asCodeRef(rule.type);
-      if (ref && !refs.has(typeLookupKey(ref))) {
+      if (
+        ref &&
+        isAllowedRouteTypeModule(
+          ref.module,
+          realm.realmURL,
+          realm.virtualNetwork,
+        ) &&
+        !refs.has(typeLookupKey(ref))
+      ) {
         refs.set(typeLookupKey(ref), ref);
       }
       if (rule.routes) {
@@ -129,6 +220,31 @@ export function hostRouteTypeRefs(
   };
   visit(rules);
   return [...refs.values()];
+}
+
+// Whether a field-match route may name a type from `module`: a module of the
+// routing realm itself, or of a realm the server maps by prefix (the base
+// realm, the catalog), in either spelling. Told from the module's address
+// alone. The validated routes are public, and a type in any other realm, a
+// user's workspace, is one a visitor may not be able to read.
+export function isAllowedRouteTypeModule(
+  module: string,
+  realmURL: URL,
+  virtualNetwork: VirtualNetwork,
+): boolean {
+  if (virtualNetwork.isRegisteredPrefix(module)) {
+    return true;
+  }
+  let url: URL;
+  try {
+    url = virtualNetwork.toURL(module);
+  } catch {
+    return false;
+  }
+  return (
+    new RealmPaths(realmURL).inRealm(url) ||
+    virtualNetwork.isRegisteredPrefix(virtualNetwork.unresolveURL(url.href))
+  );
 }
 
 // The key `hostRouteTypeRefs` dedupes on. A caller may key its lookup on it.
@@ -291,10 +407,14 @@ export type HostRouteWarningCode =
   | 'card-pattern-missing-param'
   // `type` isn't a code ref.
   | 'invalid-type'
+  // `type` is in a realm other than this one that the server doesn't map by
+  // prefix: another user's workspace (`isAllowedRouteTypeModule`).
+  | 'type-outside-realm'
   // `type` isn't a card type the index knows.
   | 'not-card-type'
-  // The definition of `type` can't be read now. The validation is
-  // incomplete.
+  // The definition of `type` couldn't be read when the realm was indexed:
+  // its module has an error or can't be found, its render timed out, or a
+  // server couldn't be reached. The next index reads it again.
   | 'type-unavailable'
   // `match` is missing or malformed, or doesn't match each `:name` of the
   // route's own path with exactly one field.
@@ -321,7 +441,11 @@ export type HostRouteWarningCode =
   // A nested route whose cards get no address from the card alone: only
   // the parent's card holds the link, and the type has no route of its
   // own. The route is kept.
-  | 'no-address-from-one-card';
+  | 'no-address-from-one-card'
+  // A nested route whose `parent` names a query-backed link on the one card
+  // type validation can read. The other route's card may store a link of
+  // that name. The route is kept.
+  | 'query-backed-parent-link';
 
 export interface HostRouteWarning {
   code: HostRouteWarningCode;
@@ -338,24 +462,100 @@ export interface HostRouteWarning {
 export interface HostRoutesValidation {
   routes: readonly HostRoute[];
   warnings: readonly HostRouteWarning[];
-  // False when `lookupType` answered `'unavailable'` for a type: its routes
-  // were dropped for now, and a later validation may keep them. A caller
-  // must not keep an incomplete validation as final.
-  complete: boolean;
-  // The path patterns of the routes dropped because their type was
-  // unavailable, and of the routes under them: the paths a later validation
-  // may route. Empty when the validation is complete.
-  unavailableRoutePatterns: readonly RoutePathPattern[];
+}
+
+// The definitions of the types a realm's field-match routes name, by
+// `typeLookupKey`, as `ValidateHostRoutesOptions.lookupType` answers for
+// each.
+export type HostRouteTypes = ReadonlyMap<
+  string,
+  HostRouteTypeInfo | 'unavailable' | undefined
+>;
+
+// What the index read for each type a realm's field-match routes name, by
+// `typeLookupKey`: as `HostRouteTypes`, and `'transient'` for a read that
+// failed for a reason that may pass (a render timeout, a prerender server
+// or another realm's server that can't be reached). The commit then
+// validates with the definition the stored routes were validated with.
+export type HostRouteTypeReads = ReadonlyMap<
+  string,
+  HostRouteTypeInfo | 'unavailable' | 'transient' | undefined
+>;
+
+// How long a server asks a client to wait before it asks again for what it
+// answers 503 because a realm's host routes can't be read or served yet, in
+// seconds (`Retry-After`).
+export const HOST_ROUTES_RETRY_AFTER_SECONDS = '30';
+
+// Thrown by a read of a realm's host routes when the index can't be read.
+// The read may pass when tried again, so a server answers 503 with
+// `Retry-After` rather than a page or a tree without routes.
+export class HostRoutesReadError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'HostRoutesReadError';
+  }
+}
+
+// The path patterns of the routes dropped because their type's definition
+// couldn't be read (`type-unavailable`), and of the routes under them: the
+// paths the realm's next index may route. Such a path isn't known to be
+// not found.
+export function unavailableRoutePatterns(
+  validation: HostRoutesValidation,
+): RoutePathPattern[] {
+  let unavailable = validation.warnings
+    .filter((w) => w.code === 'type-unavailable')
+    .map((w) => w.position);
+  if (unavailable.length === 0) {
+    return [];
+  }
+  let patterns: RoutePathPattern[] = [];
+  for (let warning of validation.warnings) {
+    let underUnavailable = unavailable.some((position) =>
+      position.every((index, i) => warning.position[i] === index),
+    );
+    if (!warning.dropped || !underUnavailable) {
+      continue;
+    }
+    let parsed = parseRoutePathPattern(warning.path);
+    if (parsed.ok) {
+      patterns.push(parsed.pattern);
+    }
+  }
+  return patterns;
+}
+
+// Whether a route dropped because its type's definition couldn't be read,
+// or a route under it, matches `pathInRealm` (a path within the realm that
+// starts with `/`).
+export function unavailableRouteMayAnswer(
+  validation: HostRoutesValidation,
+  pathInRealm: string,
+): boolean {
+  return unavailableRoutePatterns(validation).some(
+    (pattern) => matchRoutePathPattern(pattern, pathInRealm) !== undefined,
+  );
+}
+
+// Whether a route was dropped because its type's definition couldn't be
+// read. The tree may then be missing a card's canonical route.
+export function hasUnavailableRoutes(
+  validation: HostRoutesValidation,
+): boolean {
+  return validation.warnings.some((w) => w.code === 'type-unavailable');
 }
 
 export interface ValidateHostRoutesOptions {
   // The URL the realm is served at, ending with `/`. A fixed route's card
   // must be in it.
   realmURL: URL;
+  // Tells a module of a realm the server maps by prefix, which a
+  // field-match route may name a type from (`isAllowedRouteTypeModule`).
+  virtualNetwork: VirtualNetwork;
   // The definition of a type a field-match route names. `undefined` when
-  // there is no such type; `'unavailable'` when its definition can't be read
-  // now (it isn't cached yet, or the read failed), which drops its routes
-  // and makes the validation incomplete.
+  // there is no such type; `'unavailable'` when its definition couldn't be
+  // read, which drops its routes like any other invalid route.
   lookupType: (
     type: ResolvedCodeRef,
   ) => HostRouteTypeInfo | 'unavailable' | undefined;
@@ -411,7 +611,6 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 class Validator {
   private warnings: HostRouteWarning[] = [];
-  private complete = true;
   private realmPaths: RealmPaths;
   private options: ValidateHostRoutesOptions;
 
@@ -427,32 +626,7 @@ class Validator {
     routes = this.applyRealmWideRules(routes);
     routes = this.dropRedirectCycles(routes);
     this.warnNoAddressFromOneCard(routes);
-    return {
-      routes,
-      warnings: this.warnings,
-      complete: this.complete,
-      unavailableRoutePatterns: this.unavailableRoutePatterns(),
-    };
-  }
-
-  private unavailableRoutePatterns(): RoutePathPattern[] {
-    let unavailable = this.warnings
-      .filter((w) => w.code === 'type-unavailable')
-      .map((w) => w.position);
-    let patterns: RoutePathPattern[] = [];
-    for (let warning of this.warnings) {
-      let underUnavailable = unavailable.some((position) =>
-        position.every((index, i) => warning.position[i] === index),
-      );
-      if (!warning.dropped || !underUnavailable) {
-        continue;
-      }
-      let parsed = parseRoutePathPattern(warning.path);
-      if (parsed.ok) {
-        patterns.push(parsed.pattern);
-      }
-    }
-    return patterns;
+    return { routes, warnings: this.warnings };
   }
 
   private validateList(
@@ -476,7 +650,7 @@ class Validator {
     parent: ParentContext | undefined,
   ): HostRoute | undefined {
     let parentRoute = parent?.route;
-    let displayPath = joinPaths(
+    let displayPath = joinRoutingPaths(
       parentRoute?.fullPath ?? '/',
       typeof rule.path === 'string' ? rule.path : '',
     );
@@ -608,7 +782,7 @@ class Validator {
       position,
       name,
       path,
-      fullPath: joinPaths(parentRoute?.fullPath ?? '/', path),
+      fullPath: joinRoutingPaths(parentRoute?.fullPath ?? '/', path),
       paramNames: [
         ...(parentRoute?.paramNames ?? []),
         ...(pattern?.paramNames ?? []),
@@ -757,7 +931,19 @@ class Validator {
           card.paramNames.includes(n),
         );
         if (!isBlank(rule.parent) || !embedsParent) {
-          let link = this.resolveParentLink(rule.parent, undefined, parent!);
+          let link = this.resolveParentLink(
+            rule.parent,
+            undefined,
+            parent!,
+            (message) =>
+              this.warn(
+                'query-backed-parent-link',
+                message,
+                position,
+                displayPath,
+                false,
+              ),
+          );
           if (typeof link === 'string') {
             return drop('invalid-parent-link', link);
           }
@@ -779,12 +965,23 @@ class Validator {
       if (!type) {
         return drop('invalid-type', 'type must name a module and an export');
       }
+      if (
+        !isAllowedRouteTypeModule(
+          type.module,
+          this.options.realmURL,
+          this.options.virtualNetwork,
+        )
+      ) {
+        return drop(
+          'type-outside-realm',
+          `type ${type.name} from ${type.module} is in another workspace; use a type from this workspace, the base realm or the catalog`,
+        );
+      }
       let found = this.options.lookupType(type);
       if (found === 'unavailable') {
-        this.complete = false;
         return drop(
           'type-unavailable',
-          `The definition of ${type.name} from ${type.module} is not available yet`,
+          `The definition of ${type.name} from ${type.module} could not be read when the realm was indexed`,
         );
       }
       typeInfo = found;
@@ -808,7 +1005,19 @@ class Validator {
       }
       let parentLink: HostRouteParentLink | undefined;
       if (parentIsDynamic) {
-        let link = this.resolveParentLink(rule.parent, typeInfo, parent!);
+        let link = this.resolveParentLink(
+          rule.parent,
+          typeInfo,
+          parent!,
+          (message) =>
+            this.warn(
+              'query-backed-parent-link',
+              message,
+              position,
+              displayPath,
+              false,
+            ),
+        );
         if (typeof link === 'string') {
           return drop('invalid-parent-link', link);
         }
@@ -907,11 +1116,13 @@ class Validator {
   }
 
   // The link between a dynamic child route and its dynamic parent route,
-  // named or inferred, or a warning.
+  // named or inferred, or a warning that drops the route. `warnKept` gives a
+  // warning for a route that is kept.
   private resolveParentLink(
     rawParent: unknown,
     childType: HostRouteTypeInfo | undefined,
     parent: ParentContext,
+    warnKept: (message: string) => void,
   ): HostRouteParentLink | string {
     let parentType = parent.typeInfo;
     let named =
@@ -924,14 +1135,24 @@ class Validator {
     if (!childType || !parentType) {
       if (named) {
         // Only one side's type is known, at most. The field is on the child
-        // when the child's type has it as a link: a link from the child to
-        // its parent is the one each card can be addressed by. When only the
-        // parent's type is known, a link field of that name on it doesn't
-        // show which card holds the link, since the child's card may have a
-        // field of that name too, so it is left for the resolver to read on
+        // when the child's type has it as a stored link: a link from the
+        // child to its parent is the one each card can be addressed by.
+        // Otherwise a field of that name on the known type doesn't show which
+        // card holds the link, since the other route's card may have a field
+        // of that name too, so it is left for the resolver to read on
         // whichever card has it, as is a field the known type doesn't have.
-        let field = childType?.fields[named];
-        if (field && isLinkType(field.type)) {
+        // A query-backed link on the known type can't be the one read, so
+        // the route is kept with a warning that only the other card's link
+        // can serve it.
+        let known = childType ?? parentType;
+        let field = known?.fields[named];
+        if (field && isLinkType(field.type) && field.isQueryBacked) {
+          warnKept(
+            `parent ${named} is a query-backed link on ${
+              childType ? "this route's" : "the parent route's"
+            } card type, which is not read as a parent link; the route serves a card only when the other route's card stores a link named ${named}`,
+          );
+        } else if (childType && field && isLinkType(field.type)) {
           return {
             field: named,
             side: 'child',
@@ -943,7 +1164,17 @@ class Validator {
       }
       return "parent must name the link field that connects this route's card to its parent route's card: a card id template has no type to infer it from";
     }
-    let candidates = linkCandidates(childType, parentType);
+    let all = linkCandidates(childType, parentType);
+    // A query-backed link has no stored value: reading a card runs its
+    // query, and the result stops at a page limit. Membership is read from
+    // the stored links on the two loaded cards, with no search, so a
+    // query-backed link is never inferred, and it can't be named either.
+    // Only the route's own type is read here. A field-match search also
+    // returns cards of its subtypes, and a subtype can declare a field of
+    // the same name as stored or as query-backed.
+    let candidates = all
+      .filter((c) => !c.isQueryBacked)
+      .map(({ isQueryBacked: _, ...link }) => link);
     if (named) {
       let matching = candidates.filter((c) => c.field === named);
       if (matching.length === 1) {
@@ -952,13 +1183,20 @@ class Validator {
       if (matching.length > 1) {
         return `parent ${named} is ambiguous: both cards have a link field ${named} to the other`;
       }
+      if (all.some((c) => c.field === named)) {
+        return queryBackedParent(named);
+      }
       return `parent ${named} is not a linksTo or linksToMany field connecting the two routes' card types`;
     }
     if (candidates.length === 1) {
       return { ...candidates[0]!, inferred: true };
     }
     if (candidates.length === 0) {
-      return "No linksTo or linksToMany field connects this route's card type to its parent route's card type";
+      return all.length > 0
+        ? `No stored linksTo or linksToMany field connects this route's card type to its parent route's card type; a query-backed link (${all
+            .map((c) => `${c.side}.${c.field}`)
+            .join(', ')}) can't be a parent link`
+        : "No linksTo or linksToMany field connects this route's card type to its parent route's card type";
     }
     return `parent is required: more than one link connects the two card types (${candidates
       .map((c) => `${c.side === 'child' ? 'child' : 'parent'}.${c.field}`)
@@ -1157,7 +1395,7 @@ class Validator {
   ): void {
     for (let [index, rule] of (rules ?? []).entries()) {
       let childPosition = [...position, index];
-      let path = joinPaths(
+      let path = joinRoutingPaths(
         parentPath,
         typeof rule.path === 'string' ? rule.path : '',
       );
@@ -1183,6 +1421,10 @@ class Validator {
   }
 }
 
+function queryBackedParent(field: string): string {
+  return `parent ${field} is a query-backed link: its value comes from a search that stops at a page limit, and a parent link is read on the loaded cards with no search; name a stored linksTo or linksToMany field instead`;
+}
+
 // The link fields that connect a child route's type and its parent route's
 // type, in either direction. A field that connects them both ways (the two
 // types are the same, or one descends from the other) counts once: a
@@ -1195,11 +1437,13 @@ function linkCandidates(
   field: string;
   side: 'child' | 'parent';
   kind: 'linksTo' | 'linksToMany';
+  isQueryBacked: boolean;
 }[] {
   let out: {
     field: string;
     side: 'child' | 'parent';
     kind: 'linksTo' | 'linksToMany';
+    isQueryBacked: boolean;
   }[] = [];
   // When one type is, or descends from, the other, a field with the same
   // name and definition on both is the one field, inherited.
@@ -1210,7 +1454,8 @@ function linkCandidates(
   let sameField = (field: string, def: HostRouteTypeField, other: Fields) =>
     related &&
     other[field]?.type === def.type &&
-    other[field]?.target === def.target;
+    other[field]?.target === def.target &&
+    !!other[field]?.isQueryBacked === !!def.isQueryBacked;
   for (let [field, def] of Object.entries(childType.fields)) {
     if (!isLinkType(def.type) || !def.target) {
       continue;
@@ -1225,7 +1470,12 @@ function linkCandidates(
         sameField(field, def, parentType.fields)
       )
     ) {
-      out.push({ field, side: 'child', kind: def.type });
+      out.push({
+        field,
+        side: 'child',
+        kind: def.type,
+        isQueryBacked: !!def.isQueryBacked,
+      });
     }
   }
   for (let [field, def] of Object.entries(parentType.fields)) {
@@ -1242,7 +1492,12 @@ function linkCandidates(
         sameField(field, def, childType.fields)
       )
     ) {
-      out.push({ field, side: 'parent', kind: def.type });
+      out.push({
+        field,
+        side: 'parent',
+        kind: def.type,
+        isQueryBacked: !!def.isQueryBacked,
+      });
     }
   }
   return out;
@@ -1280,7 +1535,9 @@ function walk(
   }
 }
 
-function joinPaths(parentFullPath: string, path: string): string {
+// The full path of a route, from its parent's full path and its own path,
+// which is relative to the parent's.
+export function joinRoutingPaths(parentFullPath: string, path: string): string {
   let own = normalizeRoutingPath(path);
   if (parentFullPath === '/') {
     return own;

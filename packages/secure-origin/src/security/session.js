@@ -1,4 +1,3 @@
-/* eslint-env browser */
 // The secure window's own realm-server session: signed in here, kept in this
 // origin's storage, and never posted to the app. Card code runs in the app
 // page and can read the app's session; it can't read this one, because the
@@ -561,8 +560,8 @@ export async function authorizedRequest(config, path, options = {}) {
 
 // A key write ticket for one change, minted with the window's own session.
 // `action` is 'add'; 'replace' or 'delete' with the id of the key; 'share'
-// with the key and the realm it goes into; or 'swap' with the key and the
-// share it goes into.
+// with the key and the realm it goes into; 'swap' with the key and the
+// share it goes into; or 'resume' with the share.
 /**
  * @param {{ action: string, keyId?: string, realm?: string, shareId?: string }} change
  * @returns {Promise<{ ticket: string, expiresAt: string }>}

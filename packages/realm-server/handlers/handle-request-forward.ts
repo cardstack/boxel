@@ -17,6 +17,7 @@ import {
   sendResponseForSystemError,
   sendResponseForForbiddenRequest,
   fetchRequestFromContext,
+  requestUser,
 } from '../middleware/index.ts';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import {
@@ -199,15 +200,18 @@ export default function handleRequestForward({
     // The model a run's request named, for its line in the run's log.
     let runModel: string | undefined;
     let costInUsd: number | undefined;
+    let tokens: { inputTokens?: number; outputTokens?: number } = {};
     // The upstream's status, once it has answered.
     let upstreamStatus: number | undefined;
 
     try {
-      // 1. Validate JWT token and extract user
+      // 1. Who is calling: an automation run, or the user a session or an
+      // OAuth caller names (`requestUser`, since an OAuth caller carries no
+      // session claims).
       let authorization = ctxt.req.headers['authorization'] ?? null;
       let runToken = runTokenOf(authorization);
-      const token = ctxt.state.token;
-      if (!token && !runToken) {
+      let callerUser = runToken ? undefined : requestUser(ctxt);
+      if (!callerUser && !runToken) {
         await sendResponseForForbiddenRequest(
           ctxt,
           'Token is required to forward requests',
@@ -386,7 +390,7 @@ export default function handleRequestForward({
           ?.model;
         runModel = typeof model === 'string' ? model : undefined;
       } else {
-        matrixUserId = token.user;
+        matrixUserId = callerUser!;
       }
 
       if (
@@ -423,8 +427,9 @@ export default function handleRequestForward({
                 runId: runForward.run.runId,
               }
             : undefined,
-          onCostResolved: (cost) => {
+          onCostResolved: (cost, usage) => {
             costInUsd = cost;
+            tokens = tokensOf(usage);
           },
         },
         (errorMessage) => sendResponseForForbiddenRequest(ctxt, errorMessage),
@@ -554,7 +559,7 @@ export default function handleRequestForward({
             model: runModel,
             status: upstreamStatus,
             ms: sentAt !== undefined ? Date.now() - sentAt : undefined,
-            costInUsd: settledCost,
+            ...tokens,
           }),
         );
       }
@@ -569,22 +574,49 @@ const STATUS_TEXT = {
   503: 'Service Unavailable',
 } as const;
 
+// The token counts a provider's answer reports, as OpenRouter's `usage`
+// gives them (`prompt_tokens`, `completion_tokens`), when it gives them.
+export function tokensOf(answer: unknown): {
+  inputTokens?: number;
+  outputTokens?: number;
+} {
+  let usage = (answer as { usage?: Record<string, unknown> } | undefined)
+    ?.usage;
+  let count = (value: unknown) =>
+    typeof value === 'number' && Number.isInteger(value) && value >= 0
+      ? value
+      : undefined;
+  let inputTokens = count(usage?.prompt_tokens);
+  let outputTokens = count(usage?.completion_tokens);
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  };
+}
+
 // A run's `resolve` call as its line in the run's log: the model, the
-// provider's status and time, and what the call cost.
+// provider's status and time, and the tokens the request read and wrote.
+// The line records no cost, in its message or its data: a run's log is
+// served to the automation's writers, who see what AI cost only as the
+// credits charged (ADR 049 §1.2, §1.4).
 export function resolveLogLine({
   model,
   status,
   ms,
-  costInUsd,
+  inputTokens,
+  outputTokens,
 }: {
   model?: string;
   status?: number;
   ms?: number;
-  costInUsd?: number;
+  inputTokens?: number;
+  outputTokens?: number;
 }): Omit<RunLogLine, 'source' | 'at'> {
   let measured = [
     ...(ms !== undefined ? [`${ms} ms`] : []),
-    ...(costInUsd !== undefined ? [`$${costInUsd.toFixed(6)}`] : []),
+    ...(inputTokens !== undefined || outputTokens !== undefined
+      ? [`${inputTokens ?? 0} tokens in, ${outputTokens ?? 0} out`]
+      : []),
   ].join(', ');
   return {
     kind: 'resolve',
@@ -594,7 +626,8 @@ export function resolveLogLine({
       ...(model ? { model } : {}),
       ...(status !== undefined ? { status } : {}),
       ...(ms !== undefined ? { ms } : {}),
-      ...(costInUsd !== undefined ? { costInUsd } : {}),
+      ...(inputTokens !== undefined ? { inputTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
     },
   };
 }

@@ -1,4 +1,5 @@
 // Pretui — CommandPalette usage page.
+import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { FreestyleUsage } from './freestyle-usage';
 import { Button } from './button';
@@ -6,11 +7,19 @@ import { CommandPalette } from './command-palette';
 import { Kbd } from './kbd';
 import { MenuState } from '../demo-menu';
 
+const SOURCE =
+  '<CommandPalette @items={{this.items}} @open={{this.paletteOpen}} @onOpen={{this.openPalette}} @onClose={{this.closePalette}} @hotkey="Mod+K" />';
+
 // ── CommandPalette ───────────────────────────────────────────────────────
 class CommandPaletteUsage extends MenuState {
+  @tracked signsOpen = false;
+  openSigns = () => (this.signsOpen = true);
+  closeSigns = () => (this.signsOpen = false);
+
   <template>
     <FreestyleUsage
       @name='CommandPalette'
+      @source={{SOURCE}}
       @description='The same MenuNode tree Menu renders in place, seen flattened and filtered. Typing searches every command beneath the current scope — including the ones nested inside submenus, with their path shown — and the matched characters are highlighted by a dependency-free fuzzy matcher that prefers word-boundary initials, so "cs" finds Copy lot link before it finds an "s" in the middle of a word. Descending into a submenu pushes a breadcrumb scope (kbar’s model) so nesting survives the flattening; Backspace or ← on an empty query pops back out, and Esc leaves one scope at a time before closing. Checkmark state travels with the node, so a toggle is a toggle in both surfaces. It is a combobox, not a menu: the input keeps focus and aria-activedescendant points at the active row, which is the pattern assistive tech actually handles for a filtered list.'
     >
       <:example>
@@ -33,6 +42,28 @@ class CommandPaletteUsage extends MenuState {
           @label='Sourcing desk commands'
           @placeholder='Search lot commands…'
         />
+        <div class='pal-row'>
+          <CommandPalette
+            @items={{this.items}}
+            @open={{this.signsOpen}}
+            @onOpen={{this.openSigns}}
+            @onClose={{this.closeSigns}}
+            @platform={{this.platformValue}}
+            @label='Search signs'
+            @placeholder='Search signs…'
+            @triggerLabel='Search signs…'
+            @hotkey='Mod+Shift+K'
+            @resultNoun='sign'
+            @match='words'
+          />
+        </div>
+        <p class='menu-hint'>The second palette uses
+          <code>@triggerLabel</code>
+          for a field-look trigger,
+          <code>@resultNoun='sign'</code>
+          for the announced count (“4 signs”, “No signs”) and
+          <code>@match='words'</code>
+          so “ar” lists “Arrival date” but no longer “Share”.</p>
         <p class='menu-hint'>Try
           <em>“export”</em>
           — it is two submenus deep and still one keystroke away. Then open
@@ -56,6 +87,23 @@ class CommandPaletteUsage extends MenuState {
           @description='Global shortcut that opens the palette (default Mod+K); needs @onOpen. The listener is owned by an ember-modifier and removed on teardown.'
           @value='Mod+K'
           @defaultValue='Mod+K'
+        />
+        <Args.String
+          @name='resultNoun / resultNounPlural'
+          @description='Singular noun for what the palette lists (default command); the polite status reads “4 signs”, “1 sign”, “No signs”, and the empty message follows it. Give @resultNounPlural when the plural is not the noun plus s.'
+          @value='sign'
+          @defaultValue='command'
+        />
+        <Args.String
+          @name='match'
+          @description='How strict matching is: fuzzy (default) any in-order subsequence; words every query word starts a word of the text; prefix the text starts with the query. Stricter modes drop weak matches from the list and the announced count.'
+          @value='fuzzy'
+          @defaultValue='fuzzy'
+        />
+        <Args.String
+          @name='triggerLabel'
+          @description='Renders a button that looks like a search field and opens the palette through @onOpen. Its text is its accessible name.'
+          @value='Search signs…'
         />
         <Args.Base
           @name='placeholder / label / emptyMessage / platform'
