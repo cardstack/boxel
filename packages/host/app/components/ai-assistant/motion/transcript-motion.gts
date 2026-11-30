@@ -91,7 +91,7 @@ function scrolledSince(scroller: HTMLElement): number {
  * nothing above it moving, it rises its usual few px. Following, it fades
  * in where it lands.
  */
-function startsOf(changeset: Changeset): Map<Sprite, Start> {
+export function startsOf(changeset: Changeset): Map<Sprite, Start> {
   let known = startsByPass.get(changeset);
   if (known) {
     return known;
