@@ -123,11 +123,17 @@ The app's sign-out (`MatrixService.logout()`) calls `DELETE
 realm-server session, before it drops that session. `device` is the Matrix
 device that session signed in as. The `window` rows bound to it
 (`app_device_id`) end, the windows that handed their sign-in to this app
-session, and so do the unended rows bound to no device: a window that signed
-in without handing off, or whose binding a renewal cleared, belongs to no app
-session still signed in. Every `logout()` sends it, a boot that fails before it signs in
-included, so a tab in a browser whose device is gone ends nothing in the
-user's other browsers. It is best effort and never awaited, so
+session, and so do the unended rows bound to no device, in every browser.
+Every `logout()` sends it, a boot that fails before it signs in included, so
+a tab in a browser whose device is gone still ends the user's unbound windows
+elsewhere. An unbound window can be serving a signed-in app: the `authorize`
+and `device` pages, and `sign-in` without a `return`, sign the window in
+without a hand-off, and an app signed in with a CLI-minted token (`boxel
+browse`) is bound to no window. Its key pages then say to sign in from an app
+that already is. That is the cost of a framed app's sign-out still ending its
+own browser's windows (ADR 005, Rationale). In the `session-signed-out`
+telemetry it shows as `check-refused` (or `renewal-refused` in the session's last
+day) with hours still left on the session. It is best effort and never awaited, so
 a failing or slow server can't hold sign-out up; a failure is only a console
 warning, and the user's window sessions then last until they expire. The app's
 session is refreshed on a timer that fires late on a slept laptop, so this

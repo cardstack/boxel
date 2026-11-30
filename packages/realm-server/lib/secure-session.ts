@@ -1759,15 +1759,17 @@ export async function endSecureSession(
 //
 // Given the Matrix device the outgoing app session signed in as
 // (`appDeviceId`), the window rows bound to that device end (the windows that
-// handed their sign-in to this app session, `bindAppDevice`), and so do the
-// rows bound to no device: a window that signed in without handing off, or
-// whose binding a renewal cleared, belongs to no app session that is still
-// signed in, and a framed app, which never reaches the secure origin's
-// sign-out page, has only this request to end it. Rows bound to another
-// device are left: they belong to the user's app sessions in other browsers,
-// which are still signed in, and ending them would leave those apps beside a
-// secure window that says it is signed out. Without a device, every window
-// row of the user ends.
+// handed their sign-in to this app session, `bindAppDevice`). Rows bound to
+// another device are left: they belong to the user's app sessions in other
+// browsers, which are still signed in, and ending them would leave those apps
+// beside a secure window that says it is signed out. The rows bound to no
+// device end too, since a framed app, which never reaches the secure origin's
+// sign-out page, has only this request to end its browser's windows. That
+// also ends an unbound window in another browser, which can be serving a
+// signed-in app: one signed in on the `authorize` or `device` page, or on
+// `sign-in` without a `return`, beside an app signed in with a CLI-minted
+// token. Its key pages then say to sign in (ADR 005, Rationale). Without a
+// device, every window row of the user ends.
 export async function endWindowSessions(
   dbAdapter: DBAdapter,
   user: string,

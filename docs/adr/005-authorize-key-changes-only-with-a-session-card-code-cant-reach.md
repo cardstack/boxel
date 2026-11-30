@@ -218,15 +218,20 @@ server can reach it. Ending sessions grants nothing, so letting the app's
 session, and with it card code, ask for that is harmless: the worst card code
 can do is sign the user out of key management. A window's row is tied to
 the app session it handed its sign-in to, by that session's Matrix device
-(§1.8), so the app names its device and those windows end, along with the
-windows bound to no device: one that signed in without handing off, or whose
-device a renewal found gone, belongs to no app session still signed in, and
-a framed app, which never reaches the secure origin's sign-out page, has only
-this request to end the windows of its browser. Ending every window of the
-user would also sign out the windows of the user's other browsers, whose apps
-are still signed in: opened from such an app, a key page would say to sign
-in to Boxel from a page that is already signed in, and only signing out of
-that app and back in would fix it. The CLI
+(§1.8), so the app names its device and those windows end. Ending every
+window of the user would also sign out the windows of the user's other
+browsers, whose apps are still signed in: opened from such an app, a key page
+would say to sign in to Boxel from a page that is already signed in, and only
+signing out of that app and back in would fix it. The windows bound to no
+device end too, since a framed app, which never reaches the secure origin's
+sign-out page, has only this request to end the windows of its browser. That
+ends an unbound window in another browser as well, and an unbound window can
+be serving an app that is signed in: the `authorize` and `device` pages sign
+the window in without handing a sign-in to the app, and so does `sign-in`
+without a `return`, and an app signed in with a CLI-minted token (`boxel
+browse`) is bound to no window. That window's key pages then say to sign in
+from an app that already is. A framed app's sign-out leaving its browser's
+windows signed in is the worse failure, so the cost is taken. The CLI
 usually runs on another machine and is left signed in.
 
 The request is best effort, so sign-out can't wait on it: when the realm

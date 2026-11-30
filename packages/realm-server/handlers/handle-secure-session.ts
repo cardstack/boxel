@@ -414,10 +414,12 @@ export function handleRenewSecureSession(args: CreateRoutesArgs): Handler {
 
 // DELETE /_secure-sessions?client=window&device=<Matrix device id>: signs the
 // token user's secure windows out, for the app's own sign-out. `device` is the
-// Matrix device the outgoing app session signed in as; the windows bound to it
-// end, and so do those bound to no app session, while the windows bound to
-// another device are left, so signing out in one browser leaves the user's
-// windows in another, whose app is still signed in. Without `device`, every window of the
+// Matrix device the outgoing app session signed in as. The windows bound to it
+// end, and the windows bound to another device, whose app sessions are still
+// signed in in other browsers, are left. The windows bound to no device end
+// too, in every browser, so that a framed app's sign-out ends its own
+// browser's; an unbound window elsewhere that serves a signed-in app is signed
+// out with them (`endWindowSessions`). Without `device`, every window of the
 // user ends. Any of the user's sessions may call it, card code included; all
 // it can do is sign the user out of key management, which signing in again
 // undoes. It reads, lists and extends nothing, and answers 204 whether or not
