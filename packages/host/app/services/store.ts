@@ -112,6 +112,7 @@ import {
 } from '@cardstack/runtime-common';
 import type { AtomicOperation } from '@cardstack/runtime-common/atomic-document';
 
+import { EventReadBatcher, type EventReadSlot } from '../lib/event-read-batch';
 import CardStore, {
   currentRenderScope,
   getDeps,
@@ -604,6 +605,9 @@ export default class StoreService extends Service implements StoreInterface {
   // announced. The last event is always answered, by that read or the one
   // before it.
   #eventReloads: Map<string, EventReload> = new Map();
+  // The reads index events start, applied a gathering at a time in one render
+  // pass rather than one pass per card. See `EventReadBatcher`.
+  #eventReads = new EventReadBatcher();
   // The live searches of this tab, each able to say whether a card is in its
   // results and whether it is about to run again.
   #liveCoverage = new Set<LiveSearchCoverage>();
@@ -3661,6 +3665,7 @@ export default class StoreService extends Service implements StoreInterface {
     this.#eventReloads.set(localId, reload);
     return this.reloadTask.perform(instance, target, {
       onSettled: () => this.#eventReloadSettled(localId, reload),
+      batch: this.#eventReads.join(),
     });
   }
 
@@ -4922,6 +4927,9 @@ export default class StoreService extends Service implements StoreInterface {
         afterTurnAway?: true;
         // Called once the reload is over, however it ended.
         onSettled?: () => void;
+        // The gathering an index event's reload applies with. See
+        // `EventReadBatcher`.
+        batch?: EventReadSlot;
       },
     ) => {
       let reloadTracker = this.startTrackingCardLoad(instance.id);
@@ -4946,6 +4954,7 @@ export default class StoreService extends Service implements StoreInterface {
             instance,
             identityMap,
             identityEpoch,
+            opts?.batch,
           );
         } catch (err: any) {
           let cardError = processCardError(instance.id, err).errors[0];
@@ -5024,6 +5033,9 @@ export default class StoreService extends Service implements StoreInterface {
         if (reloadTarget && this.#reloadTargets.get(localId) === reloadTarget) {
           this.#reloadTargets.delete(localId);
         }
+        // What this reload applied is in its gathering's render pass; the
+        // pass runs once every read applying with it is over.
+        opts?.batch?.finish();
         // Before the tracker below lets go, so a read that follows this one
         // is tracked from the moment this one ends.
         opts?.onSettled?.();
@@ -6727,6 +6739,7 @@ export default class StoreService extends Service implements StoreInterface {
     instance: CardDef,
     identityMap: CardStore,
     identityEpoch: number,
+    batch?: EventReadSlot,
   ): Promise<CardDef | undefined> {
     // we don't await this in the realm subscription callback, so this test
     // waiter should catch otherwise leaky async in the tests
@@ -6796,6 +6809,13 @@ export default class StoreService extends Service implements StoreInterface {
           err.status = 422;
         }
         throw err;
+      }
+
+      // An index event's read waits here for the rest of the reads that
+      // event started, and applies with them. Everything above (the read,
+      // the type's module) has run for all of them meanwhile.
+      if (batch && !(await batch.arrive())) {
+        return undefined;
       }
 
       if (this.#identityEpoch !== identityEpoch) {

@@ -6626,6 +6626,148 @@ module('Integration | Store', function (hooks) {
     }
   });
 
+  // One pass that wrote every card in `names`, and the realm's event for it,
+  // which the store has not heard. The store holds each card from before it.
+  async function heldThenRewritten(names: string[]) {
+    let urls = names.map((name) => `${testRealmURL}Person/${name}`);
+    let files = (suffix: string) =>
+      new Map(
+        names.map((name) => [
+          `Person/${name}.json`,
+          JSON.stringify({
+            data: {
+              attributes: { name: `${name}${suffix}` },
+              meta: {
+                adoptsFrom: { module: testRRI('person'), name: 'Person' },
+              },
+            },
+          } as LooseSingleCardDocument),
+        ]),
+      );
+    let events = interceptRealmEvents();
+    await testRealm.writeMany(files(''));
+    await events.nextEventFor(urls[urls.length - 1]);
+    for (let url of urls) {
+      storeService.addReference(url);
+    }
+    await storeService.flush();
+    await testRealm.writeMany(files(' Again'));
+    let event = await events.nextEventFor(urls[urls.length - 1]);
+    return { urls, event, events };
+  }
+
+  test('the cards one event re-reads are applied together, in one render pass', async function (assert) {
+    let names = ['batch-a', 'batch-b', 'batch-c', 'batch-d', 'batch-e'];
+    let { urls, event, events } = await heldThenRewritten(names);
+    let cardService = getService('card-service') as any;
+    let originalFetchJSON = cardService.fetchJSON.bind(cardService);
+    try {
+      assert.deepEqual(
+        urls.filter((url) => event.invalidations.includes(url)),
+        urls,
+        'the one event names every card',
+      );
+      let cards = urls.map((url) => storeService.peek(url) as any);
+      let passes = 0;
+      let shown = (held: any[]) => {
+        passes++;
+        return held.map((card) => card.name).join(', ');
+      };
+      await renderComponent(
+        class TestDriver extends GlimmerComponent {
+          <template>
+            <div data-test-batch-names>{{shown cards}}</div>
+          </template>
+        },
+      );
+      assert.dom('[data-test-batch-names]').hasText(names.join(', '));
+      let before = passes;
+
+      // Each read answers in a task of its own, a little after the one
+      // before it, as a page's many reads come back from a realm.
+      let reads = 0;
+      cardService.fetchJSON = async (fetchUrl: string | URL, args?: any) => {
+        if (
+          String(fetchUrl).includes('Person/batch-') &&
+          (args?.method ?? 'GET') === 'GET'
+        ) {
+          let delay = 20 * ++reads;
+          let doc = await originalFetchJSON(fetchUrl, args);
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          return doc;
+        }
+        return originalFetchJSON(fetchUrl, args);
+      };
+      events.deliver(event);
+      await settled();
+
+      assert.strictEqual(reads, names.length, 'each card is read once');
+      assert
+        .dom('[data-test-batch-names]')
+        .hasText(names.map((name) => `${name} Again`).join(', '));
+      assert.strictEqual(
+        passes - before,
+        1,
+        'the page renders the five new documents in one pass, not one per card',
+      );
+    } finally {
+      delete cardService.fetchJSON;
+      events.restore();
+    }
+  });
+
+  test('a card two overlapping events name is read once', async function (assert) {
+    let names = ['overlap-a', 'overlap-b', 'overlap-c', 'overlap-d'];
+    let { urls, event, events } = await heldThenRewritten(names);
+    let cardService = getService('card-service') as any;
+    let originalFetchJSON = cardService.fetchJSON.bind(cardService);
+    let readsOf = new Map<string, number>();
+    let readsOut = new Deferred<void>();
+    let letReadsThrough = new Deferred<void>();
+    try {
+      cardService.fetchJSON = async (fetchUrl: string | URL, args?: any) => {
+        let name = names.find((name) => String(fetchUrl).includes(name));
+        if (name && (args?.method ?? 'GET') === 'GET') {
+          readsOf.set(name, (readsOf.get(name) ?? 0) + 1);
+          if (readsOf.size === 3) {
+            readsOut.fulfill();
+          }
+          await letReadsThrough.promise;
+        }
+        return originalFetchJSON(fetchUrl, args);
+      };
+      // The pass is announced twice, as overlapping events naming some of
+      // the same cards: the first three cards, then the last three, while
+      // the first event's reads are still out.
+      events.deliver({
+        ...event,
+        invalidations: urls.slice(0, 3),
+      } as RealmEventContent);
+      await readsOut.promise;
+      events.deliver({
+        ...event,
+        invalidations: urls.slice(1),
+      } as RealmEventContent);
+      letReadsThrough.fulfill();
+      await settled();
+
+      assert.deepEqual(
+        names.map((name) => readsOf.get(name)),
+        [1, 1, 1, 1],
+        'every card is read once, the two both events name included',
+      );
+      assert.deepEqual(
+        urls.map((url) => (storeService.peek(url) as any).name),
+        names.map((name) => `${name} Again`),
+        'and the store holds what the pass wrote',
+      );
+    } finally {
+      letReadsThrough.fulfill();
+      delete cardService.fetchJSON;
+      events.restore();
+    }
+  });
+
   test('an incremental event overtaken by a newer one does not reload', async function (assert) {
     let url = `${testRealmURL}Person/overtaken`;
     let events = interceptRealmEvents();
