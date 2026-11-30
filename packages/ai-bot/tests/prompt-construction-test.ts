@@ -2756,6 +2756,21 @@ Current date and time: 2025-06-11T11:43:00.533Z
       systemPrompt.includes('mode `replace-key` with the card and operation'),
       'the prompt sends a rejected key to the secure window to be replaced',
     );
+    assert.true(
+      systemPrompt.includes('click "Open the popup"'),
+      'the prompt points a blocked popup at the dialog\'s "Open the popup" button',
+    );
+    // "secure window" is an internal name: the prompt mentions the name only
+    // inside the instruction that forbids saying the name to the user.
+    assert.strictEqual(
+      systemPrompt.match(/secure window/gi)?.length,
+      1,
+      'the prompt never calls the key popup "the secure window"',
+    );
+    assert.true(
+      systemPrompt.includes('never "the secure window"'),
+      'the one mention of "secure window" forbids the name',
+    );
   });
 
   test('should support skill cards without ids', async () => {

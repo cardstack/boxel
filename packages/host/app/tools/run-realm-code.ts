@@ -4496,7 +4496,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'answers { path, bytes, text?, truncated? } for one file a Preview ' +
     'staged. switchOn answers ' +
     '{ state, nextRun, keyApprovals: { forYou, byOthers, needShare, ' +
-    'suspended } }: the secure window opens for the approvals in forYou; ' +
+    'suspended } }: the Boxel popup opens for the approvals in forYou; ' +
     'tell the person who must approve each one in byOthers, that a realm ' +
     'administrator must share a key for each operation in needShare, that ' +
     'each share in suspended waits for its owner to resume the share, and ' +
