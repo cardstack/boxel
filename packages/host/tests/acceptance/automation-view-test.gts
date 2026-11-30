@@ -1757,6 +1757,7 @@ module('Acceptance | automation view', function (hooks) {
           trigger: 'kickoff',
           slot: '2030-06-10T14:00:00.000Z',
         }),
+        run('follow-up', { trigger: 'batch', slot: 'batch-1' }),
         run('done'),
       ]);
       await openRuns();
@@ -1776,6 +1777,7 @@ module('Acceptance | automation view', function (hooks) {
           ['preview', 'Complete'],
           ['by-hand', 'Complete'],
           ['kickoff', 'Complete'],
+          ['follow-up', 'Complete'],
           ['done', 'Complete'],
         ],
       );
@@ -1816,6 +1818,19 @@ module('Acceptance | automation view', function (hooks) {
       assert.ok(runText('by-hand').includes('Run now'));
       assert.ok(
         runText('kickoff').includes('The one-time trigger fired the run for'),
+      );
+      assert.ok(
+        runText('follow-up').includes('Batched AI follow-up'),
+        'a follow-up run, which the automation has no trigger for, reads as a Batched AI follow-up',
+      );
+      assert.ok(
+        runText('follow-up').includes(
+          'Boxel started the run to pick up the results of batched AI requests.',
+        ),
+      );
+      assert.notOk(
+        runText('follow-up').includes('batch-1'),
+        "a follow-up run doesn't name its batch's id",
       );
       assert
         .dom(
@@ -3271,6 +3286,22 @@ module('Acceptance | automation view', function (hooks) {
               '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
             )
             .includesText('Waiting for batched AI');
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText(
+              'In this milestone for',
+              'the waiting milestone says how long the run has been in it',
+            );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .doesNotIncludeText(
+              'Running for',
+              'a waiting run reads as waiting, not running',
+            );
           let facts = batchText('digest');
           for (let part of [
             'Requests 4',
