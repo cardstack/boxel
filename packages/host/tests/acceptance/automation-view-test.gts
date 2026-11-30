@@ -3281,6 +3281,96 @@ module('Acceptance | automation view', function (hooks) {
             );
         });
 
+        test('a waiting batch whose deadline has passed shows no time left and says the follow-up run starts shortly', async function (assert) {
+          list([run('submit', { step: 'commit', milestones: SUBMITTED })]);
+          reports.set(
+            'submit',
+            report({
+              milestones: SUBMITTED,
+              batches: [
+                {
+                  ...BATCH,
+                  submittedAt: '2020-01-01T08:30:20.000Z',
+                  deadline: '2020-01-01T09:30:20.000Z',
+                },
+              ],
+              followUpOf: null,
+            }),
+          );
+          await openRun('submit', 'Complete');
+          await waitFor(
+            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-outcome="waiting"]',
+            { timeout: 10000 },
+          );
+          assert
+            .dom('[data-test-automation-run-batch-left]')
+            .doesNotExist('a batch past its deadline has no time left to show');
+          assert.true(
+            batchText('submit').includes(
+              'The deadline has passed, so the follow-up run starts shortly and picks up the batch’s results.',
+            ),
+            'the batch says the follow-up run starts shortly, not at the deadline',
+          );
+        });
+
+        test('the open row of the run that submitted a batch reads the batch again when the follow-up run moves on', async function (assert) {
+          list([run('submit', { step: 'commit', milestones: SUBMITTED })]);
+          reports.set(
+            'submit',
+            report({
+              milestones: SUBMITTED,
+              batches: [BATCH],
+              followUpOf: null,
+            }),
+          );
+          await openRun('submit', 'Complete');
+          await waitFor(
+            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-outcome="waiting"]',
+            { timeout: 10000 },
+          );
+
+          reports.set(
+            'submit',
+            report({
+              milestones: SUBMITTED,
+              batches: [
+                {
+                  ...BATCH,
+                  state: 'completed',
+                  finalizedAt: '2030-01-01T09:10:00.000Z',
+                  outcome: 'completed',
+                  followUp: { runId: 'follow', state: 'complete' },
+                  cost: { kind: 'settled', credits: 12, estimated: false },
+                },
+              ],
+              followUpOf: null,
+            }),
+          );
+          // The event names the follow-up run, not the open run.
+          sendJobEvent('follow', 'complete');
+          await waitFor(
+            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-outcome="completed"]',
+            {
+              timeout: 10000,
+              timeoutMessage:
+                'the open run never read its batch again after the follow-up run’s event',
+            },
+          );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="submit"] [data-test-automation-milestone-list]',
+            )
+            .includesText('Batch completed');
+          assert
+            .dom('[data-test-automation-run-batch-cost="settled"]')
+            .hasText('12 credits');
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-link="follow"]',
+            )
+            .hasText('Show the follow-up run');
+        });
+
         test('a completed batch links the run that submitted the batch and the follow-up run both ways, and shows the credits Boxel charged', async function (assert) {
           list([
             run('follow', {
