@@ -999,11 +999,6 @@ so the job no longer measures or charges the automation, and deletes its
 `automation_storage_days` rows measured since its last charge, which no
 charge will cover. Deleting a file stops that file counting.
 
-**The state history.** `automation_state_changes`, which a trigger on
-`automations` fills, is read by nothing: the charge doesn't depend on the
-state. It goes in a later release, since the previous release still reads it
-during a deploy.
-
 **A day is measured once.** For each automation, the job first records the
 day's measurement as an `automation_storage_days` row (automation, day, file
 bytes, index bytes). The first measurement of a day stands. A day the job

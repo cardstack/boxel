@@ -279,6 +279,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         forViewer,
         run: null,
         operation: null,
+        shareId: null,
         credential: null,
       });
       answer = {
@@ -357,6 +358,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
               forViewer: true,
               run: null,
               operation: null,
+              shareId: null,
               credential: null,
             },
           }),

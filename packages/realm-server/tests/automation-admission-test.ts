@@ -440,6 +440,7 @@ module(basename(import.meta.filename), function (hooks) {
     detail: string;
     operation?: string;
     targetType?: { module: string; name: string };
+    shareId?: string;
   }) {
     return new Response(
       JSON.stringify({
@@ -1584,6 +1585,30 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
+  test('the admission line of a run a share refused names the share', async function (assert) {
+    let run = await newRun(NEEDS_APPROVAL);
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, {
+      calls,
+      realmAdmission: () =>
+        admissionAnswer({
+          code: 'share-suspended',
+          detail: 'the share is suspended',
+          operation: 'list',
+          targetType: INBOX,
+          shareId: 'share-1',
+        }),
+    });
+    await assertRefused(assert, run, result, calls, 'share-suspended');
+    let [line] = await admissionLines(run.id);
+    assert.strictEqual(
+      line?.data?.shareId,
+      'share-1',
+      'the admission line keeps the share, which a notice opens the fix for',
+    );
+    assert.strictEqual(line?.data?.operation, 'list');
+  });
+
   test('a run started by hand that the realm refuses for a key approval leaves its automation as it is', async function (assert) {
     await switchOn(NEEDS_APPROVAL);
     let run = await newRun(NEEDS_APPROVAL);
@@ -1612,6 +1637,11 @@ module(basename(import.meta.filename), function (hooks) {
         targetName: INBOX.name,
       },
       'the admission line names the operation refused and the type it is declared on, which a notice links its fix to',
+    );
+    assert.strictEqual(
+      line?.data?.shareId,
+      undefined,
+      'a refusal no share raised names none',
     );
     assert.strictEqual(
       (await getAutomation(dbAdapter, automationId(NEEDS_APPROVAL)))?.state,
