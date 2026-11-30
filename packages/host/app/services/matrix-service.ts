@@ -120,6 +120,7 @@ import {
   appRootURL,
   clearRedirectGuard,
   framing,
+  secureAddAccountURL,
   secureSignOutURL,
   secureSwitchAccountURL,
 } from '../lib/secure-sign-in';
@@ -256,6 +257,11 @@ export default class MatrixService extends Service {
   // origin, so the signed-out page says so rather than sending them to sign
   // in.
   @tracked isSigningOutToSecureOrigin = false;
+  // Set while the account menu switches accounts in place, between signing
+  // the outgoing account out and the incoming one's session coming up, so
+  // the signed-out page shown meanwhile says it is signing in rather than
+  // sending the user to sign in.
+  @tracked isSwitchingAccountInPlace = false;
   // "Post-login boot completed" now lives on SessionService as the single
   // tracked authority (`session.isAuthenticated`). MatrixService is its only
   // writer (via setPostLoginCompleted); everyone else reads it.
@@ -957,6 +963,49 @@ export default class MatrixService extends Service {
       await this.store.flushSaves({ timeoutMs: LOGOUT_SAVE_FLUSH_TIMEOUT_MS });
     }
     window.location.assign(secureSwitchAccountURL());
+  }
+
+  // Sends the user to the secure origin's sign-in to add another account,
+  // keeping this one there to switch back to; the sign-in hands back to this
+  // page, which `switchAccount` takes from there. Unsaved card edits are sent
+  // first, as for `chooseAccount`.
+  async addAccount() {
+    if (framing.isFramed()) {
+      return;
+    }
+    if (this.store.hasUnsavedEdits) {
+      await this.store.flushSaves({ timeoutMs: LOGOUT_SAVE_FLUSH_TIMEOUT_MS });
+    }
+    window.location.assign(secureAddAccountURL());
+  }
+
+  // Switches to the account the account menu's list handed a login token
+  // for, without leaving the page, so the app comes back on the card it
+  // showed. A token that can't be redeemed leaves this account as it was and
+  // throws; a switch that fails once this account is torn down reloads the
+  // page, whose boot recovers whichever account is stored by then.
+  async switchAccountInPlace(handoff: LoginHandoff): Promise<void> {
+    // Signing the outgoing account out resets the page's state, the cards
+    // it shows included, and the address with it; the page goes back to the
+    // address it had once the incoming account is up.
+    let page = window.location.pathname + window.location.search;
+    this.isSwitchingAccountInPlace = true;
+    try {
+      await this.switchAccount(handoff);
+      if (window.location.pathname + window.location.search !== page) {
+        await this.router.replaceWith(page).catch((e: unknown) => {
+          console.warn('Could not go back to the page after switching', e);
+        });
+      }
+    } catch (e) {
+      if (e instanceof AccountSwitchError && e.phase === 'redeem') {
+        throw e;
+      }
+      console.error('Account switch failed after teardown; reloading', e);
+      window.location.reload();
+    } finally {
+      this.isSwitchingAccountInPlace = false;
+    }
   }
 
   // A loginToken next to a session stored in this browser means "switch to the

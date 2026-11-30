@@ -162,6 +162,13 @@ export function secureSwitchAccountURL(returnTo = currentAppPage()): string {
   return withFragment(pageURL('sign-in'), { return: returnTo, switch: '1' });
 }
 
+// Where the app sends a signed-in user to add another account: the secure
+// origin keeps the current account aside, to switch back to, and shows its
+// sign-in form, whose sign-in hands back to `returnTo`.
+export function secureAddAccountURL(returnTo = currentAppPage()): string {
+  return withFragment(pageURL('sign-in'), { return: returnTo, switch: 'add' });
+}
+
 // Where the app sends the user once it has signed out of its own session, so
 // the secure origin ends its session too and goes on to its sign-in page,
 // whose next sign-in hands back to `returnTo`.
