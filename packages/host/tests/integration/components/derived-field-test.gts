@@ -116,14 +116,11 @@ module('Integration | derived fields', function (hooks) {
         computeVia: { query: { type: 'Task' }, lag: 0 },
       } as any);
     }
-    // The class-level spelling `rollupVia` replaced, still read.
+    // Derived fields beside a computed and a plain field.
     class Older extends CardDef {
-      static latticeRules = {
-        count: { query: { type: 'Task' } },
-        own: { query: { type: 'Nowhere' } },
-        shout: { query: { type: 'Task' } },
-      };
-      @field count = contains(NumberField);
+      @field count = contains(NumberField, {
+        rollupVia: { query: { type: 'Task' } },
+      });
       @field own = contains(NumberField, {
         rollupVia: { query: { type: 'Task' }, lag: 0 },
       });
@@ -208,7 +205,7 @@ module('Integration | derived fields', function (hooks) {
     assert.false(defs.listId.isComputed);
   });
 
-  test('the class-level spelling is read as each field’s declaration, and the field’s own wins', async function (assert) {
+  test('each field’s rollupVia is its declaration, and a computed or plain field declares nothing', async function (assert) {
     let { Older } = await cards();
     let defs = fieldDefs(Older as unknown as typeof CardDef);
     assert.deepEqual(defs.count.rollupVia, { query: { type: 'Task' } });
@@ -220,20 +217,6 @@ module('Integration | derived fields', function (hooks) {
     assert.false('computeVia' in defs.shout, 'a computed keeps its function');
     assert.false('computeVia' in defs.plain);
     assert.false(defs.plain.isComputed);
-  });
-
-  test('an entry of the class-level spelling that names a field no rule can fill is recorded as refused', async function (assert) {
-    let { Older, TodoList } = await cards();
-    let recorded = getFieldDefinitions(
-      CardAPI,
-      Older as unknown as typeof CardDef,
-    );
-    assert.deepEqual(Object.keys(recorded.derivedRefused!), ['shout']);
-    assert.strictEqual(recorded.derivedRefused!.shout.code, 'field-type');
-    assert.false(
-      'derivedRefused' in
-        getFieldDefinitions(CardAPI, TodoList as unknown as typeof CardDef),
-    );
   });
 
   test('a field that gives its query to computeVia is refused as use-rollupVia, and is held as a derived field', async function (assert) {

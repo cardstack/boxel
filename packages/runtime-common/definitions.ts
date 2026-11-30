@@ -13,11 +13,9 @@ import {
   captureDerivedDeclaration,
   captureExpression,
   derivedRefusal,
-  legacyClassDeclarations,
-  legacyRefusal,
   type DerivedDefinition,
   type ExpressionDefinition,
-  type LegacyRefusal,
+  type DerivedRefusal,
 } from './invalidation/capture.ts';
 import type { SerializerName } from './serializers/index.ts';
 import type { FieldType, Searchable } from '@cardstack/base/card-api';
@@ -102,11 +100,9 @@ export interface Definition {
   operations?: { [operationName: string]: OperationDefinition };
   // The fields whose declaration of a derived field is refused before
   // lowering, by name, with why: a `computeVia` written in the shape of a
-  // `rollupVia` (`use-rollupVia`), and each entry of the type's older
-  // class-level declaration (`static latticeRules`) that names no field a
-  // rule could fill. The realm reports each as a refused derived field.
-  // Omitted for every type without one.
-  derivedRefused?: { [fieldName: string]: LegacyRefusal };
+  // `rollupVia` (`use-rollupVia`). The realm reports each as a refused
+  // derived field. Omitted for every type without one.
+  derivedRefused?: { [fieldName: string]: DerivedRefusal };
 }
 
 // Stable JSON serialization for content-keyed interning. Keys sorted at
@@ -161,21 +157,12 @@ export function getFieldDefinitions(
     );
     return ref && isResolvedCodeRef(ref) ? ref : undefined;
   };
-  let legacy = legacyClassDeclarations(cardDef);
 
   let immediateFields = api.getFields(cardDef, { includeComputeds: true });
   for (let [fieldName, field] of Object.entries(immediateFields)) {
-    // The field's own declaration, or the one the older class-level spelling
-    // gives a `contains` or `containsMany` field that has none.
-    let declared =
-      (field.derivedRefusal ? undefined : field.derived) ??
-      (!field.computeVia &&
-      !field.derived &&
-      !field.queryDefinition &&
-      (field.fieldType === 'contains' || field.fieldType === 'containsMany') &&
-      Object.prototype.hasOwnProperty.call(legacy, fieldName)
-        ? legacy[fieldName]
-        : undefined);
+    // The field's own declaration, unless it was refused where its class was
+    // read.
+    let declared = field.derivedRefusal ? undefined : field.derived;
     let isPrimitive = primitive in field.card;
     let queryDefinition = field.queryDefinition
       ? (JSON.parse(JSON.stringify(field.queryDefinition)) as Query) // ensure this is a plain object
@@ -214,29 +201,6 @@ export function getFieldDefinitions(
     let refusal = field.derivedRefusal
       ? derivedRefusal(field.derivedRefusal)
       : undefined;
-    if (refusal) {
-      derivedRefused[name] = refusal;
-    }
-  }
-
-  // An entry of the older spelling that no field took up: it names a field
-  // the class does not declare, or one a rule cannot fill.
-  for (let name of Object.keys(legacy)) {
-    let field = immediateFields[name];
-    if (derivedRefused[name]) {
-      continue;
-    }
-    let refusal = legacyRefusal(
-      !field
-        ? 'undeclared'
-        : field.derived
-          ? undefined
-          : field.fieldType === 'linksTo' || field.fieldType === 'linksToMany'
-            ? 'link'
-            : field.computeVia || field.queryDefinition
-              ? 'computed'
-              : undefined,
-    );
     if (refusal) {
       derivedRefused[name] = refusal;
     }

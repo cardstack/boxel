@@ -8,13 +8,6 @@ root, in backticks, and the requirement it breaks.
 The aliases kept for one release, each of which breaks §1.7 by reading a
 spelling that says "lattice":
 
-- `packages/runtime-common/invalidation/capture.ts` (`legacyClassDeclarations`),
-  read by `getFieldDefinitions` in `packages/runtime-common/definitions.ts`:
-  a class's `static latticeRules`. An entry naming a field the class does not
-  declare, a link or a computed is recorded on the definition
-  (`derivedRefused`) and reported as `derived-field-refused`. An entry's
-  transform is held to §1.1 as a `rollupVia`'s is, so an entry with a plain
-  string transform is refused as `transform-not-bxl-tagged`.
 - `packages/runtime-common/invalidation/flag.ts` (`derivedFieldsEnabled`) and
   `packages/runtime-common/invalidation/watches.ts` (`realmFillsValues`):
   `config.lattice`.
@@ -24,8 +17,8 @@ spelling that says "lattice":
 `packages/runtime-common/definitions.ts`:
 
 - `Definition.derivedRefused` is a member the public surface of §1.7 does
-  not list. It carries the aliases' refusals and the `use-rollupVia` refusal
-  of a `computeVia` in the shape of a `rollupVia`.
+  not list. It carries the `use-rollupVia` refusal of a `computeVia` in the
+  shape of a `rollupVia`.
 
 `packages/host/app/services/store.ts`:
 
@@ -33,15 +26,6 @@ spelling that says "lattice":
   override rule of the other draft ADR. §1.6 says a save leaves the field
   out. An ordinary save still does; this call is the exception the Decision
   does not name.
-
-`packages/base/card-api.gts`:
-
-- A field declared through the class-level static is an ordinary stored field
-  to the tab: assignable and offered an editor. Breaks §1.6 for that
-  spelling. The host leaves it out of a save only by the `derived` annotation
-  its last read brought (`#leaveDerivedFieldsOut` in
-  `packages/host/app/services/store.ts`), so a card not read from a realm
-  with the switch on saves it.
 
 `packages/runtime-common/derived-fields/field-state.ts`:
 

@@ -138,62 +138,22 @@ export function captureExpression(
   return { expression: program.source, compiled: program.compiledSource };
 }
 
-// The spelling this replaced, read for one release: a class's
-// `static latticeRules`, an object of declarations keyed by field name. Each
-// entry is read as if it were that field's `rollupVia`. Anything else on the
-// static is not a declaration and is ignored.
-export function legacyClassDeclarations(
-  cardClass: unknown,
-): Record<string, unknown> {
-  let declared = (cardClass as { latticeRules?: unknown } | null)?.latticeRules;
-  return declared !== null &&
-    typeof declared === 'object' &&
-    !Array.isArray(declared)
-    ? (declared as Record<string, unknown>)
-    : {};
-}
-
-// Why an entry of the older spelling fills nothing, in the words the realm
-// reports a refused derived field with.
-export interface LegacyRefusal {
-  code: 'bad-declaration' | 'field-type' | 'use-rollupVia';
+// Why a field's declaration fills nothing, in the words the realm reports a
+// refused derived field with.
+export interface DerivedRefusal {
+  code: 'use-rollupVia';
   detail: string;
 }
 
 // Why a field's own declaration fills nothing, as recorded on the field where
 // its class was read (`derivedRefusal` in card-api).
-export function derivedRefusal(code: string): LegacyRefusal | undefined {
+export function derivedRefusal(code: string): DerivedRefusal | undefined {
   switch (code) {
     case 'use-rollupVia':
       return {
         code: 'use-rollupVia',
         detail:
           'the field gives its query to computeVia, which takes a function or an expression',
-      };
-    default:
-      return undefined;
-  }
-}
-
-export function legacyRefusal(
-  why: 'undeclared' | 'link' | 'computed' | undefined,
-): LegacyRefusal | undefined {
-  switch (why) {
-    case 'undeclared':
-      return {
-        code: 'bad-declaration',
-        detail: 'static latticeRules names a field the card does not declare',
-      };
-    case 'link':
-      return {
-        code: 'field-type',
-        detail: 'static latticeRules names a field that links to a card',
-      };
-    case 'computed':
-      return {
-        code: 'field-type',
-        detail:
-          'static latticeRules names a field that already has a computeVia, a rollupVia or a query',
       };
     default:
       return undefined;

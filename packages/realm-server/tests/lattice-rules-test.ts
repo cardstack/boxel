@@ -17,7 +17,6 @@ import { dirSync } from 'tmp';
 import {
   captureDerivedDeclaration,
   isInvalidDerived,
-  legacyClassDeclarations,
 } from '@cardstack/runtime-common/invalidation/capture';
 import { getFieldDefinitions } from '@cardstack/runtime-common/definitions';
 import { derivedFieldsEnabled } from '@cardstack/runtime-common/invalidation/flag';
@@ -453,93 +452,6 @@ module(basename(import.meta.filename), function () {
       });
       assert.deepEqual(codes(withReader), { openCount: 'downstream-unread' });
       assert.true(withReader.refused[0].message.includes('with-reader'));
-    });
-
-    test('the older class-level spelling is read as declarations by field name', function (assert) {
-      class Old {
-        static latticeRules = { n: { query: { type: 'Task' } } };
-      }
-      assert.deepEqual(legacyClassDeclarations(Old), {
-        n: { query: { type: 'Task' } },
-      });
-      assert.deepEqual(legacyClassDeclarations(class {}), {});
-      assert.deepEqual(
-        legacyClassDeclarations(
-          class {
-            static latticeRules = 'no';
-          },
-        ),
-        {},
-      );
-    });
-
-    test('an entry of the older spelling that names an unknown or unsuitable field is recorded, and refused by name', function (assert) {
-      class Plain {}
-      class Old {
-        static latticeRules = {
-          openCount: { query: { type: 'Task' } },
-          missing: { query: { type: 'Task' } },
-          owner: { query: { type: 'Task' } },
-          label: { query: { type: 'Task' } },
-        };
-      }
-      // The class's fields as card-api lists them.
-      let declared = (over: object) => ({
-        fieldType: 'contains',
-        card: Plain,
-        ...over,
-      });
-      let api = {
-        getFields: () => ({
-          openCount: declared({}),
-          owner: declared({ fieldType: 'linksTo' }),
-          label: declared({ computeVia: () => 'x' }),
-        }),
-      };
-      let recorded = getFieldDefinitions(api as any, Old as any);
-      assert.deepEqual(Object.keys(recorded.derivedRefused ?? {}).sort(), [
-        'label',
-        'missing',
-        'owner',
-      ]);
-      assert.true(
-        recorded.fieldDefs[recorded.fields.openCount].isComputed,
-        'the entry that names a field a rule can fill is its declaration',
-      );
-      assert.false(
-        'derivedRefused' in getFieldDefinitions(api as any, class {} as any),
-        'a class without the older spelling records nothing',
-      );
-
-      let [key, type] = definition('Old', { listId: string() });
-      let { rules, refused } = lowerRealmRules(
-        new Map([
-          task(),
-          [
-            key,
-            {
-              ...type,
-              definition: {
-                ...type.definition,
-                derivedRefused: recorded.derivedRefused,
-              },
-            },
-          ],
-        ]),
-      );
-      assert.strictEqual(rules.size, 0);
-      assert.deepEqual(
-        refused.map((r) => [r.field, r.code]),
-        [
-          ['label', 'field-type'],
-          ['missing', 'bad-declaration'],
-          ['owner', 'field-type'],
-        ],
-      );
-      assert.true(
-        refused.every((r) => r.message.includes('static latticeRules')),
-        refused.map((r) => r.message).join(' | '),
-      );
     });
 
     test('a field that gives its query to computeVia is refused as use-rollupVia, and declares nothing', function (assert) {

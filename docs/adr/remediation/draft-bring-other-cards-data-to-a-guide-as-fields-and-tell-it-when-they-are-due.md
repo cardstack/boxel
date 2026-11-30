@@ -57,11 +57,6 @@ root, in backticks, and the requirement it breaks.
   the realm serializes (a card `PATCH` or `POST`, an atomic operation). A
   card file written as raw bytes with such a value in it is not compared.
   Breaks §1.6.
-- A host that knows a derived field only by the older class-level spelling,
-  and has not read the card from a realm with the switch on, sends the value
-  it holds in an ordinary save, and that save now counts as writing the
-  field. Breaks §1.6 ("leaves the field out, changes nothing") for that
-  spelling.
 
 `packages/host/app/services/store.ts`:
 

@@ -213,8 +213,9 @@ a field derived from other cards, survives a change of mechanism.
 
 A realm's definitions say which fields are derived, so tools can list them
 without the server. A change to what lowering accepts needs no rebuild of the
-host. The class-level static, `config.lattice` and the request header
-`x-boxel-lattice-fresh` are read for one release as aliases and then removed.
+host. The class-level static is not read. `config.lattice` and the request
+header `x-boxel-lattice-fresh` are read for one release as aliases and then
+removed.
 The object form of `computeVia` is not an alias: a module that still uses it
 is refused, field by field, until it is rewritten with `rollupVia`.
 

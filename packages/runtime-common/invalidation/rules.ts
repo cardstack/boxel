@@ -244,7 +244,7 @@ function plainField(field: FieldDefinition, evaluated: boolean): FieldSpec {
 }
 
 // Whether a type's definition says anything of derived fields: it declares
-// one, or its older class-level declaration named something it could not.
+// one, or a declaration of one was refused where its class was read.
 export function declaresDerivedFields(definition: Definition): boolean {
   return (
     derivedFieldsOf(definition).length > 0 ||
@@ -400,8 +400,7 @@ export function lowerRealmRules(
   }
 
   for (let [key, { definition }] of types) {
-    // What the type's older class-level declaration named that is no field
-    // a rule could fill.
+    // The declarations refused where the type's class was read.
     for (let [field, refusal] of Object.entries(
       definition.derivedRefused ?? {},
     )) {
