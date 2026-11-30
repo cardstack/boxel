@@ -5,7 +5,12 @@ import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { nowDate } from '@cardstack/runtime-common';
 import { focusWhen, rovingTabindex } from '../focus';
-import { LABEL_FMT, MONTH_FMT, fromIso, toIso } from '../internal/reading-extras';
+import {
+  LABEL_FMT,
+  MONTH_FMT,
+  fromIso,
+  toIso,
+} from '../internal/reading-extras';
 
 // ── Calendar ─────────────────────────────────────────────────────────────
 // THE Pretui date surface: one month-grid calendar shared by DatePicker and
@@ -190,6 +195,15 @@ export class Calendar extends Component<CalendarSignature> {
       );
     }
   };
+  // The whole month before/after the view is out of range.
+  get prevDisabled(): boolean {
+    return (
+      this.args.minDate !== undefined && this.firstIso <= this.args.minDate
+    );
+  }
+  get nextDisabled(): boolean {
+    return this.args.maxDate !== undefined && this.lastIso >= this.args.maxDate;
+  }
   prevMonth = () => {
     this.setView(new Date(this.viewYear, this.viewMonth - 1, 1));
   };
@@ -275,6 +289,7 @@ export class Calendar extends Component<CalendarSignature> {
                 class='pretui-cal-nav'
                 data-dir='prev'
                 aria-label='Previous month'
+                disabled={{if this.prevDisabled true}}
                 {{on 'click' this.prevMonth}}
               >‹</button>
               <span class='pretui-cal-month'>{{panel.label}}</span>
@@ -283,6 +298,7 @@ export class Calendar extends Component<CalendarSignature> {
                 class='pretui-cal-nav'
                 data-dir='next'
                 aria-label='Next month'
+                disabled={{if this.nextDisabled true}}
                 {{on 'click' this.nextMonth}}
               >›</button>
             </div>

@@ -31,7 +31,11 @@ class DatePickerUsage extends GlimmerComponent {
           @onValueChange={{this.onChange}}
         />
         <Token @value={{this.value}} />
-        <DatePicker @defaultValue='2026-08-20' />
+        <DatePicker
+          @defaultValue='2026-08-20'
+          @min='2026-08-10'
+          @max='2026-09-05'
+        />
       </:example>
       <:api as |Args|>
         <Args.String
@@ -39,6 +43,11 @@ class DatePickerUsage extends GlimmerComponent {
           @description='Selected date as ISO yyyy-mm-dd (controlled — wins over internal state).'
           @value={{this.value}}
           @onInput={{this.setValue}}
+        />
+        <Args.String
+          @name='min / max'
+          @description='ISO yyyy-mm-dd bounds. Days outside are disabled; month buttons disable when the whole month is out of range. The second specimen is bounded to 10 Aug – 5 Sep 2026.'
+          @value='2026-08-10'
         />
         <Args.String
           @name='defaultValue'

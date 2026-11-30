@@ -16,6 +16,8 @@ export interface DatePickerSignature {
   Args: {
     value?: string; // ISO yyyy-mm-dd (controlled)
     defaultValue?: string; // ISO yyyy-mm-dd (uncontrolled seed)
+    min?: string; // ISO yyyy-mm-dd — earlier days cannot be picked
+    max?: string; // ISO yyyy-mm-dd — later days cannot be picked
     disabled?: boolean;
     onValueChange?: (iso: string) => void;
   };
@@ -55,8 +57,8 @@ export class DatePicker extends Component<DatePickerSignature> {
         <:trigger as |open toggle|>
           <Input
             @value={{this.display}}
-            @placeholder='Select date'
-            @disabled={{@disabled}}
+            placeholder='Select date'
+            disabled={{@disabled}}
             class='pretui-datepicker-trigger'
             readonly
             aria-haspopup='dialog'
@@ -68,6 +70,8 @@ export class DatePicker extends Component<DatePickerSignature> {
         <:default as |close|>
           <Calendar
             @value={{this.selectedIso}}
+            @minDate={{@min}}
+            @maxDate={{@max}}
             @onValueChange={{fn this.pick close}}
           />
         </:default>

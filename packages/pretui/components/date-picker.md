@@ -5,7 +5,7 @@ A date field: a Pretui **Input** as the trigger, a **Popover** holding a single-
 ## The contract
 
 ```
-@value? (ISO yyyy-mm-dd), @defaultValue?, @onValueChange?(iso), @disabled?
+@value? (ISO yyyy-mm-dd), @defaultValue?, @onValueChange?(iso), @min? / @max? (ISO), @disabled?
 ```
 
 Four args, and the shortness is the thing to notice — see the gaps below.
@@ -41,6 +41,7 @@ Gaps, and they stack:
 - **Typed input is not validated or parsed against the calendar.** The trigger is an `Input`; what happens when a user types "next tuesday" or "3/4/26" into it is unspecified by the component, and there is no `aria-invalid`, no error message, and no format hint. **WCAG 3.3.2** wants the expected format stated — use **FormField**'s `@description`.
 - **No accessible name of its own, and no `controlId` arg to wire one.** Unlike **Input**, this component does not accept an id for a wrapper's `<label for>`, so outside a labelling wrapper the name has to arrive as an `aria-label` through `...attributes`.
 - **The selected date is not announced on selection** — the popover closes and the input's value changes silently.
+- **`@min` / `@max` bound the picker, not the value.** Days outside the range are disabled (muted, not focusable, arrow keys stop at the bound) and the month buttons disable once the whole adjacent month is out of range. A `@value` outside the range is shown as given; the caller validates it.
 - **`@disabled` uses the native attribute**, removing the trigger from the tab order.
 - Because Popover renders in place with a `position: fixed` panel, an `overflow: hidden` ancestor can still clip it in some layouts — and the Calendar needs an explicit width from its host, so a mis-sized popover is the first thing to check when the grid renders squashed.
 
@@ -56,4 +57,4 @@ The styles sit in `@layer PretComposite`, above Input's `PretComponent` layer, s
 
 Date only (DateField, `YYYY-MM-DD`, no `T`). Date+time is
 **DateTimePicker**. Range is **DateRangePicker**. Permissive birthday
-is **KnownDate**. Accept `onChange` / `isDisabled` / `min` / `max`.
+is **KnownDate**. Accept `onChange` / `isDisabled`; `min` / `max` are `@min` / `@max`.
