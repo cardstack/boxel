@@ -2292,4 +2292,3 @@ async function dropUnchargedStorageDays(
     "), '-infinity'::date)",
   ] as Expression);
 }
-
