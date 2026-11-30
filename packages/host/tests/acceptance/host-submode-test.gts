@@ -23,10 +23,12 @@ import {
   type PublishProgress,
 } from '@cardstack/runtime-common';
 
+import { AUTO_HIDE_MS } from '@cardstack/host/components/ai-assistant/toast';
 import ENV from '@cardstack/host/config/environment';
 import type RealmService from '@cardstack/host/services/realm';
 
 import {
+  delay,
   setupRealmCacheTeardown,
   withCachedRealmSetup,
   getDbAdapter,
@@ -942,6 +944,50 @@ module('Acceptance | host submode', function (hooks) {
       assert.dom('[data-test-ai-assistant-panel]').exists();
       await waitFor('[data-test-room]');
       assert.dom('[data-test-room]').exists();
+    });
+
+    test('the AI assistant toast shows a reply that arrived in host submode only after leaving it', async function (assert) {
+      let roomId = mockMatrixUtils.createAndJoinRoom({
+        sender: '@testuser:localhost',
+        name: 'Background Room',
+      });
+      await visitOperatorMode({
+        submode: 'host',
+        stacks: [[{ id: `${testRealmURL}Person/1.json`, format: 'isolated' }]],
+        trail: [`${testRealmURL}Person/1.json`],
+      });
+
+      mockMatrixUtils.simulateRemoteMessage(roomId, '@aibot:localhost', {
+        body: 'A reply that arrived in host submode.',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+      });
+      // The toast holds the reply while it is hidden.
+      await waitUntil(() =>
+        find('[data-test-ai-assistant-toast-content]')?.textContent?.includes(
+          'A reply that arrived in host submode.',
+        ),
+      );
+      assert.dom('[data-test-ai-assistant-toast]').doesNotExist();
+      assert
+        .dom('[data-test-ai-assistant-toast-root]')
+        .hasAttribute(
+          'inert',
+          '',
+          'a screen reader cannot reach the hidden reply',
+        );
+      // Outlast the hidden toast's auto-hide, so only a toast mounted on
+      // leaving host submode can show the reply.
+      await delay(AUTO_HIDE_MS + 100);
+
+      await click('[data-test-submode-switcher-button]');
+      await click('[data-test-boxel-menu-item-text="Interact"]');
+
+      assert.dom('[data-test-ai-assistant-toast]').exists();
+      assert
+        .dom('[data-test-ai-assistant-toast-content]')
+        .containsText('A reply that arrived in host submode.');
     });
 
     module('with the dashboard open over host submode', function () {

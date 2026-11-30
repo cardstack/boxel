@@ -1894,7 +1894,12 @@ module(basename(import.meta.filename), function (hooks) {
         outcome:
           | { state: 'complete' }
           | { state: 'error'; reason: string; message: string },
-        refused?: { operation: string; module: string; name: string },
+        refused?: {
+          operation: string;
+          module: string;
+          name: string;
+          shareId?: string;
+        },
       ) {
         let run = await createAutomationRun(dbAdapter, {
           automationId: rri(automationURL()),
@@ -1916,6 +1921,7 @@ module(basename(import.meta.filename), function (hooks) {
               operation: refused.operation,
               targetModule: refused.module,
               targetName: refused.name,
+              ...(refused.shareId ? { shareId: refused.shareId } : {}),
             },
           });
         } else {
@@ -2102,6 +2108,11 @@ module(basename(import.meta.filename), function (hooks) {
           typeName: 'Weather',
         });
         assert.false((await noticeOf(ADMIN))?.forViewer);
+        assert.strictEqual(
+          notice?.shareId,
+          null,
+          'a refusal other than a suspended share names no share',
+        );
 
         await endedRun(
           {
@@ -2113,6 +2124,7 @@ module(basename(import.meta.filename), function (hooks) {
             operation: 'fetch',
             module: `${testRealm.url}weather`,
             name: 'Weather',
+            shareId: 'share-1',
           },
         );
         let suspended = await noticeOf(ADMIN);
@@ -2120,6 +2132,11 @@ module(basename(import.meta.filename), function (hooks) {
         assert.true(
           suspended?.forViewer,
           'a suspended share tells every direct writer',
+        );
+        assert.strictEqual(
+          suspended?.shareId,
+          'share-1',
+          'the notice names the suspended share, whose replace page the card opens',
         );
 
         await setState('active');

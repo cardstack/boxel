@@ -242,9 +242,15 @@ realm's config card (`realm.json`, `packages/base/realm-api-keys.gts`), in its
 edit and isolated formats. It lists the realm's shares
 (`GET /_key-shares?realm=`) with label, owner and state, and why a suspended
 one is suspended. Suspend and the owner's Unshare call the routes directly, from the
-app page, since neither takes a ticket. Share one of my keys and Swap one of my
-keys in open the secure window (`share-key`, `swap-key`), where the ticket is
-minted. For anyone who isn't a direct writer the listing answers 403 and the
+app page, since neither takes a ticket. Share one of my keys and Replace with
+one of my keys open the secure window (`share-key`, `swap-key`), where the
+ticket is minted. A `suspended-by-writer` share also has Resume the shared
+key, which opens the same `swap-key` window. The `swap-key` page (titled Replace key) offers Resume
+the shared key on a `suspended-by-writer` share, which mints a `resume` ticket
+and calls `POST /_key-shares/:id/resume`; a window `boxel keys swap` opened
+offers only the swap. A resume of a share whose owner has since lost write
+answers the share still suspended (`owner-lost-write`); the page stays on the
+form with a warning, and offers only the replacement. For anyone who isn't a direct writer the listing answers 403 and the
 entry isn't drawn. The host tools behind it are `list-realm-key-shares`,
 `suspend-key-share` and `unshare-key` (`packages/host/app/tools/`).
 
