@@ -4241,7 +4241,6 @@ module('Acceptance | automation view', function (hooks) {
         dailyCredits: 0,
         pricingVersion: 'test',
         charges: [],
-        chargeStopped: null,
         ...attributes,
       };
     }

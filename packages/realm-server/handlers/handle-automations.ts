@@ -1424,8 +1424,7 @@ export function handleAutomationPreviewFile(args: CreateRoutesArgs): Handler {
 // covers and what was billed for them. `day` is the charge's last day, the
 // day the ledger names it by. `firstDay` is the first day the charge billed
 // and `days` how many days it billed, which can be fewer than the days from
-// `firstDay` to `day`, since a day the automation spent wholly stopped isn't
-// billed. `fileBytes` and `indexBytes` are the bytes measured on each billed
+// `firstDay` to `day` when the daily job missed a day. `fileBytes` and `indexBytes` are the bytes measured on each billed
 // day, averaged over those days. A charge whose measured days are gone lists
 // its own day as `firstDay`, with no days and no bytes.
 export interface StorageChargeListed {
