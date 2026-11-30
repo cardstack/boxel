@@ -19,7 +19,6 @@ import {
   assertList,
   clickScopeOption,
   operatorModeState,
-  overrideRealmInfo,
   pressKey,
   setupDashboardTest,
 } from '../helpers/dashboard';
@@ -270,6 +269,27 @@ module('Acceptance | dashboard archive', function (hooks) {
       .dom('[data-test-boxel-menu-item-text="Realm Settings"]')
       .exists('the rest of the menu still renders for readers');
   });
+
+  test('the Hosted scope hides the Archived section, and All shows it again', async function (assert) {
+    await visitOperatorMode({ workspaceChooserOpened: true });
+    await archiveOwnedWorkspace();
+    await expandArchived();
+
+    await clickScopeOption('hosted');
+
+    assert
+      .dom('[data-test-archived-section]')
+      .doesNotExist('Hosted hides the Archived section');
+
+    await clickScopeOption('all');
+
+    assert.dom(ARCHIVED_FOLD).hasAttribute('data-state', 'open');
+    assert
+      .dom(
+        '[data-test-archived-list] [data-test-archived-workspace="Workspace A"]',
+      )
+      .exists('All shows the section again, still expanded');
+  });
 });
 
 // Two owned workspaces, so the Archived section can hold two.
@@ -434,137 +454,5 @@ module('Acceptance | dashboard archive | restore focus', function (hooks) {
       .dom(`[data-test-workspace-menu-trigger="${first}"]`)
       .exists('the workspace is restored');
     assert.dom(ARCHIVED_TOGGLE).isFocused('focus stays on Archived');
-  });
-
-  const SCOPE_ALL =
-    '[data-test-dashboard-filter] [data-test-pretui-segmented-option="all"]';
-  const SCOPE_HOSTED =
-    '[data-test-dashboard-filter] [data-test-pretui-segmented-option="hosted"]';
-
-  // Set on the realm, since archiving drops the info the host loaded and
-  // restoring loads it again.
-  function markPublished(realmURL: string) {
-    overrideRealmInfo(realmURL, {
-      lastPublishedAt: { 'https://published.example.com/': String(Date.now()) },
-    });
-  }
-
-  // Moves the keyboard cursor from Workspace C to New Workspace. Left on its
-  // default, the cursor would focus the restored workspace's tile itself.
-  async function parkCursorOnNewWorkspace(assert: Assert) {
-    let start = find('[data-test-workspace-button="Workspace C"]')!;
-    await focus(start);
-    // The first arrow key only shows the cursor's ring; the second moves it.
-    await pressKey('ArrowLeft');
-    await pressKey('ArrowLeft');
-    assert.notStrictEqual(
-      document.activeElement,
-      start,
-      'the keyboard cursor has moved off its starting item',
-    );
-  }
-
-  const RESTORED_NOTICE = '[data-test-restored-notice]';
-  const SHOW_ALL = '[data-test-restored-show-all]';
-
-  test('restoring a workspace the Hosted scope hides says so, and Show all shows it', async function (assert) {
-    await visitOperatorMode({ workspaceChooserOpened: true });
-    // So Hosted still lists Workspace C and New Workspace for the cursor.
-    markPublished(readOnlyRealmURL);
-    await archiveBothAndExpand();
-    await clickScopeOption('hosted');
-    await parkCursorOnNewWorkspace(assert);
-    let [first] = restoreURLs();
-    let name = NAMES[first!];
-
-    await click(`[data-test-restore-workspace-btn="${first}"]`);
-    await waitUntil(() => document.activeElement === find(SHOW_ALL), {
-      timeoutMessage: 'focus never reached Show all',
-    });
-    await settled();
-
-    assert.dom(SCOPE_HOSTED).isChecked('the scope stays Hosted');
-    assert
-      .dom(`[data-test-workspace-menu-trigger="${first}"]`)
-      .doesNotExist('Hosted leaves the unpublished workspace out');
-    assert
-      .dom(RESTORED_NOTICE)
-      .containsText(`${name} is restored`, 'the notice names the workspace');
-    assert.dom(SHOW_ALL).isFocused('focus moves to Show all');
-
-    await click(SHOW_ALL);
-    await waitUntil(() => focusedWorkspace() === name, {
-      timeoutMessage: `focus never reached ${name}`,
-    });
-    await settled();
-
-    assert.dom(SCOPE_ALL).isChecked('Show all switches the scope to All');
-    assert.dom(RESTORED_NOTICE).doesNotExist('the notice goes away');
-    assert.strictEqual(
-      focusedWorkspace(),
-      name,
-      'focus moves to the workspace',
-    );
-  });
-
-  test('restoring a hosted workspace keeps the Hosted scope', async function (assert) {
-    await visitOperatorMode({ workspaceChooserOpened: true });
-    markPublished(ownedRealmURL);
-    // So Hosted still lists Workspace C and New Workspace for the cursor.
-    markPublished(readOnlyRealmURL);
-    await archiveBothAndExpand();
-    let name = NAMES[ownedRealmURL];
-    await clickScopeOption('hosted');
-    await parkCursorOnNewWorkspace(assert);
-
-    await click(`[data-test-restore-workspace-btn="${ownedRealmURL}"]`);
-    await waitUntil(() => focusedWorkspace() === name, {
-      timeoutMessage: `focus never reached ${name}`,
-    });
-    await settled();
-
-    assert.dom(SCOPE_HOSTED).isChecked('the scope stays Hosted');
-    assert.dom(RESTORED_NOTICE).doesNotExist('no notice, since it is shown');
-    assert.strictEqual(
-      focusedWorkspace(),
-      name,
-      'focus moves to the workspace',
-    );
-  });
-
-  test('the Hosted notice shows when the user has moved focus, until the scope changes', async function (assert) {
-    await visitOperatorMode({ workspaceChooserOpened: true });
-    await archiveBothAndExpand();
-    await clickScopeOption('hosted');
-    let [first] = restoreURLs();
-
-    // Holds the restore back until the user has moved on.
-    let realmServer = this.owner.lookup(
-      'service:realm-server',
-    ) as RealmServerService;
-    let unarchive = realmServer.unarchiveRealm.bind(realmServer);
-    let release!: () => void;
-    let held = new Promise<void>((resolve) => (release = resolve));
-    realmServer.unarchiveRealm = async (url: string) => {
-      await held;
-      return unarchive(url);
-    };
-
-    await click(`[data-test-restore-workspace-btn="${first}"]`);
-    await focus(ARCHIVED_TOGGLE);
-    release();
-    await waitFor(RESTORED_NOTICE);
-    await settled();
-
-    assert
-      .dom(RESTORED_NOTICE)
-      .containsText(`${NAMES[first!]} is restored`, 'the notice shows');
-    assert.dom(ARCHIVED_TOGGLE).isFocused('focus stays on Archived');
-
-    await clickScopeOption('all');
-
-    assert
-      .dom(RESTORED_NOTICE)
-      .doesNotExist('changing the scope clears the notice');
   });
 });
