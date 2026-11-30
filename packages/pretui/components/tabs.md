@@ -35,7 +35,7 @@ Governing pattern: APG **Tabs**, with automatic activation.
 - **The panel is always focusable** (`tabindex="0"`, as Radix sets it), so a panel of plain text can be reached and scrolled from the keyboard. A panel that starts with its own control costs one extra Tab stop; APG drops the panel's stop in that case, and React Aria tracks it with `useHasTabbableChild`.
 - **No `aria-orientation`** and no vertical mode; the strip is horizontal only.
 
-SegmentedControl and FilterChips share the strip's shape but none of this keyboard model.
+SegmentedControl and FilterChips share the strip's shape but are not tablists: they pick a value rather than swap a panel, so each is a `role="radiogroup"` of native radios (FilterChips with `@multiple` is a `role="group"` of checkboxes), and the browser supplies the keyboard model.
 
 ## Theming
 

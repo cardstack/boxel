@@ -26,15 +26,8 @@ import { setupApplicationTest } from '../../helpers/setup';
 import type { CardDef as CardDefType } from '@cardstack/base/card-api';
 import type * as HrefToModule from '@cardstack/base/href-to';
 
-// The realm's routes, as its routes endpoint answers them: one route that
-// serves authors at `path`, a redirect to it, and a redirect out of the
-// realm.
-function routesServingAuthorsAt(path: string): readonly HostRoute[] {
-  let rules: RawHostRoutingRule[] = [
-    { path, card: './Author/:id' },
-    { path: '/writers/:id', redirectTo: path },
-    { path: '/elsewhere', redirectTo: 'https://example.com/elsewhere' },
-  ];
+// The realm's routes, as its routes endpoint answers them.
+function validRoutes(rules: RawHostRoutingRule[]): readonly HostRoute[] {
   let { routes, warnings } = validateHostRoutes(rules, {
     realmURL: new URL(testRealmURL),
     virtualNetwork: new VirtualNetwork(),
@@ -46,6 +39,16 @@ function routesServingAuthorsAt(path: string): readonly HostRoute[] {
   return routes;
 }
 
+// One route that serves authors at `path`, a redirect to it, and a redirect
+// out of the realm.
+function rulesServingAuthorsAt(path: string): RawHostRoutingRule[] {
+  return [
+    { path, card: './Author/:id' },
+    { path: '/writers/:id', redirectTo: path },
+    { path: '/elsewhere', redirectTo: 'https://example.com/elsewhere' },
+  ];
+}
+
 module('Acceptance | interact submode | routed links', function (hooks) {
   // The `hrefTo` helper of the loader the app renders with, which the
   // post's link calls.
@@ -53,6 +56,8 @@ module('Acceptance | interact submode | routed links', function (hooks) {
   // The path the realm's routes endpoint serves authors at. The endpoint is
   // answered here, so a test controls what the app reads, and when.
   let authorsPath: string;
+  // When set, the routes endpoint answers these rules instead.
+  let otherRules: RawHostRoutingRule[] | undefined;
   let routesReads: number;
   // While set, a request for Jane waits for it, so a test can change the
   // stacks while a click's lookup is under way.
@@ -70,7 +75,9 @@ module('Acceptance | interact submode | routed links', function (hooks) {
     }
     routesReads++;
     return new Response(
-      JSON.stringify({ routes: routesServingAuthorsAt(authorsPath) }),
+      JSON.stringify({
+        routes: validRoutes(otherRules ?? rulesServingAuthorsAt(authorsPath)),
+      }),
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
   };
@@ -128,6 +135,19 @@ module('Acceptance | interact submode | routed links', function (hooks) {
           return this.name;
         },
       });
+
+      // A linked author is itself a link to the author.
+      static embedded = class Embedded extends Component<typeof this> {
+        // `@model` here is the author's partial fields, not a card type.
+        routedHref = (card: unknown) => linkHrefTo?.(card as CardDefType);
+
+        <template>
+          <a
+            data-test-link='linked-card'
+            href={{this.routedHref @model}}
+          >{{@model.name}}</a>
+        </template>
+      };
     }
     class Post extends CardDef {
       static displayName = 'Post';
@@ -139,6 +159,7 @@ module('Acceptance | interact submode | routed links', function (hooks) {
           linkHrefTo?.(card);
 
         <template>
+          <@fields.author @format='embedded' />
           <a
             data-test-link='routed'
             href={{this.routedHref @model.author}}
@@ -178,6 +199,7 @@ module('Acceptance | interact submode | routed links', function (hooks) {
     // Before the realm starts, so that the renders of its own index read the
     // same routes as the app.
     authorsPath = '/people/:id';
+    otherRules = undefined;
     routesReads = 0;
     janeRequestGate = undefined;
     getService('network').virtualNetwork.mount(serveRoutes, { prepend: true });
@@ -262,6 +284,78 @@ module('Acceptance | interact submode | routed links', function (hooks) {
 
     assert.deepEqual(leftToBrowser, ['routed']);
     assert.dom(author).doesNotExist();
+  });
+
+  test('a click on a linked card whose template is a link opens the card in the stack once, with no page load', async function (assert) {
+    await openPost();
+    await waitFor(`${link('linked-card')}[href="${testRealmURL}people/jane"]`);
+    let pageURL = window.location.href;
+
+    await click(link('linked-card'));
+
+    assert
+      .dom(`[data-test-operator-mode-stack="0"] ${author}`)
+      .exists({ count: 1 }, 'the linked card is on the stack once');
+    assert
+      .dom('[data-test-operator-mode-stack="0"] [data-test-stack-card]')
+      .exists({ count: 2 }, 'only the linked card was added to the stack');
+    assert.deepEqual(leftToBrowser, [], 'the app took the click');
+    assert.strictEqual(window.location.href, pageURL, 'no page load');
+  });
+
+  test('a click with a modifier key on a linked card whose template is a link is left to the browser', async function (assert) {
+    await openPost();
+    await waitFor(`${link('linked-card')}[href="${testRealmURL}people/jane"]`);
+
+    await click(link('linked-card'), { metaKey: true });
+
+    assert.deepEqual(leftToBrowser, ['linked-card']);
+    assert.dom(author).doesNotExist('the card does not open in the stack');
+  });
+
+  test('in a realm with no routes, a click on a linked card whose template is a link opens the card in the stack once, with no page load', async function (assert) {
+    otherRules = [];
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}Post/hello`, format: 'isolated' }]],
+    });
+    // With no routes, the linked card's link is its own URL.
+    await waitFor(`${link('linked-card')}[href="${testRealmURL}Author/jane"]`);
+    await settled();
+    let pageURL = window.location.href;
+
+    await click(link('linked-card'));
+
+    assert
+      .dom(`[data-test-operator-mode-stack="0"] ${author}`)
+      .exists({ count: 1 }, 'the linked card is on the stack once');
+    assert
+      .dom('[data-test-operator-mode-stack="0"] [data-test-stack-card]')
+      .exists({ count: 2 }, 'only the linked card was added to the stack');
+    assert.deepEqual(leftToBrowser, [], 'the app took the click');
+    assert.strictEqual(window.location.href, pageURL, 'no page load');
+  });
+
+  test("a click on a linked card whose link is its own URL follows the realm's route for that URL", async function (assert) {
+    // No route serves authors, so the linked card's link is its own URL, and
+    // a route redirects that URL out of the realm.
+    otherRules = [
+      { path: '/Author/jane', redirectTo: 'https://example.com/jane' },
+    ];
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}Post/hello`, format: 'isolated' }]],
+    });
+    await waitFor(`${link('linked-card')}[href="${testRealmURL}Author/jane"]`);
+    await waitUntil(() =>
+      getService('host-route-links').holdsRoutesFor(
+        new URL(`${testRealmURL}Author/jane`),
+      ),
+    );
+    await settled();
+
+    await click(link('linked-card'));
+
+    assert.strictEqual(window.location.href, 'https://example.com/jane');
+    assert.dom(author).doesNotExist('the card does not open in the stack');
   });
 
   test('a link to an address that resolves to no card is loaded by the browser', async function (assert) {
