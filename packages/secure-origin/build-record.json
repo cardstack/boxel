@@ -2115,7 +2115,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 651860,
+      "bytes": 651894,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2833,7 +2833,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/replace-key-page.gts",
-          "size": 19854
+          "size": 19886
         },
         {
           "package": "@cardstack/secure-origin",

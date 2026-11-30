@@ -142,6 +142,8 @@ module('Integration | pretui components', function (hooks) {
     let toggle = (host: string) =>
       click(`${host} [data-test-pretui-collapsible-trigger]`);
 
+    let reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
     assert.strictEqual(overflow('[data-test-open-host]'), 'visible', 'open');
     assert.strictEqual(overflow('[data-test-closed-host]'), 'hidden', 'closed');
 
@@ -155,8 +157,8 @@ module('Integration | pretui components', function (hooks) {
     await toggle('[data-test-closed-host]');
     assert.strictEqual(
       overflow('[data-test-closed-host]'),
-      'hidden',
-      'the clip holds while the expand runs',
+      reducedMotion ? 'visible' : 'hidden',
+      'the clip holds while the expand runs, unless motion is reduced',
     );
 
     // Collapsing mid-expand cancels the pending lift, so a reopen with no
