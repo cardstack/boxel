@@ -1919,7 +1919,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test("signing out of the app in one browser leaves the user's secure windows bound to another browser's app", async function (assert) {
+    test("signing out of the app in one browser leaves only the user's secure windows bound to another browser's app", async function (assert) {
       let { userId } = await registerPasswordUser(dbAdapter);
       let here = await secureSessionAuth(dbAdapter, userId);
       let elsewhere = await secureSessionAuth(dbAdapter, userId);
@@ -1977,8 +1977,8 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(
         (await mint(unbound)).status,
-        201,
-        'a window bound to no app is left alone',
+        403,
+        'a window bound to no app is signed out, as a framed app reaches no sign-out page',
       );
       let [row] = (await dbAdapter.execute(
         `SELECT app_device_id, expires_at <= NOW() AS ended

@@ -103,7 +103,7 @@ renewal finds the device gone.
 | ---------------------- | ---------------------------------------- | ------------------------------------------------------------------- |
 | Its seven days pass    | —                                        | That session, unless it is bound to an app device that still exists |
 | Signing out of it      | `DELETE /_secure-session` (the session)  | That session: `boxelSignOut()` in the window, `boxel keys sign-out` |
-| Signing out of the app | `DELETE /_secure-sessions?client=window` | The token user's `window` rows bound to the app's Matrix device     |
+| Signing out of the app | `DELETE /_secure-sessions?client=window` | The user's `window` rows bound to the app's device, or to none      |
 | Changing the password  | `POST /_secure-sessions/password-change` | Every unended row of the account, `cli` included, once it is set    |
 | Revoking all sessions  | —                                        | Every session of the user (`isSessionRevoked`)                      |
 
@@ -121,9 +121,11 @@ itself; the app's next refresh fails and the user approves it again. The
 The app's sign-out (`MatrixService.logout()`) calls `DELETE
 /_secure-sessions?client=window&device=<device>` with the outgoing account's
 realm-server session, before it drops that session. `device` is the Matrix
-device that session signed in as, and only the `window` rows bound to it
-(`app_device_id`) end: the windows that handed their sign-in to this app
-session. Every `logout()` sends it, a boot that fails before it signs in
+device that session signed in as. The `window` rows bound to it
+(`app_device_id`) end, the windows that handed their sign-in to this app
+session, and so do the unended rows bound to no device: a window that signed
+in without handing off, or whose binding a renewal cleared, belongs to no app
+session still signed in. Every `logout()` sends it, a boot that fails before it signs in
 included, so a tab in a browser whose device is gone ends nothing in the
 user's other browsers. It is best effort and never awaited, so
 a failing or slow server can't hold sign-out up; a failure is only a console
@@ -141,9 +143,10 @@ in again undoes; it answers 204 whether or not a row ended, and reads, lists
 and extends nothing. It leaves the windows bound to the user's other devices,
 whose apps are still signed in in other browsers; ending those would leave
 each such app signed in beside a key page that says it is signed out, which
-only signing out of that app and back in fixes. The windows of the browser
-that signs out are ended either way: the app goes on to the secure origin's
-`sign-out` page, which forgets the stored session and ends it. Sent without
+only signing out of that app and back in fixes. A framed app never reaches
+the secure origin's `sign-out` page, so this request alone ends the windows
+of its browser; a top-level app goes on to that page too, which forgets the
+stored session and ends it. Sent without
 `device`, it ends every unended `window` row of the user. It leaves `cli`
 rows alone: the CLI usually runs on another machine.
 

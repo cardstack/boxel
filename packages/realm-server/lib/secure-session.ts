@@ -1758,10 +1758,14 @@ export async function endSecureSession(
 // runs on another machine, and `boxel keys sign-out` ends them.
 //
 // Given the Matrix device the outgoing app session signed in as
-// (`appDeviceId`), only the window rows bound to that device end: the windows
-// that handed their sign-in to this app session (`bindAppDevice`). The user's
-// windows in other browsers are bound to the app sessions there, which are
-// still signed in, so ending them would leave those apps signed in beside a
+// (`appDeviceId`), the window rows bound to that device end (the windows that
+// handed their sign-in to this app session, `bindAppDevice`), and so do the
+// rows bound to no device: a window that signed in without handing off, or
+// whose binding a renewal cleared, belongs to no app session that is still
+// signed in, and a framed app, which never reaches the secure origin's
+// sign-out page, has only this request to end it. Rows bound to another
+// device are left: they belong to the user's app sessions in other browsers,
+// which are still signed in, and ending them would leave those apps beside a
 // secure window that says it is signed out. Without a device, every window
 // row of the user ends.
 export async function endWindowSessions(
@@ -1773,7 +1777,8 @@ export async function endWindowSessions(
     await dbAdapter.execute(
       `UPDATE secure_sessions
           SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL
-        WHERE user_id = $1 AND client = 'window' AND app_device_id = $2`,
+        WHERE user_id = $1 AND client = 'window'
+          AND (app_device_id = $2 OR (app_device_id IS NULL AND ${UNENDED}))`,
       { bind: [user, appDeviceId] },
     );
     return;
