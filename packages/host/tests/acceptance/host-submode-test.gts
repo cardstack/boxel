@@ -23,10 +23,12 @@ import {
   type PublishProgress,
 } from '@cardstack/runtime-common';
 
+import { AUTO_HIDE_MS } from '@cardstack/host/components/ai-assistant/toast';
 import ENV from '@cardstack/host/config/environment';
 import type RealmService from '@cardstack/host/services/realm';
 
 import {
+  delay,
   setupRealmCacheTeardown,
   withCachedRealmSetup,
   getDbAdapter,
@@ -944,7 +946,7 @@ module('Acceptance | host submode', function (hooks) {
       assert.dom('[data-test-room]').exists();
     });
 
-    test('the AI assistant toast does not show in host submode', async function (assert) {
+    test('the AI assistant toast shows a reply that arrived in host submode only after leaving it', async function (assert) {
       let roomId = mockMatrixUtils.createAndJoinRoom({
         sender: '@testuser:localhost',
         name: 'Background Room',
@@ -968,10 +970,24 @@ module('Acceptance | host submode', function (hooks) {
         ),
       );
       assert.dom('[data-test-ai-assistant-toast]').doesNotExist();
-      let toast = find(
-        '[data-test-ai-assistant-toast-content]',
-      )!.parentElement!;
-      assert.true(toast.inert, 'a screen reader cannot reach the hidden reply');
+      assert
+        .dom('[data-test-ai-assistant-toast-root]')
+        .hasAttribute(
+          'inert',
+          '',
+          'a screen reader cannot reach the hidden reply',
+        );
+      // Outlast the hidden toast's auto-hide, so only a toast mounted on
+      // leaving host submode can show the reply.
+      await delay(AUTO_HIDE_MS + 100);
+
+      await click('[data-test-submode-switcher-button]');
+      await click('[data-test-boxel-menu-item-text="Interact"]');
+
+      assert.dom('[data-test-ai-assistant-toast]').exists();
+      assert
+        .dom('[data-test-ai-assistant-toast-content]')
+        .containsText('A reply that arrived in host submode.');
     });
 
     module('with the dashboard open over host submode', function () {

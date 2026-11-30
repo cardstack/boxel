@@ -30,7 +30,7 @@ interface Signature {
   };
 }
 
-const AUTO_HIDE_MS = 3000;
+export const AUTO_HIDE_MS = 3000;
 
 export default class AiAssistantToast extends Component<Signature> {
   <template>
@@ -39,9 +39,10 @@ export default class AiAssistantToast extends Component<Signature> {
     <div
       class='ai-assistant-toast {{if this.isVisible "visible"}}'
       inert={{unless this.isVisible true}}
-      data-test-ai-assistant-toast={{this.isVisible}}
       {{on 'mouseenter' this.blockResetStateValue}}
       {{on 'mouseleave' this.unBlockResetStateValue}}
+      data-test-ai-assistant-toast-root
+      data-test-ai-assistant-toast={{this.isVisible}}
     >
       <header class='toast-header' data-test-ai-assistant-toast-header>
         <img alt='AI Assistant' src={{assistantIcon}} width='20' height='20' />
