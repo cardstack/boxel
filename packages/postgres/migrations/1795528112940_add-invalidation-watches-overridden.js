@@ -8,13 +8,13 @@
 
 exports.up = (pgm) => {
   pgm.sql(`
-    ALTER TABLE lattice_watches
+    ALTER TABLE invalidation_watches
       ADD COLUMN IF NOT EXISTS overridden boolean NOT NULL DEFAULT false
   `);
 };
 
 exports.down = (pgm) => {
   pgm.sql(`
-    ALTER TABLE lattice_watches DROP COLUMN IF EXISTS overridden
+    ALTER TABLE invalidation_watches DROP COLUMN IF EXISTS overridden
   `);
 };

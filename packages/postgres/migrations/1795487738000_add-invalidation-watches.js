@@ -17,7 +17,7 @@
 
 exports.up = (pgm) => {
   pgm.sql(`
-    CREATE TABLE IF NOT EXISTS lattice_watches (
+    CREATE TABLE IF NOT EXISTS invalidation_watches (
       realm_url text NOT NULL,
       owner_url text NOT NULL,
       field text NOT NULL,
@@ -35,16 +35,16 @@ exports.up = (pgm) => {
     )
   `);
   pgm.sql(`
-    CREATE INDEX IF NOT EXISTS lattice_watches_rule_key_idx
-      ON lattice_watches (realm_url, rule_id, key_value)
+    CREATE INDEX IF NOT EXISTS invalidation_watches_rule_key_idx
+      ON invalidation_watches (realm_url, rule_id, key_value)
   `);
   pgm.sql(`
-    CREATE INDEX IF NOT EXISTS lattice_watches_pending_idx
-      ON lattice_watches (realm_url, pending_since)
+    CREATE INDEX IF NOT EXISTS invalidation_watches_pending_idx
+      ON invalidation_watches (realm_url, pending_since)
       WHERE pending_since IS NOT NULL
   `);
 };
 
 exports.down = (pgm) => {
-  pgm.sql(`DROP TABLE IF EXISTS lattice_watches`);
+  pgm.sql(`DROP TABLE IF EXISTS invalidation_watches`);
 };

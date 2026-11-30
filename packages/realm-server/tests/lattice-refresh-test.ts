@@ -17,22 +17,22 @@ import {
   same,
   type Doc,
   type TransformRunner,
-} from '@cardstack/runtime-common/lattice/kernel';
-import type { ServerRule } from '@cardstack/runtime-common/lattice/rules';
-import { unionQuery } from '@cardstack/runtime-common/lattice/union-search';
+} from '@cardstack/runtime-common/invalidation/kernel';
+import type { DerivedFieldRule } from '@cardstack/runtime-common/invalidation/rules';
+import { unionQuery } from '@cardstack/runtime-common/invalidation/union-search';
 import {
   changedKeys,
   type ChangeFact,
-} from '@cardstack/runtime-common/lattice/match';
+} from '@cardstack/runtime-common/invalidation/match';
 import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
-import { setPauseHook } from '@cardstack/runtime-common/lattice/jitter';
+import { setPauseHook } from '@cardstack/runtime-common/invalidation/jitter';
 import { param } from '@cardstack/runtime-common/expression';
 import {
   markKeys,
   runOn,
   storeValues,
   type FilledValue,
-} from '@cardstack/runtime-common/lattice/watches';
+} from '@cardstack/runtime-common/invalidation/watches';
 import type { IncrementalIndexEventContent } from '@cardstack/base/matrix-event';
 import { createJWT } from './helpers/index.ts';
 import {
@@ -367,7 +367,7 @@ async function watches(stack: Stack): Promise<Watch[]> {
   return (await stack.dbAdapter.execute(
     `SELECT owner_url, field, rule_id, value, fingerprint, last_error,
             threshold, pending_since IS NOT NULL AS pending
-       FROM lattice_watches WHERE realm_url = $1 ORDER BY owner_url, field`,
+       FROM invalidation_watches WHERE realm_url = $1 ORDER BY owner_url, field`,
     { bind: [stack.realmURL] },
   )) as unknown as Watch[];
 }
@@ -398,14 +398,14 @@ async function indexed(stack: Stack): Promise<Indexed[]> {
   )) as unknown as Indexed[];
 }
 
-async function rulesOf(stack: Stack): Promise<Map<string, ServerRule>> {
+async function rulesOf(stack: Stack): Promise<Map<string, DerivedFieldRule>> {
   return (await stack.realm.latticeRules())!.rules;
 }
 
 // What a rule gives for one owner, worked out from scratch over the index
 // rows with the kernel's own filter, order and page.
 function recompute(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   owner: Doc,
   rows: Indexed[],
   runner: TransformRunner,
@@ -603,7 +603,7 @@ async function read(
 async function statusOf(stack: Stack, search = ''): Promise<Response> {
   return (await bounded(
     stack.realm.handle(
-      new Request(`${stack.realmURL}_lattice-status${search}`, {
+      new Request(`${stack.realmURL}_derived-field-status${search}`, {
         headers: { Accept: SupportedMimeType.JSONAPI },
       }),
     ),
@@ -1109,7 +1109,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
       'the first read',
     );
     await stack.dbAdapter.execute(
-      `UPDATE lattice_watches SET pending_since = now()
+      `UPDATE invalidation_watches SET pending_since = now()
         WHERE owner_url = $1 AND field = 'lazy'`,
       { bind: [`${east}.json`] },
     );
@@ -1486,7 +1486,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
 
   test('a watch computed under another version of its rule is refreshed when the rules are read again', async function (assert) {
     await stack.dbAdapter.execute(
-      `UPDATE lattice_watches SET fingerprint = 'older', value = '999'::jsonb
+      `UPDATE invalidation_watches SET fingerprint = 'older', value = '999'::jsonb
         WHERE owner_url = $1 AND field = 'top'`,
       { bind: [`${stack.realmURL}Team/a.json`] },
     );
@@ -1628,7 +1628,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     let at = response.headers.get('X-Boxel-Derived-Write');
     assert.strictEqual(
       at,
-      `${stack.realmURL}_derived-write?request=${encodeURIComponent('instance:follow-up-test')}`,
+      `${stack.realmURL}_derived-write-result?request=${encodeURIComponent('instance:follow-up-test')}`,
       'the write says where to ask',
     );
     // Asked before Lattice has settled: the answer waits for the write's
@@ -1721,7 +1721,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     };
     let auth = signedIn(stack);
     let requestId = 'instance:index-read-test';
-    let at = `${stack.realmURL}_derived-write?request=${encodeURIComponent(requestId)}`;
+    let at = `${stack.realmURL}_derived-write-result?request=${encodeURIComponent(requestId)}`;
     // Every card+json read the realm handles under the writer's session, by
     // URL. Indexing and rendering read through the realm too, but not as the
     // writer.
@@ -1813,7 +1813,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     };
     let realmURL = new URL(stack.realmURL);
     let requestId = 'instance:outsider-test';
-    let at = `${stack.realmURL}_derived-write?request=${encodeURIComponent(requestId)}`;
+    let at = `${stack.realmURL}_derived-write-result?request=${encodeURIComponent(requestId)}`;
     let ask = (authorization: Record<string, string>) =>
       bounded(
         stack.realm.handle(
@@ -2289,7 +2289,7 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
     assert.deepEqual(
       stack.realm
         .routeDescriptions()
-        .filter((route) => route.path === '/_lattice-status')
+        .filter((route) => route.path === '/_derived-field-status')
         .map((route) => [route.method, route.mimeType, route.aclOnly]),
       [['GET', SupportedMimeType.JSONAPI, true]],
       'read by whoever the ACL lets read the realm',
@@ -2554,7 +2554,7 @@ module(
           select: ['lines'],
           readsPaths: ['lines.player', 'lines'],
           ...over,
-        }) as unknown as ServerRule;
+        }) as unknown as DerivedFieldRule;
       let fact = (over: Partial<ChangeFact> = {}): ChangeFact => ({
         url: 'Match/1.json',
         types: [],
@@ -2578,7 +2578,7 @@ module(
         ['"p2"\u0001"2031"'],
         'with the part of the key outside the list, which did not change',
       );
-      let plain: [string, ServerRule, ChangeFact][] = [
+      let plain: [string, DerivedFieldRule, ChangeFact][] = [
         ['a create', rule(), fact({ kind: 'create', old: undefined })],
         ['a delete', rule(), fact({ kind: 'delete', new: undefined })],
         ['a change held for its pass', rule(), fact({ oldUnseen: true })],
@@ -3183,7 +3183,7 @@ module(`${basename(import.meta.filename)} two refreshers`, function (hooks) {
     let rows = (await dbAdapter.execute(
       `SELECT owner_url, rule_id, fingerprint, key_value, value,
               marked_generation::int AS marked_generation
-         FROM lattice_watches
+         FROM invalidation_watches
         WHERE owner_url = ANY($1) AND field = $2 ORDER BY owner_url`,
       { bind: [[ownerOf('a'), ownerOf('d')], field] },
     )) as {
@@ -3226,7 +3226,7 @@ module(`${basename(import.meta.filename)} two refreshers`, function (hooks) {
     let holder = dbAdapter.withConnection(async (query) => {
       await query(['BEGIN']);
       await query([
-        `SELECT 1 FROM lattice_watches WHERE field = 'total' AND owner_url =`,
+        `SELECT 1 FROM invalidation_watches WHERE field = 'total' AND owner_url =`,
         param(ownerOf('d')),
         'FOR UPDATE',
       ]);
@@ -3361,7 +3361,7 @@ module(`${basename(import.meta.filename)} two refreshers`, function (hooks) {
 // The generation a watch's last mark was stamped with.
 async function stamp(stack: Stack, id: string, name: string): Promise<number> {
   let [found] = (await stack.dbAdapter.execute(
-    `SELECT COALESCE(marked_generation, 0)::int AS stamp FROM lattice_watches
+    `SELECT COALESCE(marked_generation, 0)::int AS stamp FROM invalidation_watches
       WHERE owner_url = $1 AND field = $2`,
     { bind: [`${stack.realmURL}${id}.json`, name] },
   )) as { stamp: number }[];
@@ -3528,7 +3528,7 @@ module(`${basename(import.meta.filename)} a stale commit`, function (hooks) {
       if (
         point === 'db.statement' &&
         failures === 0 &&
-        info.statement?.includes('UPDATE lattice_watches w SET')
+        info.statement?.includes('UPDATE invalidation_watches w SET')
       ) {
         failures++;
         throw new Error('the connection was lost');
@@ -4227,7 +4227,7 @@ module(
         queriedType: 'http://shared/cards/Game',
         filter,
         transform: 'x',
-      }) as unknown as ServerRule;
+      }) as unknown as DerivedFieldRule;
     let owner = (playerId: string, season: string) =>
       ({ playerId, season }) as unknown as Doc;
 

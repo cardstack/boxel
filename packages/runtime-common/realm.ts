@@ -672,24 +672,28 @@ import { AliasCache } from './cache/alias-cache.ts';
 import { DirectoryViewRefresher } from './directory-view-refresher.ts';
 import { fetcher } from './fetcher.ts';
 import { RealmIndexQueryEngine } from './realm-index-query-engine.ts';
-import { latticeEnabled } from './lattice/flag.ts';
-import { RuleRegistry } from './lattice/registry.ts';
-import type { LoweredRealmRules } from './lattice/rules.ts';
-import { Lattice, WRITE_EVENTS_HEADER, WriteCapture } from './lattice/write.ts';
-import { ruleTransforms } from './lattice/transform.ts';
-import { renderOwnersAgain } from './lattice/render-source.ts';
-import { runOn } from './lattice/watches.ts';
-import { asksForFresh } from './lattice/read.ts';
-import { passesHolding, rowsAlreadyRight } from './lattice/read-gate.ts';
+import { latticeEnabled } from './invalidation/flag.ts';
+import { RuleRegistry } from './invalidation/registry.ts';
+import type { LoweredRealmRules } from './invalidation/rules.ts';
+import {
+  Lattice,
+  WRITE_EVENTS_HEADER,
+  WriteCapture,
+} from './invalidation/write.ts';
+import { ruleTransforms } from './invalidation/transform.ts';
+import { renderOwnersAgain } from './invalidation/render-source.ts';
+import { runOn } from './invalidation/watches.ts';
+import { asksForFresh } from './invalidation/read.ts';
+import { passesHolding, rowsAlreadyRight } from './invalidation/read-gate.ts';
 import {
   readWithFieldStates,
   withFieldStates,
-  type FieldStates,
-} from './lattice/field-state.ts';
-import { realmStatusDocument } from './lattice/status.ts';
-import { followUpLandings } from './lattice/follow-up.ts';
-import { profileAdd, profiling } from './lattice/profile.ts';
-import { levelDefinitionLookup } from './lattice/search-definitions.ts';
+  type DerivedFieldStates,
+} from './derived-fields/field-state.ts';
+import { realmStatusDocument } from './invalidation/status.ts';
+import { followUpLandings } from './invalidation/follow-up.ts';
+import { profileAdd, profiling } from './invalidation/profile.ts';
+import { levelDefinitionLookup } from './invalidation/search-definitions.ts';
 import { IndexWriter } from './index-writer.ts';
 import type { SearchResultDoc } from './realm-index-query-engine.ts';
 import { IndexQueryEngine } from './index-query-engine.ts';
@@ -1418,7 +1422,7 @@ const READINESS_CHECK_PATH = '/_readiness-check';
 //   caller a grant admits reads the card through the card+json read or the
 //   search, which resolve the read through the gate.
 // - `_types`, `_mtimes`, `_publishability`, `_indexing-errors` and
-//   `_lattice-status` answer for the whole realm at once: every type it
+//   `_derived-field-status` answer for the whole realm at once: every type it
 //   holds, every file's modification time, every card's indexing state, and
 //   how its filled fields stand. A grant reaches a card, not the realm.
 // - `_host-routes` answers the realm's whole validated route tree, which is
@@ -3621,7 +3625,7 @@ export class Realm {
   // which is before that broadcast, so `incrementalIndexing()` folds these in.
   #landingsAfterAnswer = new Set<Promise<void>>();
   // What Lattice does after a write, for a realm that turns it on (see
-  // `lattice/write.ts`). Built on first use.
+  // `invalidation/write.ts`). Built on first use.
   #lattice: Lattice | undefined;
   // Card documents as a batch handed them over to be serialized for their
   // files, by file URL, until the commit that writes each file takes it. A
@@ -4236,13 +4240,13 @@ export class Realm {
         ACL_ONLY,
       )
       .get(
-        '/_lattice-status',
+        '/_derived-field-status',
         SupportedMimeType.JSONAPI,
         this.latticeStatus.bind(this),
         ACL_ONLY,
       )
       .get(
-        '/_derived-write',
+        '/_derived-write-result',
         SupportedMimeType.JSONAPI,
         this.latticeWriteEvents.bind(this),
         ACL_ONLY,
@@ -10682,7 +10686,7 @@ export class Realm {
       try {
         response.headers.set(
           WRITE_EVENTS_HEADER,
-          `${this.url}_derived-write?request=${encodeURIComponent(requestId)}`,
+          `${this.url}_derived-write-result?request=${encodeURIComponent(requestId)}`,
         );
       } catch {
         // A response whose headers cannot change goes without it, and its
@@ -20281,7 +20285,7 @@ export class Realm {
   // `realm:read-index-gate` key=value line (`outcome=` skipped-prerender /
   // skipped-not-writer / settled / budget-expired, with `waitMs=` and the
   // requester principal on the waited outcomes; with Lattice on also
-  // skipped-lattice-patched, see `lattice/read-gate.ts`) — the skipped
+  // skipped-lattice-patched, see `invalidation/read-gate.ts`) — the skipped
   // outcomes count
   // reads an unscoped gate would have parked, the waited ones measure what
   // the requester-scoped hold actually costs. Steady-state reads (nothing
@@ -20635,7 +20639,7 @@ export class Realm {
     let fresh = await this.#latticeFreshRead(request, requestContext);
     let behind = fresh?.behind === true;
     // With Lattice on, a card that has derived fields says how each stands
-    // in its document's `meta.annotations`. See `lattice/field-state.ts`.
+    // in its document's `meta.annotations`. See `derived-fields/field-state.ts`.
     let states = await this.#latticeFieldStates(request, requestContext);
     if (behind && states) {
       // The read asked for current fields and their refresh did not finish
@@ -20697,7 +20701,7 @@ export class Realm {
   async #latticeFieldStates(
     request: Request,
     requestContext: RequestContext,
-  ): Promise<FieldStates | undefined> {
+  ): Promise<DerivedFieldStates | undefined> {
     if (!(await this.latticeEnabled())) {
       return undefined;
     }
@@ -24323,7 +24327,7 @@ export class Realm {
 
   // Waits for the follow-up job of a pass whose validation rounds ran out,
   // which nothing else waits for, and tells Lattice of its landing as of any
-  // pass no write announced (see `lattice/follow-up.ts`).
+  // pass no write announced (see `invalidation/follow-up.ts`).
   #latticeFollowUp(jobId: number): void {
     let landing = (async () => {
       if (await this.latticeEnabled()) {

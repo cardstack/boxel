@@ -15,7 +15,7 @@ import {
   TODAY,
 } from './kernel.ts';
 import type { Doc, Filter } from './kernel.ts';
-import { ruleTypeRef, type ServerRule } from './rules.ts';
+import { ruleTypeRef, type DerivedFieldRule } from './rules.ts';
 
 // A key with several parts is its parts in order, joined by a character no
 // JSON text holds unescaped.
@@ -61,7 +61,7 @@ export interface ChangeFact {
 // Whether a change is this rule's to match now, as a change to a card the
 // rule queries: not while a field the rule reads is still to be written by
 // the card's pass, and not again for a rule that was matched at the write.
-export function matchedNow(rule: ServerRule, fact: ChangeFact): boolean {
+export function matchedNow(rule: DerivedFieldRule, fact: ChangeFact): boolean {
   if (!fact.unwritten && !fact.landed) {
     return true;
   }
@@ -80,7 +80,10 @@ export function matchedNow(rule: ServerRule, fact: ChangeFact): boolean {
 
 // The same for a change to a card that owns the rule's field: not while a
 // field the owner's key or transform reads is still to be written.
-export function ownerReadNow(rule: ServerRule, fact: ChangeFact): boolean {
+export function ownerReadNow(
+  rule: DerivedFieldRule,
+  fact: ChangeFact,
+): boolean {
   if (!fact.unwritten) {
     return true;
   }
@@ -93,7 +96,7 @@ const top = (path: string) => path.split('.')[0];
 // Every top-level search-doc field some rule reads off a queried card or
 // binds from an owner. A write's old values are read back for these, so the
 // card can be tested as it was.
-export function fieldsRulesRead(rules: Iterable<ServerRule>): string[] {
+export function fieldsRulesRead(rules: Iterable<DerivedFieldRule>): string[] {
   let names = new Set<string>();
   for (let rule of rules) {
     for (let path of [
@@ -112,7 +115,7 @@ export function fieldsRulesRead(rules: Iterable<ServerRule>): string[] {
 // An owner's key for a rule: its value for each part of the join key. Null
 // for a rule with no equality on the owner, whose owners are all matched.
 export function ownerKey(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   doc: Doc | undefined,
 ): string | null {
   if (rule.joinKeys.length === 0) {
@@ -126,7 +129,10 @@ export function ownerKey(
 // The owner keys a queried card's document reaches: for each part of the key
 // one of the values the document holds there, in every combination. A list
 // reaches an owner through any of its values. Empty when a part has no value.
-export function reachedKeys(rule: ServerRule, doc: Doc | undefined): string[] {
+export function reachedKeys(
+  rule: DerivedFieldRule,
+  doc: Doc | undefined,
+): string[] {
   if (!doc || rule.joinKeys.length === 0) {
     return [];
   }
@@ -175,7 +181,7 @@ function filterPaths(filter: Filter | undefined): string[] {
 // sort reads something else inside the list. A filter on a list holds when
 // any item passes it, so another owner's item can decide it.
 export function changedKeys(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   fact: ChangeFact,
 ): string[] | undefined {
   let { old, new: now } = fact;
@@ -291,7 +297,7 @@ function setPath(doc: Doc, path: string, value: unknown): void {
 }
 
 // The owner fields a key stands for, as a document a filter can bind from.
-export function ownerOfKey(rule: ServerRule, key: string): Doc {
+export function ownerOfKey(rule: DerivedFieldRule, key: string): Doc {
   let owner: Doc = {};
   let parts = key.split(KEY_SEPARATOR);
   for (let [n, part] of rule.joinKeys.entries()) {
@@ -302,13 +308,13 @@ export function ownerOfKey(rule: ServerRule, key: string): Doc {
 
 // Whether the rule's filter binds an owner field that is not part of its key.
 // When it does not, the key alone says what a filter test needs of the owner.
-export function filterNeedsOwner(rule: ServerRule): boolean {
+export function filterNeedsOwner(rule: DerivedFieldRule): boolean {
   let keyed = new Set(rule.joinKeys.map((k) => k.ownerPath));
   return rule.ownerPaths.some((path) => !keyed.has(path));
 }
 
 // Whether a change to these fields can alter what the rule reads of the card.
-export function touches(rule: ServerRule, fact: ChangeFact): boolean {
+export function touches(rule: DerivedFieldRule, fact: ChangeFact): boolean {
   if (fact.kind === 'create' || fact.kind === 'delete' || !fact.old) {
     return true;
   }
@@ -319,7 +325,7 @@ export function touches(rule: ServerRule, fact: ChangeFact): boolean {
 // Interest: whether the card is in the owner's scan, as it was or as it is.
 // The scan is the rule's whole filter with the owner's values bound.
 export function interested(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   owner: Doc,
   fact: ChangeFact,
   today: number,
@@ -343,7 +349,7 @@ export function interested(
 // whether the card's sort value, old or new, is at or better than the last
 // row the page kept. A tie reaches it.
 export function reachesPage(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   watch: {
     pending: boolean;
     threshold: { score: unknown; members: number } | null;
@@ -426,7 +432,7 @@ function boundFilter(filter: Filter, owner: Doc, today: number): SearchFilter {
 // The search one owner's refresh runs. A rule with no transform and no limit
 // needs only how many rows match, so it asks for none of them.
 export function refreshQuery(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   owner: Doc,
   today: number,
 ): Query {
@@ -481,7 +487,7 @@ export function docOfCard(card: CardResource): Doc {
 // The rows a transform is handed: each row's URL and the selected fields.
 // The URL is the card's own, as a link to it or a read of it spells it, not
 // the `.json` file the index keys its row by.
-export function selected(rule: ServerRule, docs: Doc[]): Doc[] {
+export function selected(rule: DerivedFieldRule, docs: Doc[]): Doc[] {
   return docs.map((doc) =>
     Object.fromEntries([
       [

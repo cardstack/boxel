@@ -19,7 +19,7 @@ import type { Filter as SearchFilter, Query } from '../query.ts';
 import type { Doc, Filter } from './kernel.ts';
 import { get, matchesFilter } from './kernel.ts';
 import { refreshQuery } from './match.ts';
-import type { ServerRule } from './rules.ts';
+import type { DerivedFieldRule } from './rules.ts';
 
 const THIS = '$this.';
 
@@ -61,7 +61,7 @@ function boundPaths(filter: Filter): string[] | undefined {
 
 // What the owners of one search have in common: the queried type and the
 // filter before it is bound. Undefined for a rule searched once an owner.
-export function unionKey(rule: ServerRule): string | undefined {
+export function unionKey(rule: DerivedFieldRule): string | undefined {
   if (
     !rule.filter ||
     // A count is answered by the index without its rows, which a search for
@@ -79,7 +79,7 @@ export function unionKey(rule: ServerRule): string | undefined {
 
 // Whether every value the owner binds into the filter is one the index and
 // the filter test read alike.
-export function unionOwner(rule: ServerRule, owner: Doc): boolean {
+export function unionOwner(rule: DerivedFieldRule, owner: Doc): boolean {
   return (boundPaths(rule.filter!) ?? []).every((path) =>
     searchable(get(owner, path)),
   );
@@ -111,7 +111,7 @@ function flatTests(filter: Filter): [string, unknown][] | undefined {
 // in more than one test, or the one they differ in holds anything but
 // strings and numbers; those are asked as an `any`.
 function inFilter(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   owners: Doc[],
   on: unknown,
 ): SearchFilter | undefined {
@@ -149,7 +149,7 @@ function inFilter(
 
 // The search for the rows of any of the owners.
 export function unionQuery(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   owners: Doc[],
   today: number,
 ): Query {
@@ -172,7 +172,7 @@ export function unionQuery(
 
 // The rows of one owner, in the order the search gave them.
 export function ownRows<T>(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
   rows: { doc: Doc; row: T }[],
   owner: Doc,
   today: number,

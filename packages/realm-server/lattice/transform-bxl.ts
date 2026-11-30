@@ -18,7 +18,7 @@ import {
   TRANSFORM_OUTPUT_LIMIT_BYTES,
   TRANSFORM_TIME_LIMIT_MS,
   transformProgram,
-} from '@cardstack/runtime-common/lattice/transform';
+} from '@cardstack/runtime-common/invalidation/transform';
 
 // A program that passes is one the evaluator can stop: every loop it can
 // write goes through the evaluator's own step and time counting.

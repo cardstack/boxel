@@ -89,10 +89,10 @@ import {
   overlayStagedRows,
   realmFillsValues,
   removeTombstonedOwners,
-} from './lattice/watches.ts';
-import { sourceWithFilledValues } from './lattice/render-source.ts';
-import { pause, pausing, validationRounds } from './lattice/jitter.ts';
-import { readAsRecorded, rowPatchPassId } from './lattice/revisit.ts';
+} from './invalidation/watches.ts';
+import { sourceWithFilledValues } from './invalidation/render-source.ts';
+import { pause, pausing, validationRounds } from './invalidation/jitter.ts';
+import { readAsRecorded, rowPatchPassId } from './invalidation/revisit.ts';
 import { computeContentHash } from './content-hash.ts';
 
 // One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
@@ -1559,7 +1559,7 @@ export class Batch {
     }
     // What this pass read, so a row patch of the card that commits under the
     // pass does not have it visited again for the same bytes (see
-    // lattice/revisit.ts).
+    // invalidation/revisit.ts).
     let paths = new RealmPaths(this.realmURL, this.virtualNetwork);
     if (paths.inRealm(new URL(url))) {
       this.#readSources.set(url, {
@@ -2983,7 +2983,7 @@ export class Batch {
           conflicts.renderOnly.length > 0
         ) {
           // A hunt for stale commits can ask for fewer rounds (see
-          // `validationRounds` in lattice/jitter.ts).
+          // `validationRounds` in invalidation/jitter.ts).
           if (
             this.#validationRound <
             (validationRounds ?? COMMIT_VALIDATION_MAX_ROUNDS)
@@ -4313,7 +4313,7 @@ export class Batch {
     }
     let result = nothing();
     // Marked as a patch on its ledger row, so a pass validating against this
-    // commit can tell it from a peer pass (see lattice/revisit.ts).
+    // commit can tell it from a peer pass (see invalidation/revisit.ts).
     this.#passId = rowPatchPassId(this.#passId);
     // Set on every run of the transaction; a run that a deadlock rolled back
     // is overwritten by the one that commits.

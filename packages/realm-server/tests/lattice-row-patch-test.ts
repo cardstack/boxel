@@ -23,8 +23,8 @@ import type { Definition, FieldDefinition } from '@cardstack/runtime-common';
 import {
   compoundDefinitions,
   storedValues,
-} from '@cardstack/runtime-common/lattice/stored-values';
-import { rowIsRight } from '@cardstack/runtime-common/lattice/read-gate';
+} from '@cardstack/runtime-common/invalidation/stored-values';
+import { rowIsRight } from '@cardstack/runtime-common/invalidation/read-gate';
 import {
   WAIT_MS,
   bounded,

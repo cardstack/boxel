@@ -152,7 +152,7 @@ async function watch(
   let [found] = (await stack.dbAdapter.execute(
     `SELECT value, pending_since IS NOT NULL AS pending, fingerprint,
             (EXTRACT(EPOCH FROM last_run_at) * 1000)::float8 AS ran
-       FROM lattice_watches
+       FROM invalidation_watches
       WHERE realm_url = $1 AND owner_url = $2 AND field = $3`,
     { bind: [stack.realmURL, `${stack.realmURL}${id}.json`, name] },
   )) as unknown as Watch[];
@@ -218,7 +218,7 @@ module(basename(import.meta.filename), function (hooks) {
   let ageCards = async () => {
     await new Promise((resolve) => setTimeout(resolve, 1100));
     await stack.dbAdapter.execute(
-      `UPDATE lattice_watches SET pending_since = now() WHERE realm_url = $1`,
+      `UPDATE invalidation_watches SET pending_since = now() WHERE realm_url = $1`,
       { bind: [realmURL] },
     );
     await bounded(stack.realm.lattice.reconcile(), 'the reconcile');
@@ -395,7 +395,7 @@ module(basename(import.meta.filename), function (hooks) {
       'the rule running is the last good one, which multiplies by ten',
     );
     let [kept] = (await stack.dbAdapter.execute(
-      `SELECT rule->>'transform' AS transform FROM lattice_kept_rules
+      `SELECT rule->>'transform' AS transform FROM derived_field_accepted_rules
         WHERE realm_url = $1 AND rule_id = $2`,
       { bind: [realmURL, id] },
     )) as unknown as { transform: string }[];
@@ -436,7 +436,7 @@ module(basename(import.meta.filename), function (hooks) {
     let ids = async () =>
       (
         (await stack.dbAdapter.execute(
-          `SELECT rule_id FROM lattice_kept_rules WHERE realm_url = $1 ORDER BY rule_id`,
+          `SELECT rule_id FROM derived_field_accepted_rules WHERE realm_url = $1 ORDER BY rule_id`,
           { bind: [realmURL] },
         )) as unknown as { rule_id: string }[]
       ).map((row) => row.rule_id.slice(realmURL.length));

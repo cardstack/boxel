@@ -3,7 +3,7 @@ const { module, test } = QUnit;
 import { readFileSync } from 'fs';
 import { basename, join } from 'path';
 import { rri, type Definition } from '@cardstack/runtime-common';
-import { setPauseHook } from '@cardstack/runtime-common/lattice/jitter';
+import { setPauseHook } from '@cardstack/runtime-common/invalidation/jitter';
 import {
   bounded,
   field,
@@ -201,7 +201,7 @@ module(basename(import.meta.filename), function (hooks) {
     let watched = async (id: string) =>
       (
         (await stack.dbAdapter.execute(
-          `SELECT value FROM lattice_watches
+          `SELECT value FROM invalidation_watches
             WHERE owner_url = $1 AND field = 'items'`,
           { bind: [`${realmURL}${id}.json`] },
         )) as { value: unknown }[]

@@ -107,7 +107,7 @@ export function trace(event: string, data: Record<string, unknown>): void {
   if (!tracing) {
     return;
   }
-  // eslint-disable-next-line no-console
+
   console.log(
     `LATTICE-TRACE ${performance.now().toFixed(1)} ${event} ${JSON.stringify(data)}`,
   );

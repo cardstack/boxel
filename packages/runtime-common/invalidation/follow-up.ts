@@ -12,7 +12,7 @@
 
 import { mapIncrementalDoneResult } from '../jobs/indexing.ts';
 import type { QueuePublisher } from '../queue.ts';
-import type { LandedScope } from './refresh.ts';
+import type { LandedScope } from '../derived-fields/refresh.ts';
 
 // Waits for the follow-up job `jobId` and each one after it, calling
 // `landed` as each finishes. A follow-up that fails may still have written

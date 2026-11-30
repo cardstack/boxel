@@ -1,4 +1,3 @@
-/* eslint-disable */
 // Copied unchanged from the Lattice v2 kernel (christse/lattice, branch spec-v2,
 // commit d750eb8bd0). Edit it there, where its fuzzer and scenarios run, and
 // copy it again. The server lifts the pure functions; it does not run Kernel.

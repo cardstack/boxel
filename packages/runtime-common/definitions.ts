@@ -18,7 +18,7 @@ import {
   type DerivedDefinition,
   type ExpressionDefinition,
   type LegacyRefusal,
-} from './lattice/capture.ts';
+} from './invalidation/capture.ts';
 import type { SerializerName } from './serializers/index.ts';
 import type { FieldType, Searchable } from '@cardstack/base/card-api';
 import type { BaseDef } from '@cardstack/base/card-api';

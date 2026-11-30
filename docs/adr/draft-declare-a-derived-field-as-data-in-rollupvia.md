@@ -5,7 +5,8 @@ scope:
   - packages/base/card-api.gts
   - packages/base/field-support.ts
   - packages/runtime-common/definitions.ts
-  - packages/runtime-common/lattice/**
+  - packages/runtime-common/invalidation/**
+  - packages/runtime-common/derived-fields/**
   - packages/realm-server/lattice/**
 ---
 
@@ -147,9 +148,12 @@ template as the field's `derived` annotation, carried in the document's
 
 ### 1.7. "Lattice" is internal
 
-The subsystem is called Lattice in its code folder, class names, logs, test
-files, its table and its operator status route. Nothing a card author or an
-API client reads or writes MAY say "lattice". The public surface is:
+The subsystem is called Lattice in some class names, logs, test files and
+environment variables. Its code folders (`invalidation/`, `derived-fields/`),
+its tables (`invalidation_watches`, `derived_field_accepted_rules`) and its
+routes (`_derived-field-status`, `_derived-write-result`) do not say
+"lattice". Nothing a card author or an API client reads or writes MAY say
+"lattice". The public surface is:
 the `rollupVia` field option, `FieldDefinition.rollupVia`,
 `FieldDefinition.computeVia` as an expression's program, the `derived`
 annotation, the `derived-field-refused` finding, the request header

@@ -37,13 +37,20 @@ import { ruleTransforms, type RuleTransformRunner } from './transform.ts';
 import { fieldsRulesRead, type ChangeFact } from './match.ts';
 import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
 import { rowIsRight } from './read-gate.ts';
-import { fieldStates, type FieldStates } from './field-state.ts';
-import { Refresher, type LandedScope, type LatticeStatus } from './refresh.ts';
+import {
+  fieldStates,
+  type DerivedFieldStates,
+} from '../derived-fields/field-state.ts';
+import {
+  Refresher,
+  type LandedScope,
+  type LatticeStatus,
+} from '../derived-fields/refresh.ts';
 import {
   resolveRuleType,
   ruleTypeRef,
   type LoweredRealmRules,
-  type ServerRule,
+  type DerivedFieldRule,
 } from './rules.ts';
 import { cardFieldStatus, type CardFieldStatus } from './status.ts';
 import {
@@ -349,7 +356,7 @@ export interface Announcement {
   // Given when no index row moved and only the state of derived fields did:
   // each named card's field states, by the card's file URL. A tab takes them
   // as the fields' `derived` annotations and does not read the card.
-  states?: Record<string, FieldStates>;
+  states?: Record<string, DerivedFieldStates>;
 }
 
 // What Lattice needs of the realm it runs in.
@@ -391,7 +398,7 @@ export interface LatticeHost {
   logError(message: string, error: unknown): void;
   // The realm's lowered rules, by id. Without this, or with no rules, a
   // write patches its rows and nothing is refreshed.
-  rules?(): Promise<Map<string, ServerRule> | undefined>;
+  rules?(): Promise<Map<string, DerivedFieldRule> | undefined>;
   // The same rules with the ones refused and whether the look was whole.
   // Without it, the values of a field that is no longer derived stay in its
   // watches.
@@ -771,7 +778,7 @@ export class Lattice {
   // How each rule field of one card stands, for the card's own read: one
   // query of its watch rows. Undefined when the realm has no rules to refresh
   // or the card has no watch, and then nothing is added to the read.
-  async fieldStates(ownerUrl: string): Promise<FieldStates | undefined> {
+  async fieldStates(ownerUrl: string): Promise<DerivedFieldStates | undefined> {
     let { run, realmURL } = this.#host;
     let rules = await this.#rules();
     if (!run || !rules) {
@@ -785,9 +792,11 @@ export class Lattice {
 
   // The same for a page of cards, in one query: the states of each card that
   // has a watch, by the card's file URL. Empty when the realm has no rules.
-  async fieldStatesOf(ownerUrls: string[]): Promise<Map<string, FieldStates>> {
+  async fieldStatesOf(
+    ownerUrls: string[],
+  ): Promise<Map<string, DerivedFieldStates>> {
     let { run, realmURL } = this.#host;
-    let found = new Map<string, FieldStates>();
+    let found = new Map<string, DerivedFieldStates>();
     let rules = await this.#rules();
     if (!run || !rules || rules.size === 0 || ownerUrls.length === 0) {
       return found;
@@ -996,7 +1005,7 @@ export class Lattice {
   }
 
   // The realm's rules that read cards, or undefined when there are none.
-  async #rules(): Promise<Map<string, ServerRule> | undefined> {
+  async #rules(): Promise<Map<string, DerivedFieldRule> | undefined> {
     if (!this.refresher) {
       return undefined;
     }
@@ -1053,7 +1062,7 @@ export class Lattice {
     if (!rules || !run || this.#stopped) {
       return;
     }
-    let written: { url: string; rule: ServerRule; value: unknown }[] = [];
+    let written: { url: string; rule: DerivedFieldRule; value: unknown }[] = [];
     // Nearly every save carries none, and is done here.
     let filled = new Set([...rules.values()].map((rule) => rule.field));
     for (let card of sent) {
@@ -1129,7 +1138,7 @@ export class Lattice {
     }
 
     let kept: (WrittenValue & { old: unknown })[] = [];
-    let resumed: { url: string; rule: ServerRule }[] = [];
+    let resumed: { url: string; rule: DerivedFieldRule }[] = [];
     let owners = new Map<string, { types: string[]; doc: Doc }>();
     let expressions = new Map<string, Record<string, unknown>>();
     let result = await this.#host.patchRows([], {

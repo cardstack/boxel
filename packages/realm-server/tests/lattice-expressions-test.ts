@@ -6,12 +6,12 @@ import { bxl, expression, fx, jq } from '@cardstack/bxl';
 import {
   captureDerivedDeclaration,
   captureExpression,
-} from '@cardstack/runtime-common/lattice/capture';
+} from '@cardstack/runtime-common/invalidation/capture';
 import {
   expressionPlan,
   type PlannedExpression,
-} from '@cardstack/runtime-common/lattice/expressions';
-import { lowerRealmRules } from '@cardstack/runtime-common/lattice/rules';
+} from '@cardstack/runtime-common/invalidation/expressions';
+import { lowerRealmRules } from '@cardstack/runtime-common/invalidation/rules';
 import {
   bxlRuleTransforms,
   installTransformPool,

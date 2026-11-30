@@ -7,8 +7,8 @@ import {
   rri,
   type Definition,
 } from '@cardstack/runtime-common';
-import type { ChangeFact } from '@cardstack/runtime-common/lattice/match';
-import { TypeSizes } from '@cardstack/runtime-common/lattice/type-sizes';
+import type { ChangeFact } from '@cardstack/runtime-common/invalidation/match';
+import { TypeSizes } from '@cardstack/runtime-common/invalidation/type-sizes';
 import {
   bounded,
   field,
@@ -91,7 +91,7 @@ function card(name: string, attributes: Record<string, unknown>) {
 async function deskWatch(stack: Stack) {
   let [found] = (await stack.dbAdapter.execute(
     `SELECT value, pending_since IS NOT NULL AS pending
-       FROM lattice_watches WHERE owner_url = $1 AND field = 'inTheBuilding'`,
+       FROM invalidation_watches WHERE owner_url = $1 AND field = 'inTheBuilding'`,
     { bind: [desk] },
   )) as { value: unknown; pending: boolean }[];
   return found;

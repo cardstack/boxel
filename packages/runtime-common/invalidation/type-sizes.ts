@@ -18,7 +18,7 @@
 import type { Expression } from '../expression.ts';
 import { param } from '../expression.ts';
 import type { ChangeFact } from './match.ts';
-import type { ServerRule } from './rules.ts';
+import type { DerivedFieldRule } from './rules.ts';
 import type { Run } from './watches.ts';
 
 // Below this many rows of the queried type, a rule with no key runs at the
@@ -43,7 +43,7 @@ interface Size {
 // Whether a rule could be held: it reads cards, has no key, and its author
 // asked for it at once. A rule kept in the database from before lags were
 // held by size says so with `lagHeld`.
-export function holdable(rule: ServerRule): boolean {
+export function holdable(rule: DerivedFieldRule): boolean {
   return rule.holdable ?? rule.lagHeld;
 }
 
@@ -103,7 +103,7 @@ export class TypeSizes {
   async count(
     run: Run,
     realmURL: string,
-    rules: Iterable<ServerRule>,
+    rules: Iterable<DerivedFieldRule>,
     again: (type: string) => boolean = () => false,
   ): Promise<void> {
     let wanted = new Set<string>();
@@ -141,8 +141,8 @@ export class TypeSizes {
 
   // The rules with each one that could be held given the lag its type's size
   // calls for. A type not counted yet is taken as large.
-  apply(rules: Map<string, ServerRule>): Map<string, ServerRule> {
-    let applied = new Map<string, ServerRule>();
+  apply(rules: Map<string, DerivedFieldRule>): Map<string, DerivedFieldRule> {
+    let applied = new Map<string, DerivedFieldRule>();
     for (let [id, rule] of rules) {
       if (!holdable(rule)) {
         applied.set(id, rule);

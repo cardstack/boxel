@@ -15,7 +15,7 @@ export function profileMark(
   if (!profiling) {
     return;
   }
-  // eslint-disable-next-line no-console
+
   console.log(
     `LATTICE-PROFILE ${Date.now()} ${event}${data ? ` ${JSON.stringify(data)}` : ''}`,
   );

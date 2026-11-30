@@ -2,15 +2,15 @@
 // for the whole realm. A card's own read says how its fields stand, in its
 // document's `meta.annotations`.
 
-import type { LatticeStatus } from './refresh.ts';
-import type { RefusedRule, ServerRule, UnresolvedType } from './rules.ts';
+import type { LatticeStatus } from '../derived-fields/refresh.ts';
+import type { RefusedRule, DerivedFieldRule, UnresolvedType } from './rules.ts';
 import type { FieldStatus } from './watches.ts';
 
 // One rule field of a card.
 export interface CardFieldStatus {
   field: string;
   ruleId: string;
-  lag: ServerRule['lag']['kind'];
+  lag: DerivedFieldRule['lag']['kind'];
   // False for a field nothing is kept for yet: the card has not been given
   // its watches, which happens when it is first indexed.
   watched: boolean;
@@ -28,7 +28,7 @@ export interface CardFieldStatus {
 // The rule fields of a card whose index row lists `types`, with what is kept
 // for each.
 export function cardFieldStatus(
-  rules: Iterable<ServerRule>,
+  rules: Iterable<DerivedFieldRule>,
   types: string[],
   kept: FieldStatus[],
 ): CardFieldStatus[] {

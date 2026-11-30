@@ -10,10 +10,10 @@
 // move with it. The state is therefore folded into the ETag the read answers
 // with, and taken back out of a conditional request before it is compared.
 
-import type { ServerRule } from './rules.ts';
-import type { FieldStatus } from './watches.ts';
+import type { DerivedFieldRule } from '../invalidation/rules.ts';
+import type { FieldStatus } from '../invalidation/watches.ts';
 
-export interface FieldState {
+export interface DerivedFieldState {
   // Whether the field is due a refresh, so the value read may be behind.
   pending: boolean;
   // How the field refreshes, in the form an author writes: at once, at most
@@ -34,9 +34,9 @@ export interface FieldState {
   neverComputed?: true;
 }
 
-export type FieldStates = Record<string, FieldState>;
+export type DerivedFieldStates = Record<string, DerivedFieldState>;
 
-export function lagOf(rule: ServerRule): FieldState['lag'] {
+export function lagOf(rule: DerivedFieldRule): DerivedFieldState['lag'] {
   switch (rule.lag.kind) {
     case 'zero':
       return 'immediate';
@@ -54,14 +54,14 @@ export function lagOf(rule: ServerRule): FieldState['lag'] {
 // The state of each field the card has a watch for, by field name. Undefined
 // when it has none under the rules as they are now.
 export function fieldStates(
-  rules: Iterable<ServerRule>,
+  rules: Iterable<DerivedFieldRule>,
   kept: FieldStatus[],
-): FieldStates | undefined {
+): DerivedFieldStates | undefined {
   if (kept.length === 0) {
     return undefined;
   }
   let byId = new Map([...rules].map((rule) => [rule.id, rule]));
-  let states: FieldStates = {};
+  let states: DerivedFieldStates = {};
   for (let status of kept) {
     let rule = byId.get(status.ruleId);
     if (!rule || rule.field !== status.field) {
@@ -81,7 +81,7 @@ export function fieldStates(
 }
 
 // A short name for one set of states, to tell two of them apart.
-export function stateTag(states: FieldStates): string {
+export function stateTag(states: DerivedFieldStates): string {
   let text = JSON.stringify(
     Object.keys(states)
       .sort()
@@ -121,7 +121,7 @@ function untagged(ifNoneMatch: string, tag: string): string | undefined {
 // field a policy withholds) gets no state. The resource is not changed.
 export function withFieldStates<Resource extends { meta?: any }>(
   resource: Resource & { attributes?: Record<string, unknown> },
-  states: FieldStates,
+  states: DerivedFieldStates,
 ): Resource {
   let shown = Object.entries(states).filter(
     ([field]) => resource.attributes && field in resource.attributes,
@@ -154,7 +154,7 @@ export function withFieldStates<Resource extends { meta?: any }>(
 // answers with. Anything but the card document (a redirect, an error, a 304)
 // keeps its body.
 export async function readWithFieldStates(
-  states: FieldStates,
+  states: DerivedFieldStates,
   request: Request,
   read: (request: Request) => Promise<Response>,
   // Annotations of the card itself that this one response carries, such as
@@ -162,7 +162,7 @@ export async function readWithFieldStates(
   card?: Record<string, unknown>,
 ): Promise<Response> {
   let tag = card
-    ? `${stateTag(states)}-${stateTag(card as unknown as FieldStates)}`
+    ? `${stateTag(states)}-${stateTag(card as unknown as DerivedFieldStates)}`
     : stateTag(states);
   let inner = request;
   let ifNoneMatch = request.headers.get('if-none-match');

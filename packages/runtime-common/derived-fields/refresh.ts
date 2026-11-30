@@ -20,16 +20,21 @@ import { executableExtensions } from '../executable-extensions.ts';
 import type { PatchRowsResult } from '../index-writer.ts';
 import type { Query } from '../query.ts';
 import type { CardResource } from '../resource-types.ts';
-import { get, same } from './kernel.ts';
-import type { Ctx, Doc } from './kernel.ts';
-import type { RuleTransformRunner } from './transform.ts';
-import { profileMark, profileTake, since } from './profile.ts';
-import { pause, pausing, trace, tracing } from './jitter.ts';
+import { get, same } from '../invalidation/kernel.ts';
+import type { Ctx, Doc } from '../invalidation/kernel.ts';
+import type { RuleTransformRunner } from '../invalidation/transform.ts';
+import { profileMark, profileTake, since } from '../invalidation/profile.ts';
+import { pause, pausing, trace, tracing } from '../invalidation/jitter.ts';
 
 let refreshersMade = 0;
-import type { LevelDefinitions } from './search-definitions.ts';
-import { ownRows, unionKey, unionOwner, unionQuery } from './union-search.ts';
-import { ownItemsOnly } from './own-items.ts';
+import type { LevelDefinitions } from '../invalidation/search-definitions.ts';
+import {
+  ownRows,
+  unionKey,
+  unionOwner,
+  unionQuery,
+} from '../invalidation/union-search.ts';
+import { ownItemsOnly } from '../invalidation/own-items.ts';
 import {
   changedKeys,
   filterNeedsOwner,
@@ -45,9 +50,9 @@ import {
   selected,
   touches,
   type ChangeFact,
-} from './match.ts';
-import type { ServerRule } from './rules.ts';
-import { TypeSizes } from './type-sizes.ts';
+} from '../invalidation/match.ts';
+import type { DerivedFieldRule } from '../invalidation/rules.ts';
+import { TypeSizes } from '../invalidation/type-sizes.ts';
 import {
   candidates,
   clearBehind,
@@ -79,7 +84,7 @@ import {
   type Run,
   type Settled,
   type WatchRow,
-} from './watches.ts';
+} from '../invalidation/watches.ts';
 
 // How many owners' queries run at once.
 const QUERIES_AT_ONCE = 8;
@@ -107,7 +112,7 @@ export interface RefreshHost {
   realmURL: string;
   run: Run;
   // The realm's lowered rules, by id. Undefined when it has none to read.
-  rules(): Promise<Map<string, ServerRule> | undefined>;
+  rules(): Promise<Map<string, DerivedFieldRule> | undefined>;
   // The realm's own search over its index. The searches of one level share
   // `definitions`, so each type's definition is looked up once a level.
   search(
@@ -182,7 +187,7 @@ interface DrainOptions {
   only?: Map<string, string>;
 }
 
-type Rules = Map<string, ServerRule>;
+type Rules = Map<string, DerivedFieldRule>;
 
 // The changes of one write, as a step takes them.
 type Change = { facts: ChangeFact[]; removed: string[]; tag?: object };
@@ -887,7 +892,7 @@ export class Refresher {
             watching.has(rule.id) && (!fields || fields.includes(rule.field)),
         );
         let beneath = new Set<string>();
-        let walk = (rule: ServerRule) => {
+        let walk = (rule: DerivedFieldRule) => {
           for (let id of rule.reads) {
             let lower = rules!.get(id);
             if (lower && !beneath.has(id)) {
@@ -1004,7 +1009,7 @@ export class Refresher {
     // Owners with a field these changes made due that waits: for its period,
     // for a read, or for the rule above it.
     let waiting = new Set<string>();
-    let newlyDue: { rule: ServerRule; ownerUrls: string[] }[] = [];
+    let newlyDue: { rule: DerivedFieldRule; ownerUrls: string[] }[] = [];
     // Each rule's marks are rows of its own, so the rules are marked side by
     // side rather than one database round trip after another.
     await Promise.all(
@@ -1165,7 +1170,7 @@ export class Refresher {
   // finds it in the card's own watch row. Returns the owners newly behind.
   async #behind(
     rules: Rules,
-    rule: ServerRule,
+    rule: DerivedFieldRule,
     ownerUrls: string[],
     seen = new Set<string>(),
   ): Promise<string[]> {
@@ -1213,7 +1218,11 @@ export class Refresher {
   // that follows. One with a period is given its timer. A downstream field is
   // not refreshed for its own sake: it makes each rule that reads it due to
   // pull it, by that reader's lag.
-  #marked(rules: Rules, rule: ServerRule, seen = new Set<string>()): void {
+  #marked(
+    rules: Rules,
+    rule: DerivedFieldRule,
+    seen = new Set<string>(),
+  ): void {
     if (seen.has(rule.id)) {
       return;
     }
@@ -1704,7 +1713,7 @@ export class Refresher {
 
   // What a rule gives for one owner, read from the index as it is now.
   async #evaluate(
-    rule: ServerRule,
+    rule: DerivedFieldRule,
     watch: WatchRow,
     searches: Searches,
   ): Promise<{
@@ -1823,7 +1832,7 @@ interface Searches {
   unions: Map<
     string,
     {
-      rule: ServerRule;
+      rule: DerivedFieldRule;
       owners: Map<string, Doc>;
       rows?: Promise<{ doc: Doc; row: Doc }[]>;
     }

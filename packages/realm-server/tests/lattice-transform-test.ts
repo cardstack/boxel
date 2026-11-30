@@ -6,7 +6,7 @@ import {
   rri,
   type Definition,
 } from '@cardstack/runtime-common';
-import { ruleTransforms } from '@cardstack/runtime-common/lattice/transform';
+import { ruleTransforms } from '@cardstack/runtime-common/invalidation/transform';
 import type { TransformError } from '../lattice/transform-pool.ts';
 import {
   TransformPool,
@@ -202,7 +202,7 @@ interface Watch {
 async function watch(stack: Stack, id: string, name: string): Promise<Watch> {
   let [found] = (await stack.dbAdapter.execute(
     `SELECT value, last_error, pending_since IS NOT NULL AS pending
-       FROM lattice_watches
+       FROM invalidation_watches
       WHERE realm_url = $1 AND owner_url = $2 AND field = $3`,
     { bind: [stack.realmURL, `${stack.realmURL}${id}.json`, name] },
   )) as unknown as Watch[];
@@ -321,7 +321,7 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
   let lastRun = async (id: string, name: string) => {
     let [row] = (await stack.dbAdapter.execute(
       `SELECT (EXTRACT(EPOCH FROM last_run_at) * 1000)::float8 AS at
-         FROM lattice_watches WHERE owner_url = $1 AND field = $2`,
+         FROM invalidation_watches WHERE owner_url = $1 AND field = $2`,
       { bind: [`${realmURL}${id}.json`, name] },
     )) as unknown as { at: number }[];
     return row?.at;
@@ -386,7 +386,7 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
     // As though the process stopped before midnight and started after it:
     // the value was computed for two days ago.
     await stack.dbAdapter.execute(
-      `UPDATE lattice_watches
+      `UPDATE invalidation_watches
           SET valid_until = DATE '1970-01-01' + $2::int, value = '-1'::jsonb
         WHERE owner_url = $1 AND field = 'day'`,
       { bind: [`${realmURL}List/b.json`, TODAY - 1] },
@@ -410,7 +410,7 @@ module(`${basename(import.meta.filename)} in a realm`, function (hooks) {
       ran.join(', '),
     );
     let [row] = (await stack.dbAdapter.execute(
-      `SELECT (valid_until - DATE '1970-01-01')::int AS day FROM lattice_watches
+      `SELECT (valid_until - DATE '1970-01-01')::int AS day FROM invalidation_watches
         WHERE owner_url = $1 AND field = 'day'`,
       { bind: [`${realmURL}List/b.json`] },
     )) as unknown as { day: number }[];

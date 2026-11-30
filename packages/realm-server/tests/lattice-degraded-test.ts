@@ -6,8 +6,8 @@ import {
   rri,
   type Definition,
 } from '@cardstack/runtime-common';
-import { RuleRegistry } from '@cardstack/runtime-common/lattice/registry';
-import { setPauseHook } from '@cardstack/runtime-common/lattice/jitter';
+import { RuleRegistry } from '@cardstack/runtime-common/invalidation/registry';
+import { setPauseHook } from '@cardstack/runtime-common/invalidation/jitter';
 import {
   bounded,
   field,
@@ -88,7 +88,7 @@ interface Kept {
 async function kept(stack: Stack): Promise<Kept[]> {
   return (await stack.dbAdapter.execute(
     `SELECT owner_url, value, pending_since IS NOT NULL AS pending
-       FROM lattice_watches WHERE realm_url = $1 ORDER BY owner_url`,
+       FROM invalidation_watches WHERE realm_url = $1 ORDER BY owner_url`,
     { bind: [stack.realmURL] },
   )) as unknown as Kept[];
 }
@@ -114,7 +114,7 @@ async function oracle(stack: Stack): Promise<Record<string, number>> {
 async function status(stack: Stack): Promise<Record<string, any>> {
   let response = await bounded(
     stack.realm.handle(
-      new Request(`${stack.realmURL}_lattice-status`, {
+      new Request(`${stack.realmURL}_derived-field-status`, {
         headers: { Accept: SupportedMimeType.JSONAPI },
       }),
     ),

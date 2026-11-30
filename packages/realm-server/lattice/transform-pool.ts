@@ -23,7 +23,7 @@ import {
   TRANSFORM_TIME_LIMIT_MS,
   installRuleTransforms,
   type RuleTransforms,
-} from '@cardstack/runtime-common/lattice/transform';
+} from '@cardstack/runtime-common/invalidation/transform';
 import {
   checkTransform,
   inspectExpression,
@@ -36,7 +36,7 @@ import type { TransformAnswer, TransformJob } from './transform-worker.ts';
 import {
   profileMark,
   profiling,
-} from '@cardstack/runtime-common/lattice/profile';
+} from '@cardstack/runtime-common/invalidation/profile';
 
 // How long past the evaluator's own limit a thread is given to say so.
 const GRACE_MS = 250;

@@ -18,16 +18,16 @@ import {
   captureDerivedDeclaration,
   isInvalidDerived,
   legacyClassDeclarations,
-} from '@cardstack/runtime-common/lattice/capture';
+} from '@cardstack/runtime-common/invalidation/capture';
 import { getFieldDefinitions } from '@cardstack/runtime-common/definitions';
-import { latticeEnabled } from '@cardstack/runtime-common/lattice/flag';
+import { latticeEnabled } from '@cardstack/runtime-common/invalidation/flag';
 import {
   lowerRealmRules,
   resolveRuleType,
   type RuleType,
-} from '@cardstack/runtime-common/lattice/rules';
-import { plainTypeOf } from '@cardstack/runtime-common/lattice/plain-fields';
-import { storedValues } from '@cardstack/runtime-common/lattice/stored-values';
+} from '@cardstack/runtime-common/invalidation/rules';
+import { plainTypeOf } from '@cardstack/runtime-common/invalidation/plain-fields';
+import { storedValues } from '@cardstack/runtime-common/invalidation/stored-values';
 import { createRealm, realmConfigCardJSON, setupDB } from './helpers/index.ts';
 import {
   standInPrerenderer,

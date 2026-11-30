@@ -86,7 +86,7 @@ export interface IncrementalIndexOptions {
   latticeHandled?: boolean;
   // For such a pass: resolves once Lattice has patched the write's cards into
   // their index rows, true when every row holds what the write stored. A card
-  // read does not wait for a pass that says true. See `lattice/read-gate.ts`.
+  // read does not wait for a pass that says true. See `invalidation/read-gate.ts`.
   latticeRowsRight?: Promise<boolean>;
   clientRequestId?: string | null;
   // Recorded on this caller's entry in the job so whichever caller announces

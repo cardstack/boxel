@@ -5,7 +5,7 @@ Places where the code does not meet
 yet (ADR 001 §1.6). Each entry names a file by its path from the repository
 root, in backticks, and the requirement it breaks.
 
-`packages/runtime-common/lattice/expressions.ts`:
+`packages/runtime-common/invalidation/expressions.ts`:
 
 - A same-card expression is computed at the write only when its field is a
   plain string, number or boolean, and every field it reads is named in the
@@ -22,7 +22,7 @@ root, in backticks, and the requirement it breaks.
   own, or with `as`, is not recognised as such from the definition; one the
   evaluator cannot prepare is left to the render. Breaks §1.7.
 
-`packages/runtime-common/lattice/rules.ts`:
+`packages/runtime-common/invalidation/rules.ts`:
 
 - A derived field with lag `'with-reader'` that is read only through a
   same-card expression is refused (`downstream-unread`): the check that
@@ -36,7 +36,7 @@ root, in backticks, and the requirement it breaks.
   against what a card instance computes for itself. Neither is a prerender
   of a card in a realm with the switch on. Leaves §1.7 unproven there.
 
-`packages/runtime-common/lattice/write.ts`:
+`packages/runtime-common/invalidation/write.ts`:
 
 - The computeds every card type has from `CardDef` (`cardTitle`,
   `cardDescription`, `cardThumbnailURL`, `cardTheme`, the names in

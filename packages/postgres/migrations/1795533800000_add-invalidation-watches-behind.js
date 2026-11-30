@@ -10,13 +10,13 @@
 
 exports.up = (pgm) => {
   pgm.sql(`
-    ALTER TABLE lattice_watches
+    ALTER TABLE invalidation_watches
       ADD COLUMN IF NOT EXISTS behind_since timestamptz
   `);
 };
 
 exports.down = (pgm) => {
   pgm.sql(`
-    ALTER TABLE lattice_watches DROP COLUMN IF EXISTS behind_since
+    ALTER TABLE invalidation_watches DROP COLUMN IF EXISTS behind_since
   `);
 };

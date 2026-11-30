@@ -8,17 +8,17 @@ root, in backticks, and the requirement it breaks.
 The aliases kept for one release, each of which breaks §1.7 by reading a
 spelling that says "lattice":
 
-- `packages/runtime-common/lattice/capture.ts` (`legacyClassDeclarations`),
+- `packages/runtime-common/invalidation/capture.ts` (`legacyClassDeclarations`),
   read by `getFieldDefinitions` in `packages/runtime-common/definitions.ts`:
   a class's `static latticeRules`. An entry naming a field the class does not
   declare, a link or a computed is recorded on the definition
   (`derivedRefused`) and reported as `derived-field-refused`. An entry's
   transform is held to §1.1 as a `rollupVia`'s is, so an entry with a plain
   string transform is refused as `transform-not-bxl-tagged`.
-- `packages/runtime-common/lattice/flag.ts` (`latticeEnabled`) and
-  `packages/runtime-common/lattice/watches.ts` (`realmFillsValues`):
+- `packages/runtime-common/invalidation/flag.ts` (`latticeEnabled`) and
+  `packages/runtime-common/invalidation/watches.ts` (`realmFillsValues`):
   `config.lattice`.
-- `packages/runtime-common/lattice/read.ts` (`asksForFresh`): the request
+- `packages/runtime-common/invalidation/read.ts` (`asksForFresh`): the request
   header `x-boxel-lattice-fresh`.
 
 `packages/runtime-common/definitions.ts`:
@@ -43,20 +43,20 @@ spelling that says "lattice":
   `packages/host/app/services/store.ts`), so a card not read from a realm
   with the switch on saves it.
 
-`packages/runtime-common/lattice/field-state.ts`:
+`packages/runtime-common/derived-fields/field-state.ts`:
 
 - The `derived` annotation is stamped on a single-card read only. A card that
   arrives in a search or collection document carries none, so §1.6's "how a
   derived field stands MUST reach a template" holds only after the card is
   read on its own.
 
-`packages/runtime-common/lattice/write.ts`:
+`packages/runtime-common/invalidation/write.ts`:
 
 - `cardStatus`, and `cardFieldStatus` in
-  `packages/runtime-common/lattice/status.ts`, served the per-card form of
+  `packages/runtime-common/invalidation/status.ts`, served the per-card form of
   the status route, which is gone. Nothing calls them.
 
-`packages/runtime-common/lattice/match.ts`:
+`packages/runtime-common/invalidation/match.ts`:
 
 - Nothing checks that the transform of a field keyed by a value inside a
   list's items reads only the items that carry the owner's value
@@ -64,7 +64,7 @@ spelling that says "lattice":
   when only those change, until something else makes the field due. Breaks
   §1.1.
 
-`packages/runtime-common/lattice/refresh.ts` (`#reconcile`):
+`packages/runtime-common/derived-fields/refresh.ts` (`#reconcile`):
 
 - A pass after a module write makes a rule's fields due only through the
   cards whose files were written since the rule last ran, told by the index
@@ -81,7 +81,7 @@ spelling that says "lattice":
   passed. A clock set back leaves values computed for a later day standing
   until that day passes.
 
-`packages/runtime-common/lattice/follow-up.ts`, `onFollowUp` in
+`packages/runtime-common/invalidation/follow-up.ts`, `onFollowUp` in
 `packages/runtime-common/realm-index-updater.ts`, and `commitAttempt` in
 `packages/runtime-common/index-writer.ts`:
 
@@ -103,8 +103,8 @@ spelling that says "lattice":
   next start, which reconciles every rule, and not before. A queue without
   `waitFor` (anything but Postgres) waits for none.
 
-`packages/runtime-common/lattice/type-sizes.ts`, used by `#rules` in
-`packages/runtime-common/lattice/refresh.ts`:
+`packages/runtime-common/invalidation/type-sizes.ts`, used by `#rules` in
+`packages/runtime-common/derived-fields/refresh.ts`:
 
 - The size of a queried type is counted when the refresher reconciles, and
   moved between counts by the creates and deletes it is handed. A card created
@@ -119,7 +119,7 @@ spelling that says "lattice":
 - A type not counted yet is taken as large, so a rule is held until the
   refresher's first look at the realm.
 
-`packages/runtime-common/lattice/refresh.ts` (`#owe`):
+`packages/runtime-common/derived-fields/refresh.ts` (`#owe`):
 
 - A change whose mark fails is kept in memory and matched again by the next
   step, or by a retry that waits up to 30 seconds between tries and never
@@ -128,11 +128,11 @@ spelling that says "lattice":
 
 What §1.4 asks of the field's type, none of which is built:
 
-- `packages/runtime-common/lattice/rules.ts` and `kernel.ts`: a `rollupVia`
+- `packages/runtime-common/invalidation/rules.ts` and `kernel.ts`: a `rollupVia`
   on a `linksTo` or `linksToMany` is not taken. `card-api.gts` gives the link
   functions no `rollupVia` option, and nothing supplies the field's type to a
   query or refuses one that leaves it.
-- `packages/runtime-common/lattice/kernel.ts`: nothing checks that a
+- `packages/runtime-common/invalidation/kernel.ts`: nothing checks that a
   transform's output fits the field's type, at lowering or at a refresh. A
   transform that gives a string to a number field writes the string.
 - The `query` option of `linksTo` and `linksToMany` is not lowered as a

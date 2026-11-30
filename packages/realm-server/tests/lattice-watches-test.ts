@@ -8,7 +8,7 @@ import {
   storeValues,
   valuesFor,
   type FilledValue,
-} from '@cardstack/runtime-common/lattice/watches';
+} from '@cardstack/runtime-common/invalidation/watches';
 import {
   WAIT_MS,
   bounded,
@@ -21,7 +21,7 @@ import {
   type Stack,
 } from './helpers/lattice-stack.ts';
 
-// Values rules have filled: kept in `lattice_watches`, put into the owner's
+// Values rules have filled: kept in `invalidation_watches`, put into the owner's
 // index row in one commit, and merged back into the rows a pass stages, which
 // are built from files that do not hold them.
 
@@ -46,7 +46,7 @@ async function watches(stack: Stack, id: string) {
   return (await stack.dbAdapter.execute(
     `SELECT field, value, computed_generation::int AS computed_generation,
             pending_since, rule_id, key_value
-       FROM lattice_watches WHERE owner_url = $1 ORDER BY field`,
+       FROM invalidation_watches WHERE owner_url = $1 ORDER BY field`,
     { bind: [`${stack.realmURL}${id}.json`] },
   )) as Record<string, unknown>[];
 }

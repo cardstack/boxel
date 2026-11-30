@@ -1,7 +1,7 @@
 // The values rules have filled, kept beside the index.
 //
 // A filled value is not in the owner card's file, so an index pass, which
-// builds a row from the file, would promote a row without it. `lattice_watches`
+// builds a row from the file, would promote a row without it. `invalidation_watches`
 // holds each value, and a pass merges them into the rows it staged before it
 // promotes them. That is what keeps a filled value through a pass, and through
 // a crash that empties the index.
@@ -78,7 +78,7 @@ const dayDate = (column: string) =>
 function lockedInOrder(conditions: Expression): Expression {
   return [
     `WITH locked AS MATERIALIZED (
-       SELECT w.owner_url, w.field FROM lattice_watches w WHERE`,
+       SELECT w.owner_url, w.field FROM invalidation_watches w WHERE`,
     ...conditions,
     `ORDER BY w.owner_url COLLATE "C", w.field COLLATE "C"
        FOR UPDATE OF w)`,
@@ -132,7 +132,7 @@ export async function storeValues(
       ...given,
       `)`,
     ] as Expression),
-    `UPDATE lattice_watches w
+    `UPDATE invalidation_watches w
         SET realm_url =`,
     param(realmURL),
     `,      rule_id = v.rule_id,
@@ -172,7 +172,7 @@ export async function storeValues(
   // is gone: a refresh that was reading when its owner was removed must not
   // bring the watch back.
   let inserted = (await run([
-    `INSERT INTO lattice_watches
+    `INSERT INTO invalidation_watches
        (realm_url, owner_url, field, rule_id, fingerprint, key_value, value,
         computed_generation, pending_since, last_run_at, last_error, threshold,
         valid_until)
@@ -210,7 +210,7 @@ export async function valuesFor(
   }
   let rows = (await run([
     `SELECT w.owner_url, w.field, w.value
-       FROM lattice_watches w
+       FROM invalidation_watches w
        JOIN jsonb_array_elements_text(`,
     param(JSON.stringify(ownerUrls)),
     `::jsonb) AS u(url) ON u.url = w.owner_url
@@ -235,7 +235,7 @@ export async function removeOwners(
   }
   await run([
     ...lockedInOrder([`w.owner_url IN`, ...urlList(ownerUrls)] as Expression),
-    `DELETE FROM lattice_watches w WHERE ${amongLocked}`,
+    `DELETE FROM invalidation_watches w WHERE ${amongLocked}`,
   ] as Expression);
 }
 
@@ -263,7 +263,7 @@ export async function removeTombstonedOwners(
       param(stagingId),
       `)`,
     ] as Expression),
-    `DELETE FROM lattice_watches w WHERE ${amongLocked}
+    `DELETE FROM invalidation_watches w WHERE ${amongLocked}
      RETURNING w.owner_url`,
   ] as Expression);
   return rows.length;
@@ -307,7 +307,7 @@ export async function realmFillsValues(
          -- The spelling this replaced, read for one release.
          OR d.pristine_doc #> '{attributes,config,lattice}' = 'true'::jsonb
      UNION ALL
-     SELECT 1 FROM lattice_watches w
+     SELECT 1 FROM invalidation_watches w
       WHERE w.computed_generation IS NOT NULL AND w.realm_url =`,
     param(realmURL),
     `LIMIT 1`,
@@ -341,7 +341,7 @@ export async function markDiffering(
             AND COALESCE(i.pristine_doc -> 'attributes' -> w.field, 'null'::jsonb)
                 IS DISTINCT FROM COALESCE(w.value, 'null'::jsonb))`,
     ] as Expression),
-    `UPDATE lattice_watches w
+    `UPDATE invalidation_watches w
         SET ${marked}, computed_generation = NULL
       WHERE ${amongLocked}
      RETURNING 1 AS marked`,
@@ -368,7 +368,7 @@ export async function overlayStagedRows(
             END
        FROM (
          SELECT w.owner_url, jsonb_object_agg(w.field, w.value) AS doc
-           FROM lattice_watches w
+           FROM invalidation_watches w
           WHERE w.computed_generation IS NOT NULL AND w.realm_url =`,
     param(realmURL),
     `AND w.owner_url IN (
@@ -424,7 +424,7 @@ export async function upsertOwners(
     return 0;
   }
   let rows = await run([
-    `INSERT INTO lattice_watches
+    `INSERT INTO invalidation_watches
        (realm_url, owner_url, field, rule_id, fingerprint, key_value,
         pending_since, marked_generation)
      SELECT`,
@@ -451,11 +451,11 @@ export async function upsertOwners(
             fingerprint = EXCLUDED.fingerprint,
             key_value = EXCLUDED.key_value,
             pending_since = CASE
-              WHEN lattice_watches.overridden THEN NULL
-              ELSE COALESCE(lattice_watches.pending_since, now())
+              WHEN invalidation_watches.overridden THEN NULL
+              ELSE COALESCE(invalidation_watches.pending_since, now())
             END,
             marked_generation = GREATEST(
-              COALESCE(lattice_watches.marked_generation, 0),
+              COALESCE(invalidation_watches.marked_generation, 0),
               EXCLUDED.marked_generation),
             threshold = NULL
      RETURNING owner_url`,
@@ -487,7 +487,7 @@ const marked = `pending_since = CASE
 const markWhere = (conditions: Expression): Expression =>
   [
     ...lockedInOrder(conditions),
-    `UPDATE lattice_watches w SET ${marked} WHERE ${amongLocked}`,
+    `UPDATE invalidation_watches w SET ${marked} WHERE ${amongLocked}`,
   ] as Expression;
 
 // What a mark did: how many fields it reached, and the owners of those it
@@ -600,7 +600,7 @@ export async function filesWrittenSinceRuns(
     ...urlList(urls),
     `AND (i.last_modified IS NULL
            OR to_timestamp(i.last_modified + 1) >= COALESCE(
-                (SELECT MIN(w.last_run_at) FROM lattice_watches w
+                (SELECT MIN(w.last_run_at) FROM invalidation_watches w
                   WHERE w.realm_url =`,
     param(realmURL),
     `AND w.rule_id =`,
@@ -628,7 +628,7 @@ export async function watchesOfOtherRules(
   let rows = await run([
     `SELECT w.owner_url, w.field, w.rule_id, w.value,
             w.computed_generation IS NOT NULL AS computed
-       FROM lattice_watches w
+       FROM invalidation_watches w
       WHERE w.realm_url =`,
     param(realmURL),
     ...(ruleIds.length > 0
@@ -661,7 +661,7 @@ export async function removeRuleWatches(
       `AND w.rule_id IN`,
       ...urlList(ruleIds),
     ] as Expression),
-    `DELETE FROM lattice_watches w WHERE ${amongLocked}`,
+    `DELETE FROM invalidation_watches w WHERE ${amongLocked}`,
   ] as Expression);
 }
 
@@ -743,7 +743,7 @@ export async function candidates(
   }
   let rows = await run([
     `SELECT ${watchColumns}
-       FROM lattice_watches w
+       FROM invalidation_watches w
        LEFT JOIN boxel_index i ON ${liveOwner}
       WHERE w.realm_url =`,
     param(realmURL),
@@ -765,7 +765,7 @@ export async function pendingWatches(
   }
   let rows = await run([
     `SELECT ${watchColumns}
-       FROM lattice_watches w
+       FROM invalidation_watches w
        LEFT JOIN boxel_index i ON ${liveOwner}
       WHERE w.pending_since IS NOT NULL AND w.realm_url =`,
     param(realmURL),
@@ -835,7 +835,7 @@ export async function settleWatches(
       ...given,
       `)`,
     ] as Expression),
-    `UPDATE lattice_watches w
+    `UPDATE invalidation_watches w
         SET last_run_at = now(),
             last_error = s.error,
             valid_until = ${dayDate('s.valid_until')},
@@ -881,7 +881,7 @@ export async function markChangedRule(
       `AND w.fingerprint <>`,
       param(rule.fingerprint),
     ] as Expression),
-    `UPDATE lattice_watches w
+    `UPDATE invalidation_watches w
         SET fingerprint =`,
     param(rule.fingerprint),
     `, ${marked}, threshold = NULL
@@ -964,7 +964,7 @@ export async function ownersWatched(
   }
   let rows = await run([
     `SELECT w.owner_url, w.key_value, i.search_doc AS doc
-       FROM lattice_watches w
+       FROM invalidation_watches w
        JOIN boxel_index i ON ${liveOwner}
       WHERE w.realm_url =`,
     param(realmURL),
@@ -996,7 +996,7 @@ export async function ownersWithout(
     param(JSON.stringify([ownerType])),
     `::jsonb
         AND NOT EXISTS (
-          SELECT 1 FROM lattice_watches w
+          SELECT 1 FROM invalidation_watches w
            WHERE w.owner_url = i.url AND w.field =`,
     param(field),
     `)`,
@@ -1079,7 +1079,7 @@ export async function watchStatus(
                                 AND w.pending_since IS NULL))::int AS behind,
             (EXTRACT(EPOCH FROM MIN(w.pending_since)) * 1000)::float8
               AS oldest_pending
-       FROM lattice_watches w
+       FROM invalidation_watches w
       WHERE w.realm_url =`,
     param(realmURL),
     `GROUP BY w.rule_id`,
@@ -1105,7 +1105,7 @@ export async function rulesWatching(
   ownerUrl: string,
 ): Promise<string[]> {
   let rows = await run([
-    `SELECT w.rule_id FROM lattice_watches w WHERE w.owner_url =`,
+    `SELECT w.rule_id FROM invalidation_watches w WHERE w.owner_url =`,
     param(ownerUrl),
   ] as Expression);
   return rows.map((row) => row.rule_id as string);
@@ -1158,7 +1158,7 @@ export async function ownersStatus(
             (EXTRACT(EPOCH FROM w.last_run_at) * 1000)::float8 AS last_run_at,
             w.last_error, w.overridden,
             w.behind_since IS NOT NULL AS behind, w.owner_url
-       FROM lattice_watches w
+       FROM invalidation_watches w
       WHERE w.realm_url =`,
     param(realmURL),
     `AND w.owner_url IN`,
@@ -1208,10 +1208,10 @@ export async function markBehindKeys(
     return { owners: [], newly: [] };
   }
   let rows = await run([
-    `UPDATE lattice_watches w
+    `UPDATE invalidation_watches w
         SET behind_since = now()
        FROM (SELECT o.owner_url, o.field, o.behind_since AS was
-               FROM lattice_watches o
+               FROM invalidation_watches o
               WHERE o.realm_url =`,
     param(realmURL),
     `AND o.rule_id =`,
@@ -1265,7 +1265,7 @@ export async function clearBehind(
       ...urlList(which.ruleIds),
       `)`,
     ] as Expression),
-    `UPDATE lattice_watches w SET behind_since = NULL
+    `UPDATE invalidation_watches w SET behind_since = NULL
       WHERE ${amongLocked}
      RETURNING w.owner_url`,
   ] as Expression);
@@ -1290,7 +1290,7 @@ export async function heldFields(
   let rows = await run([
     `SELECT w.field, w.value, w.overridden,
             w.computed_generation IS NOT NULL AS computed
-       FROM lattice_watches w
+       FROM invalidation_watches w
       WHERE w.realm_url =`,
     param(realmURL),
     `AND w.owner_url =`,
@@ -1333,7 +1333,7 @@ export async function overrideValues(
     return;
   }
   await run([
-    `INSERT INTO lattice_watches
+    `INSERT INTO invalidation_watches
        (realm_url, owner_url, field, rule_id, fingerprint, value,
         computed_generation, pending_since, last_run_at, last_error,
         threshold, overridden)
@@ -1364,7 +1364,7 @@ export async function overrideValues(
      ON CONFLICT (owner_url, field) DO UPDATE
         SET value = EXCLUDED.value,
             computed_generation = GREATEST(
-              COALESCE(lattice_watches.computed_generation, 0),
+              COALESCE(invalidation_watches.computed_generation, 0),
               EXCLUDED.computed_generation),
             pending_since = NULL,
             last_error = NULL,
@@ -1394,7 +1394,7 @@ export async function resumeFields(
       `AND w.field IN`,
       ...urlList(fields),
     ] as Expression),
-    `UPDATE lattice_watches w
+    `UPDATE invalidation_watches w
         SET overridden = false,
             pending_since = now(),
             marked_generation =

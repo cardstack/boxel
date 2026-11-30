@@ -21,12 +21,12 @@ import {
   type LatticeHost,
   type WriteOutcome,
   type WrittenCard,
-} from '@cardstack/runtime-common/lattice/write';
-import { runOn } from '@cardstack/runtime-common/lattice/watches';
-import { captureDerivedDeclaration } from '@cardstack/runtime-common/lattice/capture';
+} from '@cardstack/runtime-common/invalidation/write';
+import { runOn } from '@cardstack/runtime-common/invalidation/watches';
+import { captureDerivedDeclaration } from '@cardstack/runtime-common/invalidation/capture';
 import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
 import type { Query } from '@cardstack/runtime-common/query';
-import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
+import type { TransformRunner } from '@cardstack/runtime-common/invalidation/kernel';
 import { dirSync } from 'tmp';
 import { createRealm, realmConfigCardJSON, setupDB } from './index.ts';
 

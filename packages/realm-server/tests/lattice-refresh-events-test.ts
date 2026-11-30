@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { rri, type Definition } from '@cardstack/runtime-common';
-import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
+import type { TransformRunner } from '@cardstack/runtime-common/invalidation/kernel';
 import type {
   IncrementalIndexEventContent,
   RealmEventContent,

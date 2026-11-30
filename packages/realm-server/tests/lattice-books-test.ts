@@ -8,7 +8,7 @@ import {
   rri,
   type Definition,
 } from '@cardstack/runtime-common';
-import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
+import type { TransformRunner } from '@cardstack/runtime-common/invalidation/kernel';
 import { parseSearchEntryQueryFromPayload } from '@cardstack/runtime-common/search-entry';
 import { createJWT } from './helpers/index.ts';
 import {
@@ -454,7 +454,7 @@ module(
       let lookups = 0;
       let execute = stack.dbAdapter.execute.bind(stack.dbAdapter);
       stack.dbAdapter.execute = (async (sql: string, opts?: any) => {
-        if (sql.includes('lattice_watches')) {
+        if (sql.includes('invalidation_watches')) {
           lookups++;
         }
         return await execute(sql, opts);

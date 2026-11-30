@@ -122,7 +122,7 @@ interface Watch {
 async function watch(stack: Stack, id: string, name: string): Promise<Watch> {
   let [found] = (await stack.dbAdapter.execute(
     `SELECT value, overridden, pending_since IS NOT NULL AS pending
-       FROM lattice_watches
+       FROM invalidation_watches
       WHERE realm_url = $1 AND owner_url = $2 AND field = $3`,
     { bind: [stack.realmURL, `${stack.realmURL}${id}.json`, name] },
   )) as unknown as Watch[];

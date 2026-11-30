@@ -18,7 +18,7 @@ import type {
   LoweredRealmRules,
   LowerOptions,
   RuleType,
-  ServerRule,
+  DerivedFieldRule,
   UnresolvedType,
 } from './rules.ts';
 
@@ -75,7 +75,7 @@ export async function watchedOwnerTypes(
     return [];
   }
   let rows = (await query(dbAdapter, [
-    `SELECT DISTINCT rule_id FROM lattice_watches WHERE realm_url =`,
+    `SELECT DISTINCT rule_id FROM invalidation_watches WHERE realm_url =`,
     param(ensureTrailingSlash(realmURL)),
   ])) as { rule_id: string }[];
   // A rule's id is its owner type, a dot, and the field it fills.
@@ -536,21 +536,21 @@ async function keptRules(
   dbAdapter: DBAdapter,
   realmURL: string,
   ids: string[],
-): Promise<Map<string, ServerRule>> {
+): Promise<Map<string, DerivedFieldRule>> {
   if (dbAdapter.kind !== 'pg' || ids.length === 0) {
     return new Map();
   }
   let rows = (await query(
     dbAdapter,
     [
-      `SELECT rule_id, rule FROM lattice_kept_rules WHERE realm_url =`,
+      `SELECT rule_id, rule FROM derived_field_accepted_rules WHERE realm_url =`,
       param(ensureTrailingSlash(realmURL)),
       `AND rule_id IN (SELECT jsonb_array_elements_text(`,
       param(JSON.stringify(ids)),
       `::jsonb))`,
     ],
     coerce,
-  )) as unknown as { rule_id: string; rule: ServerRule }[];
+  )) as unknown as { rule_id: string; rule: DerivedFieldRule }[];
   return new Map(rows.map((row) => [row.rule_id, row.rule]));
 }
 
@@ -559,7 +559,7 @@ async function keptFingerprints(
   realmURL: string,
 ): Promise<Map<string, string>> {
   let rows = (await query(dbAdapter, [
-    `SELECT rule_id, fingerprint FROM lattice_kept_rules WHERE realm_url =`,
+    `SELECT rule_id, fingerprint FROM derived_field_accepted_rules WHERE realm_url =`,
     param(ensureTrailingSlash(realmURL)),
   ])) as unknown as { rule_id: string; fingerprint: string }[];
   return new Map(rows.map((row) => [row.rule_id, row.fingerprint]));
@@ -568,13 +568,13 @@ async function keptFingerprints(
 async function storeKeptRules(
   dbAdapter: DBAdapter,
   realmURL: string,
-  rules: ServerRule[],
+  rules: DerivedFieldRule[],
   gone: string[],
 ): Promise<void> {
   let realm = ensureTrailingSlash(realmURL);
   if (rules.length > 0) {
     await query(dbAdapter, [
-      `INSERT INTO lattice_kept_rules (realm_url, rule_id, fingerprint, rule, kept_at)
+      `INSERT INTO derived_field_accepted_rules (realm_url, rule_id, fingerprint, rule, kept_at)
        SELECT`,
       param(realm),
       `, r.rule_id, r.fingerprint, r.rule, now()
@@ -596,7 +596,7 @@ async function storeKeptRules(
   }
   if (gone.length > 0) {
     await query(dbAdapter, [
-      `DELETE FROM lattice_kept_rules WHERE realm_url =`,
+      `DELETE FROM derived_field_accepted_rules WHERE realm_url =`,
       param(realm),
       `AND rule_id IN (SELECT jsonb_array_elements_text(`,
       param(JSON.stringify(gone)),

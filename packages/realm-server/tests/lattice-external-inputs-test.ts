@@ -147,7 +147,7 @@ function world(): World {
 async function watch(stack: Stack, id: string, name: string) {
   let [found] = (await stack.dbAdapter.execute(
     `SELECT value, pending_since IS NOT NULL AS pending, last_error AS error
-       FROM lattice_watches
+       FROM invalidation_watches
       WHERE realm_url = $1 AND owner_url = $2 AND field = $3`,
     { bind: [stack.realmURL, `${stack.realmURL}${id}.json`, name] },
   )) as { value: unknown; pending: boolean; error: unknown }[];

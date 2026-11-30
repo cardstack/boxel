@@ -8,7 +8,7 @@
 
 import type { Doc, Json } from './kernel.ts';
 import { get, same } from './kernel.ts';
-import type { ServerRule } from './rules.ts';
+import type { DerivedFieldRule } from './rules.ts';
 
 const top = (path: string) => path.split('.')[0];
 
@@ -16,7 +16,7 @@ const top = (path: string) => path.split('.')[0];
 // the owner's path the key is bound to. Undefined when the rule has no such
 // key, or selects the list other than whole.
 function keyedList(
-  rule: ServerRule,
+  rule: DerivedFieldRule,
 ): { list: string; keyPath: string; ownerPath: string } | undefined {
   // A join key is a conjunct of the filter, so every row the search finds
   // has at least one item that carries the owner's value.
@@ -37,7 +37,11 @@ function keyedList(
   return { list, keyPath: queriedPath.slice(list.length + 1), ownerPath };
 }
 
-export function ownItemsOnly(rule: ServerRule, rows: Doc[], owner: Doc): Doc[] {
+export function ownItemsOnly(
+  rule: DerivedFieldRule,
+  rows: Doc[],
+  owner: Doc,
+): Doc[] {
   let keyed = keyedList(rule);
   if (!keyed) {
     return rows;

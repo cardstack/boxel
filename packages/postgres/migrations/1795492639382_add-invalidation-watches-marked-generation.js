@@ -7,13 +7,13 @@
 
 exports.up = (pgm) => {
   pgm.sql(`
-    ALTER TABLE lattice_watches
+    ALTER TABLE invalidation_watches
       ADD COLUMN IF NOT EXISTS marked_generation bigint
   `);
 };
 
 exports.down = (pgm) => {
   pgm.sql(`
-    ALTER TABLE lattice_watches DROP COLUMN IF EXISTS marked_generation
+    ALTER TABLE invalidation_watches DROP COLUMN IF EXISTS marked_generation
   `);
 };

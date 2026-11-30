@@ -6,7 +6,7 @@
 
 exports.up = (pgm) => {
   pgm.sql(`
-    CREATE TABLE IF NOT EXISTS lattice_kept_rules (
+    CREATE TABLE IF NOT EXISTS derived_field_accepted_rules (
       realm_url text NOT NULL,
       rule_id text NOT NULL,
       fingerprint text NOT NULL,
@@ -18,5 +18,5 @@ exports.up = (pgm) => {
 };
 
 exports.down = (pgm) => {
-  pgm.sql(`DROP TABLE IF EXISTS lattice_kept_rules`);
+  pgm.sql(`DROP TABLE IF EXISTS derived_field_accepted_rules`);
 };

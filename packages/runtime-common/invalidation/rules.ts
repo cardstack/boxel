@@ -52,7 +52,7 @@ export type RuleRefusal =
   | 'transform-not-bxl-tagged';
 
 // A lowered rule as the server uses it.
-export interface ServerRule extends LoweredRule {
+export interface DerivedFieldRule extends LoweredRule {
   // The author asked for the rule at once, and it has no equality with the
   // owner to look owners up by, so each refresh is a search of the whole
   // queried type. It runs at once while that type is small and at most once
@@ -85,7 +85,7 @@ export interface UnresolvedType {
 }
 
 export interface LoweredRealmRules {
-  rules: Map<string, ServerRule>;
+  rules: Map<string, DerivedFieldRule>;
   refused: RefusedRule[];
   // Set by the realm's registry: the types it could not look up, and every
   // type it looked at.
@@ -525,7 +525,7 @@ export function lowerRealmRules(
     }
   }
 
-  let rules = new Map<string, ServerRule>();
+  let rules = new Map<string, DerivedFieldRule>();
   for (let [id, rule] of lowered.rules) {
     rule.fingerprint = withInputs(rule, types);
     let holdable =

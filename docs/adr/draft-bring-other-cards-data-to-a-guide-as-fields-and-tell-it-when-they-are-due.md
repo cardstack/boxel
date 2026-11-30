@@ -2,7 +2,8 @@
 status: proposed
 date: 2026-11-24
 scope:
-  - packages/runtime-common/lattice/**
+  - packages/runtime-common/invalidation/**
+  - packages/runtime-common/derived-fields/**
   - packages/runtime-common/annotations.ts
   - packages/base/card-api.gts
   - packages/host/app/services/store.ts

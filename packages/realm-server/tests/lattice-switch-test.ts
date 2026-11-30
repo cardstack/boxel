@@ -88,7 +88,7 @@ async function watch(stack: Stack, id: string) {
   let [found] = (await stack.dbAdapter.execute(
     `SELECT value, pending_since IS NOT NULL AS pending,
             computed_generation IS NOT NULL AS computed
-       FROM lattice_watches
+       FROM invalidation_watches
       WHERE realm_url = $1 AND owner_url = $2 AND field = 'total'`,
     { bind: [stack.realmURL, `${stack.realmURL}${id}.json`] },
   )) as { value: unknown; pending: boolean; computed: boolean }[];
@@ -229,7 +229,7 @@ module(basename(import.meta.filename), function (hooks) {
 
   test('with the switch on, a reconcile marks nothing whose row holds its value', async function (assert) {
     let { markDiffering, runOn } =
-      await import('@cardstack/runtime-common/lattice/watches');
+      await import('@cardstack/runtime-common/invalidation/watches');
     assert.strictEqual(
       await markDiffering(runOn(stack.dbAdapter), stack.realmURL),
       0,
