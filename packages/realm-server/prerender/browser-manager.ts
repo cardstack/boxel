@@ -108,10 +108,10 @@ export class BrowserManager {
     // Chrome 157 hosts each window's omnibox popup in its own WebUI renderer
     // (`--type=renderer --top-chrome-webui`, target
     // `chrome://omnibox-popup.top-chrome/`), one per BrowserContext window,
-    // so every pooled context carries a renderer that serves no page. The
-    // Puppeteer this package resolves predates that and doesn't turn it off;
-    // newer Puppeteer releases disable these same features by default.
-    // Puppeteer merges this flag into its own `--disable-features` list.
+    // so every pooled context carries a renderer that serves no page.
+    // Puppeteer adds both features to its default `--disable-features` from
+    // 25.5.0 on; below that, this flag is what turns them off. Puppeteer
+    // merges it into its own `--disable-features` list.
     launchArgs.push(`--disable-features=${CHROME_DISABLED_UI_FEATURES}`);
 
     let extraArgs =
