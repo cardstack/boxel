@@ -78,6 +78,9 @@ import {
 } from './handlers/handle-ai-batches.ts';
 import { AI_BATCHES_PATH } from './lib/openrouter-batches.ts';
 import handleOpenRouterPassthrough from './handlers/handle-openrouter-passthrough.ts';
+import handleDownloadExternal, {
+  DOWNLOAD_EXTERNAL_PATH,
+} from './handlers/handle-download-external.ts';
 import handlePostDeployment from './handlers/handle-post-deployment.ts';
 import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-check-boxel-domain-availability.ts';
 import handleRealmAuth from './handlers/handle-realm-auth.ts';
@@ -742,6 +745,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleOpenRouterPassthrough({
       dbAdapter: args.dbAdapter,
     }),
+  );
+  router.post(
+    DOWNLOAD_EXTERNAL_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleDownloadExternal(),
   );
   router.all(
     '/_federated-search',

@@ -1600,6 +1600,32 @@ export default class RealmServerService
     }
   }
 
+  /**
+   * Fetches an external HTTP(S) URL server-side through the realm server's
+   * SSRF-guarded `/_download-external` proxy. Used as a CORS fallback when a
+   * third-party media host (e.g. signed R2/S3 output URLs) blocks direct
+   * browser reads.
+   */
+  async downloadExternal(args: {
+    url: string;
+    maxBytes?: number;
+    signal?: AbortSignal;
+  }): Promise<Response> {
+    await this.login();
+    return await this.network.fetch(`${this.url.href}_download-external`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.token}`,
+      },
+      body: JSON.stringify({
+        url: args.url,
+        ...(args.maxBytes !== undefined ? { maxBytes: args.maxBytes } : {}),
+      }),
+      signal: args.signal,
+    });
+  }
+
   async registerBot(username: string) {
     await this.login();
 

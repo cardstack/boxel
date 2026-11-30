@@ -1,6 +1,6 @@
 import { service } from '@ember/service';
 
-import { uint8ArrayToBase64 } from '@cardstack/runtime-common';
+import { rri, uint8ArrayToBase64 } from '@cardstack/runtime-common';
 
 import HostBaseTool from '../lib/host-base-tool';
 
@@ -8,6 +8,7 @@ import WriteBinaryFileTool from './write-binary-file';
 
 import type NetworkService from '../services/network';
 import type RealmService from '../services/realm';
+import type RealmServerService from '../services/realm-server';
 import type * as BaseToolModule from '@cardstack/base/command';
 
 export default class DownloadFileToRealmTool extends HostBaseTool<
@@ -16,6 +17,7 @@ export default class DownloadFileToRealmTool extends HostBaseTool<
 > {
   @service declare private network: NetworkService;
   @service declare private realm: RealmService;
+  @service declare private realmServer: RealmServerService;
 
   static actionVerb = 'Download';
   description =
@@ -54,10 +56,27 @@ export default class DownloadFileToRealmTool extends HostBaseTool<
     }
 
     // `authedFetch` attaches the per-realm token when the URL belongs to a
-    // known realm (so a gated realm's `_capture/` URL downloads), and is a
-    // plain fetch for anything else. We read the body as bytes, not text, so a
-    // binary file survives the download intact.
-    let response = await this.network.authedFetch(sourceUrl, { method: 'GET' });
+    // known realm (so a gated realm's `_capture/` URL downloads). For external
+    // URLs blocked by browser CORS, fall back to the realm server's SSRF-guarded
+    // `/_download-external` proxy.
+    let response: Response;
+    try {
+      response = await this.network.authedFetch(sourceUrl, { method: 'GET' });
+    } catch (directError) {
+      let isExternalHttpUrl = false;
+      try {
+        let parsed = new URL(sourceUrl);
+        isExternalHttpUrl =
+          (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+          !this.realm.realmOf(rri(sourceUrl));
+      } catch {
+        isExternalHttpUrl = false;
+      }
+      if (!isExternalHttpUrl) {
+        throw directError;
+      }
+      response = await this.realmServer.downloadExternal({ url: sourceUrl });
+    }
     if (!response.ok) {
       let text = await response.text().catch(() => '');
       throw new Error(

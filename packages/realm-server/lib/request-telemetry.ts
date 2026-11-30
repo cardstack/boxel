@@ -39,10 +39,12 @@
 // The routes that pass a caller's request on to an outside vendor.
 export const REQUEST_FORWARD_PATH = '/_request-forward';
 export const OPENROUTER_PASSTHROUGH_PATH = '/_openrouter/chat/completions';
+export const DOWNLOAD_EXTERNAL_PATH = '/_download-external';
 
 const proxyRoutePaths = new Set([
   REQUEST_FORWARD_PATH,
   OPENROUTER_PASSTHROUGH_PATH,
+  DOWNLOAD_EXTERNAL_PATH,
 ]);
 
 // The routes that manage a user's own keys: `/_user-keys`, each key beneath
