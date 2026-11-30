@@ -995,6 +995,8 @@ const CLIENT_RESOLUTION_COLUMNS = `
   ok.owner AS own_owner, ok.name AS own_name,
   shared.key_id AS shared_key_id, shared.state AS shared_state, shared.grant_type AS shared_grant_type,
   shared.client_id AS shared_client_id, shared.token_url AS shared_token_url, shared.token_auth AS shared_token_auth, shared.authorize_url AS shared_authorize_url,
+  NULLIF(shared.api_hosts, '{}') AS shared_api_hosts,
+  (SELECT array_agg(g.destination) FROM user_key_grants g WHERE g.key_id = n.key_id) AS grant_destinations,
   sk.owner AS shared_owner,
   p.id AS platform_id, p.label AS platform_label, p.state AS platform_state,
   p.client_id AS platform_client, p.token_url AS platform_token_url, p.token_auth AS platform_token_auth, p.authorize_url AS platform_authorize_url`;
@@ -1141,15 +1143,18 @@ function clientFixOf(
       };
     }
     // An active share that holds no sign-in app for the connection's service
-    // (a `client_credentials` client, a key that isn't a client at all, or
-    // another service's app) offers no app to sign in again through: a
-    // reconnect keeps the connection's grants, which were approved for its
-    // service's destinations. The payer connects through a client that
-    // exists, and approves the operation for the new connection.
+    // (a `client_credentials` client, a key that isn't a client at all,
+    // another service's app, or an app whose API hosts don't cover every
+    // destination the connection has a grant for) offers no app to sign in
+    // again through: a reconnect keeps the connection's grants, and sending
+    // holds a key only to its kind, not to its client's API hosts. The payer
+    // connects through a client that exists, and approves the operation for
+    // the new connection.
     if (
       row.shared_key_id == null ||
       row.shared_grant_type !== 'authorization_code' ||
-      !sameTokenOrigin(row.pinned_token_url, row.shared_token_url)
+      !sameTokenOrigin(row.pinned_token_url, row.shared_token_url) ||
+      !sharedAppCoversGrants(row)
     ) {
       return { kind: 'gone', cause: 'share-holds-no-app' };
     }
@@ -1166,12 +1171,31 @@ function clientFixOf(
     // endpoint on the same origin) other than the one the connection's tokens
     // were issued to. Signing in again through the share issues tokens from
     // that app and pins the connection to it.
-    return { kind: 'connection', cause: 'app-replaced' };
+    return {
+      kind: 'connection',
+      cause: 'app-replaced',
+      shareId: row.client_share_id as string,
+      realmURL: row.share_realm_url as string,
+    };
   }
   if (row.platform_client_id) {
     return usable ? undefined : { kind: 'platform' };
   }
   return { kind: 'gone' };
+}
+
+// Whether the sign-in app a connection's share holds now is good at every
+// destination the connection has a grant for (`apiHostsServe`), so a
+// reconnect through it, which keeps those grants, sends its tokens only
+// where its API hosts allow.
+function sharedAppCoversGrants(row: Record<string, unknown>): boolean {
+  if (row.grant_destinations == null) {
+    return true;
+  }
+  let apiHosts = apiHostList(row.shared_api_hosts);
+  return arrayColumn(row.grant_destinations).every((destination) =>
+    apiHostsServe(apiHosts, destination),
+  );
 }
 
 // Whether a connection pinned to the token endpoint `pinned` belongs to the
@@ -1270,7 +1294,7 @@ async function openClientIn(
     param((ref.client_id as string | null) ?? null),
     `::varchar AS client_id, `,
     param((ref.token_url as string | null) ?? null),
-    `::varchar AS token_url) n ${CLIENT_RESOLUTION_JOINS}`,
+    `::varchar AS token_url, NULL::uuid AS key_id) n ${CLIENT_RESOLUTION_JOINS}`,
   ]);
   let resolved = row ? resolvedClientOf(row) : { usable: false, label: null };
   if (!resolved.usable || !resolved.secretFrom) {
@@ -1667,6 +1691,20 @@ export async function startConnect(
         current
           ? 'a connection is signed in again through the client it was made through'
           : 'the client this connection was made through is gone; connect a new account instead',
+      );
+    }
+    // The share's app must also be good at every destination the connection
+    // has a grant for, since the reconnect keeps them (`clientFixOf`).
+    let [resolution] = await query(dbAdapter, [
+      `SELECT ${CLIENT_RESOLUTION_COLUMNS}
+         FROM oauth_connections n ${CLIENT_RESOLUTION_JOINS}
+        WHERE n.key_id = `,
+      param(reconnect),
+    ]);
+    if (resolution && clientFixOf(resolution)?.kind === 'gone') {
+      throw new UserKeyError(
+        409,
+        "the app this connection's share holds can't keep this connection's approvals; connect a new account instead",
       );
     }
     reconnects = reconnect;
@@ -2166,7 +2204,13 @@ export async function mintingRefusal(
 //   nobody signs in through; its owner connects through a client that exists.
 // Nothing when the key may mint, or no longer exists.
 export type MintingFix =
-  | { kind: 'connection'; cause?: 'app-replaced' }
+  | {
+      kind: 'connection';
+      cause?: 'app-replaced';
+      // With `app-replaced`: the share the payer signs in again through.
+      shareId?: string;
+      realmURL?: string;
+    }
   | { kind: 'client'; clientKeyId: string; owner: string }
   | { kind: 'share'; shareId: string; realmURL: string }
   | { kind: 'platform' }

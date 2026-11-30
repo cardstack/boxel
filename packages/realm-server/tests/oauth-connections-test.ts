@@ -1963,6 +1963,66 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test("a share swapped to an app for the same service whose API hosts don't cover the connection's grants tells the payer to connect again, and refuses a reconnect through it", async function (assert) {
+      let { share, keyId } = await teammateThroughSharedClient();
+      provider.clients.push({ clientId: 'their-app', clientSecret: 'theirs' });
+      let narrower = await addOAuthClient(dbAdapter, keyring, {
+        owner: OWNER,
+        name: 'their app',
+        value: 'theirs',
+        oauth: clientSettings({
+          clientId: 'their-app',
+          apiHosts: [`${PROVIDER}/another-api/`],
+        }),
+        ticket: await ticket(OWNER, 'add'),
+      });
+      await swapIntoShare(OWNER, share.id, narrower.id);
+
+      let refused = await call(TEAMMATE);
+      assert.strictEqual(refused.run.state, 'error', 'the run ended');
+      assert.deepEqual(await notices(refused.run), [
+        {
+          kind: 'connect-again',
+          recipients: [TEAMMATE],
+          keyId,
+          cause: 'share-holds-no-app',
+        },
+      ]);
+      assert.deepEqual(
+        await reconnectable(TEAMMATE, keyId),
+        [],
+        "an app that isn't good where the connection's grants send isn't offered for a reconnect",
+      );
+      let moved = await connect(
+        TEAMMATE,
+        { kind: 'share', shareId: share.id },
+        { reconnect: keyId },
+      );
+      assert.strictEqual(
+        moved.started.status,
+        409,
+        "a reconnect keeps the connection's grants, so it never signs in through an app those grants would send outside of",
+      );
+    });
+
+    test("a share swapped to another app tells the realm's direct writers, not a payer who no longer reads the realm", async function (assert) {
+      let { share } = await teammateThroughSharedClient();
+      let theirs = await anotherApp();
+      await swapIntoShare(OWNER, share.id, theirs.id);
+      let refused = await call(TEAMMATE);
+      assert.strictEqual(refused.run.state, 'error', 'the run ended');
+
+      await dbAdapter.execute(
+        `UPDATE realm_user_permissions SET read = false, write = false WHERE realm_url = $1 AND username = $2`,
+        { bind: [realmURL.href, TEAMMATE] },
+      );
+      assert.deepEqual(
+        await notices(refused.run),
+        [{ kind: 'fix-share', recipients: [OWNER], shareId: share.id }],
+        "the payer can't sign in through the share, so its realm's direct writers are told",
+      );
+    });
+
     test('a share swapped to a key nobody signs in through tells the payer to connect through a client that exists', async function (assert) {
       let { share, keyId } = await teammateThroughSharedClient();
       let token = await addUserKey(dbAdapter, keyring, {

@@ -135,10 +135,15 @@ app the share holds and pins the connection to it: the reconnect lists that
 app (`GET /_oauth/clients?reconnect=`) to an owner who still reads the
 share's realm, and the key listing gives the connection the status
 `app-replaced`, which the key page draws with Reconnect. A reconnect keeps the
-connection's grants, which were approved for its service's destinations, so a
-share holding another service's app (or a key that isn't a sign-in app)
-offers no reconnect, and starting one is refused 409: the owner connects a
-new account instead.
+connection's grants, which were approved for its service's destinations, and
+sending holds a key only to its kind, never to its client's API hosts. So a
+share holding another service's app, an app whose API hosts don't cover every
+destination the connection has a grant for (two Google apps share a token
+endpoint but not their APIs), or a key that isn't a sign-in app offers no
+reconnect, and starting one is refused 409: the owner connects a new account
+instead. A payer who no longer reads the share's realm can't reconnect
+through it either, so a run's notice goes to the realm's direct writers
+(`fix-share`) instead of the payer.
 
 **Grants of a minting key hold a marker, not a secret.** A refresh token
 rotates on every refresh and only ever goes to a token endpoint, so a grant of

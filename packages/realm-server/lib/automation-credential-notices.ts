@@ -1,5 +1,6 @@
 import {
   fetchDirectWriters,
+  fetchRealmPermissions,
   param,
   query,
   type DBAdapter,
@@ -9,7 +10,9 @@ import {
   CREDENTIAL_REJECTED_REASON,
   type AutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
+import RealmPermissionChecker from '@cardstack/runtime-common/realm-permission-checker';
 import { matrixServerNameFromEnv } from '../utils/matrix-server-name.ts';
+import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { shareKeyRefusedSQL } from './key-shares.ts';
 import { mintingFix } from './oauth.ts';
 
@@ -28,7 +31,8 @@ import { mintingFix } from './oauth.ts';
 //   through holds another working sign-in app than the one the connection's
 //   tokens were issued to, so the connection can't mint until the payer
 //   signs in again through the share, which issues tokens from the app the
-//   share holds.
+//   share holds. A payer who no longer reads the share's realm can't sign in
+//   through it, so the realm's direct writers are told instead (`fix-share`).
 // - `connect-again`: the client the payer's connection signed in through
 //   was deleted, so the connection can never mint again, and a reconnect,
 //   which signs in through the same client, can't help. With
@@ -85,6 +89,14 @@ async function noticesForKey(
   let fix = await mintingFix(dbAdapter, keyId);
   switch (fix?.kind) {
     case 'connection':
+      if (
+        fix.cause === 'app-replaced' &&
+        fix.shareId &&
+        fix.realmURL &&
+        !(await readsRealm(dbAdapter, run.actsAs, fix.realmURL))
+      ) {
+        return [await shareNotice(dbAdapter, fix.shareId, fix.realmURL)];
+      }
       return [
         {
           kind: 'reconnect',
@@ -167,4 +179,22 @@ async function shareNotice(
     ),
     shareId,
   };
+}
+
+// Whether `user` reads the realm at `realmURL`, as signing in through one of
+// its shares asks.
+async function readsRealm(
+  dbAdapter: DBAdapter,
+  user: string,
+  realmURL: string,
+): Promise<boolean> {
+  let url = normalizeRealmURL(realmURL);
+  if (!url) {
+    return false;
+  }
+  return await new RealmPermissionChecker(
+    await fetchRealmPermissions(dbAdapter, url),
+    dbAdapter,
+    matrixServerNameFromEnv(),
+  ).can(user, 'read');
 }
