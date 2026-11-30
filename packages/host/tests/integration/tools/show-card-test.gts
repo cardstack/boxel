@@ -51,6 +51,7 @@ class MockOperatorModeStateService extends Service {
   };
   addedStackItems: StackItem[] = [];
   trimmedStackItems: StackItem[] = [];
+  replacedStackItems: { item: StackItem; newItem: StackItem }[] = [];
   updatedCodePaths: (URL | string)[] = [];
 
   numberOfStacks() {
@@ -83,6 +84,10 @@ class MockOperatorModeStateService extends Service {
     this.trimmedStackItems.push(stackItem);
   }
 
+  replaceItemInStack(item: StackItem, newItem: StackItem) {
+    this.replacedStackItems.push({ item, newItem });
+  }
+
   updateCodePath(url: URL | string) {
     this.updatedCodePaths.push(url);
     this.state = {
@@ -94,6 +99,7 @@ class MockOperatorModeStateService extends Service {
   reset() {
     this.addedStackItems = [];
     this.trimmedStackItems = [];
+    this.replacedStackItems = [];
     this.updatedCodePaths = [];
     this.state = { submode: 'interact', codeSelection: undefined };
   }
@@ -326,18 +332,23 @@ module('Integration | Command | show-card', function (hooks) {
 
       assert.deepEqual(
         mockOperatorModeStateService.trimmedStackItems,
-        [buried],
-        'the stack is trimmed from the buried card up',
+        [above],
+        'the cards above the buried card close',
       );
       assert.strictEqual(
         mockOperatorModeStateService.addedStackItems.length,
-        1,
-        'the card is added again',
+        0,
+        'no second copy of the card is added',
       );
-      let added = mockOperatorModeStateService.addedStackItems[0];
-      assert.strictEqual(added.id, cardId, 'the added item is the card');
-      assert.notStrictEqual(added, buried, 'the card opens as a new item');
-      assert.strictEqual(added.stackIndex, 1, 'in the same stack');
+      let [replaced] = mockOperatorModeStateService.replacedStackItems;
+      assert.strictEqual(replaced?.item, buried, 'the buried card is replaced');
+      assert.strictEqual(replaced?.newItem.id, cardId, 'by the card');
+      assert.notStrictEqual(
+        replaced?.newItem,
+        buried,
+        'the card opens as a new item',
+      );
+      assert.strictEqual(replaced?.newItem.stackIndex, 1, 'in the same stack');
     });
 
     test('a card already on top of the target stack stays as it is', async function (assert) {
@@ -361,6 +372,88 @@ module('Integration | Command | show-card', function (hooks) {
         [],
         'nothing in the stack closes',
       );
+      assert.strictEqual(
+        mockOperatorModeStateService.addedStackItems.length,
+        0,
+        'no second copy of the card is added',
+      );
+      assert.strictEqual(
+        mockOperatorModeStateService.replacedStackItems.length,
+        0,
+        'the card is not reopened',
+      );
+    });
+
+    test('a card on top of the only open stack stays there instead of opening in a new stack', async function (assert) {
+      const cardId = `${testRealmURL}Person/alice`;
+      let top = new StackItem({ id: cardId, stackIndex: 0, format: 'edit' });
+      mockOperatorModeStateService.numberOfStacks = () => 1;
+      mockOperatorModeStateService.state = {
+        submode: 'interact',
+        codeSelection: undefined,
+        stacks: [[top]],
+      };
+
+      let result = await command.execute({ cardId });
+
+      assert.strictEqual(
+        mockOperatorModeStateService.addedStackItems.length,
+        0,
+        'no second copy of the card is added',
+      );
+      assert.deepEqual(
+        mockOperatorModeStateService.trimmedStackItems,
+        [],
+        'nothing in the stack closes',
+      );
+      assert.strictEqual(
+        mockOperatorModeStateService.replacedStackItems.length,
+        0,
+        'the card is not reopened',
+      );
+      assert.strictEqual(result?.id, cardId, 'the card is returned');
+    });
+
+    test('a card buried in another stack is shown on top of that stack', async function (assert) {
+      const cardId = `${testRealmURL}Person/alice`;
+      let buried = new StackItem({
+        id: cardId,
+        stackIndex: 0,
+        format: 'isolated',
+      });
+      let above = new StackItem({
+        id: `${testRealmURL}Person/bob`,
+        stackIndex: 0,
+        format: 'isolated',
+      });
+      mockOperatorModeStateService.numberOfStacks = () => 1;
+      mockOperatorModeStateService.state = {
+        submode: 'interact',
+        codeSelection: undefined,
+        stacks: [[buried, above]],
+      };
+
+      let result = await command.execute({ cardId });
+
+      assert.deepEqual(
+        mockOperatorModeStateService.trimmedStackItems,
+        [above],
+        'the cards above the buried card close',
+      );
+      assert.strictEqual(
+        mockOperatorModeStateService.addedStackItems.length,
+        0,
+        'no second copy of the card is added',
+      );
+      let [replaced] = mockOperatorModeStateService.replacedStackItems;
+      assert.strictEqual(replaced?.item, buried, 'the buried card is replaced');
+      assert.strictEqual(replaced?.newItem.id, cardId, 'by the card');
+      assert.strictEqual(
+        replaced?.newItem.stackIndex,
+        0,
+        'in the stack where it was found',
+      );
+      assert.strictEqual(result?.id, cardId, 'the card is returned');
     });
 
     test('a card already on top reopens when the caller asks for it to', async function (assert) {
@@ -378,14 +471,19 @@ module('Integration | Command | show-card', function (hooks) {
 
       await command.execute({ cardId, reopen: true });
 
-      assert.deepEqual(
-        mockOperatorModeStateService.trimmedStackItems,
-        [top],
-        'the card on top closes',
+      assert.strictEqual(
+        mockOperatorModeStateService.addedStackItems.length,
+        0,
+        'no second copy of the card is added',
       );
-      let added = mockOperatorModeStateService.addedStackItems[0];
-      assert.strictEqual(added?.id, cardId, 'the card is added again');
-      assert.notStrictEqual(added, top, 'the card opens as a new item');
+      let [replaced] = mockOperatorModeStateService.replacedStackItems;
+      assert.strictEqual(replaced?.item, top, 'the card on top is replaced');
+      assert.strictEqual(replaced?.newItem.id, cardId, 'by the card');
+      assert.notStrictEqual(
+        replaced?.newItem,
+        top,
+        'the card opens as a new item',
+      );
     });
 
     test('calculates correct stack index based on numberOfStacks', async function (assert) {
