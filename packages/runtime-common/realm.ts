@@ -4911,6 +4911,18 @@ export class Realm {
     ]).then(() => undefined);
   }
 
+  // `incrementalIndexing()` without the automation follows: the index passes
+  // in flight, each up to the broadcast of its index event.
+  #indexPassesInFlight(): Promise<void> | undefined {
+    let updating = this.#realmIndexUpdater.incrementalIndexing();
+    if (this.#landingsAfterAnswer.size === 0) {
+      return updating;
+    }
+    return Promise.all([updating, ...this.#landingsAfterAnswer]).then(
+      () => undefined,
+    );
+  }
+
   // Holds a pass its write stopped waiting for until it has landed and been
   // announced, and reports a failure there, which has no request left to
   // answer with it. Returns the tracked promise, which never rejects.
@@ -10584,7 +10596,13 @@ export class Realm {
     }
 
     // A realm that is indexed and never written to still has fields to fill.
-    this.#latticeIndexLanded();
+    // A brand-new index was awaited above, and its pass told Lattice it
+    // landed (`onPassLanded`), so it is not told twice: the second telling
+    // would start a second look at the rules once the boot pass's cache wipe
+    // has let the first one begin.
+    if (!(isNewIndex && !this.#skipBootIndex)) {
+      this.#latticeIndexLanded();
+    }
     // Read the realm's switch before anything is served, so no write has to
     // wait for the first reading while it holds its file locks (see
     // `latticeEnabled()`). A failed read leaves it for the first caller.
@@ -24160,7 +24178,11 @@ export class Realm {
         }
         return { cards, total: meta.page.total };
       },
-      indexing: () => this.incrementalIndexing(),
+      // The index passes in flight, without the automation key-approval
+      // follows `incrementalIndexing()` also holds: those move no index row,
+      // and while one runs Lattice would take a pass to be still landing and
+      // stop waiting for the changes it holds for that pass.
+      indexing: () => this.#indexPassesInFlight(),
       indexJobsSettled: () =>
         awaitRealmIndexSettled(this.#dbAdapter, this.url, {
           jobTypes: CONTENT_MOVING_INDEX_JOB_TYPES,
