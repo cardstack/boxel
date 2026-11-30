@@ -1,7 +1,7 @@
 // Pretui — MenuPanel: one rendered menu level, shared by Menu and Menubar.
 import Component from '@glimmer/component';
 import { modifier } from 'ember-modifier';
-import { anchorTo } from '../internal/overlay';
+import { anchorTo, inTopLayer } from '../internal/overlay';
 import { focusWhen, rovingTabindex, safeEdgeFor } from '../focus';
 import type { PopupPlacement } from '../internal/overlay';
 import type { SafeEdge } from '../focus';
@@ -96,9 +96,10 @@ export class MenuPanel extends Component<MenuPanelSignature> {
       role='menu'
       aria-label={{@level.label}}
       data-depth={{@level.depth}}
-      data-test-pretui-menu-panel={{@level.depth}}
+      {{inTopLayer}}
       {{anchorTo @anchor @placement @distance false}}
       {{this.registerEdge @parentItem}}
+      data-test-pretui-menu-panel={{@level.depth}}
       ...attributes
     >
       {{#each @level.slots key='key' as |slot|}}
@@ -169,18 +170,13 @@ export class MenuPanel extends Component<MenuPanelSignature> {
     <style scoped>
       @layer PretComponent {
         .pretui-menu {
-          /* anchored overlays must escape scroll clipping; measured on open
-             only — never during prerender (lint warns, accepted, same as
-             components/popup.gts) */
+          /* inTopLayer shows it in the top layer as a manual popover, above
+             every stacking context, so it takes no z-index; anchorTo writes
+             top and left, measured on open only — never during prerender.
+             These replace the popover's browser styles. */
           position: fixed;
-          top: 0;
-          left: 0;
-          /* Named, not invented. The kit's stacking components each picked their
-             own number, which is why none of them can be ordered against the
-             others; this consumes the shared scale and re-tints the moment the
-             token lands. The palette needs no z-index at all — a native
-             <dialog> lives in the top layer, above every stacking context. */
-          z-index: var(--pretui-z-dropdown, 60);
+          inset: 0 auto auto 0;
+          border: 0;
           margin: 0;
           padding: var(--pretui-menu-padding, 5px);
           list-style: none;

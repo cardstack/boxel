@@ -297,6 +297,11 @@ class MenuState {
 function norm(el: Element | null | undefined): string {
   return (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
+/** Rows a keyed list draws in this order; a new order moves their elements. */
+class Rows {
+  @tracked order = ['first', 'second', 'third'];
+}
+
 function root(): HTMLElement {
   return document.querySelector('#ember-testing') as HTMLElement;
 }
@@ -600,6 +605,79 @@ module('Pretui | menu | render', function (hooks) {
     await click(byLabel('Delete'));
     assert.strictEqual(panels().length, 1, 'the menu stays open');
     assert.strictEqual(state.lastRun, '', 'nothing ran');
+  });
+
+  test('the open panel draws above a layer stacked over its container', async function (assert) {
+    let state = new MenuState();
+    // The container takes z-index 1 and a sibling at z-index 2 covers it, the
+    // way the dashboard's section rail covers a workspace's site menu. No
+    // z-index inside the container can lift the panel past the cover.
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div style='position: relative; height: 20rem'>
+          <div style='position: relative; z-index: 1'>
+            <Menu @items={{state.items}}>
+              <:trigger as |_open toggle|>
+                <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+              </:trigger>
+            </Menu>
+          </div>
+          <div style='position: absolute; inset: 0; z-index: 2' data-test-cover></div>
+        </div>
+      </template>,
+    );
+    let centerOf = (el: Element) => {
+      let box = el.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    };
+    let topmostAtCenter = (el: Element) => {
+      let { x, y } = centerOf(el);
+      return document.elementFromPoint(x, y);
+    };
+    let cover = root().querySelector('[data-test-cover]') as HTMLElement;
+    let trigger = root().querySelector('[data-test-trigger]') as HTMLElement;
+    assert.strictEqual(topmostAtCenter(trigger), cover, 'the cover draws over the container');
+
+    await click(trigger);
+    let item = byLabel('Duplicate');
+    let { x, y } = centerOf(item);
+    let covered = cover.getBoundingClientRect();
+    assert.true(
+      x >= covered.left && x <= covered.right && y >= covered.top && y <= covered.bottom,
+      'the row opens inside the area the cover spans',
+    );
+    assert.true(item.contains(topmostAtCenter(item)), 'the open panel draws over the cover');
+  });
+
+  test('an open panel stays shown when a keyed list moves its row', async function (assert) {
+    let state = new MenuState();
+    let rows = new Rows();
+    await render(
+      <template>
+        {{#each rows.order key='@identity' as |row|}}
+          <div>
+            <Menu @items={{state.items}}>
+              <:trigger as |_open toggle|>
+                <button type='button' {{on 'click' toggle}} data-test-trigger={{row}}>{{row}}</button>
+              </:trigger>
+            </Menu>
+          </div>
+        {{/each}}
+      </template>,
+    );
+    await click('[data-test-trigger="third"]');
+    rows.order = ['third', 'first', 'second'];
+    await settled();
+    // The browser hides a moved popover with no event. A ResizeObserver
+    // reports that in a frame's rendering step, and the panel is shown again
+    // on the frame after, so it's back by the third.
+    for (let frame = 0; frame < 3; frame++) {
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+
+    assert.true(panels()[0].matches(':popover-open'), 'the panel is still shown');
+    assert.true(byLabel('Duplicate').getBoundingClientRect().height > 0, 'its rows still take up space');
   });
 
   test('shortcuts are hidden from the name and mirrored into aria-keyshortcuts', async function (assert) {

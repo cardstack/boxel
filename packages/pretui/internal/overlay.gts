@@ -295,6 +295,43 @@ function individualScale(value: string): [number, number] {
   return [Math.abs(x), Math.abs(y)];
 }
 
+// Shows an anchored overlay in the top layer as a manual popover: above every
+// stacking context and outside every clipping or containing ancestor, while
+// it stays where it was rendered in the DOM, so it keeps its theme and its
+// delegated events. Removing it from the document closes it. Put it before
+// `anchorTo` on the same element, so that measures the shown box.
+//
+// Set here, not in markup: a closed popover is display: none, and Glimmer
+// installs an element's modifiers after its children's, so a row focused on
+// the panel's first render must find the panel already displayed.
+//
+// Moving it in the document, as a keyed list does when it reorders, hides it
+// too, with no event. Its size then drops to nothing, so it's shown again
+// where it landed, on the next frame: showing it from the observer's own
+// callback would resize what the observer watches, and the browser reports
+// that as a loop error.
+export const inTopLayer = modifier((el: HTMLElement) => {
+  el.popover = 'manual';
+  el.showPopover();
+  let hidden = () => el.isConnected && !el.matches(':popover-open');
+  let frame = 0;
+  let reshow = new ResizeObserver(() => {
+    if (hidden()) {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (hidden()) {
+          el.showPopover();
+        }
+      });
+    }
+  });
+  reshow.observe(el);
+  return () => {
+    reshow.disconnect();
+    cancelAnimationFrame(frame);
+  };
+});
+
 // Provided by a surface whose rules a wormholed popup would break: a modal
 // <dialog> makes everything outside it inert, and an editor that commits on
 // blur reads focus moving into the wormhole as leaving. Select renders its
