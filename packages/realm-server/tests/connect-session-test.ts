@@ -382,6 +382,10 @@ module(basename(import.meta.filename), function (hooks) {
         ['http://unknown.localhost/', 'a page on no host URL'],
         ['http://quiet.localhost/', 'a host URL with Connect off'],
         ['http://space.localhost/shop/', 'a host URL under a path prefix'],
+        [
+          'https://site.localhost/attendance/today',
+          'a page on another scheme than the realm server',
+        ],
       ]) {
         let response = await mint(auth, page);
         assert.strictEqual(response.status, 403, `${why}: ${response.text}`);
@@ -480,6 +484,24 @@ module(basename(import.meta.filename), function (hooks) {
         (await readCard(fromOther.token, `${SITE}index`)).status,
         401,
         "Other's session is refused by Site",
+      );
+    });
+
+    test('a capture it asks for is drawn as no one', async function (assert) {
+      let { token } = await connectAs(WRITER);
+      let url = `${SITE}_capture/index`;
+      let response = await request
+        .post('/site/_sign-capture-urls')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', 'application/json')
+        .set('Content-Type', 'application/json')
+        .set('Authorization', `Bearer ${token}`)
+        .send(JSON.stringify({ urls: [url] }));
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(
+        response.body.signed[0],
+        { url, signedUrl: url, expiresAt: null },
+        'the URL comes back unsigned, as for a caller who is no one',
       );
     });
 

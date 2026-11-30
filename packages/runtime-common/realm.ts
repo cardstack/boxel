@@ -3246,8 +3246,9 @@ export type RequestContext = {
   diagnosticSession?: true;
   // Set when the request's session is a connect session
   // (`TokenClaims.connect`), which is good in this realm alone. An explain or
-  // validate operation, which can ask about another realm, is answered for
-  // such a caller as for nobody.
+  // validate operation, which can ask about another realm, and a capture,
+  // which renders with the reader's sessions for every realm, treat such a
+  // caller as no one.
   connectSession?: true;
   // Set by `Realm.handleAutomation` for a call carrying a run token that the
   // run's row admitted: the run, the attempt that owns it, and the person it
@@ -9764,9 +9765,15 @@ export class Realm {
   // capture-URL token its session, so either would carry the identity past
   // the diagnostic session's scope or the run's row (see
   // `RequestContext.diagnosticSession`, `RequestContext.automationRun`).
+  // A connect session is drawn as no one too: a capture renders with sessions
+  // for every realm its reader can reach (ADR 052 §1.2).
   // Anyone else is `ANONYMOUS_RENDER`, drawn with no session at all.
   async #captureReader(requestContext: RequestContext): Promise<string> {
-    if (requestContext.diagnosticSession || requestContext.automationRun) {
+    if (
+      requestContext.diagnosticSession ||
+      requestContext.automationRun ||
+      requestContext.connectSession
+    ) {
       return ANONYMOUS_RENDER;
     }
     let session = requestContext.unvouchedSession;

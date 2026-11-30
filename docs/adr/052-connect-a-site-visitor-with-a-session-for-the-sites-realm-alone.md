@@ -70,7 +70,10 @@ page to come back to and a nonce it keeps in its own `sessionStorage`. The
 secure origin MUST sign the visitor in under a secure session, ask the realm
 server for a connect session for the host URL that page is on, and navigate
 back with the session and the nonce in the URL fragment. The realm server
-MUST mint it only when §1.1 allows the page's host URL. The site MUST accept
+MUST mint it only when §1.1 allows the page's host URL, and only for a page
+served on the realm server's own scheme. The secure origin MUST NOT ask for
+a connect session until the visitor has confirmed, on a page that names the
+site's host, that they mean to connect it. The site MUST accept
 a connect session only when the nonce matches the one it kept, and MUST take
 the fragment out of the address before anything else reads it. A request
 §1.1 refuses MUST end on the secure origin's error page, and MUST NOT

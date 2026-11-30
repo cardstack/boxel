@@ -50,6 +50,7 @@ type State =
   | { name: 'signed-in' }
   | { name: 'confirming'; target: string; origin: string }
   | { name: 'handing-off' }
+  | { name: 'confirming-connect'; host: string }
   | { name: 'connecting' }
   | { name: 'connect-refused' }
   | { name: 'wrong-account'; signedInAs: string; wanted: string }
@@ -77,6 +78,30 @@ export default class SignedIn extends Component {
             @variant='secondary'
             data-test-secure-loopback-cancel
             {{on 'click' this.cancel}}
+          >Cancel</AuthButton>
+        </div>
+      </MessagePage>
+    {{else if this.confirmingConnect}}
+      <MessagePage @heading='Connect to {{this.confirmingConnect.host}}?'>
+        <p class='info' data-test-secure-connect-confirm>
+          The site at
+          {{this.confirmingConnect.host}}
+          wants to use your Boxel account. It can act as you in its own
+          workspace, and nowhere else. Continue only if you meant to connect
+          this site.
+        </p>
+        <div class='button-wrapper'>
+          <AuthButton
+            type='button'
+            @variant='primary'
+            data-test-secure-connect-continue
+            {{on 'click' this.connectSite}}
+          >Connect</AuthButton>
+          <AuthButton
+            type='button'
+            @variant='secondary'
+            data-test-secure-connect-cancel
+            {{on 'click' this.cancelConnect}}
           >Cancel</AuthButton>
         </div>
       </MessagePage>
@@ -192,7 +217,12 @@ export default class SignedIn extends Component {
   constructor(owner: Owner, args: object) {
     super(owner, args);
     if (this.connect) {
-      this.connectSite();
+      // A link can start a connect for any site, so the visitor confirms
+      // which one before anything is shared with it.
+      this.page.state = {
+        name: 'confirming-connect',
+        host: new URL(this.connect.page).host,
+      };
       return;
     }
     if (!this.target) {
@@ -241,6 +271,17 @@ export default class SignedIn extends Component {
     };
     return true;
   }
+
+  private get confirmingConnect() {
+    return this.page.state.name === 'confirming-connect'
+      ? this.page.state
+      : undefined;
+  }
+
+  private cancelConnect = () => {
+    forgetConnect();
+    this.page.state = { name: 'signed-in' };
+  };
 
   private get connecting() {
     return this.page.state.name === 'connecting';

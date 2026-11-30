@@ -23,7 +23,11 @@ export interface ConnectSession {
 }
 
 // Why a page's host URL can't be connected on, for the refusal.
-export type ConnectRefusal = 'no-host-url' | 'not-at-root' | 'connect-off';
+export type ConnectRefusal =
+  | 'insecure-page'
+  | 'no-host-url'
+  | 'not-at-root'
+  | 'connect-off';
 
 interface ConnectHostURL {
   id: string;
@@ -40,7 +44,13 @@ export async function connectableHostURL(
   dbAdapter: DBAdapter,
   resolver: HostURLResolver,
   page: URL,
+  serverURL: URL,
 ): Promise<{ ok: ConnectHostURL } | { refused: ConnectRefusal }> {
+  // The session travels in the page's address, so it goes only over the
+  // scheme the realm server itself is served on: https in a deployment.
+  if (page.protocol !== serverURL.protocol) {
+    return { refused: 'insecure-page' };
+  }
   let match = await resolver.resolve(page);
   if (!match) {
     return { refused: 'no-host-url' };
@@ -90,22 +100,27 @@ export async function connect(
   },
   user: string,
   hostURL: ConnectHostURL,
-): Promise<ConnectSession> {
+): Promise<ConnectSession | undefined> {
   let permissions = await fetchEffectiveRealmPermissions(
     dbAdapter,
     new URL(hostURL.realmURL),
     user,
     matrixServerName,
   );
+  // Inserted only while the switch is still on, so a switch turned off after
+  // the check above leaves no live row behind.
   let [row] = (await query(dbAdapter, [
-    `INSERT INTO realm_connections (user_id, realm_id, host_url_id) VALUES (`,
+    `INSERT INTO realm_connections (user_id, realm_id, host_url_id) SELECT`,
     param(user),
-    `,`,
-    param(hostURL.realmId),
-    `,`,
+    `, realm_id, id FROM realm_host_urls WHERE id =`,
     param(hostURL.id),
-    `) RETURNING id`,
+    `AND realm_id =`,
+    param(hostURL.realmId),
+    `AND connect_enabled AND path_prefix = '/' RETURNING id`,
   ])) as { id: string }[];
+  if (!row) {
+    return undefined;
+  }
   let token = createJWT(
     {
       user,

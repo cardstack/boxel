@@ -20,6 +20,7 @@ import {
 const CONNECT_SESSION_TYPE = 'connect-session';
 
 const REFUSALS: Record<ConnectRefusal, string> = {
+  'insecure-page': 'a site connects only over https',
   'no-host-url': 'this page is not on a host URL of any realm',
   'not-at-root':
     'visitors can connect only on a host URL at the root of its host',
@@ -67,6 +68,7 @@ export function handleMintConnectSession(args: CreateRoutesArgs) {
       args.dbAdapter,
       args.hostURLResolver,
       page,
+      new URL(args.serverURL),
     );
     if ('refused' in hostURL) {
       throw new SecureSessionError(
@@ -85,6 +87,13 @@ export function handleMintConnectSession(args: CreateRoutesArgs) {
       token.user,
       hostURL.ok,
     );
+    if (!session) {
+      throw new SecureSessionError(
+        403,
+        'connect-not-allowed',
+        REFUSALS['connect-off'],
+      );
+    }
     await sendJSON(ctxt, 201, {
       data: { type: CONNECT_SESSION_TYPE, attributes: session },
     });
