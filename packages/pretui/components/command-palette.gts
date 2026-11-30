@@ -147,7 +147,12 @@ export function matchText(
   let starts = [...haystack.matchAll(WORD)].map((m) => m.index as number);
   let used = new Set<number>();
   let ranges: [number, number][] = [];
-  for (let word of needle.split(DELIMITERS)) {
+  // leading or trailing punctuation splits off empty words; drop them
+  let words = needle.split(DELIMITERS).filter(Boolean);
+  if (!words.length) {
+    return { score: 0, ranges: [] };
+  }
+  for (let word of words) {
     let start = starts.find(
       (at) => !used.has(at) && haystack.startsWith(word, at),
     );

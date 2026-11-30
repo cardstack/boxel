@@ -714,6 +714,9 @@ module('Pretui | command palette | noun, match, trigger', function (hooks) {
     assert.ok(matchText('words', 'advanced', 'Open (advanced)'));
     assert.deepEqual(matchText('words', 'advanced', 'Open (advanced)')?.ranges, [[6, 14]]);
     assert.ok(matchText('words', 'rock', 'Rock & roll'));
+    assert.deepEqual(matchText('words', 'c++', 'C++')?.ranges, [[0, 1]]);
+    assert.deepEqual(matchText('words', '(adv', 'Advanced')?.ranges, [[0, 3]]);
+    assert.ok(matchText('words', 'open (', 'Open'), 'a trailing ( keeps a one-word label');
   });
 
   test('@match prefix still finds a keyword or description by its own start', async function (assert) {
