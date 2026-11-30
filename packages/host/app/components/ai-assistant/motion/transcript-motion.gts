@@ -45,32 +45,6 @@ interface Start {
 
 const startsByPass = new WeakMap<Changeset, Map<Sprite, Start>>();
 
-/**
- * Where each message starts in this pass.
- *
- * A kept message starts where it was painted and takes its new size at
- * once (translate only, so text never scales). A message that grew
- * therefore draws its new bottom at once, and the message below it,
- * starting where it was painted, would sit under that bottom until both
- * landed. So no message starts above the block above it: on one clock the
- * two keep their gap in every frame (ADR 013 §1.10, §1.20). A message that
- * grew pushes the ones below down at once, as layout does, and a message
- * that shrank lets them glide up.
- *
- * When the follow scrolled, the end is where the reader looks, and it
- * stays put: what the follow's scroll moved lands with it, and the newest
- * message never starts below the view's edge. What changed above the end
- * still moves (a turn folding), relative to the end. Played as a glide,
- * the follow kept the newest lines out of view for a move's length on
- * every update, and a cap opening under the transcript moved it a pixel a
- * frame. Only the scroll lands: in a transcript too short to scroll, a
- * message that moved up because one above it shrank still glides.
- *
- * Not following, an arrival is fixed to the block above the same way: it
- * starts where that block's move puts it and travels on its clock; with
- * nothing above it moving, it rises its usual few px. Following, it fades
- * in where it lands.
- */
 /** each scroller's position after the last pass or scroll this layer saw */
 const scrollSeen = new WeakMap<HTMLElement, number>();
 
@@ -91,6 +65,32 @@ function scrolledSince(scroller: HTMLElement): number {
   return now - before;
 }
 
+/**
+ * Where each message starts in this pass.
+ *
+ * A kept message starts where it was painted and takes its new size at
+ * once (translate only, so text never scales). A message that grew
+ * therefore draws its new bottom at once, and the message below it,
+ * starting where it was painted, would sit under that bottom until both
+ * landed. So no message starts above the block above it: on one clock the
+ * two keep their gap in every frame (ADR 013 §1.10, §1.20). A message that
+ * grew pushes the ones below down at once, as layout does, and a message
+ * that shrank lets them glide up.
+ *
+ * When the follow scrolled, the end is where the reader looks, and it
+ * stays put (ADR 013 §1.22): what the follow's scroll moved lands with it, and the newest
+ * message never starts below the view's edge. What changed above the end
+ * still moves (a turn folding), relative to the end. Played as a glide,
+ * the follow kept the newest lines out of view for a move's length on
+ * every update, and a cap opening under the transcript moved it a pixel a
+ * frame. Only the scroll lands: in a transcript too short to scroll, a
+ * message that moved up because one above it shrank still glides.
+ *
+ * Not following, an arrival is fixed to the block above the same way: it
+ * starts where that block's move puts it and travels on its clock; with
+ * nothing above it moving, it rises its usual few px. Following, it fades
+ * in where it lands.
+ */
 function startsOf(changeset: Changeset): Map<Sprite, Start> {
   let known = startsByPass.get(changeset);
   if (known) {
@@ -166,10 +166,10 @@ const fromStart: PropSource = (sprite, changeset) => [
 ];
 
 // Travelling with the block above, an arrival comes up from below the
-// viewport's edge with everything else, so it needs no fade, and a fade
-// would not survive the next pass: a reply's second render recompiles the
-// run mid-arrival, and the new score moves the message without fading it,
-// so its opacity snapped to full over the answer above. Otherwise it fades in.
+// viewport's edge with everything else, so it needs no fade. Otherwise it
+// fades in. A pass that recompiles the run mid-arrival (a reply's second
+// render) carries the unfinished fade into the new run (Choreo's
+// Run.midfade), so the arrival does not snap to full opacity.
 const fadeUnlessTravelling: PropSource = (sprite, changeset) =>
   startOf(sprite, changeset).travelling ? [1, 1] : [0, 1];
 
