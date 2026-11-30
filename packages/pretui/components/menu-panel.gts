@@ -92,6 +92,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
   <template>
     <menu
       class='pretui-menu'
+      data-menu-panel
       role='menu'
       aria-label={{@level.label}}
       data-depth={{@level.depth}}
@@ -136,7 +137,10 @@ export class MenuPanel extends Component<MenuPanelSignature> {
                   aria-expanded={{this.isExpanded row}}
                   aria-keyshortcuts={{row.keyshortcuts}}
                   {{rovingTabindex (this.isRoving row)}}
-                  {{focusWhen (this.isFocusTarget row)}}
+                  {{focusWhen
+                    (this.isFocusTarget row)
+                    revealIn='[data-menu-panel]'
+                  }}
                   {{this.captureItem row.key}}
                 >
                   {{#if row.icon}}
