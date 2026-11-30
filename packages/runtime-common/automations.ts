@@ -313,7 +313,7 @@ export interface AutomationReporters {
 // automation's realm into the served URL its permission rows are keyed by.
 export interface AutomationActorOptions extends AutomationReporters {
   matrixServerName: string;
-  virtualNetwork: Pick<VirtualNetwork, 'toURL' | 'toURLHref'>;
+  virtualNetwork: Pick<VirtualNetwork, 'toURL' | 'toURLHref' | 'unresolveURL'>;
   // Unix seconds; the current time when absent. Where a schedule starts, its
   // `since` and the next run are computed from this.
   now?: number;
@@ -891,7 +891,10 @@ function agreementExceededBy(
 ):
   | Extract<
       AutomationPauseReason,
-      'caps-raised' | 'batched-ai-enabled' | 'webhook-changed' | 'realms-changed'
+      | 'caps-raised'
+      | 'batched-ai-enabled'
+      | 'webhook-changed'
+      | 'realms-changed'
     >
   | undefined {
   return (
@@ -1532,7 +1535,7 @@ export interface AutomationSyncOptions extends AutomationReporters {
   // `automationRef` as `internalKeyFor` spells it in the realm the index
   // reads, as `readAutomationDeclaration` takes it.
   automationTypeKey: string;
-  virtualNetwork: Pick<VirtualNetwork, 'toURL' | 'toURLHref'>;
+  virtualNetwork: Pick<VirtualNetwork, 'toURL' | 'toURLHref' | 'unresolveURL'>;
   // Unix seconds; the current time when absent.
   now?: number;
   // Whether the automation's key approvals still match it with its card as

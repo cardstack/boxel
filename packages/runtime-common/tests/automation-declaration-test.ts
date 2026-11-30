@@ -211,10 +211,11 @@ const tests = Object.freeze({
       }),
     );
     assert.true(result.ok, JSON.stringify(codes(result)));
-    assert.deepEqual(result.ok && result.declaration.realms, [
-      { realm: 'https://realm.example/roster/' },
-      { realm: 'https://realm.example/calendar/' },
-    ]);
+    assert.deepEqual(
+      result.ok &&
+        result.declaration.realms.map(({ realm }) => realm as string),
+      ['https://realm.example/roster/', 'https://realm.example/calendar/'],
+    );
     let none = read(entry());
     assert.deepEqual(none.ok && none.declaration.realms, []);
   },

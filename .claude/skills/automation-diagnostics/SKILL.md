@@ -92,6 +92,11 @@ SELECT automation_id, realm, payer, state, pause_reason, paused_by,
   an automation_ lists each reason and who can resume it.
 - **`waiting-for-credits`**: the payer's balance was under the minimum when
   the run came due. Check the payer's ledger (step 7).
+- **`paused` with `realms-changed` or `realm-access-lost`**: the card names
+  another realm for its runs to read that the payer didn't agree to, or that
+  the payer no longer directly writes. The `automations` skill's _Other realms
+  a run reads_ says how each clears; `caps_snapshot->'readRealms'` holds the
+  realms the payer agreed to.
 - **`done`**: every trigger is spent (past `until`, or `count` reached).
 - **`active` with `next_run` in the future, past last night**: the schedule
   placed no run last night. Read the card's triggers (cron, time zone, `until`,

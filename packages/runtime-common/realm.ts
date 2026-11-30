@@ -22397,9 +22397,8 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Response> {
     // Loaded on first use: only a realm server has the automations' rows.
-    let { answerAutomationReaderList } = await import(
-      './automation-reader-list.ts'
-    );
+    let { answerAutomationReaderList } =
+      await import('./automation-reader-list.ts');
     let answer = await answerAutomationReaderList({
       dbAdapter: this.#dbAdapter,
       realmURL: new URL(this.url),

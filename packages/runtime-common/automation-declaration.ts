@@ -58,7 +58,7 @@ export interface ReadAutomationOptions {
   // Tells whether a script in prefix form (`@cardstack/catalog/...`) is inside
   // a realm known by its URL, and the reverse. Without it, only a script in
   // the same form as `realmURL` is found inside the realm.
-  virtualNetwork?: Pick<VirtualNetwork, 'toURL' | 'toURLHref'>;
+  virtualNetwork?: Pick<VirtualNetwork, 'toURL' | 'toURLHref' | 'unresolveURL'>;
 }
 
 // Values the automation hands the script.
@@ -583,11 +583,14 @@ function readRealms(
   virtualNetwork: ReadAutomationOptions['virtualNetwork'],
   report: Report,
 ): AutomationRealmDeclaration[] {
-  // One spelling per realm, so a URL and its prefix compare equal.
+  // One spelling per realm, its canonical identifier (ADR 002 §1.3), so a
+  // realm's URL and its prefix compare equal.
   let spelling = (realm: string): string => {
     try {
       return ensureTrailingSlash(
-        virtualNetwork ? virtualNetwork.toURLHref(realm) : realm,
+        virtualNetwork
+          ? virtualNetwork.unresolveURL(virtualNetwork.toURLHref(realm))
+          : realm,
       );
     } catch {
       return realm;
@@ -610,8 +613,8 @@ function readRealms(
       );
       continue;
     }
-    // A server reader keeps the realm as the URL it is served at, the
-    // spelling its permission rows and every run token compare with.
+    // A reader with a network keeps the realm's canonical identifier, which
+    // the caps snapshot stores and the run token carries.
     let realm = ri(spelling(ensureTrailingSlash(value)));
     let key = realm as string;
     if (key === own) {

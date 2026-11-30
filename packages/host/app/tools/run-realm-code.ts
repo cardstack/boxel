@@ -6510,7 +6510,8 @@ function absoluteCardDocument(
     data: {
       ...doc.data,
       id,
-      relationships: relationships as LooseSingleCardDocument['data']['relationships'],
+      relationships:
+        relationships as LooseSingleCardDocument['data']['relationships'],
       meta: {
         ...doc.data.meta,
         ...(isResolvedCodeRef(adoptsFrom) &&
@@ -6538,7 +6539,10 @@ function mergeEntryDocuments(
     data: [],
     meta: { page: { total: 0 } },
   };
-  let included = new Map<string, NonNullable<EntryCollectionDocument['included']>[number]>();
+  let included = new Map<
+    string,
+    NonNullable<EntryCollectionDocument['included']>[number]
+  >();
   for (let doc of docs) {
     if (!doc) {
       merged.meta.incomplete = true;

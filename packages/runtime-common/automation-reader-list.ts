@@ -36,7 +36,7 @@ export const AUTOMATION_READER_LIST_PATH = '_automations-reading';
 export const AUTOMATION_READER_TYPE = 'automation-reader';
 
 export interface AutomationReaderAttributes {
-  // The URL of the realm the automation's card lives in.
+  // The realm the automation's card lives in, as its canonical identifier.
   realm: string;
   state: AutomationState;
   pauseReason: AutomationPauseReason | null;
@@ -79,7 +79,7 @@ export async function answerAutomationReaderList({
   dbAdapter: DBAdapter;
   realmURL: URL;
   matrixServerName: string;
-  virtualNetwork: Pick<VirtualNetwork, 'toURLHref'>;
+  virtualNetwork: Pick<VirtualNetwork, 'toURLHref' | 'unresolveURL'>;
   viewer: string | undefined;
 }): Promise<{ status: 200; document: AutomationReaderListDocument }> {
   if (
@@ -92,11 +92,11 @@ export async function answerAutomationReaderList({
     };
   }
   let querier = dbAdapterQuerier(dbAdapter);
-  // The snapshot keeps each realm as the URL it is served at.
+  // The snapshot keeps each realm as its canonical identifier.
   let rows = (
     await querier([
       "SELECT * FROM automations WHERE caps_snapshot->'readRealms' @> jsonb_build_array(",
-      param(ensureTrailingSlash(realmURL.href)),
+      param(ensureTrailingSlash(virtualNetwork.unresolveURL(realmURL.href))),
       '::text) ORDER BY automation_id',
     ])
   ).map(automationFromRow);
@@ -122,7 +122,7 @@ export async function answerAutomationReaderList({
       type: AUTOMATION_READER_TYPE,
       id: virtualNetwork.toURLHref(row.automationId),
       attributes: {
-        realm: ensureTrailingSlash(virtualNetwork.toURLHref(row.realm)),
+        realm: row.realm,
         state: row.state,
         pauseReason: row.pauseReason,
         payer: shown ? row.payer : null,

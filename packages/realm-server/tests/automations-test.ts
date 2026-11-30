@@ -889,7 +889,7 @@ module(basename(import.meta.filename), function () {
           ...CAPS,
           batchedAI: false,
           webhookPaths: [],
- readRealms: [],
+          readRealms: [],
         });
         assert.deepEqual(
           runCounts(automation),
@@ -1264,7 +1264,7 @@ module(basename(import.meta.filename), function () {
           ...lowered,
           batchedAI: true,
           webhookPaths: [],
- readRealms: [],
+          readRealms: [],
         });
         assert.strictEqual(
           automation.scheduledSince,
@@ -1666,7 +1666,7 @@ module(basename(import.meta.filename), function () {
           dailyCredits: null,
           batchedAI: false,
           webhookPaths: [],
- readRealms: [],
+          readRealms: [],
         };
         assert.strictEqual(
           capsRaisedAbove(snapshot, {
@@ -2475,10 +2475,7 @@ module(basename(import.meta.filename), function () {
             indexed({ realms: [ROSTER_URL, CALENDAR_URL] }),
           );
           assert.strictEqual(widened?.kind, 'paused');
-          assert.strictEqual(
-            widened?.automation.pauseReason,
-            'realms-changed',
-          );
+          assert.strictEqual(widened?.automation.pauseReason, 'realms-changed');
 
           let refused = await resumeAutomation(
             dbAdapter,

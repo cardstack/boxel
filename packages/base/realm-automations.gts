@@ -187,7 +187,7 @@ const PAUSED_BECAUSE: Record<string, string> = {
   'payer-lost-access':
     'Boxel paused the automation because the payer’s account can no longer pay for runs.',
   'realms-changed':
-    'Boxel paused the automation because the automation now reads a workspace the payer didn’t agree to.',
+    'Boxel paused the automation because a realm administrator added a workspace for the automation to read that the payer didn’t agree to.',
   'realm-access-lost':
     'Boxel paused the automation because the payer is no longer a realm administrator of a workspace the automation reads.',
   'realm-archived':
@@ -775,9 +775,9 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               Automations in other workspaces that read this workspace
             </h3>
             <p class='readers-hint'>
-              Each automation below lives in another workspace. The runs of
-              each automation read the cards and files of this workspace, and
-              the payer of each automation is a realm administrator of this
+              Each automation below lives in another workspace. The runs of each
+              automation read the cards and files of this workspace, and the
+              payer of each automation is a realm administrator of this
               workspace.
             </p>
             {{#if this.readers.length}}
