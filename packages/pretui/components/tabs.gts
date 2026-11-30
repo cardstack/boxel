@@ -79,7 +79,8 @@ const scrollTabs = modifier(
       list.toggleAttribute('data-fade-left', rtl ? end : start);
       list.toggleAttribute('data-fade-right', rtl ? start : end);
     };
-    // keep the selected tab clear of the edge fade, which masks its outer rem
+    // keep the selected tab clear of the edge fade; scroll-padding-inline
+    // holds the fade width
     let reveal = () => {
       let active = list.querySelector<HTMLElement>('[data-state="active"]');
       if (!active) {
@@ -87,12 +88,16 @@ const scrollTabs = modifier(
       }
       let a = active.getBoundingClientRect();
       let l = list.getBoundingClientRect();
+      // rects are in viewport px, scrollLeft in the list's own px; they
+      // differ under a scaled ancestor
+      let scale = l.width / list.offsetWidth || 1;
       let fade =
-        parseFloat(getComputedStyle(list).scrollPaddingInlineStart) || 0;
+        (parseFloat(getComputedStyle(list).scrollPaddingInlineStart) || 0) *
+        scale;
       if (a.left < l.left + fade) {
-        list.scrollLeft -= l.left + fade - a.left;
+        list.scrollLeft -= (l.left + fade - a.left) / scale;
       } else if (a.right > l.right - fade) {
-        list.scrollLeft += a.right - (l.right - fade);
+        list.scrollLeft += (a.right - (l.right - fade)) / scale;
       }
     };
     reveal();
@@ -194,12 +199,12 @@ export class Tabs extends Component<TabsSignature> {
       <div
         class='pretui-tabs'
         role='tablist'
-        data-test-pretui-tablist
         aria-label={{@label}}
         data-overflow={{@overflow}}
         {{slidingHighlight}}
         {{scrollTabs this.scrolls this.value this.tabs.length}}
         {{listen 'keydown' this.onKeydown}}
+        data-test-pretui-tablist
       >
         <SlidingHighlight @variant='underline' @thickness={{2}} @radius={{0}} />
         {{#each this.tabs key='id' as |tab|}}
@@ -235,18 +240,18 @@ export class Tabs extends Component<TabsSignature> {
         .pretui-tabs {
           position: relative;
           display: flex;
-          gap: 0.625rem;
+          gap: var(--boxel-sp-xs);
           box-shadow: inset 0 -1px var(--border);
           isolation: isolate;
         }
         /* the mask gradient is alpha only; black is not a color here */
         .pretui-tabs[data-overflow='scroll'] {
+          --_tabs-fade: var(--pretui-tabs-fade, 1.5rem);
           --_tabs-fade-left: 0px;
           --_tabs-fade-right: 0px;
           overflow-x: auto;
           overflow-y: hidden;
-          scroll-padding-inline: var(--pretui-tabs-fade, 1.5rem);
-          scrollbar-width: none;
+          scroll-padding-inline: var(--_tabs-fade);
           mask-image: linear-gradient(
             to right,
             transparent,
@@ -258,8 +263,20 @@ export class Tabs extends Component<TabsSignature> {
         .pretui-tabs[data-overflow='scroll'] .pretui-tab {
           flex-shrink: 0;
         }
-        .pretui-tabs[data-overflow='scroll']::-webkit-scrollbar {
-          display: none;
+        /* a plain vertical wheel can't scroll sideways, so where a mouse may
+           be the only way in, a thin scrollbar stays; touch hides it */
+        @media (hover: hover) and (pointer: fine) {
+          .pretui-tabs[data-overflow='scroll'] {
+            scrollbar-width: thin;
+          }
+        }
+        @media not all and (hover: hover) and (pointer: fine) {
+          .pretui-tabs[data-overflow='scroll'] {
+            scrollbar-width: none;
+          }
+          .pretui-tabs[data-overflow='scroll']::-webkit-scrollbar {
+            display: none;
+          }
         }
         /* forced-colors drops box-shadows, so the rail needs a real edge */
         @media (forced-colors: active) {
@@ -268,15 +285,15 @@ export class Tabs extends Component<TabsSignature> {
           }
         }
         .pretui-tabs[data-fade-left] {
-          --_tabs-fade-left: var(--pretui-tabs-fade, 1.5rem);
+          --_tabs-fade-left: var(--_tabs-fade);
         }
         .pretui-tabs[data-fade-right] {
-          --_tabs-fade-right: var(--pretui-tabs-fade, 1.5rem);
+          --_tabs-fade-right: var(--_tabs-fade);
         }
         .pretui-tab {
           position: relative;
           height: 34px;
-          padding: 0 0.5rem;
+          padding: 0 var(--boxel-sp-xs);
           border: 0;
           background: none;
           font-family: inherit;

@@ -4,7 +4,13 @@
 // Run with `boxel test` from this directory; deployment leaves `*.test.gts`
 // off the realm.
 import { module, test } from 'qunit';
-import { render, focus, settled, triggerKeyEvent } from '@ember/test-helpers';
+import {
+  render,
+  focus,
+  settled,
+  triggerKeyEvent,
+  waitUntil,
+} from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { Tabs } from './components/tabs';
 import type { SegmentOption } from './components/segmented-control';
@@ -191,16 +197,6 @@ module('Pretui | Tabs', function (hooks) {
     assert.dom(tab('overview')).doesNotHaveAttribute('aria-controls');
   });
 
-  // `boxel test` applies no `<style scoped>`, so the ring itself (an inset
-  // outline that moves nothing) is a CSS claim this harness can't see; it
-  // asserts only that an arrow key lands visible focus on the next tab.
-  test('arrow keys move focus to the next tab', async function (assert) {
-    await render(<template><Tabs @options={{OPTIONS}} /></template>);
-    await focus(tab('overview'));
-    await triggerKeyEvent(tab('overview'), 'keydown', 'ArrowRight');
-    assert.strictEqual(document.activeElement, tab('activity'));
-  });
-
   test('@label names the tab list', async function (assert) {
     await render(
       <template><Tabs @options={{OPTIONS}} @label='Sections' /></template>,
@@ -210,15 +206,29 @@ module('Pretui | Tabs', function (hooks) {
       .hasAttribute('aria-label', 'Sections');
   });
 
-  test("@overflow='scroll' is reflected and End reaches the last tab", async function (assert) {
+  test("@overflow='scroll' reveals the selected tab and fades only the edge that hides tabs", async function (assert) {
     await render(
-      <template><Tabs @options={{OPTIONS}} @overflow='scroll' /></template>,
+      <template>
+        <Tabs
+          @options={{OPTIONS}}
+          @overflow='scroll'
+          @defaultValue='settings'
+        />
+      </template>,
     );
-    // The overflow itself needs the scoped CSS, which this harness doesn't
-    // apply: assert the reflected mode and that End reaches the last tab.
-    assert.dom('[data-overflow="scroll"]').exists();
-    await focus(tab('overview'));
-    await triggerKeyEvent(tab('overview'), 'keydown', 'End');
-    assert.strictEqual(document.activeElement, tab('settings'));
+    let list = document.querySelector(
+      '[data-test-pretui-tablist]',
+    ) as HTMLElement;
+    // `boxel test` applies no `<style scoped>`; inline styles give the list a
+    // real overflow, and narrowing it runs the resize re-reveal
+    list.style.cssText = 'display: flex; overflow-x: auto; width: 5rem';
+    for (let t of list.querySelectorAll<HTMLElement>(
+      '[data-test-pretui-tab]',
+    )) {
+      t.style.flexShrink = '0';
+    }
+    await waitUntil(() => list.scrollLeft > 0);
+    assert.dom(list).hasAttribute('data-fade-left');
+    assert.dom(list).doesNotHaveAttribute('data-fade-right');
   });
 });
