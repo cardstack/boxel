@@ -39,6 +39,7 @@ export default class LLMSelect extends Component<Signature> {
   <template>
     <PillMenu
       class='llm-select'
+      disabled={{@disabled}}
       @anchorY={{@anchorY}}
       @onExpand={{@onExpand}}
       @onCollapse={{@onCollapse}}

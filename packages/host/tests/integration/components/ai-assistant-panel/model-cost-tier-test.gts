@@ -272,6 +272,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('badges attach to model configurations via their modelId', async function (assert) {

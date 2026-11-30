@@ -644,7 +644,7 @@ export class RoomResource extends Resource<Args> {
           }
         | undefined;
 
-      let systemCard = this.matrixService.systemCard;
+      let systemCard = await this.matrixService.systemCardReady();
       if (systemCard?.modelConfigurations) {
         let modelConfig = systemCard.modelConfigurations.find(
           (c) => c.id === key,

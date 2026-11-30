@@ -218,6 +218,10 @@ const signInWaiter = buildWaiter('matrix-service:sign-in');
 // across that body, so a test that delivers an event and settles sees the
 // room with it. It ends in a `finally`, whether the drain succeeds or throws.
 const timelineDrainWaiter = buildWaiter('matrix-service:timeline-drain');
+// The boot doesn't wait for the AI system card. Code that acts on the card
+// waits through `systemCardReady`, and this waiter holds `settled()` until each
+// load of the card ends, so a test that settles sees the card too.
+const systemCardWaiter = buildWaiter('matrix-service:system-card');
 
 // Bound on the test-only `postLoginCompleted` transition record below. A boot
 // records one →true and a teardown one →false, so a handful of entries covers
@@ -344,8 +348,14 @@ export default class MatrixService extends Service {
   private roomsWaitingForSync: Map<string, Deferred<void>> = new Map();
   @tracked private _systemCard: SystemCard | undefined;
   @tracked private _systemCardLoadFailed = false;
-  // The latest system card load, for checks that must wait for it.
-  #systemCardLoading: Promise<void> | undefined;
+  // The system card loads in flight, for code that must wait for the card. A
+  // sign-out drops them: they can't set a card any more.
+  #systemCardLoads = new Set<Promise<void>>();
+  // The size of `#systemCardLoads`, tracked so the model picker can follow it.
+  @tracked private _systemCardLoadsInFlight = 0;
+  // Counts system card loads and sign-outs, so a load can tell it was
+  // superseded while it awaited.
+  #systemCardGeneration = 0;
   private _userChoiceId: string | undefined;
   private _systemCardInvalidationUnsub: (() => void) | undefined;
   // Sticky "the active SystemCard was deleted in-session" signal. Bridges the
@@ -1744,13 +1754,12 @@ export default class MatrixService extends Service {
         await this.initSlidingSync({ realms: userRealmURLs });
         if (isTesting()) console.warn('[start-phase] startClient');
         await this.client.startClient({ slidingSync: this.slidingSync });
+        // Only the AI assistant needs the system card, and its load is a
+        // chain of requests, so the boot doesn't wait for it. The assistant's
+        // model picker stays disabled until it arrives.
         if (isTesting())
-          console.warn('[start-phase] getAccountData(systemCard)');
-        let systemCardAccountData = (await this.client.getAccountDataFromServer(
-          APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
-        )) as { id?: string } | null;
-        if (isTesting()) console.warn('[start-phase] setSystemCard');
-        await this.setSystemCard(systemCardAccountData?.id);
+          console.warn('[start-phase] loadSystemCardInBackground');
+        this.loadSystemCardInBackground();
         if (noRealmsLoggedIn) {
           // In this case we want to authenticate to all accessible realms in a single request,
           // for performance reasons (otherwise we would make 2 auth requests for
@@ -2746,9 +2755,9 @@ export default class MatrixService extends Service {
   // the meantime. The used models come from the room's events, which exist
   // whether or not the room is rendered.
   async pickableModelIds(roomId: string | undefined): Promise<string[]> {
-    await this.#systemCardLoading?.catch(() => undefined);
+    let systemCard = await this.systemCardReady();
     let events = roomId ? (this.getRoomData(roomId)?.events ?? []) : [];
-    return pickableModelIds(this.systemCard, usedLLMsFromEvents(events));
+    return pickableModelIds(systemCard, usedLLMsFromEvents(events));
   }
 
   private setRoomData(roomId: string, roomData: Room) {
@@ -2785,9 +2794,10 @@ export default class MatrixService extends Service {
   // a `.md` skill file or a legacy `Skill` card; callers resolve them
   // kind-agnostically via `loadSkillSource`.
   async loadDefaultSkills(): Promise<string[]> {
+    let systemCard = await this.systemCardReady();
     let configuredIds = [
-      ...(this.systemCard?.defaultSkillCards ?? []),
-      ...(this.systemCard?.defaultSkillFiles ?? []),
+      ...(systemCard?.defaultSkillCards ?? []),
+      ...(systemCard?.defaultSkillFiles ?? []),
     ]
       .map((skill) => skill?.id)
       .filter((id): id is NonNullable<typeof id> => Boolean(id));
@@ -2857,6 +2867,9 @@ export default class MatrixService extends Service {
     this.roomsWaitingForSync.clear();
     this._systemCardInvalidationUnsub?.();
     this._systemCardInvalidationUnsub = undefined;
+    this.#systemCardGeneration++;
+    this.#systemCardLoads.clear();
+    this._systemCardLoadsInFlight = 0;
     this._userChoiceId = undefined;
     this._systemCardWasLost = false;
     this._systemCard = undefined;
@@ -3271,6 +3284,8 @@ export default class MatrixService extends Service {
       reasoningEffort?: string;
     },
   ) {
+    // The model's configuration comes from the system card.
+    await this.systemCardReady();
     let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides);
     await this.client.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
       model,
@@ -3776,12 +3791,78 @@ export default class MatrixService extends Service {
   }
 
   private async setSystemCard(userChoiceId: string | undefined) {
-    let loading = this.loadSystemCard(userChoiceId);
-    this.#systemCardLoading = loading;
-    await loading;
+    await this.trackSystemCardLoad(this.loadSystemCard(userChoiceId));
+  }
+
+  // The active system card, once every load in flight has finished. The boot
+  // doesn't wait for the card, so code that acts on it, rather than only
+  // showing it, reads it here.
+  async systemCardReady(): Promise<SystemCard | undefined> {
+    while (this.#systemCardLoads.size > 0) {
+      await Promise.allSettled([...this.#systemCardLoads]);
+    }
+    return this._systemCard;
+  }
+
+  // Whether a system card load is in flight. The model picker's choices come
+  // from the card, so it waits for this to clear.
+  get isSystemCardLoading(): boolean {
+    return this._systemCardLoadsInFlight > 0;
+  }
+
+  // Tracks a system card load until it ends, whether it succeeds or throws:
+  // `systemCardReady` and `isSystemCardLoading` wait for it, and so does
+  // `settled()`.
+  private trackSystemCardLoad(load: Promise<void>): Promise<void> {
+    let waiterToken = systemCardWaiter.beginAsync();
+    let tracked: Promise<void> = load.finally(() => {
+      this.#systemCardLoads.delete(tracked);
+      this._systemCardLoadsInFlight = this.#systemCardLoads.size;
+      systemCardWaiter.endAsync(waiterToken);
+    });
+    this.#systemCardLoads.add(tracked);
+    this._systemCardLoadsInFlight = this.#systemCardLoads.size;
+    return tracked;
+  }
+
+  // Reads the user's choice of system card from account data and loads it,
+  // without making the caller wait.
+  private loadSystemCardInBackground() {
+    let generation = this.#systemCardGeneration;
+    let loading = this.trackSystemCardLoad(
+      (async () => {
+        let userChoiceId: string | undefined;
+        try {
+          let accountData = (await this.client.getAccountDataFromServer(
+            APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
+          )) as { id?: string } | null;
+          userChoiceId = accountData?.id;
+        } catch (err) {
+          if (generation === this.#systemCardGeneration) {
+            console.error(
+              `Failed to read the user's system card choice, so the default is used`,
+              err,
+            );
+          }
+        }
+        // A sign-out, or a choice that arrived by sync, came while the account
+        // data was read.
+        if (generation !== this.#systemCardGeneration) {
+          return;
+        }
+        await this.loadSystemCard(userChoiceId);
+      })(),
+    );
+    loading.catch((err) =>
+      console.error('Failed to load the system card', err),
+    );
   }
 
   private async loadSystemCard(userChoiceId: string | undefined) {
+    // A newer load, or a sign-out, supersedes this one: it stops at its next
+    // step rather than setting a card the session no longer wants.
+    let generation = ++this.#systemCardGeneration;
+    let isSuperseded = () => generation !== this.#systemCardGeneration;
     this._userChoiceId = userChoiceId;
     let envDefaultId = ENV.defaultSystemCardId;
 
@@ -3794,6 +3875,9 @@ export default class MatrixService extends Service {
     let userChoiceFailed = false;
     if (userChoiceId) {
       let result = await this.store.get(userChoiceId);
+      if (isSuperseded()) {
+        return;
+      }
       if (isCardErrorJSONAPI(result)) {
         console.error(
           `Error loading user-chosen system card: ${stringifyErrorForLog(result)}`,
@@ -3813,6 +3897,9 @@ export default class MatrixService extends Service {
         loadedCard = this._systemCard;
       } else {
         let result = await this.store.get(envDefaultId);
+        if (isSuperseded()) {
+          return;
+        }
         if (isCardErrorJSONAPI(result)) {
           console.error(
             `Error loading env default system card: ${stringifyErrorForLog(result)}`,
