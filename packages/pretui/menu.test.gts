@@ -647,39 +647,43 @@ module('Pretui | menu | render', function (hooks) {
     assert.true(shows(panel, byLabel('Delete')), 'the focused row is in view');
   });
 
-  test('a menu that scales in as it opens is placed for the size it settles at', async function (assert) {
-    // The panel's stylesheet scales it in as it opens; this harness applies
-    // no component styles, so a scale-in is added here.
-    let scaleIn = document.createElement('style');
-    scaleIn.textContent =
-      '[data-menu-panel] { width: 10rem; transition: transform 40ms; } ' +
-      '@starting-style { [data-menu-panel] { transform: scale(0.5); } }';
-    document.head.append(scaleIn);
-    try {
-      let state = new MenuState();
-      await render(
-        <template>
-          {{! template-lint-disable no-inline-styles }}
-          <div style='padding-inline-start: 40rem'>
-            <Menu @items={{state.items}} @align='end'>
-              <:trigger as |_open toggle|>
-                <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
-              </:trigger>
-            </Menu>
-          </div>
-        </template>,
-      );
-      await click('[data-test-trigger]');
-      let panel = panels()[0];
-      let opened = panel.style.left;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      // A resize measures the panel again, now that it has settled.
-      window.dispatchEvent(new Event('resize'));
-      assert.strictEqual(panel.style.left, opened, 'measuring it again leaves it where it opened');
-    } finally {
-      scaleIn.remove();
-    }
-  });
+  for (let property of ['transform', 'scale']) {
+    test(`a menu that scales in through its ${property} property is placed for the size it settles at`, async function (assert) {
+      // A panel's stylesheet may scale it in through either property as it
+      // opens; this harness applies no component styles, so a scale-in is
+      // added here.
+      let value = property === 'transform' ? 'scale(0.5)' : '0.5';
+      let scaleIn = document.createElement('style');
+      scaleIn.textContent =
+        `[data-menu-panel] { width: 10rem; transition: ${property} 40ms; } ` +
+        `@starting-style { [data-menu-panel] { ${property}: ${value}; } }`;
+      document.head.append(scaleIn);
+      try {
+        let state = new MenuState();
+        await render(
+          <template>
+            {{! template-lint-disable no-inline-styles }}
+            <div style='padding-inline-start: 40rem'>
+              <Menu @items={{state.items}} @align='end'>
+                <:trigger as |_open toggle|>
+                  <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+                </:trigger>
+              </Menu>
+            </div>
+          </template>,
+        );
+        await click('[data-test-trigger]');
+        let panel = panels()[0];
+        let opened = panel.style.left;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        // A resize measures the panel again, now that it has settled.
+        window.dispatchEvent(new Event('resize'));
+        assert.strictEqual(panel.style.left, opened, 'measuring it again leaves it where it opened');
+      } finally {
+        scaleIn.remove();
+      }
+    });
+  }
 
   test('a scaled menu scrolls its list far enough to show the focused row', async function (assert) {
     // A panel scales in as it opens, so its rows measure smaller than the

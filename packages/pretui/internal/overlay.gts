@@ -260,17 +260,33 @@ export const anchorTo = modifier(
 // The panel's box at the scale it settles at. A panel measured mid-way
 // through an opening transition reads smaller than it will be, and stays
 // placed for that size until something measures it again, so its own
-// current scale is divided out. An ancestor's transform stays in.
+// current scale is divided out: its `transform` and its individual `scale`
+// property, which `transform` doesn't include. An ancestor's transform
+// stays in.
 function settledSize(el: HTMLElement, settledScale: number) {
   let r = el.getBoundingClientRect();
-  let transform = getComputedStyle(el).transform;
-  let m = transform === 'none' ? undefined : new DOMMatrixReadOnly(transform);
-  let sx = m ? Math.hypot(m.a, m.b) : 1;
-  let sy = m ? Math.hypot(m.c, m.d) : 1;
+  let style = getComputedStyle(el);
+  let m =
+    style.transform === 'none'
+      ? undefined
+      : new DOMMatrixReadOnly(style.transform);
+  let [scaleX, scaleY] = individualScale(style.scale);
+  let sx = (m ? Math.hypot(m.a, m.b) : 1) * scaleX;
+  let sy = (m ? Math.hypot(m.c, m.d) : 1) * scaleY;
   return {
     width: sx ? (r.width / sx) * settledScale : r.width,
     height: sy ? (r.height / sy) * settledScale : r.height,
   };
+}
+
+// The computed `scale` property is `none`, or one to three numbers. One
+// number scales both axes. A mirroring scale doesn't change the box's size.
+function individualScale(value: string): [number, number] {
+  if (!value || value === 'none') {
+    return [1, 1];
+  }
+  let [x, y = x] = value.split(/\s+/).map(parseFloat);
+  return [Math.abs(x), Math.abs(y)];
 }
 
 // Provided by a surface whose rules a wormholed popup would break: a modal

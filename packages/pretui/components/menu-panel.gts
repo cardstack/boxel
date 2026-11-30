@@ -18,8 +18,8 @@ export interface MenuPanelSignature {
     distance: number;
     /** key of the row holding the composite's single tab stop */
     rovingKey?: string;
-    /** true only while the keyboard is driving — a row takes REAL focus on
-     * the render where it became the tab stop, never on a pointer path */
+    /** true while the keyboard or a hover is driving — the tab-stop row takes
+     * REAL focus, and `focusWhen` runs again on each redraw while it's set */
     navigating: boolean;
     /** keys of rows whose submenu is open, for `aria-expanded` */
     openKeys: string[];
