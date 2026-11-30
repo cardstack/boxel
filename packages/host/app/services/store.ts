@@ -1879,7 +1879,6 @@ export default class StoreService extends Service implements StoreInterface {
             useAbsoluteURL: true,
             omitQueryFields: true,
           });
-          this.#leaveDerivedFieldsOut(doc);
           let named = target.fields.size > 0 ? target.fields : undefined;
           updateOperations.push({
             op: 'update' as const,
@@ -6346,7 +6345,6 @@ export default class StoreService extends Service implements StoreInterface {
         withLocalResourcesIncluded: true,
         omitQueryFields: true,
       });
-      this.#leaveDerivedFieldsOut(doc);
       let pendingCreates = (doc.included ?? []).flatMap((resource) => {
         let pending =
           !resource.id && 'lid' in resource && resource.lid
@@ -6364,25 +6362,6 @@ export default class StoreService extends Service implements StoreInterface {
         };
       }
       await Promise.all(pendingCreates);
-    }
-  }
-
-  // A derived field is the realm's to write, so a save does not send it. One
-  // declared with `rollupVia` is already left out, as a computed
-  // is. This leaves out one declared the older way, on the class, which the
-  // tab knows only by the `derived` annotation its last read brought. What
-  // the instance holds for one is what that read brought, which a save would
-  // otherwise put into the card's source: a value the rule has since moved
-  // on from, and a changed field the realm cannot put in the index row at
-  // the write, which makes the writer's next reads wait for the index pass.
-  // A PATCH keeps what the realm has for an attribute it does not name.
-  #leaveDerivedFieldsOut(doc: LooseSingleCardDocument) {
-    let attributes = doc.data.attributes;
-    if (!attributes || !doc.data.id) {
-      return;
-    }
-    for (let name of fieldsWith(doc.data.id, 'derived')) {
-      delete attributes[name];
     }
   }
 

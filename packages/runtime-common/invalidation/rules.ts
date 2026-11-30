@@ -18,7 +18,6 @@
 // and adds what only the server knows: which rules can use the index's fast
 // equality lookup.
 
-import { baseRRI } from '../constants.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import { trimExecutableExtension } from '../executable-extensions.ts';
 import { resolveRRIReference, rri } from '../realm-identifiers.ts';
@@ -129,7 +128,6 @@ const MESSAGES: Record<RuleRefusal, string> = {
     'a field with lag "with-reader" is refreshed for its reader, and no derived field reads this one',
   'rule-cycle':
     'the derived field reads its own value through other derived fields',
-  'log-not-linked': 'the derived field reads a log the card does not link to',
   'other-realm-unreadable': 'the queried type is in another realm',
   'undisclosed-aggregate':
     'the queried type is restricted and the derived field does not say it discloses it',
@@ -189,11 +187,6 @@ export function resolveRuleType(
   }
 }
 
-const LOG_MODULES = new Set<string>([
-  baseRRI('log-file-def'),
-  baseRRI('jsonl-file-def'),
-]);
-
 function refOf(
   field: FieldDefinition,
 ): { module: string; name: string } | undefined {
@@ -236,9 +229,7 @@ function plainField(field: FieldDefinition, evaluated: boolean): FieldSpec {
   }
   let ref = refOf(field);
   if (ref && (field.type === 'linksTo' || field.type === 'linksToMany')) {
-    return LOG_MODULES.has(ref.module)
-      ? { kind: 'stored', log: true }
-      : { kind: 'stored', link: ruleTypeKey(ref) };
+    return { kind: 'stored', link: ruleTypeKey(ref) };
   }
   return { kind: 'stored' };
 }

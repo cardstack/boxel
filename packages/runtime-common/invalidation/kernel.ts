@@ -1,6 +1,6 @@
-// Copied unchanged from the Lattice v2 kernel (christse/lattice, branch spec-v2,
-// commit d750eb8bd0). Edit it there, where its fuzzer and scenarios run, and
-// copy it again. The server lifts the pure functions; it does not run Kernel.
+// Copied from the Lattice v2 kernel (christse/lattice, branch spec-v2, commit
+// d750eb8bd0), less its rules over logs. Edit it there, where its fuzzer and
+// scenarios run, and copy it again. The server lifts the pure functions; it does not run Kernel.
 
 // Lattice v2: the server spec ("Lattice in the realm server") as an executable
 // kernel. A query-filled field is declared as data, `{ query, transform, lag }`.
@@ -44,8 +44,6 @@ export type Filter =
 export interface RuleQuery {
   /** A card type. Its realm is the type's own. */
   type?: string;
-  /** A log linked from the owner: `{ log: '$this.<linkField>' }`. */
-  from?: { log: string };
   filter?: Filter;
   select?: string[];
   /** Order the matching rows by one field of the queried type, ties by url. */
@@ -74,8 +72,6 @@ export interface FieldSpec {
   kind: 'stored' | 'bxl' | 'js' | 'rule';
   /** For a link field: the linked type. */
   link?: string;
-  /** A link to a log file. */
-  log?: boolean;
   /** A computed: its function and the paths it reads (`field` or `link.field`). */
   compute?: (self: Doc, ctx: Ctx) => Json;
   deps?: string[];
@@ -143,7 +139,6 @@ export const FAULTS = [
   'failureBlocksOthers',
   'mergeIgnoresFacts',
   'refreshCountsAsConflict',
-  'appendNotMatched',
   'crossRealmNotMatched',
   'noticeCarriesValue',
   'refreshRewritesFile',
@@ -174,7 +169,6 @@ export type Refusal =
   | 'select-required'
   | 'downstream-unread'
   | 'rule-cycle'
-  | 'log-not-linked'
   | 'other-realm-unreadable'
   | 'undisclosed-aggregate'
   | 'unknown-type'
@@ -187,10 +181,9 @@ export interface LoweredRule {
   ownerType: string;
   ownerRealm: string;
   field: string;
-  source: 'cards' | 'log';
+  source: 'cards';
   queriedType?: string;
   queriedRealm?: string;
-  logField?: string;
   filter?: Filter;
   select: string[];
   sort?: { by: string; direction: 'asc' | 'desc' };
@@ -353,7 +346,7 @@ export function lowerRule(
     limit: q.limit,
     transform: decl.transform,
     ownerPaths: [...new Set(paths.owner)],
-    joinKeys: q.from ? [] : joinKeysOf(q.filter),
+    joinKeys: joinKeysOf(q.filter),
     ownerReads:
       decl.transform !== undefined && o.ownerReads
         ? o.ownerReads(decl.transform)
@@ -364,16 +357,6 @@ export function lowerRule(
     level: 1,
     reads: [] as string[],
   };
-  if (q.from) {
-    const logField = isThis(q.from.log) ? q.from.log.slice(THIS.length) : '';
-    if (!owner.fields[logField]?.log) return { refused: 'log-not-linked' };
-    const lag = parseLag(decl.lag, { kind: 'period', ms: 1000 });
-    if (!lag) return { refused: 'bad-lag' };
-    return finish(
-      { ...base, source: 'log', logField, lag, ownerPaths: [logField] },
-      decl,
-    );
-  }
   const queried = q.type ? schema[q.type] : undefined;
   if (!queried) return { refused: 'unknown-type' };
   if (
@@ -684,7 +667,7 @@ export interface Fact {
   url: string;
   realm: string;
   type: string;
-  kind: 'write' | 'delete' | 'append' | 'refresh' | 'computed' | 'index';
+  kind: 'write' | 'delete' | 'refresh' | 'computed' | 'index';
   changed: string[];
   old?: Doc;
   new?: Doc;
@@ -710,7 +693,6 @@ export class Kernel {
   refused = new Map<string, Refusal>();
   files = new Map<string, Card>();
   fileVersions = new Map<string, number>();
-  logs = new Map<string, Doc[]>();
   rows = new Map<string, Row>();
   watches = new Map<string, Watch>();
   facts: Fact[] = [];
@@ -787,28 +769,6 @@ export class Kernel {
     this.facts.push(fact);
     this.#match(fact);
     this.#notify([row], generation);
-  }
-
-  append(logUrl: string, line: Doc) {
-    const lines = this.logs.get(logUrl) ?? [];
-    lines.push(clone(line));
-    this.logs.set(logUrl, lines);
-    const generation = ++this.generation;
-    this.facts.push({
-      generation,
-      url: logUrl,
-      realm: '',
-      type: '',
-      kind: 'append',
-      changed: [],
-    });
-    if (this.#f.appendNotMatched) return generation;
-    for (const w of this.watches.values()) {
-      const r = this.rules.get(w.rule);
-      if (r?.source === 'log' && w.key === canon(logUrl))
-        this.#mark(w, 'append');
-    }
-    return generation;
   }
 
   /**
@@ -948,9 +908,8 @@ export class Kernel {
     return generation;
   }
 
-  /** An owner's key for a rule: the linked log, or its value for each part of the join key. */
+  /** An owner's key for a rule: its value for each part of the join key. */
   #keyOf(r: LoweredRule, doc: Doc | undefined): string | null {
-    if (r.source === 'log') return canon(get(doc, r.logField!) ?? null);
     if (!r.joinKeys.length) return null;
     return r.joinKeys
       .map((k) => canon(get(doc, k.ownerPath) ?? null))
@@ -1233,22 +1192,15 @@ export class Kernel {
     const ctx = this.#ctx(used);
     if (r.ownerPaths.some((p) => get(owner, p) == null))
       return { value: this.#f.emptyReadsZero ? 0 : null, usedToday: false };
-    let rows: Doc[];
-    if (r.source === 'log') {
-      rows = (this.logs.get(get(owner, r.logField!)) ?? []).filter((l) =>
-        matchesFilter(r.filter, l, owner, this.day),
-      );
-    } else {
-      rows = [...this.rows.values()]
-        .filter(
-          (x) =>
-            x.type === r.queriedType &&
-            x.realm === r.queriedRealm &&
-            matchesFilter(r.filter, x.doc, owner, this.day),
-        )
-        .sort((a, b) => (a.url < b.url ? -1 : 1))
-        .map((x) => ({ url: x.url, ...x.doc }));
-    }
+    let rows: Doc[] = [...this.rows.values()]
+      .filter(
+        (x) =>
+          x.type === r.queriedType &&
+          x.realm === r.queriedRealm &&
+          matchesFilter(r.filter, x.doc, owner, this.day),
+      )
+      .sort((a, b) => (a.url < b.url ? -1 : 1))
+      .map((x) => ({ url: x.url, ...x.doc }));
     rows = pageOf(rows, r.sort, this.#f.limitNotApplied ? undefined : r.limit);
     const threshold =
       r.limit !== undefined && r.sort
