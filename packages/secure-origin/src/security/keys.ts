@@ -217,6 +217,10 @@ export interface KeyShare {
   // In a realm's listing: the operations the share is approved for there,
   // one per approval.
   operations?: { operation: string }[];
+  // In a realm's listing: whether the service refused the key an active
+  // share holds, which a realm administrator replaces as for a suspended
+  // share.
+  keyRefused?: boolean;
 }
 
 type Config = ReturnType<typeof import('./session.js').readConfig>;

@@ -1,10 +1,13 @@
-// The `swap-key` page: one of the user's own keys put into a realm's suspended
-// share, which then resumes under the same label with the user as its owner,
-// so the cards using it keep working unchanged. Only a key the user already
-// has goes in: adding one is a change of its own, made on the key page. A
-// share a realm administrator suspended can instead be resumed as it is, with
-// its own key. Only a direct writer of the realm may swap a key in or resume
-// the share; anyone else is told an administrator needs to set it up.
+// The `swap-key` page: one of the user's own keys put into a realm's share
+// that stopped working, which then serves again under the same label with the
+// user as its owner, so the cards using it keep working unchanged. A share
+// stops working when it is suspended, or when the service refuses the key it
+// holds (`keyRefused`), which leaves it active. A working share takes no other
+// key. Only a key the user already has goes in: adding one is a change of its
+// own, made on the key page. A share a realm administrator suspended can
+// instead be resumed as it is, with its own key. Only a direct writer of the
+// realm may swap a key in or resume the share; anyone else is told an
+// administrator needs to set it up.
 //
 // Opened by `boxel keys swap` (`#cli_port=…&cli_state=…`), for a swap that
 // grants the key a destination it has none for, the page tells the CLI's
@@ -87,7 +90,8 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
         <:intro><strong>{{this.active.share.label}}</strong>
           in
           <strong>{{this.active.context.realm.name}}</strong>
-          isn’t suspended, so there is nothing to replace.</:intro>
+          isn’t suspended, and the service accepts the shared key, so there is
+          nothing to replace.</:intro>
       </EditPage>
     {{else if this.done}}
       <DonePage @heading='Key shared' @onClose={{@api.close}}>
@@ -147,8 +151,10 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
                   <div class='share-label' data-test-swap-share-label>
                     {{this.choosing.share.label}}
                   </div>
-                  <div class='share-state'>Suspended.
-                    {{this.suspendedBecause}}</div>
+                  <div
+                    class='share-state'
+                    data-test-swap-share-state
+                  >{{this.shareState}}</div>
                 </div>
               </Field>
               <KeyPicker
@@ -341,9 +347,19 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
     return this.form.saving || this.form.resuming;
   }
 
-  private get suspendedBecause() {
-    let reason = this.choosing?.share.suspensionReason;
-    return (reason && SUSPENDED_BECAUSE[reason]) ?? '';
+  // Why the share stopped working: a suspension, with its reason, or the
+  // service refusing the key of a share nobody suspended.
+  private get shareState() {
+    let share = this.choosing?.share;
+    if (!share) {
+      return '';
+    }
+    if (share.state === 'active') {
+      return 'Active, but the service refused the shared key.';
+    }
+    let reason = share.suspensionReason;
+    let because = (reason && SUSPENDED_BECAUSE[reason]) ?? '';
+    return because ? `Suspended. ${because}` : 'Suspended.';
   }
 
   private load = async () => {
@@ -372,12 +388,16 @@ class SwapKey extends Component<{ Args: { api: KeysWindowAPI } }> {
           'This shared key isn’t in that workspace. It may have been removed.',
         );
       }
-      if (share.state === 'active') {
+      if (share.state === 'active' && !share.keyRefused) {
         this.page.state = { name: 'active', context, share };
         this.args.api.visit.loaded();
         return;
       }
-      let keys = await listKeys(config);
+      // The key the service refused is not offered again: swapping it back
+      // in would leave the share refused.
+      let keys = (await listKeys(config)).filter(
+        (k) => !(share.keyRefused && k.id === share.keyId),
+      );
       this.form.keys = keys;
       let offered = keys.find((k) => k.id === this.opened.key)?.id;
       this.form.selected =
