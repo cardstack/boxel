@@ -105,8 +105,9 @@ module.exports = function (environment) {
   let defaults = environmentDefaults();
   let skipCatalog = process.env.SKIP_CATALOG === 'true';
   // BOXEL_SINGLE_REALM_SERVER=true builds a host for a test stack that runs
-  // its own realm server but shares a Matrix server with another stack (the
-  // Railway "lattice" stack signs staging users in against staging's Synapse).
+  // its own realm server but shares a Matrix server with another stack (for
+  // example, the Railway derived stack, which shares the Query V2 stack's
+  // Synapse).
   // A user's realm lists live in their Matrix account data
   // (`app.boxel.realm-servers` and the legacy `app.boxel.realms`), so both
   // stacks' hosts read the same lists. In this mode the host assembles the
@@ -114,7 +115,8 @@ module.exports = function (environment) {
   // every entry in both keys instead of asserting that each trusted server is
   // its own (which logs the user out), and never writes either key, so the
   // other stack's sessions are left as they were. Unset or false is the
-  // normal host. Only the lattice host image sets it (railway-host.Dockerfile).
+  // normal host. The Railway host image requires it to be set explicitly
+  // (deploy/railway/packages/host/railway-host.Dockerfile).
   let singleRealmServer = process.env.BOXEL_SINGLE_REALM_SERVER ?? 'false';
   if (!['true', 'false'].includes(singleRealmServer)) {
     throw new Error('BOXEL_SINGLE_REALM_SERVER must be true or false');
