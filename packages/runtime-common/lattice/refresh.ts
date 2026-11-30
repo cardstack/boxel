@@ -114,13 +114,21 @@ export interface RefreshHost {
     query: Query,
     definitions?: LevelDefinitions,
   ): Promise<{ cards: CardResource[]; total: number }>;
-  storeFilled(values: FilledValue[]): Promise<{
+  // `announce: false` leaves the commit's rows for `announceStored`.
+  storeFilled(
+    values: FilledValue[],
+    opts?: { announce?: boolean },
+  ): Promise<{
     stored: FilledValue[];
     result: PatchRowsResult;
     // What each owner's own expressions gave, for those that read a field
     // stored here and were evaluated again in the same commit.
     expressions?: Map<string, Record<string, unknown>>;
   }>;
+  // Tells the realm's subscribers which owners' rows the commits of one
+  // refresh changed, in one event. Without it each commit is announced as it
+  // lands.
+  announceStored?(results: PatchRowsResult[]): void;
   transforms(): RuleTransformRunner | undefined;
   // Tells the realm's subscribers that these owners have fields newly due
   // that are not refreshed at once, so a card open in a browser can say so
@@ -1346,6 +1354,43 @@ export class Refresher {
     // Rules that run only for the watches never computed.
     first = new Set<string>(),
   ): Promise<void> {
+    // The commits of every level are announced together once the refresh is
+    // over, as one event naming every owner any level moved: a tab reads each
+    // of them once, at its final value, rather than once a level. The fields
+    // that settled unchanged are still announced in their level (see
+    // `quiet`), since nothing else tells a tab showing them as due to stop.
+    let commits: PatchRowsResult[] = [];
+    let announceStored = this.#host.announceStored;
+    try {
+      await this.#roundsStoring(
+        rules,
+        active,
+        options,
+        first,
+        announceStored ? commits : undefined,
+      );
+    } finally {
+      if (announceStored && commits.length > 0) {
+        try {
+          announceStored.call(this.#host, commits);
+        } catch (error) {
+          this.#host.logError(
+            `Lattice could not announce the fields it refreshed in ${this.#host.realmURL}`,
+            error,
+          );
+        }
+      }
+    }
+  }
+
+  async #roundsStoring(
+    rules: Rules,
+    active: Set<string>,
+    options: DrainOptions,
+    first: Set<string>,
+    // Given, each level's commit is added here rather than announced.
+    commits: PatchRowsResult[] | undefined,
+  ): Promise<void> {
     let { run, realmURL } = this.#host;
     let ruleIds = [...active, ...first];
     let done = new Set<string>();
@@ -1585,8 +1630,13 @@ export class Refresher {
 
       let facts: ChangeFact[] = [];
       if (values.length > 0) {
-        let { stored, expressions, result } =
-          await this.#host.storeFilled(values);
+        let { stored, expressions, result } = await this.#host.storeFilled(
+          values,
+          commits ? { announce: false } : undefined,
+        );
+        if (commits && result.committed) {
+          commits.push(result);
+        }
         if (tracing) {
           trace('stored', {
             who: this.traceName,

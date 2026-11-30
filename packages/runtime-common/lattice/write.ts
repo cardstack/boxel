@@ -491,7 +491,8 @@ export class Lattice {
       rules: () => rules.call(this.#host),
       search: (query, definitions) =>
         search.call(this.#host, query, definitions),
-      storeFilled: (values) => this.storeFilled(values),
+      storeFilled: (values, opts) => this.storeFilled(values, opts),
+      announceStored: (results) => this.#announce(oneCommit(results)),
       transforms: () => this.transforms ?? ruleTransforms()?.run,
       announceDue: (ownerUrls) => this.#announceDue(run, ownerUrls),
       retire: (ruleIds) => this.#retire(run, ruleIds),
@@ -1535,7 +1536,13 @@ export class Lattice {
   // field is dropped. The owners are left out of the commit's visited URLs:
   // a pass in flight has nothing to re-read, and carries the values forward
   // from where they are kept when it promotes the owner's row.
-  async storeFilled(values: FilledValue[]): Promise<{
+  //
+  // `announce: false` leaves announcing the commit's rows to the caller, as a
+  // refresh does for all its levels at once.
+  async storeFilled(
+    values: FilledValue[],
+    opts: { announce?: boolean } = {},
+  ): Promise<{
     stored: FilledValue[];
     result: PatchRowsResult;
     expressions: Map<string, Record<string, unknown>>;
@@ -1582,7 +1589,9 @@ export class Lattice {
         broadcastMs: since(broadcasting),
       });
       // One event for every owner this commit filled.
-      this.#announce(result);
+      if (opts.announce !== false) {
+        this.#announce(result);
+      }
       let changed = result.rows
         .filter((row) => row.outcome === 'patched')
         .map((row) => row.url);
@@ -2032,4 +2041,33 @@ function withoutKeys(doc: Doc, keys: string[]): Doc {
     delete rest[key];
   }
   return rest;
+}
+
+// The commits of one refresh as the one commit they are announced as: every
+// row any of them changed, each once, where it first appeared, with the
+// latest outcome that changed it, at the latest generation, which is the one
+// a tab reading the rows now finds.
+function oneCommit(results: PatchRowsResult[]): PatchRowsResult {
+  let changes = (row: PatchRowsResult['rows'][number]) =>
+    row.outcome === 'patched' ||
+    row.outcome === 'created' ||
+    row.outcome === 'removed';
+  let rows = new Map<string, PatchRowsResult['rows'][number]>();
+  for (let result of results) {
+    for (let row of result.rows) {
+      let seen = rows.get(row.url);
+      if (!seen || changes(row) || !changes(seen)) {
+        rows.set(row.url, row);
+      }
+    }
+  }
+  return {
+    generation: Math.max(...results.map((result) => result.generation)),
+    committed: results.some((result) => result.committed),
+    rows: [...rows.values()],
+    commitLockWaitMs: results.reduce(
+      (total, result) => total + result.commitLockWaitMs,
+      0,
+    ),
+  };
 }

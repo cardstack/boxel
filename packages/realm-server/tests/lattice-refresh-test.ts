@@ -1545,11 +1545,23 @@ module(`${basename(import.meta.filename)} with Lattice on`, function (hooks) {
           call.result.committed &&
           call.result.rows.some((row) => row.outcome === 'patched'),
       );
-    assert.strictEqual(sent.length, committed.length, 'one event a commit');
+    // The write's own commit is announced as it lands; the refresh's commits,
+    // one a level, are announced together once the refresh is over, under
+    // the last one's generation.
+    let [writeCommit, ...refreshCommits] = committed;
+    assert.true(refreshCommits.length > 0, 'the refresh committed');
+    assert.strictEqual(
+      sent.length,
+      2,
+      'one event for the write, one for the refresh',
+    );
     assert.deepEqual(
       sent.map((event) => event.generation),
-      committed.map((call) => call.result.generation),
-      'each under its commit generation',
+      [
+        writeCommit.result.generation,
+        Math.max(...refreshCommits.map((call) => call.result.generation)),
+      ],
+      "each under its last commit's generation",
     );
 
     let own = sent.filter((event) =>
