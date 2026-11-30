@@ -10,7 +10,11 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
-import { clampSerializedError, type SerializedError } from './error.ts';
+import {
+  clampSerializedError,
+  RENDER_TIMEOUT_TITLE,
+  type SerializedError,
+} from './error.ts';
 import { DEFINITION_RETRY_AFTER_SECONDS } from './definition-not-ready.ts';
 import { readRealmLoaderEpoch } from './loader-epoch.ts';
 import { logger } from './log.ts';
@@ -329,15 +333,16 @@ export function isTransientModuleError(error: ErrorEntry | undefined): boolean {
 }
 
 // A module error that records the prerender failing to finish, however many
-// times in a row: a render timeout, or a 502/503/504 from the prerender path.
-// It is read from the stored title and status because neither failure stamps
-// a marker on a module row. A module whose own load answers one of those
-// statuses is read the same way, and the limit keeps that to a few quick
-// re-renders.
+// times in a row: a render timeout (its `renderTimeout` marker, or the title a
+// row stored before the marker existed), or a 502/503/504 from the prerender
+// path. Those statuses are read bare because nothing stamps a marker for them
+// on a module row. A module whose own load answers one of them is read the
+// same way, and the limit keeps that to a few quick re-renders.
 function isTransientModuleFailure(error: ErrorEntry | undefined): boolean {
   let status = Number(error?.error?.status);
   return (
-    error?.error?.title === 'Render timeout' ||
+    error?.error?.renderTimeout === true ||
+    error?.error?.title === RENDER_TIMEOUT_TITLE ||
     status === 502 ||
     status === 503 ||
     status === 504
