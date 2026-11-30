@@ -6,10 +6,15 @@
 //   2. registers the realm server's and each realm's Matrix user on the shared
 //      Synapse, idempotently, under this stack's own usernames;
 //   3. runs the migrations (realm only);
-//   4. QV2_HOLD=true: stops here, without serving.
+//   4. grants each shared realm its owner and public read (realm only): the
+//      migrations seed these rows only for staging's, production's and
+//      localhost's URLs, so without this every shared realm but base has no
+//      rows at all and answers 401 to every caller;
+//   5. QV2_HOLD=true: stops here, without serving.
 // Usage: node railway-prestart.mjs <role>   (role: realm | worker)
 import { createHash, createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import pg from 'pg';
 
 const role = process.argv[2];
 const hold = () => {
@@ -59,7 +64,7 @@ function checkSettings() {
       `Refusing PGDATABASE=${process.env.PGDATABASE}: that name belongs to another stack`,
     );
   if (process.env.PGUSER === 'postgres')
-    throw new Error('Refusing PGUSER=postgres: use the stack\'s own role');
+    throw new Error("Refusing PGUSER=postgres: use the stack's own role");
   if (process.env.PGHOST === QV2_PGHOST)
     throw new Error(
       `Refusing PGHOST=${QV2_PGHOST}: the derived stack has its own Postgres`,
@@ -150,6 +155,56 @@ async function bootstrapMatrix(REALM_USERS) {
   console.log('[railway-prestart] Matrix realm users ready');
 }
 
+// The URL each shared realm's permission rows are keyed by: base keeps its
+// canonical URL (the realm server maps it to <origin>/base/), the others
+// are mounted at their public URL. Must match start-railway-staging-body.sh.
+function sharedRealmURL(stem) {
+  if (stem === 'base') return 'https://cardstack.com/base/';
+  return new URL(`/${stem}/`, process.env.LATTICE_REALM_SERVER_ORIGIN).href;
+}
+
+// The same grants lattice-infra's bootstrap-db.mjs gives the Query V2
+// stack's shared realms: the realm's own Matrix user owns it, and anyone
+// may read it. Owner rows the migrations seeded for another homeserver are
+// removed so the realm has one owner. Idempotent.
+async function grantSharedRealms() {
+  const suffix = process.env.REALM_MATRIX_USERNAME_SUFFIX;
+  const server = process.env.MATRIX_SERVER_NAME;
+  const client = new pg.Client();
+  await client.connect();
+  try {
+    await client.query('BEGIN');
+    for (const stem of REALM_STEMS) {
+      const url = sharedRealmURL(stem);
+      const owner = `@${stem}${suffix}_realm:${server}`;
+      await client.query(
+        'DELETE FROM realm_user_permissions WHERE realm_url=$1 AND realm_owner=true AND username<>$2',
+        [url, owner],
+      );
+      for (const [username, read, write, realmOwner] of [
+        [owner, true, true, true],
+        ['*', true, false, false],
+      ]) {
+        await client.query(
+          `INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+           VALUES ($1, $2, $3, $4, $5) ON CONFLICT (realm_url, username)
+           DO UPDATE SET read=EXCLUDED.read, write=EXCLUDED.write, realm_owner=EXCLUDED.realm_owner`,
+          [url, username, read, write, realmOwner],
+        );
+      }
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    await client.end();
+  }
+  console.log(
+    `[railway-prestart] shared realms readable: ${REALM_STEMS.map(sharedRealmURL).join(' ')}`,
+  );
+}
+
 if (role === 'realm') {
   let users = checkSettings();
   await bootstrapMatrix(users);
@@ -157,6 +212,7 @@ if (role === 'realm') {
     stdio: 'inherit',
   });
   console.log('[railway-prestart] migrations applied');
+  await grantSharedRealms();
   if (process.env.QV2_HOLD === 'true') hold();
   else process.exit(0);
 } else if (role === 'worker') {
