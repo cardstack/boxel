@@ -3410,6 +3410,81 @@ module('Acceptance | automation view', function (hooks) {
           );
         });
 
+        test('a waiting batch whose deadline has passed shows no time left and says the run continues shortly', async function (assert) {
+          listWaiting();
+          reports.set(
+            'digest',
+            report({
+              state: 'waiting',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
+              batches: [
+                {
+                  ...BATCH,
+                  submittedAt: '2020-01-01T08:30:20.000Z',
+                  deadline: '2020-01-01T09:30:20.000Z',
+                },
+              ],
+            }),
+          );
+          await openRun('digest', 'Waiting for batched AI');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch-outcome="waiting"]',
+            { timeout: 10000 },
+          );
+          assert
+            .dom('[data-test-automation-run-batch-left]')
+            .doesNotExist('a batch past its deadline has no time left to show');
+          assert.true(
+            batchText('digest').includes(
+              'The deadline has passed, so the run continues shortly.',
+            ),
+            'the batch says the run continues shortly, not at the deadline',
+          );
+        });
+
+        test('the open row of a run whose batch cost is pending reads the batch again on any job event for the automation', async function (assert) {
+          list([
+            run('other', { trigger: 'hourly' }),
+            run('digest', { step: 'commit', milestones: ENDED }),
+          ]);
+          let ended = (cost: object) =>
+            report({
+              milestones: ENDED,
+              batches: [
+                {
+                  ...BATCH,
+                  state: 'completed',
+                  finalizedAt: '2030-01-01T09:10:00.000Z',
+                  outcome: 'completed',
+                  cost,
+                },
+              ],
+            });
+          reports.set('digest', ended({ kind: 'pending' }));
+          await openRun('digest', 'Complete');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch-cost="pending"]',
+            { timeout: 10000 },
+          );
+
+          reports.set(
+            'digest',
+            ended({ kind: 'settled', credits: 12, estimated: false }),
+          );
+          // Boxel charges for the batch with no event of its own, so the event
+          // names another run of the automation, not the open run.
+          sendJobEvent('other', 'running');
+          await waitFor('[data-test-automation-run-batch-cost="settled"]', {
+            timeout: 10000,
+            timeoutMessage:
+              'the open run never read its batch again after another run’s event',
+          });
+          assert
+            .dom('[data-test-automation-run-batch-cost="settled"]')
+            .hasText('12 credits');
+        });
+
         test('a completed batch shows on the one run that sent the batch, with the credits Boxel charged and no link to another run', async function (assert) {
           list([run('digest', { step: 'commit', milestones: ENDED })]);
           reports.set(
