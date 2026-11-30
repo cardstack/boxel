@@ -593,11 +593,16 @@ async function attemptRun(
   await logRunPlatformLine(dbAdapter, runId, {
     kind: 'admission',
     level: 'info',
-    message: `Admitted the run as ${run.actsAs}, with ${operationsAdmitted.operations} declared ${operationsAdmitted.operations === 1 ? 'operation' : 'operations'} checked`,
+    message: `Admitted the run as ${run.actsAs}, with ${operationsAdmitted.operations} declared ${operationsAdmitted.operations === 1 ? 'operation' : 'operations'} checked${
+      declaration.declaration.realms.length > 0
+        ? `, reading ${declaration.declaration.realms.map(({ realm }) => realm).join(', ')} besides its own realm`
+        : ''
+    }`,
     data: {
       admitted: true,
       actsAs: run.actsAs,
       operations: operationsAdmitted.operations,
+      readRealms: declaration.declaration.realms.map(({ realm }) => realm),
     },
   });
   let recorded = await recordAutomationRunScript(dbAdapter, runId, attempt, {

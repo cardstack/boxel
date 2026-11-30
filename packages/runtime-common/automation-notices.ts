@@ -10,7 +10,8 @@
 //
 // 1. The row is paused for a reason a person has to act on (`repeated-failures`,
 //    `payer-lost-access`, `caps-raised`, `batched-ai-enabled`,
-//    `webhook-changed`, `webhook-owner-lost-access`, `invalid-declaration`). A
+//    `webhook-changed`, `webhook-owner-lost-access`, `realms-changed`,
+//    `realm-access-lost`, `invalid-declaration`). A
 //    pause a direct writer asked for, or the realm's archiving, raises none:
 //    the person who did it already knows.
 // 2. The row waits for key approval. When the automation's latest run of its
@@ -75,6 +76,8 @@ export const NOTICE_PAUSE_REASONS = [
   'batched-ai-enabled',
   'webhook-changed',
   'webhook-owner-lost-access',
+  'realms-changed',
+  'realm-access-lost',
   'invalid-declaration',
 ] as const satisfies readonly AutomationPauseReason[];
 
@@ -232,8 +235,12 @@ async function noticeFor(
       // Set when the payer lost direct write, or the payer's sessions were
       // revoked, or the account can't sign in: whoever still writes the realm
       // directly, the payer included, can resume it and pay.
+      // Set too when the payer no longer administers a realm the runs read:
+      // a direct writer who administers each of those realms can resume it
+      // and pay, or remove the realm from the card first.
       case 'payer-lost-access':
       case 'webhook-owner-lost-access':
+      case 'realm-access-lost':
         return paused(reason, 'direct-writers', true);
       default:
         return paused(reason, 'payer', forPayer);

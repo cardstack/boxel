@@ -570,7 +570,10 @@ async function answerChange(
   meta?: Record<string, unknown>,
 ) {
   if (!change.ok) {
-    if (change.reason === 'unusable-webhook') {
+    if (
+      change.reason === 'unusable-webhook' ||
+      change.reason === 'unadministered-realm'
+    ) {
       throw new AutomationRouteError(
         422,
         change.problems.map(({ message }) => message).join('; '),
