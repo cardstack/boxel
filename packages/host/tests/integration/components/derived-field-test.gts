@@ -16,6 +16,7 @@ import {
   updateFromSerialized,
 } from '@cardstack/base/card-api';
 import NumberField from '@cardstack/base/number';
+import { bxl } from '@cardstack/base/operations';
 import StringField from '@cardstack/base/string';
 import { expression, fx, jq, prepareBxl } from '@cardstack/bxl';
 import { getService } from '@universal-ember/test-support';
@@ -91,23 +92,31 @@ module('Integration | derived fields', function (hooks) {
         },
       });
       @field openCount = contains(NumberField, {
-        computeVia: {
+        rollupVia: {
           query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
           lag: '5s',
         },
       });
       @field later = contains(NumberField, {
-        computeVia: {
+        rollupVia: {
           query: { type: () => Task, select: ['points'] },
-          transform: 'map(.points) | add',
+          transform: bxl`map(.points) | add`,
           lag: 'on-read',
         },
       });
       @field labels = containsMany(StringField, {
-        computeVia: { query: { type: 'Task' } },
+        rollupVia: { query: { type: 'Task' } },
       });
     }
-    // The spelling a `computeVia` object replaced, still read.
+    // A field that gives its query to `computeVia`, the spelling `rollupVia`
+    // replaced.
+    class Misdeclared extends CardDef {
+      @field listId = contains(StringField);
+      @field openCount = contains(NumberField, {
+        computeVia: { query: { type: 'Task' }, lag: 0 },
+      } as any);
+    }
+    // The class-level spelling `rollupVia` replaced, still read.
     class Older extends CardDef {
       static latticeRules = {
         count: { query: { type: 'Task' } },
@@ -116,7 +125,7 @@ module('Integration | derived fields', function (hooks) {
       };
       @field count = contains(NumberField);
       @field own = contains(NumberField, {
-        computeVia: { query: { type: 'Task' }, lag: 0 },
+        rollupVia: { query: { type: 'Task' }, lag: 0 },
       });
       @field shout = contains(StringField, {
         computeVia: function (this: Older) {
@@ -128,9 +137,11 @@ module('Integration | derived fields', function (hooks) {
     await setupIntegrationTestRealm({
       skipBootIndex: true,
       mockMatrixUtils,
-      contents: { 'test-cards.gts': { Task, Plain, TodoList, Older } },
+      contents: {
+        'test-cards.gts': { Task, Plain, TodoList, Older, Misdeclared },
+      },
     });
-    return { Task, Plain, TodoList, Older };
+    return { Task, Plain, TodoList, Older, Misdeclared };
   }
 
   test('a card with no derived field has the definition it had before', async function (assert) {
@@ -169,24 +180,28 @@ module('Integration | derived fields', function (hooks) {
     let { TodoList } = await cards();
     let defs = fieldDefs(TodoList as unknown as typeof CardDef);
     assert.true(defs.openCount.isComputed, 'skipped wherever a computed is');
-    let task = defs.openCount.computeVia.query.type;
+    let task = defs.openCount.rollupVia.query.type;
     assert.strictEqual(task.name, 'Task', 'the class is named by its ref');
     assert.true(task.module.includes('test-cards'), task.module);
-    assert.deepEqual(defs.openCount.computeVia, {
+    assert.deepEqual(defs.openCount.rollupVia, {
       query: { type: task, filter: { eq: { listId: '$this.listId' } } },
       lag: '5s',
     });
     assert.deepEqual(
-      defs.later.computeVia,
+      defs.later.rollupVia,
       {
         query: { type: task, select: ['points'] },
-        transform: 'map(.points) | add',
+        transform: { $bxl: 'map(.points) | add' },
         lag: 'on-read',
       },
       'a function answering the class is called',
     );
-    assert.deepEqual(defs.labels.computeVia, { query: { type: 'Task' } });
+    assert.deepEqual(defs.labels.rollupVia, { query: { type: 'Task' } });
     assert.strictEqual(defs.labels.type, 'containsMany');
+    assert.false(
+      'computeVia' in defs.openCount,
+      'the declaration is not recorded under computeVia',
+    );
     assert.true(defs.shout.isComputed);
     assert.false('computeVia' in defs.shout, 'a function is not recorded');
     assert.false('computeVia' in defs.listId);
@@ -196,9 +211,9 @@ module('Integration | derived fields', function (hooks) {
   test('the class-level spelling is read as each field’s declaration, and the field’s own wins', async function (assert) {
     let { Older } = await cards();
     let defs = fieldDefs(Older as unknown as typeof CardDef);
-    assert.deepEqual(defs.count.computeVia, { query: { type: 'Task' } });
+    assert.deepEqual(defs.count.rollupVia, { query: { type: 'Task' } });
     assert.true(defs.count.isComputed);
-    assert.deepEqual(defs.own.computeVia, {
+    assert.deepEqual(defs.own.rollupVia, {
       query: { type: 'Task' },
       lag: 0,
     });
@@ -219,6 +234,57 @@ module('Integration | derived fields', function (hooks) {
       'derivedRefused' in
         getFieldDefinitions(CardAPI, TodoList as unknown as typeof CardDef),
     );
+  });
+
+  test('a field that gives its query to computeVia is refused as use-rollupVia, and is held as a derived field', async function (assert) {
+    let { Misdeclared } = await cards();
+    let recorded = getFieldDefinitions(
+      CardAPI,
+      Misdeclared as unknown as typeof CardDef,
+    );
+    let defs = fieldDefs(Misdeclared as unknown as typeof CardDef);
+    assert.deepEqual(Object.keys(recorded.derivedRefused!), ['openCount']);
+    assert.strictEqual(
+      recorded.derivedRefused!.openCount.code,
+      'use-rollupVia',
+    );
+    assert.true(defs.openCount.isComputed, 'left out of a save');
+    assert.false('rollupVia' in defs.openCount, 'no declaration is recorded');
+    assert.false('computeVia' in defs.openCount);
+
+    let resource = {
+      id: `${testRealmURL}Misdeclared/1`,
+      attributes: { listId: 'a', openCount: 3 },
+      meta: {
+        adoptsFrom: {
+          module: `${testRealmURL}test-cards`,
+          name: 'Misdeclared',
+        },
+      },
+    };
+    let card = (await createFromSerialized(
+      resource as any,
+      { data: resource } as any,
+      undefined,
+    )) as any;
+    assert.strictEqual(card.openCount, 3, 'the object is never run');
+    card.openCount = 9;
+    assert.strictEqual(card.openCount, 3, 'an assignment does nothing');
+    assert.false('openCount' in serializeCard(card, {}).data.attributes!);
+  });
+
+  test('a field with both computeVia and rollupVia is an error where its class is defined', async function (assert) {
+    assert.throws(() => {
+      class Both extends CardDef {
+        @field openCount = contains(NumberField, {
+          computeVia: function () {
+            return 1;
+          },
+          rollupVia: { query: { type: 'Task' } },
+        });
+      }
+      return Both;
+    }, /"openCount" has both computeVia and rollupVia/);
   });
 
   test('a computed made by expression() records its program, and the recorded program gives what the card computes', async function (assert) {

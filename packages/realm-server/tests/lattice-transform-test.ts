@@ -78,7 +78,7 @@ function world(realmURL: string): World {
   let ofList = { eq: { list: '$this.key' } };
   let rule = (select: string[], transform: string) => ({
     query: { type: 'Item', filter: ofList, select },
-    transform,
+    transform: { $bxl: transform },
     lag: 0,
   });
   let byName = {

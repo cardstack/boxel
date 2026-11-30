@@ -30,8 +30,21 @@ import type { TransformRunner } from '@cardstack/runtime-common/lattice/kernel';
 import { dirSync } from 'tmp';
 import { createRealm, realmConfigCardJSON, setupDB } from './index.ts';
 
+// The `bxl` tag of `@cardstack/base/operations`, which a derived field's
+// transform is written with: the program's source as written, as `{ $bxl }`.
+// Tests here run outside the card loader, so they use this copy of it.
+export function bxl(
+  program: TemplateStringsArray,
+  ...substitutions: never[]
+): { $bxl: string } {
+  if (substitutions.length > 0) {
+    throw new Error('the bxl tag does not interpolate values');
+  }
+  return { $bxl: program.raw.join('') };
+}
+
 // A hand-built definition with the named fields declared as derived fields,
-// each recorded the way the module route records a field's `computeVia`
+// each recorded the way the module route records a field's `rollupVia`
 // object. A name the definition has no field for is left out, as a class has
 // no field to declare it on.
 export type DerivedDeclarations = Record<string, unknown>;
@@ -51,7 +64,7 @@ export function withDerived(
     fieldDefs[id] = {
       ...fieldDefs[id],
       isComputed: true,
-      computeVia: captureDerivedDeclaration(declared, () => undefined),
+      rollupVia: captureDerivedDeclaration(declared, () => undefined),
     };
   }
   return { ...definition, fieldDefs };

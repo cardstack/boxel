@@ -6339,7 +6339,7 @@ export default class StoreService extends Service implements StoreInterface {
   }
 
   // A derived field is the realm's to write, so a save does not send it. One
-  // declared with a `computeVia` object is already left out, as a computed
+  // declared with `rollupVia` is already left out, as a computed
   // is. This leaves out one declared the older way, on the class, which the
   // tab knows only by the `derived` annotation its last read brought. What
   // the instance holds for one is what that read brought, which a save would

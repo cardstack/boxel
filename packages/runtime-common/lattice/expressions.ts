@@ -57,10 +57,7 @@ export interface PlannedExpression {
 export function derivedDeclarationOf(
   field: FieldDefinition | undefined,
 ): DerivedDeclaration | { invalid: string } | undefined {
-  let recorded = field?.computeVia;
-  return recorded === undefined || isExpressionDefinition(recorded)
-    ? undefined
-    : recorded;
+  return field?.rollupVia;
 }
 
 function plainContains(field: FieldDefinition): Plain | undefined {

@@ -50,6 +50,7 @@ import {
   type World,
   withDerived,
   type DerivedDeclarations,
+  bxl,
 } from './helpers/lattice-stack.ts';
 
 // Refresh: a save finds the owners whose rules read the saved card, re-runs
@@ -131,13 +132,13 @@ function world(realmURL: string, lists = false): World {
             filter: { every: [inLines, { eq: { season: '$this.season' } }] },
             select: ['lines'],
           },
-          transform: 'mine:score',
+          transform: bxl`mine:score`,
           lag: 0,
         },
         // Keyed inside the list, reading a field outside it.
         rounds: {
           query: { type: 'Match', filter: inLines, select: ['round'] },
-          transform: 'sum:round',
+          transform: bxl`sum:round`,
           lag: 0,
         },
       },
@@ -182,13 +183,13 @@ function world(realmURL: string, lists = false): World {
             filter: { every: [ofTeam, { eq: { active: true } }] },
             select: ['points'],
           },
-          transform: 'sum:points',
+          transform: bxl`sum:points`,
           lag: 0,
         },
         // Refreshed for its readers: a league's standings, at once.
         total: {
           query: { type: 'Player', filter: ofTeam, select: ['points'] },
-          transform: 'sum:points',
+          transform: bxl`sum:points`,
           lag: 'downstream',
         },
         // Refreshed for its one reader, which waits for a read.
@@ -208,13 +209,13 @@ function world(realmURL: string, lists = false): World {
             sort: { by: 'points', direction: 'desc' },
             limit: 3,
           },
-          transform: 'rows',
+          transform: bxl`rows`,
           lag: 0,
         },
         // One object.
         summary: {
           query: { type: 'Player', filter: ofTeam, select: ['points'] },
-          transform: 'summary',
+          transform: bxl`summary`,
           lag: 0,
         },
       },
@@ -236,7 +237,7 @@ function world(realmURL: string, lists = false): World {
             select: ['key', 'total'],
             sort: { by: 'total', direction: 'desc' },
           },
-          transform: 'rows',
+          transform: bxl`rows`,
           lag: 0,
         },
         // No equality with the owner: every league holds the same number.
@@ -246,12 +247,12 @@ function world(realmURL: string, lists = false): World {
         },
         lazy: {
           query: { type: 'Team', filter: ofLeague, select: ['quiet'] },
-          transform: 'sum:quiet',
+          transform: bxl`sum:quiet`,
           lag: 'read',
         },
         checked: {
           query: { type: 'Team', filter: ofLeague, select: ['key'] },
-          transform: 'boom',
+          transform: bxl`boom`,
           lag: 0,
         },
       },
@@ -4197,7 +4198,7 @@ function worldSharingSearches(realmURL: string): World {
       },
       select: ['lines'],
     },
-    transform: 'mine:score',
+    transform: bxl`mine:score`,
     lag: 0 as const,
   };
   return {

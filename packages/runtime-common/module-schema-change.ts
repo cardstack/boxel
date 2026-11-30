@@ -228,6 +228,11 @@ function printDecoratedMember(
 
 type CallArgument = t.CallExpression['arguments'][number];
 
+// The options that say where a computed field's value comes from: a compute
+// function, or the query a derived field is filled from. What either says is
+// not the schema; that the field has one is.
+const COMPUTE_OPTIONS = ['computeVia', 'rollupVia'];
+
 // A field's compute function stands in a field function's options, or, in
 // the older form, as the argument after the field's class. Either is swapped
 // for a marker, so the field still reads as computed, whatever it computes.
@@ -243,11 +248,13 @@ function withoutComputeFunction(arg: CallArgument): CallArgument {
     return arg;
   }
   arg.properties = arg.properties.map((property) => {
-    if (isNamed(property, 'computeVia')) {
-      return types.objectProperty(
-        types.identifier('computeVia'),
-        types.identifier('computeVia'),
-      );
+    for (let name of COMPUTE_OPTIONS) {
+      if (isNamed(property, name)) {
+        return types.objectProperty(
+          types.identifier(name),
+          types.identifier(name),
+        );
+      }
     }
     return property;
   });
@@ -447,21 +454,19 @@ function namesIn(texts: string[]): string[] {
   return texts.flatMap((text) => text.match(/[A-Za-z_$][\w$]*/g) ?? []);
 }
 
-// A copy of `node` with every `computeVia` option's function swapped for a
+// A copy of `node` with every `computeVia` and `rollupVia` option swapped for a
 // marker, so the field still reads as computed, whatever it computes.
 function withoutComputeFunctions<T extends t.Node>(node: T): T {
   let types = Babel.types;
   let copy = types.cloneNode(node, true, true);
   types.traverseFast(copy, (inner) => {
     if (inner.type === 'ObjectExpression') {
-      inner.properties = inner.properties.map((property) =>
-        isNamed(property, 'computeVia')
-          ? types.objectProperty(
-              types.identifier('computeVia'),
-              types.identifier('computeVia'),
-            )
-          : property,
-      );
+      inner.properties = inner.properties.map((property) => {
+        let name = COMPUTE_OPTIONS.find((option) => isNamed(property, option));
+        return name
+          ? types.objectProperty(types.identifier(name), types.identifier(name))
+          : property;
+      });
     }
   });
   return copy;

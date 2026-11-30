@@ -2,8 +2,9 @@
 // write path and the refresh read. The declaration is data on the field:
 //
 //   @field openCount = contains(NumberField, {
-//     computeVia: {
+//     rollupVia: {
 //       query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
+//       transform: bxl`map(.points) | add`,
 //       lag: 0,
 //     },
 //   });
@@ -21,7 +22,11 @@ import { baseRRI } from '../constants.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import { trimExecutableExtension } from '../executable-extensions.ts';
 import { resolveRRIReference, rri } from '../realm-identifiers.ts';
-import { isInvalidDerived, type DerivedDeclaration } from './capture.ts';
+import {
+  isBxlTransform,
+  isInvalidDerived,
+  type DerivedDeclaration,
+} from './capture.ts';
 import {
   derivedDeclarationOf,
   derivedFieldsRead,
@@ -40,7 +45,11 @@ import type {
   Schema,
 } from './kernel.ts';
 
-export type RuleRefusal = Refusal | 'bad-declaration';
+export type RuleRefusal =
+  | Refusal
+  | 'bad-declaration'
+  | 'use-rollupVia'
+  | 'transform-not-bxl-tagged';
 
 // A lowered rule as the server uses it.
 export interface ServerRule extends LoweredRule {
@@ -95,7 +104,11 @@ export interface RuleType {
 }
 
 const MESSAGES: Record<RuleRefusal, string> = {
-  'bad-declaration': 'the computeVia object does not declare a derived field',
+  'bad-declaration': 'the rollupVia object does not declare a derived field',
+  'transform-not-bxl-tagged':
+    'a transform is written with the bxl tag from @cardstack/base/operations (bxl`map(.points) | add`), not as a plain string',
+  'use-rollupVia':
+    'computeVia does not declare a derived field: a field filled from a query is declared with rollupVia',
   'nested-field':
     'a derived field is a top-level field, not a field inside another',
   'field-type':
@@ -253,20 +266,33 @@ const KERNEL_LAG: Record<string, string> = {
 };
 
 // A recorded declaration as the kernel reads one, or undefined when it is not
-// one.
-function ruleDecl(derived: DerivedDeclaration): RuleDecl | undefined {
+// one. The transform is written with the `bxl` tag and recorded as
+// `{ $bxl }`; the kernel reads the program's source. A transform written as a
+// plain string is answered with `bxlTagged: false`, to be refused: a string
+// loses the backslashes a program needs, and invites values spliced into
+// program text.
+function ruleDecl(
+  derived: DerivedDeclaration,
+): RuleDecl | { bxlTagged: false } | undefined {
   let { query, transform, lag } = derived;
-  if (
-    query === null ||
-    typeof query !== 'object' ||
-    Array.isArray(query) ||
-    (transform !== undefined && typeof transform !== 'string')
-  ) {
+  if (query === null || typeof query !== 'object' || Array.isArray(query)) {
     return undefined;
   }
+  if (typeof transform === 'string') {
+    return { bxlTagged: false };
+  }
+  let source: string | undefined;
+  if (transform !== undefined) {
+    if (!isBxlTransform(transform)) {
+      return undefined;
+    }
+    source = transform.$bxl;
+  }
+  let { transform: _recorded, ...rest } = derived;
   return {
-    ...derived,
+    ...rest,
     query: { ...query },
+    ...(source !== undefined ? { transform: source } : {}),
     ...(typeof lag === 'string' && KERNEL_LAG[lag]
       ? { lag: KERNEL_LAG[lag] }
       : {}),
@@ -390,7 +416,16 @@ export function lowerRealmRules(
       }
       let decl = ruleDecl(derived);
       if (!decl) {
-        refuse(key, field, 'bad-declaration', 'it needs a query object');
+        refuse(
+          key,
+          field,
+          'bad-declaration',
+          'it needs a query object, and a transform written with the bxl tag',
+        );
+        continue;
+      }
+      if ('bxlTagged' in decl) {
+        refuse(key, field, 'transform-not-bxl-tagged');
         continue;
       }
       let strange = strangeFilterNode(decl.query.filter);

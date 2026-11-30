@@ -510,19 +510,24 @@ export type ByteStream = ReadableStream<Uint8Array> | Uint8Array;
 export type Searchable = true | string | string[];
 
 // A field the realm server fills from a query over other cards, declared as
-// data in place of a `computeVia` function:
+// data with `rollupVia`:
 //
 //   @field openCount = contains(NumberField, {
-//     computeVia: {
+//     rollupVia: {
 //       query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
-//       transform: 'map(.points) | add',
+//       transform: bxl`map(.points) | add`,
 //       lag: '5s',
 //     },
 //   });
 //
-// The server reads the declaration from the field's definition and keeps the
+// The transform is written with the `bxl` tag of `@cardstack/base/operations`,
+// which keeps the program's backslashes and takes no substitutions: what the
+// program reads it reads as data (`$this`, `$today`), never spliced into its
+// text. The server reads the declaration from the field's definition and keeps the
 // value current. Nothing here evaluates it: in a tab and in a render the
-// field holds what the card's document carries for it.
+// field holds what the card's document carries for it. `computeVia` keeps its
+// meaning (a function, or an expression over the card's own fields, computed
+// at once), so a reader can tell at the declaration whether a value can lag.
 export interface DerivedFieldDeclaration {
   query: {
     // The queried card type: its class, a function returning the class (for
@@ -531,7 +536,8 @@ export interface DerivedFieldDeclaration {
     type?: unknown;
     [key: string]: unknown;
   };
-  transform?: string;
+  // What the `bxl` tag gives. A plain string is refused by the server.
+  transform?: { readonly $bxl: string };
   // How far behind its sources the value may run: 0 keeps it current with
   // each write, a period such as '5s' refreshes it at most that often,
   // 'with-reader' refreshes it when a field that reads it is refreshed, and
@@ -540,22 +546,28 @@ export interface DerivedFieldDeclaration {
   [key: string]: unknown;
 }
 
-// True for the object form of `computeVia`: a plain object with a `query`
-// object. A function, which is what every other form of `computeVia` is, is
-// never one.
+// True for an object of the shape `rollupVia` takes: a plain object with a
+// `query` object. A `computeVia` written in this shape is the spelling
+// `rollupVia` replaced, and is refused (see `DerivedRefusalCode`).
 export function isDerivedFieldDeclaration(
-  computeVia: unknown,
-): computeVia is DerivedFieldDeclaration {
-  if (computeVia === null || typeof computeVia !== 'object') {
+  declared: unknown,
+): declared is DerivedFieldDeclaration {
+  if (declared === null || typeof declared !== 'object') {
     return false;
   }
-  let proto = Object.getPrototypeOf(computeVia);
+  let proto = Object.getPrototypeOf(declared);
   if (proto !== Object.prototype && proto !== null) {
     return false;
   }
-  let query = (computeVia as { query?: unknown }).query;
+  let query = (declared as { query?: unknown }).query;
   return query !== null && typeof query === 'object' && !Array.isArray(query);
 }
+
+// Why a field declared as derived fills nothing, recorded on the field for
+// its definition to report. `use-rollupVia`: the field gave its query to
+// `computeVia`, which takes a function or an expression; the query form is
+// declared with `rollupVia`.
+export type DerivedRefusalCode = 'use-rollupVia';
 
 interface Options {
   computeVia?: () => unknown;
@@ -566,21 +578,48 @@ interface Options {
   configuration?: ConfigurationInput<any>;
 }
 
-// What `contains` and `containsMany` take: `computeVia` may also be the
-// declaration of a derived field.
-interface ContainsOptions extends Omit<Options, 'computeVia'> {
-  computeVia?: (() => unknown) | DerivedFieldDeclaration;
+// What `contains` and `containsMany` take: `rollupVia` declares a derived
+// field. A field has `computeVia` or `rollupVia`, never both.
+interface ContainsOptions extends Options {
+  rollupVia?: DerivedFieldDeclaration;
 }
 
-// Splits a `computeVia` option into the function a computed runs and the
-// declaration of a derived field. Exactly one is set, or neither.
-function splitComputeVia(computeVia: ContainsOptions['computeVia']): {
+// Reads the `computeVia` and `rollupVia` options of a field into the function
+// a computed runs, the declaration of a derived field, and why a declaration
+// is refused. A field given both is an error, thrown where the class is
+// defined. A `computeVia` in the shape of a `rollupVia` (the spelling this
+// replaced) is not run and not filled: the field is held as a derived field
+// would be, so the tab neither runs nor saves it, and its definition reports
+// it refused.
+function readComputeOptions(
+  fieldName: string,
+  options: ContainsOptions | undefined,
+): {
   computeVia: undefined | (() => unknown);
   derived: undefined | DerivedFieldDeclaration;
+  derivedRefusal?: DerivedRefusalCode;
 } {
-  return isDerivedFieldDeclaration(computeVia)
-    ? { computeVia: undefined, derived: computeVia }
-    : { computeVia, derived: undefined };
+  let computeVia = options?.computeVia as unknown;
+  let rollupVia = options?.rollupVia;
+  if (computeVia !== undefined && rollupVia !== undefined) {
+    throw new Error(
+      `the field "${fieldName}" has both computeVia and rollupVia: computeVia computes a value from the card itself and rollupVia fills it from a query, so a field has one or the other`,
+    );
+  }
+  if (rollupVia !== undefined) {
+    return { computeVia: undefined, derived: rollupVia };
+  }
+  if (isDerivedFieldDeclaration(computeVia)) {
+    return {
+      computeVia: undefined,
+      derived: computeVia,
+      derivedRefusal: 'use-rollupVia',
+    };
+  }
+  return {
+    computeVia: computeVia as undefined | (() => unknown),
+    derived: undefined,
+  };
 }
 
 interface RelationshipOptions extends Options {
@@ -684,6 +723,7 @@ export interface FieldConstructor<T> {
   cardThunk: () => T;
   computeVia: undefined | (() => unknown);
   derived?: DerivedFieldDeclaration;
+  derivedRefusal?: DerivedRefusalCode;
   declaredCardThunk?: () => T;
   isPolymorphic?: true;
   searchable?: Searchable;
@@ -999,10 +1039,15 @@ export interface Field<
   name: string;
   fieldType: FieldType;
   computeVia: undefined | (() => unknown);
-  // Set when the field is a derived one: the realm server fills it from this
-  // declaration. `computeVia` is then undefined and the field reads its value
-  // from the card's data, as a stored field does.
+  // Set when the field is a derived one, declared with `rollupVia`: the realm
+  // server fills it from this declaration. `computeVia` is then undefined and
+  // the field reads its value from the card's data, as a stored field does.
   derived?: DerivedFieldDeclaration;
+  // Set when the field's declaration of a derived field is refused where the
+  // class is read (see `DerivedRefusalCode`). `derived` holds what was
+  // declared, so the tab treats the field as derived, and the field's
+  // definition records the refusal instead of the declaration.
+  derivedRefusal?: DerivedRefusalCode;
   // Optional per-usage configuration stored on the field descriptor
   configuration?: ConfigurationInput<any>;
   // Declarative relationship query definition, if provided
@@ -1093,6 +1138,7 @@ class ContainsMany<FieldT extends FieldDefConstructor> implements Field<
   private cardThunk: () => FieldT;
   readonly computeVia: undefined | (() => unknown);
   readonly derived: undefined | DerivedFieldDeclaration;
+  readonly derivedRefusal: undefined | DerivedRefusalCode;
   readonly name: string;
   readonly description: string | undefined;
   readonly isPolymorphic: undefined | true;
@@ -1102,6 +1148,7 @@ class ContainsMany<FieldT extends FieldDefConstructor> implements Field<
     cardThunk,
     computeVia,
     derived,
+    derivedRefusal,
     name,
     isPolymorphic,
     searchable,
@@ -1109,6 +1156,7 @@ class ContainsMany<FieldT extends FieldDefConstructor> implements Field<
     this.cardThunk = cardThunk;
     this.computeVia = computeVia;
     this.derived = derived;
+    this.derivedRefusal = derivedRefusal;
     this.name = name;
     this.isPolymorphic = isPolymorphic;
     this.searchable = searchable;
@@ -1423,6 +1471,7 @@ class Contains<CardT extends FieldDefConstructor> implements Field<CardT, any> {
   private cardThunk: () => CardT;
   readonly computeVia: undefined | (() => unknown);
   readonly derived: undefined | DerivedFieldDeclaration;
+  readonly derivedRefusal: undefined | DerivedRefusalCode;
   readonly name: string;
   readonly description: string | undefined;
   readonly isPolymorphic: undefined | true;
@@ -1432,6 +1481,7 @@ class Contains<CardT extends FieldDefConstructor> implements Field<CardT, any> {
     cardThunk,
     computeVia,
     derived,
+    derivedRefusal,
     name,
     isPolymorphic,
     searchable,
@@ -1439,6 +1489,7 @@ class Contains<CardT extends FieldDefConstructor> implements Field<CardT, any> {
     this.cardThunk = cardThunk;
     this.computeVia = computeVia;
     this.derived = derived;
+    this.derivedRefusal = derivedRefusal;
     this.name = name;
     this.isPolymorphic = isPolymorphic;
     this.searchable = searchable;
@@ -2905,11 +2956,15 @@ export function containsMany<FieldT extends FieldDefConstructor>(
   return {
     setupField(fieldName: string, ownerPrototype: BaseDef) {
       let { searchable } = options ?? {};
-      let { computeVia, derived } = splitComputeVia(options?.computeVia);
+      let { computeVia, derived, derivedRefusal } = readComputeOptions(
+        fieldName,
+        options,
+      );
       let instance = new ContainsMany({
         cardThunk: cardThunk(field, { fieldName, ownerPrototype }),
         computeVia,
         derived,
+        derivedRefusal,
         name: fieldName,
         searchable,
       });
@@ -2927,11 +2982,15 @@ export function contains<FieldT extends FieldDefConstructor>(
   return {
     setupField(fieldName: string, ownerPrototype: BaseDef) {
       let { searchable } = options ?? {};
-      let { computeVia, derived } = splitComputeVia(options?.computeVia);
+      let { computeVia, derived, derivedRefusal } = readComputeOptions(
+        fieldName,
+        options,
+      );
       let instance = new Contains({
         cardThunk: cardThunk(field, { fieldName, ownerPrototype }),
         computeVia,
         derived,
+        derivedRefusal,
         name: fieldName,
         searchable,
       });

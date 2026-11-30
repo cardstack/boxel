@@ -1,18 +1,20 @@
-# Remediation: declare a derived field as data in `computeVia`
+# Remediation: declare a derived field as data in `rollupVia`
 
 Places where the code does not meet
-[the draft ADR](../draft-declare-a-derived-field-as-data-in-computevia.md)
+[the draft ADR](../draft-declare-a-derived-field-as-data-in-rollupvia.md)
 yet (ADR 001 §1.6). Each entry names a file by its path from the repository
 root, in backticks, and the requirement it breaks.
 
-The aliases kept for one release, each of which breaks §1.6 by reading a
+The aliases kept for one release, each of which breaks §1.7 by reading a
 spelling that says "lattice":
 
 - `packages/runtime-common/lattice/capture.ts` (`legacyClassDeclarations`),
   read by `getFieldDefinitions` in `packages/runtime-common/definitions.ts`:
   a class's `static latticeRules`. An entry naming a field the class does not
   declare, a link or a computed is recorded on the definition
-  (`derivedRefused`) and reported as `derived-field-refused`.
+  (`derivedRefused`) and reported as `derived-field-refused`. An entry's
+  transform is held to §1.1 as a `rollupVia`'s is, so an entry with a plain
+  string transform is refused as `transform-not-bxl-tagged`.
 - `packages/runtime-common/lattice/flag.ts` (`latticeEnabled`) and
   `packages/runtime-common/lattice/watches.ts` (`realmFillsValues`):
   `config.lattice`.
@@ -21,25 +23,21 @@ spelling that says "lattice":
 
 `packages/runtime-common/definitions.ts`:
 
-- A computed declared with `expression()` now records its program in
-  `FieldDefinition.computeVia`, as `{ expression, compiled }`. Breaks §1.2
-  ("a field that is not derived MUST NOT gain a member") and adds a form to
-  the public surface §1.6 lists. The Decision needs to say so, or the program
-  needs another member.
-- `Definition.derivedRefused` is a member the public surface of §1.6 does
-  not list. It goes with the aliases.
+- `Definition.derivedRefused` is a member the public surface of §1.7 does
+  not list. It carries the aliases' refusals and the `use-rollupVia` refusal
+  of a `computeVia` in the shape of a `rollupVia`.
 
 `packages/host/app/services/store.ts`:
 
 - `writeDerivedField` sends a derived field's value on purpose, for the
-  override rule of the other draft ADR. §1.5 says a save leaves the field
+  override rule of the other draft ADR. §1.6 says a save leaves the field
   out. An ordinary save still does; this call is the exception the Decision
   does not name.
 
 `packages/base/card-api.gts`:
 
 - A field declared through the class-level static is an ordinary stored field
-  to the tab: assignable and offered an editor. Breaks §1.5 for that
+  to the tab: assignable and offered an editor. Breaks §1.6 for that
   spelling. The host leaves it out of a save only by the `derived` annotation
   its last read brought (`#leaveDerivedFieldsOut` in
   `packages/host/app/services/store.ts`), so a card not read from a realm
@@ -48,7 +46,7 @@ spelling that says "lattice":
 `packages/runtime-common/lattice/field-state.ts`:
 
 - The `derived` annotation is stamped on a single-card read only. A card that
-  arrives in a search or collection document carries none, so §1.5's "how a
+  arrives in a search or collection document carries none, so §1.6's "how a
   derived field stands MUST reach a template" holds only after the card is
   read on its own.
 
@@ -127,3 +125,16 @@ spelling that says "lattice":
   step, or by a retry that waits up to 30 seconds between tries and never
   stops while the failure lasts. A process that stops while holding one leaves
   it to the realm's next start.
+
+What §1.4 asks of the field's type, none of which is built:
+
+- `packages/runtime-common/lattice/rules.ts` and `kernel.ts`: a `rollupVia`
+  on a `linksTo` or `linksToMany` is not taken. `card-api.gts` gives the link
+  functions no `rollupVia` option, and nothing supplies the field's type to a
+  query or refuses one that leaves it.
+- `packages/runtime-common/lattice/kernel.ts`: nothing checks that a
+  transform's output fits the field's type, at lowering or at a refresh. A
+  transform that gives a string to a number field writes the string.
+- The `query` option of `linksTo` and `linksToMany` is not lowered as a
+  `rollupVia`. It resolves as on main, at a visit, in every realm, and no
+  refusal is listed for one the rules could not take.

@@ -33,6 +33,7 @@ import {
   standInPrerenderer,
   withDerived,
   type DerivedDeclarations,
+  bxl,
 } from './helpers/lattice-stack.ts';
 
 // Lowering works from stored definitions alone, so these tests build the
@@ -174,11 +175,11 @@ module(basename(import.meta.filename), function () {
       let { rules, refused } = lowerList({
         total: {
           query: { type: 'Task', select: ['points'] },
-          transform: 'sum',
+          transform: bxl`sum`,
         },
         summary: {
           query: { type: 'Task', select: ['points'] },
-          transform: 'x',
+          transform: bxl`x`,
         },
         rows: {
           query: {
@@ -187,7 +188,7 @@ module(basename(import.meta.filename), function () {
             sort: { by: 'points', direction: 'desc' },
             limit: 3,
           },
-          transform: 'page',
+          transform: bxl`page`,
         },
         owner: { query: { type: 'Task' } },
       });
@@ -308,7 +309,7 @@ module(basename(import.meta.filename), function () {
                   filter: { eq: { boardId: '$this.boardId' } },
                   select: ['openCount'],
                 },
-                transform: 'sum',
+                transform: bxl`sum`,
               },
             },
           ),
@@ -410,7 +411,7 @@ module(basename(import.meta.filename), function () {
       assert.true(
         isInvalidDerived(
           captureDerivedDeclaration(
-            { query: {}, transform: 'x'.repeat(70_000) },
+            { query: {}, transform: { $bxl: 'x'.repeat(70_000) } },
             none,
           ),
         ),
@@ -538,6 +539,86 @@ module(basename(import.meta.filename), function () {
       assert.true(
         refused.every((r) => r.message.includes('static latticeRules')),
         refused.map((r) => r.message).join(' | '),
+      );
+    });
+
+    test('a field that gives its query to computeVia is refused as use-rollupVia, and declares nothing', function (assert) {
+      class Plain {}
+      // The fields as card-api lists them: `derivedRefusal` is what it
+      // records for a `computeVia` in the shape of a `rollupVia`.
+      let api = {
+        getFields: () => ({
+          openCount: {
+            fieldType: 'contains',
+            card: Plain,
+            derived: { query: { type: 'Task' } },
+            derivedRefusal: 'use-rollupVia',
+          },
+          total: {
+            fieldType: 'contains',
+            card: Plain,
+            derived: { query: { type: 'Task' } },
+          },
+        }),
+      };
+      let recorded = getFieldDefinitions(api as any, class {} as any);
+      let openCount = recorded.fieldDefs[recorded.fields.openCount];
+      assert.true(openCount.isComputed, 'left out of a save as a computed is');
+      assert.false('rollupVia' in openCount, 'no declaration is recorded');
+      assert.false('computeVia' in openCount);
+      assert.deepEqual(
+        recorded.fieldDefs[recorded.fields.total].rollupVia,
+        { query: { type: 'Task' } },
+        'a rollupVia beside it is recorded',
+      );
+      assert.deepEqual(Object.keys(recorded.derivedRefused ?? {}), [
+        'openCount',
+      ]);
+
+      let [key, type] = definition('Old', { listId: string() });
+      let { rules, refused } = lowerRealmRules(
+        new Map([
+          task(),
+          [
+            key,
+            {
+              ...type,
+              definition: {
+                ...type.definition,
+                derivedRefused: recorded.derivedRefused,
+              },
+            },
+          ],
+        ]),
+      );
+      assert.strictEqual(rules.size, 0);
+      assert.deepEqual(
+        refused.map((r) => [r.field, r.code]),
+        [['openCount', 'use-rollupVia']],
+      );
+      assert.true(refused[0].message.includes('rollupVia'), refused[0].message);
+    });
+
+    test('a transform written as a plain string is refused as transform-not-bxl-tagged, and a tagged one is read as its source', function (assert) {
+      let lowered = lowerList({
+        total: {
+          query: { type: 'Task', select: ['points'] },
+          transform: 'map(.points) | add',
+        },
+        openCount: {
+          query: { type: 'Task', select: ['points'] },
+          transform: bxl`"\(.points)"`,
+        },
+      });
+      assert.deepEqual(codes(lowered), { total: 'transform-not-bxl-tagged' });
+      assert.true(
+        lowered.refused[0].message.includes('bxl'),
+        lowered.refused[0].message,
+      );
+      assert.strictEqual(
+        lowered.rules.get(`${listKey}.openCount`)!.transform,
+        '"\\(.points)"',
+        'the tag keeps the backslash a plain string would lose',
       );
     });
 

@@ -20,6 +20,7 @@ import {
   withDerived,
   type Stack,
   type World,
+  bxl,
 } from './helpers/lattice-stack.ts';
 
 // A save that writes a derived field, sent as an agent or a script would
@@ -67,7 +68,7 @@ function world(realmURL: string): World {
       {
         total: {
           query: { ...ofList, select: ['amount'] },
-          transform: 'map(.amount) | add',
+          transform: bxl`map(.amount) | add`,
           lag: 0,
         },
         count: { query: ofList, lag: 0 },
@@ -86,7 +87,7 @@ function world(realmURL: string): World {
             filter: { eq: { board: '$this.key' } },
             select: ['total'],
           },
-          transform: 'map(.total) | add',
+          transform: bxl`map(.total) | add`,
           lag: 0,
         },
       },

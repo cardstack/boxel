@@ -58,7 +58,7 @@ function world(realmURL: string): World {
   };
   let sumOf = (type: string, by: string, of: string, lag: unknown) => ({
     query: { type, filter: { eq: { [by]: '$this.key' } }, select: [of] },
-    transform: `sum:${of}`,
+    transform: { $bxl: `sum:${of}` },
     lag,
   });
   let byName = {

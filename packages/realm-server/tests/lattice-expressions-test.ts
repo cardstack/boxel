@@ -28,6 +28,7 @@ import {
   setupStack,
   shut,
   type World,
+  bxl as transformOf,
 } from './helpers/lattice-stack.ts';
 
 // A card's same-card expressions as the realm server computes them: at the
@@ -105,11 +106,11 @@ function world(realmURL: string): World {
   let derived = (make: typeof number, declared: unknown) =>
     make({
       isComputed: true,
-      computeVia: captureDerivedDeclaration(declared, () => undefined),
+      rollupVia: captureDerivedDeclaration(declared, () => undefined),
     });
   let ofList = (select: string[], transform: string) => ({
     query: { type: 'Item', filter: { eq: { list: '$this.key' } }, select },
-    transform,
+    transform: { $bxl: transform },
     lag: 0,
   });
   let item = COMPUTEDS.Item;
@@ -167,7 +168,7 @@ function world(realmURL: string): World {
           fieldOrCard: { module: rri(cards), name: 'Compound' },
         } as any),
         isComputed: true,
-        computeVia: captureDerivedDeclaration(
+        rollupVia: captureDerivedDeclaration(
           ofList(['total'], '{ count: length, best: (map(.total) | max) }'),
           () => undefined,
         ),
@@ -184,7 +185,7 @@ function world(realmURL: string): World {
           filter: { eq: { board: '$this.key' } },
           select: ['doubled'],
         },
-        transform: 'map(.doubled) | add',
+        transform: transformOf`map(.doubled) | add`,
         lag: 0,
       }),
     }),
@@ -389,14 +390,14 @@ module(basename(import.meta.filename), function () {
           // expression on the item that the list's sum then reads.
           fb: number({
             isComputed: true,
-            computeVia: captureDerivedDeclaration(
+            rollupVia: captureDerivedDeclaration(
               {
                 query: {
                   type: 'List',
                   filter: { eq: { key: '$this.list' } },
                   select: ['sum'],
                 },
-                transform: 'map(.sum) | add',
+                transform: transformOf`map(.sum) | add`,
                 lag: 0,
               },
               () => undefined,
@@ -412,14 +413,14 @@ module(basename(import.meta.filename), function () {
           ...list.fieldDefs,
           [sumId]: number({
             isComputed: true,
-            computeVia: captureDerivedDeclaration(
+            rollupVia: captureDerivedDeclaration(
               {
                 query: {
                   type: 'Item',
                   filter: { eq: { list: '$this.key' } },
                   select: ['twice'],
                 },
-                transform: 'map(.twice) | add',
+                transform: transformOf`map(.twice) | add`,
                 lag: 0,
               },
               () => undefined,

@@ -20,6 +20,7 @@ import {
   type DerivedDeclarations,
   type Stack,
   type World,
+  bxl,
 } from './helpers/lattice-stack.ts';
 
 // Derived fields over cards that stand for data fetched from outside the
@@ -95,7 +96,7 @@ function definitionsOf(opts: { expires?: boolean } = {}) {
       {
         blockTime: {
           query: { type: 'Block', filter: ofBlock, select: ['timestamp'] },
-          transform: '.[0].timestamp',
+          transform: bxl`.[0].timestamp`,
           lag: 0,
         },
         ...(opts.expires
@@ -106,7 +107,7 @@ function definitionsOf(opts: { expires?: boolean } = {}) {
                   filter: ofBlock,
                   select: ['timestamp', 'expiresAt'],
                 },
-                transform: '.[0].expiresAt',
+                transform: bxl`.[0].expiresAt`,
                 lag: 0,
               },
             }
@@ -121,7 +122,7 @@ function definitionsOf(opts: { expires?: boolean } = {}) {
         blocks: {
           // Lowering refuses a transform without a select.
           query: { type: 'Block', select: ['timestamp'] },
-          transform: 'length',
+          transform: bxl`length`,
           lag: 0,
         },
       },
