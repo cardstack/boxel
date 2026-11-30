@@ -17,9 +17,9 @@ import { localId as localIdSymbol, rri } from '@cardstack/runtime-common';
 import type CardService from '@cardstack/host/services/card-service';
 import type RealmService from '@cardstack/host/services/realm';
 
+import type { RenderedCardForOverlayActions } from '../../resources/element-tracker';
 import type { CardDefOrId } from './stack-item';
 
-import type { RenderedCardForOverlayActions } from '../../resources/element-tracker';
 import type { CardDef, Format, ViewCardFn } from '@cardstack/base/card-api';
 import type { MiddlewareState, ReferenceElement } from '@floating-ui/dom';
 
@@ -309,6 +309,16 @@ export default class Overlays extends Component<OverlaySignature> {
         // prevent outer nested contains fields from triggering when inner most
         // contained field was clicked
         e.stopPropagation();
+        // A card inside a link opens here, so the browser must not also
+        // follow the link. A link inside the card keeps its default.
+        if (renderedCard.element.closest('a[href]')) {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+            // The browser opens the link in a new tab or window, so the card
+            // does not also open here.
+            return;
+          }
+          e.preventDefault();
+        }
         if (this.shouldSwallowCardClick()) {
           // A subclass is currently holding chrome open (e.g. an overlay
           // dropdown is open). This click is the outside-click that's about

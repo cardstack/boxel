@@ -129,6 +129,7 @@ import { importResource } from '../resources/import';
 
 import { getRoom } from '../resources/room';
 
+import type { RoomResource } from '../resources/room';
 import type CardService from './card-service';
 import type LoaderService from './loader-service';
 import type LocalPersistenceService from './local-persistence-service';
@@ -147,7 +148,6 @@ import type RealmServerService from './realm-server';
 import type SessionService from './session';
 import type StoreService from './store';
 import type ToolService from './tool-service';
-import type { RoomResource } from '../resources/room';
 import type * as CardAPI from '@cardstack/base/card-api';
 import type { BaseDef, CardDef } from '@cardstack/base/card-api';
 import type {
@@ -194,6 +194,12 @@ const UNREACHABLE_RETRY_INTERVAL_MS = 10_000;
 const MAX_UNREACHABLE_RETRY_ATTEMPTS = 6;
 // How long logout waits for pending card saves before signing out anyway.
 const LOGOUT_SAVE_FLUSH_TIMEOUT_MS = 5_000;
+
+// Whether Get started's steps are open, and if so minimized.
+type GetStartedSteps = Pick<
+  AppBoxelDashboardContent,
+  'onboardingOpen' | 'onboardingMinimized'
+>;
 
 const realmEventsLogger = logger('realm:events');
 
@@ -288,6 +294,7 @@ export default class MatrixService extends Service {
   @tracked private pendingDashboardAgentPick:
     | { agent: DashboardAgent }
     | undefined;
+  private pendingGetStartedSteps: GetStartedSteps | undefined;
 
   profile = getMatrixProfile(this, () => this.userId);
 
@@ -1136,19 +1143,31 @@ export default class MatrixService extends Service {
     }
   }
 
+  // The realm server edits the list when it keeps one for this user, holding
+  // the same lock as its own edits of it, so the two never overlap. Matrix
+  // account data has no compare-and-set, so the list written here directly,
+  // when the server can't, may still overlap another writer's edit.
   public async appendRealmToAccountData(realmURLString: string) {
-    let { realms = [] } =
-      ((await this.client.getAccountDataFromServer(
-        APP_BOXEL_REALMS_EVENT_TYPE,
-      )) as { realms: string[] }) ?? {};
+    if (
+      !(await this.realmServer.editWorkspaceList({ add: [realmURLString] }))
+    ) {
+      let { realms = [] } =
+        ((await this.client.getAccountDataFromServer(
+          APP_BOXEL_REALMS_EVENT_TYPE,
+        )) as { realms: string[] }) ?? {};
 
-    // Clone the account data instead of using it directly,
-    // since mutating the original object would modify the Matrix client’s store
-    // and prevent updates from being sent back to the server.
-    let newRealms = [...realms, realmURLString];
-    await this.client.setAccountData(APP_BOXEL_REALMS_EVENT_TYPE, {
-      realms: newRealms,
-    });
+      // A request to the realm server that failed may have added the realm
+      // already, so it is added only when it's missing.
+      if (!realms.includes(realmURLString)) {
+        // Clone the account data instead of using it directly,
+        // since mutating the original object would modify the Matrix client’s store
+        // and prevent updates from being sent back to the server.
+        let newRealms = [...realms, realmURLString];
+        await this.client.setAccountData(APP_BOXEL_REALMS_EVENT_TYPE, {
+          realms: newRealms,
+        });
+      }
+    }
     // The legacy `app.boxel.realms` write above is persistence only. On a
     // trusted-realm-servers session the in-memory list also holds realms
     // granted via `_realm-auth` that the legacy list never contained, so
@@ -1163,16 +1182,21 @@ export default class MatrixService extends Service {
     ]);
   }
 
+  // See appendRealmToAccountData for who writes the list.
   public async removeRealmFromAccountData(realmURLString: string) {
-    let { realms = [] } =
-      ((await this.client.getAccountDataFromServer(
-        APP_BOXEL_REALMS_EVENT_TYPE,
-      )) as { realms: string[] }) ?? {};
+    if (
+      !(await this.realmServer.editWorkspaceList({ remove: [realmURLString] }))
+    ) {
+      let { realms = [] } =
+        ((await this.client.getAccountDataFromServer(
+          APP_BOXEL_REALMS_EVENT_TYPE,
+        )) as { realms: string[] }) ?? {};
 
-    let newRealms = realms.filter((realmURL) => realmURL !== realmURLString);
-    await this.client.setAccountData(APP_BOXEL_REALMS_EVENT_TYPE, {
-      realms: newRealms,
-    });
+      let newRealms = realms.filter((realmURL) => realmURL !== realmURLString);
+      await this.client.setAccountData(APP_BOXEL_REALMS_EVENT_TYPE, {
+        realms: newRealms,
+      });
+    }
     // Drop only the removed realm from the current in-memory list; see
     // appendRealmToAccountData for why the legacy list can't be used here.
     await this.realmServer.setAvailableRealmIdentifiers(
@@ -1351,6 +1375,43 @@ export default class MatrixService extends Service {
   // every picker shows it at once rather than snapping back meanwhile.
   get dashboardAgent(): DashboardAgent | undefined {
     return this.pendingDashboardAgentPick?.agent ?? this.dashboardState.agent;
+  }
+
+  // Get started's steps as the dashboard should restore them: this tab's
+  // latest choice until its save lands, so a dashboard rendered meanwhile
+  // doesn't show the stored state from before the click.
+  get getStartedSteps(): GetStartedSteps {
+    return (
+      this.pendingGetStartedSteps ?? {
+        onboardingOpen: this.dashboardState.onboardingOpen,
+        onboardingMinimized: this.dashboardState.onboardingMinimized,
+      }
+    );
+  }
+
+  // A dismissal already stored when this write reads the stored state wins,
+  // so a choice saved behind it doesn't bring the steps back open after an
+  // undo. Account data has no compare-and-set, so another tab's dismissal
+  // landing between that read and this write can still be overwritten.
+  public async saveGetStartedSteps(steps: GetStartedSteps): Promise<void> {
+    let pick = { ...steps };
+    this.pendingGetStartedSteps = pick;
+    try {
+      await this.updateDashboardState((stored) =>
+        stored.onboardingDismissed
+          ? { onboardingOpen: undefined, onboardingMinimized: undefined }
+          : pick,
+      );
+    } finally {
+      if (this.pendingGetStartedSteps === pick) {
+        this.pendingGetStartedSteps = undefined;
+      }
+    }
+  }
+
+  // Dismissing closes the steps, whatever choice is still saving.
+  public dropPendingGetStartedSteps() {
+    this.pendingGetStartedSteps = undefined;
   }
 
   // Only the latest pick clears the pending one, so an earlier pick's save
@@ -2759,6 +2820,7 @@ export default class MatrixService extends Service {
     this._client = this.#matrixSDK?.createClient({ baseUrl: matrixURL });
     this.dashboardState = {};
     this.pendingDashboardAgentPick = undefined;
+    this.pendingGetStartedSteps = undefined;
     this.dashboardSession++;
     this.dashboardWrites = Promise.resolve();
     this.dashboardEchoesPending = [];
