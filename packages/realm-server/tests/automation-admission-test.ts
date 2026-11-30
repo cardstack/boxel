@@ -499,6 +499,18 @@ module(basename(import.meta.filename), function (hooks) {
       [reason],
       'the run’s log says admission refused it, and why',
     );
+    // Every direct writer of the realm reads the run's row and log, and a
+    // person's Matrix id shows only to a viewer who shares a named realm
+    // grant with that person (ADR 011 §1.2).
+    assert.false(
+      [
+        row?.errorMessage ?? '',
+        ...((await readRunLog(dbAdapter, run.id))?.lines ?? []).map(
+          (line) => line.message,
+        ),
+      ].some((text) => text.includes(run.actsAs)),
+      'neither the refusal nor the log line names the person the run acts as',
+    );
   }
 
   test('a run that passes every check is admitted, recorded on its row and in its log, and runs', async function (assert) {

@@ -46,6 +46,10 @@ import {
   CREDENTIAL_REJECTED_REASON,
   type AutomationRun,
 } from './automation-runs.ts';
+import {
+  identityShower,
+  withHiddenIdentities,
+} from './automation-identities.ts';
 import type { DBAdapter } from './db.ts';
 import {
   addExplicitParens,
@@ -172,12 +176,30 @@ export async function automationNotices(
     querier,
     rows.map((row) => row.automationId),
   );
+  // A run's message can name the person the run acts as or the payer, and
+  // the viewer sees each id only under ADR 011 (`withHiddenIdentities`).
+  // Several notices can name one person, who is looked up once.
+  let show = identityShower(dbAdapter, viewer);
   for (let row of rows) {
     let notice = await noticeFor(dbAdapter, querier, row, latest, {
       viewer,
       credentialNotices,
     });
     if (notice) {
+      if (notice.run?.message) {
+        notice = {
+          ...notice,
+          run: {
+            ...notice.run,
+            message: await withHiddenIdentities(
+              dbAdapter,
+              viewer,
+              notice.run.message,
+              show,
+            ),
+          },
+        };
+      }
       notices.set(row.automationId, notice);
     }
   }

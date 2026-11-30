@@ -606,7 +606,12 @@ module(basename(import.meta.filename), function () {
               message,
             }),
           ),
-          [{ kind: 'finish', message: `The run was canceled by ${ADMIN}` }],
+          [
+            {
+              kind: 'finish',
+              message: 'A realm administrator canceled the run',
+            },
+          ],
         );
         assert.strictEqual(
           (await getAutomation(dbAdapter, AUTOMATION))?.state,
@@ -1135,7 +1140,13 @@ module(basename(import.meta.filename), function () {
         let log = await readRunLog(dbAdapter, running.id);
         assert.deepEqual(
           log?.lines.map(({ kind, message }) => ({ kind, message })),
-          [{ kind: 'finish', message: `The run was canceled by ${ADMIN}` }],
+          [
+            {
+              kind: 'finish',
+              message:
+                'A realm administrator paused the automation, which canceled the run',
+            },
+          ],
           'its log ends with who canceled it',
         );
       });
@@ -1155,7 +1166,13 @@ module(basename(import.meta.filename), function () {
           (await readRunLog(dbAdapter, running.id))?.lines.map(
             ({ kind, message }) => ({ kind, message }),
           ),
-          [{ kind: 'finish', message: `The run was canceled by ${ADMIN}` }],
+          [
+            {
+              kind: 'finish',
+              message:
+                'A realm administrator paused the automation, which canceled the run',
+            },
+          ],
           'the rolled-back attempt adds no line of its own',
         );
       });

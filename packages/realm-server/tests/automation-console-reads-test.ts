@@ -28,6 +28,7 @@ import { callApiLogLine } from '@cardstack/runtime-common/automation-run-limits'
 import { previewFilesKeptUntil } from '@cardstack/runtime-common/automation-runs';
 import {
   AUTOMATION_PREVIEW_FILE_PATH,
+  AUTOMATION_RUN_LOG_PATH,
   AUTOMATION_RUN_REPORT_PATH,
   AUTOMATION_STORAGE_PATH,
 } from '@cardstack/runtime-common/automation-routes';
@@ -384,6 +385,84 @@ module(basename(import.meta.filename), function (hooks) {
         run: 'nope',
       });
       assert.strictEqual(malformed.status, 404, malformed.text);
+    });
+  });
+
+  module('a run’s log', function () {
+    test('a platform line names a person only to a viewer who shares a named realm grant with that person', async function (assert) {
+      let run = await newRun(OUTSIDER);
+      // Lines as a run's log can hold them, naming the person the run acts
+      // as and the person who canceled the run.
+      await logRunPlatformLine(dbAdapter, run.id, {
+        kind: 'admission',
+        level: 'info',
+        message: `Admitted the run as ${OUTSIDER}, with 0 declared operations checked`,
+        data: { admitted: true, actsAs: OUTSIDER, operations: 0 },
+      });
+      await logRunPlatformLine(dbAdapter, run.id, {
+        kind: 'finish',
+        level: 'warn',
+        message: `The run was canceled by ${OWNER}`,
+      });
+      await appendRunLog(dbAdapter, run.id, [
+        {
+          at: Date.now(),
+          source: 'script',
+          kind: 'console',
+          level: 'log',
+          message: `looked up ${OUTSIDER}`,
+        },
+      ]);
+
+      let response = await get(AUTOMATION_RUN_LOG_PATH, WRITER, {
+        run: run.id,
+      });
+      assert.strictEqual(response.status, 200, response.text);
+      let lines = response.body.data.attributes.lines as {
+        source: string;
+        kind: string;
+        message: string;
+        data?: Record<string, unknown>;
+      }[];
+      let admission = lines.find((line) => line.kind === 'admission');
+      assert.strictEqual(
+        admission?.message,
+        'Admitted the run as someone, with 0 declared operations checked',
+        'the message hides the id the viewer may not see',
+      );
+      assert.deepEqual(
+        admission?.data,
+        { admitted: true, actsAs: null, operations: 0 },
+        'a data value that is a hidden id reads as null',
+      );
+      assert.strictEqual(
+        lines.find((line) => line.kind === 'finish')?.message,
+        `The run was canceled by ${OWNER}`,
+        'an id the viewer may see is kept',
+      );
+      assert.strictEqual(
+        lines.find((line) => line.source === 'script')?.message,
+        `looked up ${OUTSIDER}`,
+        'a script’s own line passes as the script wrote it',
+      );
+
+      // A grant that names both of them in another realm is enough.
+      await insertPermissions(dbAdapter, new URL(OTHER_REALM), {
+        [WRITER]: ['read'],
+      });
+      let shown = await get(AUTOMATION_RUN_LOG_PATH, WRITER, { run: run.id });
+      let shownAdmission = (
+        shown.body.data.attributes.lines as {
+          kind: string;
+          message: string;
+          data?: Record<string, unknown>;
+        }[]
+      ).find((line) => line.kind === 'admission');
+      assert.strictEqual(
+        shownAdmission?.message,
+        `Admitted the run as ${OUTSIDER}, with 0 declared operations checked`,
+      );
+      assert.strictEqual(shownAdmission?.data?.actsAs, OUTSIDER);
     });
   });
 

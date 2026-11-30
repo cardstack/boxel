@@ -737,8 +737,13 @@ export async function logAutomationRunEnded(
         ? {
             kind: 'finish',
             level: 'warn',
+            // Only a direct writer cancels a run or pauses an automation.
+            // The line names no one: who canceled is the run's
+            // `canceled_by`, which each read shows under ADR 011.
             message: run.canceledBy
-              ? `The run was canceled by ${run.canceledBy}`
+              ? run.errorReason === 'requested'
+                ? 'A realm administrator paused the automation, which canceled the run'
+                : 'A realm administrator canceled the run'
               : `The run was canceled${run.errorReason ? ` (${run.errorReason})` : ''}`,
             ...(run.errorReason ? { data: { reason: run.errorReason } } : {}),
           }

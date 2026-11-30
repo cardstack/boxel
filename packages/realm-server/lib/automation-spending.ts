@@ -194,10 +194,11 @@ async function spendingRefusal(
       })) + (await creditsHeldByUnsettledAIBatches(querier, { actsAs }));
     if (balance - held < minimum) {
       // The message reaches the run's row and log, which every direct
-      // writer of the realm reads, so it never says what the person holds.
+      // writer of the realm reads, so it names neither the person nor what
+      // the person holds (ADR 011 §1.2).
       return refuse(
         'insufficient-credits',
-        `The credits available to ${actsAs}, after their other automation runs in flight and their unsettled AI batches, are below ${run ? "this run's" : "one run's"} minimum balance of ${minimum} credits`,
+        `The credits available to the person the run acts as, after the other automation runs in flight and the unsettled AI batches of that person, are below ${run ? "this run's" : "one run's"} minimum balance of ${minimum} credits`,
       );
     }
     if (creditCaps) {
