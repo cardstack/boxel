@@ -1632,7 +1632,7 @@ module('Acceptance | operator mode tests', function (hooks) {
       assert.dom('[data-test-power-user-plan-button]').hasText('Get Started');
     });
 
-    test('shows daily grant note when user is below threshold', async function (assert) {
+    test('the next daily grant is not noted in the account menu', async function (assert) {
       let originalAttributes = { ...userResponseBody.data.attributes };
       let nowSeconds = Math.floor(TEST_CLOCK_INSTANT / 1000);
       userResponseBody.data.attributes = {
@@ -1653,10 +1653,11 @@ module('Acceptance | operator mode tests', function (hooks) {
         await waitFor('[data-test-profile-icon-button]');
         await click('[data-test-profile-icon-button]');
 
-        assert.dom('[data-test-daily-grant-note]').exists();
-        assert
-          .dom('[data-test-daily-grant-note]')
-          .includesText('top up your balance to 2,000 credits');
+        // The menu notes the daily free credit only on the day it topped
+        // the balance up.
+        await waitFor('[data-test-credit-info]');
+        assert.dom('[data-test-daily-grant-button]').doesNotExist();
+        assert.dom('[data-test-daily-grant-note]').doesNotExist();
       } finally {
         userResponseBody.data.attributes = originalAttributes;
       }
@@ -1683,6 +1684,7 @@ module('Acceptance | operator mode tests', function (hooks) {
 
         await waitFor('[data-test-profile-icon-button]');
         await click('[data-test-profile-icon-button]');
+        await click('[data-test-daily-grant-button]');
 
         assert.dom('[data-test-daily-grant-note]').exists();
         assert
@@ -1719,6 +1721,7 @@ module('Acceptance | operator mode tests', function (hooks) {
 
         await waitFor('[data-test-profile-icon-button]');
         await click('[data-test-profile-icon-button]');
+        await click('[data-test-daily-grant-button]');
 
         assert.dom('[data-test-daily-grant-note]').exists();
         assert

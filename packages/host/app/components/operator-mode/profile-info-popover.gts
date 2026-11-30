@@ -5,21 +5,27 @@ import type Owner from '@ember/owner';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 
+import AppWindow from '@cardstack/boxel-icons/app-window';
+import KeyRound from '@cardstack/boxel-icons/key-round';
+import LogOut from '@cardstack/boxel-icons/log-out';
+import Settings from '@cardstack/boxel-icons/settings';
 import { Badge } from '@cardstack/pretui/components/badge';
-
 import { Button } from '@cardstack/pretui/components/button';
 
-import { Avatar, BoxelButton } from '@cardstack/boxel-ui/components';
-import { cn } from '@cardstack/boxel-ui/helpers';
+import { Avatar } from '@cardstack/boxel-ui/components';
 
-import WithSubscriptionData from '@cardstack/host/components/with-subscription-data';
+import { framing } from '@cardstack/host/lib/secure-sign-in';
 import { secureWindowURL } from '@cardstack/host/lib/secure-window';
 
-import type BillingService from '@cardstack/host/services/billing-service';
+import type AccountMenuService from '@cardstack/host/services/account-menu';
 import type KeyNoticesService from '@cardstack/host/services/key-notices';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OAuthProviderService from '@cardstack/host/services/oauth-provider';
 import type SecureWindowService from '@cardstack/host/services/secure-window';
+
+import AccountBox from './account-menu/account-box';
+import PlanAndCredit from './account-menu/plan-and-credit';
+import SwitchAccount from './account-menu/switch-account';
 
 interface ProfileInfoPopoverSignature {
   Args: {
@@ -37,215 +43,138 @@ interface ProfileInfoSignature {
 export default class ProfileInfoPopover extends Component<ProfileInfoPopoverSignature> {
   <template>
     <style scoped>
+      /* The dashboard's flyout panel: the same dark surface, edge, corner
+         and rows, so the menu reads as part of the app around it. */
       .profile-popover {
-        width: 320px;
-        position: absolute;
-        top: calc(
+        --_menu-top: calc(
           var(--container-button-size) + calc(2 * var(--operator-mode-spacing))
         );
+        width: min(22.5rem, calc(100vw - 2 * var(--operator-mode-spacing)));
+        max-height: calc(
+          100dvh - var(--_menu-top) - var(--operator-mode-spacing)
+        );
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        position: absolute;
+        top: var(--_menu-top);
         right: var(--operator-mode-spacing);
         z-index: calc(var(--boxel-layer-floating-button) + 1);
-        background: var(--boxel-100);
-        padding: var(--boxel-sp);
+        box-sizing: border-box;
+        display: flex;
         flex-direction: column;
-        border-radius: var(--boxel-border-radius);
+        gap: var(--boxel-sp-4xs);
+        padding: var(--boxel-sp-xs);
+        border: 1px solid var(--boxel-light-10);
+        border-radius: var(--boxel-border-radius-xl);
+        background-color: var(--boxel-700);
         box-shadow: var(--boxel-deep-box-shadow);
-        display: flex;
+        color: var(--foreground);
       }
-      :deep(.profile-popover-body) {
-        padding: var(--boxel-sp-xl) 0;
-      }
-
-      .header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-      }
-
-      .header button {
-        --boxel-button-font: 600 var(--boxel-font-xs);
-      }
-
-      .credit-info {
-        display: flex;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: var(--boxel-sp-lg);
-        margin-bottom: var(--boxel-sp);
-        padding-top: var(--boxel-sp-lg);
-        border-top: 1px solid var(--boxel-dark);
-      }
-      .info-group {
+      .rows {
         display: flex;
         flex-direction: column;
-        gap: var(--boxel-sp-xxs);
+        padding-top: var(--boxel-sp-4xs);
+        border-top: 1px solid var(--boxel-light-10);
       }
-      .label {
-        color: var(--boxel-dark);
-        font: var(--boxel-font-xs);
-      }
-      .info-group .value {
-        color: var(--boxel-dark);
-        font: 700 var(--boxel-font-sm);
-        display: flex;
-        align-items: center;
-        gap: var(--boxel-sp-4xs);
-
-        --icon-color: var(--boxel-teal);
-        --boxel-loading-indicator-size: var(--boxel-icon-xs);
-      }
-      .info-group .value.out-of-credit {
-        --icon-color: #ff0000;
-        color: #ff0000;
-      }
-      .info-group.additional-credit {
-        align-items: flex-end;
-      }
-
-      .info-group button {
-        margin-top: var(--boxel-sp-xs);
-      }
-      .buy-more-credits {
-        display: flex;
-        justify-content: flex-end;
+      .row {
+        --pretui-button-h: 2.75rem;
+        --pretui-button-px: var(--boxel-sp-xs);
+        --pretui-button-radius: var(--boxel-border-radius-lg);
+        justify-content: flex-start;
+        gap: var(--boxel-sp-sm);
         width: 100%;
-        margin-top: var(--boxel-sp-xs);
+        font-size: var(--boxel-font-size-sm);
+        font-weight: 400;
       }
-      .buy-more-credits.out-of-credit {
-        justify-content: center;
-        margin-top: var(--boxel-sp-sm);
-        --boxel-button-min-width: 100%;
-      }
-      :deep(.buy-more-credits.out-of-credit .size-base) {
-        --boxel-button-min-height: 39px;
-      }
-      .api-keys-item {
+      .row-badge {
         display: flex;
-        margin-bottom: var(--boxel-sp);
+        width: 100%;
       }
-      .api-keys-button {
-        inline-size: 100%;
-      }
-      .connected-apps-button {
-        inline-size: 100%;
-        margin-bottom: var(--boxel-sp);
-      }
-      .daily-grant-note {
-        flex-basis: 100%;
-        color: var(--boxel-500);
-        font: var(--boxel-font-xs);
-        padding: var(--boxel-sp-xxs) var(--boxel-sp-xs);
-        border: 1px solid var(--boxel-300);
-        background: var(--boxel-50);
-        border-radius: calc(var(--boxel-border-radius) / 2);
-        line-height: 1.3;
-        display: flex;
-        flex-direction: column;
-        gap: var(--boxel-sp-4xs);
+      .icon {
+        flex: none;
+        width: 1.125rem;
+        height: 1.125rem;
       }
     </style>
 
-    <div class='profile-popover' data-test-profile-popover ...attributes>
-      <header class='header'>
-        <BoxelButton
-          @kind='secondary-light'
-          @size='small'
+    <div
+      class='profile-popover'
+      data-theme='dark'
+      data-test-profile-popover
+      ...attributes
+    >
+      <AccountBox>
+        <PlanAndCredit
+          @onUpgradePlan={{@toggleSubscriptionPlans}}
+          @onBuyCredits={{@toggleProfileSettings}}
+        />
+      </AccountBox>
+
+      {{#unless this.isFramed}}
+        <SwitchAccount @onSignOut={{this.logout}} />
+      {{/unless}}
+
+      <div class='rows'>
+        <Button
+          class='row'
+          @tone='neutral'
+          @appearance='plain'
           {{on 'click' @toggleProfileSettings}}
           data-test-settings-button
         >
+          <Settings class='icon' aria-hidden='true' />
           Settings
-        </BoxelButton>
-
-        <BoxelButton
-          @kind='primary-dark'
-          @size='small'
-          {{on 'click' this.logout}}
-          data-test-signout-button
+        </Button>
+        <Badge
+          class='row-badge'
+          @count={{this.keyNotices.unread}}
+          @label='unseen key notices'
+          data-test-profile-api-keys-badge={{if
+            this.keyNotices.unread
+            this.keyNotices.unread
+          }}
         >
-          Sign Out
-        </BoxelButton>
-      </header>
-
-      <ProfileInfo />
-      <Badge
-        class='api-keys-item'
-        @count={{this.keyNotices.unread}}
-        @label='unseen key notices'
-        data-test-profile-api-keys-badge={{if
-          this.keyNotices.unread
-          this.keyNotices.unread
-        }}
-      >
-        <Button
-          class='api-keys-button'
-          @tone='neutral'
-          @appearance='outlined'
-          {{on 'click' this.keyNotices.openKeys}}
-          data-test-profile-api-keys-button
-        >API Keys</Button>
-      </Badge>
-      {{#if this.oauthProvider.isOn}}
-        <Button
-          class='connected-apps-button'
-          @tone='neutral'
-          @appearance='outlined'
-          {{on 'click' this.openConnectedApps}}
-          data-test-profile-connected-apps-button
-        >Connected apps</Button>
-      {{/if}}
-      <WithSubscriptionData as |subscriptionData|>
-        <div class='credit-info' data-test-credit-info>
-          <div class='info-group'>
-            <span class='label'>Membership Tier</span>
-            {{subscriptionData.plan}}
-          </div>
-
-          <BoxelButton
-            @kind='primary-dark'
-            @size='small'
-            {{on 'click' @toggleSubscriptionPlans}}
-            data-test-upgrade-plan-button
-          >Upgrade Plan</BoxelButton>
-
-          <div class='info-group'>
-            <span class='label'>Monthly Credit</span>
-            {{subscriptionData.monthlyCredit}}
-          </div>
-          <div class='info-group additional-credit'>
-            <span class='label'>Extra Credit</span>
-            {{subscriptionData.additionalCredit}}
-          </div>
-          {{#if subscriptionData.dailyGrantNote}}
-            <div class='daily-grant-note' data-test-daily-grant-note>
-              {{#each subscriptionData.dailyGrantNote as |line|}}
-                <div>{{line}}</div>
-              {{/each}}
-            </div>
-          {{/if}}
-          <div
-            class={{cn
-              'buy-more-credits'
-              out-of-credit=subscriptionData.isOutOfCredit
-            }}
-            data-test-buy-more-credits
+          <Button
+            class='row'
+            @tone='neutral'
+            @appearance='plain'
+            {{on 'click' this.keyNotices.openKeys}}
+            data-test-profile-api-keys-button
           >
-            <BoxelButton
-              @kind={{if
-                subscriptionData.isOutOfCredit
-                'primary'
-                'secondary-light'
-              }}
-              @size={{if subscriptionData.isOutOfCredit 'base' 'small'}}
-              {{on 'click' @toggleProfileSettings}}
-            >Buy more credits</BoxelButton>
-          </div>
-        </div>
-      </WithSubscriptionData>
+            <KeyRound class='icon' aria-hidden='true' />
+            API keys
+          </Button>
+        </Badge>
+        {{#if this.oauthProvider.isOn}}
+          <Button
+            class='row'
+            @tone='neutral'
+            @appearance='plain'
+            {{on 'click' this.openConnectedApps}}
+            data-test-profile-connected-apps-button
+          >
+            <AppWindow class='icon' aria-hidden='true' />
+            Connected apps
+          </Button>
+        {{/if}}
+        {{#unless this.accountMenu.isSwitchExpanded}}
+          <Button
+            class='row'
+            @tone='danger'
+            @appearance='plain'
+            {{on 'click' this.logout}}
+            data-test-signout-button
+          >
+            <LogOut class='icon' aria-hidden='true' />
+            Sign out
+          </Button>
+        {{/unless}}
+      </div>
     </div>
   </template>
 
   @service declare matrixService: MatrixService;
-  @service declare billingService: BillingService;
+  @service declare private accountMenu: AccountMenuService;
   @service declare private keyNotices: KeyNoticesService;
   @service declare private oauthProvider: OAuthProviderService;
   @service declare private secureWindow: SecureWindowService;
@@ -259,12 +188,19 @@ export default class ProfileInfoPopover extends Component<ProfileInfoPopoverSign
     void this.oauthProvider.check();
   }
 
+  // A framed app is never navigated, so it offers no switch (see
+  // `MatrixService.chooseAccount`).
+  private get isFramed() {
+    return framing.isFramed();
+  }
+
   // The secure origin's page listing the apps connected to the user's Boxel
   // account, where they disconnect one.
   private openConnectedApps = () => {
     this.secureWindow.open(secureWindowURL({ mode: 'connected-apps' }));
   };
 
+  // Signing out signs out of every account kept in this browser too.
   @action private logout() {
     this.matrixService.signOut();
   }

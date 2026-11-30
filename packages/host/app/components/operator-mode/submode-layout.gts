@@ -57,6 +57,7 @@ import DashboardSections from './dashboard/sections';
 import NewFileButton, { type NewFileOptions } from './new-file-button';
 import { focusTopCardIfFocusLost } from './stack-focus';
 
+import type AccountMenuService from '../../services/account-menu';
 import type AiAssistantPanelService from '../../services/ai-assistant-panel-service';
 import type AssistantQuickLookService from '../../services/assistant-quick-look';
 import type KeyNoticesService from '../../services/key-notices';
@@ -122,7 +123,7 @@ const AI_PANEL_UNMEASURED_WIDTH_PERCENT = 30;
 
 export default class SubmodeLayout extends Component<Signature> {
   @tracked private searchSheetMode: SearchSheetMode = SearchSheetModes.Closed;
-  @tracked private profileSummaryOpened = false;
+  @service declare private accountMenu: AccountMenuService;
   @tracked private currentWindowWidth = 0;
 
   private get topBarButtonsCollapsed(): boolean {
@@ -466,18 +467,18 @@ export default class SubmodeLayout extends Component<Signature> {
   @action private toggleProfileSettings() {
     this.operatorModeStateService.toggleProfileSettings();
 
-    this.profileSummaryOpened = false;
+    this.accountMenu.close();
   }
 
   @action private toggleSubscriptionPlans() {
     this.isChooseSubscriptionPlanModalOpen =
       !this.isChooseSubscriptionPlanModalOpen;
 
-    this.profileSummaryOpened = false;
+    this.accountMenu.close();
   }
 
   @action private toggleProfileSummary() {
-    this.profileSummaryOpened = !this.profileSummaryOpened;
+    this.accountMenu.toggle();
   }
 
   @action
@@ -672,7 +673,7 @@ export default class SubmodeLayout extends Component<Signature> {
               }}
             />
           {{/unless}}
-          {{#if this.profileSummaryOpened}}
+          {{#if this.accountMenu.isOpen}}
             <ProfileInfoPopover
               {{onClickOutside
                 this.toggleProfileSummary

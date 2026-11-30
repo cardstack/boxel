@@ -25,6 +25,10 @@ export function peekLoginToken(): string | null {
 export interface LoginHandoff {
   token: string;
   deviceId?: string;
+  // The secure origin set the outgoing account aside to switch back to (its
+  // account chooser), so a switch leaves that account's secure windows signed
+  // in.
+  keepSecureWindows?: boolean;
 }
 
 // Reads the single-use loginToken, and the device id beside it, and strips
@@ -42,13 +46,20 @@ export function consumeLoginTokenFromUrl(): LoginHandoff | null {
   // A fragment that didn't carry the token is kept exactly as it was.
   let hash = window.location.hash;
   let deviceId: string | undefined;
+  let keepSecureWindows = false;
   if (fragment.has('loginToken')) {
     deviceId = fragment.get('deviceId') || undefined;
+    keepSecureWindows = fragment.get('keepWindows') === '1';
     fragment.delete('loginToken');
     fragment.delete('deviceId');
+    fragment.delete('keepWindows');
     hash = fragment.size > 0 ? `#${fragment}` : '';
   }
   let newUrl = window.location.pathname + (search ? `?${search}` : '') + hash;
   window.history.replaceState({}, '', newUrl);
-  return deviceId ? { token, deviceId } : { token };
+  return {
+    token,
+    ...(deviceId ? { deviceId } : {}),
+    ...(keepSecureWindows ? { keepSecureWindows } : {}),
+  };
 }

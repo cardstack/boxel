@@ -196,7 +196,7 @@ module('Acceptance | key notices badge', function (hooks) {
       .dom('[data-test-profile-icon-button]')
       .doesNotHaveAttribute('aria-describedby');
     await click('[data-test-profile-icon-button]');
-    assert.dom('[data-test-profile-api-keys-button]').hasText('API Keys');
+    assert.dom('[data-test-profile-api-keys-button]').hasText('API keys');
     assert.dom('[data-test-profile-api-keys-badge]').doesNotExist();
   });
 

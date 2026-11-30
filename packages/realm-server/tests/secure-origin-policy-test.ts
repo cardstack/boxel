@@ -596,12 +596,14 @@ module(basename(import.meta.filename), function (hooks) {
     // The app page that frames the credential fields, on an origin of its
     // own, as the host app's is.
     let app = await listen((req, res) => {
-      let form = new URL(req.url ?? '/', 'http://localhost').searchParams.get(
-        'form',
-      );
-      let src = `${secureOrigin}/secure/credentials#form=${encodeURIComponent(
-        form ?? '',
-      )}&origin=${encodeURIComponent(appOrigin)}`;
+      let params = new URL(req.url ?? '/', 'http://localhost').searchParams;
+      let form = params.get('form');
+      // `?accounts` frames the account list in place of the fields.
+      let src = params.has('accounts')
+        ? `${secureOrigin}/secure/accounts#origin=${encodeURIComponent(appOrigin)}`
+        : `${secureOrigin}/secure/credentials#form=${encodeURIComponent(
+            form ?? '',
+          )}&origin=${encodeURIComponent(appOrigin)}`;
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(
         `<!doctype html><html><body><iframe id="fields" src="${src}"></iframe></body></html>`,
@@ -1807,6 +1809,69 @@ module(basename(import.meta.filename), function (hooks) {
       });
       assert.ok(true, `${form}: the fields rendered`);
       assert.deepEqual(await violationsIn(frame!), [], `${form}: no violation`);
+    }
+  });
+
+  test('the account list runs under the policy, framed by the app', async function (assert) {
+    await page.goto(`${appOrigin}/?accounts`, { waitUntil: 'networkidle0' });
+    let frame = await (await page.$('#fields'))!.contentFrame();
+    assert.ok(frame, 'framed');
+    // The test's app page and secure origin are on different sites, so the
+    // browser gives the frame storage of its own; it may say so and draw
+    // nothing, or draw an empty list. Either runs its whole script.
+    await frame!.waitForFunction(() => document.readyState === 'complete', {
+      timeout: 10000,
+    });
+    assert.deepEqual(await violationsIn(frame!), [], 'no violation');
+  });
+
+  test('the account chooser, with a row open for its password, runs under the policy', async function (assert) {
+    // Stored from another of the origin's pages, so the chooser's address
+    // below loads a document of its own rather than only changing the
+    // fragment.
+    await page.goto(`${secureOrigin}/secure/forgot-password`, {
+      waitUntil: 'networkidle0',
+    });
+    await page.evaluate(() => {
+      let session = (user: string) => ({
+        token: `${user}-token`,
+        user,
+        expiresAt: '2099-01-01T00:00:00.000Z',
+      });
+      localStorage.setItem(
+        'boxel-secure-session',
+        JSON.stringify(session('@alex.walker:example.test')),
+      );
+      localStorage.setItem(
+        'boxel-secure-accounts',
+        JSON.stringify({
+          '@emery.clark:example.test': session('@emery.clark:example.test'),
+          '@mina.rowe:example.test': { user: '@mina.rowe:example.test' },
+        }),
+      );
+      localStorage.setItem(
+        'boxel-secure-account-names',
+        JSON.stringify({ '@emery.clark:example.test': 'Emery Clark' }),
+      );
+    });
+    try {
+      await page.goto(
+        `${secureOrigin}/secure/sign-in#return=${encodeURIComponent(
+          `${appOrigin}/`,
+        )}&switch=1`,
+        { waitUntil: 'networkidle0' },
+      );
+      await page.waitForSelector(
+        '[data-test-secure-account="@mina.rowe:example.test"]',
+        { timeout: 10000 },
+      );
+      await page.click('[data-test-secure-account="@mina.rowe:example.test"]');
+      await page.waitForSelector('[data-test-secure-account-password-form]', {
+        timeout: 5000,
+      });
+      assert.deepEqual(await violationsIn(page), [], 'no violation');
+    } finally {
+      await page.evaluate(() => localStorage.clear());
     }
   });
 });

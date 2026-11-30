@@ -127,6 +127,10 @@ export default class SecureSignIn extends Component {
       this.state = 'signing-out';
       return;
     }
+    if (this.matrixService.isSwitchingAccountInPlace) {
+      this.state = 'signing-in';
+      return;
+    }
     if (peekLoginToken()) {
       this.state = 'signing-in';
       this.redeem.perform();

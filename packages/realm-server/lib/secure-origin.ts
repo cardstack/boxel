@@ -15,8 +15,8 @@ import {
 // that card code can't reach, so the same-origin policy keeps what is typed
 // there out of the app page and every card evaluated in it. It is only as
 // isolated as what else it serves, so it serves the pages `packages/secure-origin`
-// builds — the shell, and the credential fields the app frames — and nothing
-// else.
+// builds — the shell, and the credential fields and account list the app
+// frames — and nothing else.
 // No realm, card module, realm asset or host app bundle is ever reachable on
 // it: every request on the origin is answered here, ahead of all other
 // routing, and anything that isn't one of those pages or their files is a
@@ -44,6 +44,11 @@ const CLI_LOOPBACK_FORM_ACTION = 'http://127.0.0.1:*';
 const SHELL_DOCUMENT = 'index.html';
 const CREDENTIALS_DOCUMENT = 'credentials.html';
 const CREDENTIALS_PATH = 'credentials';
+// The account list the app's account menu frames, at `accounts` beneath the
+// shell: the other accounts the browser can switch to, whose sessions stay on
+// this origin.
+const ACCOUNTS_DOCUMENT = 'accounts.html';
+const ACCOUNTS_PATH = 'accounts';
 
 // The typeface the app's forms are set in, and boxel-ui's design tokens,
 // served by the secure origin itself so its pages, and the credential fields
@@ -116,7 +121,11 @@ function readSecureOriginBuild(shellBase: string): {
     }
     files.set(name, { body, contentType });
   }
-  for (let document of [SHELL_DOCUMENT, CREDENTIALS_DOCUMENT]) {
+  for (let document of [
+    SHELL_DOCUMENT,
+    CREDENTIALS_DOCUMENT,
+    ACCOUNTS_DOCUMENT,
+  ]) {
     if (!entries[document]?.includes(document)) {
       throw new Error(`secure origin: the build has no ${document}`);
     }
@@ -242,7 +251,8 @@ export interface ShellOptions {
 // path is the shell's (`https://secure.boxel.ai/`, or
 // `https://localhost:4208/secure` in development). With `credentialFields`,
 // the origin also serves the credential fields the app frames, at
-// `credentials` beneath the shell. With `shellOptions`, the shell's pages talk
+// `credentials` beneath the shell, and, with `shellOptions` too, the account
+// list the app frames, at `accounts`. With `shellOptions`, the shell's pages talk
 // to the realm server and the Matrix server it names, and the sign-in page may
 // hand a session to the CLI's loopback listener.
 export function createSecureOrigin(
@@ -306,6 +316,15 @@ export function createSecureOrigin(
   ]);
   if (credentialFields) {
     addCredentialFieldRoutes(routes, shellBase, build, credentialFields);
+    if (shellOptions) {
+      addAccountListRoutes(
+        routes,
+        shellBase,
+        build,
+        credentialFields.appOrigins,
+        shellOptions.realmServerURL,
+      );
+    }
   }
   function keySharePage(path: string) {
     let page = path.slice(shellBase.length + 1);
@@ -412,6 +431,42 @@ function addCredentialFieldRoutes(
     shellBase,
     build.entries[CREDENTIALS_DOCUMENT].filter(
       (name) => name !== CREDENTIALS_DOCUMENT,
+    ).map((name) => [name, build.files.get(name)!]),
+  );
+}
+
+// The account list is framed by the app's account menu, so its page, like
+// the credential fields', names the app's origins in `frame-ancestors`. It
+// talks to the realm server alone: it checks a kept session, mints the login
+// token a switch hands to the app, and signs in again with a password typed
+// into it.
+function addAccountListRoutes(
+  routes: Map<string, SecureOriginRoute>,
+  shellBase: string,
+  build: ReturnType<typeof readSecureOriginBuild>,
+  appOrigins: string[],
+  realmServerURL: URL,
+) {
+  let origins = appOrigins.map(appOrigin);
+  if (origins.length === 0) {
+    throw new Error(`secure origin: the account list needs an app origin`);
+  }
+  let html = String(build.files.get(ACCOUNTS_DOCUMENT)!.body)
+    .replace(REALM_SERVER_URL_PLACEHOLDER, escapeAttribute(realmServerURL.href))
+    .replace(APP_ORIGINS_PLACEHOLDER, escapeAttribute(origins.join(' ')));
+  routes.set(`${shellBase}/${ACCOUNTS_PATH}`, {
+    body: html,
+    contentType: 'text/html; charset=utf-8',
+    headers: {
+      frameAncestors: origins,
+      connectSrc: [realmServerURL.origin],
+    },
+  });
+  addFileRoutes(
+    routes,
+    shellBase,
+    build.entries[ACCOUNTS_DOCUMENT].filter(
+      (name) => name !== ACCOUNTS_DOCUMENT,
     ).map((name) => [name, build.files.get(name)!]),
   );
 }
