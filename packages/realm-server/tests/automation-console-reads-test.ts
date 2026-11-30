@@ -721,6 +721,53 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(oldest.days, 2);
     });
 
+    test('runsAhead counts the runs the run list puts first, breaks a tie on when two runs were made by their ids, and is null for a run that no longer exists', async function (assert) {
+      let [first, second, latest, gone] = [
+        await newRun(OWNER),
+        await newRun(OWNER),
+        await newRun(OWNER),
+        await newRun(OWNER),
+      ];
+      await writeAsRun(first.id, 'out/first.txt', 'first');
+      await writeAsRun(second.id, 'out/second.txt', 'second');
+      await writeAsRun(latest.id, 'out/latest.txt', 'latest');
+      await writeAsRun(gone.id, 'out/gone.txt', 'gone');
+      // Two runs made at the same moment, and one made after them.
+      await setRun(first.id, "created_at = '2026-11-14T08:00:00Z'");
+      await setRun(second.id, "created_at = '2026-11-14T08:00:00Z'");
+      await setRun(latest.id, "created_at = '2026-11-15T08:00:00Z'");
+      await dbAdapter.execute(`DELETE FROM automation_runs WHERE id = $1`, {
+        bind: [gone.id],
+      });
+      // The run list orders runs made at the same moment by id, the greater
+      // id first.
+      let [ahead, behind] =
+        first.id > second.id ? [first, second] : [second, first];
+
+      let response = await get(AUTOMATION_STORAGE_PATH, WRITER, {
+        automation: automationURL(),
+      });
+      assert.strictEqual(response.status, 200, response.text);
+      let runsAhead = Object.fromEntries(
+        response.body.data.attributes.files.map(
+          (f: { run: string; runsAhead: number | null }) => [
+            f.run,
+            f.runsAhead,
+          ],
+        ),
+      );
+      assert.deepEqual(
+        runsAhead,
+        {
+          [latest.id]: 0,
+          [ahead.id]: 1,
+          [behind.id]: 2,
+          [gone.id]: null,
+        },
+        'the latest run is first, the tie goes to the greater id, and a deleted run has no place',
+      );
+    });
+
     test('a payer who shares no grant with the viewer is hidden, and nothing is listed for an automation whose runs created nothing', async function (assert) {
       await query(dbAdapter, [
         'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',

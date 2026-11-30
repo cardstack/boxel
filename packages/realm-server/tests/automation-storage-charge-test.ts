@@ -18,6 +18,7 @@ import {
   removeAutomation,
   setAutomationWaitingForCredits,
   switchOnAutomation,
+  syncAutomationWithCard,
   waitForKeyApproval,
   type AutomationActorOptions,
 } from '@cardstack/runtime-common/automations';
@@ -359,28 +360,52 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  test('removing an automation deletes the days measured since its last charge, and keeps the charged ones', async function (assert) {
-    await switchOn('2026-11-10');
-    await createdFile('logs/sync.jsonl', BYTES_PER_GB);
-    await charge('2026-11-10');
-    // Days measured but not charged yet, as days under a credit are.
-    for (let day of ['2026-11-11', '2026-11-12']) {
-      await dbAdapter.execute(
-        `INSERT INTO automation_storage_days (automation_id, day, realm, file_bytes, index_bytes)
-         VALUES ($1, $2::date, $3, 10, 0)`,
-        { bind: [AUTOMATION, day, REALM] },
-      );
-    }
+  // Both ways an automation is removed: a realm administrator removes it, or
+  // its card is deleted.
+  let removals: [string, () => Promise<boolean>][] = [
+    [
+      'removing an automation',
+      async () =>
+        (
+          await removeAutomation(
+            dbAdapter,
+            { automationId: AUTOMATION, user: PAYER },
+            options,
+          )
+        ).ok,
+    ],
+    [
+      'deleting an automation’s card',
+      async () =>
+        (
+          await syncAutomationWithCard(
+            dbAdapter,
+            AUTOMATION,
+            async () => undefined,
+            // The card is gone, so the sync never reads its type.
+            { automationTypeKey: '', virtualNetwork: options.virtualNetwork },
+          )
+        )?.kind === 'removed',
+    ],
+  ];
+  for (let [removal, remove] of removals) {
+    test(`${removal} deletes the days measured since its last charge, and keeps the charged ones`, async function (assert) {
+      await switchOn('2026-11-10');
+      await createdFile('logs/sync.jsonl', BYTES_PER_GB);
+      await charge('2026-11-10');
+      // Days measured but not charged yet, as days under a credit are.
+      for (let day of ['2026-11-11', '2026-11-12']) {
+        await dbAdapter.execute(
+          `INSERT INTO automation_storage_days (automation_id, day, realm, file_bytes, index_bytes)
+           VALUES ($1, $2::date, $3, 10, 0)`,
+          { bind: [AUTOMATION, day, REALM] },
+        );
+      }
 
-    let removed = await removeAutomation(
-      dbAdapter,
-      { automationId: AUTOMATION, user: PAYER },
-      options,
-    );
-
-    assert.true(removed.ok);
-    assert.deepEqual(await measuredDays(), ['2026-11-10']);
-  });
+      assert.true(await remove(), 'the automation is removed');
+      assert.deepEqual(await measuredDays(), ['2026-11-10']);
+    });
+  }
 
   test('an automation switched on again starts a new span on that day', async function (assert) {
     await switchOn('2026-11-10');
