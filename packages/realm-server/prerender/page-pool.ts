@@ -1635,10 +1635,11 @@ export class PagePool {
     // render that asked for the restart; the remaining retries would add
     // `STANDBY_CREATION_RETRIES` standby timeouts plus backoff, past a
     // shutdown's budget. An abandoned creation releases its own count (the
-    // counter is never reset; see below), and if it finishes later, what it made is closed instead
-    // of joining `#standbys`. See `#createStandby`. A creation abandoned while
-    // it launches Chrome is safe for the same reason: the browser restart
-    // that follows waits for that launch and closes what it started.
+    // counter is never reset; see below), and if it finishes later, what it
+    // made is closed instead of joining `#standbys`. See `#createStandby`. A
+    // creation abandoned while it launches Chrome is safe for the same
+    // reason: the browser restart that follows waits for that launch and
+    // closes what it started.
     this.#closeGeneration++;
     for (let abandon of [...this.#abandonCreations]) {
       abandon();
@@ -1667,6 +1668,27 @@ export class PagePool {
     for (let affinityKey of [...this.#sharedContexts.keys()]) {
       await this.#closeSharedContext(affinityKey);
     }
+    // The waits above leave room for a refill to start while the pool is
+    // closing: the refill slot is cleared at the top, so any `getPage` or
+    // landing close kicks a fresh one under the generation bumped there, and
+    // it creates on the browser being replaced. Bumping again, in the same
+    // synchronous step as the clears below, makes that refill stale too: it
+    // stops at its next check, the creation it has in flight is abandoned
+    // like the one at the top, and a standby it already added after the
+    // standby loop above is closed here rather than dropped with
+    // `#standbys` while its context stays open.
+    //
+    // `#creatingStandbys` is deliberately not reset. Every creation balances
+    // its own increment in a `finally`, so a reset to zero would send the
+    // counter negative when a creation that outlived it settles. A negative
+    // count makes the context budget look free while it is spent: callers
+    // that should wait for a tab throw "No standby page available" instead,
+    // and the refill oversubscribes the browser, for the life of the process.
+    this.#closeGeneration++;
+    for (let abandon of [...this.#abandonCreations]) {
+      abandon();
+    }
+    let strayStandbys = [...this.#standbys];
     this.#affinityPages.clear();
     this.#standbys.clear();
     this.#sharedContexts.clear();
@@ -1674,28 +1696,15 @@ export class PagePool {
     this.#fileAdmission.clear();
     this.#reducedFileAdmission.clear();
     this.#unresponsiveTabSwaps.clear();
-    // The waits above leave room for a refill to start while the pool is
-    // closing: the refill slot is cleared at the top, so any `getPage` or
-    // landing close kicks a fresh one under the generation bumped there, and
-    // it creates on the browser being replaced. Bumping again makes that
-    // refill stale too, so it stops at its next check and a standby it is
-    // still booting is discarded rather than added after `#standbys` was
-    // cleared above.
-    //
-    // `#creatingStandbys` is deliberately not reset. Every creation balances
-    // its own increment in a `finally`, including one still in flight here,
-    // so a reset to zero would send the counter negative when that creation
-    // settles. A negative count makes the context budget look free while it
-    // is spent: callers that should wait for a tab throw "No standby page
-    // available" instead, and the refill oversubscribes the browser, for the
-    // life of the process.
-    this.#closeGeneration++;
     this.#ensuringStandbys = null;
     // Callers parked on the closed pool re-select against what comes next —
     // a restarted browser's standbys, or a throw if nothing can be made.
     this.#wakeTabWaiters();
     clearInterval(this.#tabWaiterRecheck);
     this.#tabWaiterRecheck = undefined;
+    for (let entry of strayStandbys) {
+      await this.#closeEntry(entry);
+    }
   }
 
   // Returns the shared refill promise itself, never a wrapper around it. A
@@ -2108,10 +2117,10 @@ export class PagePool {
   // way. If an abandoned creation finishes later, what it made is closed and
   // never joins the pool.
   //
-  // Resolves undefined when the pool was closed while the page booted but the
-  // creation was not abandoned (a refill that started during the close): the
-  // page lives on the browser that close is replacing, so it is closed here
-  // rather than added to `#standbys`.
+  // Resolves undefined when the pool was closed after the page booted but
+  // before this creation added it, so the abandon came too late to win the
+  // race: the page lives on the browser that close is replacing, so it is
+  // closed here rather than added to `#standbys`.
   async #createStandby(
     refillGeneration: number,
   ): Promise<StandbyEntry | undefined> {

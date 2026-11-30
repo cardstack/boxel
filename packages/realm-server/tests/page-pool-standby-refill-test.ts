@@ -33,6 +33,8 @@ interface BrowserStubOptions {
   // Stands in for the `#standby-ready` wait. A promise that never settles
   // makes the creation run into the pool's standby timeout.
   ready?: () => Promise<boolean>;
+  // Awaited by every `context.close` before it reports the close.
+  closeGate?: (context: unknown) => Promise<void>;
 }
 
 function makeBrowserStub(opts: BrowserStubOptions) {
@@ -60,6 +62,7 @@ function makeBrowserStub(opts: BrowserStubOptions) {
           };
         },
         async close() {
+          await opts.closeGate?.(context);
           opts.onContextClosed?.(context);
         },
       };
@@ -88,11 +91,6 @@ function makeManualGate() {
     },
     block() {
       blocked = true;
-    },
-    // Lets the oldest parked creation through and keeps the gate shut for
-    // the rest.
-    releaseOne() {
-      waiters.shift()?.();
     },
     unblockAll() {
       blocked = false;
@@ -477,8 +475,9 @@ module(basename(import.meta.filename), function (hooks) {
   // A failed creation hands its slot back: the context it opened is closed,
   // the in-flight count it took is returned, and the retry that follows has
   // the whole budget to work with. The prerender server hits this whenever
-  // Chrome is too slow to boot a standby inside the standby timeout.
-  test('a standby creation that times out leaves the context budget balanced', async function (assert) {
+  // Chrome is too slow to boot a standby inside the standby timeout, which
+  // is retried, unlike the creation deadline the tests further down cover.
+  test('a standby that misses its ready timeout is retried, and the context budget stays balanced', async function (assert) {
     let readyCalls = 0;
     let created = 0;
     let closed = 0;
@@ -519,13 +518,12 @@ module(basename(import.meta.filename), function (hooks) {
   // A browser restart closes the pool while renders keep arriving, and each
   // of them kicks the refill. `closeAll` abandons the creation in flight and
   // clears the refill slot before it waits, so one of those kicks starts a
-  // refill on the browser being replaced while the close is still running,
-  // and that creation is still in flight when the close finishes. The close used to reset the in-flight
-  // count to zero under it, so the creation's own decrement then took the
-  // count to -1 for the life of the process (seen in production as
-  // `creating=-1` and "page pool capacity -2/13"): a spent budget read as
-  // free, and callers that should have waited for a tab threw "No standby
-  // page available" instead.
+  // refill on the browser being replaced while the close is still running.
+  // The close abandons that creation too as it finishes, and each creation
+  // returns its own in-flight count. Resetting the count to zero instead
+  // would let the late creation's decrement take it to -1 for the life of
+  // the process: a spent budget read as free, and callers that should wait
+  // for a tab throw "No standby page available" instead.
   test('a refill kicked during closeAll leaves the context budget balanced and adds no standby from the closed pool', async function (assert) {
     let gate = makeManualGate();
     let created = 0;
@@ -552,26 +550,22 @@ module(basename(import.meta.filename), function (hooks) {
       () => gate.waiterCount() === 2,
       'the refill kicked during the close to park mid-creation',
     );
-    assert.strictEqual(
-      pool.__test_contextBudget().creating,
-      1,
-      'the close abandoned the first creation and released its count; the late one is counted',
-    );
-
-    // The close does not wait out the abandoned creation. It finishes while
-    // the late refill's creation is still in flight, and the abandoned one's
-    // page, once it boots, is closed rather than added.
+    // The close waits out neither creation: it abandons both, and each
+    // one's page, once it boots, is closed rather than added.
     await closing;
-    gate.releaseOne();
     assert.strictEqual(
       pool.__test_contextBudget().creating,
-      1,
-      'the creation still in flight stays counted after the close',
+      0,
+      'the close abandoned the late creation and released its count',
     );
 
     gate.unblockAll();
     await lateRefill;
     await firstRefill;
+    await waitUntil(
+      () => closed === created,
+      'the abandoned creations to close what they made',
+    );
 
     let budget = pool.__test_contextBudget();
     assert.strictEqual(budget.creating, 0, 'the in-flight count is back to 0');
@@ -596,6 +590,78 @@ module(basename(import.meta.filename), function (hooks) {
       `the budget stays within its cap (${after.used}/${after.budget})`,
     );
     page.release();
+  });
+
+  // The last wait in `closeAll` closes the contexts affinities left behind,
+  // after the standbys have already been closed. A pool short of standbys
+  // when it closes, here because the close abandoned the creation that was
+  // topping it up, lets a refill kicked during the close land a standby in
+  // that window, and clearing `#standbys` alone would drop it while its
+  // context stays open on the browser being replaced.
+  test('a standby that lands while closeAll closes shared contexts is closed, not dropped', async function (assert) {
+    let gate = makeManualGate();
+    let created = 0;
+    let closed = 0;
+    let sharedContext: unknown;
+    let releaseSharedClose!: () => void;
+    let sharedCloseParked = false;
+    let browserManager = makeBrowserStub({
+      gate: gate.gate,
+      onContextCreated: () => created++,
+      onContextClosed: () => closed++,
+      closeGate: (context) => {
+        if (context !== sharedContext) {
+          return Promise.resolve();
+        }
+        sharedCloseParked = true;
+        return new Promise<void>((resolve) => {
+          releaseSharedClose = resolve;
+        });
+      },
+    });
+    let pool = makePool({ maxPages: 2, browserManager });
+
+    await pool.warmStandbys();
+    let pageA = await pool.getPage('A');
+    sharedContext = pageA.page.browserContext();
+    pageA.release();
+    // B takes the last standby, and the refill that replaces it parks.
+    gate.block();
+    let pageB = await pool.getPage('B');
+    pageB.release();
+    await waitUntil(
+      () => gate.waiterCount() === 1,
+      'the refill replacing the standby B took to park mid-creation',
+    );
+
+    let closing = pool.closeAll();
+    await waitUntil(
+      () => sharedCloseParked,
+      'the close to reach the shared-context close',
+    );
+    let lateRefill = pool.warmStandbys();
+    await waitUntil(
+      () => gate.waiterCount() === 2,
+      'the refill kicked during the close to park mid-creation',
+    );
+    gate.unblockAll();
+    await waitUntil(
+      () => pool.__test_contextBudget().standbys > 0,
+      'the late standby to land in the closing pool',
+    );
+
+    releaseSharedClose();
+    await closing;
+    await lateRefill;
+
+    let budget = pool.__test_contextBudget();
+    assert.strictEqual(budget.standbys, 0, 'no standby survives the close');
+    assert.strictEqual(budget.creating, 0, 'no creation is counted in flight');
+    assert.strictEqual(
+      closed,
+      created,
+      'every context created across the close was closed',
+    );
   });
 
   // Without a deadline, a CDP call inside a standby creation that never
