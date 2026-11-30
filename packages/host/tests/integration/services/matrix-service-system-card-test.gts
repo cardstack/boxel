@@ -13,7 +13,10 @@ import GlimmerComponent from '@glimmer/component';
 import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
-import { APP_BOXEL_SYSTEM_CARD_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
+import {
+  APP_BOXEL_ACTIVE_LLM,
+  APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
+} from '@cardstack/runtime-common/matrix-constants';
 
 import OperatorMode from '@cardstack/host/components/operator-mode/container';
 import ENV from '@cardstack/host/config/environment';
@@ -304,6 +307,115 @@ module('Integration | services | matrix-service system card', function (hooks) {
     );
     await settled();
     assert.false(matrixService.isSystemCardLoading, 'no load is in flight');
+  });
+
+  test('a model picked from one card is configured from that card, not the active one', async function (assert) {
+    let matrixService = getService('matrix-service');
+    let modelId = 'anthropic/claude-sonnet-4.5';
+    let active = holdSystemCard(chosenSystemCardId);
+    active.release({
+      ...active.card,
+      modelConfigurations: [
+        {
+          id: 'active-config',
+          modelId,
+          toolsSupported: true,
+          inputModalities: ['text', 'image'],
+          reasoningEffort: 'high',
+        },
+      ],
+    });
+    await matrixService.start();
+    await matrixService.setUserSystemCard(chosenSystemCardId);
+    await matrixService.systemCardReady();
+
+    let pickedFrom = {
+      id: `${testRealmURL}picked-system-card`,
+      modelConfigurations: [
+        {
+          id: 'picked-config',
+          modelId,
+          toolsSupported: false,
+          inputModalities: ['text'],
+          reasoningEffort: 'low',
+        },
+      ],
+    };
+    let roomId = mockMatrixUtils.createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'picked-card-room',
+    });
+    await matrixService.sendActiveLLMEvent(roomId, modelId, undefined, {
+      systemCard: pickedFrom as never,
+    });
+    assert.deepEqual(
+      mockMatrixUtils.getRoomState(roomId, APP_BOXEL_ACTIVE_LLM, ''),
+      {
+        model: modelId,
+        toolsSupported: false,
+        reasoningEffort: 'low',
+        inputModalities: ['text'],
+      },
+      'the event carries the configuration of the card the model was picked from',
+    );
+  });
+
+  test('a model switch keeps the configuration of the card it was picked from when another card loads meanwhile', async function (assert) {
+    let matrixService = getService('matrix-service');
+    let modelId = 'test/uncurated-model';
+    let picked = holdSystemCard(chosenSystemCardId);
+    // The room starts on the card's first model, so the switch is to another.
+    picked.release({
+      ...picked.card,
+      modelConfigurations: [
+        { id: 'default-config', modelId: 'test/default-model' },
+        { id: 'picked-config', modelId },
+      ],
+    });
+    await matrixService.start();
+    await matrixService.setUserSystemCard(chosenSystemCardId);
+    await matrixService.systemCardReady();
+    getService('operator-mode-state-service').restore({ stacks: [[]] });
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        noop = () => {};
+        <template><OperatorMode @onClose={{this.noop}} /></template>
+      },
+    );
+    await click('[data-test-open-ai-assistant]');
+    await waitFor('[data-test-room-settled]');
+    let roomId = find('[data-test-room]')!.getAttribute('data-test-room')!;
+    let roomResource = matrixService.roomResources.get(roomId)!;
+
+    // Another card starts loading, and the switch starts while it loads.
+    let otherId = `${testRealmURL}other-system-card`;
+    let other = holdSystemCard(otherId);
+    await matrixService.setUserSystemCard(otherId);
+    await waitUntil(() => other.requested, { timeout: 5000 });
+    let switched = roomResource.activateLLMTask.perform('picked-config');
+    other.release({
+      ...other.card,
+      modelConfigurations: [
+        {
+          id: 'other-config',
+          modelId,
+          toolsSupported: true,
+          inputModalities: ['text', 'image'],
+          reasoningEffort: 'high',
+        },
+      ],
+    });
+    await switched;
+    assert.deepEqual(
+      mockMatrixUtils.getRoomState(roomId, APP_BOXEL_ACTIVE_LLM, ''),
+      {
+        model: modelId,
+        toolsSupported: false,
+        reasoningEffort: undefined,
+        inputModalities: ['text'],
+      },
+      "the picked card leaves the model's configuration unset, so the card that loaded meanwhile fills none of it",
+    );
   });
 
   test('the model picker is disabled while the system card loads', async function (assert) {

@@ -621,7 +621,9 @@ export class RoomResource extends Resource<Args> {
 
   activateLLMTask = restartableTask(async (key: string) => {
     // The key is one of the picker's options, which come from the card that is
-    // active now. A card that loads while this runs may not have the key.
+    // active now. The key and the model's configuration both resolve against
+    // this card: a card that loads while this runs may not have the key, or
+    // may configure the same model differently.
     let systemCard = this.matrixService.systemCard;
     await this.processing;
     if (this.activeLLM === key) {
@@ -661,6 +663,7 @@ export class RoomResource extends Resource<Args> {
         this.matrixRoom.roomId,
         modelId,
         config,
+        { systemCard },
       );
       let remainingRetries = 20;
       while (this.matrixRoom.activeLLM !== modelId && remainingRetries > 0) {

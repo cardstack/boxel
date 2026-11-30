@@ -3156,7 +3156,8 @@ export default class MatrixService extends Service {
   // the curated fallback or the conservative floor.
   //
   //   1. caller overrides (preserves explicit false / explicit values)
-  //   2. SystemCard.modelConfigurations match by modelId
+  //   2. SystemCard.modelConfigurations match by modelId, in the card the
+  //      caller names or else the active card
   //   3. DEFAULT_FALLBACK_MODELS match by modelId
   //   4. most-recent valid prior app.boxel.active-llm event in this room
   //      for the same model (skips CS-11249-era broken events)
@@ -3172,6 +3173,7 @@ export default class MatrixService extends Service {
       inputModalities?: string[];
       reasoningEffort?: string;
     },
+    from?: { systemCard: SystemCard | undefined },
   ): {
     toolsSupported: boolean;
     inputModalities: string[];
@@ -3182,7 +3184,8 @@ export default class MatrixService extends Service {
       callerOverrides?.inputModalities;
     let reasoningEffort: string | undefined = callerOverrides?.reasoningEffort;
 
-    let scMatch = this.systemCard?.modelConfigurations?.find(
+    let systemCard = from ? from.systemCard : this.systemCard;
+    let scMatch = systemCard?.modelConfigurations?.find(
       (c) => c.modelId === model,
     );
     if (scMatch) {
@@ -3274,10 +3277,15 @@ export default class MatrixService extends Service {
       inputModalities?: string[];
       reasoningEffort?: string;
     },
+    // The card the model was picked from, or no card when it was picked with
+    // none active. Without `from`, the model's configuration comes from the
+    // active card, once it has loaded.
+    from?: { systemCard: SystemCard | undefined },
   ) {
-    // The model's configuration comes from the system card.
-    await this.systemCardReady();
-    let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides);
+    let systemCard = from ? from.systemCard : await this.systemCardReady();
+    let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides, {
+      systemCard,
+    });
     await this.client.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
       model,
       toolsSupported: caps.toolsSupported,
