@@ -266,8 +266,12 @@ export type AutomationRunReportRead =
   | { ok: false; reason: 'missing' | 'not-a-direct-writer' };
 
 // What became of a complete Preview's files: replaced by a later Preview,
-// dropped (expired, or the automation turned off), or kept until a time.
-function stagedFilesFate(run: AutomationRun): {
+// dropped (expired, or the automation turned off), or kept until a time. A
+// Preview that staged no files has nothing to keep, so it names no time.
+function stagedFilesFate(
+  run: AutomationRun,
+  stagedFiles: StagedRunFile[],
+): {
   stagedFilesReplacedBy?: string;
   stagedFilesDropped?: { at: string; reason: PreviewFilesDropReason };
   stagedFilesKeptUntil?: string;
@@ -278,7 +282,7 @@ function stagedFilesFate(run: AutomationRun): {
   if (run.previewFilesDropped) {
     return { stagedFilesDropped: run.previewFilesDropped };
   }
-  return run.finishedAt
+  return run.finishedAt && stagedFiles.length > 0
     ? { stagedFilesKeptUntil: previewFilesKeptUntil(run.finishedAt) }
     : {};
 }
@@ -317,7 +321,7 @@ export async function readAutomationRunReport(
   };
   if (run.dryRun && run.state === 'complete') {
     report.stagedFiles = await listAutomationPreviewFiles(dbAdapter, run.id);
-    Object.assign(report, stagedFilesFate(run));
+    Object.assign(report, stagedFilesFate(run, report.stagedFiles));
   }
   if (run.committedAt) {
     let paths = committedPathsOf(runLog.lines);
@@ -486,7 +490,7 @@ export async function readAutomationRunSummary(
   };
   if (run.dryRun && run.state === 'complete') {
     summary.stagedFiles = await listAutomationPreviewFiles(dbAdapter, run.id);
-    Object.assign(summary, stagedFilesFate(run));
+    Object.assign(summary, stagedFilesFate(run, summary.stagedFiles));
   }
   if (run.committedAt) {
     let paths = committedPathsOf(commitLines);
