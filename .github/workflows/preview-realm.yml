@@ -263,8 +263,11 @@ jobs:
           fi
           # A card the indexer failed on only because it ran out of memory or
           # time under load indexes fine on a second try, so a publish refused
-          # for error documents touches those cards and tries again, as does
-          # one that timed out waiting for the published copy to index.
+          # for error documents touches the cards and tries again, as does one
+          # that timed out waiting for the published copy to index. The loop
+          # can't tell a load failure from a real error: it touches every card
+          # `indexing-errors` reports, so a card that fails every time is
+          # touched too, and the publish fails after the last attempt.
           set -o pipefail
           for attempt in 1 2 3; do
             if boxel realm publish "${SOURCE_REALM_URL}" "${PUBLISHED_REALM_URL}" \
