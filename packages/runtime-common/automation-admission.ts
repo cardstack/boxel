@@ -153,6 +153,9 @@ export interface AdmissionRefusal {
   // operation.
   operation?: string;
   targetType?: { module: string; name: string };
+  // The realm's share that refused it, when a share did, which the
+  // `admission` log line keeps as well.
+  shareId?: string;
 }
 
 // The codes the spending check refuses a run with, kept in `automations.ts`,
@@ -484,6 +487,7 @@ export async function admitRunOperations(
       ...refuse(refusal.code, operationRefusalMessage(refusal)),
       ...(refusal.operation ? { operation: refusal.operation } : {}),
       ...(refusal.targetType ? { targetType: refusal.targetType } : {}),
+      ...(refusal.shareId ? { shareId: refusal.shareId } : {}),
     };
   }
   let spending = await ctx.checks?.admitSpending?.({

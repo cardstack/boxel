@@ -502,7 +502,7 @@ module('Acceptance | realm config | API Keys', function (hooks) {
         .doesNotExist();
     });
 
-    test('a suspended share shows why, and offers to swap a key in', async function (assert) {
+    test('a suspended share shows why, and offers to replace its key', async function (assert) {
       await visitConfig();
       await waitFor(share('Maps'));
 
@@ -582,7 +582,7 @@ module('Acceptance | realm config | API Keys', function (hooks) {
       );
     });
 
-    test('swapping a key in opens the secure window for that share', async function (assert) {
+    test('replacing a share’s key opens the secure window for that share', async function (assert) {
       let { calls } = stubWindowOpen(window);
       await visitConfig();
       await waitFor(share('Maps'));
@@ -600,6 +600,31 @@ module('Acceptance | realm config | API Keys', function (hooks) {
         '00000000-0000-4000-8000-000000000003',
       );
       assert.deepEqual(api!.changes(), []);
+    });
+
+    test('a share a realm administrator suspended offers Resume, which opens the secure window for that share', async function (assert) {
+      let { calls } = stubWindowOpen(window);
+      await visitConfig();
+      await waitFor(share('Search'));
+      assert
+        .dom(`${share('Maps')} [data-test-realm-key-share-resume]`)
+        .doesNotExist('a share whose owner lost write takes only another key');
+      assert
+        .dom(`${share('Search')} [data-test-realm-key-share-resume]`)
+        .hasText('Resume the shared key');
+      await click(`${share('Search')} [data-test-realm-key-share-resume]`);
+      await waitUntil(() => calls.length > 0);
+
+      let opened = new URL(calls[0].url);
+      assert.true(opened.pathname.endsWith('/swap-key'), 'at the share’s page');
+      let fragment = new URLSearchParams(opened.hash.slice(1));
+      assert.strictEqual(fragment.get('realm'), testRealmURL);
+      assert.strictEqual(fragment.get('reason'), 'Resume “Search”');
+      assert.deepEqual(
+        api!.changes(),
+        [],
+        'nothing is changed from the app page',
+      );
     });
 
     test('each share shows its usage against its budgets, its callers, refusals by reason and how the service answered', async function (assert) {

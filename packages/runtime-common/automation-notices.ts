@@ -18,7 +18,8 @@
 //    own was refused at admission for a key approval (`binding-not-approved`,
 //    `binding-needs-reapproval`, `share-suspended`, `key-approval-ended`) and
 //    that refusal is what put the row in this wait, the notice carries that
-//    code and the operation refused. Otherwise the automation waits from its
+//    code and the operation refused, and for `share-suspended` the share.
+//    Otherwise the automation waits from its
 //    switch-on, or from an edit to its script, triggers, params or operations.
 // 3. The row waits for credits.
 // 4. The automation's latest run of its own ended on a rejected credential and
@@ -148,6 +149,9 @@ export interface AutomationNotice {
   forViewer: boolean;
   run: AutomationNoticeRun | null;
   operation: AutomationNoticeOperation | null;
+  // The realm's suspended share, for a `share-suspended` notice whose
+  // refusal named it: the share whose replace-key page the notice's fix opens.
+  shareId: string | null;
   // What fixes the credential the automation's latest run ended on, when it
   // ended on one that is still broken. A notice for a repeated-failures pause
   // carries it too when the runs fail on the credential.
@@ -229,6 +233,7 @@ async function noticeFor(
               }
             : null,
           operation: null,
+          shareId: null,
           credential: fix?.fix ?? null,
         };
       }
@@ -270,6 +275,7 @@ async function noticeFor(
       forViewer: audience === 'direct-writers' || forPayer,
       run: refused ? runOf(refused) : null,
       operation: refused?.operation ?? null,
+      shareId: reason === 'share-suspended' ? (refused?.shareId ?? null) : null,
       credential: null,
     };
   }
@@ -280,6 +286,7 @@ async function noticeFor(
       forViewer: forPayer,
       run: last?.reason === 'insufficient-credits' ? runOf(last) : null,
       operation: null,
+      shareId: null,
       credential: null,
     };
   }
@@ -293,6 +300,7 @@ async function noticeFor(
     forViewer: rejected.recipients.includes(viewer),
     run: runOf(last),
     operation: last.operation,
+    shareId: null,
     credential: rejected.fix,
   };
 }
@@ -308,6 +316,7 @@ function paused(
     forViewer,
     run: null,
     operation: null,
+    shareId: null,
     credential: null,
   };
 }
@@ -374,6 +383,7 @@ interface LatestRun {
   message: string | null;
   finishedAt: string | null;
   operation: AutomationNoticeOperation | null;
+  shareId: string | null;
 }
 
 // Each automation's latest run of its own that ended complete or as an error,
@@ -381,8 +391,8 @@ interface LatestRun {
 // run its triggers started or a batch's follow-up, never a Preview or a Run
 // now, which act as the person who clicked. A canceled run is left out, since
 // a pause cancels the runs after the one that tells why it paused. Each comes
-// with the operation its admission refused, when its `admission` log line
-// names one. One query for every automation, through the runs'
+// with the operation its admission refused and the share that refused it,
+// when its `admission` log line names them. One query for every automation, through the runs'
 // `(automation_id, finished_at)` index.
 async function readLatestOwnRuns(
   querier: Querier,
@@ -419,30 +429,38 @@ async function readLatestOwnRuns(
     admission: unknown;
   }[];
   for (let row of rows) {
+    let admission = admissionData(row.admission);
     latest.set(row.automation_id, {
       runId: row.id,
       state: row.state,
       reason: row.state === 'error' ? row.error_reason : null,
       message: row.state === 'error' ? row.error_message : null,
       finishedAt: iso(row.finished_at),
-      operation: refusedOperation(row.admission),
+      operation: refusedOperation(admission),
+      shareId: refusedShare(admission),
     });
   }
   return latest;
 }
 
+// An `admission` log line's `data`, as an object.
+function admissionData(data: unknown): Record<string, unknown> | undefined {
+  let parsed = typeof data === 'string' ? safeParse(data) : data;
+  return parsed && typeof parsed === 'object'
+    ? (parsed as Record<string, unknown>)
+    : undefined;
+}
+
 // The operation an `admission` log line says was refused, from its `data`:
 // `operation`, and the type it is declared on, `targetModule` and
 // `targetName`.
-function refusedOperation(data: unknown): AutomationNoticeOperation | null {
-  let parsed = typeof data === 'string' ? safeParse(data) : data;
-  if (!parsed || typeof parsed !== 'object') {
+function refusedOperation(
+  data: Record<string, unknown> | undefined,
+): AutomationNoticeOperation | null {
+  if (!data) {
     return null;
   }
-  let { operation, targetModule, targetName } = parsed as Record<
-    string,
-    unknown
-  >;
+  let { operation, targetModule, targetName } = data;
   if (
     typeof operation !== 'string' ||
     typeof targetModule !== 'string' ||
@@ -451,6 +469,14 @@ function refusedOperation(data: unknown): AutomationNoticeOperation | null {
     return null;
   }
   return { name: operation, module: targetModule, typeName: targetName };
+}
+
+// The share an `admission` log line says refused the run, from its `data`:
+// `shareId`.
+function refusedShare(
+  data: Record<string, unknown> | undefined,
+): string | null {
+  return typeof data?.shareId === 'string' ? data.shareId : null;
 }
 
 function safeParse(text: string): unknown {
