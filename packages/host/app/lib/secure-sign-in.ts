@@ -154,6 +154,14 @@ export function secureSignInURL(
   });
 }
 
+// Where the app sends a signed-in user to switch accounts: the secure
+// origin's account chooser (`switch`), which lists the accounts this browser
+// can be without signing in again and hands the chosen one's sign-in back to
+// `returnTo`.
+export function secureSwitchAccountURL(returnTo = currentAppPage()): string {
+  return withFragment(pageURL('sign-in'), { return: returnTo, switch: '1' });
+}
+
 // Where the app sends the user once it has signed out of its own session, so
 // the secure origin ends its session too and goes on to its sign-in page,
 // whose next sign-in hands back to `returnTo`.

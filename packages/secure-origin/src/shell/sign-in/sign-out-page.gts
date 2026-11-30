@@ -19,6 +19,7 @@ import {
   keepReturn,
   returnFromFragment,
 } from '../../security/app-handoff.js';
+import { removeAllAccounts } from '../../security/accounts.js';
 import { readConfig, signOut } from '../../security/session.js';
 import { navigation } from '../navigation.js';
 import { pageURL } from '../urls.js';
@@ -44,7 +45,9 @@ export default class SignOutPage extends Component {
     );
     history.replaceState(null, '', window.location.pathname);
     try {
-      await signOut(this.config);
+      // Signing out of Boxel in this browser signs out of every account set
+      // aside here too.
+      await Promise.all([signOut(this.config), removeAllAccounts(this.config)]);
     } catch {
       // The session is forgotten here whatever the server answers, and the
       // app's own sign-out has already asked the server to end it.

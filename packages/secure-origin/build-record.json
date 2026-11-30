@@ -1686,7 +1686,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 145274,
+      "bytes": 146088,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -2094,6 +2094,10 @@
         },
         {
           "package": "@cardstack/secure-origin",
+          "module": "src/shell/sign-in/206fffdd68.css"
+        },
+        {
+          "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/4943234b7e.css"
         },
         {
@@ -2115,7 +2119,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 651849,
+      "bytes": 656947,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2542,8 +2546,13 @@
         },
         {
           "package": "@cardstack/secure-origin",
+          "module": "src/security/accounts.js",
+          "size": 2775
+        },
+        {
+          "package": "@cardstack/secure-origin",
           "module": "src/security/app-handoff.js",
-          "size": 2771
+          "size": 2830
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2962,6 +2971,11 @@
         },
         {
           "package": "@cardstack/secure-origin",
+          "module": "src/shell/sign-in/account-chooser.gts",
+          "size": 3242
+        },
+        {
+          "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/cli-auth-page.gts",
           "size": 3681
         },
@@ -3003,17 +3017,17 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/sign-in-page.gts",
-          "size": 3374
+          "size": 4742
         },
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/sign-out-page.gts",
-          "size": 893
+          "size": 940
         },
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/sign-in/signed-in.gts",
-          "size": 7200
+          "size": 7223
         },
         {
           "package": "@cardstack/secure-origin",

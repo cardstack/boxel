@@ -157,6 +157,15 @@ export default class ProfileInfoPopover extends Component<ProfileInfoPopoverSign
         </BoxelButton>
 
         <BoxelButton
+          @kind='secondary-light'
+          @size='small'
+          {{on 'click' this.switchAccount}}
+          data-test-switch-account-button
+        >
+          Switch Account
+        </BoxelButton>
+
+        <BoxelButton
           @kind='primary-dark'
           @size='small'
           {{on 'click' this.logout}}
@@ -264,6 +273,10 @@ export default class ProfileInfoPopover extends Component<ProfileInfoPopoverSign
   private openConnectedApps = () => {
     this.secureWindow.open(secureWindowURL({ mode: 'connected-apps' }));
   };
+
+  @action private switchAccount() {
+    void this.matrixService.chooseAccount();
+  }
 
   @action private logout() {
     this.matrixService.signOut();

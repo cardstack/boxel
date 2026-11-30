@@ -121,6 +121,7 @@ import {
   clearRedirectGuard,
   framing,
   secureSignOutURL,
+  secureSwitchAccountURL,
 } from '../lib/secure-sign-in';
 import { getSkillSourceTools, loadSkillSource } from '../lib/skill-tools';
 import { getUniqueValidToolDefinitions } from '../lib/tool-definitions';
@@ -822,6 +823,9 @@ export default class MatrixService extends Service {
   async logout(opts?: {
     skipIndexTransition?: true;
     serverLogoutAuth?: LoginResponse;
+    // An account switch the secure origin's chooser started: the outgoing
+    // account stays signed in there, to switch back to.
+    keepSecureWindows?: boolean;
   }) {
     // Card edits still waiting to be saved are sent while the session can
     // still authenticate them, with a bound so a slow realm can't hold up
@@ -850,7 +854,9 @@ export default class MatrixService extends Service {
       // Signing out of the app signs the user out of key management too.
       // Started first, while the realm-server session is still the outgoing
       // account's; it is never awaited, so it can't delay sign-out.
-      this.realmServer.endSecureWindowSessions();
+      if (!opts?.keepSecureWindows) {
+        this.realmServer.endSecureWindowSessions();
+      }
       // Logout should synchronously move the app into a logged-out state.
       // Waiting on background Matrix flush promises first can leave the
       // authenticated shell visible for an arbitrarily long time.
@@ -939,6 +945,20 @@ export default class MatrixService extends Service {
     window.location.replace(secureSignOutURL(appRootURL()));
   }
 
+  // Sends the user to the secure origin's account chooser, which hands the
+  // chosen account's sign-in back to this page; `switchAccount` takes it from
+  // there. Unsaved card edits are sent first, as signing out sends them. A
+  // framed app is never navigated, so it offers no switch.
+  async chooseAccount() {
+    if (framing.isFramed()) {
+      return;
+    }
+    if (this.store.hasUnsavedEdits) {
+      await this.store.flushSaves({ timeoutMs: LOGOUT_SAVE_FLUSH_TIMEOUT_MS });
+    }
+    window.location.assign(secureSwitchAccountURL());
+  }
+
   // A loginToken next to a session stored in this browser means "switch to the
   // token's account" (`boxel browse --profile B` against a browser signed in as
   // A). Ordered so a bad/expired token is non-destructive:
@@ -983,6 +1003,7 @@ export default class MatrixService extends Service {
     await this.logout({
       skipIndexTransition: true,
       serverLogoutAuth: previousAuth,
+      keepSecureWindows: handoff.keepSecureWindows,
     });
     // logout()/clearLocalStorage leave the outgoing account's realm session
     // tokens; forget them so the incoming account mints its own on boot rather

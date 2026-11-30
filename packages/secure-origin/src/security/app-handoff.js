@@ -180,12 +180,17 @@ export function withoutHandOff(target) {
 // window's session to the app's (see `liveSession` in session.js). The
 // fragment never reaches a server, so no request log or access log records
 // the token on its way to the app.
-export function handOffURL(target, loginToken, deviceId) {
+//
+// `keepWindows` asks the app, when this sign-in switches it to another
+// account, to leave the outgoing account's secure windows signed in: the user
+// set that account aside here to switch back to (`accounts.js`).
+export function handOffURL(target, loginToken, deviceId, keepWindows) {
   let url = new URL(target);
   url.searchParams.delete('loginToken');
   url.hash = new URLSearchParams({
     loginToken,
     ...(deviceId ? { deviceId } : {}),
+    ...(keepWindows ? { keepWindows: '1' } : {}),
   }).toString();
   return url.href;
 }
