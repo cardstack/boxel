@@ -494,9 +494,6 @@ export function handleAIBatchFollowUp(args: AIBatchHandlerArgs) {
       // No later attempt switches to the batch's results once its requests
       // have gone at the normal price.
       await recordAIBatchFallback(dbAdapter, batch.batchId);
-    } else {
-      // What the console reads a batch as completed from.
-      await recordAIBatchResultsRead(dbAdapter, batch.batchId);
     }
     let milestone = batch.milestone ?? DEFAULT_BATCH_MILESTONE;
     let plan = submitting?.plan ?? [];
@@ -535,6 +532,12 @@ export function handleAIBatchFollowUp(args: AIBatchHandlerArgs) {
         state: read.state,
       },
     });
+    if (!late) {
+      // What the console reads a batch as completed from, recorded once the
+      // answer that carries the results is built, so a batch reads completed
+      // only when its follow-up gets the results.
+      await recordAIBatchResultsRead(dbAdapter, batch.batchId);
+    }
     sendJson(ctxt, 200, JSON.stringify(answer));
   };
 }
