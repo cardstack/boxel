@@ -678,6 +678,26 @@ export async function swapKey(
   );
 }
 
+// Lifts a suspension a realm administrator made on a share, putting the
+// share's own key back into use. A share suspended for another reason (its
+// owner lost write, or deleted the key) only takes another key (`swapKey`).
+export async function resumeShare(
+  config: Config,
+  { shareId }: { shareId: string },
+): Promise<KeyShare> {
+  let { ticket } = await mintKeyWriteTicket(config, {
+    action: 'resume',
+    shareId,
+  });
+  return resource<KeyShare>(
+    await authorizedRequest(
+      config,
+      `_key-shares/${encodeURIComponent(shareId)}/resume`,
+      { body: { meta: { ticket } } },
+    ),
+  );
+}
+
 // What the window was opened for, as the realm server describes it: the
 // realm (its name, and whether the user is one of its direct writers), and
 // for a target, the card definition and the operation, with where that

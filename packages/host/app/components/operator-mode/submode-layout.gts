@@ -37,6 +37,7 @@ import ProfileSettingsModal from '@cardstack/host/components/operator-mode/profi
 import ProfileInfoPopover from '@cardstack/host/components/operator-mode/profile-info-popover';
 
 import type IndexController from '@cardstack/host/controllers';
+import { catalogRealmURL } from '@cardstack/host/lib/utils';
 
 import { assertNever } from '@cardstack/host/utils/assert-never';
 import { AiAssistantPanelWidth } from '@cardstack/host/utils/local-storage-keys';
@@ -250,6 +251,16 @@ export default class SubmodeLayout extends Component<Signature> {
     return this.aiAssistantPanelService.isOpen
       ? 'ai-assistant-open'
       : 'ai-assistant-closed';
+  }
+
+  // The toast's "View in chat" can't open a panel while the assistant is
+  // hidden. Each submode mounts its own toast, so a reply that arrives in host
+  // submode is still toasted after leaving it, while unread and recent.
+  private get isAiAssistantToastHidden() {
+    return (
+      this.aiAssistantPanelService.isOpen ||
+      this.aiAssistantPanelService.isAiAssistantHidden
+    );
   }
 
   private get allStackItems() {
@@ -621,7 +632,10 @@ export default class SubmodeLayout extends Component<Signature> {
           {{#if this.workspaceChooserOpened}}
             <SectionRail @sections={{this.dashboardSections}} />
             <div class='workspace-overlay'>
-              <Dashboard @sections={{this.dashboardSections}} />
+              <Dashboard
+                @sections={{this.dashboardSections}}
+                @catalogRealmURL={{catalogRealmURL}}
+              />
             </div>
           {{/if}}
 
@@ -655,7 +669,7 @@ export default class SubmodeLayout extends Component<Signature> {
             />
           {{/if}}
           <AiAssistantToast
-            @hide={{this.aiAssistantPanelService.isOpen}}
+            @hide={{this.isAiAssistantToastHidden}}
             @onViewInChatClick={{this.aiAssistantPanelService.openPanel}}
           />
           {{#unless this.aiAssistantPanelService.isAiAssistantHidden}}

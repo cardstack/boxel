@@ -588,7 +588,7 @@ module('Integration | connecting an account', function (hooks) {
             '[data-test-breadcrumbs] [data-test-pretui-breadcrumb-label]',
           ),
         ].map((crumb) => crumb.textContent!.trim()),
-        ['Swap key', 'Your keys', 'Reconnect'],
+        ['Replace key', 'Your keys', 'Reconnect'],
       );
       await click('[data-test-connect-back]');
       assert.deepEqual(navigations, [

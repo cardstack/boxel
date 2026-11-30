@@ -301,11 +301,15 @@ async function attemptRun(
       admissionMs: Date.now() - claimedAt,
     });
   // A refusal at admission: the run ends with the refusal's code, and its
-  // log says admission refused it.
+  // log says admission refused it, naming the declared operation, its type
+  // and the share that refused it, when the refusal names them.
   let refuse = async (
     reason: string,
     message: string,
-    refused: Pick<AdmissionRefusal, 'operation' | 'targetType'> = {},
+    refused: Pick<
+      AdmissionRefusal,
+      'operation' | 'targetType' | 'shareId'
+    > = {},
   ) => {
     admitted(reason);
     await logRunPlatformLine(dbAdapter, runId, {
@@ -323,6 +327,7 @@ async function attemptRun(
               targetName: refused.targetType.name,
             }
           : {}),
+        ...(refused.shareId ? { shareId: refused.shareId } : {}),
       },
     });
     return await fail(reason, message);
