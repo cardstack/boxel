@@ -10296,12 +10296,23 @@ export class Realm {
     request: Request,
     requestContext: RequestContext,
   ): Promise<ResponseWithNodeStream> {
+    // Answered here rather than thrown: this route's handler runs after the
+    // authorization step, where a thrown authentication error is not a 401.
+    let refuse = (message: string) =>
+      createResponse({
+        body: JSON.stringify({ errors: [{ status: '401', title: message }] }),
+        init: {
+          status: 401,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
     let tokenString = (request.headers.get('Authorization') ?? '').replace(
       'Bearer ',
       '',
     );
     if (!tokenString || !presentsAsConnectSession(tokenString)) {
-      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+      return refuse(AuthenticationErrorMessages.TokenInvalid);
     }
     let token: TokenClaims & { iat: number; exp: number };
     try {
@@ -10310,7 +10321,7 @@ export class Realm {
         connectSessionSecret(this.#realmSecretSeed),
       );
     } catch (e: any) {
-      throw new AuthenticationError(
+      return refuse(
         e?.constructor?.name === 'TokenExpiredError'
           ? AuthenticationErrorMessages.TokenExpired
           : AuthenticationErrorMessages.TokenInvalid,
@@ -10321,7 +10332,7 @@ export class Realm {
       !claim ||
       (await isSessionRevoked(this.#dbAdapter, token.user, token.iat))
     ) {
-      throw new AuthenticationError(AuthenticationErrorMessages.TokenInvalid);
+      return refuse(AuthenticationErrorMessages.TokenInvalid);
     }
     await endConnection(this.#dbAdapter, {
       connectionId: claim.id,

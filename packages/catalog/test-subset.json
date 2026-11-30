@@ -48,6 +48,7 @@
       "automation-run-log-test",
       "automation-status-test",
       "catalog-test-subset-test",
+      "connect-session-test",
       "direct-writer-queries-test",
       "google-service-account-keys-test",
       "google-service-account-rejection-test",
