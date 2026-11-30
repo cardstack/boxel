@@ -16152,6 +16152,7 @@ export class Realm {
       });
       if (refused && !passOver.includes(refused.error.code)) {
         await onRefused?.(refused);
+        let subject = subjectOfRefusal(refused);
         return {
           code: refused.error.code,
           detail: refused.error.detail,
@@ -16160,6 +16161,7 @@ export class Realm {
             module: String(declared.targetType.module),
             name: declared.targetType.name,
           },
+          ...(subject?.kind === 'share' ? { shareId: subject.id } : {}),
         };
       }
     }
