@@ -7,13 +7,17 @@
 // a realm's administrators decide which automations read it, and an
 // automation reads only what its payer could read by hand.
 //
-// Switch-on and resume refuse a card naming a realm the payer doesn't
-// administer (`unadministeredRealmProblems`). The caps snapshot keeps the
-// realms the payer agreed to, so a card edit that names another pauses the
-// automation with `realms-changed` until a resume. Each run's admission asks
-// again (`realmsNotAdministered`) and pauses the automation with
-// `realm-access-lost` when the payer no longer administers one, and each of a
-// run's calls to such a realm asks once more on the realm that answers it.
+// Switch-on and resume refuse a card naming a realm this server doesn't
+// serve, one that is archived, or one the payer doesn't administer
+// (`unadministeredRealmProblems`). The caps snapshot keeps the realms the
+// payer agreed to, so a card edit that names another pauses the automation
+// with `realms-changed` until a resume. Each run's admission asks again
+// (`unreadableRealms`) and pauses the automation with `read-realm-deleted`,
+// `read-realm-archived` or `realm-access-lost`, and each of a run's calls to
+// such a realm asks once more on the realm that answers it. Archiving a realm
+// pauses the automations that read it, and deleting one pauses them and
+// takes it out of their snapshots (`pauseReadersOfRealm`,
+// `forgetDeletedReadRealm`).
 
 import type {
   AutomationDeclaration,
@@ -24,8 +28,8 @@ import {
   isDirectWriter,
   isDirectWriterLocked,
 } from './db-queries/realm-permission-queries.ts';
-import { param, type Querier } from './expression.ts';
-import type { RealmIdentifier } from './realm-identifiers.ts';
+import { isRealmArchived } from './db-queries/realm-metadata-queries.ts';
+import { dbAdapterQuerier, param, type Querier } from './expression.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
 // The realms a declaration names, each once, sorted. The caps snapshot keeps
@@ -46,12 +50,35 @@ export function readRealmsWidenedFrom(
   return declaredReadRealms(card).some((realm) => !agreedRealms.has(realm));
 }
 
+// Serializes reading a realm with stopping the automations that read it, as
+// `lockRealmAutomations` in automations.ts does for an automation's own
+// realm. Switch-on and resume take it shared for each realm the card names,
+// before any permission or automation row; `pauseReadersOfRealm` takes it
+// exclusive. So a switch-on or resume that read a realm as not archived
+// commits before the pause that archiving the realm makes reads which
+// automations to pause.
+export async function lockRealmReaders(
+  txQuery: Querier,
+  realm: string,
+  mode: 'shared' | 'exclusive',
+): Promise<void> {
+  await txQuery([
+    mode === 'shared'
+      ? 'SELECT pg_advisory_xact_lock_shared(hashtext('
+      : 'SELECT pg_advisory_xact_lock(hashtext(',
+    param(`automations-reading-realm:${realm}`),
+    '))',
+  ]);
+}
+
 // A problem for each realm the card names that this realm server doesn't
-// serve (`unknown-realm`: no permission rows name it), or whose permission
-// rows don't make `user` a direct writer (`realm-not-administered`). Asked
-// inside the caller's transaction, with each of the user's permission rows
-// locked until it ends, so a loss of write meanwhile waits for the caller's
-// change to commit and then counts.
+// serve (`unknown-realm`: no realm registry row names it), that is archived
+// (`archived-realm`), or whose permission rows don't make `user` a direct
+// writer (`realm-not-administered`). Asked inside the caller's transaction,
+// with each realm's readers lock held shared and the realm's registry row and
+// each of the user's permission rows locked until it ends, so an archive, a
+// delete or a loss of write meanwhile waits for the caller's change to commit
+// and then counts.
 export async function unadministeredRealmProblems(
   txQuery: Querier,
   declaration: Pick<AutomationDeclaration, 'realms'>,
@@ -65,6 +92,9 @@ export async function unadministeredRealmProblems(
   },
 ): Promise<AutomationProblem[]> {
   let problems: AutomationProblem[] = [];
+  for (let realm of declaredReadRealms(declaration)) {
+    await lockRealmReaders(txQuery, realm, 'shared');
+  }
   for (let [index, { realm }] of declaration.realms.entries()) {
     let realmURL: URL;
     try {
@@ -74,12 +104,21 @@ export async function unadministeredRealmProblems(
       continue;
     }
     let [served] = await txQuery([
-      'SELECT 1 FROM realm_user_permissions WHERE realm_url =',
+      'SELECT 1 FROM realm_registry WHERE url =',
       param(realmURL.href),
-      'LIMIT 1',
+      'FOR SHARE',
     ]);
     if (!served) {
       problems.push(unknownRealm(index, realm));
+      continue;
+    }
+    let [archived] = await txQuery([
+      'SELECT 1 FROM realm_metadata WHERE url =',
+      param(realmURL.href),
+      'AND archived_at IS NOT NULL',
+    ]);
+    if (archived) {
+      problems.push(archivedRealm(index, realm));
       continue;
     }
     if (
@@ -91,9 +130,18 @@ export async function unadministeredRealmProblems(
   return problems;
 }
 
-// The realms the card names that `user` isn't a direct writer of, read
-// outside any transaction. Admission asks it before a run costs anything.
-export async function realmsNotAdministered(
+// The realms the card names that a run can't read as `user`, read outside
+// any transaction, each with why: the realm is gone (no realm registry row
+// names it), archived, or `user` isn't a direct writer of it. Admission asks
+// it before a run costs anything. Each problem names the realm at its path
+// on the card, as the pause records it.
+export interface UnreadableRealms {
+  deleted: AutomationProblem[];
+  archived: AutomationProblem[];
+  notAdministered: AutomationProblem[];
+}
+
+export async function unreadableRealms(
   dbAdapter: DBAdapter,
   declaration: Pick<AutomationDeclaration, 'realms'>,
   user: string,
@@ -104,32 +152,62 @@ export async function realmsNotAdministered(
     matrixServerName: string;
     virtualNetwork: Pick<VirtualNetwork, 'toURL'>;
   },
-): Promise<RealmIdentifier[]> {
-  let missing: RealmIdentifier[] = [];
-  for (let { realm } of declaration.realms) {
-    let administers: boolean;
+): Promise<UnreadableRealms> {
+  let found: UnreadableRealms = {
+    deleted: [],
+    archived: [],
+    notAdministered: [],
+  };
+  let querier = dbAdapterQuerier(dbAdapter);
+  for (let [index, { realm }] of declaration.realms.entries()) {
+    let realmURL: URL;
     try {
-      administers = await isDirectWriter(
-        dbAdapter,
-        virtualNetwork.toURL(realm),
-        user,
-        matrixServerName,
-      );
+      realmURL = virtualNetwork.toURL(realm);
     } catch {
-      administers = false;
+      found.deleted.push(deletedRealm(index, realm));
+      continue;
     }
-    if (!administers) {
-      missing.push(realm);
+    let [served] = await querier([
+      'SELECT 1 FROM realm_registry WHERE url =',
+      param(realmURL.href),
+    ]);
+    if (!served) {
+      found.deleted.push(deletedRealm(index, realm));
+    } else if (await isRealmArchived(dbAdapter, realmURL)) {
+      found.archived.push(archivedRealm(index, realm));
+    } else if (
+      !(await isDirectWriter(dbAdapter, realmURL, user, matrixServerName))
+    ) {
+      found.notAdministered.push(notAdministered(index, realm));
     }
   }
-  return missing;
+  return found;
 }
 
 function unknownRealm(index: number, realm: string): AutomationProblem {
   return {
     code: 'unknown-realm',
     path: `realms.${index}.realm`,
+    realm,
     message: `Boxel serves no workspace at ${realm} here, so the runs can’t read ${realm}`,
+  };
+}
+
+function deletedRealm(index: number, realm: string): AutomationProblem {
+  return {
+    code: 'unknown-realm',
+    path: `realms.${index}.realm`,
+    realm,
+    message: `Someone deleted the workspace ${realm}, so the runs can’t read ${realm}`,
+  };
+}
+
+function archivedRealm(index: number, realm: string): AutomationProblem {
+  return {
+    code: 'archived-realm',
+    path: `realms.${index}.realm`,
+    realm,
+    message: `Someone archived the workspace ${realm}, so the runs can’t read ${realm}`,
   };
 }
 
@@ -137,6 +215,7 @@ function notAdministered(index: number, realm: string): AutomationProblem {
   return {
     code: 'realm-not-administered',
     path: `realms.${index}.realm`,
+    realm,
     message: `Only a realm administrator of ${realm} can pay for an automation that reads ${realm}`,
   };
 }

@@ -2366,6 +2366,7 @@ module(basename(import.meta.filename), function (hooks) {
           switchedOn: false,
           state: null,
           pauseReason: null,
+          pausedRealms: [],
           triggers: [
             {
               label: 'hourly',

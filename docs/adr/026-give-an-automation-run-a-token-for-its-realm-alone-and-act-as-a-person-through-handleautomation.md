@@ -30,6 +30,9 @@ scope:
   - packages/runtime-common/automation-admission.ts
   - packages/runtime-common/automation-read-realms.ts
   - packages/runtime-common/automation-reader-list.ts
+  - packages/realm-server/handlers/handle-archive-realm.ts
+  - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/handlers/realm-destruction-utils.ts
 ---
 
 # 026. Give an automation run a token for its realm alone, and act as a person through `Realm.handleAutomation`
@@ -133,7 +136,8 @@ NOT make a user a payer or a run's identity.
 An automation's card MAY name other realms for its runs to reach, each with
 an access of `read` or `write`. A named realm MUST be served by the realm
 server that serves the automation's realm, and switching on and resuming MUST
-refuse one it doesn't serve. A named realm MUST NOT be the automation's own
+refuse one it doesn't serve or that is archived. The realm registry, not a
+permission row, MUST decide whether the server serves a realm. A named realm MUST NOT be the automation's own
 realm, the base realm or the catalog realm, and the card MUST NOT name a
 realm twice. The server MUST read the named realms from the indexed card, as
 data, like the rest of the declaration (§1.4).
@@ -169,9 +173,18 @@ the card names them, and the automation's realm last. A batch that fails
 MUST stop every later realm's commit, and the run's log MUST say which
 realms committed.
 
+Archiving a named realm MUST pause every automation whose snapshot names it.
+Deleting a named realm MUST take it out of every snapshot in the transaction
+that deletes it, so a realm later made at the same URL is one no payer agreed
+to, and MUST then pause those automations. A run's admission that finds a
+named realm archived or gone MUST refuse the run and pause the automation for
+that reason, not as a payer who lost access. A pause for a named realm MUST
+record and name that realm.
+
 A realm's direct writers MUST be able to see every switched-on automation in
-another realm whose runs reach their realm, with its state and, under ADR 011,
-its payer.
+another realm whose runs reach their realm, with its state, the card's title
+as the payer last agreed to it and, under ADR 011, its payer. The listing
+MUST NOT offer to open a card the viewer can't read.
 
 ## 2. Rationale
 

@@ -128,6 +128,10 @@ const CAP_LABELS: Record<keyof AutomationCaps, string> = {
 export interface AutomationDeclaration {
   url: string;
   realmURL: string;
+  // The card's title (`cardInfo.name`), when it has one. Switch-on and resume
+  // record it on the automation's row, so a realm the runs read can name the
+  // automation without reading its card.
+  title?: string;
   // The script file, inside `realmURL`, in the form of the card's id. A
   // prefix-form id is resolved to a URL where the run fetches the script.
   script: RealmResourceIdentifier;
@@ -177,11 +181,12 @@ export type AutomationProblemCode =
   | 'own-realm'
   | 'always-readable-realm'
   | 'duplicate-realm'
-  // A realm the card names isn't one this realm server serves, or the payer
-  // isn't a direct writer of it. The reader never reports these, since it
+  // A realm the card names isn't one this realm server serves, is archived,
+  // or the payer isn't a direct writer of it. The reader never reports these, since it
   // reads the card alone; switch-on and resume check them against the
   // database (`unadministeredRealmProblems`).
   | 'unknown-realm'
+  | 'archived-realm'
   | 'realm-not-administered';
 
 export interface AutomationProblem {
@@ -190,6 +195,9 @@ export interface AutomationProblem {
   // `triggers.0.expression` or `caps.seconds`.
   path: string;
   message: string;
+  // The realm a problem with one of the card's `realms` names, as the card
+  // spells it, so a pause that records the problem can say which.
+  realm?: string;
 }
 
 export type AutomationReadResult =
@@ -249,6 +257,7 @@ export function readAutomationDeclaration(
     declaration: {
       url: entry.url,
       realmURL: entry.realmURL,
+      ...readTitle(attributes.cardInfo),
       script: script!,
       triggers,
       operations,
@@ -259,6 +268,14 @@ export function readAutomationDeclaration(
       batchDeadlineMinutes,
     },
   };
+}
+
+function readTitle(cardInfo: unknown): { title?: string } {
+  let name =
+    cardInfo && typeof cardInfo === 'object'
+      ? (cardInfo as Record<string, unknown>).name
+      : undefined;
+  return typeof name === 'string' && name.trim() ? { title: name.trim() } : {};
 }
 
 type Report = (

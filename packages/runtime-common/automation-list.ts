@@ -25,6 +25,7 @@ import {
 } from './automations.ts';
 import {
   automationNotices,
+  pausedRealms,
   type AutomationNotice,
   type CredentialNotices,
 } from './automation-notices.ts';
@@ -84,6 +85,9 @@ export interface AutomationSummaryAttributes {
   // The row's state; null when the automation isn't switched on.
   state: AutomationState | null;
   pauseReason: AutomationPauseReason | null;
+  // The realms the runs can't read, when the automation is paused for them
+  // (`realm-access-lost`, `read-realm-archived`, `read-realm-deleted`).
+  pausedRealms: string[];
   triggers: AutomationSummaryTrigger[];
   // ISO time: the earliest next run across the triggers, or null. Always
   // null for an automation that isn't switched on, since nothing runs it.
@@ -250,6 +254,7 @@ export async function answerAutomationList({
         switchedOn: Boolean(row),
         state: row?.state ?? null,
         pauseReason: row?.pauseReason ?? null,
+        pausedRealms: row ? pausedRealms(row) : [],
         triggers: instance
           ? cardTriggers(attributes)
           : lastDeclaredLabels(row?.triggerRuns ?? {}).map((label) => ({

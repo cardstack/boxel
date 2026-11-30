@@ -190,6 +190,10 @@ const PAUSED_BECAUSE: Record<string, string> = {
     'Boxel paused the automation because someone added a workspace for the automation to read that the payer didn’t agree to.',
   'realm-access-lost':
     'Boxel paused the automation because the payer is no longer a realm administrator of a workspace the automation reads.',
+  'read-realm-archived':
+    'Boxel paused the automation because someone archived a workspace the automation reads.',
+  'read-realm-deleted':
+    'Boxel paused the automation because someone deleted a workspace the automation reads.',
   'realm-archived':
     'Boxel paused the automation because someone archived this workspace.',
   'repeated-failures':
@@ -214,20 +218,93 @@ const PAUSED_SHORT: Record<string, string> = {
     'Paused: the automation reads a workspace the payer didn’t agree to',
   'realm-access-lost':
     'Paused: the payer no longer administers a workspace the automation reads',
+  'read-realm-archived':
+    'Paused: someone archived a workspace the automation reads',
+  'read-realm-deleted':
+    'Paused: someone deleted a workspace the automation reads',
   'realm-archived': 'Paused: someone archived this workspace',
   'repeated-failures': 'Paused: the runs failed several times in a row',
   'invalid-declaration': 'Paused: the automation’s settings have problems',
 };
 
-export function automationPausedReason(reason: string | null): string {
-  return (reason && PAUSED_SHORT[reason]) ?? PAUSED_SHORT.requested!;
+// The pauses about a workspace the runs read, which name that workspace when
+// the pause recorded it.
+function readRealmPause(
+  reason: string | null,
+  realms: readonly string[] | undefined,
+): { because: string; short: string } | undefined {
+  if (!realms?.length) {
+    return undefined;
+  }
+  let named = workspaceList(realms);
+  switch (reason) {
+    case 'realm-access-lost':
+      return {
+        because: `Boxel paused the automation because the payer is no longer a realm administrator of ${named}, which the automation reads.`,
+        short: `Paused: the payer no longer administers ${named}`,
+      };
+    case 'read-realm-archived':
+      return {
+        because: `Boxel paused the automation because someone archived ${named}, which the automation reads.`,
+        short: `Paused: someone archived ${named}`,
+      };
+    case 'read-realm-deleted':
+      return {
+        because: `Boxel paused the automation because someone deleted ${named}, which the automation reads.`,
+        short: `Paused: someone deleted ${named}`,
+      };
+    default:
+      return undefined;
+  }
+}
+
+// Workspaces in a sentence: “A”, “A and B”, “A, B and C”.
+function workspaceList(realms: readonly string[]): string {
+  return realms.length === 1
+    ? realms[0]!
+    : `${realms.slice(0, -1).join(', ')} and ${realms[realms.length - 1]}`;
+}
+
+// `realms` names the workspaces the runs can't read, for a pause about them.
+export function automationPausedReason(
+  reason: string | null,
+  realms?: readonly string[],
+): string {
+  return (
+    readRealmPause(reason, realms)?.short ??
+    (reason && PAUSED_SHORT[reason]) ??
+    PAUSED_SHORT.requested!
+  );
 }
 
 export function pausedBecause(automation: Automation): string {
-  let reason = automation.attributes.pauseReason;
+  let { pauseReason: reason, pausedRealms } = automation.attributes;
   return (
+    readRealmPause(reason, pausedRealms)?.because ??
     (reason && PAUSED_BECAUSE[reason]) ??
     'A person who edits this workspace paused the automation.'
+  );
+}
+
+// Why Boxel paused an automation in another workspace that reads this one, in
+// a few words for the automation's row in this workspace's list. A reason
+// about the automation's own workspace says so, since “this workspace” here
+// is the workspace the automation reads.
+const READER_PAUSED_SHORT: Record<string, string> = {
+  requested: 'Paused by a realm administrator of the automation’s workspace',
+  'webhook-owner-lost-access':
+    'Paused: the maker of a trigger’s webhook is no longer a realm administrator of the automation’s workspace',
+  'realm-archived': 'Paused: someone archived the automation’s workspace',
+};
+
+export function readerPausedReason(
+  reason: string | null,
+  realms?: readonly string[],
+): string {
+  return (
+    readRealmPause(reason, realms)?.short ??
+    (reason && READER_PAUSED_SHORT[reason]) ??
+    automationPausedReason(reason)
   );
 }
 
@@ -248,10 +325,16 @@ export function automationNoticeText(
   // A pause reads as the console's own sentence for it, naming the
   // automation.
   let paused = (reason: string) =>
-    PAUSED_BECAUSE[reason]!.replace(
-      'Boxel paused the automation',
-      `Boxel paused ${name}`,
-    );
+    (
+      readRealmPause(reason, notice.realms)?.because ?? PAUSED_BECAUSE[reason]!
+    ).replace('Boxel paused the automation', `Boxel paused ${name}`);
+  // The workspaces a pause about the realms the runs read names, or words
+  // for them when the notice doesn't name them.
+  let named = notice.realms?.length
+    ? workspaceList(notice.realms)
+    : 'the workspace';
+  let resume =
+    'Then someone who administers this workspace and each workspace the automation reads can resume the automation.';
   let operation = notice.operation
     ? `the operation “${notice.operation.name}”`
     : undefined;
@@ -291,7 +374,17 @@ export function automationNoticeText(
     case 'realm-access-lost':
       return {
         happened: paused(notice.reason),
-        fix: 'A realm administrator of the workspace should make the payer a realm administrator again, or a realm administrator should remove the workspace from the automation, and then the payer should resume the automation.',
+        fix: `A realm administrator of ${named} can make the payer a realm administrator of ${named} again, or someone who edits the automation can remove ${named} from the automation. ${resume}`,
+      };
+    case 'read-realm-archived':
+      return {
+        happened: paused(notice.reason),
+        fix: `A realm administrator of ${named} can restore ${named}, or someone who edits the automation can remove ${named} from the automation. ${resume}`,
+      };
+    case 'read-realm-deleted':
+      return {
+        happened: paused(notice.reason),
+        fix: `Someone who edits the automation can remove ${named} from the automation. ${resume}`,
       };
     case 'webhook-owner-lost-access':
       return {
@@ -633,8 +726,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     },
   );
 
-  // A click on an automation in another workspace, or Enter on the row,
-  // opens the automation's card, for a viewer who can read that workspace.
+  // The Open button of an automation in another workspace opens the
+  // automation's card. Only a row whose workspace the viewer can read has one.
   private openReader = (reader: AutomationReaderResource) => {
     this.openCard.perform(reader.id);
   };
@@ -778,12 +871,6 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
             <h3 id='realm-automation-readers-title' class='readers-title'>
               Automations in other workspaces that read this workspace
             </h3>
-            <p class='readers-hint'>
-              Each automation below lives in another workspace, and the runs of
-              each automation read the cards and files of this workspace. Boxel
-              runs each automation only while the payer of the automation is a
-              realm administrator of this workspace.
-            </p>
             {{#if this.readersFailed}}
               <Alert
                 @tone='danger'
@@ -803,16 +890,26 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 </:action>
               </Alert>
             {{else if this.readers.length}}
+              <p class='readers-hint' data-test-realm-automation-readers-hint>
+                Each automation here lives in another workspace, and the runs of
+                each automation read the cards and files of this workspace.
+                Boxel runs each automation only while the payer of the
+                automation is a realm administrator of this workspace. To stop
+                an automation from reading this workspace, remove the payer as a
+                realm administrator of this workspace.
+              </p>
               <List
                 @items={{this.readers}}
                 @label='Automations in other workspaces that read this workspace'
                 @rowLabel={{readerTitle}}
                 @divided={{false}}
-                @onActivate={{this.openReader}}
                 data-test-realm-automation-readers-list
               >
                 <:item as |reader|>
-                  <ReaderGlance @reader={{reader}} />
+                  <ReaderGlance
+                    @reader={{reader}}
+                    @onOpen={{this.openReader}}
+                  />
                 </:item>
               </List>
             {{else}}
@@ -1153,12 +1250,25 @@ class AutomationSlot extends GlimmerComponent<AutomationSlotSignature> {
   </template>
 }
 
-// An automation in another workspace that reads this realm, named by its
-// card's file name: the card lives in a workspace the viewer may not read, so
-// the realm's list names the card by its URL alone.
+// An automation in another workspace that reads this realm, named by the
+// title its payer switched it on or last resumed it with, which the server
+// records: the card lives in a workspace the viewer may not read. Without a
+// title, the card's file name names it, unless the file name is the id Boxel
+// gave a new card, which names nothing.
 function readerTitle(reader: AutomationReaderResource): string {
+  if (reader.attributes.title) {
+    return reader.attributes.title;
+  }
   let path = new URL(reader.id).pathname.replace(/\/$/, '');
-  return decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+  let name = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1)).replace(
+    /\.json$/,
+    '',
+  );
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    name,
+  )
+    ? 'Untitled automation'
+    : name;
 }
 
 // The state of an automation in another workspace, as a chip.
@@ -1178,12 +1288,16 @@ function readerStateLook(reader: AutomationReaderResource): StateLook {
 }
 
 interface ReaderGlanceSignature {
-  Args: { reader: AutomationReaderResource };
+  Args: {
+    reader: AutomationReaderResource;
+    onOpen: (reader: AutomationReaderResource) => void;
+  };
 }
 
 // One automation in another workspace that reads this realm: the
 // automation's name, the workspace that holds the automation card, who pays,
-// and the automation's state.
+// the automation's state, and an Open button when the viewer can read the
+// workspace that holds the card.
 class ReaderGlance extends GlimmerComponent<ReaderGlanceSignature> {
   private get look() {
     return readerStateLook(this.args.reader);
@@ -1202,8 +1316,12 @@ class ReaderGlance extends GlimmerComponent<ReaderGlanceSignature> {
   private get paused() {
     let { attributes } = this.args.reader;
     return attributes.state === 'paused'
-      ? automationPausedReason(attributes.pauseReason)
+      ? readerPausedReason(attributes.pauseReason, attributes.pausedRealms)
       : undefined;
+  }
+
+  private get openLabel() {
+    return `Open ${readerTitle(this.args.reader)}`;
   }
 
   <template>
@@ -1238,6 +1356,17 @@ class ReaderGlance extends GlimmerComponent<ReaderGlanceSignature> {
         >
           {{this.look.label}}
         </Chip>
+        {{#if @reader.attributes.viewerCanRead}}
+          <Button
+            @size='s'
+            @variant='secondary'
+            aria-label={{this.openLabel}}
+            {{on 'click' (fn @onOpen @reader)}}
+            data-test-realm-automation-reader-open
+          >
+            Open
+          </Button>
+        {{/if}}
       </:trailing>
     </Item>
   </template>

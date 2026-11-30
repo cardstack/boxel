@@ -12,11 +12,14 @@
 //
 // Each entry comes from the automation's row and its runs. The card lives in
 // another realm, which the viewer may not be able to read, so nothing is
-// read from it: the entry names the card by its URL. The payer is a direct
-// writer of this realm, as the viewer is, so the two share a realm grant and
-// the payer may be named (ADR 011 §1.2).
+// read from it: the entry names the card by the title its payer switched it
+// on or last resumed it with, which the row records, and says whether the
+// viewer can read the card's realm, where only then can the card open. The
+// payer is a direct writer of this realm, as the viewer is, so the two share
+// a realm grant and the payer may be named (ADR 011 §1.2).
 
 import { readLastRunsOf } from './automation-list.ts';
+import { pausedRealms } from './automation-notices.ts';
 import {
   automationFromRow,
   type AutomationPauseReason,
@@ -25,6 +28,7 @@ import {
 } from './automations.ts';
 import type { DBAdapter } from './db.ts';
 import {
+  fetchEffectiveRealmPermissions,
   isDirectWriter,
   shareARealmGrant,
 } from './db-queries/realm-permission-queries.ts';
@@ -38,8 +42,15 @@ export const AUTOMATION_READER_TYPE = 'automation-reader';
 export interface AutomationReaderAttributes {
   // The realm the automation's card lives in, as its canonical identifier.
   realm: string;
+  // The card's title when its payer switched it on or last resumed it, or
+  // null when it had none.
+  title: string | null;
+  // Whether the viewer can read the realm the card lives in, and so open it.
+  viewerCanRead: boolean;
   state: AutomationState;
   pauseReason: AutomationPauseReason | null;
+  // The realms the runs can't read, when the automation is paused for them.
+  pausedRealms: string[];
   // The payer's Matrix id, or null when the viewer may not see who pays.
   payer: string | null;
   viewerIsPayer: boolean;
@@ -105,8 +116,25 @@ export async function answerAutomationReaderList({
     rows.map((row) => row.automationId),
   );
   let payerShown = new Map<string, boolean>();
+  let readable = new Map<string, boolean>();
   let data: AutomationReaderResource[] = [];
   for (let row of rows) {
+    if (!readable.has(row.realm)) {
+      let canRead: boolean;
+      try {
+        canRead = (
+          await fetchEffectiveRealmPermissions(
+            dbAdapter,
+            new URL(virtualNetwork.toURLHref(row.realm)),
+            viewer,
+            matrixServerName,
+          )
+        ).includes('read');
+      } catch {
+        canRead = false;
+      }
+      readable.set(row.realm, canRead);
+    }
     let shown = row.payer === viewer;
     if (!shown) {
       if (!payerShown.has(row.payer)) {
@@ -123,8 +151,11 @@ export async function answerAutomationReaderList({
       id: virtualNetwork.toURLHref(row.automationId),
       attributes: {
         realm: row.realm,
+        title: row.title,
+        viewerCanRead: readable.get(row.realm) === true,
         state: row.state,
         pauseReason: row.pauseReason,
+        pausedRealms: pausedRealms(row),
         payer: shown ? row.payer : null,
         viewerIsPayer: row.payer === viewer,
         lastResult: lastRun?.result ?? null,

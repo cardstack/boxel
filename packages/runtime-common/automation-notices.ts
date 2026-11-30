@@ -11,7 +11,8 @@
 // 1. The row is paused for a reason a person has to act on (`repeated-failures`,
 //    `payer-lost-access`, `caps-raised`, `batched-ai-enabled`,
 //    `webhook-changed`, `webhook-owner-lost-access`, `realms-changed`,
-//    `realm-access-lost`, `invalid-declaration`). A
+//    `realm-access-lost`, `read-realm-archived`, `read-realm-deleted`,
+//    `invalid-declaration`). A
 //    pause a direct writer asked for, or the realm's archiving, raises none:
 //    the person who did it already knows.
 // 2. The row waits for key approval. When the automation's latest run of its
@@ -79,6 +80,8 @@ export const NOTICE_PAUSE_REASONS = [
   'webhook-owner-lost-access',
   'realms-changed',
   'realm-access-lost',
+  'read-realm-archived',
+  'read-realm-deleted',
   'invalid-declaration',
 ] as const satisfies readonly AutomationPauseReason[];
 
@@ -156,6 +159,10 @@ export interface AutomationNotice {
   // ended on one that is still broken. A notice for a repeated-failures pause
   // carries it too when the runs fail on the credential.
   credential: AutomationCredentialFix | null;
+  // The realms the runs can't read, for a `realm-access-lost`,
+  // `read-realm-archived` or `read-realm-deleted` notice, as the pause
+  // recorded them.
+  realms?: string[];
 }
 
 // The notice for each automation in `rows` that has one, as `viewer`, a direct
@@ -240,13 +247,20 @@ async function noticeFor(
       // Set when the payer lost direct write, or the payer's sessions were
       // revoked, or the account can't sign in: whoever still writes the realm
       // directly, the payer included, can resume it and pay.
-      // Set too when the payer no longer administers a realm the runs read:
-      // a direct writer who administers each of those realms can resume it
-      // and pay, or remove the realm from the card first.
+      // Set too when the payer no longer administers a realm the runs read,
+      // or someone archived or deleted such a realm: a direct writer who
+      // administers each of those realms can resume it and pay, once the
+      // realm is back or someone removed it from the card.
       case 'payer-lost-access':
       case 'webhook-owner-lost-access':
-      case 'realm-access-lost':
         return paused(reason, 'direct-writers', true);
+      case 'realm-access-lost':
+      case 'read-realm-archived':
+      case 'read-realm-deleted':
+        return {
+          ...paused(reason, 'direct-writers', true),
+          realms: pausedRealms(row),
+        };
       default:
         return paused(reason, 'payer', forPayer);
     }
@@ -319,6 +333,17 @@ function paused(
     shareId: null,
     credential: null,
   };
+}
+
+// The realms a pause about the realms the runs read recorded, each once.
+export function pausedRealms(
+  row: Pick<AutomationRow, 'pauseProblems'>,
+): string[] {
+  return [
+    ...new Set(
+      (row.pauseProblems ?? []).flatMap(({ realm }) => (realm ? [realm] : [])),
+    ),
+  ];
 }
 
 function isNoticePause(

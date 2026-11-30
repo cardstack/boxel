@@ -13,9 +13,12 @@ import {
   PUBLISHED_DIRECTORY_NAME,
   query,
   removeRealmPermissions,
+  ri,
   SupportedMimeType,
   update,
+  type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
+import { pauseReadersOfRealm } from '@cardstack/runtime-common/automations';
 import { join } from 'path';
 import * as Sentry from '@sentry/node';
 import {
@@ -41,6 +44,10 @@ import {
   deleteRegistryRowByUrl,
 } from '../lib/realm-registry-writes.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
+import {
+  realmServerAutomationChangeReporter,
+  realmServerRunChangeReporter,
+} from '../lib/run-change-reporter.ts';
 import { realmEventDispatcher } from '../realm-event-dispatcher.ts';
 import { retireRealmEventRoom } from '../realm-event-rooms.ts';
 import {
@@ -210,8 +217,9 @@ export default function handleDeleteRealm(
         return;
       }
 
+      let readers: RealmResourceIdentifier[];
       try {
-        await deleteSourceRealm(args, {
+        readers = await deleteSourceRealm(args, {
           realmURL,
           registryId: sourceRow[0].id,
           diskId: sourceRow[0].disk_id,
@@ -221,6 +229,34 @@ export default function handleDeleteRealm(
           await putBack();
         }
         throw error;
+      }
+
+      // The automations in other realms whose runs read the realm stop, paused
+      // with `read-realm-deleted`. The delete already took the realm from
+      // what their payers agreed to, so a pause that fails here is reported,
+      // and the next run's admission pauses the automation instead.
+      try {
+        await pauseReadersOfRealm(
+          dbAdapter,
+          ri(args.virtualNetwork.unresolveURL(realmURL)),
+          { reason: 'read-realm-deleted', automationIds: readers },
+          {
+            reportRunChange: realmServerRunChangeReporter({
+              dbAdapter,
+              virtualNetwork: args.virtualNetwork,
+              reconciler: args.reconciler,
+            }),
+            reportAutomationChange: realmServerAutomationChangeReporter({
+              virtualNetwork: args.virtualNetwork,
+              reconciler: args.reconciler,
+            }),
+          },
+        );
+      } catch (error: any) {
+        log.error(
+          `couldn't pause the automations that read ${realmURL} after deleting it: ${error?.message ?? error}`,
+        );
+        Sentry.captureException(error);
       }
 
       await setContextResponse(
@@ -258,7 +294,9 @@ export interface SourceRealmDeletionDeps {
 
 // Deletes a source realm and its published realms: their registry rows,
 // permissions, index rows and host URLs in one transaction, then their files
-// and event room. It throws only when that transaction fails, and then
+// and event room. Returns the automations in other realms whose runs read the
+// source realm, which the transaction took the realm from, for the caller to
+// pause (`pauseReadersOfRealm`). It throws only when that transaction fails, and then
 // nothing was deleted; every step after the commit reports its failure
 // instead of throwing, so a realm this deleted is never answered as one that
 // wasn't. It checks nothing: the caller decides who may delete the realm.
@@ -274,7 +312,7 @@ export async function deleteSourceRealm(
     registryId,
     diskId,
   }: { realmURL: string; registryId: string; diskId: string },
-): Promise<void> {
+): Promise<RealmResourceIdentifier[]> {
   let sourceRealmPath = join(realmsRootPath, diskId);
 
   // Captured inside the lock from `deletePublishedRowsBySourceUrl`'s
@@ -285,6 +323,8 @@ export async function deleteSourceRealm(
   // The hosts of the realm's host URLs, announced once the delete is
   // stored, so every process stops serving them (ADR 033 §1.3).
   let hostURLHosts: string[] = [];
+  // The automations whose runs read the source realm.
+  let readers: RealmResourceIdentifier[] = [];
 
   // Serialize concurrent writers for this source realm. Lock is on the
   // source URL — a concurrent unpublish of one of the associated
@@ -362,7 +402,7 @@ export async function deleteSourceRealm(
     ]);
 
     await removeRealmPermissions(dbAdapter, new URL(realmURL), txQuerier);
-    await removeRealmDatabaseArtifacts({
+    readers = await removeRealmDatabaseArtifacts({
       dbAdapter,
       realmURL,
       querier: txQuerier,
@@ -429,6 +469,7 @@ export async function deleteSourceRealm(
   } catch (error) {
     Sentry.captureException(error);
   }
+  return readers;
 }
 
 function assertIsDeleteRealmJSON(

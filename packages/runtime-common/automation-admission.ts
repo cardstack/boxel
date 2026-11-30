@@ -27,9 +27,13 @@
 // 2. The run's identity: the person the run acts as (the payer, or whoever
 //    clicked).
 //    - They are still a direct writer of the realm (`not-a-direct-writer`).
-//    - They are a direct writer of every other realm the card names for its
-//      runs to read (`realm-not-administered`, ADR 026 §1.6). When the run
-//      acts as the payer, the automation pauses with `realm-access-lost`.
+//    - Every other realm the card names for its runs to read is still served
+//      (`read-realm-deleted`) and not archived (`read-realm-archived`), and
+//      they are a direct writer of each (`realm-not-administered`, ADR 026
+//      §1.6). For a run its triggers started, a deleted or archived realm
+//      pauses the automation with the same reason, and a realm the payer
+//      doesn't administer pauses it with `realm-access-lost` when the run
+//      acts as the payer. The pause names the realms.
 //    - Their sessions weren't revoked since the run was given their
 //      authority (`session-revoked`): since they switched the automation on
 //      or last resumed it, for a run of its triggers; since the submitting
@@ -95,13 +99,13 @@ import type {
   AutomationCaps,
   AutomationDeclaration,
 } from './automation-declaration.ts';
-import { realmsNotAdministered } from './automation-read-realms.ts';
+import { unreadableRealms } from './automation-read-realms.ts';
 import { KEY_APPROVAL_REFUSAL_REASONS } from './automation-key-approval.ts';
 import {
   checkAutomationPayer,
   getAutomation,
   pauseForPayerLostAccess,
-  pauseForRealmAccessLost,
+  pauseForUnreadableRealm,
   setAutomationWaitingForCredits,
   waitForKeyApproval,
   SPENDING_REFUSAL_REASONS,
@@ -339,23 +343,44 @@ export async function admitRunIdentity(
       : refusal;
   }
   if (declaration && declaration.realms.length > 0) {
-    let missing = await realmsNotAdministered(dbAdapter, declaration, actsAs, {
+    let unreadable = await unreadableRealms(dbAdapter, declaration, actsAs, {
       matrixServerName,
       virtualNetwork,
     });
-    if (missing.length > 0) {
+    // A deleted or archived realm stops the automation whoever its trigger's
+    // run acts as; a realm the run's identity doesn't administer stops it only
+    // when that identity is its payer. A run started by hand never pauses it.
+    let byTrigger = kind !== 'manual';
+    let found = (
+      [
+        ['read-realm-deleted', unreadable.deleted, byTrigger],
+        ['read-realm-archived', unreadable.archived, byTrigger],
+        ['realm-not-administered', unreadable.notAdministered, isPayer],
+      ] as const
+    ).find(([, problems]) => problems.length > 0);
+    if (found) {
+      let [code, problems, pauses] = found;
       let refusal = refuse(
-        'realm-not-administered',
-        `${actsAs}, whom the run acts as, is not a realm administrator of ${missing.join(', ')}, which the automation reads`,
+        code,
+        problems.map(({ message }) => message).join('; '),
       );
-      return isPayer
+      return pauses && automation
         ? {
             ...refusal,
             pause: () =>
-              pauseForRealmAccessLost(dbAdapter, run.automationId, actsAs, {
-                reportRunChange,
-                reportAutomationChange,
-              }),
+              pauseForUnreadableRealm(
+                dbAdapter,
+                run.automationId,
+                {
+                  reason:
+                    code === 'realm-not-administered'
+                      ? 'realm-access-lost'
+                      : code,
+                  payer: actsAs,
+                  problems,
+                },
+                { reportRunChange, reportAutomationChange },
+              ),
           }
         : refusal;
     }

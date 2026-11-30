@@ -36,8 +36,9 @@
 // that the snapshot doesn't (`readRealmsWidenedFrom`), and the payer no
 // longer being a direct writer of the automation's realm
 // (`checkAutomationPayer`) or of a realm its runs read
-// (`pauseForRealmAccessLost`). Archiving the automation's realm pauses it
-// too, and so does a streak of its own runs failing
+// (`pauseForUnreadableRealm`). Archiving the automation's realm pauses it
+// too, as archiving or deleting a realm its runs read does
+// (`pauseReadersOfRealm`), and so does a streak of its own runs failing
 // (`pauseAfterRepeatedFailures`). Each ends only through a resume, which makes
 // its caller the payer, takes a new snapshot and starts the failure streak
 // afresh.
@@ -105,6 +106,7 @@ import {
 } from './automation-schedule.ts';
 import {
   declaredReadRealms,
+  lockRealmReaders,
   readRealmsWidenedFrom,
   unadministeredRealmProblems,
 } from './automation-read-realms.ts';
@@ -118,17 +120,20 @@ import {
   isDirectWriterLocked,
 } from './db-queries/realm-permission-queries.ts';
 import {
+  addExplicitParens,
   dbAdapterQuerier,
   param,
   query,
+  separatedByCommas,
   type Expression,
   type Querier,
 } from './expression.ts';
 import type { PgPrimitive } from './index.ts';
-import { RealmPaths } from './paths.ts';
-import type {
-  RealmIdentifier,
-  RealmResourceIdentifier,
+import { ensureTrailingSlash, RealmPaths } from './paths.ts';
+import {
+  ri,
+  type RealmIdentifier,
+  type RealmResourceIdentifier,
 } from './realm-identifiers.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
 
@@ -158,6 +163,9 @@ export type AutomationState =
 //   snapshot doesn't (see `automation-read-realms.ts`).
 // - `realm-access-lost`: its payer is no longer a direct writer of a realm
 //   its card names for its runs to read, which a run's admission learns.
+// - `read-realm-archived`: someone archived a realm its runs read (see
+//   `pauseReadersOfRealm`).
+// - `read-realm-deleted`: someone deleted a realm its runs read.
 // - `realm-archived`: its realm was archived.
 // - `repeated-failures`: its own runs failed `AUTOMATION_FAILURES_BEFORE_PAUSE`
 //   times in a row (see `pauseAfterRepeatedFailures`).
@@ -166,6 +174,8 @@ export type AutomationState =
 //   minimum allows (see `pauseForInvalidDeclaration`). The row's
 //   `pauseProblems` names what the declaration reader found. Unlike the other
 //   reasons, the index hook lifts this one once the card reads again.
+// The three reasons about a realm the runs read record that realm in
+// `pauseProblems` too, at its path on the card.
 export type AutomationPauseReason =
   | 'requested'
   | 'payer-lost-access'
@@ -175,6 +185,8 @@ export type AutomationPauseReason =
   | 'webhook-owner-lost-access'
   | 'realms-changed'
   | 'realm-access-lost'
+  | 'read-realm-archived'
+  | 'read-realm-deleted'
   | 'realm-archived'
   | 'repeated-failures'
   | 'invalid-declaration';
@@ -278,8 +290,13 @@ export interface AutomationRow {
   // Who paused it, when a person did.
   pausedBy: string | null;
   // What the declaration reader found wrong with the card, when `pauseReason`
-  // is `invalid-declaration`; null otherwise.
+  // is `invalid-declaration`, or the realms its runs can't read, when it is
+  // `realm-access-lost`, `read-realm-archived` or `read-realm-deleted`; null
+  // otherwise.
   pauseProblems: AutomationProblem[] | null;
+  // The card's title when its payer switched it on or last resumed it, or
+  // null when it had none. A realm the runs read names the automation by it.
+  title: string | null;
   capsSnapshot: AutomationCapsSnapshot;
   // Each trigger's run state, keyed by its label, in the shape
   // `computeAutomationSchedule` reads as `runState`, with each trigger's
@@ -443,12 +460,14 @@ export async function switchOnAutomation(
       };
     }
     let [inserted] = await txQuery([
-      'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since, next_run) VALUES (',
+      'INSERT INTO automations (automation_id, realm, payer, title, state, caps_snapshot, trigger_runs, scheduled_since, next_run) VALUES (',
       param(automationId),
       ',',
       param(realm),
       ',',
       param(user),
+      ',',
+      param(declaration.title ?? null),
       ',',
       param(schedule.state),
       ',',
@@ -719,6 +738,8 @@ async function resumeInTransaction(
     let [row] = await txQuery([
       'UPDATE automations SET payer =',
       param(user),
+      ', title =',
+      param(declaration.title ?? null),
       ', state =',
       param(schedule.state),
       ', pause_reason = NULL, paused_by = NULL, pause_problems = NULL, caps_snapshot =',
@@ -1004,16 +1025,27 @@ export async function pauseForPayerLostAccess(
   });
 }
 
-// Pauses the automation with `realm-access-lost` when `payer` is still its
-// payer: they are no longer a direct writer of a realm its card names for its
-// runs to read, which a run's admission learns (`realmsNotAdministered`). An
-// automation already paused keeps the reason it has, and one a resume gave
-// another payer is left alone. Returns the row, or undefined when the
-// automation isn't switched on.
-export async function pauseForRealmAccessLost(
+// Pauses the automation for a realm its card names for its runs to read
+// that a run's admission found it can't read (`unreadableRealms`): with
+// `read-realm-deleted` or `read-realm-archived` when someone deleted or
+// archived that realm, or with `realm-access-lost` when `payer`, still its
+// payer, is no longer a direct writer of it. `problems` names those realms,
+// and the pause records them. An automation already paused keeps the reason
+// it has, and for `realm-access-lost`, one a resume gave another payer is
+// left alone. Returns the row, or undefined when the automation isn't
+// switched on.
+export async function pauseForUnreadableRealm(
   dbAdapter: DBAdapter,
   automationId: RealmResourceIdentifier,
-  payer: string,
+  {
+    reason,
+    payer,
+    problems,
+  }: {
+    reason: 'read-realm-deleted' | 'read-realm-archived' | 'realm-access-lost';
+    payer: string;
+    problems: AutomationProblem[];
+  },
   reporters: AutomationReporters = {},
 ): Promise<AutomationRow | undefined> {
   return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
@@ -1022,11 +1054,110 @@ export async function pauseForRealmAccessLost(
       return undefined;
     }
     let automation = automationFromRow(row);
-    if (automation.state === 'paused' || automation.payer !== payer) {
+    if (
+      automation.state === 'paused' ||
+      (reason === 'realm-access-lost' && automation.payer !== payer)
+    ) {
       return automation;
     }
-    return await pause(txQuery, changes, automationId, 'realm-access-lost');
+    return await pause(txQuery, changes, automationId, reason, { problems });
   });
+}
+
+// Pauses every automation whose runs read `realm`, as its caps snapshot
+// records, with `read-realm-archived`, as archiving the realm does, or the
+// automations `forgetDeletedReadRealm` took the realm from with
+// `read-realm-deleted`, once deleting the realm has committed. Cancels their
+// pending and running runs. The pause names the realm. One already paused
+// keeps its reason. Takes the realm's readers lock exclusive
+// (`lockRealmReaders`), so a switch-on or resume that read the realm as
+// served and not archived commits first and is paused here too. Returns the
+// automations it paused.
+export async function pauseReadersOfRealm(
+  dbAdapter: DBAdapter,
+  realm: RealmIdentifier,
+  stop:
+    | { reason: 'read-realm-archived' }
+    | {
+        reason: 'read-realm-deleted';
+        automationIds: RealmResourceIdentifier[];
+      },
+  reporters: AutomationReporters = {},
+): Promise<AutomationRow[]> {
+  // The snapshot keeps each realm as its canonical identifier, which ends
+  // with a slash.
+  realm = ri(ensureTrailingSlash(realm));
+  if (stop.reason === 'read-realm-deleted' && stop.automationIds.length === 0) {
+    return [];
+  }
+  return await withChanges(dbAdapter, reporters, async (txQuery, changes) => {
+    await lockRealmReaders(txQuery, realm, 'exclusive');
+    let rows = await txQuery([
+      'SELECT automation_id FROM automations WHERE',
+      ...(stop.reason === 'read-realm-archived'
+        ? [
+            "caps_snapshot->'readRealms' @> jsonb_build_array(",
+            param(realm),
+            '::text)',
+          ]
+        : [
+            'automation_id IN',
+            ...(addExplicitParens(
+              separatedByCommas(stop.automationIds.map((id) => [param(id)])),
+            ) as Expression),
+          ]),
+      "AND state <> 'paused' ORDER BY automation_id FOR UPDATE",
+    ]);
+    let problem: AutomationProblem =
+      stop.reason === 'read-realm-archived'
+        ? {
+            code: 'archived-realm',
+            path: 'realms',
+            realm,
+            message: `Someone archived the workspace ${realm}, so the runs can’t read ${realm}`,
+          }
+        : {
+            code: 'unknown-realm',
+            path: 'realms',
+            realm,
+            message: `Someone deleted the workspace ${realm}, so the runs can’t read ${realm}`,
+          };
+    let paused: AutomationRow[] = [];
+    for (let row of rows) {
+      paused.push(
+        await pause(
+          txQuery,
+          changes,
+          row.automation_id as RealmResourceIdentifier,
+          stop.reason,
+          { problems: [problem] },
+        ),
+      );
+    }
+    return paused;
+  });
+}
+
+// Takes a deleted realm out of every automation's caps snapshot, inside the
+// transaction that deletes the realm, and returns those automations for
+// `pauseReadersOfRealm` to pause once the delete commits. A realm later made
+// at the same URL is another realm, and no payer agreed to reading it: no
+// run's token admits it and it lists none of the automations. A card that
+// still names the URL can't be resumed until the URL is served again, and
+// then the resume asks the payer again.
+export async function forgetDeletedReadRealm(
+  txQuery: Querier,
+  realm: RealmIdentifier,
+): Promise<RealmResourceIdentifier[]> {
+  realm = ri(ensureTrailingSlash(realm));
+  let rows = await txQuery([
+    "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{readRealms}', (caps_snapshot->'readRealms') -",
+    param(realm),
+    "::text), updated_at = now() WHERE caps_snapshot->'readRealms' @> jsonb_build_array(",
+    param(realm),
+    '::text) RETURNING automation_id',
+  ]);
+  return rows.map((row) => row.automation_id as RealmResourceIdentifier);
 }
 
 // The failed run a failure streak ends on: the latest one.
@@ -2343,9 +2474,10 @@ export function automationFromRow(
     pauseReason: (row.pause_reason as AutomationPauseReason | null) ?? null,
     pausedBy: (row.paused_by as string | null) ?? null,
     pauseProblems:
-      row.pause_reason === 'invalid-declaration' && row.pause_problems != null
+      row.pause_problems != null
         ? (json(row.pause_problems) as AutomationProblem[])
         : null,
+    title: (row.title as string | null) ?? null,
     capsSnapshot: capsSnapshotFromJSON(row.caps_snapshot),
     triggerRuns: json(row.trigger_runs) as Record<
       string,
