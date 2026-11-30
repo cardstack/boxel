@@ -23,6 +23,7 @@ const macros = buildMacros();
 const PAGES = {
   shell: 'index.html',
   credentials: 'credentials.html',
+  'account-list': 'accounts.html',
   session: 'src/security/session.js',
 };
 

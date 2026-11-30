@@ -104,6 +104,8 @@ const NON_SHELL_PATHS: { path: string; accept: string }[] = [
   { path: '/secure/index.html', accept: 'text/html' },
   { path: '/secure/credentials/', accept: 'text/html' },
   { path: '/secure/credentials.html', accept: 'text/html' },
+  { path: '/secure/accounts/', accept: 'text/html' },
+  { path: '/secure/accounts.html', accept: 'text/html' },
 ];
 
 // The shell's own page talks to the realm server and the Matrix server it was
@@ -883,6 +885,108 @@ module(basename(import.meta.filename), function () {
       assert.notOk(
         response.text.includes('/secure/credentials.js'),
         'the realm origin does not serve the fields',
+      );
+    });
+
+    test('serves the account list to be framed by the app alone', async function (assert) {
+      let response = await request
+        .get('/secure/accounts')
+        .set('Host', secureHost)
+        .set('Accept', 'text/html');
+      assert.strictEqual(response.status, 200, 'status');
+      assert.ok(
+        response.headers['content-type'].startsWith('text/html'),
+        'content type',
+      );
+      let csp: string = response.headers['content-security-policy'];
+      assert.ok(
+        csp.includes(`frame-ancestors ${realmURL.origin}`),
+        `only the app's origin may frame it (${csp})`,
+      );
+      assert.ok(
+        csp.includes(`connect-src 'self' ${realmURL.origin};`),
+        `it may talk to the realm server, and nothing else (${csp})`,
+      );
+      assert.notOk(csp.includes('unsafe-inline'), 'no inline script');
+      assert.strictEqual(
+        response.headers['x-frame-options'],
+        undefined,
+        'no X-Frame-Options, which would refuse the framing',
+      );
+      assert.strictEqual(response.headers['cache-control'], 'no-store');
+      assert.strictEqual(response.headers['referrer-policy'], 'no-referrer');
+      assert.strictEqual(
+        response.headers['access-control-allow-origin'],
+        undefined,
+        'no CORS headers',
+      );
+      assert.ok(
+        response.text.includes(
+          `<meta name="boxel-realm-server-url" content="${realmURL.origin}/" />`,
+        ),
+        'names the realm server its sessions are checked with',
+      );
+      assert.ok(
+        response.text.includes(
+          `<meta name="boxel-app-origins" content="${realmURL.origin}" />`,
+        ),
+        'names the app origins it talks to',
+      );
+      assert.notOk(
+        response.text.includes('boxel-matrix-url'),
+        'names no Matrix server: a password typed into it goes to the realm server',
+      );
+      assert.ok(
+        entryScript('/secure/account-list.js').test(response.text),
+        "loads the list's entry point",
+      );
+      assert.notOk(
+        /<script(?![^>]*\bsrc=)[^>]*>/.test(response.text),
+        'has no inline script',
+      );
+    });
+
+    test("serves the account list's script and stylesheets, framable by no one", async function (assert) {
+      let listModules = loadedFiles('accounts.html').flatMap((name) =>
+        (buildRecord.files[name].modules ?? []).map(({ module }) => module),
+      );
+      for (let name of ['account-frame.js', 'accounts.js', 'app-origins.js']) {
+        assert.ok(
+          listModules.some((module) => module.endsWith(`/${name}`)),
+          `${name}: built into the files the account list loads`,
+        );
+      }
+      for (let [path, type] of loadedFiles('accounts.html').map((name) => [
+        `/secure/${name}`,
+        contentTypeOf(name),
+      ])) {
+        let response = await request.get(path).set('Host', secureHost);
+        assert.strictEqual(response.status, 200, `${path}: status`);
+        assert.ok(
+          response.headers['content-type'].startsWith(type),
+          `${path}: content type`,
+        );
+        assertSecureOriginHeaders(assert, response, path);
+      }
+    });
+
+    test('refuses other methods on the account list', async function (assert) {
+      let response = await request
+        .post('/secure/accounts')
+        .set('Host', secureHost)
+        .set('Content-Type', 'application/json')
+        .send({});
+      assert.strictEqual(response.status, 405);
+      assert.strictEqual(response.headers['allow'], 'GET, HEAD');
+    });
+
+    test('the account list is not served on the realm origin', async function (assert) {
+      let response = await request
+        .get('/secure/accounts')
+        .set('Accept', 'text/html');
+      assert.notOk(
+        response.text.includes('/secure/account-list.js'),
+        'the realm origin does not serve the list',
       );
     });
 

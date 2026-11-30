@@ -4,25 +4,30 @@
 // A page that names the account it needs (`user`, beside `return`) gets that
 // account's form, filled in, when the window is signed in as another, unless
 // that account was set aside in this browser, which the window then switches
-// to. A page opened to switch accounts (`switch`, beside `return`) gets the
-// account chooser.
+// to. A page opened to switch accounts (`switch=1`, beside `return`) gets the
+// account chooser; one opened to add an account (`switch=add`) sets the
+// window's account aside and shows the sign-in form.
 import type Owner from '@ember/owner';
 import Component from '@glimmer/component';
 import { trackedObject } from '@ember/reactive/collections';
 
 import {
+  addRequested,
+  adoptSession,
   forgetSwitchRequest,
+  hasKeptSession,
+  otherAccounts,
   rememberSwitchRequest,
   removeAccount,
-  setAsideAccounts,
   setCurrentAside,
   signedInAs,
   switchRequested,
-  switchTo,
+  switchToKept,
 } from '../../security/accounts.js';
 import {
   liveSession,
   readConfig,
+  signInWithPassword,
   signOut,
   storedSession,
   storeSession,
@@ -38,8 +43,9 @@ import {
 } from '../../security/app-handoff.js';
 import AuthContainer from '../../components/auth-container.gts';
 import { navigation } from '../navigation.js';
+import { signInFailed } from '../sign-in-copy.js';
 
-import AccountChooser from './account-chooser.gts';
+import AccountChooser, { type ChooserAccount } from './account-chooser.gts';
 import MessagePage from './message-page.gts';
 import SignedIn from './signed-in.gts';
 import SignInForm from './sign-in-form.gts';
@@ -54,6 +60,9 @@ type State =
   // Signed in as an account other than the one the page to go back to needs.
   | 'other-account';
 
+// How long a switch runs before its row says it can take up to a minute.
+export const SLOW_SWITCH_MS = 5000;
+
 declare global {
   interface Window {
     boxelSignOut?: () => Promise<void>;
@@ -67,8 +76,14 @@ export default class SignInPage extends Component {
     {{else if (this.is 'choosing')}}
       <AccountChooser
         @current={{this.page.signedInAs}}
-        @others={{this.page.others}}
+        @accounts={{this.page.others}}
+        @switching={{this.page.switching}}
+        @slow={{this.page.slow}}
+        @passwordFor={{this.page.passwordFor}}
+        @error={{this.page.error}}
+        @signingIn={{this.page.signingIn}}
         @onChoose={{this.choose}}
+        @onSignIn={{this.signInAs}}
         @onUseAnother={{this.useAnother}}
         @onRemove={{this.remove}}
         @onCancel={{if this.hasReturn this.keepAccount}}
@@ -118,13 +133,24 @@ export default class SignInPage extends Component {
   </template>
 
   private config = readConfig();
+  // Opened to add an account: the sign-in form shows, not the chooser.
+  private adding = false;
   private page = trackedObject<{
     state: State;
     signedInAs?: string;
-    others: string[];
+    others: ChooserAccount[];
+    // The account being switched to, while its session is checked.
+    switching?: string;
+    slow: boolean;
+    // The account whose row is open for its password.
+    passwordFor?: string;
+    error?: string;
+    signingIn: boolean;
   }>({
     state: 'starting',
     others: [],
+    slow: false,
+    signingIn: false,
   });
 
   constructor(owner: Owner, args: object) {
@@ -132,6 +158,13 @@ export default class SignInPage extends Component {
     // Read before `rememberReturn` takes the fragment out of the address.
     rememberSwitchRequest();
     rememberReturn(appOrigins(this.config));
+    // Opened to add an account: the window's account is set aside, so the
+    // next sign-in is another account and this one can be switched back to.
+    if (addRequested()) {
+      forgetSwitchRequest();
+      setCurrentAside();
+      this.adding = true;
+    }
     // The window has no sign-out control; this ends its session from the
     // browser's console. Signed out here, the window shows its sign-in again.
     window.boxelSignOut = async () => {
@@ -157,14 +190,20 @@ export default class SignInPage extends Component {
     let session = await liveSession(this.config);
     let wanted = this.wantedUser;
     // The page asked for an account set aside here: the window becomes that
-    // account, and the check runs again on its session.
-    if (wanted && session?.user !== wanted && switchTo(wanted)) {
+    // account, and the check runs again on its session. One whose session
+    // has ended stays aside, needing its password, and the form asks for it.
+    if (wanted && session?.user !== wanted && hasKeptSession(wanted)) {
+      await switchToKept(this.config, wanted);
       await this.check();
       return;
     }
-    // Sent here to switch, or signed out with accounts set aside to pick from.
-    let others = setAsideAccounts();
-    if (switchRequested() || (!session && !wanted && others.length > 0)) {
+    // Sent here to switch, or signed out with accounts set aside to pick
+    // from, unless sent here to add another.
+    let others = otherAccounts();
+    if (
+      switchRequested() ||
+      (!session && !wanted && !this.adding && others.length > 0)
+    ) {
       this.page.signedInAs = session?.user;
       this.page.others = others;
       this.page.state = 'choosing';
@@ -196,16 +235,62 @@ export default class SignInPage extends Component {
     return Boolean(pendingReturn(appOrigins(this.config)));
   }
 
-  // The window's own account hands over as it is; one set aside becomes the
-  // window's account first, and its session is checked with the server. A
-  // session that has ended shows the sign-in form.
+  // An account set aside becomes the window's account, once its session is
+  // checked with the server, and is handed over. One whose session has ended
+  // opens its row for the password.
   private choose = async (user: string) => {
-    forgetSwitchRequest();
-    if (storedSession()?.user !== user && !switchTo(user)) {
-      await this.check();
+    let account = this.page.others.find((other) => other.user === user);
+    if (!account) {
       return;
     }
-    await this.check();
+    this.page.error = undefined;
+    if (account.needsPassword) {
+      this.page.passwordFor = this.page.passwordFor === user ? undefined : user;
+      return;
+    }
+    this.page.passwordFor = undefined;
+    this.page.switching = user;
+    this.page.slow = false;
+    let timer = setTimeout(() => (this.page.slow = true), SLOW_SWITCH_MS);
+    try {
+      let session = await switchToKept(this.config, user);
+      if (!session) {
+        this.page.others = otherAccounts();
+        this.page.signedInAs = storedSession()?.user;
+        this.page.passwordFor = user;
+        return;
+      }
+      forgetSwitchRequest();
+      this.page.state = 'signed-in';
+    } finally {
+      clearTimeout(timer);
+      this.page.switching = undefined;
+    }
+  };
+
+  // Signs in again as an account set aside whose session has ended, from the
+  // password typed into its row, and hands it over.
+  private signInAs = async (user: string, password: string) => {
+    this.page.signingIn = true;
+    this.page.error = undefined;
+    let session: Session;
+    try {
+      session = await signInWithPassword(this.config, {
+        username: user,
+        password,
+        client: 'window',
+        registrationToken: undefined,
+      });
+    } catch (e) {
+      this.page.error = signInFailed(e);
+      return;
+    } finally {
+      this.page.signingIn = false;
+    }
+    forgetSwitchRequest();
+    adoptSession(session);
+    this.page.passwordFor = undefined;
+    this.page.state = 'signed-in';
   };
 
   // Sets the window's account aside and shows the sign-in form.
@@ -217,7 +302,7 @@ export default class SignInPage extends Component {
 
   private remove = async (user: string) => {
     await removeAccount(this.config, user);
-    this.page.others = setAsideAccounts();
+    this.page.others = otherAccounts();
   };
 
   private signedIn = (session: Session) => {

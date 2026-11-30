@@ -240,7 +240,7 @@ module('Integration | account switcher', function (hooks) {
     ]);
   });
 
-  test('an account set aside whose session has ended is dropped, and the chooser shows again', async function (assert) {
+  test('an account set aside whose session has ended asks for its password in its row', async function (assert) {
     serve(MINTS, {
       'GET _secure-session': (request) =>
         request.token === HEAD_TEACHER.token
@@ -252,12 +252,142 @@ module('Integration | account switcher', function (hooks) {
     visit({ return: RETURN, switch: '1' });
     await render(SignInPage);
     await click(`[data-test-secure-account="${HEAD_TEACHER.user}"]`);
+    await waitFor(
+      `[data-test-secure-account-password-form="${HEAD_TEACHER.user}"]`,
+    );
+    assert
+      .dom(
+        `[data-test-secure-account-row="${HEAD_TEACHER.user}"] [data-test-secure-account-needs-password]`,
+      )
+      .hasText('Password needed');
+    assert.deepEqual(
+      currentSession(),
+      INSTRUCTOR,
+      'the window goes back to the account it had',
+    );
+    assert.deepEqual(
+      accountsSetAside(),
+      [HEAD_TEACHER.user],
+      'it stays listed',
+    );
+    assert.deepEqual(navigations, [], 'nothing is handed over');
+  });
+
+  test('signing in again in a row hands the account over and keeps the one before', async function (assert) {
+    serve(LIVE, MINTS, {
+      'POST _secure-session': () =>
+        json(201, { data: { attributes: HEAD_TEACHER } }),
+    });
+    storeSession(INSTRUCTOR);
+    localStorage.setItem(
+      ACCOUNTS_KEY,
+      JSON.stringify({ [HEAD_TEACHER.user]: { user: HEAD_TEACHER.user } }),
+    );
+    visit({ return: RETURN, switch: '1' });
+    await render(SignInPage);
+    assert
+      .dom(
+        `[data-test-secure-account-row="${HEAD_TEACHER.user}"] [data-test-secure-account-needs-password]`,
+      )
+      .exists('an account with no session is listed as needing its password');
+    await click(`[data-test-secure-account="${HEAD_TEACHER.user}"]`);
+    await fillIn(
+      `[data-test-secure-account-password="${HEAD_TEACHER.user}"]`,
+      'a-password',
+    );
+    await click(`[data-test-secure-account-sign-in="${HEAD_TEACHER.user}"]`);
+    let signIn = requests.find(
+      (r) => r.method === 'POST' && r.path === '_secure-session',
+    );
+    assert.strictEqual(
+      signIn?.body.data.attributes.username,
+      HEAD_TEACHER.user,
+      'signs in as that account',
+    );
+    assert.deepEqual(currentSession(), HEAD_TEACHER);
+    assert.deepEqual(accountsSetAside(), [INSTRUCTOR.user]);
+    assert.deepEqual(navigations, [
+      {
+        how: 'replace',
+        url: `${RETURN}#loginToken=a-login-token&keepWindows=1`,
+      },
+    ]);
+  });
+
+  test('a refused password is said in the row', async function (assert) {
+    serve(LIVE, MINTS, {
+      'POST _secure-session': () =>
+        json(401, {
+          errors: [{ status: 401, code: 'invalid-credentials', detail: 'no' }],
+        }),
+    });
+    storeSession(INSTRUCTOR);
+    localStorage.setItem(
+      ACCOUNTS_KEY,
+      JSON.stringify({ [HEAD_TEACHER.user]: { user: HEAD_TEACHER.user } }),
+    );
+    visit({ return: RETURN, switch: '1' });
+    await render(SignInPage);
+    await click(`[data-test-secure-account="${HEAD_TEACHER.user}"]`);
+    await fillIn(
+      `[data-test-secure-account-password="${HEAD_TEACHER.user}"]`,
+      'wrong',
+    );
+    await click(`[data-test-secure-account-sign-in="${HEAD_TEACHER.user}"]`);
+    assert
+      .dom(`[data-test-secure-account-password-form="${HEAD_TEACHER.user}"]`)
+      .includesText('check your credentials');
+    assert.deepEqual(currentSession(), INSTRUCTOR, 'the window is unchanged');
+    assert.deepEqual(navigations, []);
+  });
+
+  test('rows show the display names kept beside the accounts', async function (assert) {
+    serve(LIVE, MINTS);
+    storeSession(INSTRUCTOR);
+    setAside(GUARDIAN);
+    localStorage.setItem(
+      'boxel-secure-account-names',
+      JSON.stringify({
+        [INSTRUCTOR.user]: 'Alex Walker',
+        [GUARDIAN.user]: 'Emery Clark',
+      }),
+    );
+    visit({ return: RETURN, switch: '1' });
+    await render(SignInPage);
     await waitFor('[data-test-secure-account-chooser]');
     assert
-      .dom(`[data-test-secure-account="${HEAD_TEACHER.user}"]`)
-      .doesNotExist();
-    assert.dom(`[data-test-secure-account="${INSTRUCTOR.user}"]`).exists();
-    assert.deepEqual(navigations, [], 'nothing is handed over');
+      .dom(`[data-test-secure-account-row="${INSTRUCTOR.user}"]`)
+      .includesText('Alex Walker');
+    assert
+      .dom(`[data-test-secure-account-row="${GUARDIAN.user}"]`)
+      .includesText('Emery Clark');
+    assert
+      .dom(`[data-test-secure-account-copy="${GUARDIAN.user}"]`)
+      .exists('a named row offers to copy its Boxel id');
+    localStorage.removeItem('boxel-secure-account-names');
+  });
+
+  test('a page opened to add an account sets the current one aside and shows the sign-in form', async function (assert) {
+    serve(LIVE, MINTS, {
+      'POST _secure-session': () =>
+        json(201, { data: { attributes: GUARDIAN } }),
+    });
+    storeSession(INSTRUCTOR);
+    visit({ return: RETURN, switch: 'add' });
+    await render(SignInPage);
+    await waitFor('[data-test-secure-sign-in-form]');
+    assert.deepEqual(accountsSetAside(), [INSTRUCTOR.user]);
+    assert.strictEqual(currentSession(), null);
+    await fillIn('[data-test-secure-username]', 'emery.clark');
+    await fillIn('[data-test-secure-password]', 'a-password');
+    await click('[data-test-secure-password-submit]');
+    assert.deepEqual(currentSession(), GUARDIAN);
+    assert.deepEqual(navigations, [
+      {
+        how: 'replace',
+        url: `${RETURN}#loginToken=a-login-token&keepWindows=1`,
+      },
+    ]);
   });
 
   test('a page that names an account set aside is switched to it without asking', async function (assert) {
@@ -311,7 +441,7 @@ module('Integration | account switcher', function (hooks) {
     );
   });
 
-  test('an account set aside past its expiry is not offered', async function (assert) {
+  test('an account set aside past its expiry is offered as needing its password', async function (assert) {
     serve(LIVE, MINTS);
     storeSession(INSTRUCTOR);
     setAside({ ...HEAD_TEACHER, expiresAt: '2001-01-01T00:00:00.000Z' });
@@ -319,8 +449,32 @@ module('Integration | account switcher', function (hooks) {
     await render(SignInPage);
     await waitFor('[data-test-secure-account-chooser]');
     assert
-      .dom(`[data-test-secure-account="${HEAD_TEACHER.user}"]`)
-      .doesNotExist();
+      .dom(
+        `[data-test-secure-account-row="${HEAD_TEACHER.user}"] [data-test-secure-account-needs-password]`,
+      )
+      .exists();
+    await click(`[data-test-secure-account="${HEAD_TEACHER.user}"]`);
+    assert.false(
+      requests.some((r) => r.token === HEAD_TEACHER.token),
+      'its ended session is never presented',
+    );
+    assert
+      .dom(`[data-test-secure-account-password-form="${HEAD_TEACHER.user}"]`)
+      .exists();
+  });
+
+  test('removing an account that needs its password ends nothing on the server', async function (assert) {
+    serve(LIVE, MINTS);
+    storeSession(INSTRUCTOR);
+    localStorage.setItem(
+      ACCOUNTS_KEY,
+      JSON.stringify({ [HEAD_TEACHER.user]: { user: HEAD_TEACHER.user } }),
+    );
+    visit({ return: RETURN, switch: '1' });
+    await render(SignInPage);
+    await click(`[data-test-secure-account-remove="${HEAD_TEACHER.user}"]`);
+    assert.deepEqual(accountsSetAside(), []);
+    assert.false(requests.some((r) => r.method === 'DELETE'));
   });
 
   test('signing out signs out of every account set aside', async function (assert) {
