@@ -177,6 +177,8 @@ module('Integration | sign-in', function (hooks) {
     STATE,
     'single-use-login-token',
     '@wanted:example.test',
+    'a-connect-session',
+    'site-nonce-0123456789',
   ]);
 
   module('the sign-in form', function () {
@@ -1575,6 +1577,199 @@ module('Integration | sign-in', function (hooks) {
         null,
         'the sign-in that follows hands over to nothing',
       );
+    });
+  });
+
+  module('connecting a site', function () {
+    // A site on its own origin, which no app-origins meta lists.
+    const SITE = 'https://attendance.site.test';
+    const PAGE = `${SITE}/check-in?day=1`;
+    const NONCE = 'site-nonce-0123456789';
+
+    function connectFragment(page: string, nonce = NONCE) {
+      return `#connect=${encodeURIComponent(page)}&nonce=${nonce}`;
+    }
+
+    const CONNECTS = {
+      'POST _secure-session/connect-session': () =>
+        json(201, {
+          data: {
+            type: 'connect-session',
+            attributes: {
+              token: 'a-connect-session',
+              realmURL: `${SITE}/`,
+              connectionId: 'a-connection',
+              expiresAt: '2099-01-01T00:00:00.000Z',
+            },
+          },
+        }),
+    };
+
+    async function signInWithPassword() {
+      await waitFor('[data-test-secure-sign-in-form]');
+      await fillIn('[data-test-secure-username]', 'someone');
+      await fillIn('[data-test-secure-password]', 'a-password');
+      await click('[data-test-secure-password-submit]');
+    }
+
+    async function confirmConnect() {
+      await waitFor('[data-test-secure-connect-confirm]');
+      await click('[data-test-secure-connect-continue]');
+    }
+
+    test('a site page goes back with a connect session and its nonce once the visitor signs in', async function (assert) {
+      let server = serve(NO_GOOGLE, signsIn(SIGNED_IN), CONNECTS);
+      visitShell(`sign-in${connectFragment(`${PAGE}#section`)}`);
+      await render(SignInPage);
+      assert.strictEqual(
+        window.location.hash,
+        '',
+        'the connect is taken out of the address at once',
+      );
+      await signInWithPassword();
+      await confirmConnect();
+      assert.deepEqual(navigations, [
+        {
+          how: 'replace',
+          url: `${PAGE}#connectSession=a-connect-session&connectNonce=${NONCE}`,
+        },
+      ]);
+      let mint = server.requests.find(
+        (r) => r.path === '_secure-session/connect-session',
+      );
+      assert.strictEqual(mint?.method, 'POST');
+      assert.deepEqual(mint?.body, {
+        data: { type: 'connect-session', attributes: { page: PAGE } },
+      });
+      assert.false(
+        server.requests.some((r) => r.path === '_secure-session/login-token'),
+        'no login token is minted for a site',
+      );
+      assert.strictEqual(sessionStorage.getItem('boxel-secure-connect'), null);
+      assert.deepEqual(
+        JSON.parse(localStorage.getItem('boxel-secure-session') ?? 'null'),
+        SESSION,
+        'the secure session stays here',
+      );
+    });
+
+    test('a window already signed in names the site and connects only once the visitor confirms', async function (assert) {
+      storeSession(SESSION);
+      let server = serve(NO_GOOGLE, CONNECTS, {
+        'GET _secure-session': () => json(200, { data: {} }),
+      });
+      visitShell(`sign-in${connectFragment(PAGE)}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-confirm]');
+      assert
+        .dom('[data-test-secure-title]')
+        .hasText('Connect to attendance.site.test?');
+      assert.deepEqual(navigations, [], 'nothing happens before the click');
+      assert.false(
+        server.requests.some(
+          (r) => r.path === '_secure-session/connect-session',
+        ),
+        'no session is asked for before the click',
+      );
+      await click('[data-test-secure-connect-continue]');
+      assert.deepEqual(navigations, [
+        {
+          how: 'replace',
+          url: `${PAGE}#connectSession=a-connect-session&connectNonce=${NONCE}`,
+        },
+      ]);
+      assert.dom('[data-test-secure-sign-in-form]').doesNotExist();
+    });
+
+    test('a site the realm server refuses ends on an error here, never going back', async function (assert) {
+      storeSession(SESSION);
+      serve(NO_GOOGLE, {
+        'GET _secure-session': () => json(200, { data: {} }),
+        'POST _secure-session/connect-session': () =>
+          refusal(403, 'connect-not-allowed', 'this site may not connect'),
+      });
+      visitShell(`sign-in${connectFragment(PAGE)}`);
+      await render(SignInPage);
+      await confirmConnect();
+      await waitFor('[data-test-secure-connect-refused]');
+      assert.dom('[data-test-secure-title]').hasText('This site can’t connect');
+      assert.deepEqual(navigations, []);
+      assert.strictEqual(sessionStorage.getItem('boxel-secure-connect'), null);
+    });
+
+    test('a connect without a usable nonce asks for no session', async function (assert) {
+      storeSession(SESSION);
+      let server = serve(NO_GOOGLE, CONNECTS, {
+        'GET _secure-session': () => json(200, { data: {} }),
+      });
+      visitShell(`sign-in${connectFragment(PAGE, 'bad')}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-signed-in]');
+      assert.strictEqual(window.location.hash, '');
+      assert.deepEqual(navigations, []);
+      assert.false(
+        server.requests.some(
+          (r) => r.path === '_secure-session/connect-session',
+        ),
+      );
+    });
+
+    test('the connect survives the round trip to Google', async function (assert) {
+      sessionStorage.setItem(
+        'boxel-secure-connect',
+        JSON.stringify({ page: PAGE, nonce: NONCE }),
+      );
+      sessionStorage.setItem(
+        'boxel-secure-google-sign-in',
+        JSON.stringify({
+          state: 'google-state',
+          nonce: 'a-nonce',
+          codeVerifier: 'a-verifier',
+          resume: { client: 'window' },
+        }),
+      );
+      serve(CONNECTS, { 'POST _secure-session/google': () => SIGNED_IN });
+      visitShell('?state=google-state&code=a-code', '/secure/google-callback');
+      await render(GoogleCallback);
+      await confirmConnect();
+      assert.deepEqual(navigations, [
+        {
+          how: 'replace',
+          url: `${PAGE}#connectSession=a-connect-session&connectNonce=${NONCE}`,
+        },
+      ]);
+    });
+
+    test('cancelling a connect shares nothing with the site', async function (assert) {
+      storeSession(SESSION);
+      let server = serve(NO_GOOGLE, CONNECTS, {
+        'GET _secure-session': () => json(200, { data: {} }),
+      });
+      visitShell(`sign-in${connectFragment(PAGE)}`);
+      await render(SignInPage);
+      await waitFor('[data-test-secure-connect-confirm]');
+      await click('[data-test-secure-connect-cancel]');
+      await waitFor('[data-test-secure-signed-in]');
+      assert.deepEqual(navigations, []);
+      assert.false(
+        server.requests.some(
+          (r) => r.path === '_secure-session/connect-session',
+        ),
+      );
+      assert.strictEqual(sessionStorage.getItem('boxel-secure-connect'), null);
+    });
+
+    test('a connect replaces a sign-in kept for the app, and a later app sign-in replaces the connect', async function (assert) {
+      sessionStorage.setItem('boxel-secure-return', 'https://app.test/');
+      visitShell(`sign-in${connectFragment(PAGE)}`);
+      serve(NO_GOOGLE);
+      await render(SignInPage);
+      assert.strictEqual(sessionStorage.getItem('boxel-secure-return'), null);
+      assert.ok(sessionStorage.getItem('boxel-secure-connect'));
+
+      visitShell(`sign-in#return=${encodeURIComponent('https://app.test/')}`);
+      await render(SignInPage);
+      assert.strictEqual(sessionStorage.getItem('boxel-secure-connect'), null);
     });
   });
 });

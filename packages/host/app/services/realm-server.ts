@@ -42,6 +42,7 @@ import {
 } from '@cardstack/runtime-common/realm-auth-client';
 
 import ENV from '@cardstack/host/config/environment';
+import { isConnectSession } from '@cardstack/host/lib/boxel-connect';
 import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
 import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
 import { RealmServerSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
@@ -2199,8 +2200,11 @@ export default class RealmServerService
       // Skipping it lets a publicly-readable realm answer the unauthenticated
       // request, and leaves the 401 path to mint a realm-server session. A
       // stale token under one spelling does not hide a live one under another.
+      // A site's connect session is refused by every realm-server route, so
+      // it is never sent to one: the request goes anonymous instead.
       let token = this.sessionTokensFor(sessionTokens, realmURL).find(
-        (candidate) => !isTokenExpired(candidate),
+        (candidate) =>
+          !isTokenExpired(candidate) && !isConnectSession(candidate),
       );
       if (token) {
         return token;

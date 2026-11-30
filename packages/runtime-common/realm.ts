@@ -208,6 +208,17 @@ import {
   type DiagnosticSessionClaim,
 } from './diagnostic-session.ts';
 import {
+  acceptedConnectClaim,
+  connectSessionSecret,
+  CONNECT_SESSION_REALM_PATH,
+  presentsAsConnectSession,
+  type ConnectSessionClaim,
+} from './connect-session.ts';
+import {
+  endConnection,
+  isConnectionLive,
+} from './db-queries/connect-session-queries.ts';
+import {
   carriesRunToken,
   runTokenOf,
   runTokenContext,
@@ -2700,6 +2711,12 @@ export interface TokenClaims {
   // signed under its own key and accepted only by `Realm.handleAutomation`,
   // which checks it against the run's row on every call.
   run?: RunTokenClaim;
+  // Set on a connect session (see `connect-session.ts`): the session a site on
+  // a host URL holds for its visitor, naming the connection it was minted
+  // for. It is signed under its own key, which `Realm.#verifySession` picks
+  // for a token carrying this claim, and accepted only by the realm it names
+  // while its connection is live.
+  connect?: ConnectSessionClaim;
 }
 
 export interface AdapterWriteResult {
@@ -3227,6 +3244,12 @@ export type RequestContext = {
   // identity past the request — a capture drawn as its reader, a signed
   // capture URL — treats the caller as no one.
   diagnosticSession?: true;
+  // Set when the request's session is a connect session
+  // (`TokenClaims.connect`), which is good in this realm alone. An explain or
+  // validate operation, which can ask about another realm, and a capture,
+  // which renders with the reader's sessions for every realm, treat such a
+  // caller as no one.
+  connectSession?: true;
   // Set by `Realm.handleAutomation` for a call carrying a run token that the
   // run's row admitted: the run, the attempt that owns it, and the person it
   // acts as. Every permission check of the call is that person's, and a
@@ -4091,6 +4114,16 @@ export class Realm {
         '/_session',
         SupportedMimeType.Session,
         this.createSession.bind(this),
+        OPERATIONAL_ENDPOINT,
+      )
+      // Disconnect: a site ends its own connection with the connect session
+      // it holds (ADR 052 §1.5). The handler authenticates the session itself,
+      // so a visitor whose access comes from the realm's policy alone, or
+      // whose realm is archived, can still disconnect.
+      .delete(
+        `/${CONNECT_SESSION_REALM_PATH}`,
+        SupportedMimeType.JSONAPI,
+        this.endConnectSession.bind(this),
         OPERATIONAL_ENDPOINT,
       )
       // Signs the URLs of the capture serve, which the realm ACL alone admits
@@ -8504,7 +8537,8 @@ export class Realm {
         let result: OperationResult;
         try {
           let asker =
-            definition.base === 'explain' || definition.base === 'validate'
+            (definition.base === 'explain' || definition.base === 'validate') &&
+            !requestContext.connectSession
               ? await (principal ??= this.#sessionPrincipal(requestContext))
               : undefined;
           // On the decision the entry resolved to, so the gate decides each
@@ -9731,9 +9765,15 @@ export class Realm {
   // capture-URL token its session, so either would carry the identity past
   // the diagnostic session's scope or the run's row (see
   // `RequestContext.diagnosticSession`, `RequestContext.automationRun`).
+  // A connect session is drawn as no one too: a capture renders with sessions
+  // for every realm its reader can reach (ADR 052 §1.2).
   // Anyone else is `ANONYMOUS_RENDER`, drawn with no session at all.
   async #captureReader(requestContext: RequestContext): Promise<string> {
-    if (requestContext.diagnosticSession || requestContext.automationRun) {
+    if (
+      requestContext.diagnosticSession ||
+      requestContext.automationRun ||
+      requestContext.connectSession
+    ) {
       return ANONYMOUS_RENDER;
     }
     let session = requestContext.unvouchedSession;
@@ -10250,6 +10290,60 @@ export class Realm {
     );
 
     return await matrixBackendAuthentication.createSession(request);
+  }
+
+  private async endConnectSession(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<ResponseWithNodeStream> {
+    // Answered here rather than thrown: this route's handler runs after the
+    // authorization step, where a thrown authentication error is not a 401.
+    let refuse = (message: string) =>
+      createResponse({
+        body: JSON.stringify({ errors: [{ status: '401', title: message }] }),
+        init: {
+          status: 401,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    let tokenString = (request.headers.get('Authorization') ?? '').replace(
+      'Bearer ',
+      '',
+    );
+    if (!tokenString || !presentsAsConnectSession(tokenString)) {
+      return refuse(AuthenticationErrorMessages.TokenInvalid);
+    }
+    let token: TokenClaims & { iat: number; exp: number };
+    try {
+      token = this.#adapter.verifyJWT(
+        tokenString,
+        connectSessionSecret(this.#realmSecretSeed),
+      );
+    } catch (e: any) {
+      return refuse(
+        e?.constructor?.name === 'TokenExpiredError'
+          ? AuthenticationErrorMessages.TokenExpired
+          : AuthenticationErrorMessages.TokenInvalid,
+      );
+    }
+    let claim = acceptedConnectClaim(token, this.url);
+    if (
+      !claim ||
+      (await isSessionRevoked(this.#dbAdapter, token.user, token.iat))
+    ) {
+      return refuse(AuthenticationErrorMessages.TokenInvalid);
+    }
+    await endConnection(this.#dbAdapter, {
+      connectionId: claim.id,
+      user: token.user,
+      realmURL: this.url,
+    });
+    return createResponse({
+      body: null,
+      init: { status: 204 },
+      requestContext,
+    });
   }
 
   private async internalHandle(
@@ -13700,6 +13794,22 @@ export class Realm {
         } catch (e) {
           // fall through with no identity
         }
+        // A connect session for another realm, or whose connection has
+        // ended, identifies no one.
+        if (
+          publicToken?.connect &&
+          (!(await this.#connectSessionIsLive(publicToken)) ||
+            (await isSessionRevoked(
+              this.#dbAdapter,
+              publicToken.user,
+              publicToken.iat,
+            )))
+        ) {
+          publicToken = undefined;
+        }
+        if (publicToken?.connect) {
+          requestContext.connectSession = true;
+        }
         if (publicToken?.diagnostic) {
           await this.#admitDiagnosticSession(
             request,
@@ -13763,6 +13873,29 @@ export class Realm {
       );
 
       let user = token.user;
+
+      // A connect session is the visitor's own session in the realm its
+      // connection is for, and nowhere else, while that connection is live.
+      // It never stands for another user.
+      if (token.connect) {
+        if (!(await this.#connectSessionIsLive(token))) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), connect session for user ${user} is not live in realm ${this.url}`,
+          );
+          throw new AuthenticationError(
+            AuthenticationErrorMessages.TokenInvalid,
+          );
+        }
+        if (request.headers.get('X-Boxel-Assume-User')) {
+          warnRefusal(
+            `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), connect session for user ${user} attempted to assume another user`,
+          );
+          throw new AuthorizationError(
+            'A connect session cannot assume another user',
+          );
+        }
+        requestContext.connectSession = true;
+      }
 
       if (token.diagnostic) {
         if (requiredPermission !== 'read') {
@@ -14454,8 +14587,33 @@ export class Realm {
       tokenString,
       presentsAsDiagnosticSession(tokenString)
         ? diagnosticSessionSecret(this.#realmSecretSeed)
-        : this.#realmSecretSeed,
+        : presentsAsConnectSession(tokenString)
+          ? connectSessionSecret(this.#realmSecretSeed)
+          : this.#realmSecretSeed,
     );
+  }
+
+  // Whether a verified connect session may act here: it names this realm,
+  // within its lifetime, and its connection is live (ADR 052 §1.2). The
+  // caller checks revocation.
+  async #connectSessionIsLive(
+    token: TokenClaims & { iat: number; exp: number },
+  ): Promise<boolean> {
+    let claim = acceptedConnectClaim(token, this.url);
+    if (
+      !claim ||
+      token.diagnostic ||
+      token.delegated ||
+      token.run ||
+      token.realmAuthority
+    ) {
+      return false;
+    }
+    return await isConnectionLive(this.#dbAdapter, {
+      connectionId: claim.id,
+      user: token.user,
+      realmURL: this.url,
+    });
   }
 
   // Admits a verified diagnostic session to a read: the caller is the realm

@@ -219,6 +219,7 @@ module(basename(import.meta.filename), function () {
         url: SPACE_URL,
         kind: 'boxel-space',
         isCanonical: true,
+        connect: false,
       });
 
       let served = await getOnHost('mango.localhost', '/test/hello.txt');
