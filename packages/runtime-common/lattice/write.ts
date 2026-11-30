@@ -37,7 +37,11 @@ import { ruleTransforms, type RuleTransformRunner } from './transform.ts';
 import { fieldsRulesRead, ownerKey, type ChangeFact } from './match.ts';
 import { FRESH_READ_BUDGET_MS, refreshedWithin } from './read.ts';
 import { rowIsRight } from './read-gate.ts';
-import { fieldStates, type FieldStates } from './field-state.ts';
+import {
+  fieldStates,
+  type FieldState,
+  type FieldStates,
+} from './field-state.ts';
 import { Refresher, type LandedScope, type LatticeStatus } from './refresh.ts';
 import {
   resolveRuleType,
@@ -60,6 +64,7 @@ import {
   isLiveQueryRefusal,
   isRecorded,
   keptPage,
+  PAGE_FIELD,
   LIVE_QUERY_LEASE_MS,
   renewHolder,
   isStandIn,
@@ -737,6 +742,21 @@ export class Lattice {
   // or its first refresh has not run.
   async storedPage(hash: string): Promise<StoredPage | undefined> {
     return (await this.keptPage(hash))?.page;
+  }
+
+  // The state of a held query's page, as a derived field's annotation
+  // states its own: whether it is due, its lag, its last error.
+  async queryState(hash: string): Promise<FieldState | undefined> {
+    let url = standInUrl(this.#host.realmURL, hash);
+    return (await this.fieldStatesOf([url])).get(url)?.[PAGE_FIELD];
+  }
+
+  // Refreshes a held query's page now if it is due, whatever its lag, and
+  // returns once it is not.
+  async settleQuery(hash: string): Promise<void> {
+    await this.refresher?.readFresh(standInUrl(this.#host.realmURL, hash), [
+      PAGE_FIELD,
+    ]);
   }
 
   // The same, with the realm generation the page was read at, which a

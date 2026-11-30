@@ -51,9 +51,11 @@ import type { Filter, Query } from '@cardstack/runtime-common/query';
 
 import {
   askLiveQuery,
+  heldQueryState,
   liveQueryCheckEnabled,
   namesHeldQuery,
   type HeldPage,
+  type HeldState,
 } from '../lib/live-query-holding';
 import {
   LIVE_SEARCH_HASTE_GAP_MS,
@@ -362,6 +364,9 @@ export class SearchResource<
     | undefined;
   // Bumped whenever what is held stops describing the query.
   #holdEpoch = 0;
+  // The held page's state: due or not, its lag, its last error. Undefined
+  // for a search the realm does not hold.
+  @tracked private heldState: HeldState | undefined;
   #holdRenewal: ReturnType<typeof setInterval> | undefined;
   // Names this search as a holder of its query, so the realm can tell its
   // lease from another tab's.
@@ -732,7 +737,12 @@ export class SearchResource<
               (!('indexType' in event) || event.indexType === 'incremental') &&
               !('realmWide' in event)
             ) {
-              if (namesHeldQuery(event, this.#held.hash)) {
+              // An event that carries the page's state says only that it
+              // became due or settled unchanged: nothing to read.
+              let state = heldQueryState(event, this.#held.hash);
+              if (state) {
+                this.heldState = state;
+              } else if (namesHeldQuery(event, this.#held.hash)) {
                 void this.#readHeldPage();
               }
               return;
@@ -876,6 +886,7 @@ export class SearchResource<
   // runs. The realm's lease lapses on its own.
   #letGoOfHold(): void {
     this.#held = undefined;
+    this.heldState = undefined;
     this.#holdEpoch++;
     clearInterval(this.#holdRenewal);
     this.#holdRenewal = undefined;
@@ -912,6 +923,7 @@ export class SearchResource<
         generation: answer.generation ?? -1,
         page: answer.page ? JSON.stringify(answer.page) : '',
       };
+      this.heldState = answer.derived;
       // Each renewal brings the page back too, so one that missed an event
       // catches up within a renewal.
       this.#holdRenewal = setInterval(
@@ -923,9 +935,37 @@ export class SearchResource<
     }
   }
 
+  // Whether the result set is known to be behind: the realm holds the query
+  // and its page is due a refresh. A list can show "updating" from this.
+  get isUpdating(): boolean {
+    return this.heldState?.pending === true;
+  }
+
+  // The held page's state, as a derived field states its own: whether it is
+  // due, how it lags, and why its last refresh failed. Undefined for a
+  // search the realm does not hold.
+  get liveState(): HeldState | undefined {
+    return this.heldState;
+  }
+
+  // Brings the result set to a settled answer: for a held query, the realm
+  // refreshes the page now if it is due and the page is shown; for any other
+  // live search, the search runs again.
+  async settle(): Promise<void> {
+    if (this.#held) {
+      await this.#readHeldPage({ settled: true });
+    } else if (this.#previousQuery) {
+      this.trackStoreLoad(
+        this.search.perform(this.#previousQuery),
+        'live-refresh',
+      );
+    }
+    await this.loaded;
+  }
+
   // Reads the page the realm keeps for the held query, renewing the lease,
   // and shows it when it is newer than the one last read.
-  async #readHeldPage(): Promise<void> {
+  async #readHeldPage(opts: { settled?: true } = {}): Promise<void> {
     let held = this.#held;
     if (!held) {
       return;
@@ -936,6 +976,7 @@ export class SearchResource<
       let answer = await askLiveQuery(this.network.authedFetch, held.realm, {
         hash: held.hash,
         holder: this.#holder,
+        ...opts,
       });
       if (
         epoch !== this.#holdEpoch ||
@@ -954,6 +995,7 @@ export class SearchResource<
         }
         return;
       }
+      this.heldState = answer.derived;
       let text = answer.page ? JSON.stringify(answer.page) : '';
       if (
         !answer.page ||

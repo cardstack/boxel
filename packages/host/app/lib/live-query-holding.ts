@@ -13,12 +13,21 @@ export interface HeldPage {
   total: number;
 }
 
+// The page's state, as a derived field's `derived` annotation states its
+// own: whether it is due, how it lags, why its last refresh failed.
+export interface HeldState {
+  pending: boolean;
+  lag: string;
+  error?: string;
+}
+
 export interface HeldAnswer {
   hash: string;
   leaseMs: number;
   // Absent before the query's first refresh.
   page?: HeldPage;
   generation?: number;
+  derived?: HeldState;
 }
 
 export interface RefusedAnswer {
@@ -29,7 +38,7 @@ export interface RefusedAnswer {
 export async function askLiveQuery(
   fetch: typeof globalThis.fetch,
   realm: string,
-  body: { query?: unknown; hash?: string; holder: string },
+  body: { query?: unknown; hash?: string; holder: string; settled?: true },
 ): Promise<HeldAnswer | RefusedAnswer | undefined> {
   try {
     let response = await fetch(`${realm}_live-query`, {
@@ -66,6 +75,24 @@ export function namesHeldQuery(
       (url) => typeof url === 'string' && url.endsWith(`/_live-query/${hash}`),
     )
   );
+}
+
+// The state an event carries for the held query's page, when it carries
+// one: an event that only says fields became due, or settled unchanged.
+export function heldQueryState(
+  event: RealmEventContent,
+  hash: string,
+): HeldState | undefined {
+  let states = (event as { derivedStates?: unknown }).derivedStates;
+  if (!states || typeof states !== 'object') {
+    return undefined;
+  }
+  for (let [url, fields] of Object.entries(states)) {
+    if (url.endsWith(`/_live-query/${hash}`)) {
+      return (fields as { page?: HeldState } | undefined)?.page;
+    }
+  }
+  return undefined;
 }
 
 // The check mode: a tab that reads a held page also runs the search, and

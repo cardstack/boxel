@@ -21138,16 +21138,24 @@ export class Realm {
 
   // Holds a tab's live search as a rule (see `lattice/live-queries.ts`). The
   // body is `{ query, holder }` to register it, or `{ hash, holder }` to renew
-  // the holder's lease. The answer is `{ hash, leaseMs }`, or `{ refused,
-  // message }` for a query this realm does not hold, which the tab then
-  // searches for itself as it always has. A realm with a policy holds none:
+  // the holder's lease, with `settled: true` to wait until the page is not due
+  // first. The answer is `{ hash, leaseMs, page, generation, derived }`, where
+  // `derived` is the page's state as a derived field states its own: due or
+  // not, its lag, its last error. Or it is `{ refused, message }` for a query
+  // this realm does not hold, which the tab then searches for itself as it
+  // always has. A realm with a policy holds none:
   // its readers may see different cards, and one answer is shared by every
   // holder of a query.
   private async liveQuery(
     request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
-    let body: { query?: unknown; hash?: unknown; holder?: unknown };
+    let body: {
+      query?: unknown;
+      hash?: unknown;
+      holder?: unknown;
+      settled?: unknown;
+    };
     try {
       body = JSON.parse(await request.text());
     } catch {
@@ -21198,13 +21206,20 @@ export class Realm {
     if ('refused' in held) {
       return answer(held);
     }
+    // A holder that needs a settled answer has the page refreshed now if it
+    // is due, whatever its lag, as a read that asks for fresh fields does.
+    if (body.settled === true) {
+      await this.lattice.settleQuery(held.hash);
+    }
     // The page the query's watch keeps, which the holder shows in place of
     // a search of its own. Absent before the query's first refresh.
     let kept = await this.lattice.keptPage(held.hash);
+    let derived = await this.lattice.queryState(held.hash);
     return answer({
       hash: held.hash,
       leaseMs: held.leaseMs,
       ...(kept ? { page: kept.page, generation: kept.generation } : {}),
+      ...(derived ? { derived } : {}),
     });
   }
 
