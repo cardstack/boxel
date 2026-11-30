@@ -7,6 +7,7 @@ import type { Definition } from '../definitions.ts';
 import { param, query } from '../expression.ts';
 import { ensureTrailingSlash } from '../paths.ts';
 import { pause, pausing } from './jitter.ts';
+import { LIVE_QUERY_PATH } from './live-queries.ts';
 import {
   declaresDerivedFields,
   derivedFieldsOf,
@@ -74,9 +75,13 @@ export async function watchedOwnerTypes(
   if (dbAdapter.kind !== 'pg') {
     return [];
   }
+  // A live query's stand-in record is no card type to look up.
+  let realm = ensureTrailingSlash(realmURL);
   let rows = (await query(dbAdapter, [
     `SELECT DISTINCT rule_id FROM lattice_watches WHERE realm_url =`,
-    param(ensureTrailingSlash(realmURL)),
+    param(realm),
+    `AND owner_url NOT LIKE`,
+    param(`${realm}${LIVE_QUERY_PATH}%`),
   ])) as { rule_id: string }[];
   // A rule's id is its owner type, a dot, and the field it fills.
   return [

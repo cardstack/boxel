@@ -30,6 +30,7 @@ let refreshersMade = 0;
 import type { LevelDefinitions } from './search-definitions.ts';
 import { ownRows, unionKey, unionOwner, unionQuery } from './union-search.ts';
 import { ownItemsOnly } from './own-items.ts';
+import { isStandIn } from './live-queries.ts';
 import {
   changedKeys,
   filterNeedsOwner,
@@ -1634,7 +1635,13 @@ export class Refresher {
           values,
           commits ? { announce: false } : undefined,
         );
-        if (commits && result.committed) {
+        // A live query's value moves no index row, and is announced with
+        // the refresh all the same.
+        if (
+          commits &&
+          (result.committed ||
+            stored.some((value) => isStandIn(value.ownerUrl)))
+        ) {
           commits.push(result);
         }
         if (tracing) {
@@ -1772,6 +1779,15 @@ export class Refresher {
       stats.queries++;
       stats.queryMs += since(queryStart);
       stats.searchesEndMs = Math.max(stats.searchesEndMs, since(stats.start));
+    }
+    // A live query's value holds the total, which a card created or deleted
+    // beyond the page moves, so the page's last score is not kept for it and
+    // every change its filter is interested in makes it due.
+    if (rule.standIn) {
+      return {
+        value: { ids: docs.map((doc) => String(doc.id)), total },
+        threshold: null,
+      };
     }
     let threshold =
       rule.limit !== undefined && rule.sort

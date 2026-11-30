@@ -424,7 +424,8 @@ function boundFilter(filter: Filter, owner: Doc, today: number): SearchFilter {
 }
 
 // The search one owner's refresh runs. A rule with no transform and no limit
-// needs only how many rows match, so it asks for none of them.
+// needs only how many rows match, so it asks for none of them, unless it is
+// a live query, whose value is the rows' ids.
 export function refreshQuery(
   rule: ServerRule,
   owner: Doc,
@@ -434,7 +435,8 @@ export function refreshQuery(
   let filter: SearchFilter = rule.filter
     ? ({ on, ...boundFilter(rule.filter, owner, today) } as SearchFilter)
     : { type: on };
-  let countOnly = rule.transform === undefined && rule.limit === undefined;
+  let countOnly =
+    rule.transform === undefined && rule.limit === undefined && !rule.standIn;
   return {
     filter,
     ...(rule.sort && !countOnly
