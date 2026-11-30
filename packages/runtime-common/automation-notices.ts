@@ -153,7 +153,7 @@ export interface AutomationNotice {
   run: AutomationNoticeRun | null;
   operation: AutomationNoticeOperation | null;
   // The realm's suspended share, for a `share-suspended` notice whose
-  // refusal named it: a realm administrator swaps a key into that share.
+  // refusal named it: the share whose replace-key page the notice's fix opens.
   shareId: string | null;
   // What fixes the credential the automation's latest run ended on, when it
   // ended on one that is still broken. A notice for a repeated-failures pause
