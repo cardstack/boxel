@@ -702,11 +702,11 @@ export default class HostRouteLinksService
     }
   }
 
-  // Whether a URL is in the realm open in the app, whose routes the
-  // app holds, and that has any: a URL a click may follow with
-  // `followAddress`.
+  // Whether a view that follows routed links shows, and a URL is in the
+  // realm open in the app, whose routes the app holds, and that has any: a
+  // URL a click may follow with `followAddress`.
   holdsRoutesFor(url: URL): boolean {
-    return this.heldRoutesFor(url) !== undefined;
+    return this.linkViews > 0 && this.heldRoutesFor(url) !== undefined;
   }
 
   private heldRoutesFor(url: URL): HostRouteLinkRoutes | undefined {
