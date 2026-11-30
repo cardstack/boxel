@@ -616,9 +616,10 @@ packages/observability/scripts/tail-logs.sh --env staging --service worker \
   and withholds the batch's cost because the platform's OpenRouter balance is
   short (a `402`). Topping up the OpenRouter balance lets the next pass bill
   the batch.
-- **`could not read batch <id> from OpenRouter`**, or `OpenRouter answered
-<status> for batch <id>` with another status: OpenRouter didn't answer
-  usefully, so every pass leaves the batch for the next pass. Check
+- **`could not read batch <id> from OpenRouter`**, or
+  `OpenRouter answered <status> for batch <id>` with another status:
+  OpenRouter didn't answer usefully, so every pass leaves the batch for the
+  next pass. Check
   OpenRouter's status and the system key the batch path uses.
 - **`could not settle batch <id>`**: the read works, and billing the batch
   throws on every pass. Sentry holds the error, with the batch id in the
