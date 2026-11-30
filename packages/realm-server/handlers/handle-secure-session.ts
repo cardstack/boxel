@@ -69,7 +69,7 @@ export function accountContactLookup(
   return (user) => accountContact(deps(args), user);
 }
 
-async function sendJSON(
+export async function sendJSON(
   ctxt: Koa.Context,
   status: number,
   body: unknown,
@@ -84,7 +84,7 @@ async function sendJSON(
   );
 }
 
-function requireSecureOrigin(ctxt: Koa.Context, secureOriginURL?: URL) {
+export function requireSecureOrigin(ctxt: Koa.Context, secureOriginURL?: URL) {
   if (!secureOriginURL || ctxt.get('Origin') !== secureOriginURL.origin) {
     throw new SecureSessionError(
       403,
@@ -94,7 +94,7 @@ function requireSecureOrigin(ctxt: Koa.Context, secureOriginURL?: URL) {
   }
 }
 
-async function readAttributes(
+export async function readAttributes(
   ctxt: Koa.Context,
   type: string,
 ): Promise<Record<string, unknown>> {
@@ -159,7 +159,7 @@ function textOf(attributes: Record<string, unknown>, name: string): string {
 // `Retry-After`, and to the millisecond in the error's `meta.retryAfterMs`,
 // which the secure window shows as the app does. Only an error's name and
 // message are logged, never the request.
-function secureSessionHandler(
+export function secureSessionHandler(
   fn: (ctxt: Koa.Context) => Promise<void>,
 ): Handler {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {

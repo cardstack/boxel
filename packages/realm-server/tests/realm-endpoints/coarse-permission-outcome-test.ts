@@ -386,7 +386,7 @@ const gatedProbes: GatedProbe[] = [
 // endpoint's route is registered under, carried as the request's
 // `Content-Type`, must change nothing about the credentials it needs.
 const operationalEndpoints: {
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'DELETE';
   path: string;
   mimeType: SupportedMimeType;
 }[] = [
@@ -395,6 +395,11 @@ const operationalEndpoints: {
     method: 'GET',
     path: '/_readiness-check',
     mimeType: SupportedMimeType.RealmInfo,
+  },
+  {
+    method: 'DELETE',
+    path: '/_connect-session',
+    mimeType: SupportedMimeType.JSONAPI,
   },
 ];
 
@@ -859,10 +864,11 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .sort(),
         [
           `POST ${SupportedMimeType.Session} /_session`,
+          `DELETE ${SupportedMimeType.JSONAPI} /_connect-session`,
           `GET ${SupportedMimeType.RealmInfo} /_readiness-check`,
           ...probeHeads,
         ].sort(),
-        'the session sign-in and the health probe, and none of the routes that read or write what the realm stores',
+        'the session sign-in, the connect-session disconnect and the health probe, and none of the routes that read or write what the realm stores',
       );
     });
 
@@ -953,7 +959,9 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             let sent = (
               endpoint.method === 'POST'
                 ? request.post(endpoint.path)
-                : request.get(endpoint.path)
+                : endpoint.method === 'DELETE'
+                  ? request.delete(endpoint.path)
+                  : request.get(endpoint.path)
             )
               .set('Accept', accept)
               .set('Content-Type', contentType);

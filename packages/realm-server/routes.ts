@@ -97,6 +97,7 @@ import handleRealmAuth from './handlers/handle-realm-auth.ts';
 import handleRealmEventRooms from './handlers/handle-realm-event-rooms.ts';
 import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import handleDelegateSession from './handlers/handle-delegate-session.ts';
+import { handleMintConnectSession } from './handlers/handle-connect-session.ts';
 import handleWorkerRequest from './handlers/handle-worker-request.ts';
 import handleGetBoxelClaimedDomainRequest from './handlers/handle-get-boxel-claimed-domain.ts';
 import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.ts';
@@ -524,6 +525,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     `${SECURE_SESSION_PATH}/login-token`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMintLoginToken(args),
+  );
+  router.post(
+    `${SECURE_SESSION_PATH}/connect-session`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMintConnectSession(args),
   );
   router.post(
     `${SECURE_SESSION_PATH}/renewal`,

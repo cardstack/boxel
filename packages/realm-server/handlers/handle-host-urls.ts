@@ -30,6 +30,7 @@ import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { domainHostFromKey } from '../lib/domain-host.ts';
 import { announceHostURLChanges } from '../lib/realm-host-urls.ts';
+import { endHostURLConnections } from '../lib/connect-sessions.ts';
 import { renderAgainAfterHostURLChange } from '../lib/host-url-rerender.ts';
 import type {
   AcceptedHostURL,
@@ -51,7 +52,8 @@ import {
 //   GET    /_host-urls/home-page-check?realm=<realm URL>
 //                                         whether the realm can be mounted
 //   POST   /_host-urls                    mount: add a host URL
-//   PATCH  /_host-urls/:id                mark a host URL canonical
+//   PATCH  /_host-urls/:id                mark a host URL canonical, or turn
+//                                         Connect on or off (ADR 052)
 //   DELETE /_host-urls/:id                unmount: remove a host URL
 //
 // A host URL is a JSON:API resource of type `host-url`:
@@ -59,7 +61,11 @@ import {
 //   { "type": "host-url", "id": "<uuid>",
 //     "attributes": { "realmURL": "...", "url": "...",
 //                     "kind": "boxel-space" | "site-name" | "custom-domain",
-//                     "isCanonical": true } }
+//                     "isCanonical": true, "connect": false } }
+//
+// `connect` says whether visitors may sign in on the host URL (ADR 052). Only
+// a host URL at the root of its host may have it on, and turning it off ends
+// every connection made there.
 //
 // Only an administrator of the realm, a user whose own permission row grants
 // `write`, may use them. A grant in the realm's policy does not admit them
@@ -79,6 +85,7 @@ interface HostURLRow {
   host: string;
   path_prefix: string;
   is_canonical: boolean;
+  connect_enabled: boolean;
 }
 
 interface RealmRow {
@@ -286,7 +293,7 @@ export function handleMountHostURL(
             `,`,
             param(token.user),
             `) ON CONFLICT (host, path_prefix) DO NOTHING`,
-            `RETURNING id, realm_id, kind, host, path_prefix, is_canonical`,
+            `RETURNING id, realm_id, kind, host, path_prefix, is_canonical, connect_enabled`,
           ])) as unknown as HostURLRow[];
           if (rows.length === 0) {
             let isThisRealms = existing.some(
@@ -346,10 +353,17 @@ export function handleSetCanonicalHostURL(
         return;
       }
       let attributes = resourceAttributes(body);
-      if (!attributes || attributes.isCanonical !== true) {
+      let markCanonical = attributes?.isCanonical;
+      let connect = attributes?.connect;
+      if (
+        !attributes ||
+        (markCanonical === undefined && connect === undefined) ||
+        (markCanonical !== undefined && markCanonical !== true) ||
+        (connect !== undefined && typeof connect !== 'boolean')
+      ) {
         await sendResponseForBadRequest(
           ctxt,
-          `The request body must be a ${HOST_URL_TYPE} resource with the attribute isCanonical set to true. To stop a host URL being canonical, mark another one canonical.`,
+          `The request body must be a ${HOST_URL_TYPE} resource with the attribute isCanonical set to true, or the boolean attribute connect. To stop a host URL being canonical, mark another one canonical.`,
         );
         return;
       }
@@ -358,10 +372,35 @@ export function handleSetCanonicalHostURL(
         return;
       }
       let { realm, hostURL } = target;
+      if (connect === true && hostURL.path_prefix !== '/') {
+        await sendResponseForUnprocessableEntity(
+          ctxt,
+          'Visitors can connect only on a host URL at the root of its host',
+        );
+        return;
+      }
       let outcome = await changeHostURLs(
         dbAdapter,
         realm.id,
         async (q): Promise<Outcome<HostURLRow[]>> => {
+          if (typeof connect === 'boolean') {
+            let updated = await q([
+              `UPDATE realm_host_urls SET connect_enabled =`,
+              param(connect),
+              `WHERE id =`,
+              param(hostURL.id),
+              `RETURNING id`,
+            ]);
+            if (updated.length === 0) {
+              return { status: 404, message: 'Host URL not found' };
+            }
+            if (!connect) {
+              await endHostURLConnections(q, hostURL.id);
+            }
+          }
+          if (markCanonical !== true) {
+            return { ok: await hostURLsOf(q, realm.id) };
+          }
           await q([
             `UPDATE realm_host_urls SET is_canonical = false WHERE is_canonical AND realm_id =`,
             param(realm.id),
@@ -395,7 +434,7 @@ export function handleSetCanonicalHostURL(
         data: serialize(row, realm.url, args.serverURL),
       });
     } catch (error) {
-      log.error('Error marking a host URL canonical:', error);
+      log.error('Error changing a host URL:', error);
       await sendResponseForSystemError(ctxt, 'Internal server error', error);
     }
   };
@@ -575,7 +614,7 @@ async function administeredHostURL(
     return undefined;
   }
   let [row] = (await query(args.dbAdapter, [
-    `SELECT h.id, h.realm_id, h.kind, h.host, h.path_prefix, h.is_canonical, r.url AS realm_url`,
+    `SELECT h.id, h.realm_id, h.kind, h.host, h.path_prefix, h.is_canonical, h.connect_enabled, r.url AS realm_url`,
     `FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id`,
     `WHERE h.id =`,
     param(id),
@@ -593,7 +632,7 @@ async function administeredHostURL(
 
 async function hostURLsOf(q: Querier, realmId: string): Promise<HostURLRow[]> {
   return (await q([
-    `SELECT id, realm_id, kind, host, path_prefix, is_canonical FROM realm_host_urls WHERE realm_id =`,
+    `SELECT id, realm_id, kind, host, path_prefix, is_canonical, connect_enabled FROM realm_host_urls WHERE realm_id =`,
     param(realmId),
     `ORDER BY created_at, id`,
   ])) as unknown as HostURLRow[];
@@ -763,6 +802,7 @@ function serialize(row: HostURLRow, realmURL: string, serverURL: string) {
       url: `${protocol}//${row.host}${row.path_prefix}`,
       kind: row.kind,
       isCanonical: Boolean(row.is_canonical),
+      connect: Boolean(row.connect_enabled),
     },
   };
 }
