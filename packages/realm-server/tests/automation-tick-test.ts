@@ -1770,6 +1770,14 @@ module(basename(import.meta.filename), function (hooks) {
           OWNER,
           'with no resume, it acts as the submitting run’s identity',
         );
+        let restart = (await readRunLog(dbAdapter, followUp.id))?.lines.find(
+          (line) => line.kind === 'trigger' && line.data?.held === false,
+        );
+        assert.strictEqual(
+          restart?.message,
+          `This held follow-up of batch ${followUp.slot} starts again`,
+          'the restart line names no one, and no resume',
+        );
       });
 
       test('remove drops a held follow-up, and its batch is still settled', async function (assert) {

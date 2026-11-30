@@ -391,7 +391,10 @@ async function startFollowUp(
       {
         kind: 'trigger',
         level: 'info',
-        message: `The automation is active again, so this held follow-up of batch ${batchId} starts again, acting as the person who resumed the automation`,
+        // A resume, a key approval that ended a wait, or a tab that can
+        // read the batch again each restarts a held follow-up. `data.actsAs`
+        // says whom it acts as, and each read shows that under ADR 011.
+        message: `This held follow-up of batch ${batchId} starts again`,
         data: {
           trigger: BATCH_RUN_TRIGGER,
           slot: batchId,
