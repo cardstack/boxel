@@ -903,7 +903,7 @@
           "type": "grafana-postgresql-datasource",
           "uid": "cef5v5sl9k7i8f"
         },
-        "description": "Runs created in each interval, by each run's current state. A finished run reads complete, error or canceled; pending and running are runs still in flight.",
+        "description": "Runs created in each interval, by each run's current state. A finished run reads complete, error or canceled; pending and running are runs still in flight, and waiting is a run that sent a batch of AI requests and waits for the batch's results or the batch's deadline before the run's next pass.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -1025,6 +1025,21 @@
                   }
                 }
               ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "waiting"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "fixedColor": "yellow",
+                    "mode": "fixed"
+                  }
+                }
+              ]
             }
           ]
         },
@@ -1059,7 +1074,7 @@
             "editorMode": "code",
             "format": "time_series",
             "rawQuery": true,
-            "rawSql": "SELECT $__timeGroupAlias(r.created_at, $__interval, 0),\n       COUNT(*) FILTER (WHERE r.state = 'complete')::int AS \"complete\",\n       COUNT(*) FILTER (WHERE r.state = 'error')::int AS \"error\",\n       COUNT(*) FILTER (WHERE r.state = 'canceled')::int AS \"canceled\",\n       COUNT(*) FILTER (WHERE r.state = 'running')::int AS \"running\",\n       COUNT(*) FILTER (WHERE r.state = 'pending')::int AS \"pending\"\n  FROM automation_runs r\n WHERE $__timeFilter(r.created_at)\n   AND ('__all' IN ($realm) OR r.realm IN ($realm))\n   AND ('__all' IN ($automation) OR r.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR r.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR r.trigger IN ($trigger))\n GROUP BY 1\n ORDER BY 1;",
+            "rawSql": "SELECT $__timeGroupAlias(r.created_at, $__interval, 0),\n       COUNT(*) FILTER (WHERE r.state = 'complete')::int AS \"complete\",\n       COUNT(*) FILTER (WHERE r.state = 'error')::int AS \"error\",\n       COUNT(*) FILTER (WHERE r.state = 'canceled')::int AS \"canceled\",\n       COUNT(*) FILTER (WHERE r.state = 'running')::int AS \"running\",\n       COUNT(*) FILTER (WHERE r.state = 'pending')::int AS \"pending\",\n       COUNT(*) FILTER (WHERE r.state = 'waiting')::int AS \"waiting\"\n  FROM automation_runs r\n WHERE $__timeFilter(r.created_at)\n   AND ('__all' IN ($realm) OR r.realm IN ($realm))\n   AND ('__all' IN ($automation) OR r.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR r.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR r.trigger IN ($trigger))\n GROUP BY 1\n ORDER BY 1;",
             "refId": "A"
           }
         ],
@@ -2364,8 +2379,768 @@
         },
         "id": 35,
         "panels": [],
-        "title": "Batches",
+        "title": "Batched AI",
         "type": "row"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Batched AI requests that OpenRouter is still working on, one row of ai_batches each: OpenRouter's status as last read is not final (completed, failed, expired or cancelled), and the settle job hasn't settled the batch. Every open Batched AI row counts, whatever the time range. The run that sent an open batch waits for the batch's results until the batch's deadline; Batched AI past the deadline counts the open batches whose runs send the requests at the normal price instead.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                },
+                {
+                  "color": "yellow",
+                  "value": 50
+                }
+              ]
+            },
+            "unit": "short"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 0,
+          "y": 68
+        },
+        "id": 38,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto",
+          "wideLayout": true
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT COUNT(*) AS open\n  FROM ai_batches b\n WHERE b.settled_at IS NULL AND b.state NOT IN ('completed', 'failed', 'expired', 'cancelled')\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)));",
+            "refId": "A"
+          }
+        ],
+        "title": "Open Batched AI",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Open Batched AI whose deadline has passed. The run that sent such a batch sends the batch's requests at the normal price when the run next reads the batch, and the run discards the batch's results. OpenRouter keeps working on the batch, and the settle job bills the batch once OpenRouter ends the batch.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                },
+                {
+                  "color": "yellow",
+                  "value": 1
+                }
+              ]
+            },
+            "unit": "short"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 6,
+          "y": 68
+        },
+        "id": 39,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto",
+          "wideLayout": true
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT COUNT(*) AS past_deadline\n  FROM ai_batches b\n WHERE b.settled_at IS NULL AND b.state NOT IN ('completed', 'failed', 'expired', 'cancelled')\n   AND b.deadline < now()\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)));",
+            "refId": "A"
+          }
+        ],
+        "title": "Batched AI past the deadline",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Batched AI the settle job hasn't settled 24 hours after submission: the batches the \"Batched AI unsettled 24 hours after submission\" alert fires for, with the filters applied. The Unsettled Batched AI table below lists each such batch, oldest first.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                },
+                {
+                  "color": "red",
+                  "value": 1
+                }
+              ]
+            },
+            "unit": "short"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 12,
+          "y": 68
+        },
+        "id": 40,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto",
+          "wideLayout": true
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT COUNT(*) AS unsettled\n  FROM ai_batches b\n WHERE b.settled_at IS NULL\n   AND b.submitted_at < now() - interval '24 hours'\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)));",
+            "refId": "A"
+          }
+        ],
+        "title": "Batched AI unsettled after 24 hours",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Batches whose requests a run sent at the normal price in the time range, because the batch was still open at the batch's deadline or OpenRouter ended the batch without results. The run reads no results from such a batch, and the settle job still bills the batch. The Batched AI fallbacks to the normal price panel splits the fallbacks by cause.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                },
+                {
+                  "color": "yellow",
+                  "value": 1
+                }
+              ]
+            },
+            "unit": "short"
+          },
+          "overrides": []
+        },
+        "gridPos": {
+          "h": 4,
+          "w": 6,
+          "x": 18,
+          "y": 68
+        },
+        "id": 41,
+        "options": {
+          "colorMode": "value",
+          "graphMode": "none",
+          "justifyMode": "center",
+          "orientation": "auto",
+          "reduceOptions": {
+            "calcs": [
+              "lastNotNull"
+            ],
+            "fields": "",
+            "values": false
+          },
+          "textMode": "auto",
+          "wideLayout": true
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT COUNT(*) AS fallbacks\n  FROM ai_batches b\n WHERE $__timeFilter(b.deadline_missed_at)\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)));",
+            "refId": "A"
+          }
+        ],
+        "title": "Batched AI fallbacks",
+        "type": "stat"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "For the batches submitted in each interval that OpenRouter has ended, the time from submission to OpenRouter's final status (p50, p95 and max), beside the median time from submission to the batch's deadline. Completion above the deadline line means runs sent the late batches' requests at the normal price. A batch still open has no completion time; the Open Batched AI stats count the open batches.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisBorderShow": false,
+              "axisLabel": "",
+              "axisPlacement": "auto",
+              "barAlignment": 0,
+              "drawStyle": "line",
+              "fillOpacity": 20,
+              "gradientMode": "opacity",
+              "hideFrom": {
+                "legend": false,
+                "tooltip": false,
+                "viz": false
+              },
+              "lineInterpolation": "linear",
+              "lineWidth": 2,
+              "pointSize": 5,
+              "scaleDistribution": {
+                "type": "linear"
+              },
+              "showPoints": "auto",
+              "spanNulls": 1800000,
+              "stacking": {
+                "group": "A",
+                "mode": "none"
+              },
+              "thresholdsStyle": {
+                "mode": "off"
+              }
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                }
+              ]
+            },
+            "unit": "s"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "deadline"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "fixedColor": "red",
+                    "mode": "fixed"
+                  }
+                },
+                {
+                  "id": "custom.lineStyle",
+                  "value": {
+                    "dash": [
+                      10,
+                      10
+                    ],
+                    "fill": "dash"
+                  }
+                },
+                {
+                  "id": "custom.fillOpacity",
+                  "value": 0
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 72
+        },
+        "id": 42,
+        "options": {
+          "legend": {
+            "calcs": [
+              "mean",
+              "max"
+            ],
+            "displayMode": "table",
+            "placement": "right",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "SELECT $__timeGroupAlias(b.submitted_at, $__interval, NULL),\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM b.finalized_at - b.submitted_at))\n         FILTER (WHERE b.finalized_at IS NOT NULL) AS \"completion p50\",\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM b.finalized_at - b.submitted_at))\n         FILTER (WHERE b.finalized_at IS NOT NULL) AS \"completion p95\",\n       MAX(EXTRACT(EPOCH FROM b.finalized_at - b.submitted_at)) AS \"completion max\",\n       percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM b.deadline - b.submitted_at)) AS \"deadline\"\n  FROM ai_batches b\n WHERE $__timeFilter(b.submitted_at)\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)))\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Batched AI completion time against deadline",
+        "type": "timeseries",
+        "interval": "1h"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Batches whose requests a run sent at the normal price, by when the run did so (deadline_missed_at). Batched AI failed, expired or canceled: OpenRouter had already ended the batch as failed, expired or cancelled before the run found the batch unusable (finalized_at at or before deadline_missed_at). Deadline reached: every other fallback, such as a batch still open when the run read the batch at or after the batch's deadline, or a completed batch whose results OpenRouter doesn't return. The console's run timeline makes the same split. Either way the run discards the batch's results, and the settle job still bills the batch.",
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "palette-classic"
+            },
+            "custom": {
+              "axisBorderShow": false,
+              "axisLabel": "",
+              "axisPlacement": "auto",
+              "barAlignment": 0,
+              "drawStyle": "bars",
+              "fillOpacity": 80,
+              "gradientMode": "none",
+              "hideFrom": {
+                "legend": false,
+                "tooltip": false,
+                "viz": false
+              },
+              "lineInterpolation": "linear",
+              "lineWidth": 1,
+              "pointSize": 5,
+              "scaleDistribution": {
+                "type": "linear"
+              },
+              "showPoints": "never",
+              "spanNulls": false,
+              "stacking": {
+                "group": "A",
+                "mode": "normal"
+              },
+              "thresholdsStyle": {
+                "mode": "off"
+              }
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                }
+              ]
+            },
+            "unit": "short"
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "Deadline reached"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "fixedColor": "orange",
+                    "mode": "fixed"
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "Batched AI failed, expired or canceled"
+              },
+              "properties": [
+                {
+                  "id": "color",
+                  "value": {
+                    "fixedColor": "red",
+                    "mode": "fixed"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 72
+        },
+        "id": 43,
+        "options": {
+          "legend": {
+            "calcs": [
+              "sum"
+            ],
+            "displayMode": "table",
+            "placement": "right",
+            "showLegend": true
+          },
+          "tooltip": {
+            "mode": "multi",
+            "sort": "desc"
+          }
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "time_series",
+            "rawQuery": true,
+            "rawSql": "SELECT $__timeGroupAlias(b.deadline_missed_at, $__interval, 0),\n       COUNT(*) FILTER (WHERE NOT (b.state IN ('failed', 'expired', 'cancelled') AND b.finalized_at IS NOT NULL\n                                   AND b.finalized_at <= b.deadline_missed_at))::int AS \"Deadline reached\",\n       COUNT(*) FILTER (WHERE b.state IN ('failed', 'expired', 'cancelled') AND b.finalized_at IS NOT NULL\n                              AND b.finalized_at <= b.deadline_missed_at)::int AS \"Batched AI failed, expired or canceled\"\n  FROM ai_batches b\n WHERE $__timeFilter(b.deadline_missed_at)\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)))\n GROUP BY 1\n ORDER BY 1;",
+            "refId": "A"
+          }
+        ],
+        "title": "Batched AI fallbacks to the normal price",
+        "type": "timeseries",
+        "interval": "1h"
+      },
+      {
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "cef5v5sl9k7i8f"
+        },
+        "description": "Every batch the settle job hasn't settled, oldest first, whatever the time range: OpenRouter's status as last read and when, the deadline, when a run fell back to the normal price, and when the settle job last read the batch, with the batch's run, automation and payer. A settle job read older than about 15 minutes means no settle pass reaches the batch. Each batch unsettled 24 hours after submission fires the \"Batched AI unsettled 24 hours after submission\" alert; the automation-diagnostics skill's Alerts section says what to check for each status.",
+        "fieldConfig": {
+          "defaults": {
+            "custom": {
+              "align": "auto",
+              "cellOptions": {
+                "type": "auto"
+              },
+              "filterable": true,
+              "inspect": true
+            },
+            "mappings": [],
+            "thresholds": {
+              "mode": "absolute",
+              "steps": [
+                {
+                  "color": "green",
+                  "value": null
+                }
+              ]
+            }
+          },
+          "overrides": [
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "batch_id"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "batch"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "state"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "OpenRouter status"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "state_read_at"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "status read"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "submitted_at"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "submitted"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "age_hours"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "age (hours)"
+                },
+                {
+                  "id": "decimals",
+                  "value": 1
+                },
+                {
+                  "id": "custom.cellOptions",
+                  "value": {
+                    "type": "color-text"
+                  }
+                },
+                {
+                  "id": "thresholds",
+                  "value": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      },
+                      {
+                        "color": "red",
+                        "value": 24
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "deadline"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "deadline"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "fallback_at"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "fell back"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "settle_read_at"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "settle job read"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "request_count"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "requests"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "estimated_usd"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "estimate (USD)"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "run_id"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "run"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "automation_id"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "automation"
+                }
+              ]
+            },
+            {
+              "matcher": {
+                "id": "byName",
+                "options": "acts_as"
+              },
+              "properties": [
+                {
+                  "id": "displayName",
+                  "value": "payer"
+                }
+              ]
+            }
+          ]
+        },
+        "gridPos": {
+          "h": 9,
+          "w": 24,
+          "x": 0,
+          "y": 80
+        },
+        "id": 44,
+        "options": {
+          "cellHeight": "sm",
+          "showHeader": true
+        },
+        "pluginVersion": "12.4.3",
+        "targets": [
+          {
+            "datasource": {
+              "type": "grafana-postgresql-datasource",
+              "uid": "cef5v5sl9k7i8f"
+            },
+            "editorMode": "code",
+            "format": "table",
+            "rawQuery": true,
+            "rawSql": "SELECT b.batch_id, b.state, b.state_read_at, b.submitted_at,\n       EXTRACT(EPOCH FROM now() - b.submitted_at) / 3600 AS age_hours,\n       b.deadline, b.deadline_missed_at AS fallback_at, b.settle_read_at,\n       b.request_count, b.estimated_usd, b.run_id, b.automation_id, b.acts_as\n  FROM ai_batches b\n WHERE b.settled_at IS NULL\n   AND ('__all' IN ($realm) OR b.realm IN ($realm))\n   AND ('__all' IN ($automation) OR b.automation_id IN ($automation))\n   AND ('__all' IN ($payer) OR b.acts_as IN ($payer))\n   AND ('__all' IN ($trigger) OR EXISTS (SELECT 1 FROM automation_runs r\n                                         WHERE r.id = b.run_id AND r.trigger IN ($trigger)))\n ORDER BY b.submitted_at\n LIMIT 500;",
+            "refId": "A"
+          }
+        ],
+        "title": "Unsettled Batched AI",
+        "type": "table"
       },
       {
         "datasource": {
@@ -2527,7 +3302,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 68
+          "y": 89
         },
         "id": 36,
         "options": {
@@ -2548,7 +3323,7 @@
             "refId": "A"
           }
         ],
-        "title": "Batches still to bill",
+        "title": "Batched AI still to bill",
         "type": "table"
       },
       {
@@ -2669,7 +3444,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 77
+          "y": 98
         },
         "id": 37,
         "options": {
@@ -2690,7 +3465,7 @@
             "refId": "A"
           }
         ],
-        "title": "OpenRouter batches with no record",
+        "title": "OpenRouter Batched AI with no record",
         "type": "table"
       },
       {
@@ -2699,7 +3474,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 86
+          "y": 107
         },
         "id": 30,
         "panels": [],
@@ -2853,7 +3628,7 @@
           "h": 9,
           "w": 24,
           "x": 0,
-          "y": 87
+          "y": 108
         },
         "id": 31,
         "options": {
@@ -3076,7 +3851,7 @@
           "h": 14,
           "w": 24,
           "x": 0,
-          "y": 96
+          "y": 117
         },
         "id": 32,
         "options": {
@@ -3115,7 +3890,7 @@
           "h": 1,
           "w": 24,
           "x": 0,
-          "y": 110
+          "y": 131
         },
         "id": 34,
         "panels": [
@@ -3177,7 +3952,7 @@
               "h": 9,
               "w": 24,
               "x": 0,
-              "y": 111
+              "y": 132
             },
             "id": 33,
             "options": {
