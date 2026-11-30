@@ -69,10 +69,20 @@ export default class ShowCardTool extends HostBaseTool<
       // card already on top stays as it is, with its format and scroll
       // position, unless the caller asks for it to reopen. The card is
       // replaced where it is, not closed and added back, so its stack stays
-      // open and keeps its place among the other stacks.
+      // open and keeps its place among the other stacks. The target stack is
+      // searched first: a card open in more than one stack is shown in the
+      // stack this tool opens cards in, and the other stacks only when the
+      // target stack doesn't hold it.
+      let stacks = operatorModeStateService.state?.stacks ?? [];
       let stack: StackItem[] | undefined;
       let existing: StackItem | undefined;
-      for (let candidate of operatorModeStateService.state?.stacks ?? []) {
+      for (let candidate of [
+        stacks[newStackIndex],
+        ...stacks.filter((_, index) => index !== newStackIndex),
+      ]) {
+        if (!candidate) {
+          continue;
+        }
         existing = candidate.find((item) => item.id === newStackItem.id);
         if (existing) {
           stack = candidate;

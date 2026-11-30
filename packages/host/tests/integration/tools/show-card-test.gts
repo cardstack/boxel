@@ -414,6 +414,55 @@ module('Integration | Command | show-card', function (hooks) {
       assert.strictEqual(result?.id, cardId, 'the card is returned');
     });
 
+    test('a card open in both stacks is shown in the target stack', async function (assert) {
+      const cardId = `${testRealmURL}Person/alice`;
+      let alone = new StackItem({
+        id: cardId,
+        stackIndex: 0,
+        format: 'isolated',
+      });
+      let buried = new StackItem({
+        id: cardId,
+        stackIndex: 1,
+        format: 'isolated',
+      });
+      let above = new StackItem({
+        id: `${testRealmURL}Person/bob`,
+        stackIndex: 1,
+        format: 'isolated',
+      });
+      mockOperatorModeStateService.numberOfStacks = () => 2;
+      mockOperatorModeStateService.state = {
+        submode: 'interact',
+        codeSelection: undefined,
+        stacks: [[alone], [buried, above]],
+      };
+
+      await command.execute({ cardId, reopen: true });
+
+      assert.deepEqual(
+        mockOperatorModeStateService.trimmedStackItems,
+        [above],
+        'the cards above the card in the target stack close',
+      );
+      let [replaced] = mockOperatorModeStateService.replacedStackItems;
+      assert.strictEqual(
+        replaced?.item,
+        buried,
+        'the copy in the target stack is replaced, not the one in the other stack',
+      );
+      assert.strictEqual(
+        replaced?.newItem.stackIndex,
+        1,
+        'in the target stack',
+      );
+      assert.strictEqual(
+        mockOperatorModeStateService.replacedStackItems.length,
+        1,
+        'the copy in the other stack is left as it is',
+      );
+    });
+
     test('a card buried in another stack is shown on top of that stack', async function (assert) {
       const cardId = `${testRealmURL}Person/alice`;
       let buried = new StackItem({
