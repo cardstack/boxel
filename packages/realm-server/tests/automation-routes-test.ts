@@ -209,6 +209,9 @@ module(basename(import.meta.filename), function (hooks) {
   let virtualNetwork: VirtualNetwork;
   let testRealmPath: string;
   let publisher: QueuePublisher;
+  // Mounts a realm the server's registry holds, such as one `/_create-realm`
+  // made.
+  let mountRealm: (url: string) => Promise<Realm | undefined>;
 
   setupProcessPricing(hooks, 'automation-routes-test');
 
@@ -368,6 +371,8 @@ module(basename(import.meta.filename), function (hooks) {
       virtualNetwork = args.virtualNetwork;
       testRealmPath = args.testRealmPath;
       publisher = args.publisher;
+      let { testingOnlyReconciler } = args.testRealmServer.testRealmServer;
+      mountRealm = (url) => testingOnlyReconciler.lookupOrMount(url);
     },
   });
 
@@ -1638,6 +1643,161 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.strictEqual(approved.status, 201, approved.text);
       await reachesState(SHARED, 'active');
+    });
+
+    test('a share owner’s batch for an automation leaves out an operation on a card type in a realm the share owner can’t read and keeps the ones the owner can read', async function (assert) {
+      // A realm the payer makes, which the share owner can't read, holding a
+      // card type whose operation sends the automation's realm's shared key.
+      let created = await request
+        .post('/_create-realm')
+        .set('Accept', 'application/vnd.api+json')
+        .set('Content-Type', 'application/json')
+        .set('Authorization', auth(OWNER))
+        .send(
+          JSON.stringify({
+            data: {
+              type: 'realm',
+              attributes: {
+                name: 'Ledgers',
+                endpoint: `ledgers-${randomUUID()}`,
+              },
+            },
+          }),
+        );
+      assert.strictEqual(created.status, 202, created.text);
+      let ledgersURL: string = created.body.data.id;
+      let ledgers = (await mountRealm(ledgersURL))!;
+      await ledgers.write(
+        'ledger.gts',
+        `
+          import { CardDef } from "@cardstack/base/card-api";
+          import { operation } from "@cardstack/base/operations";
+
+          export class Ledger extends CardDef {
+            @operation static post = {
+              base: 'callApi',
+              url: '${VENDOR}/echo/ledger',
+              headers: { authorization: 'Bearer {{apiKey}}' },
+            };
+          }
+        `,
+      );
+      await ledgers.indexing();
+      let LEDGER = { module: `${ledgersURL}ledger`, name: 'Ledger' };
+
+      // The automation declares the Inbox's shared-key operation, in its own
+      // realm, and the Ledger's, in the realm the share owner can't read.
+      const MIXED = 'automation/shared-across-realms';
+      for (let [path, contents] of Object.entries(
+        automationFixture({
+          operations: [
+            { type: INBOX, names: ['shared'] },
+            { type: LEDGER, names: ['post'] },
+          ],
+          path: MIXED,
+          triggers: [
+            {
+              kind: 'cron',
+              label: 'daily',
+              expression: '0 9 * * *',
+              timeZone: 'UTC',
+            },
+          ],
+        }),
+      )) {
+        await realm.write(
+          path,
+          path.endsWith('-script.js') ? `return 'ok';` : contents,
+        );
+      }
+      await realm.indexing();
+
+      let share = await shareOwnKey(WRITER);
+      let shown = (await switchOn(OWNER, MIXED)).body.meta.keyApprovals;
+      assert.deepEqual(
+        shown.operations.map(
+          (o: {
+            operation: string;
+            state: string;
+            refusal?: { code: string; detail: string };
+            missing?: { canApprove: string; shares?: { owner: string }[] }[];
+          }) => [
+            o.operation,
+            o.refusal ? `${o.state}: ${o.refusal.detail}` : o.state,
+            (o.missing ?? []).map((m) => m.canApprove),
+            (o.missing ?? []).flatMap((m) =>
+              (m.shares ?? []).map((s) => s.owner),
+            ),
+          ],
+        ),
+        [
+          ['shared', 'missing', ['another-key-owner'], [WRITER]],
+          ['post', 'missing', ['another-key-owner'], [WRITER]],
+        ],
+        'the payer reads both card types, and the share owner’s share fills both operations’ slots',
+      );
+
+      let batchOperations = async () => {
+        let asked = await request
+          .post('/_key-bindings/batch')
+          .set('Authorization', await secureSessionAuth(dbAdapter, WRITER))
+          .set('Content-Type', 'application/vnd.api+json')
+          .send({
+            data: {
+              type: 'key-binding-batch',
+              attributes: { automation: cardURL(MIXED) },
+            },
+          });
+        assert.strictEqual(asked.status, 200, asked.text);
+        let batch = asked.body.data.attributes;
+        return {
+          batch,
+          operations: batch.groups
+            .flatMap(
+              (g: {
+                operations: {
+                  name: string;
+                  card: { exportName: string };
+                  slots: { slot: string }[];
+                }[];
+              }) => g.operations,
+            )
+            .map(
+              (o: {
+                name: string;
+                card: { exportName: string };
+                slots: { slot: string }[];
+              }) => [o.name, o.card.exportName, o.slots.map((s) => s.slot)],
+            )
+            // By name: which operations the batch holds is what's checked,
+            // not the order it lists them in.
+            .sort((a: string[], b: string[]) => a[0].localeCompare(b[0])),
+        };
+      };
+
+      let { batch, operations } = await batchOperations();
+      assert.deepEqual(
+        operations,
+        [['shared', 'Inbox', ['1.apiKey']]],
+        'the operation on the card type the share owner can’t read is left out, and the one on the type the owner can read is kept',
+      );
+      assert.notOk(
+        JSON.stringify(batch).includes(ledgersURL),
+        'the batch says nothing of the realm the share owner can’t read',
+      );
+      assert.deepEqual(batch.fillers.automations['1.apiKey'], [share.id]);
+
+      await insertPermissions(dbAdapter, new URL(ledgersURL), {
+        [WRITER]: ['read'],
+      });
+      assert.deepEqual(
+        (await batchOperations()).operations,
+        [
+          ['post', 'Ledger', ['2.apiKey']],
+          ['shared', 'Inbox', ['1.apiKey']],
+        ],
+        'once the share owner can read the realm, the operation on its card type is in the batch',
+      );
     });
 
     test('an automation’s batch says which operations the realm’s policy opens to people who aren’t signed in, per card type', async function (assert) {
