@@ -256,7 +256,7 @@ describe('profile list', () => {
       }
 
       expect(out.lines()).toContain(
-        'Not with OAuth yet: boxel run-command, boxel capture, boxel browse, boxel realm list --hidden, boxel realm list --all-accessible',
+        'Not with OAuth yet: boxel capture --url-only, boxel realm list --hidden, boxel realm list --all-accessible',
       );
     });
 
@@ -270,9 +270,7 @@ describe('profile list', () => {
 
       const [profile] = JSON.parse(out.lines()).profiles;
       expect(profile.unavailableCommands).toEqual([
-        'run-command',
-        'capture',
-        'browse',
+        'capture --url-only',
         'realm list --hidden',
         'realm list --all-accessible',
       ]);

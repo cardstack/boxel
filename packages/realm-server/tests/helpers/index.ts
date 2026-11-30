@@ -1871,6 +1871,7 @@ export async function runTestRealmServer({
   oauthUnconnectedClientCap,
   oauthAuthorizationLimit,
   oauthTokenLimit,
+  oauthDeviceCodeLimit,
   secureOriginAppOrigins,
   clientAddress,
   cardDocumentCache,
@@ -1936,6 +1937,11 @@ export async function runTestRealmServer({
   oauthTokenLimit?: ConstructorParameters<
     typeof RealmServer
   >[0]['oauthTokenLimit'];
+  // The provider's limit on entering a device sign-in's user code; omit for
+  // the production default.
+  oauthDeviceCodeLimit?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['oauthDeviceCodeLimit'];
   // App origins listed for the secure origin, as `--secureOriginAppOrigin`.
   secureOriginAppOrigins?: string[];
   // How the server works out a caller's address. Omit for none in front of
@@ -1977,6 +1983,9 @@ export async function runTestRealmServer({
     meteredCharges: meteredChargesFor(dbAdapter, testPricing),
   });
   await worker.run();
+  // Built once the realm is, which is before the realm reaches another.
+  let reconciler: RealmRegistryReconciler | undefined;
+  let realms: Realm[] = [];
   let { realm: testRealm, adapter: testRealmAdapter } = await createRealm({
     dir: testRealmDir,
     fileSystem,
@@ -2010,12 +2019,29 @@ export async function runTestRealmServer({
           ),
         }
       : {}),
+    // Every realm this server serves, the ones `/_create-realm` makes
+    // included, reached as the production server reaches them: found
+    // without being mounted.
+    realmFor: async (url) =>
+      reconciler
+        ? await findRealm(url, { realms, reconciler, dbAdapter })
+        : undefined,
+    // A realm's policy pointer, read without mounting it, for the audit of a
+    // policy change, as the production server reads it.
+    policyPointerOf: async (url) =>
+      reconciler
+        ? await realmPolicyPointer(url, {
+            reconciler,
+            realmsRootPath,
+            virtualNetwork,
+          })
+        : undefined,
   });
 
   await testRealm.logInToMatrix();
 
   virtualNetwork.mount(testRealm.handle);
-  let realms = [testRealm];
+  realms.push(testRealm);
   let matrixClient = new MatrixClient({
     serverName: 'localhost',
     matrixURL: realmServerTestMatrix.url,
@@ -2023,7 +2049,7 @@ export async function runTestRealmServer({
     seed: realmSecretSeed,
   });
 
-  let reconciler = makeTestReconciler(dbAdapter, realms, {
+  reconciler = makeTestReconciler(dbAdapter, realms, {
     realmsRootPath,
     virtualNetwork,
     queue: publisher,
@@ -2070,6 +2096,7 @@ export async function runTestRealmServer({
     ...(oauthUnconnectedClientCap ? { oauthUnconnectedClientCap } : {}),
     ...(oauthAuthorizationLimit ? { oauthAuthorizationLimit } : {}),
     ...(oauthTokenLimit ? { oauthTokenLimit } : {}),
+    ...(oauthDeviceCodeLimit ? { oauthDeviceCodeLimit } : {}),
     ...(secureOriginAppOrigins ? { secureOriginAppOrigins } : {}),
     ...(clientAddress ? { clientAddress } : {}),
     ...(matrixAdmin
@@ -4123,6 +4150,7 @@ export async function createAutomationRunToken(
     timeLimitSeconds = 600,
     automation,
     approveBindings = false,
+    trigger = 'test',
   }: {
     attempt?: number;
     readRealms?: string[];
@@ -4130,6 +4158,8 @@ export async function createAutomationRunToken(
     timeLimitSeconds?: number;
     automation?: string;
     approveBindings?: boolean;
+    // The run's trigger label: `batch` makes it a batch's follow-up.
+    trigger?: string;
   } = {},
 ): Promise<{ token: string; run: AutomationRun }> {
   let created = await createAutomationRun(dbAdapter, {
@@ -4137,7 +4167,7 @@ export async function createAutomationRunToken(
       `${realm.url}${automation ?? `Automation/test-${randomUUID()}`}`,
     ),
     realm: ri(realm.url),
-    trigger: 'test',
+    trigger,
     slot: randomUUID(),
     actsAs,
   });

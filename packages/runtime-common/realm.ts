@@ -768,6 +768,8 @@ import {
   isOAuthAccessTokenShaped,
   realmPermissionCeiling,
   type OAuthLookupResult,
+  type OAuthCaller,
+  type OAuthCallerRefusal,
   type RealmOAuthResource,
 } from './oauth-route-admission.ts';
 import {
@@ -10157,9 +10159,18 @@ export class Realm {
       // new content up on their next load rather than reset their loader
       // mid-session (see `fromScratchAnnounces`).
       let realmEvents = isNewIndex;
-      let promise = this.#realmIndexUpdater.fullIndex(priority, {
-        realmEvents,
-      });
+      // Renders during the pass can read and cache answers from a realm with
+      // no index yet, such as the route tree before realm.json is indexed,
+      // so the pass ends by dropping this realm's index caches, as
+      // `fullIndex()` does. Only the local caches: the index job already
+      // sends realm_index_updated to every replica when it swaps the index,
+      // but that notification reaches no one where the database adapter has
+      // no notify (the browser's SQLite realm), and this process must not
+      // depend on it to stop serving what it cached during the pass.
+      // `fullIndex` here never rejects: it logs a failed pass.
+      let promise = this.#realmIndexUpdater
+        .fullIndex(priority, { realmEvents })
+        .then(() => this.clearRealmIndexCaches());
       if (isNewIndex) {
         // we only await the full indexing at boot if this is a brand new
         // index, so this event follows the pass
@@ -14357,6 +14368,7 @@ export class Realm {
         this.#log.info(
           `OAuth token refused for ${described}: route not mapped`,
         );
+        this.#oauthRefused(oauth, caller, 'route-not-mapped');
         return refuse(
           401,
           'invalid_token',
@@ -14366,6 +14378,7 @@ export class Realm {
       this.#log.info(
         `OAuth token refused for ${described}: insufficient scope`,
       );
+      this.#oauthRefused(oauth, caller, 'insufficient-scope');
       return refuse(
         403,
         'insufficient_scope',
@@ -14392,6 +14405,7 @@ export class Realm {
       this.#log.info(
         `OAuth token refused for ${described}: requires ${requiredPermission}, scopes allow ${permissionCeiling ?? 'nothing'}`,
       );
+      this.#oauthRefused(oauth, caller, 'insufficient-scope');
       return refuse(
         403,
         'insufficient_scope',
@@ -14414,6 +14428,7 @@ export class Realm {
       this.#log.info(
         `OAuth token refused for ${described}: it can't assume another user`,
       );
+      this.#oauthRefused(oauth, caller, 'assume-user');
       return refuse(
         401,
         'invalid_token',
@@ -14429,6 +14444,20 @@ export class Realm {
     };
     request.headers.delete('Authorization');
     return undefined;
+  }
+
+  // Tells the realm server a verified caller was refused. The refusal stands
+  // whatever the hook does.
+  #oauthRefused(
+    oauth: RealmOAuthResource,
+    caller: OAuthCaller,
+    reason: OAuthCallerRefusal,
+  ): void {
+    try {
+      oauth.refused?.(caller, reason);
+    } catch (e: unknown) {
+      this.#log.error(`OAuth refusal hook failed (${reason})`, e);
+    }
   }
 
   // What a tab token presented to this realm says, when it verifies under the
@@ -22531,8 +22560,13 @@ export class Realm {
     // Loaded on first use: only a realm server answers it with a row, and
     // the schedule code it reads stays out of every bundle that imports the
     // realm.
-    let { answerAutomationStatus, automationRef, AUTOMATION_STATUS_PARAM } =
-      await import('./automation-status.ts');
+    let {
+      answerAutomationStatus,
+      automationRef,
+      AUTOMATION_STATUS_PARAM,
+      AUTOMATION_STATUS_KEY_APPROVALS_PARAM,
+    } = await import('./automation-status.ts');
+    let searchParams = new URL(request.url).searchParams;
     let answer = await answerAutomationStatus({
       dbAdapter: this.#dbAdapter,
       realmURL: new URL(this.url),
@@ -22544,10 +22578,17 @@ export class Realm {
         this.#virtualNetwork,
       ),
       viewer: await this.#statusViewer(requestContext),
-      automation: new URL(request.url).searchParams.get(
-        AUTOMATION_STATUS_PARAM,
-      ),
+      automation: searchParams.get(AUTOMATION_STATUS_PARAM),
       readInstance: (url) => this.#realmIndexQueryEngine.instanceSource(url),
+      ...(searchParams.get(AUTOMATION_STATUS_KEY_APPROVALS_PARAM) === 'true'
+        ? {
+            checkKeyApprovals: (args: {
+              automationId: string;
+              declaration: AutomationDeclaration;
+              payer: string;
+            }) => this.checkAutomationKeyApprovals(args),
+          }
+        : {}),
       credentialNotices: this.#callApi?.automationCredentialNotices,
     });
     if (answer.status !== 200) {

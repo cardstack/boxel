@@ -188,6 +188,10 @@ type Answer = { status: number; attributes?: Record<string, unknown> };
 module('Acceptance | automation view', function (hooks) {
   let answer: Answer;
   let asked: string[];
+  let askedKeyApprovals: boolean[];
+  // While set, a status read that asks for key approvals waits on it, as a
+  // slow key check does.
+  let holdKeyedReads: Promise<void> | undefined;
   let realm: Realm;
 
   setupApplicationTest(hooks);
@@ -234,6 +238,8 @@ module('Acceptance | automation view', function (hooks) {
     // route answers; by default, that the viewer isn't a direct writer.
     answer = { status: 200 };
     asked = [];
+    askedKeyApprovals = [];
+    holdKeyedReads = undefined;
     getService('network').virtualNetwork.mount(
       async (request: Request) => {
         let url = new URL(request.url);
@@ -241,6 +247,11 @@ module('Acceptance | automation view', function (hooks) {
           return null;
         }
         asked.push(url.searchParams.get('automation') ?? '');
+        let keyed = url.searchParams.get('keyApprovals') === 'true';
+        askedKeyApprovals.push(keyed);
+        if (keyed && holdKeyedReads) {
+          await holdKeyedReads;
+        }
         if (answer.status !== 200) {
           return new Response(JSON.stringify({ errors: [] }), {
             status: answer.status,
@@ -254,7 +265,10 @@ module('Acceptance | automation view', function (hooks) {
                   data: {
                     type: 'automation-status',
                     id: AUTOMATION,
-                    attributes: answer.attributes,
+                    // The route checks key approvals only when asked.
+                    attributes: keyed
+                      ? answer.attributes
+                      : { ...answer.attributes, keyApprovals: undefined },
                   },
                   meta: { directWriter: true },
                 }
@@ -369,7 +383,7 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-state-sentence]')
       .hasText(
-        'Nobody has turned this automation on, so Boxel runs nothing. A realm administrator can turn this automation on, and that person then pays for every run.',
+        'The automation is off, so Boxel runs nothing. A realm administrator can turn the automation on, and that person then pays for every run.',
       );
     assert.dom('[data-test-automation-status]').includesText('Nobody yet');
     assert.dom('[data-test-automation-trigger-progress]').doesNotExist();
@@ -2910,10 +2924,10 @@ module('Acceptance | automation view', function (hooks) {
           .dom('[data-test-automation-run-storage-rules]')
           .includesText('Storage isn’t part of any one run’s total')
           .includesText(
-            'Boxel charges for every day the automation’s status reads On',
+            'Boxel charges for every day the automation exists, whatever the automation’s status: On, paused, waiting for credits, waiting for key approval or done.',
           )
           .includesText(
-            'Boxel doesn’t charge for a day the automation spends wholly paused, waiting for credits, waiting for key approval or done',
+            'Boxel stops charging only when a realm administrator turns off the automation, or when someone deletes the files.',
           );
       });
 
@@ -2971,6 +2985,48 @@ module('Acceptance | automation view', function (hooks) {
         assert.deepEqual(logMessages('failed'), [
           'TypeError: labels is undefined line 12',
         ]);
+      });
+
+      test('a long log scrolls inside the run under its header', async function (assert) {
+        list([run('long', { step: 'commit' })]);
+        let lines = Array.from({ length: 60 }, (_, i) =>
+          line(i, 'info', `Fetched page ${i + 1} of the issues`),
+        );
+        reports.set(
+          'long',
+          report({
+            log: {
+              lines: lines.length,
+              dropped: 0,
+              byLevel: { info: lines.length },
+              byKind: {},
+            },
+          }),
+        );
+        logs.set('long', { state: 'complete', lines });
+        await openRun('long', 'Complete');
+        await waitUntil(() => logMessages('long').length === 60, {
+          timeout: 10000,
+          timeoutMessage: 'the log never showed every line',
+        });
+        let scroller = document.querySelector(
+          '[data-test-automation-run-log-scroll]',
+        ) as HTMLElement;
+        assert.true(
+          scroller.scrollHeight > scroller.clientHeight,
+          'sixty lines overflow the log, which scrolls under its header',
+        );
+        assert.strictEqual(
+          scroller.scrollTop,
+          0,
+          'a finished log opens at its first line',
+        );
+        let header = scroller.querySelector('thead th') as HTMLElement;
+        assert.strictEqual(
+          getComputedStyle(header).position,
+          'sticky',
+          'the header stays put while the lines scroll',
+        );
       });
 
       test('the log shows the lines at the level picked and every more severe level, and asks only for those levels', async function (assert) {
@@ -3155,7 +3211,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-switch-on]')
         .hasText(
-          'Turn on the automation',
+          'Turn on',
           'an automation nobody turned on offers to turn the automation on',
         );
       assert
@@ -3692,6 +3748,1241 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('dialog[open] [data-test-automation-switch-on-screen]')
         .exists('the screen stays open');
+    });
+  });
+  module('key approvals', function (hooks) {
+    let opened: string[];
+
+    hooks.beforeEach(function () {
+      opened = [];
+      let secureWindow = getService('secure-window');
+      secureWindow.open = (url: string) => {
+        opened.push(url);
+        return 'opened';
+      };
+    });
+
+    const INBOX_MODULE = `${testRealmURL}inbox`;
+    const ME = '@testuser:localhost';
+    const COLLEAGUE = '@colleague:localhost';
+
+    function operationWith(operation: string, slots: object[]) {
+      return {
+        operation,
+        targetType: { module: INBOX_MODULE, name: 'Inbox' },
+        state: 'missing',
+        slots,
+      };
+    }
+
+    function withApprovals(
+      operations: object[],
+      { approved = false, state = 'waiting-for-key-approval' } = {},
+    ) {
+      return {
+        ...ACTIVE,
+        state,
+        nextRun: null,
+        keyApprovals: { approved, operations },
+      };
+    }
+
+    // The fragment of the secure window URL the view opened, as a record,
+    // leaving out the one line of reason the window shows, which every
+    // opening carries.
+    function openedFor(url: string) {
+      let { reason, ...fragment } = Object.fromEntries(
+        new URLSearchParams(new URL(url).hash.slice(1)),
+      );
+      return reason ? fragment : { ...fragment, reason: 'missing' };
+    }
+
+    function slotText(slot: string) {
+      return text(`[data-test-automation-key-approval-slot="${slot}"]`);
+    }
+
+    test('the isolated view asks for key approvals, and the fitted view does not', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      await openIsolated();
+      await waitForStatus();
+      assert.true(
+        askedKeyApprovals.every(Boolean),
+        'every status read of the isolated view asks for key approvals',
+      );
+      await openFormat('fitted');
+      await settled();
+      // Code mode renders the isolated view before the fitted format is
+      // picked, so only the fitted view's own reads count from here: an
+      // `automation` event makes it read again.
+      askedKeyApprovals = [];
+      mockMatrixUtils.simulateRemoteMessage(
+        mockMatrixUtils.getRoomIdForRealmAndUser(testRealmURL, ME),
+        testRealmInfo.realmUserId!,
+        {
+          eventName: 'automation',
+          automation: AUTOMATION,
+          realmURL: testRealmURL,
+        },
+        { type: APP_BOXEL_REALM_EVENT_TYPE },
+      );
+      await waitUntil(() => askedKeyApprovals.length > 0, { timeout: 10000 });
+      assert.false(
+        askedKeyApprovals.some(Boolean),
+        'the fitted view, which lists in the console, checks no approvals',
+      );
+    });
+
+    test('all approved: each key names its owner and when the owner approved the automation', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: withApprovals(
+          [
+            {
+              ...operationWith('list', [
+                {
+                  slot: 'userKey',
+                  kind: 'userKey',
+                  state: 'approved',
+                  key: { name: 'Vendor key' },
+                  viewerIsKeyOwner: true,
+                  keyOwner: ME,
+                  approvedAt: '2030-01-01T09:00:00.000Z',
+                },
+              ]),
+              state: 'approved',
+            },
+            {
+              ...operationWith('shared', [
+                {
+                  slot: 'apiKey',
+                  kind: 'apiKey',
+                  state: 'approved',
+                  share: { id: 'share-1', label: 'Team vendor' },
+                  viewerIsKeyOwner: false,
+                  keyOwner: COLLEAGUE,
+                  approvedAt: '2030-01-02T09:00:00.000Z',
+                },
+              ]),
+              state: 'approved',
+            },
+          ],
+          { approved: true, state: 'active' },
+        ),
+      };
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approvals]', { timeout: 10000 });
+      assert
+        .dom('[data-test-automation-key-approval-state="approved"]')
+        .exists({ count: 2 });
+      assert.true(
+        slotText('userKey')?.includes(
+          'You approved the automation’s use of the key “Vendor key”.',
+        ),
+        slotText('userKey'),
+      );
+      assert.true(
+        slotText('apiKey')?.includes(
+          `${COLLEAGUE} approved the automation’s use of the shared key “Team vendor”.`,
+        ),
+        slotText('apiKey'),
+      );
+      assert
+        .dom('[data-test-automation-key-approval-since]')
+        .exists({ count: 2 });
+      assert.dom('[data-test-automation-key-approval-fix]').doesNotExist();
+    });
+
+    test('waiting on the viewer: the approve button opens the secure window for the automation', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: withApprovals([
+          operationWith('list', [
+            {
+              slot: 'userKey',
+              kind: 'userKey',
+              state: 'waiting',
+              viewerIsKeyOwner: true,
+              keyOwner: ME,
+              fix: 'approve',
+            },
+          ]),
+        ]),
+      };
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approval-fix="approve"]', {
+        timeout: 10000,
+      });
+      assert.true(
+        slotText('userKey')?.includes(
+          'You need to approve the automation’s use of the key.',
+        ),
+        slotText('userKey'),
+      );
+      await click('[data-test-automation-key-approval-fix="approve"]');
+      await waitUntil(() => opened.length > 0, { timeout: 10000 });
+      assert.true(opened[0].includes('/approve'), opened[0]);
+      assert.deepEqual(openedFor(opened[0]), { automation: AUTOMATION });
+    });
+
+    test('waiting on someone else: the row names who acts, only under ADR 011, and offers no link', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: withApprovals([
+          operationWith('shared', [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'waiting',
+              share: { id: 'share-1', label: 'Team vendor' },
+              viewerIsKeyOwner: false,
+              keyOwner: COLLEAGUE,
+              actor: 'key-owner',
+            },
+          ]),
+          operationWith('list', [
+            {
+              slot: 'userKey',
+              kind: 'userKey',
+              state: 'waiting',
+              viewerIsKeyOwner: false,
+              keyOwner: null,
+              actor: 'key-owner',
+            },
+          ]),
+        ]),
+      };
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approvals]', { timeout: 10000 });
+      assert.true(
+        slotText('apiKey')?.includes(
+          `${COLLEAGUE} needs to approve the automation’s use of the shared key “Team vendor”.`,
+        ),
+        slotText('apiKey'),
+      );
+      assert.true(
+        slotText('userKey')?.includes(
+          'The key’s owner needs to approve the automation’s use of the key.',
+        ),
+        'a key owner the viewer shares no realm grant with goes unnamed',
+      );
+      assert.dom('[data-test-automation-key-approval-fix]').doesNotExist();
+    });
+
+    test('needs reapproval, a suspended share, a rejected key and no share each link to the page that fixes them', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: withApprovals([
+          operationWith('list', [
+            {
+              slot: 'userKey',
+              kind: 'userKey',
+              state: 'needs-reapproval',
+              key: { name: 'Vendor key' },
+              viewerIsKeyOwner: true,
+              keyOwner: ME,
+              fix: 'review-changes',
+            },
+          ]),
+          operationWith('shared', [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'share-suspended',
+              share: {
+                id: 'share-1',
+                label: 'Team vendor',
+                suspensionReason: 'owner-lost-write',
+              },
+              viewerIsKeyOwner: false,
+              keyOwner: COLLEAGUE,
+              fix: 'swap-key',
+            },
+          ]),
+          operationWith('rejected', [
+            {
+              slot: 'userKey',
+              kind: 'userKey',
+              state: 'key-rejected',
+              key: { name: 'Old key' },
+              viewerIsKeyOwner: true,
+              keyOwner: ME,
+              approvedAt: '2030-01-01T09:00:00.000Z',
+              fix: 'replace-key',
+            },
+          ]),
+          operationWith('unshared', [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'no-share',
+              viewerIsKeyOwner: false,
+              keyOwner: null,
+              fix: 'share-key',
+            },
+          ]),
+        ]),
+      };
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approvals]', { timeout: 10000 });
+      let expected: [string, string, Record<string, string>][] = [
+        [
+          'review-changes',
+          '/review-changes',
+          {
+            module: INBOX_MODULE,
+            name: 'Inbox',
+            realm: testRealmURL,
+            operation: 'list',
+          },
+        ],
+        ['swap-key', '/swap-key', { realm: testRealmURL, share: 'share-1' }],
+        [
+          'replace-key',
+          '/replace-key',
+          {
+            module: INBOX_MODULE,
+            name: 'Inbox',
+            realm: testRealmURL,
+            operation: 'rejected',
+          },
+        ],
+        ['share-key', '/share-key', { realm: testRealmURL }],
+      ];
+      for (let [fix, page, fragment] of expected) {
+        opened = [];
+        await click(`[data-test-automation-key-approval-fix="${fix}"]`);
+        await waitUntil(() => opened.length > 0, { timeout: 10000 });
+        assert.true(opened[0].includes(page), `${fix}: ${opened[0]}`);
+        assert.deepEqual(openedFor(opened[0]), fragment, fix);
+      }
+      for (let state of [
+        'needs-reapproval',
+        'share-suspended',
+        'key-rejected',
+        'no-share',
+      ]) {
+        assert
+          .dom(`[data-test-automation-key-approval-state="${state}"]`)
+          .exists(state);
+      }
+      assert
+        .dom('[data-test-automation-key-approval="shared"]')
+        .includesText(
+          'Boxel suspended the shared key “Team vendor” because the key’s owner is no longer a realm administrator. A realm administrator needs to replace the shared key with another key.',
+        );
+    });
+
+    test('a run’s event during the key check doesn’t drop the check', async function (assert) {
+      let waitingSlot = {
+        slot: 'userKey',
+        kind: 'userKey',
+        state: 'waiting',
+        viewerIsKeyOwner: true,
+        keyOwner: ME,
+        fix: 'approve',
+      };
+      answer = {
+        status: 200,
+        attributes: withApprovals([operationWith('list', [waitingSlot])]),
+      };
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approval-state="waiting"]', {
+        timeout: 10000,
+      });
+
+      function simulate(content: Record<string, unknown>) {
+        mockMatrixUtils.simulateRemoteMessage(
+          mockMatrixUtils.getRoomIdForRealmAndUser(testRealmURL, ME),
+          testRealmInfo.realmUserId!,
+          { automation: AUTOMATION, realmURL: testRealmURL, ...content },
+          { type: APP_BOXEL_REALM_EVENT_TYPE },
+        );
+      }
+
+      // The approval lands; the key check it sets off is slow.
+      answer = {
+        status: 200,
+        attributes: withApprovals(
+          [
+            {
+              ...operationWith('list', [
+                {
+                  ...waitingSlot,
+                  state: 'approved',
+                  fix: undefined,
+                  approvedAt: '2030-01-01T09:00:00.000Z',
+                },
+              ]),
+              state: 'approved',
+            },
+          ],
+          { approved: true, state: 'active' },
+        ),
+      };
+      let release!: () => void;
+      holdKeyedReads = new Promise<void>((resolve) => (release = resolve));
+      try {
+        let before = askedKeyApprovals.length;
+        simulate({ eventName: 'automation' });
+        await waitUntil(() => askedKeyApprovals.length > before, {
+          timeout: 10000,
+        });
+        // A run moves while the key check is still out: its read replaces
+        // the keyed one, so it has to make the check itself.
+        simulate({
+          eventName: 'job',
+          runId: 'run-live',
+          state: 'running',
+          step: 'script',
+          milestone: null,
+        });
+        await waitUntil(() => askedKeyApprovals.length > before + 1, {
+          timeout: 10000,
+        });
+        assert.true(
+          askedKeyApprovals[askedKeyApprovals.length - 1],
+          'the run’s read makes the key check the read it replaced still owed',
+        );
+      } finally {
+        holdKeyedReads = undefined;
+        release();
+      }
+      await waitFor('[data-test-automation-key-approval-state="approved"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approval-state="waiting"]')
+        .doesNotExist();
+    });
+
+    test('an approval that lands updates the section without a reload', async function (assert) {
+      let waiting = withApprovals([
+        operationWith('list', [
+          {
+            slot: 'userKey',
+            kind: 'userKey',
+            state: 'waiting',
+            viewerIsKeyOwner: true,
+            keyOwner: ME,
+            fix: 'approve',
+          },
+        ]),
+      ]);
+      answer = { status: 200, attributes: waiting };
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approval-state="waiting"]', {
+        timeout: 10000,
+      });
+
+      answer = {
+        status: 200,
+        attributes: withApprovals(
+          [
+            {
+              ...operationWith('list', [
+                {
+                  slot: 'userKey',
+                  kind: 'userKey',
+                  state: 'approved',
+                  viewerIsKeyOwner: true,
+                  keyOwner: ME,
+                  approvedAt: '2030-01-01T09:00:00.000Z',
+                },
+              ]),
+              state: 'approved',
+            },
+          ],
+          { approved: true, state: 'active' },
+        ),
+      };
+      mockMatrixUtils.simulateRemoteMessage(
+        mockMatrixUtils.getRoomIdForRealmAndUser(testRealmURL, ME),
+        testRealmInfo.realmUserId!,
+        {
+          eventName: 'automation',
+          automation: AUTOMATION,
+          realmURL: testRealmURL,
+        },
+        { type: APP_BOXEL_REALM_EVENT_TYPE },
+      );
+      await waitFor('[data-test-automation-key-approval-state="approved"]', {
+        timeout: 10000,
+      });
+      assert.dom('[data-test-automation-key-approval-fix]').doesNotExist();
+      assert.dom('[data-test-automation-state="On"]').exists();
+    });
+  });
+
+  // The controls a direct writer drives the automation with, each a POST to
+  // one of the realm server's automation routes, which an in-browser test
+  // can't answer: each test says what the routes answer.
+  module('controls', function (hooks) {
+    let posted: { route: string; body: any }[];
+    let postAnswer: { status: number; body: Record<string, unknown> };
+    let listedRuns: Run[];
+    // Each run's report, and each staged file's bytes by path, as the realm
+    // server's console reads answer them.
+    let reports: Map<string, Record<string, unknown>>;
+    let previewFiles: Map<string, Uint8Array>;
+
+    const CONTROL_ROUTES = [
+      '_automation-preview',
+      '_automation-run-now',
+      '_automation-pause',
+      '_automation-resume',
+      '_automation-remove',
+      '_automation-run-cancel',
+    ];
+
+    hooks.beforeEach(function () {
+      posted = [];
+      postAnswer = { status: 200, body: { data: { type: 'automation' } } };
+      listedRuns = [];
+      reports = new Map();
+      previewFiles = new Map();
+      getService('network').virtualNetwork.mount(
+        async (request: Request) => {
+          let url = new URL(request.url);
+          let route = url.pathname.split('/').pop() ?? '';
+          if (route === '_automation-runs') {
+            return new Response(
+              JSON.stringify({
+                data: listedRuns.map(({ id, ...attributes }) => ({
+                  type: 'automation-run-item',
+                  id,
+                  attributes,
+                })),
+                meta: {
+                  directWriter: true,
+                  page: 1,
+                  pages: 1,
+                  total: listedRuns.length,
+                },
+              }),
+              {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              },
+            );
+          }
+          if (route === '_automation-run-report') {
+            let id = url.searchParams.get('run') ?? '';
+            let attributes = reports.get(id);
+            if (attributes) {
+              return new Response(
+                JSON.stringify({
+                  data: { type: 'automation-run-report', id, attributes },
+                }),
+                {
+                  status: 200,
+                  headers: { 'content-type': 'application/json' },
+                },
+              );
+            }
+          }
+          if (route === '_automation-preview-file') {
+            let bytes = previewFiles.get(url.searchParams.get('path') ?? '');
+            return bytes
+              ? new Response(new Blob([new Uint8Array(bytes)]), {
+                  status: 200,
+                  headers: { 'content-type': 'application/octet-stream' },
+                })
+              : new Response(JSON.stringify({ errors: ['no such file'] }), {
+                  status: 404,
+                  headers: { 'content-type': 'application/json' },
+                });
+          }
+          // An opened run reads its log, which these tests don't look at.
+          if (
+            route === '_automation-run-report' ||
+            route === '_automation-run-log' ||
+            route === '_automation-storage'
+          ) {
+            return new Response(JSON.stringify({ errors: ['not here'] }), {
+              status: 404,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          if (!CONTROL_ROUTES.includes(route) || request.method !== 'POST') {
+            return null;
+          }
+          posted.push({ route, body: await request.json() });
+          return new Response(JSON.stringify(postAnswer.body), {
+            status: postAnswer.status,
+            headers: { 'content-type': 'application/json' },
+          });
+        },
+        { prepend: true },
+      );
+    });
+
+    const OFF = { switchedOn: false, lastRun: null, currentRun: null };
+    const PAUSED = { ...ACTIVE, state: 'paused', pauseReason: 'requested' };
+    const OPEN_BATCHES = {
+      openBatches: [
+        {
+          batchId: 'batch_soon',
+          deadline: '2030-01-01T11:00:00.000Z',
+          requestCount: 3,
+          followUpHeld: false,
+        },
+        {
+          batchId: 'batch_late',
+          deadline: '2030-01-01T12:00:00.000Z',
+          requestCount: 1,
+          followUpHeld: false,
+        },
+      ],
+      openBatchCount: 2,
+    };
+
+    async function openControls(status: Record<string, unknown>) {
+      answer = { status: 200, attributes: status };
+      await openIsolated();
+      await waitFor('[data-test-automation-controls]', { timeout: 10000 });
+    }
+
+    // The realm tells its direct writers that the automation's row changed.
+    function changed() {
+      mockMatrixUtils.simulateRemoteMessage(
+        mockMatrixUtils.getRoomIdForRealmAndUser(
+          testRealmURL,
+          '@testuser:localhost',
+        ),
+        testRealmInfo.realmUserId!,
+        {
+          eventName: 'automation',
+          automation: AUTOMATION,
+          realmURL: testRealmURL,
+        },
+        { type: APP_BOXEL_REALM_EVENT_TYPE },
+      );
+    }
+
+    function controls() {
+      return [
+        ...document.querySelectorAll('[data-test-automation-control]'),
+      ].map((el) => el.getAttribute('data-test-automation-control'));
+    }
+
+    async function ask(control: string) {
+      await click(`[data-test-automation-control="${control}"]`);
+      await waitFor(`[data-test-automation-confirm="${control}"]`, {
+        timeout: 10000,
+      });
+    }
+
+    async function confirm(control: string) {
+      await click(
+        `[data-test-automation-confirm="${control}"] [data-test-pretui-alertdialog-confirm]`,
+      );
+      await waitUntil(() => posted.length > 0, { timeout: 10000 });
+    }
+
+    function dialogText(control: string) {
+      return text(`[data-test-automation-confirm="${control}"]`) ?? '';
+    }
+
+    test("a viewer who isn't a direct writer gets no controls", async function (assert) {
+      await openIsolated();
+      await waitFor('[data-test-automation-who-pays]', { timeout: 10000 });
+      assert.dom('[data-test-automation-controls]').doesNotExist();
+    });
+
+    test('an automation nobody switched on offers Preview, Run now and Turn on', async function (assert) {
+      await openControls(OFF);
+      assert.deepEqual(controls(), ['preview', 'run-now']);
+      assert
+        .dom('[data-test-automation-controls] [data-test-automation-switch-on]')
+        .hasText('Turn on', 'Turn on sits beside Preview and Run now');
+    });
+
+    test('an active automation offers Preview, Run now, Pause and Turn off', async function (assert) {
+      await openControls(ACTIVE);
+      assert.deepEqual(controls(), ['preview', 'run-now', 'pause', 'turn-off']);
+    });
+
+    test('a paused automation offers Resume in place of Pause', async function (assert) {
+      await openControls(PAUSED);
+      assert.deepEqual(controls(), [
+        'preview',
+        'run-now',
+        'resume',
+        'turn-off',
+      ]);
+    });
+
+    test('an automation paused for a raised limit resumes through the switch-on screen, not the Resume control', async function (assert) {
+      await openControls({ ...PAUSED, pauseReason: 'caps-raised' });
+      assert.deepEqual(controls(), ['preview', 'run-now', 'turn-off']);
+      assert.dom('[data-test-automation-switch-on]').exists();
+    });
+
+    test('Preview asks first, starts a Preview for this click, and opens the Preview’s row under Runs', async function (assert) {
+      postAnswer = {
+        status: 202,
+        body: { data: { type: 'automation-run', id: 'run-preview' } },
+      };
+      await openControls(ACTIVE);
+      await ask('preview');
+      assert.true(
+        dialogText('preview').includes(
+          'Boxel runs the script now and saves nothing',
+        ),
+        'the confirmation says a Preview saves nothing',
+      );
+      assert.true(
+        dialogText('preview').includes(
+          'Boxel charges you for running the Preview.',
+        ),
+        'the confirmation says who pays',
+      );
+      listedRuns = [
+        run('run-preview', {
+          startedBy: 'preview',
+          trigger: null,
+          slot: null,
+          state: 'running',
+          finishedAt: null,
+        }),
+      ];
+      await confirm('preview');
+      assert.strictEqual(posted[0].route, '_automation-preview');
+      assert.strictEqual(posted[0].body.data.id, AUTOMATION);
+      assert.strictEqual(
+        typeof posted[0].body.data.attributes.click,
+        'string',
+        'the request names the click',
+      );
+      await waitFor('[data-test-automation-control-done="preview"]', {
+        timeout: 10000,
+      });
+      await waitUntil(
+        () =>
+          document
+            .querySelector('[data-test-automation-run="run-preview"]')
+            ?.closest('li')
+            ?.querySelector('button[aria-expanded="true"]'),
+        { timeout: 10000 },
+      );
+      assert
+        .dom('[data-test-automation-confirm="preview"]')
+        .doesNotExist('the confirmation closes');
+    });
+
+    test('Run now asks first and starts a run that commits', async function (assert) {
+      postAnswer = {
+        status: 202,
+        body: { data: { type: 'automation-run', id: 'run-now-1' } },
+      };
+      await openControls(OFF);
+      await ask('run-now');
+      assert.true(
+        dialogText('run-now').includes(
+          'saves what the script writes, whether or not the automation is on',
+        ),
+      );
+      await confirm('run-now');
+      assert.strictEqual(posted[0].route, '_automation-run-now');
+      await waitFor('[data-test-automation-control-done="run-now"]', {
+        timeout: 10000,
+      });
+    });
+
+    test('Pause asks first, says nothing about batches when there are none, and pauses', async function (assert) {
+      await openControls({ ...ACTIVE, openBatches: [], openBatchCount: 0 });
+      await ask('pause');
+      assert.dom('[data-test-automation-confirm-open-batches]').doesNotExist();
+      assert
+        .dom('[data-test-automation-confirm-pause-storage]')
+        .hasText(
+          'Pausing doesn’t stop the storage charge for the files the automation’s runs created.',
+        );
+      await confirm('pause');
+      assert.strictEqual(posted[0].route, '_automation-pause');
+      assert.strictEqual(posted[0].body.data.id, AUTOMATION);
+      await waitFor('[data-test-automation-control-done="pause"]', {
+        timeout: 10000,
+      });
+    });
+
+    test('Pause’s confirmation says pausing holds each batch’s follow-up until a resume, and Boxel still charges for the batched AI requests sent', async function (assert) {
+      await openControls({ ...ACTIVE, ...OPEN_BATCHES });
+      await ask('pause');
+      assert
+        .dom('[data-test-automation-confirm-open-batches]')
+        .includesText('The automation is waiting on batched AI requests')
+        .includesText(
+          'The automation sent 2 batches of batched AI requests that haven’t come back. Pausing holds the follow-up run that picks up each batch’s results until a realm administrator resumes the automation. Boxel still charges for the batched AI requests the automation already sent.',
+        );
+    });
+
+    test('Turn off’s confirmation says how turning off differs from a pause, and that turning off drops each batch’s follow-up while Boxel still charges for the batched AI requests sent; Turn off turns off', async function (assert) {
+      await openControls({ ...ACTIVE, ...OPEN_BATCHES, openBatchCount: 1 });
+      await ask('turn-off');
+      assert
+        .dom('[data-test-automation-confirm-turn-off-vs-pause]')
+        .hasText(
+          'Unlike a pause, turning off forgets the payer and the limits the payer agreed to, and stops the storage charge for the files the automation’s runs created. Turning the automation on again shows the switch-on screen, with a new estimate and a new agreement to pay. The card, the script and the files stay.',
+        );
+      assert
+        .dom('[data-test-automation-confirm-open-batches]')
+        .includesText('The automation is waiting on batched AI requests')
+        .includesText(
+          'The automation sent 1 batch of batched AI requests that haven’t come back. Turning off drops the follow-up run of each batch, so no run picks up the batch’s results. Boxel still charges for the batched AI requests the automation already sent.',
+        );
+      await confirm('turn-off');
+      assert.strictEqual(posted[0].route, '_automation-remove');
+      await waitFor('[data-test-automation-control-done="turn-off"]', {
+        timeout: 10000,
+      });
+    });
+
+    test('the payer resumes at the card’s monthly limit and stays the payer', async function (assert) {
+      await openControls(PAUSED);
+      await ask('resume');
+      assert
+        .dom('[data-test-automation-confirm-new-payer]')
+        .doesNotExist('the payer is not told the payer changes');
+      assert
+        .dom(
+          '[data-test-automation-confirm="resume"] [data-test-pretui-alertdialog-confirm]',
+        )
+        .hasText('Resume');
+      await confirm('resume');
+      assert.strictEqual(posted[0].route, '_automation-resume');
+      assert.strictEqual(posted[0].body.data.attributes.monthlyCredits, 10);
+      await waitFor('[data-test-automation-control-done="resume"]', {
+        timeout: 10000,
+      });
+      assert.dom('[data-test-automation-control-new-payer]').doesNotExist();
+    });
+
+    test('another direct writer who resumes is told that resuming makes them the payer, before and after', async function (assert) {
+      await openControls({
+        ...PAUSED,
+        payer: '@writer:localhost',
+        viewerIsPayer: false,
+      });
+      await ask('resume');
+      assert
+        .dom('[data-test-automation-confirm-new-payer]')
+        .includesText('You become the payer')
+        .includesText(
+          'Resuming the automation makes you the payer in place of @writer:localhost. Boxel charges every later run to your credits, up to the monthly limit of 10 credits.',
+        );
+      assert
+        .dom(
+          '[data-test-automation-confirm="resume"] [data-test-pretui-alertdialog-confirm]',
+        )
+        .hasText('Resume and pay');
+      await confirm('resume');
+      await waitFor('[data-test-automation-control-new-payer]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-control-new-payer]')
+        .hasText(
+          'You are now the automation’s payer. Boxel charges every later run to your credits, up to the monthly limit of 10 credits.',
+        );
+    });
+
+    test('a payer whom the viewer may not see is named only as the current payer', async function (assert) {
+      await openControls({ ...PAUSED, payer: null, viewerIsPayer: false });
+      await ask('resume');
+      assert
+        .dom('[data-test-automation-confirm-new-payer]')
+        .includesText(
+          'in place of the current payer, a person who shares no workspace with you.',
+        );
+    });
+
+    test('a paused automation lists the follow-up runs the pause holds, each with its batch’s deadline', async function (assert) {
+      await openControls({
+        ...PAUSED,
+        openBatches: OPEN_BATCHES.openBatches.map((batch) => ({
+          ...batch,
+          followUpHeld: true,
+        })),
+        openBatchCount: 2,
+      });
+      assert
+        .dom('[data-test-automation-held-follow-ups]')
+        .includesText(
+          'The pause holds each follow-up run until a realm administrator resumes the automation.',
+        );
+      assert
+        .dom('[data-test-automation-held-follow-up="batch_soon"]')
+        .includesText('Batched AI: 3 requests');
+      assert
+        .dom('[data-test-automation-held-follow-up="batch_soon"]')
+        .includesText('Due back Jan 1');
+      assert
+        .dom('[data-test-automation-held-follow-up="batch_late"]')
+        .includesText('Batched AI: 1 request');
+    });
+
+    test('an active automation lists no held follow-ups', async function (assert) {
+      await openControls({ ...ACTIVE, ...OPEN_BATCHES });
+      assert.dom('[data-test-automation-held-follow-ups]').doesNotExist();
+    });
+
+    test('a refused control shows the realm server’s message and keeps the confirmation open', async function (assert) {
+      postAnswer = {
+        status: 409,
+        body: { errors: ['the automation is already paused'] },
+      };
+      await openControls(ACTIVE);
+      await ask('pause');
+      await confirm('pause');
+      await waitFor('[data-test-automation-confirm-failure]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-confirm-failure]')
+        .includesText('the automation is already paused');
+      assert.dom('[data-test-automation-confirm="pause"]').exists();
+    });
+
+    test('a paused automation whose card has no monthly limit offers no Resume, and says to set one', async function (assert) {
+      await realm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              caps: {
+                ...automationJSON.data.attributes.caps,
+                monthlyCredits: null,
+              },
+            },
+          },
+        }),
+      );
+      await openControls(PAUSED);
+      assert.deepEqual(controls(), ['preview', 'run-now', 'turn-off']);
+      assert
+        .dom('[data-test-automation-resume-needs-cap]')
+        .includesText(
+          'An edit to the card removed the automation’s monthly limit while the automation was paused.',
+        );
+      await click('[data-test-automation-set-limit]');
+      await waitFor('[data-test-card-format="edit"]', { timeout: 10000 });
+      assert
+        .dom('[data-test-card-format="edit"]')
+        .exists('Set the monthly limit opens the automation’s editor');
+    });
+
+    test('a run a person’s pause canceled says the pause canceled it', async function (assert) {
+      listedRuns = [
+        run('run-paused', {
+          state: 'canceled',
+          errorReason: 'requested',
+          canceledBy: '@testuser:localhost',
+          canceledByAPerson: true,
+          viewerCanceled: true,
+        }),
+      ];
+      await openControls(PAUSED);
+      await click(
+        '[data-test-automation-runs-section] [data-test-pretui-section-toggle]',
+      );
+      await waitFor('[data-test-automation-run="run-paused"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-run="run-paused"]')
+        .includesText('You paused the automation, which canceled the run.');
+    });
+
+    test('Resume says what becomes of the runs the pause stopped', async function (assert) {
+      await openControls(PAUSED);
+      await ask('resume');
+      assert
+        .dom('[data-test-automation-confirm-canceled-runs]')
+        .hasText(
+          'A run the pause stopped partway saved nothing, and Boxel doesn’t start that run again. Triggers that fired while the automation was paused don’t run either.',
+        );
+    });
+
+    // A complete Preview's run, opened on the Writes tab, with the staged
+    // files the report lists.
+    async function openPreviewWrites(writes: Record<string, unknown>) {
+      listedRuns = [
+        run('run-preview', {
+          startedBy: 'preview',
+          trigger: null,
+          slot: null,
+        }),
+      ];
+      reports.set('run-preview', {
+        dryRun: true,
+        state: 'complete',
+        timings: {
+          createdAt: '2030-01-01T08:30:00.000Z',
+          startedAt: '2030-01-01T08:30:05.000Z',
+          commitStartedAt: null,
+          committedAt: null,
+          finishedAt: '2030-01-01T08:31:00.000Z',
+          queuedMs: 5000,
+          runMs: 55000,
+          commitMs: null,
+        },
+        log: { lines: 0, dropped: 0, byLevel: {}, byKind: {} },
+        callApiCalls: [],
+        resolveCalls: [],
+        writes: { count: 0, ...writes },
+        cost: {
+          credits: 0,
+          creditsByKind: {},
+          callApiCalls: 0,
+          callApiResponseBytes: 0,
+          resolveCalls: 0,
+          writes: 0,
+          aiCreditsSpent: 0,
+          aiCreditsReserved: 0,
+        },
+      });
+      await openControls(ACTIVE);
+      await click(
+        '[data-test-automation-runs-section] [data-test-pretui-section-toggle]',
+      );
+      await waitFor('[data-test-automation-run="run-preview"]', {
+        timeout: 10000,
+      });
+      await click(
+        '[data-test-automation-runs] button[aria-label^="Expand Preview run"]',
+      );
+      await waitFor('[data-test-automation-run-tabs]', { timeout: 10000 });
+      let tab = [
+        ...document.querySelectorAll(
+          '[data-test-automation-run-tabs] [role="tab"]',
+        ),
+      ].find((element) => element.textContent?.trim() === 'Writes');
+      await click(tab as HTMLElement);
+    }
+
+    test('a staged text file opens as text, an image as the image, and any other file as a download, with when Boxel drops them', async function (assert) {
+      previewFiles.set(
+        'digests/today.md',
+        new TextEncoder().encode('# Today\n\nFound 14 open issues.\n'),
+      );
+      // A one-pixel PNG.
+      previewFiles.set(
+        'digests/chart.png',
+        Uint8Array.from(
+          atob(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+          ),
+          (c) => c.charCodeAt(0),
+        ),
+      );
+      previewFiles.set('digests/data.bin', new Uint8Array([0, 159, 146, 150]));
+      await openPreviewWrites({
+        count: 3,
+        staged: [
+          { path: 'digests/chart.png', size: 68 },
+          { path: 'digests/data.bin', size: 4 },
+          { path: 'digests/today.md', size: 30 },
+        ],
+        stagedKeptUntil: '2030-01-06T08:31:00.000Z',
+      });
+      assert
+        .dom('[data-test-automation-run-staged-kept]')
+        .includesText(
+          'or until a realm administrator turns off the automation, whichever comes first. A Preview stores nothing in the workspace.',
+        );
+      assert
+        .dom('[data-test-automation-staged-content]')
+        .doesNotExist('the files stay closed until asked for');
+
+      await click(
+        '[data-test-automation-run-staged-toggle="digests/today.md"]',
+      );
+      await waitFor('[data-test-automation-staged-text]', { timeout: 10000 });
+      assert
+        .dom('[data-test-automation-staged-content="digests/today.md"]')
+        .includesText('Found 14 open issues.');
+
+      await click(
+        '[data-test-automation-run-staged-toggle="digests/chart.png"]',
+      );
+      await waitFor('[data-test-automation-staged-image] img', {
+        timeout: 10000,
+      });
+      assert.true(
+        (
+          document.querySelector(
+            '[data-test-automation-staged-image] img',
+          ) as HTMLImageElement
+        ).src.startsWith('blob:'),
+        'an image shows as the image',
+      );
+
+      await click(
+        '[data-test-automation-run-staged-toggle="digests/data.bin"]',
+      );
+      await waitFor('[data-test-automation-staged-binary]', {
+        timeout: 10000,
+      });
+      assert
+        .dom(
+          '[data-test-automation-staged-content="digests/data.bin"] a[download="data.bin"]',
+        )
+        .exists('any other file is a download, never raw bytes');
+
+      await click(
+        '[data-test-automation-run-staged-toggle="digests/today.md"]',
+      );
+      assert
+        .dom('[data-test-automation-staged-content="digests/today.md"]')
+        .doesNotExist('Hide closes the file');
+    });
+
+    test('a Preview whose files Boxel dropped says when and why', async function (assert) {
+      await openPreviewWrites({
+        staged: [],
+        stagedDropped: {
+          at: '2030-01-06T08:32:00.000Z',
+          reason: 'turned-off',
+        },
+      });
+      assert
+        .dom('[data-test-automation-run-writes-sentence]')
+        .includesText('when Boxel turned off the automation.');
+      assert.dom('[data-test-automation-run-staged-kept]').doesNotExist();
+    });
+
+    test('a paused automation holding more follow-ups than the status lists says how many more', async function (assert) {
+      await openControls({
+        ...PAUSED,
+        openBatches: OPEN_BATCHES.openBatches.map((batch) => ({
+          ...batch,
+          followUpHeld: true,
+        })),
+        openBatchCount: 5,
+      });
+      assert.dom('[data-test-automation-held-more]').hasText('And 3 more.');
+    });
+
+    test('Resume mentions held follow-ups only when the pause holds some', async function (assert) {
+      await openControls(PAUSED);
+      await ask('resume');
+      assert.false(
+        dialogText('resume').includes('follow-up'),
+        'a pause that holds no follow-up says nothing about follow-ups',
+      );
+    });
+
+    test('the result of a control goes away once the automation moves on', async function (assert) {
+      await openControls(ACTIVE);
+      await ask('pause');
+      await confirm('pause');
+      await waitFor('[data-test-automation-control-done="pause"]', {
+        timeout: 10000,
+      });
+      answer = { status: 200, attributes: PAUSED };
+      changed();
+      await waitFor('[data-test-automation-control="resume"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-control-done="pause"]')
+        .exists('the result stays while the automation is paused');
+      answer = { status: 200, attributes: ACTIVE };
+      changed();
+      await waitFor('[data-test-automation-control="pause"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-control-done]')
+        .doesNotExist('a resume by anyone ends the pause’s result');
+    });
+
+    test('a refused Cancel run shows the realm server’s message and keeps the confirmation open', async function (assert) {
+      listedRuns = [run('run-running', { state: 'running', finishedAt: null })];
+      postAnswer = {
+        status: 409,
+        body: {
+          errors: [
+            'the run already ended, or its commit was claimed and is landing',
+          ],
+        },
+      };
+      await openControls(ACTIVE);
+      await click(
+        '[data-test-automation-runs-section] [data-test-pretui-section-toggle]',
+      );
+      await waitFor('[data-test-automation-run-cancel="run-running"]', {
+        timeout: 10000,
+      });
+      await click('[data-test-automation-run-cancel="run-running"]');
+      await waitFor('[data-test-automation-confirm="cancel-run"]', {
+        timeout: 10000,
+      });
+      await confirm('cancel-run');
+      await waitFor('[data-test-automation-confirm-failure]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-confirm-failure]')
+        .includesText('its commit was claimed and is landing');
+      assert.dom('[data-test-automation-confirm="cancel-run"]').exists();
+    });
+
+    test('a waiting or running run offers Cancel run, which asks first and cancels that run', async function (assert) {
+      listedRuns = [
+        run('run-running', {
+          state: 'running',
+          finishedAt: null,
+        }),
+        run('run-pending', {
+          slot: '2030-01-01T07:30:00.000Z',
+          state: 'pending',
+          startedAt: null,
+          finishedAt: null,
+          step: null,
+        }),
+        run('run-done', { slot: '2030-01-01T06:30:00.000Z' }),
+      ];
+      await openControls(ACTIVE);
+      await click(
+        '[data-test-automation-runs-section] [data-test-pretui-section-toggle]',
+      );
+      await waitFor('[data-test-automation-run="run-done"]', {
+        timeout: 10000,
+      });
+      assert.dom('[data-test-automation-run-cancel="run-running"]').exists();
+      assert.dom('[data-test-automation-run-cancel="run-pending"]').exists();
+      assert
+        .dom('[data-test-automation-run-cancel="run-done"]')
+        .doesNotExist('an ended run has nothing to cancel');
+      await click('[data-test-automation-run-cancel="run-running"]');
+      await waitFor('[data-test-automation-confirm="cancel-run"]', {
+        timeout: 10000,
+      });
+      assert.true(
+        dialogText('cancel-run').includes(
+          'Boxel stops the run and saves nothing the run wrote.',
+        ),
+      );
+      postAnswer = {
+        status: 200,
+        body: { data: { type: 'automation-run', id: 'run-running' } },
+      };
+      await confirm('cancel-run');
+      assert.strictEqual(posted[0].route, '_automation-run-cancel');
+      assert.strictEqual(posted[0].body.data.type, 'automation-run');
+      assert.strictEqual(posted[0].body.data.id, 'run-running');
+      await waitUntil(
+        () =>
+          !document.querySelector(
+            '[data-test-automation-confirm="cancel-run"]',
+          ),
+        { timeout: 10000 },
+      );
     });
   });
 });

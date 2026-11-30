@@ -239,7 +239,7 @@ The views get the row from `GET <realm>/_automation-status?automation=<card URL>
 
 - **200** with `{ data: null, meta: { directWriter: false } }` unless the caller is a direct writer of the realm (`isDirectWriter`), asked of the session the realm vouches for (`#sessionPrincipal`): a reader, a writer by the `*` or `users` row, a revoked session, a session delegated to another realm, an anonymous caller on a realm anyone can read, and a realm-authority or diagnostic session never see the row. The answer isn't a 403, so the card's own read never counts as an auth failure: the host's `authErrorEventMiddleware` sends a `boxel-auth-error` event for any 401 or 403 that comes back through `authedFetch`, and an auth-error guard that listens fails whatever it is rendering or loading at the time. The listeners are the prerender routes, where the card has no tools and asks nothing, and the in-page indexer (`CardPrerender`) the host's tests mount, where a refusal fails the next card module the realm indexes. A person's browser has no listener, so there a refusal does no harm beyond the event. The card reads `meta.directWriter: false` as "show the card's own fields alone". A caller the ACL refuses whom the realm hands to its policy gets the same answer whether or not a grant reaches them, since `#statusViewer` asks as no one for any caller the ACL refused: a grant can admit them to the card, never to the row, and the answer runs nothing a grant admits, so an archived realm gives it as it does while active. That covers a signed-in caller in a realm that names a policy, and a caller who isn't signed in where the policy opens `read` or `query` to such callers, on any type (`ANONYMOUS_AUTOMATION_VIEW`, counted for nothing: the answer is fixed and reads nothing). Anyone else is refused before the route runs: a caller who isn't signed in gets 401, with the `actor-required` body in a realm that names a policy (`#refusalUnderPolicy`) and the ACL's own body in one that doesn't, and a signed-in caller of a realm that names no policy gets the ACL's 403. The Realm Runner has no call that reaches these routes, so its `REQUIRES_READ` and `REQUIRES_WRITE` tables (ADR 022 §1.4) don't name them.
 - **400** when `automation` is missing, not a URL, or outside the realm, asked only for a direct writer.
-- **200** with `{ data: { type: 'automation-status', id, attributes }, meta: { directWriter: true } }` for a direct writer. `attributes` is `{ switchedOn: false }` when no row exists. Otherwise it holds `state`, `pauseReason`, `payer`, `viewerIsPayer`, `nextRun`, `lastResult`, `lastFinishedAt`, `failuresInARow` and `lastFailure` (the failure streak and its latest run's id, `reason`, `message` and `finishedAt`, or null; see _Pausing after repeated failures_), `pauseProblems` (what the declaration reader found, each `{ code, path, message }`, when `pauseReason` is `invalid-declaration`, else null), and `triggers`, one per trigger the card declares, in the card's order: `label`, `runs`, and for a bounded trigger `runsLeft` (with `runsLeftAtLeast` past `REMAINING_RUNS_LIMIT`) and `until`, plus `nextRun` and `spent`. Times are ISO strings.
+- **200** with `{ data: { type: 'automation-status', id, attributes }, meta: { directWriter: true } }` for a direct writer. `attributes` is `{ switchedOn: false }` when no row exists. Otherwise it holds `state`, `pauseReason`, `payer`, `viewerIsPayer`, `nextRun`, `lastResult`, `lastFinishedAt`, `failuresInARow` and `lastFailure` (the failure streak and its latest run's id, `reason`, `message` and `finishedAt`, or null; see _Pausing after repeated failures_), `pauseProblems` (what the declaration reader found, each `{ code, path, message }`, when `pauseReason` is `invalid-declaration`, else null), `openBatches` and `openBatchCount` (the automation's batches of AI requests whose follow-up run hasn't ended, `readOpenAIBatches` in `ai-batches.ts`: each `{ batchId, deadline, requestCount, followUpHeld }`, earliest deadline first, at most `OPEN_AI_BATCHES_LISTED`, with `followUpHeld` true when the batch records a hold (`follow_up_held_at`) or when the automation is paused or waiting for key approval and the follow-up hasn't started; a follow-up left running, such as one whose commit was claimed, isn't held), and `triggers`, one per trigger the card declares, in the card's order: `label`, `runs`, and for a bounded trigger `runsLeft` (with `runsLeftAtLeast` past `REMAINING_RUNS_LIMIT`) and `until`, plus `nextRun` and `spent`. Times are ISO strings.
 
 Both shapes carry `lastRun`, the automation's last run that started and has ended (`readLastRunMilestones`), and `currentRun`, its run in progress (`readCurrentRunMilestones`), each with its milestones (_Run milestones and tasks_) or null. A Preview is a test of the script, so neither is ever one. A run can start and end before switch-on (a Run now), so neither depends on the row.
 
@@ -383,6 +383,16 @@ An automation's keys are approved when it is switched on, for the life of the au
 - **While waiting.** The tick never claims it (no `next_run`), reconcile ends a lost scheduled run of it rather than enqueuing it again, admission refuses a trigger's run enqueued before the wait (`waiting-for-key-approval`), and the realm's `_run-admission` check refuses any run but a Preview or Run now (it reads the run's row, so a batch's follow-up is checked too) whose approvals don't match the version the run recorded (`key-approval-ended`). Preview and Run now still run, under the rule above. The worker's index hook doesn't move a waiting row back to active: the worker can't read a private realm's operation definitions. The realm does: once an incremental pass it started lands, it checks the approvals of each automation that isn't paused and whose card or script the pass touched (`automationTouchedBy`), in full (`Realm.followAutomationKeyApprovals`), so an edit that makes every approval match again (a revert) runs it again with nobody asked, and one that leaves an approval missing moves it to waiting. That check runs beside the write rather than in its way (a definition lookup can render a module), and `Realm.incrementalIndexing()` holds it until it settles. A pass whose writer asked for no realm events still moves the rows and reports nothing. A from-scratch pass, whoever started it (a boot, a reindex no realm awaits), can be the first to index an edit made while no realm server watched the files: once its hook has synced a realm that has an automation left to check (one that isn't paused or just removed, or one whose sync failed), the worker asks the realm, as the realm's own user through the pass's fetch, to check every automation in it that isn't paused the same way (`POST /_follow-automation-key-approvals`, `Realm.followAutomationKeyApprovalsAfterFromScratchPass`), and the realm reports what moved, as the hook in that pass does. The request mounts the realm on whichever realm server it reaches, so a realm no server had mounted (a source realm in a post-deployment or operator full reindex) is checked too; a refused or failed request is logged and leaves the job a success. An incremental pass no realm awaits (one the worker enqueues on its own: the prerender reconcile's retry of a transient failure, a commit's follow-up, a policy card's revisit) can be the first to index such an edit too, and a realm awaiting a pass can stop before it lands. So after every incremental pass whose hook synced an automation, the worker asks the same route with a body naming the automations it synced that aren't paused or just removed, or whose sync failed (`{ automationIds, reportChanges }`, `FollowAutomationKeyApprovalsRequest`); the realm starts checking those (`Realm.followAutomationKeyApprovalsAfterWorkerPass`, held so `incrementalIndexing()` waits for it) and answers 202 at once, so the pass's job, which holds the realm's index lane, doesn't wait on definition lookups. It reports what moved unless the writes behind the pass asked for no realm events. For a pass the realm also checks itself, the second check finds the row in step and moves nothing. An approval landing, a switch-on or a resume checks the same way.
 - **An approval lasts.** Nothing asks again per run, and a pause and resume by the same payer need none. It ends when its owner revokes the binding, the binding is removed (key deleted, grant removed), the binding moves to another share or key, or the automation is removed or its card deleted. A suspended share or a binding that needs re-approval makes runs refuse at admission, which moves the automation to waiting.
 - **Key approval notices.** While an automation waits, each person other than the payer whom it waits on has one notice about it in `automation_key_approval_notices` (one row per automation and recipient, cascading from `automations`; `lib/automation-key-approval-notices.ts`), as of the automation's last check in a realm server. The check answers whom it waits on in `awaiting` (`AwaitedKeyApproval`, kept on the realm server: `serializeKeyApprovals` leaves it out): for a bound slot whose binding isn't approved, needs re-approval, or whose automation approval is missing or stale, the binding's share owner (or the approver of a personal key's binding), asked to `approve`; a suspended share asks nobody, since no approval lifts a suspension; for an `{{apiKey}}` slot no binding fills, each owner of an active, sendable share in the realm (`another-key-owner`), or, with no such share (`nobody-yet`), each direct writer of the realm, asked to `share-a-key`. The payer is never a recipient. `Realm.followAutomationKeyApprovals` writes the notices in the transaction that follows the row (`followKeyApprovals`' `inTransaction` → `CallApiSender.writeKeyApprovalNoticesIn`), so concurrent follows leave the notices of the later check, and tells the recipients once it commits (`tellKeyApprovalNoticesChanged`). That covers switch-on, resume, an approval landing or ending, a key shared into the realm (`handleShareKey`) or a share resumed, and the full check after an index pass. A recipient no longer waited on loses theirs, an unchanged notice keeps its read mark and tells nobody, and one that asks about an operation it didn't before is unread again. A row that isn't waiting (active again, paused, gone) loses every notice; the pause route ends them at once (`followKeyApprovalNotices`), and the remove route reads the recipients first. Two moves write none: a run the worker refuses for a key approval (`waitForKeyApproval`, at admission or at a call), whose notices follow at the automation's next check, and a row an index pass removes, whose notices go with it (`ON DELETE CASCADE`) without telling anyone. Every recipient whose notice was recorded, changed or ended gets `key-notices-updated` (`setKeyApprovalNoticeSender`), so the app re-reads the API Keys badge, which sums `meta.unread` of `GET /_key-approval-notices` with the policy and limit listings. The listing shows only notices whose automation still waits and whose realm the recipient still directly writes, and names the card's indexed title. The secure origin's key page lists them (`key-approval-notices.gts`), marks the listed ones read (`POST /_key-approval-notices/read`, secure-origin session only; a notice keeps its id when it changes), and links each to `approve#automation=<card>` or, for `share-a-key`, `share-key#realm=<realm>`.
+
+### The card's key approvals section
+
+The Automation card's isolated view shows a direct writer each declared operation's key approvals, in a **Key approvals** `PanelSection` between _Status_ and _Runs_ (`KeyApprovalsSection` in the catalog's `automation/automation.gts`). It shows only for a switched-on automation whose status answer carries `keyApprovals` with at least one credential slot.
+
+- **Reading it.** The isolated view asks `_automation-status` with `keyApprovals=true` (`AUTOMATION_STATUS_KEY_APPROVALS_PARAM`). Checking approvals looks up each declared operation's definition, so the fitted and embedded views, which the console lists, never ask. The realm answers through `Realm.checkAutomationKeyApprovals` with the row's payer as payer, and `keyApprovalStatus` (`packages/runtime-common/automation-key-approval-status.ts`) shapes the answer for the viewer. The answer is absent when the automation isn't switched on, or the realm can't check (the card doesn't read as an automation, or its script can't be read).
+- **The shape.** `keyApprovals: { approved, operations: [{ operation, targetType, state, refusal?, slots }] }`. Each slot is every credential slot the operation sends a key in, not only the missing ones (`slots` beside `missing` on `OperationKeyApproval`, filled by `slotKeyApproval` in `lib/automation-key-approvals.ts`): `slot`, `kind` (`userKey` or `apiKey`), `state`, the share it sends (`share: { id, label }`, which every direct writer sees), the personal key's `name` (shown only to the key's owner), `viewerIsKeyOwner`, `keyOwner` (the key owner's Matrix id, else null: a share's owner only when a permission row of the automation's realm names both the viewer and the owner, as the realm's key-share listings name a share's owner; a personal key's owner, the payer, as the route names the payer, through `shownIdentity`), `approvedAt` (the approval row's `updated_at`), and either `fix` or `actor`.
+- **The states.** `approved` (the binding is usable and its approval matches the version), `waiting` (no binding, or no matching approval for this automation), `no-share` (an `{{apiKey}}` slot with no active share in the realm that the approve page would offer for the slot: one whose key a call can send, `sendableKeySql`, and whose key fits the slot where the request sends, `keyOfferedForSlot`; `sharesFittingSlot` reads them, and the switch-on routes' `shareApprover` counts the same shares), `needs-reapproval` (the binding's request changed), `share-suspended`, and `key-rejected` (the grant or key is rejected and no probe is due; the approval stands, so `approved` on the whole can still be true). An unbound `{{apiKey}}` slot names the share owner as `keyOwner` when one person owns every active share in the realm.
+- **Who fixes what.** A slot the viewer can fix carries `fix`, the secure window page the card opens with the host's `open-secure-window` tool: `approve` for the key's owner (`{ mode: 'approve', automation }`, the automation-scoped confirmation, or the viewer owning a share when no share is bound), `review-changes` and `replace-key` for the key's owner (on the operation's type: `module`, `name`, `realm`, `operation`), `swap-key` for a suspended share and `share-key` for no share, both open to any realm administrator, which every viewer of the route is. Any other slot carries `actor: 'key-owner'`, and the card names the person only when `keyOwner` is set.
+- **Live.** The section reads the status, which every `automation` event naming the automation refreshes. Any route that changes whether a slot's key can be used reports the automations of the realms it touches, even when no automation's state moves (`reportKeyApprovalChanges` in `lib/automation-key-approvals.ts`, skipping one the follow or the ended approvals already reported): approving (`handleApproveKeyBindings`), sharing a key (`handleShareKey`), suspending and resuming a share (`handleSuspendKeyShare`, `handleResumeKeyShare`), replacing a key (`handleReplaceUserKey`) and reconnecting (`handleCompleteConnect`), the last two for every realm whose bindings use the key (`realmsBoundToKey`). A new route that changes whether a key can be used must report the same way. A run's `job` event re-reads the status without `keyApprovals=true` and keeps the approvals already shown, except when the run ends (`complete` or `error`), since a run's 401 can mark the key or grant rejected.
 
 ### When the row is recomputed: the card's index hook
 
@@ -1205,24 +1215,63 @@ answers.
   `realm.resolve.batch` is a method on `realm.resolve`; `onSurface` in
   `worker.ts` keeps it only where `resolve.batch` is on the surface.
 - **The submit** (`RunAutomationTool#runTokenBatchSubmit`) posts to the
-  realm server's `/_ai-batches` with the run's token. The handler
-  (`handle-ai-batches.ts`) refuses it unless `AI_BATCH_SUBMITS_ENABLED` is
-  `true` on the realm server (`aiBatchSubmitsEnabled`), refuses a Preview and
+  realm server's `/_ai-batches` with the run's token, the requests and the
+  batch's milestone. The handler (`handle-ai-batches.ts`) refuses it when
+  `AI_BATCH_SUBMITS_ENABLED` is `false` on the realm server
+  (`aiBatchSubmitsEnabled`; on otherwise), refuses a Preview and
   an automation whose caps snapshot has `batchedAI` off, and a run that already has a batch in `ai_batches` (409, so a retried attempt can't submit a second), reserves the batch on
   `aiCredits` (_The AI spending cap_), and counts each request against
   `resolveCalls` in one statement (`countRunCall` with a call count): a batch
   past the cap ends the run with `hit-a-cap`, releases its reservation and
   sends nothing. The refusal comes back to the script as the call's error.
 - **The record** is the batch's `ai_batches` row, whose `run_id` names the
-  submitting run, whose `deadline` is the follow-up's schedule, and whose
-  `follow_up_run_id` names the follow-up once it starts.
+  submitting run, whose `deadline` is the follow-up's schedule, whose
+  `milestone` is the run milestone it started, and whose `follow_up_run_id`
+  names the follow-up once it starts. Its requests, as the chat completion
+  bodies sent, are its `ai_batch_requests` row, which the tick drops once
+  the follow-up has ended (complete, error, or canceled other than to be
+  held) or the batch was dropped (`dropFinishedAIBatchRequests`).
 - **The follow-up**: once the deadline passes, the minute tick starts it
   (_The tick: enqueueing due runs_). Its run row has trigger `batch`
   (`BATCH_RUN_TRIGGER`, a label no card trigger may take) and the batch's id
   as its slot; its job has `triggerKind: 'batch'`. It acts as the batch's
   `acts_as`, or, once a resume came after the submit, as whoever resumed
   (`follow_up_acts_as`). A pause holds it until the resume starts it
-  (_When the row is recomputed: the card's index hook_).
+  (_When the row is recomputed: the card's index hook_). The worker gives
+  its tab the batch's id (`followUpBatchId`, its slot); before the script
+  runs, the tab reads `GET /_ai-batches/<id>/follow-up` with the run's token
+  (`handleAIBatchFollowUp`, which answers only the batch's own follow-up run)
+  and gets an `AIBatchFollowUpRead`. The handler reads the batch from
+  OpenRouter, retrying a network error, 5xx or 429 twice.
+  - A batch OpenRouter reports `completed` with its results, that isn't
+    late, gives each request its result by `customId`; the tab reads each
+    one as `realm.resolve` reads its answer (`readResolveAnswer`).
+  - A batch whose row says `completed` but that can't be read is answered
+    503, since its results must be used (ADR 030 §1.5). The tab asks once
+    more, then answers with `followUpBatchUnreadable`, and the worker holds
+    the follow-up (`follow-up-batch-unreadable`): nothing it staged lands,
+    the batch's `follow_up_unreadable_count` goes up, and the tick starts
+    it again only after `follow_up_retry_at` (1, 5, 15, then 60 minutes,
+    `recordAIBatchUnreadable`).
+  - Any other batch is `late` (still open, `failed`, `expired`,
+    `cancelled`, `404`/`410` as `gone`, unreadable while not completed as
+    `unread`, or already fallen back): the handler sets the batch's
+    `deadline_missed_at` whatever its status, so no later attempt uses its
+    results, and the tab sends each stored body at the normal price through
+    the run's `_request-forward` (`resolveChat`), a few at a time, each a
+    `resolve` call against the run's cap, inside its time limit.
+
+  The tab echoes `followUpBatchId` in its outcome; a follow-up whose tab
+  answers without it (a host that predates this read) is held as
+  `follow-up-tab-too-old` and started again by the tick. When the read
+  succeeds,
+  the tab first reports the submitting run's plan from the batch's
+  milestone on and enters that milestone, adds one task saying how it ended
+  (`Batch completed: …` or `Deadline reached: … at the normal price`), and
+  the script gets `realm.current.automation.batch` =
+  `{ id, deadline, milestone, late, results }`. The run's log gets a
+  `trigger` line saying which.
+
 - **In a Preview** nothing is submitted (ADR 030 §1.1). When the card turns
   on `batchedAI` (the worker passes `batchedAI` in the script input),
   `realm.resolve.batch` sends each request at once through `realm.resolve`'s
@@ -2368,6 +2417,60 @@ window opened. The AI assistant's switch-on follows the same path: switch on,
 then open the window with `automation` for what the person gives, and name who
 gives the rest from `shares`.
 
+### The card's controls
+
+The switch-on screen's opener (**Turn on**, or **Review and resume** for a
+`caps-raised` / `batched-ai-enabled` pause) sits in the same row as the
+other controls, styled like Turn off. Beside it, the isolated view's _Status_ section gives a
+direct writer the automation's controls (`AutomationControls` in the
+catalog's `automation/automation.gts`), each a Pret UI `Button` with an icon
+that opens a Pret UI `AlertDialog` before anything is sent, and each a POST
+through the `automation-request` tool:
+
+| Control  | Shown when                                                                                 | Route                 | The confirmation says                                                                                                                                                                                                                           |
+| -------- | ------------------------------------------------------------------------------------------ | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Preview  | always                                                                                     | `_automation-preview` | the script runs now and saves nothing, and Boxel charges the clicker for running the Preview                                                                                                                                                    |
+| Run now  | always                                                                                     | `_automation-run-now` | the script runs now and saves what it writes, on or off, and Boxel charges the clicker for running the automation                                                                                                                               |
+| Pause    | switched on, not paused or done                                                            | `_automation-pause`   | Boxel cancels the automation and ignores triggers until a resume; with open batches, that the pause holds each batch's follow-up and Boxel still charges for the batched AI requests already sent                                               |
+| Resume   | paused, for any reason but `caps-raised` / `batched-ai-enabled`, with a card monthly limit | `_automation-resume`  | follow-ups the pause held start; a run the pause stopped partway saved nothing and doesn't restart, nor do triggers that fired while paused; a viewer who isn't the payer is told they become the payer (named only where ADR 011 allows)       |
+| Turn off | switched on                                                                                | `_automation-remove`  | unlike a pause, Boxel forgets the payer and the limits they agreed to, so turning on again shows the switch-on screen; the card and script stay; with open batches, each batch's follow-up is dropped and the batched AI requests still charged |
+
+Preview and Run now send one `click` (`crypto.randomUUID()`) per
+confirmation, so confirming again after a lost answer names the run the
+first confirm started. Their 202 answer's run id opens that run's row under
+_Runs_ (the same reveal a notice's _Show the run_ uses, reading page 1
+again), whose detail shows the log, the timings, the cost and a Preview's
+staged files. Resume sends the card's own `caps.monthlyCredits`, as switch-on
+does; a paused automation whose card sets no monthly limit offers no Resume
+and a _Set a monthly limit to resume_ `Callout` whose button opens the
+card's editor (`@editCard`). A refused request keeps the dialog open with the
+route's `errors[0]`, titled by what Boxel didn't do; a request that lands
+closes it and leaves a `Callout` saying what happened, which takes focus and
+stays until the status has read past the control's outcome. A paused
+automation whose `openBatches` has a held follow-up lists each one, with its
+batch's deadline, in a _Follow-up runs on hold_ `Callout`.
+
+Each waiting or running run in the _Runs_ list (not one whose `step` is
+`commit`) has a **Cancel run** button, which confirms in an `AlertDialog` and
+posts `_automation-run-cancel` with the run's id. A canceled run then shows
+who canceled it, as every canceled run does.
+
+Pause's confirmation says pausing doesn't stop the storage charge, and Turn
+off's that turning off does (_The daily storage charge_ in the `pricing`
+skill). A run's log scrolls inside a Pret UI `StickToBottom` capped at
+24rem, following new lines while the reader is at the end.
+
+A complete Preview's _Writes_ tab lists its staged files, each with a
+**Show** toggle that reads the file through `GET /_automation-preview-file`
+(`StagedFile`): UTF-8 text opens in a Pret UI `CodeBlock`, an image (by
+extension) as a Pret UI `Image` from a blob URL, and any other file as a
+download, never as raw bytes. The tab says how long Boxel keeps the files
+(`writes.stagedKeptUntil`), or when and why Boxel dropped them
+(`writes.stagedDropped`; see _The batch a Preview keeps_).
+
+Host tests answer the routes with a virtual-network handler
+(`tests/acceptance/automation-view-test.gts`, the _controls_ module).
+
 ### The console's reads
 
 The three GETs take the realm and the run or card as query parameters, check
@@ -2550,6 +2653,17 @@ completed keeps nothing, and records that one. The finishes of one
 person's Previews of one automation take a transaction-scoped advisory
 lock, so two finishing together never both keep a batch. A Preview is
 never the automation's `lastSuccessAt`.
+
+A Preview's files are temporary. Boxel keeps a complete Preview's batch for
+`PREVIEW_FILES_KEPT_DAYS` (5) after the Preview finishes, or until the
+automation is turned off, whichever comes first (`dropPreviewFiles` in
+`automation-runs.ts`): the minute tick drops expired batches
+(`dropExpiredPreviewFiles`), and `removeAutomation` drops the automation's.
+Each drop records `preview_files_dropped_at` and
+`preview_files_dropped_reason` (`expired` or `turned-off`) on the Preview's
+run, which the run's report gives as `stagedFilesDropped`; a batch still kept
+reports `stagedFilesKeptUntil`. A Preview stores nothing in the realm, so its
+files never count toward the automation's storage.
 
 To read a batch by hand:
 
