@@ -9,48 +9,38 @@ SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPTS_DIR/.."
 PATH="./node_modules/.bin:$PATH"
 export PATH
-pnpm setup:base-in-deployment
-pnpm setup:catalog-in-deployment
-pnpm setup:skills-in-deployment
-pnpm setup:pretui-in-deployment
-pnpm setup:boxel-homepage-in-deployment
-pnpm setup:openrouter-in-deployment
+pnpm setup:base-in-deployment || exit 1
+pnpm setup:catalog-in-deployment || exit 1
+pnpm setup:skills-in-deployment || exit 1
+pnpm setup:pretui-in-deployment || exit 1
+pnpm setup:openrouter-in-deployment || exit 1
 
-# Lattice stack settings. Each reads its service variable when set and falls
-# back to the lattice value; deploy/railway/README.md lists the values these
-# replaced, for rollback. Matrix stays on the stack's own Railway Synapse,
-# whose server name is part of every user ID, so it can't change; the
-# realms' Matrix usernames are literals below, matching railway-prestart.mjs.
-MATRIX_URL="${MATRIX_URL:-https://matrix-production-708d.up.railway.app}"
-MATRIX_SERVER_NAME="${MATRIX_SERVER_NAME:-matrix-production-708d.up.railway.app}"
-# The realm server people open (as app.boxel.ai is in production), the
-# static host build it serves the app from, and the secure origin (as
-# secure.boxel.ai).
-LATTICE_REALM_SERVER_ORIGIN="${LATTICE_REALM_SERVER_ORIGIN:-https://app.lattice.stack.cards}"
-LATTICE_HOST_ORIGIN="${LATTICE_HOST_ORIGIN:-https://host.lattice.stack.cards}"
-SECURE_ORIGIN_URL="${SECURE_ORIGIN_URL:-https://secure.lattice.stack.cards/}"
-LATTICE_SITES_DOMAIN="${LATTICE_SITES_DOMAIN:-sites.lattice.stack.cards}"
+# Derived stack settings. Every origin, Matrix username and database name
+# comes from a service variable with no default, so nothing can fall back to
+# the Query V2 stack's values; railway-prestart.mjs has already checked them
+# (and refused the Query V2 stack's names) before this script runs.
+: "${MATRIX_URL:?set MATRIX_URL (the shared Synapse)}"
+: "${MATRIX_SERVER_NAME:?set MATRIX_SERVER_NAME (the shared Synapse)}"
+# The realm server people open, the static host build it serves the app
+# from, and the stack's own secure origin (a proxy to this realm server).
+: "${LATTICE_REALM_SERVER_ORIGIN:?set LATTICE_REALM_SERVER_ORIGIN}"
+: "${LATTICE_HOST_ORIGIN:?set LATTICE_HOST_ORIGIN}"
+: "${SECURE_ORIGIN_URL:?set SECURE_ORIGIN_URL}"
+: "${LATTICE_SITES_DOMAIN:?set LATTICE_SITES_DOMAIN}"
 # Only the prerenderer reads BOXEL_HOST_URL; set here to match it.
-BOXEL_HOST_URL="${BOXEL_HOST_URL:-$LATTICE_REALM_SERVER_ORIGIN}"
+: "${BOXEL_HOST_URL:?set BOXEL_HOST_URL}"
+: "${PRERENDER_MANAGER_URL:?set PRERENDER_MANAGER_URL}"
+# Matrix usernames, distinct from the Query V2 stack's on the shared Synapse:
+# the bot ends in _realm-server, and each realm is <stem><suffix>_realm.
+: "${REALM_SERVER_MATRIX_USERNAME:?set REALM_SERVER_MATRIX_USERNAME}"
+: "${REALM_MATRIX_USERNAME_SUFFIX:?set REALM_MATRIX_USERNAME_SUFFIX}"
+S="$REALM_MATRIX_USERNAME_SUFFIX"
 # The secure origin's pages are served from their build, which the realm
 # server reads once, at startup, and refuses to start without. The image
-# holds a build of its own sources, so this normally only checks it, in well
-# under a second. It builds them here when the image's build is missing or
-# was made from different sources, so the start doesn't depend on how the
-# image was made, at the cost of a build inside the health check's grace
-# period.
+# holds a build of its own sources, so this normally only checks it.
 pnpm build:secure-origin:if-stale || exit 1
 
-SUBMISSION_REALM_PATH='/persistent/submissions'
-SUBMISSION_REALM_URL="${RESOLVED_SUBMISSION_REALM_URL:-$LATTICE_REALM_SERVER_ORIGIN/submissions/}"
-sh "$SCRIPTS_DIR/setup-submission-realm.sh" "$SUBMISSION_REALM_PATH"
-
-DEFAULT_CATALOG_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/catalog/"
-CATALOG_REALM_URL="${RESOLVED_CATALOG_REALM_URL:-$DEFAULT_CATALOG_REALM_URL}"
-DEFAULT_SOFTWARE_FACTORY_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/software-factory/"
-SOFTWARE_FACTORY_REALM_URL="${RESOLVED_SOFTWARE_FACTORY_REALM_URL:-$DEFAULT_SOFTWARE_FACTORY_REALM_URL}"
-DEFAULT_BOXEL_HOMEPAGE_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/boxel-homepage/"
-BOXEL_HOMEPAGE_REALM_URL="${RESOLVED_BOXEL_HOMEPAGE_REALM_URL:-$DEFAULT_BOXEL_HOMEPAGE_REALM_URL}"
+CATALOG_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/catalog/"
 
 # The app origins that may frame the secure origin's credential fields,
 # besides --serverURL's: the host PR previews, and a host app served from the
@@ -66,7 +56,7 @@ NODE_NO_WARNINGS=1 \
   MATRIX_URL="$MATRIX_URL" \
   MATRIX_SERVER_NAME="$MATRIX_SERVER_NAME" \
   BOXEL_HOST_URL="$BOXEL_HOST_URL" \
-  REALM_SERVER_MATRIX_USERNAME=realm_server \
+  REALM_SERVER_MATRIX_USERNAME="$REALM_SERVER_MATRIX_USERNAME" \
   PUBLISHED_REALM_BOXEL_SPACE_DOMAIN="$LATTICE_SITES_DOMAIN" PUBLISHED_REALM_BOXEL_SPACE_BASE_URL="https://$LATTICE_SITES_DOMAIN/" \
   PUBLISHED_REALM_BOXEL_SITE_DOMAIN="$LATTICE_SITES_DOMAIN" \
   exec node main.ts \
@@ -75,7 +65,7 @@ NODE_NO_WARNINGS=1 \
   --matrixURL="$MATRIX_URL" \
   --realmsRootPath='/persistent/realms' \
   --serverURL="$LATTICE_REALM_SERVER_ORIGIN" \
-  --prerendererUrl='http://prerender-manager.railway.internal:4222' \
+  --prerendererUrl="$PRERENDER_MANAGER_URL" \
   --secureOriginURL="$SECURE_ORIGIN_URL" \
   --secureOriginAppOrigin='https://*.boxel-host-preview.stack.cards' \
   --secureOriginAppOrigin='https://localhost:*' \
@@ -86,37 +76,27 @@ NODE_NO_WARNINGS=1 \
   --secureOriginAppOrigin="$LATTICE_HOST_ORIGIN" \
   \
   --path='/persistent/base' \
-  --username='base_realm' \
+  --username="base${S}_realm" \
   --distURL="$LATTICE_HOST_ORIGIN" \
   --fromUrl='https://cardstack.com/base/' \
   --toUrl="$LATTICE_REALM_SERVER_ORIGIN/base/" \
   \
   --path='/persistent/catalog' \
-  --username='catalog_realm' \
+  --username="catalog${S}_realm" \
   --fromUrl='@cardstack/catalog/' \
   --toUrl="${CATALOG_REALM_URL}" \
   \
-  --path="${SUBMISSION_REALM_PATH}" \
-  --username='submission_realm' \
-  --fromUrl="${SUBMISSION_REALM_URL}" \
-  --toUrl="${SUBMISSION_REALM_URL}" \
-  \
   --path='/persistent/skills' \
-  --username='skills_realm' \
+  --username="skills${S}_realm" \
   --fromUrl='@cardstack/skills/' \
   --toUrl="$LATTICE_REALM_SERVER_ORIGIN/skills/" \
   \
   --path='/persistent/pretui' \
-  --username='pretui_realm' \
+  --username="pretui${S}_realm" \
   --fromUrl='@cardstack/pretui/' \
   --toUrl="$LATTICE_REALM_SERVER_ORIGIN/pretui/" \
   \
-  --path='/persistent/boxel-homepage' \
-  --username='boxel_homepage_realm' \
-  --fromUrl="${BOXEL_HOMEPAGE_REALM_URL}" \
-  --toUrl="${BOXEL_HOMEPAGE_REALM_URL}" \
-  \
   --path='/persistent/openrouter' \
-  --username='openrouter_realm' \
+  --username="openrouter${S}_realm" \
   --fromUrl='@cardstack/openrouter/' \
   --toUrl="$LATTICE_REALM_SERVER_ORIGIN/openrouter/"

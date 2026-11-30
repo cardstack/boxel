@@ -1,6 +1,6 @@
 #! /bin/sh
 
-# Start the prerender server in staging
+# Start the derived stack's prerender server on Railway
 # Expects REALM_SECRET_SEED to be set in the environment
 
 # Run from the realm-server package directory so node resolves the package's
@@ -12,10 +12,13 @@ cd "$(cd "$(dirname "$0")" && pwd)/.."
 PATH="./node_modules/.bin:$PATH"
 export PATH
 
+: "${BOXEL_HOST_URL:?set BOXEL_HOST_URL (the derived realm server origin)}"
+: "${PRERENDER_MANAGER_URL:?set PRERENDER_MANAGER_URL}"
+
 echo "[start-prerender-railway] pid=$$ ppid=$PPID about to exec node at $(date -Iseconds)" >&2
 
 NODE_ENV=production \
   NODE_NO_WARNINGS=1 \
-  BOXEL_HOST_URL="${BOXEL_HOST_URL:-https://app.lattice.stack.cards}" \
+  BOXEL_HOST_URL="$BOXEL_HOST_URL" \
   exec node prerender/prerender-server.ts \
   --port=${PRERENDER_PORT:-4221}

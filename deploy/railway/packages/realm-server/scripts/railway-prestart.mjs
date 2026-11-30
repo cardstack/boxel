@@ -1,10 +1,12 @@
-// Railway-only pre-start for the staging-equivalent Query V2 stack.
+// Railway-only pre-start for the derived (lattice/server-slice) stack, which
+// runs beside the Query V2 stack and shares its Synapse.
 // Staging gets these from its ops setup; Railway has none, so this does them:
-//   1. registers the realm server's and each realm's Matrix user on our own
-//      Synapse (staging pre-registers them on matrix-staging), idempotently;
-//   2. runs the migrations (staging runs them as a separate boxel-pg-migration
-//      ECS task before rolling the realm server);
-//   3. QV2_HOLD=true: stops here, without serving, so orb rows can be loaded.
+//   1. checks that every stack-specific setting is set and none points at the
+//      Query V2 stack (no defaults: a missing value stops the start);
+//   2. registers the realm server's and each realm's Matrix user on the shared
+//      Synapse, idempotently, under this stack's own usernames;
+//   3. runs the migrations (realm only);
+//   4. QV2_HOLD=true: stops here, without serving.
 // Usage: node railway-prestart.mjs <role>   (role: realm | worker)
 import { createHash, createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -17,16 +19,64 @@ const hold = () => {
   setInterval(() => {}, 1 << 30);
 };
 
-const REALM_USERS = [
-  'realm_server',
-  'base_realm',
-  'catalog_realm',
-  'submission_realm',
-  'skills_realm',
-  'pretui_realm',
-  'boxel_homepage_realm',
-  'openrouter_realm',
-];
+function required(name) {
+  let value = process.env[name];
+  if (value === undefined || value === '')
+    throw new Error(`[railway-prestart] ${name} must be set (no default)`);
+  return value;
+}
+
+// The Query V2 stack's names. The derived stack must use none of them.
+const QV2_DATABASES = new Set(['boxel', 'qv2', 'synapse', 'postgres']);
+const QV2_PGHOST = 'postgres.railway.internal';
+const QV2_BOT = 'realm_server';
+
+// The realms this stack mounts, by the stem of their Matrix username. Must
+// match start-railway-staging-body.sh.
+const REALM_STEMS = ['base', 'catalog', 'skills', 'pretui', 'openrouter'];
+
+function checkSettings() {
+  for (let name of [
+    'MATRIX_URL',
+    'MATRIX_SERVER_NAME',
+    'PRERENDER_MANAGER_URL',
+    'LATTICE_REALM_SERVER_ORIGIN',
+    'PGHOST',
+    'PGDATABASE',
+    'PGUSER',
+  ])
+    required(name);
+  if (role === 'realm')
+    for (let name of [
+      'LATTICE_HOST_ORIGIN',
+      'SECURE_ORIGIN_URL',
+      'LATTICE_SITES_DOMAIN',
+      'BOXEL_HOST_URL',
+    ])
+      required(name);
+  if (QV2_DATABASES.has(process.env.PGDATABASE))
+    throw new Error(
+      `Refusing PGDATABASE=${process.env.PGDATABASE}: that name belongs to another stack`,
+    );
+  if (process.env.PGUSER === 'postgres')
+    throw new Error('Refusing PGUSER=postgres: use the stack\'s own role');
+  if (process.env.PGHOST === QV2_PGHOST)
+    throw new Error(
+      `Refusing PGHOST=${QV2_PGHOST}: the derived stack has its own Postgres`,
+    );
+  let bot = required('REALM_SERVER_MATRIX_USERNAME');
+  if (bot === QV2_BOT || !bot.endsWith('_realm-server'))
+    throw new Error(
+      'REALM_SERVER_MATRIX_USERNAME must end in _realm-server (so the platform counts it as a bot) and must not be realm_server',
+    );
+  if (role !== 'realm') return [bot];
+  let suffix = required('REALM_MATRIX_USERNAME_SUFFIX');
+  if (!/^_[a-z0-9]+$/.test(suffix))
+    throw new Error(
+      'REALM_MATRIX_USERNAME_SUFFIX must look like _derived (realm users are <stem><suffix>_realm)',
+    );
+  return [bot, ...REALM_STEMS.map((stem) => `${stem}${suffix}_realm`)];
+}
 
 async function retry429(url, options) {
   for (let i = 0; i < 30; i++) {
@@ -43,7 +93,7 @@ async function retry429(url, options) {
   throw new Error('Matrix rate limit outlasted the bootstrap');
 }
 
-async function bootstrapMatrix() {
+async function bootstrapMatrix(REALM_USERS) {
   const url = process.env.MATRIX_URL.replace(/\/$/, '');
   const seed = process.env.REALM_SECRET_SEED;
   const shared = process.env.MATRIX_REGISTRATION_SHARED_SECRET;
@@ -101,11 +151,8 @@ async function bootstrapMatrix() {
 }
 
 if (role === 'realm') {
-  if (process.env.PGDATABASE === 'boxel')
-    throw new Error(
-      'Refusing PGDATABASE=boxel (the Lattice database); use qv2',
-    );
-  await bootstrapMatrix();
+  let users = checkSettings();
+  await bootstrapMatrix(users);
   execFileSync(process.execPath, ['scripts/run-migrations.ts'], {
     stdio: 'inherit',
   });
@@ -113,10 +160,7 @@ if (role === 'realm') {
   if (process.env.QV2_HOLD === 'true') hold();
   else process.exit(0);
 } else if (role === 'worker') {
-  if (process.env.PGDATABASE === 'boxel')
-    throw new Error(
-      'Refusing PGDATABASE=boxel (the Lattice database); use qv2',
-    );
+  checkSettings();
   if (process.env.QV2_HOLD === 'true') hold();
   else process.exit(0);
 } else throw new Error(`unknown role ${role}`);

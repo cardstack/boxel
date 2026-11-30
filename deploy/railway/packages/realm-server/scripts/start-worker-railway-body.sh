@@ -9,19 +9,14 @@ cd "$(cd "$(dirname "$0")" && pwd)/.."
 PATH="./node_modules/.bin:$PATH"
 export PATH
 
-# Lattice stack settings. Each reads its service variable when set and falls
-# back to the lattice value; deploy/railway/README.md lists the values these
-# replaced, for rollback. Matrix stays on the stack's own Railway Synapse,
-# whose server name is part of every user ID, so it can't change; the
-# realms' Matrix usernames are literals below, matching railway-prestart.mjs.
-MATRIX_URL="${MATRIX_URL:-https://matrix-production-708d.up.railway.app}"
-MATRIX_SERVER_NAME="${MATRIX_SERVER_NAME:-matrix-production-708d.up.railway.app}"
-LATTICE_REALM_SERVER_ORIGIN="${LATTICE_REALM_SERVER_ORIGIN:-https://app.lattice.stack.cards}"
-
-DEFAULT_CATALOG_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/catalog/"
-CATALOG_REALM_URL="${RESOLVED_CATALOG_REALM_URL:-$DEFAULT_CATALOG_REALM_URL}"
-DEFAULT_SOFTWARE_FACTORY_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/software-factory/"
-SOFTWARE_FACTORY_REALM_URL="${RESOLVED_SOFTWARE_FACTORY_REALM_URL:-$DEFAULT_SOFTWARE_FACTORY_REALM_URL}"
+# Derived stack settings: service variables with no default, checked (and
+# the Query V2 stack's names refused) by railway-prestart.mjs before this runs.
+: "${MATRIX_URL:?set MATRIX_URL (the shared Synapse)}"
+: "${MATRIX_SERVER_NAME:?set MATRIX_SERVER_NAME (the shared Synapse)}"
+: "${LATTICE_REALM_SERVER_ORIGIN:?set LATTICE_REALM_SERVER_ORIGIN}"
+: "${PRERENDER_MANAGER_URL:?set PRERENDER_MANAGER_URL}"
+: "${REALM_SERVER_MATRIX_USERNAME:?set REALM_SERVER_MATRIX_USERNAME}"
+CATALOG_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/catalog/"
 
 echo "[start-worker-railway] pid=$$ ppid=$PPID about to exec node at $(date -Iseconds)" >&2
 
@@ -40,7 +35,7 @@ TASK_MEMORY_MB=$(node -e '
 
 NODE_NO_WARNINGS=1 \
   NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" \
-  REALM_SERVER_MATRIX_USERNAME=realm_server \
+  REALM_SERVER_MATRIX_USERNAME="$REALM_SERVER_MATRIX_USERNAME" \
   MATRIX_SERVER_NAME="$MATRIX_SERVER_NAME" \
   LOW_CREDIT_THRESHOLD=2000 \
   OPENROUTER_REALM_URL="$LATTICE_REALM_SERVER_ORIGIN/openrouter/" \
@@ -48,7 +43,7 @@ NODE_NO_WARNINGS=1 \
   --allPriorityCount="${WORKER_ALL_PRIORITY_COUNT:-1}" \
   --highPriorityCount="${WORKER_HIGH_PRIORITY_COUNT:-0}" \
   ${TASK_MEMORY_MB:+--taskMemoryMb="$TASK_MEMORY_MB"} \
-  --prerendererUrl='http://prerender-manager.railway.internal:4222' \
+  --prerendererUrl="$PRERENDER_MANAGER_URL" \
   --matrixURL="$MATRIX_URL" \
   \
   --fromUrl='https://cardstack.com/base/' \
@@ -65,5 +60,3 @@ NODE_NO_WARNINGS=1 \
   \
   --fromUrl='@cardstack/openrouter/' \
   --toUrl="$LATTICE_REALM_SERVER_ORIGIN/openrouter/"
-  
-
