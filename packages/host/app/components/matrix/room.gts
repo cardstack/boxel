@@ -1570,8 +1570,13 @@ export default class Room extends Component<Signature> {
   // Called during render (from `llmsForSelectMenu`), so nothing on the
   // synchronous path here may write tracked state: when there is nothing to
   // load (realm unconfigured, no models) we return without performing the
-  // task, and the task body itself only writes after its await.
+  // task, and the task body itself only writes after its await. While the
+  // system card loads, the pickable models may still change (with no card yet
+  // they are the fallback list), so the load waits for the card.
   private ensureModelCostTiersLoaded() {
+    if (this.matrixService.isSystemCardLoading) {
+      return;
+    }
     let modelIds = this.pickerModelIds;
     let realmURL = ENV.resolvedOpenRouterRealmURL;
     let key =
