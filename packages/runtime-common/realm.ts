@@ -586,7 +586,7 @@ import {
   isCoarseRefusal,
   routedPath,
 } from './router.ts';
-import { parseQuery } from './query.ts';
+import { parseQuery, type Query } from './query.ts';
 import type { Readable } from 'stream';
 import {
   createResponse,
@@ -4035,6 +4035,14 @@ export class Realm {
       // once, so they are answered on the realm ACL alone (see
       // `CONSUMES_COARSE_OUTCOME`).
       .query('/_lint', SupportedMimeType.JSON, this.lint.bind(this), ACL_ONLY)
+      // A tab registers a live search, or renews its lease on one. Answered
+      // on the realm ACL alone: a realm with a policy holds no live query.
+      .query(
+        '/_live-query',
+        SupportedMimeType.JSON,
+        this.liveQuery.bind(this),
+        ACL_ONLY,
+      )
       .get(
         '/_mtimes',
         SupportedMimeType.Mtimes,
@@ -21125,6 +21133,66 @@ export class Realm {
       }
       throw e;
     }
+  }
+
+  // Holds a tab's live search as a rule (see `lattice/live-queries.ts`). The
+  // body is `{ query, holder }` to register it, or `{ hash, holder }` to renew
+  // the holder's lease. The answer is `{ hash, leaseMs }`, or `{ refused,
+  // message }` for a query this realm does not hold, which the tab then
+  // searches for itself as it always has. A realm with a policy holds none:
+  // its readers may see different cards, and one answer is shared by every
+  // holder of a query.
+  private async liveQuery(
+    request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    let body: { query?: unknown; hash?: unknown; holder?: unknown };
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return badRequest({
+        message: 'Request body must be JSON',
+        requestContext,
+      });
+    }
+    let answer = (json: unknown) =>
+      createResponse({
+        body: JSON.stringify(json),
+        init: { headers: { 'content-type': SupportedMimeType.JSON } },
+        requestContext,
+      });
+    if (typeof body?.holder !== 'string' || body.holder.length === 0) {
+      return badRequest({
+        message: 'a live query names its holder',
+        requestContext,
+      });
+    }
+    if (!(await this.latticeEnabled())) {
+      return answer({
+        refused: 'unavailable',
+        message: 'this realm does not hold live queries',
+      });
+    }
+    if (await this.getRealmPolicy()) {
+      return answer({
+        refused: 'policy',
+        message:
+          'this realm has a policy, so its readers may see different cards',
+      });
+    }
+    // One user's tabs are told apart by the holder they name; two users
+    // never renew each other's leases.
+    let holder = `${requestContext.authenticatedUser ?? ''}\n${body.holder}`;
+    if (typeof body.hash === 'string') {
+      return answer(await this.lattice.renewQuery(body.hash, holder));
+    }
+    if (body.query === null || typeof body.query !== 'object') {
+      return badRequest({
+        message: 'a live query is given as `query` or renewed by `hash`',
+        requestContext,
+      });
+    }
+    return answer(await this.lattice.holdQuery(body.query as Query, holder));
   }
 
   private async lint(

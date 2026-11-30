@@ -226,6 +226,44 @@ export async function valuesFor(
   return found;
 }
 
+// Forgets the leases of a realm's live queries that have lapsed, then every
+// stand-in record no lease holds, with its watch. The record and its watch go
+// in one statement, so a holder that registers the query again while this
+// runs either keeps the record or makes it, and its watch, anew. Returns the
+// records that went.
+export async function removeLapsedStandIns(
+  run: Run,
+  realmURL: string,
+): Promise<string[]> {
+  let standIns = `${realmURL}${LIVE_QUERY_PATH}%`;
+  await run([
+    `DELETE FROM lattice_live_query_holders
+      WHERE expires_at < now() AND owner_url LIKE`,
+    param(standIns),
+  ] as Expression);
+  let rows = await run([
+    `WITH gone AS (
+       DELETE FROM lattice_live_queries q
+        WHERE q.realm_url =`,
+    param(realmURL),
+    `AND NOT EXISTS (
+            SELECT 1 FROM lattice_live_query_holders h
+             WHERE h.owner_url = q.owner_url)
+       RETURNING q.owner_url),
+     locked AS MATERIALIZED (
+       SELECT w.owner_url, w.field FROM lattice_watches w
+        WHERE w.owner_url IN (SELECT g.owner_url FROM gone g)
+        ORDER BY w.owner_url COLLATE "C", w.field COLLATE "C"
+        FOR UPDATE OF w),
+     removed AS (
+       DELETE FROM lattice_watches w
+        WHERE (w.owner_url, w.field) IN
+              (SELECT l.owner_url, l.field FROM locked l))
+     SELECT owner_url FROM gone`,
+  ] as Expression);
+  return rows.map((row) => String(row.owner_url));
+}
+
 // Forgets everything kept for owners that no longer exist.
 export async function removeOwners(
   run: Run,

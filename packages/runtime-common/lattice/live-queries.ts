@@ -689,3 +689,37 @@ export async function heldShapes(
     shape: row.query as LiveQueryShape,
   }));
 }
+
+// Holders --------------------------------------------------------------------
+
+// How long a holder's lease runs. A holder renews it well before it lapses.
+export const LIVE_QUERY_LEASE_MS = 60_000;
+
+// Gives a holder a lease on a stand-in record, or renews the one it has.
+export async function renewHolder(
+  run: Run,
+  ownerUrl: string,
+  holder: string,
+  leaseMs: number,
+): Promise<void> {
+  await run([
+    `INSERT INTO lattice_live_query_holders (owner_url, holder, expires_at)
+     VALUES (`,
+    param(ownerUrl),
+    `,`,
+    param(holder),
+    `, now() + make_interval(secs =>`,
+    param(leaseMs / 1000),
+    `))
+     ON CONFLICT (owner_url, holder) DO UPDATE SET expires_at = EXCLUDED.expires_at`,
+  ] as Expression);
+}
+
+// Whether a stand-in record is held.
+export async function isRecorded(run: Run, ownerUrl: string): Promise<boolean> {
+  let rows = await run([
+    `SELECT 1 FROM lattice_live_queries WHERE owner_url =`,
+    param(ownerUrl),
+  ] as Expression);
+  return rows.length > 0;
+}

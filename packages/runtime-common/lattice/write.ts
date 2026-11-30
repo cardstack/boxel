@@ -58,6 +58,9 @@ import {
   heldForm,
   heldShapes,
   isLiveQueryRefusal,
+  isRecorded,
+  LIVE_QUERY_LEASE_MS,
+  renewHolder,
   isStandIn,
   lowerLiveQuery,
   recordLiveQuery,
@@ -75,6 +78,7 @@ import {
   overrideValues,
   ownerStatus,
   ownersStatus,
+  removeLapsedStandIns,
   removeOwners,
   removeRuleWatches,
   resumeFields,
@@ -622,13 +626,22 @@ export class Lattice {
     );
   }
 
+  // How long a holder's lease on a live query runs.
+  liveQueryLeaseMs = LIVE_QUERY_LEASE_MS;
+  #leaseSweep: ReturnType<typeof setInterval> | undefined;
+
   // Holds a live query for a tab: puts it in its canonical form, lowers its
-  // shape to a rule, and gives its stand-in record a watch, due, unless it
-  // has one. Answers the hash the tab holds it under, or why it is refused,
-  // in which case the tab searches as it does without Lattice.
+  // shape to a rule, gives the holder a lease, and gives its stand-in record
+  // a watch, due, unless it has one. Answers the hash the tab holds it
+  // under, or why it is refused, in which case the tab searches as it does
+  // without Lattice. Without a holder no lease is taken, and the record
+  // stays until it is released some other way.
   async holdQuery(
     query: Query,
-  ): Promise<{ hash: string; ruleId: string } | LiveQueryRefusal> {
+    holder?: string,
+  ): Promise<
+    { hash: string; ruleId: string; leaseMs: number } | LiveQueryRefusal
+  > {
     let run = this.#host.run;
     let refresher = this.refresher;
     if (!run || !refresher || !(await this.#host.rules?.())) {
@@ -650,13 +663,19 @@ export class Lattice {
         ? rule
         : { refused: rule.code, message: rule.message };
     }
+    let url = standInUrl(this.#host.realmURL, form.hash);
+    // The lease first: a sweep that runs meanwhile then finds the record
+    // held, or removes it before it is made again below.
+    if (holder !== undefined) {
+      await renewHolder(run, url, holder, this.liveQueryLeaseMs);
+      this.#sweepLeases();
+    }
     if (!(await recordLiveQuery(run, this.#host.realmURL, form))) {
       return {
         refused: 'hash-collision',
         message: 'another query is held under the same hash',
       };
     }
-    let url = standInUrl(this.#host.realmURL, form.hash);
     if (
       (await addOwners(run, this.#host.realmURL, rule, [
         { url, key: ownerKey(rule, form.values) },
@@ -664,7 +683,54 @@ export class Lattice {
     ) {
       await refresher.due([rule.id]);
     }
-    return { hash: form.hash, ruleId: rule.id };
+    return { hash: form.hash, ruleId: rule.id, leaseMs: this.liveQueryLeaseMs };
+  }
+
+  // Renews a holder's lease on a query it registered, by its hash. A query
+  // whose record has gone, because every lease on it lapsed, is not held,
+  // and the holder registers it again.
+  async renewQuery(
+    hash: string,
+    holder: string,
+  ): Promise<{ hash: string; leaseMs: number } | LiveQueryRefusal> {
+    let run = this.#host.run;
+    let url = standInUrl(this.#host.realmURL, hash);
+    if (!run || !(await isRecorded(run, url))) {
+      return {
+        refused: 'not-held',
+        message: 'no holder holds this query any more; register it again',
+      };
+    }
+    await renewHolder(run, url, holder, this.liveQueryLeaseMs);
+    this.#sweepLeases();
+    return { hash, leaseMs: this.liveQueryLeaseMs };
+  }
+
+  // Forgets the live queries whose every lease has lapsed, with their
+  // watches. Run on a timer while this process holds any.
+  async releaseLapsed(): Promise<string[]> {
+    let run = this.#host.run;
+    return run ? await removeLapsedStandIns(run, this.#host.realmURL) : [];
+  }
+
+  // Keeps a timer that releases lapsed queries, at half a lease, from the
+  // first lease this process gives until it stops.
+  #sweepLeases(): void {
+    if (this.#leaseSweep || this.#stopped) {
+      return;
+    }
+    this.#leaseSweep = setInterval(
+      () => {
+        this.releaseLapsed().catch((error: unknown) =>
+          this.#host.logError(
+            `Lattice could not release the lapsed live queries of ${this.#host.realmURL}`,
+            error,
+          ),
+        );
+      },
+      Math.max(1000, this.liveQueryLeaseMs / 2),
+    );
+    this.#leaseSweep.unref?.();
   }
 
   // The page a held query's watch keeps, or undefined when no tab holds it
@@ -694,6 +760,8 @@ export class Lattice {
   // finds what is due in the watch rows and what moved in the index.
   stop(): void {
     this.#stopped = true;
+    clearInterval(this.#leaseSweep);
+    this.#leaseSweep = undefined;
     this.#refresher?.stop();
     if (this.#followUpTimer) {
       clearTimeout(this.#followUpTimer);
