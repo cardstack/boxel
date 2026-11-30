@@ -87,8 +87,11 @@ call the sign-in routes itself.
 ### 1.6. Signing out, and changing a password
 
 Signing out of the app MUST ask the realm server to end the user's secure
-window sessions, so a user who signs out of Boxel is signed out of key
-management too. The app page can't reach the window or its storage (§1.4), so
+window sessions bound to the Matrix device the outgoing app session signed in
+as (§1.8), so a user who signs out of Boxel is signed out of key management
+too. The app MUST name that device, and the route MUST then leave the windows
+bound to any other device, which belong to app sessions still signed in in
+other browsers. The app page can't reach the window or its storage (§1.4), so
 only the realm server can end them; the app asks under the outgoing account's
 session, which the route MUST accept for a while after it expires. That
 request MUST NOT delay or block the app's sign-out. The route that serves it
@@ -213,9 +216,16 @@ Signing out of the app has to reach the secure window, or a session the user
 believes ended keeps minting key write tickets for up to a week. Only the
 server can reach it. Ending sessions grants nothing, so letting the app's
 session, and with it card code, ask for that is harmless: the worst card code
-can do is sign the user out of key management. Rows aren't tied to a browser,
-so this ends the user's windows in every browser; the CLI usually runs on
-another machine and is left signed in.
+can do is sign the user out of key management. A window's row is tied to
+the app session it handed its sign-in to, by that session's Matrix device
+(§1.8), so the app names its device and only those windows end. Ending every
+window of the user would sign out the windows of the user's other browsers,
+whose apps are still signed in: opened from such an app, a key page would say
+to sign in to Boxel from a page that is already signed in, and only signing
+out of that app and back in would fix it. The windows of the browser that
+signs out are covered either way, since the app goes on to the secure
+origin's sign-out, which forgets and ends the session stored there. The CLI
+usually runs on another machine and is left signed in.
 
 The request is best effort, so sign-out can't wait on it: when the realm
 server can't be reached or fails, the user's secure window sessions stay

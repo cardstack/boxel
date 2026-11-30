@@ -1751,15 +1751,33 @@ export async function endSecureSession(
   return rows.length > 0;
 }
 
-// Signs the user's secure windows out, in every browser, when they sign out of
-// the app: the app page can neither read the window's storage nor reach the
-// window, so only the server can end its session. Rows are expired, not
-// deleted, as `endSecureSession` does. The CLI's sessions are left alone; the
-// CLI usually runs on another machine, and `boxel keys sign-out` ends them.
+// Signs the user's secure windows out when they sign out of the app: the app
+// page can neither read the window's storage nor reach the window, so only the
+// server can end its session. Rows are expired, not deleted, as
+// `endSecureSession` does. The CLI's sessions are left alone; the CLI usually
+// runs on another machine, and `boxel keys sign-out` ends them.
+//
+// Given the Matrix device the outgoing app session signed in as
+// (`appDeviceId`), only the window rows bound to that device end: the windows
+// that handed their sign-in to this app session (`bindAppDevice`). The user's
+// windows in other browsers are bound to the app sessions there, which are
+// still signed in, so ending them would leave those apps signed in beside a
+// secure window that says it is signed out. Without a device, every window
+// row of the user ends.
 export async function endWindowSessions(
   dbAdapter: DBAdapter,
   user: string,
+  appDeviceId?: string,
 ): Promise<void> {
+  if (appDeviceId !== undefined) {
+    await dbAdapter.execute(
+      `UPDATE secure_sessions
+          SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL
+        WHERE user_id = $1 AND client = 'window' AND app_device_id = $2`,
+      { bind: [user, appDeviceId] },
+    );
+    return;
+  }
   await dbAdapter.execute(
     `UPDATE secure_sessions
         SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL

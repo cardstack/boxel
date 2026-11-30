@@ -412,11 +412,15 @@ export function handleRenewSecureSession(args: CreateRoutesArgs): Handler {
   });
 }
 
-// DELETE /_secure-sessions?client=window: signs the token user's secure
-// windows out, for the app's own sign-out. Any of the user's sessions may call
-// it, card code included; all it can do is sign the user out of key
-// management, which signing in again undoes. It reads, lists and extends
-// nothing, and answers 204 whether or not there was a session to end.
+// DELETE /_secure-sessions?client=window&device=<Matrix device id>: signs the
+// token user's secure windows out, for the app's own sign-out. `device` is the
+// Matrix device the outgoing app session signed in as, and only the windows
+// bound to it end, so signing out in one browser leaves the user's windows in
+// another, whose app is still signed in. Without `device`, every window of the
+// user ends. Any of the user's sessions may call it, card code included; all
+// it can do is sign the user out of key management, which signing in again
+// undoes. It reads, lists and extends nothing, and answers 204 whether or not
+// there was a session to end.
 export function handleEndWindowSessions({
   dbAdapter,
 }: CreateRoutesArgs): Handler {
@@ -428,7 +432,19 @@ export function handleEndWindowSessions({
     if (ctxt.query.client !== 'window') {
       throw new SecureSessionError(400, 'bad-request', `client is 'window'`);
     }
-    await endWindowSessions(dbAdapter, token.user);
+    let device: string | undefined;
+    if (ctxt.query.device !== undefined) {
+      let named = ctxt.query.device;
+      if (typeof named !== 'string' || !named || named.length > 255) {
+        throw new SecureSessionError(
+          400,
+          'bad-request',
+          'device is one Matrix device id',
+        );
+      }
+      device = named;
+    }
+    await endWindowSessions(dbAdapter, token.user, device);
     await setContextResponse(ctxt, new Response(null, { status: 204 }));
   });
 }

@@ -1849,10 +1849,17 @@ module('Acceptance | operator mode tests', function (hooks) {
     // object so awaiting this doesn't also await the click: `click` waits for
     // every test waiter to settle, and the request to the realm server is one
     // of them until it is answered.
-    async function signOut(): Promise<{ signedOut: Promise<void> }> {
+    // `deviceId` is the Matrix device the signed-in session reports, which
+    // the mock client otherwise leaves unnamed.
+    async function signOut({ deviceId }: { deviceId?: string } = {}): Promise<{
+      signedOut: Promise<void>;
+    }> {
       await visitOperatorMode({
         stacks: [[{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }]],
       });
+      if (deviceId) {
+        getService('matrix-service').client.getDeviceId = () => deviceId;
+      }
       await click('[data-test-profile-icon-button]');
       let signedOut = click('[data-test-signout-button]');
       await waitFor('[data-test-secure-sign-in-landing]');
@@ -1873,10 +1880,29 @@ module('Acceptance | operator mode tests', function (hooks) {
         'window',
         "only the secure window's sessions are ended",
       );
+      assert.false(
+        new URL(url).searchParams.has('device'),
+        'a session with no device names none',
+      );
       assert.strictEqual(
         user,
         '@testuser:localhost',
         "under the outgoing account's session",
+      );
+    });
+
+    test("signing out signs out only the secure windows bound to the session's device", async function (assert) {
+      answerSignOut(new Response(null, { status: 204 }));
+      let { signedOut } = await signOut({ deviceId: 'APPDEVICEX' });
+      await signedOut;
+
+      assert.strictEqual(signOuts.length, 1, 'the realm server is told once');
+      let params = new URL(signOuts[0].url).searchParams;
+      assert.strictEqual(params.get('client'), 'window');
+      assert.strictEqual(
+        params.get('device'),
+        'APPDEVICEX',
+        "names the outgoing session's Matrix device, so the user's windows in other browsers stay signed in",
       );
     });
 
