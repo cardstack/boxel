@@ -42,6 +42,8 @@ import {
   previewFilesKeptUntil,
 } from '@cardstack/runtime-common/automation-runs';
 import { stageRunOverlayFile } from '@cardstack/runtime-common/run-overlay';
+import type { TaskArgs } from '@cardstack/runtime-common/tasks/index';
+import { automationTick } from '@cardstack/runtime-common/tasks/automation-tick';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
 import {
   automationFixture,
@@ -545,6 +547,71 @@ module(basename(import.meta.filename), function (hooks) {
       (await reportFor(old.id)).stagedFilesDropped?.reason,
       'expired',
       'a Preview dropped earlier keeps the reason it was dropped for',
+    );
+  });
+
+  test('a Preview that staged no files names no time Boxel keeps them until', async function (assert) {
+    let run = await createAutomationRun(dbAdapter, {
+      automationId: rri(`${realm.url}${WRITES}`),
+      realm: ri(realm.url),
+      trigger: 'manual',
+      slot: randomUUID(),
+      actsAs: CLICKER,
+      dryRun: true,
+    });
+    await startAutomationRunAttempt(dbAdapter, run.id, 1);
+    await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
+
+    let report = await reportFor(run.id);
+    assert.deepEqual(report.stagedFiles, []);
+    assert.strictEqual(report.stagedFilesKeptUntil, undefined);
+    assert.strictEqual(report.stagedFilesDropped, undefined);
+  });
+
+  test("the automation tick drops an expired Preview's files and reports the run", async function (assert) {
+    let run = await createAutomationRun(dbAdapter, {
+      automationId: rri(`${realm.url}${WRITES}`),
+      realm: ri(realm.url),
+      trigger: 'manual',
+      slot: randomUUID(),
+      actsAs: CLICKER,
+      dryRun: true,
+    });
+    await startAutomationRunAttempt(dbAdapter, run.id, 1);
+    await stageRunOverlayFile(
+      dbAdapter,
+      { runId: run.id, attempt: 1 },
+      `out/${run.id}.txt`,
+      new TextEncoder().encode('staged'),
+      10,
+    );
+    await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
+    await query(dbAdapter, [
+      `UPDATE automation_runs SET finished_at = now() - interval '${PREVIEW_FILES_KEPT_DAYS + 1} days' WHERE id =`,
+      param(run.id),
+    ]);
+
+    let events: { runId?: string }[] = [];
+    let noop = () => {};
+    let taskArgs = {
+      dbAdapter,
+      queuePublisher: publisher,
+      virtualNetwork,
+      log: { info: noop, warn: noop, error: noop, debug: noop, trace: noop },
+      reportStatus: noop,
+      reportRealmEvent: (event: { runId?: string }) => {
+        events.push(event);
+      },
+    } as unknown as TaskArgs;
+    await automationTick(taskArgs)({ jobInfo: { id: 1 } } as any);
+
+    let report = await reportFor(run.id);
+    assert.deepEqual(report.stagedFiles, [], "the Preview's files are gone");
+    assert.strictEqual(report.stagedFilesDropped?.reason, 'expired');
+    assert.deepEqual(
+      events.filter((e) => e.runId === run.id).length,
+      1,
+      'the tick reports the run whose files it dropped',
     );
   });
 

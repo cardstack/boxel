@@ -585,9 +585,6 @@ export function handleRunJournal(args: AIBatchHandlerArgs) {
           batch.requestCount,
         );
       }
-    } else {
-      // What the console reads a batch as completed from.
-      await recordAIBatchResultsRead(dbAdapter, batch.batchId);
     }
     let answer: RunJournalRead = {
       entries: journal.entries,
@@ -611,6 +608,12 @@ export function handleRunJournal(args: AIBatchHandlerArgs) {
         : `Batch ${batch.batchId} completed, and the run picks up its ${count} result${count === 1 ? '' : 's'}`,
       data: { batch: batch.batchId, late, state: read.state },
     });
+    if (!late) {
+      // What the console reads a batch as completed from, recorded once the
+      // answer that carries the results is built, so a batch reads completed
+      // only when its follow-up gets the results.
+      await recordAIBatchResultsRead(dbAdapter, batch.batchId);
+    }
     sendJson(ctxt, 200, JSON.stringify(answer));
   };
 }
