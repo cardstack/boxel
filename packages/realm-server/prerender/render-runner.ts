@@ -320,6 +320,12 @@ export class RenderRunner {
   // (`#retireTabAfterThrow`). It runs even when the caller has gone away
   // after its render, since the tab goes back to the pool either way.
   //
+  // A command that timed out without being evicted still tries the reset
+  // rather than retiring its tab outright. Its command may be waiting on
+  // the network rather than holding the main thread, and then the reset
+  // lands, ends the command and keeps a warm tab. On a pinned tab it costs
+  // the budget before the retirement that would have followed anyway.
+  //
   // Returns how long the reset held the caller, which it waits out before
   // its response goes back, or `undefined` when the reset is off.
   async #resetRenderedTab(
@@ -341,7 +347,7 @@ export class RenderRunner {
           : `failed: ${outcome.error ?? 'unknown error'}`) +
         `; retiring the tab so its rendered card cannot keep running into the next render`,
     );
-    await this.#retireUnresetTab(affinityKey, pageId);
+    await this.#retireUnresetTab(affinityKey, pageId, 'reset-failed');
     return outcome.elapsedMs;
   }
 
@@ -350,7 +356,8 @@ export class RenderRunner {
   // its throw restarts no browser. The tab is retired instead of reset: a
   // page that just failed a CDP call is a poor bet to make a route
   // transition, and a retirement costs the realm one warm tab, not its
-  // BrowserContext. Skipped when the reset is off, which leaves every tab
+  // BrowserContext (see `PagePool.retireUnresettableTab` for when it is the
+  // realm's only tab). Skipped when the reset is off, which leaves every tab
   // as it was before the reset existed.
   async #retireTabAfterThrow(affinityKey: string, pageId: string) {
     if (this.#postRenderResetMs <= 0) {
@@ -359,12 +366,16 @@ export class RenderRunner {
     log.warn(
       `retiring tab ${pageId} for ${affinityKey}: its render threw, so it was not reset`,
     );
-    await this.#retireUnresetTab(affinityKey, pageId);
+    await this.#retireUnresetTab(affinityKey, pageId, 'render-threw');
   }
 
-  async #retireUnresetTab(affinityKey: string, pageId: string) {
+  async #retireUnresetTab(
+    affinityKey: string,
+    pageId: string,
+    reason: 'reset-failed' | 'render-threw',
+  ) {
     try {
-      await this.#pagePool.retireUnresettableTab(affinityKey, pageId);
+      await this.#pagePool.retireUnresettableTab(affinityKey, pageId, reason);
     } catch (e) {
       log.warn(`Error retiring unresettable tab ${pageId}:`, e);
     }
@@ -2843,9 +2854,13 @@ export class RenderRunner {
       // An evicted tab never renders again, so its stash goes with it. Skip
       // the evaluate there: eviction is how a render timeout ends, and a tab
       // that timed out is exactly the one whose renderer may not answer it.
+      // Skip it too when the post-render reset is on: the reset clears the
+      // stashes inside its own budget, and a tab whose reset didn't land is
+      // retired and pinned, so an evaluate here would only wait on it.
       if (
         (didStashFileRenderData || didStashCardRenderData) &&
-        !poolInfo.evicted
+        !poolInfo.evicted &&
+        this.#postRenderResetMs <= 0
       ) {
         // The stash only matters to a page that will render again, and
         // against a wedged page this evaluate can hang until the

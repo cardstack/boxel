@@ -183,13 +183,13 @@ module(basename(import.meta.filename), function () {
       }
     });
 
-    let parse = (raw: string | undefined) => {
+    let parse = (raw: string | undefined, renderTimeoutMs?: number) => {
       if (raw === undefined) {
         delete process.env.PRERENDER_POST_RENDER_RESET_MS;
       } else {
         process.env.PRERENDER_POST_RENDER_RESET_MS = raw;
       }
-      return parsePostRenderResetMs();
+      return parsePostRenderResetMs(renderTimeoutMs);
     };
 
     test('an unset or blank budget takes the default', async function (assert) {
@@ -215,6 +215,12 @@ module(basename(import.meta.filename), function () {
       ]) {
         assert.strictEqual(parse(raw), DEFAULT_POST_RENDER_RESET_MS, raw);
       }
+    });
+
+    test('with the render timeout at its floor, the default stays under it', async function (assert) {
+      assert.strictEqual(parse(undefined, 1000), 999, 'unset');
+      assert.strictEqual(parse('1000', 1000), 999, 'out of range');
+      assert.strictEqual(parse('500', 1000), 500, 'in range');
     });
   });
 
@@ -272,7 +278,7 @@ module(basename(import.meta.filename), function () {
       let tab = tabs.find((t) => t.page === lease.page)!;
 
       assert.true(
-        await pool.retireUnresettableTab('A', lease.pageId),
+        await pool.retireUnresettableTab('A', lease.pageId, 'reset-failed'),
         'the leased tab was found and retired',
       );
       lease.release();
@@ -287,14 +293,35 @@ module(basename(import.meta.filename), function () {
       );
       next.release();
       assert.deepEqual(pool.getUnresettableTabRetirements(), { A: 1 });
+      assert.deepEqual(
+        pool.getTabsRetiredAfterThrow(),
+        {},
+        'a failed reset is not counted as a throw',
+      );
+    });
+
+    test('a tab retired after its render threw is counted apart from a failed reset', async function (assert) {
+      let { pool } = makePool();
+      await pool.warmStandbys();
+      let lease = await pool.getPage('A');
+      assert.true(
+        await pool.retireUnresettableTab('A', lease.pageId, 'render-threw'),
+      );
+      lease.release();
+      assert.deepEqual(pool.getTabsRetiredAfterThrow(), { A: 1 });
+      assert.deepEqual(pool.getUnresettableTabRetirements(), {});
     });
 
     test('a page id the affinity does not hold retires nothing', async function (assert) {
       let { pool } = makePool();
       await pool.warmStandbys();
       let lease = await pool.getPage('A');
-      assert.false(await pool.retireUnresettableTab('A', 'no-such-page'));
-      assert.false(await pool.retireUnresettableTab('B', lease.pageId));
+      assert.false(
+        await pool.retireUnresettableTab('A', 'no-such-page', 'reset-failed'),
+      );
+      assert.false(
+        await pool.retireUnresettableTab('B', lease.pageId, 'reset-failed'),
+      );
       lease.release();
       let again = await pool.getPage('A');
       assert.strictEqual(again.pageId, lease.pageId, 'the warm tab survives');

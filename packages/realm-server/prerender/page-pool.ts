@@ -643,6 +643,11 @@ export class PagePool {
   // keyed by affinity. Read by `getUnresettableTabRetirements` for the
   // fleet-health log line and by tests. See `retireUnresettableTab`.
   #unresettableTabRetirements = new Map<string, number>();
+  // Count of tabs retired, unreset, because the capture or command they
+  // served threw, keyed by affinity. Kept apart from the count above, which
+  // points at content that pins its tab; a throw points elsewhere. Read by
+  // `getTabsRetiredAfterThrow`.
+  #tabsRetiredAfterThrow = new Map<string, number>();
   // When true, `#acquireFileAdmission` becomes a no-op. Used by existing
   // PagePool unit tests that predate the admission feature and exercise
   // tab-routing semantics directly — those tests assume `getPage` doesn't
@@ -1681,6 +1686,7 @@ export class PagePool {
     this.#reducedFileAdmission.clear();
     this.#unresponsiveTabSwaps.clear();
     this.#unresettableTabRetirements.clear();
+    this.#tabsRetiredAfterThrow.clear();
     this.#ensuringStandbys = null;
     this.#creatingStandbys = 0;
     // Callers parked on the closed pool re-select against what comes next —
@@ -2911,11 +2917,17 @@ export class PagePool {
   // render threw before it could be: the page may still be on the rendered
   // card, so whatever that card runs would carry on into the next render
   // routed there. The caller holds the lease, so the close lands once it
-  // releases, as it does for the reuse probe's retirements. Returns whether
-  // a live entry was found.
+  // releases, as it does for the reuse probe's retirements, and as there a
+  // tab that is its affinity's only live one takes the affinity down with it
+  // (`#retireWedgedTab`): the affinity's bookkeeping goes and the manager is
+  // told, while its BrowserContext stays as an orphan for the replacement
+  // tab to claim, warm HTTP cache and all. `reason` picks
+  // the count the retirement is recorded in. Returns whether a live entry
+  // was found.
   async retireUnresettableTab(
     affinityKey: string,
     pageId: string,
+    reason: 'reset-failed' | 'render-threw',
   ): Promise<boolean> {
     let entry = [...(this.#affinityPages.get(affinityKey) ?? [])].find(
       (e) => e.pageId === pageId && !e.closing,
@@ -2923,20 +2935,27 @@ export class PagePool {
     if (!entry) {
       return false;
     }
-    this.#unresettableTabRetirements.set(
-      affinityKey,
-      (this.#unresettableTabRetirements.get(affinityKey) ?? 0) + 1,
-    );
+    let counts =
+      reason === 'reset-failed'
+        ? this.#unresettableTabRetirements
+        : this.#tabsRetiredAfterThrow;
+    counts.set(affinityKey, (counts.get(affinityKey) ?? 0) + 1);
     await this.#retireWedgedTab(entry, affinityKey);
     return true;
   }
 
-  // Per-affinity count of tabs retired by `retireUnresettableTab`, since the
-  // pool last started (`closeAll` clears it), for the fleet-health log line.
-  // A rising count points at that realm's content keeping its tab's main
-  // thread busy after its render.
+  // Per-affinity count of tabs retired because their post-render reset did
+  // not land, since the pool last started (`closeAll` clears it), for the
+  // fleet-health log line. A rising count points at that realm's content
+  // keeping its tab's main thread busy after its render.
   getUnresettableTabRetirements(): Record<string, number> {
     return Object.fromEntries(this.#unresettableTabRetirements);
+  }
+
+  // Per-affinity count of tabs retired because the capture or command they
+  // served threw, on the same terms as the count above.
+  getTabsRetiredAfterThrow(): Record<string, number> {
+    return Object.fromEntries(this.#tabsRetiredAfterThrow);
   }
 
   // Retire a tab that failed its reuse probe.

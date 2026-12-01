@@ -28,6 +28,11 @@ const log = logger('prerenderer');
 // HTTP cache all stay warm, so the next visit pays one route entry it would
 // otherwise skip, not a cold start.
 //
+// The render stashes (`__boxelCardRenderData`, `__boxelFileRenderData`) are
+// the render route's input, so the reset clears them as it leaves that route,
+// inside the same evaluate and budget: a page that can't run the transition
+// can't run a separate cleanup either.
+//
 // The wait for the standby marker uses a MutationObserver rather than a
 // timer: the render route replaces `setTimeout` while it is active, and a
 // timer-polled wait on a page whose stub is still installed would never poll.
@@ -70,27 +75,32 @@ export type TabResetOutcome =
 // [`MIN_POST_RENDER_RESET_MS`, render timeout) falls back to the default
 // rather than to the boundary, as the reuse probe's budget does: below the
 // floor every reset fails, and at or above the render timeout a stuck reset
-// holds the tab longer than the render it follows was allowed to take.
-export function parsePostRenderResetMs(): number {
+// holds the tab longer than the render it follows was allowed to take. The
+// default itself is held under the render timeout, which can be set as low
+// as the default.
+export function parsePostRenderResetMs(
+  renderTimeoutMs = prerenderRenderTimeoutMs,
+): number {
+  let fallback = Math.min(DEFAULT_POST_RENDER_RESET_MS, renderTimeoutMs - 1);
   let raw = process.env.PRERENDER_POST_RENDER_RESET_MS;
   if (raw === undefined || raw.trim() === '') {
-    return DEFAULT_POST_RENDER_RESET_MS;
+    return fallback;
   }
   let n = Number(raw);
   if (!Number.isInteger(n) || n < 0) {
     log.warn(
-      `PRERENDER_POST_RENDER_RESET_MS=${raw} invalid (must be an integer >= 0; 0 disables the post-render reset); using ${DEFAULT_POST_RENDER_RESET_MS}`,
+      `PRERENDER_POST_RENDER_RESET_MS=${raw} invalid (must be an integer >= 0; 0 disables the post-render reset); using ${fallback}`,
     );
-    return DEFAULT_POST_RENDER_RESET_MS;
+    return fallback;
   }
   if (n === 0) {
     return 0;
   }
-  if (n < MIN_POST_RENDER_RESET_MS || n >= prerenderRenderTimeoutMs) {
+  if (n < MIN_POST_RENDER_RESET_MS || n >= renderTimeoutMs) {
     log.warn(
-      `PRERENDER_POST_RENDER_RESET_MS=${n} out of range (must be 0, or between ${MIN_POST_RENDER_RESET_MS} and ${prerenderRenderTimeoutMs - 1}ms); using ${DEFAULT_POST_RENDER_RESET_MS}`,
+      `PRERENDER_POST_RENDER_RESET_MS=${n} out of range (must be 0, or between ${MIN_POST_RENDER_RESET_MS} and ${renderTimeoutMs - 1}ms); using ${fallback}`,
     );
-    return DEFAULT_POST_RENDER_RESET_MS;
+    return fallback;
   }
   return n;
 }
@@ -107,6 +117,8 @@ export async function resetTabToStandby(
       .evaluate(
         () =>
           new Promise<string | true>((resolve) => {
+            delete (globalThis as any).__boxelFileRenderData;
+            delete (globalThis as any).__boxelCardRenderData;
             let ready = () => document.querySelector('#standby-ready') !== null;
             let transition = (globalThis as any).boxelTransitionTo;
             if (typeof transition !== 'function') {

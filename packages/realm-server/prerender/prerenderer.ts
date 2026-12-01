@@ -1336,6 +1336,7 @@ export class Prerenderer {
         }
         let swaps = this.#pagePool.getUnresponsiveTabSwaps();
         let retirements = this.#pagePool.getUnresettableTabRetirements();
+        let retiredAfterThrow = this.#pagePool.getTabsRetiredAfterThrow();
         let perAffinity = snap.affinities
           .map((a) => {
             let q = a.byQueue;
@@ -1386,7 +1387,13 @@ export class Prerenderer {
             let retiredCount = retirements[a.affinityKey] ?? 0;
             let retiredDetail =
               retiredCount > 0 ? `, unresettableRetired=${retiredCount}` : '';
-            return `${a.affinityKey}(tabs=${a.tabCount}, pending=${a.pendingTotal}, max=${a.maxPending}${queueDetail}${admissionDetail}${priorityDetail}${swapDetail}${retiredDetail})`;
+            // Tabs retired, unreset, because a capture or command on them
+            // threw. Separate from the above: a throw says nothing about
+            // whether the content pins its tab.
+            let thrownCount = retiredAfterThrow[a.affinityKey] ?? 0;
+            let thrownDetail =
+              thrownCount > 0 ? `, retiredAfterThrow=${thrownCount}` : '';
+            return `${a.affinityKey}(tabs=${a.tabCount}, pending=${a.pendingTotal}, max=${a.maxPending}${queueDetail}${admissionDetail}${priorityDetail}${swapDetail}${retiredDetail}${thrownDetail})`;
           })
           .join(' ');
         log.info(
