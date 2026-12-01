@@ -15,7 +15,11 @@ import { RenderRunner } from '../prerender/render-runner.ts';
 // The stub tab records every evaluate and never settles the command runner's
 // wait, so every command here times out.
 
-type StubTab = { closed: boolean; evaluates: unknown[][] };
+type StubTab = {
+  closed: boolean;
+  evaluates: unknown[][];
+  evaluateFns: unknown[];
+};
 
 function makeBrowserStub() {
   let tabs: StubTab[] = [];
@@ -29,7 +33,11 @@ function makeBrowserStub() {
           }
         },
         async newPage() {
-          let tab: StubTab = { closed: false, evaluates: [] };
+          let tab: StubTab = {
+            closed: false,
+            evaluates: [],
+            evaluateFns: [],
+          };
           let page: any = {
             async goto() {
               return undefined;
@@ -45,8 +53,9 @@ function makeBrowserStub() {
               }
               return new Promise<never>(() => {});
             },
-            async evaluate(_fn: unknown, ...args: unknown[]) {
+            async evaluate(fn: unknown, ...args: unknown[]) {
               tab.evaluates.push(args);
+              tab.evaluateFns.push(fn);
               return undefined;
             },
             async createCDPSession() {
@@ -184,7 +193,15 @@ module(basename(import.meta.filename), function (hooks) {
     for (let tab of tabs) {
       let args = tab.evaluates.find((evaluateArgs) => evaluateArgs[0] === auth);
       if (args) {
-        return { tab, inMemory: args[1], sessionsGlobal: args[2] };
+        return {
+          tab,
+          inMemory: args[1],
+          sessionsGlobal: args[2],
+          args,
+          fn: tab.evaluateFns[tab.evaluates.indexOf(args)] as (
+            ...args: unknown[]
+          ) => void,
+        };
       }
     }
     return undefined;
@@ -215,6 +232,63 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(pool.evicted, "the run's tab was evicted");
     await waitFor(() => handoff?.tab.closed === true, "the run's tab to close");
     assert.true(handoff?.tab.closed, "the run's tab was closed");
+  });
+
+  test('a command request no command read is cleared from the tab before the next one is stored', async function (assert) {
+    let { runner, tabs } = await setup();
+    let auth = JSON.stringify({
+      [REALM]: token({ user: USER, realm: REALM }),
+    });
+    await runner.runCommandAttempt({
+      affinityType: 'user',
+      affinityValue: USER,
+      auth,
+      command: '@cardstack/boxel-host/tools/some-command/default',
+      commandInput: { json: { code: 'x'.repeat(10) } },
+      opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+    });
+    let handoff = sessionsHandoff(tabs, auth)!;
+
+    // Run the handoff as the tab does, against a storage that holds a
+    // request an earlier command stored and no command read.
+    let stored = new Map<string, string>([
+      ['boxel-command-request:left-behind', 'x'.repeat(1000)],
+      ['boxel-recent-files', '[]'],
+    ]);
+    let storage = {
+      get length() {
+        return stored.size;
+      },
+      key: (index: number) => [...stored.keys()][index] ?? null,
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
+    };
+    let global = globalThis as Record<string, unknown>;
+    let saved = global.localStorage;
+    global.localStorage = storage;
+    try {
+      handoff.fn(...handoff.args);
+    } finally {
+      global.localStorage = saved;
+      delete global.__boxelRenderActor;
+    }
+
+    let requests = [...stored.keys()].filter((key) =>
+      key.startsWith('boxel-command-request:'),
+    );
+    assert.strictEqual(requests.length, 1, 'only this command’s request');
+    assert.notStrictEqual(requests[0], 'boxel-command-request:left-behind');
+    assert.deepEqual(
+      JSON.parse(stored.get(requests[0])!).input,
+      { json: { code: 'x'.repeat(10) } },
+      'the request holds the command’s input',
+    );
+    assert.strictEqual(
+      stored.get('boxel-recent-files'),
+      '[]',
+      'the tab’s other storage stays',
+    );
   });
 
   test("another command's sessions go through storage, and its tab outlives a timeout", async function (assert) {

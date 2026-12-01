@@ -47,6 +47,7 @@ import {
   sessionSkillFeatures,
 } from '@cardstack/runtime-common/ai/debug';
 import { DEFAULT_BATCH_DEADLINE_MINUTES } from '@cardstack/runtime-common/automation-declaration';
+import { MAX_AUTOMATION_SCRIPT_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 import { isWrite } from '@cardstack/runtime-common/card-operations';
 import { LOCAL_SOURCE_URL_PREFIX } from '@cardstack/runtime-common/matrix-constants';
@@ -252,7 +253,10 @@ const MAX_OPERATIONS = 200;
 // Operations realm.operations.capabilities asks about in one run, each check
 // counted on its own. Each check reads index rows on the realm.
 const MAX_CAPABILITY_CHECKS = 500;
-const MAX_FILE_SIZE = 500_000;
+// The longest text file a script reads or writes, in characters: as long as
+// the longest automation script, so the assistant can write any script an
+// automation runs, building it across calls with `realm.fs.replace`.
+const MAX_FILE_SIZE = MAX_AUTOMATION_SCRIPT_CHARS;
 // A UTF-8 character is at most 4 bytes, so a larger body is always too large.
 const MAX_READ_BYTES = MAX_FILE_SIZE * 4;
 // A script that loops by mistake must not fill the user's workspace list.

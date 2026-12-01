@@ -571,6 +571,7 @@ export class RenderRunner {
             input,
             requestNonce,
             createdAt,
+            requestPrefix,
           ) => {
             if (inMemory) {
               localStorage.removeItem('boxel-session');
@@ -580,6 +581,17 @@ export class RenderRunner {
               delete (globalThis as any)[sessionsGlobal];
             }
             (globalThis as any).__boxelRenderActor = actor;
+            // The tab runs one command at a time, and the host removes a
+            // request as it reads it, so a request stored here is one
+            // no command will read. Clearing them keeps the origin's storage
+            // free for this request, which can be millions of characters (an
+            // automation's script and webhook body).
+            for (let i = localStorage.length - 1; i >= 0; i--) {
+              let stored = localStorage.key(i);
+              if (stored?.startsWith(requestPrefix)) {
+                localStorage.removeItem(stored);
+              }
+            }
             localStorage.setItem(
               key,
               JSON.stringify({
@@ -599,6 +611,7 @@ export class RenderRunner {
           commandInput ?? null,
           nonce,
           Date.now(),
+          commandRequestStorageKeyPrefix,
         ),
       );
       await abortable(signal, () =>

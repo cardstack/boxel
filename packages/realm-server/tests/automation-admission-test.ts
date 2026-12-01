@@ -49,7 +49,10 @@ import {
   readAutomationDeclaration,
 } from '@cardstack/runtime-common/automation-declaration';
 import { readRunLog } from '@cardstack/runtime-common/automation-run-log';
-import { MAX_AUTOMATION_SCRIPT_CHARS } from '@cardstack/runtime-common/automation-run-command';
+import {
+  MAX_AUTOMATION_SCRIPT_CHARS,
+  MAX_AUTOMATION_SCRIPT_ENCODED_CHARS,
+} from '@cardstack/runtime-common/automation-run-command';
 import {
   startDueWaitingRuns,
   startResumedWaitingRuns,
@@ -191,6 +194,12 @@ const LIBRARY_SIZED = 'automation/library-sized';
 const LIBRARY_SIZED_SCRIPT = scriptOfLength(150_000);
 // One character over the longest script a run takes.
 const TOO_LONG = 'automation/too-long';
+// Within the character limit, but a comment of control characters, each
+// encoded as six, takes it past what the tab's storage entry holds.
+const ENCODES_TOO_LONG = 'automation/encodes-too-long';
+const ENCODES_TOO_LONG_SCRIPT = `${SCRIPT}/*${'\u0001'.repeat(
+  Math.ceil(MAX_AUTOMATION_SCRIPT_ENCODED_CHARS / 6) + 1,
+)}*/\n`;
 // Caps small enough that one run's cost ceiling (505 credits at the test
 // prices) is below the minimum balance floor (1,000 credits).
 const SPENDING_CAPS = {
@@ -243,6 +252,7 @@ module(basename(import.meta.filename), function (hooks) {
       }),
       ...automationCard(BROKEN, { script: 'await realm.fs.writeText(\n' }),
       ...automationCard(LIBRARY_SIZED, { script: LIBRARY_SIZED_SCRIPT }),
+      ...automationCard(ENCODES_TOO_LONG, { script: ENCODES_TOO_LONG_SCRIPT }),
       ...automationCard(TOO_LONG, {
         script: scriptOfLength(MAX_AUTOMATION_SCRIPT_CHARS + 1),
       }),
@@ -1711,6 +1721,21 @@ module(basename(import.meta.filename), function (hooks) {
         `must be between 1 and ${MAX_AUTOMATION_SCRIPT_CHARS} characters`,
       ),
       'the run says how long a script may be',
+    );
+  });
+
+  test('a script too long once encoded for the tab is refused before it runs', async function (assert) {
+    assert.true(ENCODES_TOO_LONG_SCRIPT.length < MAX_AUTOMATION_SCRIPT_CHARS);
+    let run = await newRun(ENCODES_TOO_LONG);
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    await assertRefused(assert, run, result, calls, 'script-error');
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.true(
+      row?.errorMessage?.includes(
+        `more than the ${MAX_AUTOMATION_SCRIPT_ENCODED_CHARS} a run takes`,
+      ),
+      'the run says the encoded script is too long',
     );
   });
 

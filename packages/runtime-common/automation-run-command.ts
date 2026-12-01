@@ -59,12 +59,22 @@ export function isWebhookDeliverySlot(slot: string): boolean {
 // is set by what a prerender tab can take rather than by the interactive
 // surface's 100,000. The script rides the request to the prerender server
 // and one localStorage entry in the tab, JSON-encoded beside a webhook
-// delivery's body of up to `MAX_WEBHOOK_PAYLOAD_CHARS`. Chrome gives an
-// origin 5 Mi characters of localStorage, so the entry fits even when
-// encoding doubles every character of the script. QuickJS compiles a script
-// of this size in a few hundred milliseconds, and its compiled code doesn't
-// count against the 8 MiB the script's own values get.
+// delivery's body of up to `MAX_WEBHOOK_PAYLOAD_CHARS`
+// (`MAX_AUTOMATION_SCRIPT_ENCODED_CHARS` bounds the encoded script, so the
+// entry fits the 5 Mi characters Chrome gives an origin). QuickJS compiles a
+// script of this size in a few hundred milliseconds. The compiled code
+// counts against the runtime's 8 MiB memory limit: a script of this size
+// takes about half a MiB of it, and the rest is left for the script's own
+// values.
 export const MAX_AUTOMATION_SCRIPT_CHARS = 1_000_000;
+
+// The longest a script may be once JSON-encoded, as the tab's localStorage
+// entry holds it. Ordinary code grows by its escaped quotes, backslashes and
+// newlines, a few percent to a fifth; a control character grows sixfold
+// (`\u0001`). Twice the script limit, beside the largest webhook body, keeps
+// the entry under Chrome's 5 Mi characters for an origin's localStorage.
+export const MAX_AUTOMATION_SCRIPT_ENCODED_CHARS =
+  2 * MAX_AUTOMATION_SCRIPT_CHARS;
 
 // The largest webhook delivery body a run takes, in characters of its JSON.
 // The body rides the same way the script does, to the prerender server and
