@@ -23,6 +23,12 @@ const cardsGridNewCard: NewCardArgs = {
   realmURL: rri('http://test/'),
 };
 
+const systemCardNewCard: NewCardArgs = {
+  ref: { module: rri('@cardstack/base/system-card'), name: 'SystemCard' },
+  relativeTo: undefined,
+  realmURL: rri('http://test/'),
+};
+
 const unloadableTypeNewCard: NewCardArgs = {
   ref: { module: rri('http://test/missing.gts'), name: 'Missing' },
   relativeTo: undefined,
@@ -82,6 +88,23 @@ module('Integration | search/result-tile (create new)', function (hooks) {
     assert
       .dom('[data-test-item-button-create-new]')
       .hasAttribute('aria-label', 'Create new Cards Grid card in Experiments');
+  });
+
+  test('a display name that already ends in "Card" is not followed by another "card"', async function (assert) {
+    await render(
+      <template>
+        <SearchResultTile
+          @newCard={{systemCardNewCard}}
+          @newCardRealmName='Experiments'
+          @isSelected={{false}}
+          @onSelect={{noop}}
+        />
+      </template>,
+    );
+
+    assert
+      .dom('[data-test-item-button-create-new]')
+      .hasAttribute('aria-label', 'Create new System Card in Experiments');
   });
 
   test('a type that cannot be loaded falls back to "card", never its export name', async function (assert) {

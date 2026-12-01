@@ -102,6 +102,9 @@ interface Signature {
 // matching the prerendered tiles' default native rendering.
 const defaultResultsCardRef: ResolvedCodeRef = baseCardRef;
 
+// A display name that already ends in the word "card", in any case.
+const ENDS_WITH_CARD = /\bcard$/i;
+
 export default class SearchResultTile extends Component<Signature> {
   @service declare private loaderService: LoaderService;
 
@@ -153,12 +156,18 @@ export default class SearchResultTile extends Component<Signature> {
 
   // The "Create New" tile's accessible name: the action, the type and the
   // workspace. It starts with the visible label so voice control can reach the
-  // tile by saying "Create New". A type reads as "<Display name> card" ("Pet card");
-  // the base type, and a type still loading or that failed to load, reads as
-  // plain "card".
+  // tile by saying "Create New". A type reads as "<Display name> card" ("Pet
+  // card"), or as its display name alone when that already ends in "Card"
+  // ("System Card"). The base type, and a type still loading or that failed to
+  // load, reads as plain "card".
   private get createNewDescription(): string {
     let typeName = this.newCardTypeName.value;
-    let noun = typeName && typeName !== 'Card' ? `${typeName} card` : 'card';
+    let noun =
+      !typeName || typeName === 'Card'
+        ? 'card'
+        : ENDS_WITH_CARD.test(typeName)
+          ? typeName
+          : `${typeName} card`;
     let realmName = this.args.newCardRealmName;
     return realmName
       ? `Create new ${noun} in ${realmName}`
