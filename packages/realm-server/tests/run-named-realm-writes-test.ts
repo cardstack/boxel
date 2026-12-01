@@ -15,6 +15,8 @@ import {
   RUN_COMMIT_PATH,
   decideRunCommit,
   forgetDeletedRealmCommits,
+  pendingDecidedRunCommits,
+  recordRunRealmTried,
   stageRunOverlayFile,
 } from '@cardstack/runtime-common/run-overlay';
 import { dbAdapterQuerier } from '@cardstack/runtime-common/expression';
@@ -329,6 +331,65 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(capped.report.committedRealms, [
       { realm: roster.url, paths: [] },
     ]);
+  });
+
+  test('deleting a realm keeps what a run that hasn’t decided staged for it', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    await stage(own, token, 'synced.txt', 'synced');
+    assert.deepEqual(
+      await forgetDeletedRealmCommits(dbAdapterQuerier(dbAdapter), roster.url),
+      [],
+      'no decided commit named the realm',
+    );
+    assert.deepEqual(
+      await overlayRows(run.id),
+      [
+        { granted_realm: '', path: 'synced.txt' },
+        { granted_realm: roster.url, path: 'people.txt' },
+      ],
+      'the run keeps its files, so its commit check ends it with nothing saved',
+    );
+  });
+
+  test('a reconcile pass backs off a run whose realm just failed to land', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    await stage(own, token, 'synced.txt', 'synced');
+    await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+      roster.url,
+      own.url,
+    ]);
+    assert.ok(
+      await finishAutomationRun(dbAdapter, run.id, 1, {
+        state: 'error',
+        reason: 'commit-pending',
+      }),
+    );
+    let picked = async () =>
+      (
+        await pendingDecidedRunCommits(dbAdapter, {
+          backoffSeconds: 300,
+          limit: 10,
+        })
+      ).map(({ runId }) => runId);
+    assert.deepEqual(await picked(), [run.id]);
+    await recordRunRealmTried(dbAdapter, run.id, roster.url);
+    assert.deepEqual(
+      await picked(),
+      [],
+      'the run waits out its back-off, whichever realm failed',
+    );
+    assert.deepEqual(
+      (
+        await pendingDecidedRunCommits(dbAdapter, {
+          runId: run.id,
+          limit: 1,
+        })
+      ).map(({ realmURLs }) => realmURLs),
+      [[own.url, roster.url].sort()],
+      'an attempt scoped to the run still finds the commit',
+    );
   });
 
   test('a realm deleted after the decision drops out, so the rest of the commit lands', async function (assert) {

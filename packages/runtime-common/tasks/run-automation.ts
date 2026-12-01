@@ -69,6 +69,7 @@ import {
   RUN_COMMIT_PATH,
   decideRunCommit,
   pendingDecidedRunCommits,
+  recordRunRealmTried,
   runRealmCommitted,
   stagedRunOverlayRealms,
 } from '../run-overlay.ts';
@@ -1068,6 +1069,7 @@ async function applyDecidedRealms(
         answer.ok || (await runRealmCommitted(ctx.dbAdapter, runId, realm));
     }
     if (!landed) {
+      await recordRunRealmTried(ctx.dbAdapter, runId, realm);
       pending.push(realm);
     }
   }

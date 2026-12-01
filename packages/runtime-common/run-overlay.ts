@@ -523,6 +523,22 @@ export async function recordRunRealmCommitted(
   return { allLanded: !pending };
 }
 
+// Records that a decided realm's batch was tried and didn't land, whatever
+// refused it, so reconcile passes back off the run for a while.
+export async function recordRunRealmTried(
+  dbAdapter: DBAdapter,
+  runId: string,
+  realmURL: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    'UPDATE automation_run_realm_commits SET last_tried_at = now() WHERE run_id =',
+    param(runId),
+    'AND realm_url =',
+    param(realmURL),
+    'AND committed_at IS NULL',
+  ]);
+}
+
 // Lets go of a decided realm's batch that a request was writing and that
 // didn't land, so the next request writes it again.
 export async function releaseRunRealmApplying(
@@ -640,11 +656,18 @@ export async function pendingDecidedRunCommits(
           "AND (r.state = 'error' OR c.decided_at < now() - make_interval(secs =>",
           param(olderThanSeconds),
           '))',
-          'AND (c.last_tried_at IS NULL OR c.last_tried_at < now() - make_interval(secs =>',
+        ]),
+    'GROUP BY c.run_id',
+    // A run whose realms any pass tried and failed to land lately is left
+    // alone for a while, whichever realm failed.
+    ...(automationId || runId
+      ? []
+      : [
+          'HAVING bool_and(c.last_tried_at IS NULL OR c.last_tried_at < now() - make_interval(secs =>',
           param(backoffSeconds),
           '))',
         ]),
-    'GROUP BY c.run_id ORDER BY decided, c.run_id LIMIT',
+    'ORDER BY decided, c.run_id LIMIT',
     param(limit),
   ]);
   let commits: PendingRunCommit[] = [];
@@ -677,13 +700,21 @@ export async function forgetDeletedRealmCommits(
   let rows = await querier([
     'DELETE FROM automation_run_realm_commits WHERE realm_url =',
     param(realmURL),
-    'AND committed_at IS NULL RETURNING run_id',
+    'AND committed_at IS NULL AND decided_at IS NOT NULL RETURNING run_id',
   ]);
-  await querier([
-    'DELETE FROM run_overlay_files WHERE granted_realm =',
-    param(realmURL),
-  ]);
-  return rows.map((row) => String(row.run_id));
+  let runIds = rows.map((row) => String(row.run_id));
+  // Only the decided runs' files: a run that hasn't decided keeps what it
+  // staged for the realm, so its commit check, which finds the realm gone,
+  // ends it with nothing saved anywhere.
+  for (let runId of runIds) {
+    await querier([
+      'DELETE FROM run_overlay_files WHERE granted_realm =',
+      param(realmURL),
+      'AND run_id =',
+      param(runId),
+    ]);
+  }
+  return runIds;
 }
 
 // Whether the run has a decided commit whose realms haven't all landed, so

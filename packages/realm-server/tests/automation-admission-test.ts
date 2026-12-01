@@ -1005,6 +1005,52 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(pending.length, 2, 'the earlier commit still waits');
   });
 
+  test('an attempt that takes over a run whose commit was decided finishes the commit rather than abandoning it', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    assert.strictEqual(
+      (await startAutomationRunAttempt(dbAdapter, run.id, 1)).kind,
+      'run',
+    );
+    await stageRunOverlayFile(
+      dbAdapter,
+      { runId: run.id, attempt: 1, grantedRealm: ROSTER_URL },
+      'people.txt',
+      new TextEncoder().encode('Ada\n'),
+      10,
+    );
+    assert.strictEqual(
+      await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+        ROSTER_URL,
+        realmURL.href,
+      ]),
+      'decided',
+    );
+    // The first attempt stopped after the decision; a retry takes the run
+    // over. The roster realm isn't served here, so the commit can't land
+    // yet, and the run waits on it rather than ending as interrupted.
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls, reservationId: 2 });
+    assert.deepEqual(calls, [], 'the retry runs no script');
+    assert.strictEqual(
+      (result as { reason?: string }).reason,
+      'commit-pending',
+    );
+    let overlay = (await dbAdapter.execute(
+      `SELECT count(*)::int AS n FROM run_overlay_files WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { n: number }[];
+    assert.strictEqual(
+      overlay[0].n,
+      1,
+      'the run keeps the files still to land',
+    );
+  });
+
   test('a run that acts as the payer writes only the realms the payer agreed it may write, whatever the card gives', async function (assert) {
     await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
       [OWNER]: ['read', 'write'],
