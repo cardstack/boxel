@@ -9,13 +9,13 @@ import {
 import { getUserByMatrixUserId } from '@cardstack/billing/billing-queries';
 import {
   fetchRequestFromContext,
+  requestUser,
   sendResponseForBadRequest,
   sendResponseForNotFound,
   sendResponseForSystemError,
   sendResponseForUnprocessableEntity,
   setContextResponse,
 } from '../middleware/index.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { validateSubdomain } from '../lib/user-subdomain-validation.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
@@ -41,8 +41,8 @@ export default function handleClaimBoxelDomainRequest({
       if (!boxelSiteDomain) {
         throw new Error('domainsForPublishedRealms.boxelSite is required');
       }
-      const token = ctxt.state.token as RealmServerTokenClaim;
-      if (!token) {
+      const matrixUserId = requestUser(ctxt);
+      if (!matrixUserId) {
         await sendResponseForSystemError(
           ctxt,
           'token is required to claim domain',
@@ -50,7 +50,6 @@ export default function handleClaimBoxelDomainRequest({
         return;
       }
 
-      const { user: matrixUserId } = token;
       const user = await getUserByMatrixUserId(dbAdapter, matrixUserId);
       if (!user) {
         await sendResponseForNotFound(ctxt, 'user is not found');

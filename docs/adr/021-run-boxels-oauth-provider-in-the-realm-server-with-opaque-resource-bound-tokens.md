@@ -252,7 +252,9 @@ that changes a realm's permissions. Creating a realm, which writes only its
 creator's own permissions on a realm that didn't exist, doesn't change a
 realm's permissions. Nor does publishing one: it writes read for everyone
 only on the published copy, a separate read-only realm it creates, and the
-realm published from keeps the permissions it had. Each of these refusals MUST be tested on
+realm published from keeps the permissions it had. Nor does mounting a realm at
+a host URL: it writes no permission, and ADR 033 §1.6 admits a mount only of a
+realm whose home page is already public. Each of these refusals MUST be tested on
 the realm server, and each that names a realm route in the realm too.
 
 A route that spends the user's AI credits MUST be mapped only by a scope of its
