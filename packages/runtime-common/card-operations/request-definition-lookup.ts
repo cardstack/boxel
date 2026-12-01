@@ -49,10 +49,12 @@ export interface RequestDefinitionLookup extends OperationDefinitionLookup {
 //
 // And a request's reads `remember` the module's definitions row
 // (`DefinitionLookupOptions.remember`): a realm's policy judges every search a
-// visitor sends by the definitions of the queried type and its adoption chain,
-// and remembered, those rows are read once per definition generation instead
-// of once per request. The lookup context, and the realm permissions it reads,
-// is still built on every read.
+// visitor sends by the definitions of the queried type and its adoption chain.
+// A remembered row is shared by every request in this process that reads the
+// same row, for up to `REMEMBERED_ROW_MS` and while the definition generation
+// it was read under stands, so those rows are read about once per
+// generation instead of on every request. The lookup context, and the realm
+// permissions it reads, is still built on every read.
 export function requestDefinitionLookup(
   lookup: RequestPathLookup,
   opts: { deadlineMs?: number } = {},

@@ -108,8 +108,14 @@ const POPULATE_RACE_MAX_ATTEMPTS = 3;
 // leave a row stale. Only the row is remembered, never the permissions that
 // chose it.
 export const REMEMBERED_ROW_MS = 5_000;
-// A bound on the remembered rows; the map starts over once it holds this many.
-const MAX_REMEMBERED_ROWS = 2_000;
+// Bounds on the remembered rows, by count and by the length of their
+// serialized definitions. A row longer than the per-row bound is not
+// remembered; past either total, the oldest rows go first. The rows only
+// need to cover what was read in the last `REMEMBERED_ROW_MS`, so the bounds
+// are well under what a long-lived cache would want.
+export const MAX_REMEMBERED_ROWS = 2_000;
+export const MAX_REMEMBERED_CHARS = 16 * 1024 * 1024;
+export const MAX_REMEMBERED_ONE_ROW_CHARS = 1024 * 1024;
 // A module in a realm this server does not host can only be placed by asking
 // the realm that holds it, so `buildLookupContext` reaches the network — and
 // the cost of that request is set by the far end, not by anything local. An
@@ -214,6 +220,16 @@ function moduleGenerationKey(
   moduleURL: string,
 ): string {
   return `${resolvedRealmURL}|${moduleURL}`;
+}
+
+// The length of a value as JSON text: what a remembered row is bounded by.
+// A value that can't be serialized counts as too long to remember.
+function serializedLength(value: unknown): number {
+  try {
+    return JSON.stringify(value)?.length ?? 0;
+  } catch {
+    return Infinity;
+  }
 }
 
 function parseJsonValue<T>(value: T | string | null): T | null {
@@ -376,11 +392,13 @@ export interface PopulateCoordinator {
 // downgrade to background priority for its module sub-renders.
 export interface DefinitionLookupOptions {
   priority?: number;
-  // Serve the module's definitions row from memory where this lookup read it
-  // under the current definition generation within the last
-  // `REMEMBERED_ROW_MS` (`#rememberedRows`). The lookup context, which reads
-  // the module's realm permissions, is still built afresh every time, so the
-  // row remembered is the one those permissions select now.
+  // Serve the module's definitions row from memory where any `remember`
+  // lookup in this process read it under the current definition generation
+  // within the last `REMEMBERED_ROW_MS` (`#rememberedRows`). Rows are shared
+  // across requests and callers, keyed as the `modules` table keys them: by
+  // realm, module, cache scope and cache user. The lookup context, which
+  // reads the module's realm permissions, is still built afresh every time,
+  // so the row served is the one those permissions select now.
   remember?: boolean;
 }
 
@@ -582,13 +600,17 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // derived from that row must not outlive the delete.
   #definitionGeneration = 0;
   // Definitions rows a `remember` lookup read, keyed by the context that
-  // selected them and the module, with the definition generation they were
-  // read under and when. Only a lookup that asks reads from here; see
+  // selected them and the module, oldest first, with when each was read and
+  // the length of its serialized definitions. Every row was read under
+  // `#rememberedGeneration`; the rows are dropped once the definition
+  // generation moves. Only a lookup that asks reads from here; see
   // `DefinitionLookupOptions.remember`.
   #rememberedRows = new Map<
     string,
-    { generation: number; at: number; entry: DefinitionCacheEntry }
+    { at: number; chars: number; entry: DefinitionCacheEntry }
   >();
+  #rememberedChars = 0;
+  #rememberedGeneration = 0;
   // Remote-realm visibility probes. `#probeInFlight` shares one request among
   // concurrent probes of the same module and requesting user;
   // `#unreachableOrigins` maps an origin whose transport failed to the
@@ -1186,6 +1208,78 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     return entry;
   }
 
+  #rememberedRow(
+    key: string,
+    generation: number,
+    now: number,
+  ): DefinitionCacheEntry | undefined {
+    if (generation !== this.#rememberedGeneration) {
+      return undefined;
+    }
+    let row = this.#rememberedRows.get(key);
+    if (!row) {
+      return undefined;
+    }
+    if (now - row.at >= REMEMBERED_ROW_MS) {
+      this.#rememberedRows.delete(key);
+      this.#rememberedChars -= row.chars;
+      return undefined;
+    }
+    return row.entry;
+  }
+
+  #rememberRow(
+    key: string,
+    entry: DefinitionCacheEntry,
+    readUnder: number,
+    readAt: number,
+  ): void {
+    // An invalidation that landed while the row was being read may have
+    // deleted it: the row is good for this read and no other.
+    if (readUnder !== this.#definitionGeneration) {
+      return;
+    }
+    // A row recording an error, for the module or for one of its exports, is
+    // not remembered: the error may be transient, and its row expires on its
+    // own schedule (`ERROR_CACHE_TTL_MS`).
+    if (
+      entry.error ||
+      Object.values(entry.definitions).some((d) => d?.type !== 'definition')
+    ) {
+      return;
+    }
+    if (this.#rememberedGeneration !== readUnder) {
+      this.#rememberedRows.clear();
+      this.#rememberedChars = 0;
+      this.#rememberedGeneration = readUnder;
+    }
+    let previous = this.#rememberedRows.get(key);
+    // A row served from memory keeps the time it was read.
+    if (previous?.entry === entry) {
+      return;
+    }
+    if (previous) {
+      this.#rememberedRows.delete(key);
+      this.#rememberedChars -= previous.chars;
+    }
+    let chars = serializedLength(entry.definitions);
+    if (chars > MAX_REMEMBERED_ONE_ROW_CHARS) {
+      return;
+    }
+    this.#rememberedRows.set(key, { at: readAt, chars, entry });
+    this.#rememberedChars += chars;
+    for (let [oldest, row] of this.#rememberedRows) {
+      if (
+        this.#rememberedRows.size <= MAX_REMEMBERED_ROWS &&
+        this.#rememberedChars <= MAX_REMEMBERED_CHARS
+      ) {
+        break;
+      }
+      this.#rememberedRows.delete(oldest);
+      this.#rememberedChars -= row.chars;
+    }
+  }
+
   private async lookupDefinitionEntryWithContext(
     codeRef: ResolvedCodeRef,
     contextOpts?: LookupContext,
@@ -1230,14 +1324,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     let readUnder = this.#definitionGeneration;
     let readAt = Date.now();
     if (rememberKey) {
-      let row = this.#rememberedRows.get(rememberKey);
-      if (
-        row &&
-        row.generation === readUnder &&
-        readAt - row.at < REMEMBERED_ROW_MS
-      ) {
-        moduleEntry = row.entry;
-      }
+      moduleEntry = this.#rememberedRow(rememberKey, readUnder, readAt);
     }
     for (
       let attempt = 0;
@@ -1290,17 +1377,8 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       });
     }
 
-    if (rememberKey && this.#definitionGeneration === readUnder) {
-      if (this.#rememberedRows.size >= MAX_REMEMBERED_ROWS) {
-        this.#rememberedRows.clear();
-      }
-      if (this.#rememberedRows.get(rememberKey)?.entry !== moduleEntry) {
-        this.#rememberedRows.set(rememberKey, {
-          generation: readUnder,
-          at: readAt,
-          entry: moduleEntry,
-        });
-      }
+    if (rememberKey) {
+      this.#rememberRow(rememberKey, moduleEntry, readUnder, readAt);
     }
 
     let defOrError = this.definitionEntryFor(
