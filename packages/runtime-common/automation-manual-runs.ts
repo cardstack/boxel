@@ -384,10 +384,9 @@ export interface AutomationRunSummary {
   log: RunLogSummary;
   callApiCalls: RunCallApiCall[];
   resolveCalls: RunResolveCall[];
-  // The batches of AI requests the run submitted, oldest first, and, for a
-  // batch's follow-up run, the batch the run follows up.
+  // The batches of AI requests the run's passes sent, oldest first: each a
+  // wait inside the run (ADR 030 §1.2).
   batches: RunAIBatch[];
-  followUpOf: RunAIBatch | null;
   // As in `AutomationRunReport`.
   stagedFiles?: StagedRunFile[];
   stagedFilesReplacedBy?: string;
@@ -432,7 +431,7 @@ export async function readAutomationRunSummary(
       param(run.id),
       "AND source = 'platform' AND kind IN ('call-api', 'resolve', 'commit') ORDER BY seq",
     ]),
-    readRunAIBatches(dbAdapter, run),
+    readRunAIBatches(dbAdapter, run.id),
   ]);
   if (!milestones) {
     // The run's row was deleted between the reads.
@@ -485,8 +484,7 @@ export async function readAutomationRunSummary(
     log,
     callApiCalls,
     resolveCalls,
-    batches: batches.submitted,
-    followUpOf: batches.followUpOf,
+    batches,
   };
   if (run.dryRun && run.state === 'complete') {
     summary.stagedFiles = await listAutomationPreviewFiles(dbAdapter, run.id);

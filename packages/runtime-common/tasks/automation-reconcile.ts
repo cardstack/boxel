@@ -117,7 +117,7 @@ const automationReconcile: Task<
             break;
           case 'held':
             log.info(
-              `${tag}: batch follow-up run ${outcome.run.id} of automation ${outcome.run.automationId} had no live job while its automation is stopped; held it`,
+              `${tag}: run ${outcome.run.id} of automation ${outcome.run.automationId}, which waited on a batch, had no live job; it waits again`,
             );
             break;
           case 'failed':
