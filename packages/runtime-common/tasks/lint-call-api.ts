@@ -12,8 +12,9 @@ import type { CallApiClauses } from '../card-operations/call-api.ts';
 // handed, and runs it through the same lowering (`lowerCallApiRequest`), so
 // it reports exactly what indexing would, one problem per issue.
 //
-// Two rules share the reading. `call-api` is an error: each lowering issue,
-// and a `label` lowering refuses. A destination whose path doesn't end in `/`
+// Two rules share the reading. `call-api` is an error: each lowering issue
+// of a \`callApi\` declaration, and a \`label\` the decorator refuses on any
+// \`@operation\` declaration, which stops the module loading. A destination whose path doesn't end in `/`
 // is never one to report: lowering ends every destination at a `/`.
 // `call-api-advice` is a warning, for what lowering
 // accepts: a destination that isn't `https:`, which the realm server refuses
@@ -266,15 +267,14 @@ function makeRule(check: Check): Rule.RuleModule {
             return;
           }
           let declaration = value as Record<string, unknown>;
-          if (declaration.base !== 'callApi') {
-            return;
-          }
-
-          if (declaration.label === undefined) {
-            if (!errors) {
-              context.report({ node: node.key, messageId: 'missingLabel' });
-            }
-          } else if (errors && !isUnknown(declaration.label)) {
+          // The \`@operation\` decorator refuses a label it can't show on any
+          // base, which stops the module loading, so every declaration's label
+          // is checked.
+          if (
+            errors &&
+            declaration.label !== undefined &&
+            !isUnknown(declaration.label)
+          ) {
             let problem = operationLabelProblem(declaration.label);
             if (problem) {
               context.report({
@@ -283,6 +283,13 @@ function makeRule(check: Check): Rule.RuleModule {
                 data: { message: problem },
               });
             }
+          }
+          if (declaration.base !== 'callApi') {
+            return;
+          }
+
+          if (declaration.label === undefined && !errors) {
+            context.report({ node: node.key, messageId: 'missingLabel' });
           }
 
           if (

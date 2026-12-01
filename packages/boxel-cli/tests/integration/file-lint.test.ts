@@ -387,4 +387,56 @@ export class Vendor extends CardDef {
       expect(messages.some((m) => m.line === line)).toBe(false);
     }
   });
+
+  it('reports a label the decorator refuses on any operation, not only a callApi', async () => {
+    let longLabel = 'Read the forecast for every resort in the region, '
+      .repeat(2)
+      .trim();
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+import { operation } from '@cardstack/base/operations';
+
+export class Forecast extends CardDef {
+  @operation static refresh = {
+    base: 'transform',
+    label: '${longLabel}',
+    deterministic: true,
+  };
+
+  @operation static fetchForecast = {
+    base: 'callApi',
+    label: '${longLabel}',
+    url: 'https://api.example.com/v1/forecast',
+  };
+
+  @operation static tidy = {
+    base: 'transform',
+    label: 'Tidy the forecast',
+    deterministic: true,
+  };
+}
+`;
+    let result = await lintSource(source, 'forecast.gts');
+    expect(result.ok).toBe(true);
+    let invalidLabels = result
+      .messages!.filter(
+        (m) =>
+          m.ruleId === '@cardstack/boxel-operations/call-api' &&
+          m.message.startsWith('invalid-label:'),
+      )
+      .map((m) => m.line);
+    let lineOf = (name: string) =>
+      source.split('\n').indexOf(`  @operation static ${name} = {`) + 1;
+    // Each finding is on its \`label\` line, the one after the declaration's.
+    expect(invalidLabels.sort()).toEqual(
+      [lineOf('refresh') + 2, lineOf('fetchForecast') + 2].sort(),
+    );
+    // A missing label is advice only for a callApi, which \`tidy\` isn't.
+    expect(
+      result.messages!.some(
+        (m) =>
+          m.ruleId === '@cardstack/boxel-operations/call-api-advice' &&
+          m.line === lineOf('tidy'),
+      ),
+    ).toBe(false);
+  });
 });

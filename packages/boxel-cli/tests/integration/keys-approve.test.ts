@@ -742,7 +742,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
       yes: true,
     }).catch((e: Error) => e);
     expect((unshared as Error).message).toMatch(
-      /^unshared key is one of your keys, but the slot apiKey:snow of forecast takes a share .* unshared key has no share there: `boxel keys share "unshared key" --realm .* --as <label>` makes one, and approve then names that label$/,
+      /^unshared key is one of your keys, but the slot apiKey:snow of forecast takes a share .* unshared key has no share there: `boxel keys share 'unshared key' --realm .* --as <label>` makes one, and approve then names that label$/,
     );
   });
 

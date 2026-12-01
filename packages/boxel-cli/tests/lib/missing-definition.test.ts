@@ -50,10 +50,9 @@ describe('a value suggested as one word of a shell command', () => {
     expect(shellWord('@user/realm')).toBe('@user/realm');
   });
 
-  it('is double-quoted, with what a shell reads inside quotes escaped, otherwise', () => {
-    expect(shellWord('my key')).toBe('"my key"');
-    expect(shellWord('a "b" $c `d` \\e')).toBe(
-      '"a \\"b\\" \\$c \\`d\\` \\\\e"',
-    );
+  it('is single-quoted otherwise, so a shell reads every character literally', () => {
+    expect(shellWord('my key')).toBe("'my key'");
+    expect(shellWord('snow! "b" $c `d` \\e')).toBe(`'snow! "b" $c \`d\` \\e'`);
+    expect(shellWord("it's")).toBe(`'it'\\''s'`);
   });
 });
