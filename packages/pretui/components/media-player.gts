@@ -939,7 +939,7 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
         }
         .pretui-media[data-phase='error'] .pretui-media-statusText,
         .pretui-media[data-phase='error'] .pretui-media-statusGlyph {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           font-weight: 600;
         }
         .pretui-media-statusDur {

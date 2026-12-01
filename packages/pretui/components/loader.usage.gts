@@ -26,7 +26,7 @@ const LoaderUsage: TemplateOnlyComponent = <template>
       display: inline-flex;
     }
     .tint-danger {
-      color: var(--pretui-destructive-ink, var(--boxel-danger));
+      color: var(--destructive-ink);
       display: inline-flex;
     }
   </style>

@@ -622,7 +622,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
         }
         .pretui-picker-error {
           font-size: var(--text-ui-sm, 11px);
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-picker-tools {
           display: flex;

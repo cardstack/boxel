@@ -535,7 +535,7 @@ export class EditInPlace extends Component<EditInPlaceSignature> {
           min-height: 1.25em;
           font-size: var(--text-ui-sm, 11.5px);
           font-weight: 500;
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         @media (prefers-reduced-motion: reduce) {
           .pretui-eip-trigger {

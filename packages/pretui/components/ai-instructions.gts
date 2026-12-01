@@ -192,12 +192,12 @@ export class AiInstructions extends Component<AiInstructionsSignature> {
           <Input
             @value={{this.draft}}
             @onInput={{this.setDraft}}
-            @placeholder={{if
+            placeholder={{if
               @placeholder
               @placeholder
               'Add an instruction…'
             }}
-            @disabled={{if this.atLimit true}}
+            disabled={{if this.atLimit true}}
             @helperText={{this.limitHint}}
             class='pretui-instr-field'
             aria-label='New instruction'
@@ -327,7 +327,7 @@ export class AiInstructions extends Component<AiInstructionsSignature> {
         }
         .pretui-instr-remove:hover {
           background: var(--hover, var(--boxel-100));
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-instr-remove:focus-visible {
           opacity: 1;

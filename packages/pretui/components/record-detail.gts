@@ -503,7 +503,7 @@ class RecordField extends Component<RecordFieldSignature> {
           min-width: 0;
         }
         .pretui-rd-req {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           margin-inline-start: 2px;
           text-decoration: none;
         }

@@ -608,7 +608,7 @@ export class QrCode extends Component<QrCodeSignature> {
           padding: var(--space-3, 8px);
           text-align: center;
           font-size: var(--text-ui-sm, 11.5px);
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-qr-caption {
           display: flex;
@@ -641,7 +641,7 @@ export class QrCode extends Component<QrCodeSignature> {
         }
         .pretui-qr-warning {
           font-size: var(--text-ui-sm, 11.5px);
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-sr {
           position: absolute;
