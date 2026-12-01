@@ -2868,6 +2868,45 @@ module(basename(import.meta.filename), function () {
       await allRight(assert);
     });
 
+    test('two saves of one list whose patches commit in reverse order refresh the owner of an item only the earlier save changed', async function (assert) {
+      // Match 1 names players 2, 3 and 4. The earlier save changes player
+      // 2's line, and the later one keeps it and changes player 4's.
+      let before = (await row(stack, 'Match/1')).search_doc.lines as Doc[];
+      let scores = (changes: Record<string, number>) =>
+        before.map((item) => ({
+          ...item,
+          score: changes[item.player as string] ?? item.score,
+        }));
+      shut(stack);
+      let [earlier, later] = await withheld(stack, async () => {
+        await match(1, { lines: scores({ p2: 555 }) });
+        await match(1, { lines: scores({ p2: 555, p4: 666 }) });
+      });
+      // The later write's patch commits first and writes the whole list, so
+      // the row moves both lines although the later write itself changed
+      // only player 4's. The earlier write's patch then finds the later one
+      // on record and writes nothing.
+      let derivedFields = stack.realm.derivedFields;
+      await bounded(derivedFields.onWrite(later), 'the later write');
+      let superseded = await bounded(
+        derivedFields.onWrite(earlier),
+        'the earlier write',
+      );
+      assert.strictEqual(superseded.cards[0].row, 'superseded');
+      await settle(stack);
+      assert.true(
+        ran('scored').includes('Scorer/2'),
+        'the owner of the line the row moved is refreshed before any pass',
+      );
+      assert.deepEqual(
+        (await compare(stack, runner)).wrong,
+        [],
+        'every field that is not due is right, with no pass run',
+      );
+      await open(stack);
+      await allRight(assert);
+    });
+
     test('every key the card reaches is taken when the change is not one of items alone', function (assert) {
       let rule = (over: Record<string, unknown> = {}) =>
         ({

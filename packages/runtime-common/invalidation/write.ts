@@ -2229,7 +2229,7 @@ export class DerivedFields {
         // patch could not write. The rules that read none of those are
         // matched now. The ones that read one wait for the card's pass, and
         // are the only ones matched when it lands.
-        facts.push({
+        let fact: ChangeFact = {
           ...entry,
           kind: old ? 'update' : 'create',
           new: created
@@ -2239,7 +2239,41 @@ export class DerivedFields {
                 built[n].values?.searchRemoved ?? [],
               ),
           ...(unwritten.length > 0 ? { unwritten } : {}),
-        });
+        };
+        facts.push(fact);
+        // The same change as the row saw it, when the row did not hold the
+        // document this write replaced. That happens when the write before
+        // it to the card has no patch on record: its patch was superseded by
+        // this one, or is still waiting for the commit lock and will be. The
+        // row then moves from what that earlier write's predecessor left to
+        // what this write stored, and a refresh read the row, not the file.
+        // Matched against the replaced document alone, a value both writes
+        // changed reads as unmoved, so an owner that read it before the
+        // earlier write is not made due and keeps a value the index no
+        // longer gives, until the next write that moves the value again.
+        // The replaced document is still matched too: a pass that landed
+        // first leaves the row already holding this write's values, and the
+        // write is then the only one that reports the change. Only the fields
+        // this write's patch wrote are taken from the row: the others did not
+        // move, and the row holds some, like stored derived values, that a
+        // document never does.
+        let rowMoved =
+          held && !created
+            ? card.changedPaths.filter(
+                (key) =>
+                  key in held &&
+                  !isEqual(held[key] ?? null, before[key] ?? null),
+              )
+            : [];
+        if (held && rowMoved.length > 0) {
+          facts.push({
+            ...fact,
+            old: {
+              ...fact.old,
+              ...Object.fromEntries(rowMoved.map((key) => [key, held[key]])),
+            },
+          });
+        }
         if (unwritten.length > 0) {
           parked.push({
             ...entry,
