@@ -227,9 +227,8 @@ async function post(stack: Stack, id: string, amount: number): Promise<void> {
   await settle(stack);
 }
 
-module(
-  `${basename(import.meta.filename)} levels that wait for a read`,
-  function (hooks) {
+module(basename(import.meta.filename), function () {
+  module('levels that wait for a read', function (hooks) {
     let stack = setupStack(hooks, 'http://127.0.0.1:4461/books/', true, {
       ...world('http://127.0.0.1:4461/books/'),
       transforms,
@@ -700,5 +699,5 @@ module(
         'a remove of a card that is not there is refused',
       );
     });
-  },
-);
+  });
+});

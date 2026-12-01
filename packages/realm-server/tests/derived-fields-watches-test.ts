@@ -91,9 +91,8 @@ async function ledgerUrls(stack: Stack, generation: number) {
   return found?.urls;
 }
 
-module(
-  `${basename(import.meta.filename)} with derived fields on`,
-  function (hooks) {
+module(basename(import.meta.filename), function () {
+  module('with derived fields on', function (hooks) {
     let stack = setupStack(hooks, 'http://127.0.0.1:4462/watches/', true);
 
     test('a filled value is kept and is in the owner index row, in a commit that names no visited card', async function (assert) {
@@ -365,12 +364,9 @@ module(
         'a card with nothing kept for it has no filled value',
       );
     });
-  },
-);
+  });
 
-module(
-  `${basename(import.meta.filename)} with derived fields off`,
-  function (hooks) {
+  module('with derived fields off', function (hooks) {
     let stack = setupStack(hooks, 'http://127.0.0.1:4462/watches-off/', false);
 
     test('a pass merges nothing into the rows of a realm that has filled nothing', async function (assert) {
@@ -408,5 +404,5 @@ module(
       assert.strictEqual(indexed.search_doc.total, 7);
       assert.strictEqual(indexed.pristine_doc.attributes.total, 7);
     });
-  },
-);
+  });
+});

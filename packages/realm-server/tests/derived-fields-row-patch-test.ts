@@ -54,9 +54,8 @@ const median = (values: number[]) => {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 };
 
-module(
-  `${basename(import.meta.filename)} with derived fields on`,
-  function (hooks) {
+module(basename(import.meta.filename), function () {
+  module('with derived fields on', function (hooks) {
     let stack = setupStack(hooks, 'http://127.0.0.1:4461/row-patch/', true);
 
     test('a written field is in the index row before the index pass runs, and the pass leaves it as the patch wrote it', async function (assert) {
@@ -782,259 +781,261 @@ module(
       await open(stack);
       assert.strictEqual((await row(stack, 'Thing/new')).search_doc.count, 99);
     });
-  },
-);
-
-// Hand-built definitions of card and compound types in one module.
-const string = () => field('@cardstack/base/string');
-const number = () => field('@cardstack/base/number');
-const boolean = () => field('@cardstack/base/boolean');
-function typesIn(cards: string) {
-  let of = (
-    name: string,
-    type: FieldDefinition['type'],
-    over: Partial<FieldDefinition> = {},
-  ): FieldDefinition => ({
-    type,
-    isPrimitive: false,
-    isComputed: false,
-    fieldOrCard: { module: rri(cards), name },
-    ...over,
   });
-  let define = (
-    name: string,
-    kind: Definition['type'],
-    fields: Record<string, FieldDefinition>,
-  ): Definition => {
-    let names = Object.keys(fields);
-    return {
-      type: kind,
-      codeRef: { module: rri(cards), name },
-      displayName: name,
-      fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
-      fieldDefs: Object.fromEntries(names.map((n, i) => [`f${i}`, fields[n]])),
-    };
-  };
-  return { of, define };
-}
 
-// The card type the recorded rows were made with: see
-// `helpers/derived-fields-pass-forms.ts`.
-function shapes(cards: string): Record<string, Definition> {
-  let { of, define } = typesIn(cards);
-  let many = (kind: () => FieldDefinition) =>
-    ({ ...kind(), type: 'containsMany' }) as FieldDefinition;
-  return {
-    Leaf: define('Leaf', 'field-def', {
-      s: string(),
-      n: number(),
-      b: boolean(),
-    }),
-    Outer: define('Outer', 'field-def', {
-      label: string(),
-      inner: of('Leaf', 'contains'),
-      inners: of('Leaf', 'containsMany'),
-      tags: many(string),
-    }),
-    Shape: define('Shape', 'card-def', {
-      name: string(),
-      one: of('Leaf', 'contains'),
-      many: of('Leaf', 'containsMany'),
-      nested: of('Outer', 'contains'),
-      nestedMany: of('Outer', 'containsMany'),
-      strings: many(string),
-      numbers: many(number),
-      flags: many(boolean),
-    }),
-  };
-}
-
-module(`${basename(import.meta.filename)} forms`, function () {
-  const cards = 'http://derived-fields-row-patch-forms/cards';
-  const cardURL = 'http://derived-fields-row-patch-forms/Shape/1';
-  let patchOf = async (
-    byName: Record<string, Definition>,
-    type: string,
-    attributes: Record<string, unknown>,
-    typed: string[] = [],
-  ) =>
-    storedValues(
-      byName[type],
-      { attributes, typed },
-      { attributes: Object.keys(attributes).sort(), relationships: [] },
-      cardURL,
-      await compoundDefinitions(byName[type], async (ref) => byName[ref.name]),
-    );
-
-  for (let [name, recorded] of Object.entries(recordedRows)) {
-    test(`the patch writes what a real index pass wrote, field by field: ${name}`, async function (assert) {
-      let patch = await patchOf(shapes(cards), 'Shape', recorded.document);
-      assert.deepEqual(patch.leftOut, [], 'every field is patched');
-      for (let fieldName of Object.keys(recorded.document)) {
-        assert.deepEqual(
-          patch.searchDoc[fieldName],
-          recorded.searchDoc[fieldName],
-          `${fieldName} in the search doc`,
-        );
-        assert.deepEqual(
-          patch.attributes[fieldName],
-          recorded.attributes[fieldName],
-          `${fieldName} in the card resource`,
-        );
-      }
+  // Hand-built definitions of card and compound types in one module.
+  const string = () => field('@cardstack/base/string');
+  const number = () => field('@cardstack/base/number');
+  const boolean = () => field('@cardstack/base/boolean');
+  function typesIn(cards: string) {
+    let of = (
+      name: string,
+      type: FieldDefinition['type'],
+      over: Partial<FieldDefinition> = {},
+    ): FieldDefinition => ({
+      type,
+      isPrimitive: false,
+      isComputed: false,
+      fieldOrCard: { module: rri(cards), name },
+      ...over,
     });
+    let define = (
+      name: string,
+      kind: Definition['type'],
+      fields: Record<string, FieldDefinition>,
+    ): Definition => {
+      let names = Object.keys(fields);
+      return {
+        type: kind,
+        codeRef: { module: rri(cards), name },
+        displayName: name,
+        fields: Object.fromEntries(names.map((n, i) => [n, `f${i}`])),
+        fieldDefs: Object.fromEntries(
+          names.map((n, i) => [`f${i}`, fields[n]]),
+        ),
+      };
+    };
+    return { of, define };
   }
 
-  test('a shape with no form here is left to the pass, and named', async function (assert) {
+  // The card type the recorded rows were made with: see
+  // `helpers/derived-fields-pass-forms.ts`.
+  function shapes(cards: string): Record<string, Definition> {
     let { of, define } = typesIn(cards);
-    let byName: Record<string, Definition> = {
-      ...shapes(cards),
-      Dated: define('Dated', 'field-def', {
+    let many = (kind: () => FieldDefinition) =>
+      ({ ...kind(), type: 'containsMany' }) as FieldDefinition;
+    return {
+      Leaf: define('Leaf', 'field-def', {
         s: string(),
-        on: field('@cardstack/base/date'),
-      }),
-      Summed: define('Summed', 'field-def', {
         n: number(),
-        twice: { ...number(), isComputed: true },
+        b: boolean(),
       }),
-      Linked: define('Linked', 'field-def', {
-        s: string(),
-        to: of('Shape', 'linksTo'),
-      }),
-      Holder: define('Holder', 'card-def', {
-        dated: of('Dated', 'contains'),
-        summed: of('Summed', 'containsMany'),
-        linked: of('Linked', 'contains'),
-        unknown: of('Nowhere', 'contains'),
-        deep: of('Deeper', 'contains'),
-        leaves: of('Leaf', 'containsMany'),
-        leaf: of('Leaf', 'contains'),
-        dates: { ...field('@cardstack/base/date'), type: 'containsMany' },
-        strings: { ...string(), type: 'containsMany' },
-      }),
-      Deeper: define('Deeper', 'field-def', {
+      Outer: define('Outer', 'field-def', {
         label: string(),
-        dated: of('Dated', 'containsMany'),
+        inner: of('Leaf', 'contains'),
+        inners: of('Leaf', 'containsMany'),
+        tags: many(string),
+      }),
+      Shape: define('Shape', 'card-def', {
+        name: string(),
+        one: of('Leaf', 'contains'),
+        many: of('Leaf', 'containsMany'),
+        nested: of('Outer', 'contains'),
+        nestedMany: of('Outer', 'containsMany'),
+        strings: many(string),
+        numbers: many(number),
+        flags: many(boolean),
       }),
     };
-    let reasons = async (
+  }
+
+  module('forms', function () {
+    const cards = 'http://derived-fields-row-patch-forms/cards';
+    const cardURL = 'http://derived-fields-row-patch-forms/Shape/1';
+    let patchOf = async (
+      byName: Record<string, Definition>,
+      type: string,
       attributes: Record<string, unknown>,
       typed: string[] = [],
-    ) => {
-      let patch = await patchOf(byName, 'Holder', attributes, typed);
-      assert.deepEqual(patch.patched, [], 'nothing is patched');
-      assert.deepEqual(patch.searchDoc, {});
-      assert.deepEqual(patch.attributes, {});
-      return Object.fromEntries(
-        patch.leftOut.map((left) => [left.field, left.reason]),
+    ) =>
+      storedValues(
+        byName[type],
+        { attributes, typed },
+        { attributes: Object.keys(attributes).sort(), relationships: [] },
+        cardURL,
+        await compoundDefinitions(
+          byName[type],
+          async (ref) => byName[ref.name],
+        ),
       );
-    };
-    assert.deepEqual(
-      await reasons({
-        dated: { s: 'a', on: '2027-01-01' },
-        summed: [{ n: 1, twice: 2 }],
-        linked: { s: 'a' },
-        unknown: { s: 'a' },
-        deep: { label: 'a', dated: [] },
-        dates: ['2027-01-01'],
-      }),
-      {
-        dated: 'dated.on is not a stored string, number or boolean',
-        summed: 'summed.twice is not a stored value',
-        linked: 'linked.to is not a stored value',
-        unknown: 'the type of unknown is not known',
-        deep: 'deep.dated.on is not a stored string, number or boolean',
-        dates: 'not a stored string, number or boolean',
-      },
-      'a leaf of another type, a computed, a link and a type not found',
-    );
-    assert.deepEqual(
-      await reasons({
-        leaves: [{ s: 'a' }, null],
-        leaf: { s: 1 },
-        strings: ['a', 2],
-      }),
-      {
-        leaves: 'leaves.1 is empty',
-        leaf: 'leaf.s is not a string',
-        strings: 'strings.1 is not a string',
-      },
-      'a value the declared type does not hold',
-    );
-    assert.deepEqual(await reasons({ leaves: 'a', leaf: [] }), {
-      leaves: 'leaves is not a list',
-      leaf: 'leaf is not a compound value',
-    });
-    assert.deepEqual(
-      await reasons({ leaves: [{ s: 'a' }], leaf: { s: 'a' } }, [
-        'leaves.0',
-        'leaf',
-      ]),
-      {
-        leaves: 'the document names a type of its own for it',
-        leaf: 'the document names a type of its own for it',
-      },
-      'a field the document gives a subtype',
-    );
-  });
-});
 
-// A game holds its box score as a list of compounds, and a player's season
-// counts the games whose list names the player.
-function boxScores(realmURL: string): World {
-  let cards = `${realmURL}cards`;
-  let { of, define } = typesIn(cards);
-  let card = (name: string, attributes: Record<string, unknown>) => ({
-    data: {
-      type: 'card' as const,
-      attributes,
-      meta: { adoptsFrom: { module: rri('../cards'), name } },
-    },
-  });
-  let line = (player: string, ab: number) => ({ player, team: 'ASH', ab });
-  return {
-    byName: {
-      BoxLine: define('BoxLine', 'field-def', {
-        player: string(),
-        team: string(),
-        ab: number(),
-      }),
-      Game: define('Game', 'card-def', {
-        season: string(),
-        lines: of('BoxLine', 'containsMany'),
-      }),
-      PlayerSeason: withDerived(
-        define('PlayerSeason', 'card-def', {
-          playerId: string(),
-          games: number(),
+    for (let [name, recorded] of Object.entries(recordedRows)) {
+      test(`the patch writes what a real index pass wrote, field by field: ${name}`, async function (assert) {
+        let patch = await patchOf(shapes(cards), 'Shape', recorded.document);
+        assert.deepEqual(patch.leftOut, [], 'every field is patched');
+        for (let fieldName of Object.keys(recorded.document)) {
+          assert.deepEqual(
+            patch.searchDoc[fieldName],
+            recorded.searchDoc[fieldName],
+            `${fieldName} in the search doc`,
+          );
+          assert.deepEqual(
+            patch.attributes[fieldName],
+            recorded.attributes[fieldName],
+            `${fieldName} in the card resource`,
+          );
+        }
+      });
+    }
+
+    test('a shape with no form here is left to the pass, and named', async function (assert) {
+      let { of, define } = typesIn(cards);
+      let byName: Record<string, Definition> = {
+        ...shapes(cards),
+        Dated: define('Dated', 'field-def', {
+          s: string(),
+          on: field('@cardstack/base/date'),
+        }),
+        Summed: define('Summed', 'field-def', {
+          n: number(),
+          twice: { ...number(), isComputed: true },
+        }),
+        Linked: define('Linked', 'field-def', {
+          s: string(),
+          to: of('Shape', 'linksTo'),
+        }),
+        Holder: define('Holder', 'card-def', {
+          dated: of('Dated', 'contains'),
+          summed: of('Summed', 'containsMany'),
+          linked: of('Linked', 'contains'),
+          unknown: of('Nowhere', 'contains'),
+          deep: of('Deeper', 'contains'),
+          leaves: of('Leaf', 'containsMany'),
+          leaf: of('Leaf', 'contains'),
+          dates: { ...field('@cardstack/base/date'), type: 'containsMany' },
+          strings: { ...string(), type: 'containsMany' },
+        }),
+        Deeper: define('Deeper', 'field-def', {
+          label: string(),
+          dated: of('Dated', 'containsMany'),
+        }),
+      };
+      let reasons = async (
+        attributes: Record<string, unknown>,
+        typed: string[] = [],
+      ) => {
+        let patch = await patchOf(byName, 'Holder', attributes, typed);
+        assert.deepEqual(patch.patched, [], 'nothing is patched');
+        assert.deepEqual(patch.searchDoc, {});
+        assert.deepEqual(patch.attributes, {});
+        return Object.fromEntries(
+          patch.leftOut.map((left) => [left.field, left.reason]),
+        );
+      };
+      assert.deepEqual(
+        await reasons({
+          dated: { s: 'a', on: '2027-01-01' },
+          summed: [{ n: 1, twice: 2 }],
+          linked: { s: 'a' },
+          unknown: { s: 'a' },
+          deep: { label: 'a', dated: [] },
+          dates: ['2027-01-01'],
         }),
         {
-          games: {
-            query: {
-              type: 'Game',
-              filter: { eq: { 'lines.player': '$this.playerId' } },
-            },
-            lag: 0,
-          },
+          dated: 'dated.on is not a stored string, number or boolean',
+          summed: 'summed.twice is not a stored value',
+          linked: 'linked.to is not a stored value',
+          unknown: 'the type of unknown is not known',
+          deep: 'deep.dated.on is not a stored string, number or boolean',
+          dates: 'not a stored string, number or boolean',
         },
-      ),
-    },
-    fileSystem: {
-      'Game/1.json': card('Game', {
-        season: '2031',
-        lines: [line('p1', 3), line('p2', 4)],
-      }),
-      'Game/2.json': card('Game', { season: '2031', lines: [line('p1', 2)] }),
-      'PlayerSeason/p1.json': card('PlayerSeason', { playerId: 'p1' }),
-      'PlayerSeason/p2.json': card('PlayerSeason', { playerId: 'p2' }),
-      'PlayerSeason/p3.json': card('PlayerSeason', { playerId: 'p3' }),
-    },
-  };
-}
+        'a leaf of another type, a computed, a link and a type not found',
+      );
+      assert.deepEqual(
+        await reasons({
+          leaves: [{ s: 'a' }, null],
+          leaf: { s: 1 },
+          strings: ['a', 2],
+        }),
+        {
+          leaves: 'leaves.1 is empty',
+          leaf: 'leaf.s is not a string',
+          strings: 'strings.1 is not a string',
+        },
+        'a value the declared type does not hold',
+      );
+      assert.deepEqual(await reasons({ leaves: 'a', leaf: [] }), {
+        leaves: 'leaves is not a list',
+        leaf: 'leaf is not a compound value',
+      });
+      assert.deepEqual(
+        await reasons({ leaves: [{ s: 'a' }], leaf: { s: 'a' } }, [
+          'leaves.0',
+          'leaf',
+        ]),
+        {
+          leaves: 'the document names a type of its own for it',
+          leaf: 'the document names a type of its own for it',
+        },
+        'a field the document gives a subtype',
+      );
+    });
+  });
 
-module(
-  `${basename(import.meta.filename)} of a list of compounds`,
-  function (hooks) {
+  // A game holds its box score as a list of compounds, and a player's season
+  // counts the games whose list names the player.
+  function boxScores(realmURL: string): World {
+    let cards = `${realmURL}cards`;
+    let { of, define } = typesIn(cards);
+    let card = (name: string, attributes: Record<string, unknown>) => ({
+      data: {
+        type: 'card' as const,
+        attributes,
+        meta: { adoptsFrom: { module: rri('../cards'), name } },
+      },
+    });
+    let line = (player: string, ab: number) => ({ player, team: 'ASH', ab });
+    return {
+      byName: {
+        BoxLine: define('BoxLine', 'field-def', {
+          player: string(),
+          team: string(),
+          ab: number(),
+        }),
+        Game: define('Game', 'card-def', {
+          season: string(),
+          lines: of('BoxLine', 'containsMany'),
+        }),
+        PlayerSeason: withDerived(
+          define('PlayerSeason', 'card-def', {
+            playerId: string(),
+            games: number(),
+          }),
+          {
+            games: {
+              query: {
+                type: 'Game',
+                filter: { eq: { 'lines.player': '$this.playerId' } },
+              },
+              lag: 0,
+            },
+          },
+        ),
+      },
+      fileSystem: {
+        'Game/1.json': card('Game', {
+          season: '2031',
+          lines: [line('p1', 3), line('p2', 4)],
+        }),
+        'Game/2.json': card('Game', { season: '2031', lines: [line('p1', 2)] }),
+        'PlayerSeason/p1.json': card('PlayerSeason', { playerId: 'p1' }),
+        'PlayerSeason/p2.json': card('PlayerSeason', { playerId: 'p2' }),
+        'PlayerSeason/p3.json': card('PlayerSeason', { playerId: 'p3' }),
+      },
+    };
+  }
+
+  module('of a list of compounds', function (hooks) {
     const realmURL = 'http://127.0.0.1:4461/row-patch-compounds/';
     let stack = setupStack(hooks, realmURL, true, boxScores(realmURL));
     let games = async (player: string) =>
@@ -1105,62 +1106,59 @@ module(
       );
       await open(stack);
     });
-  },
-);
-
-module(`${basename(import.meta.filename)} read gate`, function () {
-  test('a field left to the pass that is empty or missing in both documents leaves the row right, and one that held something does not', function (assert) {
-    let emptyInfo = {
-      attributes: { title: 'Played', cardInfo: { name: null, notes: null } },
-      relationships: { 'cardInfo.theme': { links: { self: null } } },
-    };
-    let left = [{ field: 'cardInfo', reason: 'a markdown leaf' }];
-    assert.true(
-      rowIsRight({
-        row: 'patched',
-        leftOut: left,
-        before: {},
-        after: emptyInfo,
-      }),
-      'sent empty where the file had nothing',
-    );
-    assert.true(
-      rowIsRight({
-        row: 'patched',
-        leftOut: left,
-        before: emptyInfo,
-        after: { attributes: { title: 'Reset' } },
-      }),
-      'left out of a document that replaced one where it was empty',
-    );
-    assert.false(
-      rowIsRight({
-        row: 'patched',
-        leftOut: left,
-        before: { attributes: { cardInfo: { notes: 'Kept by hand' } } },
-        after: { attributes: { title: 'Reset' } },
-      }),
-      'taken away where it held something',
-    );
-    assert.false(
-      rowIsRight({
-        row: 'patched',
-        leftOut: [{ field: 'label', reason: 'an empty number' }],
-        before: {},
-        after: emptyInfo,
-      }),
-      'a computed field neither document names',
-    );
-    assert.false(
-      rowIsRight({ row: 'patched', leftOut: left }),
-      'without the documents every left-out field counts',
-    );
   });
-});
 
-module(
-  `${basename(import.meta.filename)} with derived fields off`,
-  function (hooks) {
+  module('read gate', function () {
+    test('a field left to the pass that is empty or missing in both documents leaves the row right, and one that held something does not', function (assert) {
+      let emptyInfo = {
+        attributes: { title: 'Played', cardInfo: { name: null, notes: null } },
+        relationships: { 'cardInfo.theme': { links: { self: null } } },
+      };
+      let left = [{ field: 'cardInfo', reason: 'a markdown leaf' }];
+      assert.true(
+        rowIsRight({
+          row: 'patched',
+          leftOut: left,
+          before: {},
+          after: emptyInfo,
+        }),
+        'sent empty where the file had nothing',
+      );
+      assert.true(
+        rowIsRight({
+          row: 'patched',
+          leftOut: left,
+          before: emptyInfo,
+          after: { attributes: { title: 'Reset' } },
+        }),
+        'left out of a document that replaced one where it was empty',
+      );
+      assert.false(
+        rowIsRight({
+          row: 'patched',
+          leftOut: left,
+          before: { attributes: { cardInfo: { notes: 'Kept by hand' } } },
+          after: { attributes: { title: 'Reset' } },
+        }),
+        'taken away where it held something',
+      );
+      assert.false(
+        rowIsRight({
+          row: 'patched',
+          leftOut: [{ field: 'label', reason: 'an empty number' }],
+          before: {},
+          after: emptyInfo,
+        }),
+        'a computed field neither document names',
+      );
+      assert.false(
+        rowIsRight({ row: 'patched', leftOut: left }),
+        'without the documents every left-out field counts',
+      );
+    });
+  });
+
+  module('with derived fields off', function (hooks) {
     let stack = setupStack(
       hooks,
       'http://127.0.0.1:4461/row-patch-off/',
@@ -1196,284 +1194,300 @@ module(
         'Unpatched',
       );
     });
-  },
-);
+  });
 
-// `_atomic?update=merge`: an update names the fields it changes and keeps the
-// rest of the stored card, as a PATCH does. Without the parameter an update
-// replaces the card's document. The same with derived fields on and off; with it on,
-// the row patch takes a merged update as it takes a PATCH.
-async function batch(
-  stack: Stack,
-  realmURL: string,
-  operations: unknown[],
-  merge: boolean,
-): Promise<{ status: number; body: any }> {
-  let response = await bounded(
-    stack.realm.handle(
-      new Request(`${realmURL}_atomic${merge ? '?update=merge' : ''}`, {
-        method: 'POST',
-        headers: {
-          Accept: SupportedMimeType.JSONAPI,
-          'Content-Type': SupportedMimeType.JSONAPI,
-        },
-        body: JSON.stringify({ 'atomic:operations': operations }),
-      }),
-    ),
-    'the batch to answer',
-  );
-  let text = await response!.text();
-  return { status: response!.status, body: text ? JSON.parse(text) : null };
-}
+  // `_atomic?update=merge`: an update names the fields it changes and keeps the
+  // rest of the stored card, as a PATCH does. Without the parameter an update
+  // replaces the card's document. The same with derived fields on and off; with it on,
+  // the row patch takes a merged update as it takes a PATCH.
+  async function batch(
+    stack: Stack,
+    realmURL: string,
+    operations: unknown[],
+    merge: boolean,
+  ): Promise<{ status: number; body: any }> {
+    let response = await bounded(
+      stack.realm.handle(
+        new Request(`${realmURL}_atomic${merge ? '?update=merge' : ''}`, {
+          method: 'POST',
+          headers: {
+            Accept: SupportedMimeType.JSONAPI,
+            'Content-Type': SupportedMimeType.JSONAPI,
+          },
+          body: JSON.stringify({ 'atomic:operations': operations }),
+        }),
+      ),
+      'the batch to answer',
+    );
+    let text = await response!.text();
+    return { status: response!.status, body: text ? JSON.parse(text) : null };
+  }
 
-const adoptsThing = { adoptsFrom: { module: rri('../cards'), name: 'Thing' } };
+  const adoptsThing = {
+    adoptsFrom: { module: rri('../cards'), name: 'Thing' },
+  };
 
-for (let on of [true, false]) {
-  module(
-    `${basename(import.meta.filename)} a batch that merges, with derived fields ${on ? 'on' : 'off'}`,
-    function (hooks) {
-      let realmURL = `http://127.0.0.1:4461/merge-${on ? 'on' : 'off'}/`;
-      let stack = setupStack(hooks, realmURL, on);
-      let file = (id: string) => {
-        let path = join(stack.realm.dir!, `${id}.json`);
-        return existsSync(path)
-          ? JSON.parse(readFileSync(path, 'utf8')).data
-          : undefined;
-      };
-      let update = (id: string, resource: Record<string, unknown>) => ({
-        op: 'update',
-        href: `${id}.json`,
-        data: { type: 'card', ...resource, meta: adoptsThing },
-      });
-
-      test('an update that asks to merge replaces the fields it names and keeps the rest, and one that does not replaces the document', async function (assert) {
-        let merged = await batch(
-          stack,
-          realmURL,
-          [update('Thing/1', { attributes: { title: 'Merged' } })],
-          true,
-        );
-        assert.strictEqual(merged.status, 201);
-        let one = file('Thing/1');
-        assert.deepEqual(
-          [one.attributes.title, one.attributes.count, one.attributes.done],
-          ['Merged', 1, false],
-          'the named attribute is replaced and the others kept',
-        );
-        assert.strictEqual(one.attributes.due, '2026-01-01');
-        assert.strictEqual(
-          one.relationships?.owner?.links?.self,
-          '../Person/1',
-          'a relationship the update does not name is kept',
-        );
-
-        let relinked = await batch(
-          stack,
-          realmURL,
-          [
-            update('Thing/1', {
-              relationships: { owner: { links: { self: '../Person/2' } } },
-            }),
-          ],
-          true,
-        );
-        assert.strictEqual(relinked.status, 201);
-        one = file('Thing/1');
-        assert.strictEqual(
-          one.relationships.owner.links.self,
-          '../Person/2',
-          'a named relationship is replaced',
-        );
-        assert.deepEqual(
-          [one.attributes.title, one.attributes.count],
-          ['Merged', 1],
-          'and the attributes are kept',
-        );
-
-        let replaced = await batch(
-          stack,
-          realmURL,
-          [update('Thing/2', { attributes: { title: 'Replaced' } })],
-          false,
-        );
-        assert.strictEqual(replaced.status, 201);
-        let two = file('Thing/2');
-        assert.strictEqual(two.attributes.title, 'Replaced');
-        assert.notStrictEqual(
-          two.attributes.count,
-          2,
-          'without the merge the fields left out are not kept',
-        );
-        assert.notOk(
-          two.relationships?.owner?.links?.self,
-          'nor is the relationship left out',
-        );
-
-        await open(stack);
-        let indexed = await row(stack, 'Thing/1');
-        assert.deepEqual(
-          [indexed.search_doc.title, indexed.search_doc.count],
-          ['Merged', 1],
-        );
-        assert.strictEqual(indexed.search_doc.owner?.id, `${realmURL}Person/2`);
-        assert.notStrictEqual(
-          (await row(stack, 'Thing/2')).search_doc.count,
-          2,
-        );
-        if (!on) {
-          assert.strictEqual(stack.patchCalls.length, 0, 'no patch is made');
-        }
-      });
-
-      test('a merge of a card that does not exist is refused as an update of one is', async function (assert) {
-        let missing = update('Thing/missing', { attributes: { title: 'No' } });
-        let merged = await batch(stack, realmURL, [missing], true);
-        let plain = await batch(stack, realmURL, [missing], false);
-        assert.strictEqual(merged.status, 404);
-        assert.deepEqual(merged, plain, 'the same refusal');
-        assert.strictEqual(file('Thing/missing'), undefined, 'nothing written');
-      });
-
-      test('a batch that adds, merges and removes is all or nothing', async function (assert) {
-        let add = {
-          op: 'add',
-          href: 'Thing/new1.json',
-          data: thing(100).data,
+  for (let on of [true, false]) {
+    module(
+      `a batch that merges, with derived fields ${on ? 'on' : 'off'}`,
+      function (hooks) {
+        let realmURL = `http://127.0.0.1:4461/merge-${on ? 'on' : 'off'}/`;
+        let stack = setupStack(hooks, realmURL, on);
+        let file = (id: string) => {
+          let path = join(stack.realm.dir!, `${id}.json`);
+          return existsSync(path)
+            ? JSON.parse(readFileSync(path, 'utf8')).data
+            : undefined;
         };
-        let merge3 = update('Thing/3', { attributes: { title: 'Landed' } });
-        for (let refused of [
-          // A remove of nothing is refused.
-          [add, merge3, { op: 'remove', href: 'Thing/nope.json' }],
-          // And so is a merge of a card that is not there, after an add.
-          [add, update('Thing/missing2', { attributes: { title: 'No' } })],
-        ]) {
-          let answer = await batch(stack, realmURL, refused, true);
-          assert.strictEqual(answer.status, 404);
+        let update = (id: string, resource: Record<string, unknown>) => ({
+          op: 'update',
+          href: `${id}.json`,
+          data: { type: 'card', ...resource, meta: adoptsThing },
+        });
+
+        test('an update that asks to merge replaces the fields it names and keeps the rest, and one that does not replaces the document', async function (assert) {
+          let merged = await batch(
+            stack,
+            realmURL,
+            [update('Thing/1', { attributes: { title: 'Merged' } })],
+            true,
+          );
+          assert.strictEqual(merged.status, 201);
+          let one = file('Thing/1');
+          assert.deepEqual(
+            [one.attributes.title, one.attributes.count, one.attributes.done],
+            ['Merged', 1, false],
+            'the named attribute is replaced and the others kept',
+          );
+          assert.strictEqual(one.attributes.due, '2026-01-01');
           assert.strictEqual(
-            file('Thing/new1'),
-            undefined,
-            'the add is undone',
+            one.relationships?.owner?.links?.self,
+            '../Person/1',
+            'a relationship the update does not name is kept',
           );
-          assert.strictEqual(file('Thing/3').attributes.title, 'Thing 3');
-          assert.ok(file('Thing/4'), 'the remove is undone');
-        }
-        await open(stack);
-        assert.strictEqual(
-          (await row(stack, 'Thing/3')).search_doc.title,
-          'Thing 3',
-        );
 
-        let answer = await batch(
-          stack,
-          realmURL,
-          [add, merge3, { op: 'remove', href: 'Thing/4.json' }],
-          true,
-        );
-        assert.true(answer.status < 300, `the batch answered ${answer.status}`);
-        assert.strictEqual(file('Thing/new1').attributes.title, 'Thing 100');
-        assert.deepEqual(
-          [file('Thing/3').attributes.title, file('Thing/3').attributes.count],
-          ['Landed', 3],
-        );
-        assert.strictEqual(file('Thing/4'), undefined);
-        await open(stack);
-        assert.strictEqual(
-          (await row(stack, 'Thing/new1')).search_doc.title,
-          'Thing 100',
-        );
-        assert.strictEqual(
-          (await row(stack, 'Thing/3')).search_doc.title,
-          'Landed',
-        );
-        let [four] = (await stack.dbAdapter.execute(
-          `SELECT is_deleted FROM boxel_index WHERE url = $1 AND type = 'instance'`,
-          { bind: [`${realmURL}Thing/4.json`] },
-        )) as { is_deleted: boolean | null }[];
-        let gone = !four || four.is_deleted === true;
-        assert.true(gone, 'the removed card is gone');
-      });
-
-      if (on) {
-        test('the row patch takes a merged update as it takes a PATCH: the fields it named, with their old and new values', async function (assert) {
-          shut(stack);
-          let [merged] = await outcomesOf(stack, async () => {
-            let answer = await batch(
-              stack,
-              realmURL,
-              [update('Thing/5', { attributes: { count: 55, done: true } })],
-              true,
-            );
-            assert.strictEqual(answer.status, 201);
-          });
-          let [patched] = await outcomesOf(stack, () =>
-            save(stack, 'Thing/6', { attributes: { count: 66, done: true } }),
-          );
-          let card = (outcome: typeof merged) => {
-            let { url: _url, ...rest } = outcome.cards[0] as any;
-            return rest;
-          };
-          assert.deepEqual(card(merged), {
-            kind: 'update',
-            type: `${realmURL}cards/Thing`,
-            changedPaths: ['count', 'done'],
-            oldValues: { count: 5, done: false },
-            newValues: { count: 55, done: true },
-            leftOut: [],
-            row: 'patched',
-          });
-          assert.deepEqual(
-            card(patched),
-            {
-              ...card(merged),
-              newValues: { count: 66, done: true },
-              oldValues: { count: 6, done: false },
-            },
-            'as a PATCH of the same fields',
-          );
-          // Before the pass, the row holds the merge and what it kept.
-          let five = await row(stack, 'Thing/5');
-          assert.deepEqual(
+          let relinked = await batch(
+            stack,
+            realmURL,
             [
-              five.search_doc.count,
-              five.search_doc.done,
-              five.search_doc.title,
+              update('Thing/1', {
+                relationships: { owner: { links: { self: '../Person/2' } } },
+              }),
             ],
-            [55, true, 'Thing 5'],
+            true,
           );
-          await open(stack);
+          assert.strictEqual(relinked.status, 201);
+          one = file('Thing/1');
+          assert.strictEqual(
+            one.relationships.owner.links.self,
+            '../Person/2',
+            'a named relationship is replaced',
+          );
           assert.deepEqual(
-            (await row(stack, 'Thing/5')).search_doc,
-            five.search_doc,
+            [one.attributes.title, one.attributes.count],
+            ['Merged', 1],
+            'and the attributes are kept',
+          );
+
+          let replaced = await batch(
+            stack,
+            realmURL,
+            [update('Thing/2', { attributes: { title: 'Replaced' } })],
+            false,
+          );
+          assert.strictEqual(replaced.status, 201);
+          let two = file('Thing/2');
+          assert.strictEqual(two.attributes.title, 'Replaced');
+          assert.notStrictEqual(
+            two.attributes.count,
+            2,
+            'without the merge the fields left out are not kept',
+          );
+          assert.notOk(
+            two.relationships?.owner?.links?.self,
+            'nor is the relationship left out',
+          );
+
+          await open(stack);
+          let indexed = await row(stack, 'Thing/1');
+          assert.deepEqual(
+            [indexed.search_doc.title, indexed.search_doc.count],
+            ['Merged', 1],
+          );
+          assert.strictEqual(
+            indexed.search_doc.owner?.id,
+            `${realmURL}Person/2`,
+          );
+          assert.notStrictEqual(
+            (await row(stack, 'Thing/2')).search_doc.count,
+            2,
+          );
+          if (!on) {
+            assert.strictEqual(stack.patchCalls.length, 0, 'no patch is made');
+          }
+        });
+
+        test('a merge of a card that does not exist is refused as an update of one is', async function (assert) {
+          let missing = update('Thing/missing', {
+            attributes: { title: 'No' },
+          });
+          let merged = await batch(stack, realmURL, [missing], true);
+          let plain = await batch(stack, realmURL, [missing], false);
+          assert.strictEqual(merged.status, 404);
+          assert.deepEqual(merged, plain, 'the same refusal');
+          assert.strictEqual(
+            file('Thing/missing'),
+            undefined,
+            'nothing written',
           );
         });
-      }
-    },
-  );
-}
 
-// A patch commit must cost about the same whatever the size of the realm. The
-// rows are put straight into the index at the width of a real card row, and
-// each patch goes through the index writer as the write path sends it.
-module(`${basename(import.meta.filename)} cost`, function (hooks) {
-  const realmURL = 'http://derived-fields-row-patch-cost/';
-  const typeKey = `${realmURL}order/Order`;
-  const PATCHES = 30;
-  let adapter: PgAdapter;
+        test('a batch that adds, merges and removes is all or nothing', async function (assert) {
+          let add = {
+            op: 'add',
+            href: 'Thing/new1.json',
+            data: thing(100).data,
+          };
+          let merge3 = update('Thing/3', { attributes: { title: 'Landed' } });
+          for (let refused of [
+            // A remove of nothing is refused.
+            [add, merge3, { op: 'remove', href: 'Thing/nope.json' }],
+            // And so is a merge of a card that is not there, after an add.
+            [add, update('Thing/missing2', { attributes: { title: 'No' } })],
+          ]) {
+            let answer = await batch(stack, realmURL, refused, true);
+            assert.strictEqual(answer.status, 404);
+            assert.strictEqual(
+              file('Thing/new1'),
+              undefined,
+              'the add is undone',
+            );
+            assert.strictEqual(file('Thing/3').attributes.title, 'Thing 3');
+            assert.ok(file('Thing/4'), 'the remove is undone');
+          }
+          await open(stack);
+          assert.strictEqual(
+            (await row(stack, 'Thing/3')).search_doc.title,
+            'Thing 3',
+          );
 
-  hooks.before(async function () {
-    prepareTestDB();
-    adapter = await createTestPgAdapter();
-  });
-  hooks.after(async function () {
-    await closeTestPgAdapter(adapter);
-  });
+          let answer = await batch(
+            stack,
+            realmURL,
+            [add, merge3, { op: 'remove', href: 'Thing/4.json' }],
+            true,
+          );
+          assert.true(
+            answer.status < 300,
+            `the batch answered ${answer.status}`,
+          );
+          assert.strictEqual(file('Thing/new1').attributes.title, 'Thing 100');
+          assert.deepEqual(
+            [
+              file('Thing/3').attributes.title,
+              file('Thing/3').attributes.count,
+            ],
+            ['Landed', 3],
+          );
+          assert.strictEqual(file('Thing/4'), undefined);
+          await open(stack);
+          assert.strictEqual(
+            (await row(stack, 'Thing/new1')).search_doc.title,
+            'Thing 100',
+          );
+          assert.strictEqual(
+            (await row(stack, 'Thing/3')).search_doc.title,
+            'Landed',
+          );
+          let [four] = (await stack.dbAdapter.execute(
+            `SELECT is_deleted FROM boxel_index WHERE url = $1 AND type = 'instance'`,
+            { bind: [`${realmURL}Thing/4.json`] },
+          )) as { is_deleted: boolean | null }[];
+          let gone = !four || four.is_deleted === true;
+          assert.true(gone, 'the removed card is gone');
+        });
 
-  async function seed(n: number) {
-    await adapter.execute(`DELETE FROM boxel_index WHERE realm_url = $1`, {
-      bind: [realmURL],
+        if (on) {
+          test('the row patch takes a merged update as it takes a PATCH: the fields it named, with their old and new values', async function (assert) {
+            shut(stack);
+            let [merged] = await outcomesOf(stack, async () => {
+              let answer = await batch(
+                stack,
+                realmURL,
+                [update('Thing/5', { attributes: { count: 55, done: true } })],
+                true,
+              );
+              assert.strictEqual(answer.status, 201);
+            });
+            let [patched] = await outcomesOf(stack, () =>
+              save(stack, 'Thing/6', { attributes: { count: 66, done: true } }),
+            );
+            let card = (outcome: typeof merged) => {
+              let { url: _url, ...rest } = outcome.cards[0] as any;
+              return rest;
+            };
+            assert.deepEqual(card(merged), {
+              kind: 'update',
+              type: `${realmURL}cards/Thing`,
+              changedPaths: ['count', 'done'],
+              oldValues: { count: 5, done: false },
+              newValues: { count: 55, done: true },
+              leftOut: [],
+              row: 'patched',
+            });
+            assert.deepEqual(
+              card(patched),
+              {
+                ...card(merged),
+                newValues: { count: 66, done: true },
+                oldValues: { count: 6, done: false },
+              },
+              'as a PATCH of the same fields',
+            );
+            // Before the pass, the row holds the merge and what it kept.
+            let five = await row(stack, 'Thing/5');
+            assert.deepEqual(
+              [
+                five.search_doc.count,
+                five.search_doc.done,
+                five.search_doc.title,
+              ],
+              [55, true, 'Thing 5'],
+            );
+            await open(stack);
+            assert.deepEqual(
+              (await row(stack, 'Thing/5')).search_doc,
+              five.search_doc,
+            );
+          });
+        }
+      },
+    );
+  }
+
+  // A patch commit must cost about the same whatever the size of the realm. The
+  // rows are put straight into the index at the width of a real card row, and
+  // each patch goes through the index writer as the write path sends it.
+  module('cost', function (hooks) {
+    const realmURL = 'http://derived-fields-row-patch-cost/';
+    const typeKey = `${realmURL}order/Order`;
+    const PATCHES = 30;
+    let adapter: PgAdapter;
+
+    hooks.before(async function () {
+      prepareTestDB();
+      adapter = await createTestPgAdapter();
     });
-    await adapter.execute(
-      `INSERT INTO boxel_index
+    hooks.after(async function () {
+      await closeTestPgAdapter(adapter);
+    });
+
+    async function seed(n: number) {
+      await adapter.execute(`DELETE FROM boxel_index WHERE realm_url = $1`, {
+        bind: [realmURL],
+      });
+      await adapter.execute(
+        `INSERT INTO boxel_index
          (url, file_alias, realm_url, generation, type, pristine_doc, search_doc,
           deps, types, is_deleted, has_error, indexed_at, last_modified,
           resource_created_at, display_names)
@@ -1492,52 +1506,53 @@ module(`${basename(import.meta.filename)} cost`, function (hooks) {
                                 FROM generate_series(1, 48) i)) AS attrs
              FROM generate_series(0, $3::int - 1) g
          ) s`,
-      { bind: [realmURL, JSON.stringify([typeKey, cardDefKey]), n] },
-    );
-    await adapter.execute(`VACUUM ANALYZE boxel_index`);
-  }
-
-  async function timePatches(size: number, vn: VirtualNetwork) {
-    let writer = new IndexWriter(adapter);
-    let times: number[] = [];
-    // Two patches first, so the realm's generation row and its type
-    // watermarks exist before anything is timed.
-    for (let i = -2; i < PATCHES; i++) {
-      let n = (((i + 2) * 104729) % size) + 0;
-      let start = performance.now();
-      let result = await writer.patchRows(new URL(realmURL), vn, [
-        {
-          url: `${realmURL}Order/${n}.json`,
-          searchDoc: { amount: -1 - i - size },
-          attributes: { amount: -1 - i - size },
-          readBack: ['amount'],
-        },
-      ]);
-      let took = performance.now() - start;
-      if (!result.committed || result.rows[0]?.outcome !== 'patched') {
-        throw new Error(`patch ${i} at ${size} rows did not commit`);
-      }
-      if (i >= 0) {
-        times.push(took);
-      }
-    }
-    return median(times);
-  }
-
-  test('a patch commit costs about the same at 1,000 and 10,000 rows', async function (assert) {
-    assert.timeout(5 * 60 * 1000);
-    let vn = new VirtualNetwork();
-    let medians: Record<number, number> = {};
-    for (let size of [1000, 10000]) {
-      await seed(size);
-      medians[size] = await timePatches(size, vn);
-      console.log(
-        `# DERIVED FIELDS row patch: median ${medians[size].toFixed(2)} ms over ${PATCHES} one-row patch commits at ${size} rows`,
+        { bind: [realmURL, JSON.stringify([typeKey, cardDefKey]), n] },
       );
+      await adapter.execute(`VACUUM ANALYZE boxel_index`);
     }
-    assert.ok(
-      medians[10000] < medians[1000] * 2 + 3,
-      `10,000 rows: ${medians[10000].toFixed(2)} ms; 1,000 rows: ${medians[1000].toFixed(2)} ms`,
-    );
+
+    async function timePatches(size: number, vn: VirtualNetwork) {
+      let writer = new IndexWriter(adapter);
+      let times: number[] = [];
+      // Two patches first, so the realm's generation row and its type
+      // watermarks exist before anything is timed.
+      for (let i = -2; i < PATCHES; i++) {
+        let n = (((i + 2) * 104729) % size) + 0;
+        let start = performance.now();
+        let result = await writer.patchRows(new URL(realmURL), vn, [
+          {
+            url: `${realmURL}Order/${n}.json`,
+            searchDoc: { amount: -1 - i - size },
+            attributes: { amount: -1 - i - size },
+            readBack: ['amount'],
+          },
+        ]);
+        let took = performance.now() - start;
+        if (!result.committed || result.rows[0]?.outcome !== 'patched') {
+          throw new Error(`patch ${i} at ${size} rows did not commit`);
+        }
+        if (i >= 0) {
+          times.push(took);
+        }
+      }
+      return median(times);
+    }
+
+    test('a patch commit costs about the same at 1,000 and 10,000 rows', async function (assert) {
+      assert.timeout(5 * 60 * 1000);
+      let vn = new VirtualNetwork();
+      let medians: Record<number, number> = {};
+      for (let size of [1000, 10000]) {
+        await seed(size);
+        medians[size] = await timePatches(size, vn);
+        console.log(
+          `# DERIVED FIELDS row patch: median ${medians[size].toFixed(2)} ms over ${PATCHES} one-row patch commits at ${size} rows`,
+        );
+      }
+      assert.ok(
+        medians[10000] < medians[1000] * 2 + 3,
+        `10,000 rows: ${medians[10000].toFixed(2)} ms; 1,000 rows: ${medians[1000].toFixed(2)} ms`,
+      );
+    });
   });
 });

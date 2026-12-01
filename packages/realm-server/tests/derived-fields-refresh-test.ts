@@ -699,9 +699,8 @@ function median(values: number[]): number {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-module(
-  `${basename(import.meta.filename)} with derived fields on`,
-  function (hooks) {
+module(basename(import.meta.filename), function () {
+  module('with derived fields on', function (hooks) {
     let state = { explode: false };
     let runner = transforms(state);
     let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh/', true, {
@@ -2434,14 +2433,11 @@ module(
         'derived-field-status',
       );
     });
-  },
-);
+  });
 
-// One changed item of a list concerns the owners keyed by that item, not
-// every owner the list names.
-module(
-  `${basename(import.meta.filename)} keyed inside a list`,
-  function (hooks) {
+  // One changed item of a list concerns the owners keyed by that item, not
+  // every owner the list names.
+  module('keyed inside a list', function (hooks) {
     let state = { explode: false };
     let runner = transforms(state);
     const realmURL = 'http://127.0.0.1:4461/refresh-lists/';
@@ -2732,12 +2728,9 @@ module(
         assert.strictEqual(changedKeys(lowered, change), undefined, what);
       }
     });
-  },
-);
+  });
 
-module(
-  `${basename(import.meta.filename)} with derived fields off`,
-  function (hooks) {
+  module('with derived fields off', function (hooks) {
     let stack = setupStack(
       hooks,
       'http://127.0.0.1:4461/refresh-off/',
@@ -2832,289 +2825,291 @@ module(
       await open(stack);
       assert.strictEqual((await reading).attributes.points, 55);
     });
-  },
-);
-
-// Fields that wait for a read, and the one only such a field reads, stay
-// due until something reads them.
-const waitsForRead = (w: Watch) => w.field === 'lazy' || w.field === 'quiet';
-
-// Waits for the period fields, then checks that every field is right and
-// that nothing which refreshes at once or by its period is left due.
-async function allCurrent(
-  stack: Stack,
-  runner: TransformRunner,
-  assert: Assert,
-  when: string,
-) {
-  await until(`the period fields to be current ${when}`, async () => {
-    await settle(stack);
-    return (await watches(stack)).every(
-      (w) => w.field !== 'population' || !w.pending,
-    );
   });
-  let result = await compare(stack, runner);
-  assert.deepEqual(result.wrong, [], `every field is right ${when}`);
-  assert.deepEqual(
-    result.pending.filter((w) => !waitsForRead(w)),
-    [],
-    `nothing that refreshes at once or by its period is left due ${when}`,
-  );
-  return result;
-}
 
-// Puts a card's file in the realm's directory without telling the realm.
-function cardOnDisk(
-  stack: Stack,
-  path: string,
-  type: string,
-  attributes: Record<string, unknown>,
-) {
-  mkdirSync(join(stack.realm.dir!, path, '..'), { recursive: true });
-  writeFileSync(
-    join(stack.realm.dir!, path),
-    JSON.stringify({
-      data: {
-        type: 'card',
-        attributes,
-        meta: { adoptsFrom: { module: rri('../cards'), name: type } },
-      },
-    }),
-  );
-}
+  // Fields that wait for a read, and the one only such a field reads, stay
+  // due until something reads them.
+  const waitsForRead = (w: Watch) => w.field === 'lazy' || w.field === 'quiet';
 
-// An index pass of files nothing wrote through the realm, as the file
-// watcher starts one, waited for along with what the refresher does about it.
-async function passOf(
-  stack: Stack,
-  paths: string[],
-  opts?: { delete: true },
-): Promise<void> {
-  for (let path of paths) {
-    // The watcher drops what the realm cached of the file before it starts
-    // the pass.
-    stack.realm.invalidateCache(path);
+  // Waits for the period fields, then checks that every field is right and
+  // that nothing which refreshes at once or by its period is left due.
+  async function allCurrent(
+    stack: Stack,
+    runner: TransformRunner,
+    assert: Assert,
+    when: string,
+  ) {
+    await until(`the period fields to be current ${when}`, async () => {
+      await settle(stack);
+      return (await watches(stack)).every(
+        (w) => w.field !== 'population' || !w.pending,
+      );
+    });
+    let result = await compare(stack, runner);
+    assert.deepEqual(result.wrong, [], `every field is right ${when}`);
+    assert.deepEqual(
+      result.pending.filter((w) => !waitsForRead(w)),
+      [],
+      `nothing that refreshes at once or by its period is left due ${when}`,
+    );
+    return result;
   }
-  await bounded(
-    stack.realm.realmIndexUpdater.update(
-      paths.map((path) => new URL(`${stack.realmURL}${path}`)),
-      opts,
-    ),
-    'the pass to land',
-  );
-  await settle(stack);
-}
 
-// The world above with one derived field the rules refuse: its lag is not one.
-function worldWithRefusal(realmURL: string): World {
-  let made = world(realmURL);
-  let league = made.byName.League;
-  return {
-    ...made,
-    byName: {
-      ...made.byName,
-      League: withDerived(
-        {
-          ...league,
-          fields: { ...league.fields, missing: 'missing' },
-          fieldDefs: { ...league.fieldDefs, missing: number() },
+  // Puts a card's file in the realm's directory without telling the realm.
+  function cardOnDisk(
+    stack: Stack,
+    path: string,
+    type: string,
+    attributes: Record<string, unknown>,
+  ) {
+    mkdirSync(join(stack.realm.dir!, path, '..'), { recursive: true });
+    writeFileSync(
+      join(stack.realm.dir!, path),
+      JSON.stringify({
+        data: {
+          type: 'card',
+          attributes,
+          meta: { adoptsFrom: { module: rri('../cards'), name: type } },
         },
-        { missing: { query: { type: 'Player' }, lag: 'soon' } },
-      ),
-    },
-  };
-}
-
-// The refused rules `_indexing-errors` answers with, as `<field> <code>`.
-async function refusals(stack: Stack): Promise<string[]> {
-  let response = await bounded(
-    stack.realm.handle(
-      new Request(`${stack.realmURL}_indexing-errors`, {
-        headers: { Accept: SupportedMimeType.JSONAPI },
       }),
-    ),
-    'the indexing errors to answer',
-  );
-  return ((await response!.json()).data as any[])
-    .filter((finding) => finding.type === 'derived-field-refused')
-    .map((f) => `${f.attributes.field} ${f.attributes.code}`);
-}
-
-async function moduleRows(stack: Stack): Promise<number> {
-  let [found] = (await stack.dbAdapter.execute(
-    `SELECT count(*)::int AS n FROM modules WHERE resolved_realm_url = $1`,
-    { bind: [stack.realmURL] },
-  )) as { n: number }[];
-  return found.n;
-}
-
-// A realm that is indexed and never written to: nothing but the index pass
-// landing tells the refresher there is anything to fill. No definition is cached
-// anywhere: the lookup answers when it is asked, as the real one does, and
-// the rules are found from the types the index lists.
-module(`${basename(import.meta.filename)} with no write`, function (hooks) {
-  let runner = transforms({ explode: false });
-  let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-idle/', true, {
-    ...worldWithRefusal('http://127.0.0.1:4461/refresh-idle/'),
-    transforms: runner,
-  });
-  let queries = 0;
-  let current = (assert: Assert, when: string) =>
-    allCurrent(stack, runner, assert, when);
-  let onDisk = (path: string, attributes: Record<string, unknown>) =>
-    cardOnDisk(stack, path, 'Player', attributes);
-  let reindexed = (paths: string[], opts?: { delete: true }) =>
-    passOf(stack, paths, opts);
-
-  hooks.before(function () {
-    stack.realm.derivedFields.refresher!.onQuery = () => queries++;
-  });
-
-  test('a realm built from files has every field filled once its first index has landed', async function (assert) {
-    await open(stack);
-    let all = await watches(stack);
-    assert.strictEqual(
-      all.length,
-      4 * 6 + 2 * 4,
-      'every owner has its watches',
     );
-    let result = await current(assert, 'with no write made');
-    assert.true(result.compared >= 26, `${result.compared} fields compared`);
-    assert.strictEqual((await value('Team/a', 'players')) as number, 6);
-    assert.strictEqual((await stack.realm.derivedFields.status()).errored, 0);
-    assert.strictEqual(await moduleRows(stack), 0, 'no module was cached');
-    assert.deepEqual(
-      await refusals(stack),
-      ['missing bad-lag'],
-      'the refused rule is reported',
-    );
-  });
-
-  test('a landing that changes nothing runs no search', async function (assert) {
-    await current(assert, 'before');
-    let before = queries;
-    await bounded(stack.realm.derivedFields.indexLanded(), 'the reconcile');
-    await settle(stack);
-    assert.strictEqual(queries, before, 'no owner was queried');
-  });
-
-  test('a full reindex keeps the values and leaves nothing due', async function (assert) {
-    let kept = (await watches(stack)).map((w) => [
-      w.owner_url,
-      w.field,
-      w.value,
-    ]);
-    let before = queries;
-    await bounded(stack.realm.reindex(), 'the reindex');
-    await open(stack);
-    await current(assert, 'after a reindex');
-    assert.deepEqual(
-      (await watches(stack)).map((w) => [w.owner_url, w.field, w.value]),
-      kept,
-      'every value is what it was',
-    );
-    let line = `# DERIVED FIELDS reindex of a realm with values: ${queries - before} refresh queries for ${kept.length} watches`;
-    console.log(line);
-    assert.ok(true, line);
-
-    // A reindex that finds a file changed moves the owners that read it.
-    let players = (await value('Team/c', 'players')) as number;
-    onDisk('Player/2.json', {
-      name: 'Player 2',
-      team: 'c',
-      points: 20,
-      active: true,
-    });
-    stack.realm.invalidateCache('Player/2.json');
-    await bounded(stack.realm.reindex(), 'the second reindex');
-    await open(stack);
-    assert.strictEqual(
-      (await row(stack, 'Player/2')).search_doc.team,
-      'c',
-      'the reindex read the changed file',
-    );
-    assert.strictEqual(await value('Team/c', 'players'), players + 1);
-    await current(assert, 'after a reindex that found a changed file');
-  });
-
-  test('a card changed, added and removed on disk moves the owners that read it', async function (assert) {
-    let players = {
-      a: (await value('Team/a', 'players')) as number,
-      b: (await value('Team/b', 'players')) as number,
-    };
-    // Player 1 moves from team a to team b.
-    onDisk('Player/1.json', {
-      name: 'Player 1',
-      team: 'b',
-      points: 10,
-      active: true,
-    });
-    await reindexed(['Player/1.json']);
-    assert.strictEqual(await value('Team/a', 'players'), players.a - 1);
-    assert.strictEqual(await value('Team/b', 'players'), players.b + 1);
-    await current(assert, 'after a file changed');
-
-    onDisk('Player/200.json', {
-      name: 'From disk',
-      team: 'a',
-      points: 77,
-      active: true,
-    });
-    await reindexed(['Player/200.json']);
-    assert.strictEqual(await value('Team/a', 'players'), players.a);
-    await current(assert, 'after a file was added');
-
-    rmSync(join(stack.realm.dir!, 'Player/200.json'));
-    await reindexed(['Player/200.json'], { delete: true });
-    assert.strictEqual(await value('Team/a', 'players'), players.a - 1);
-    await current(assert, 'after a file was removed');
-  });
-
-  test('an owner whose key changed on disk is followed', async function (assert) {
-    cardOnDisk(stack, 'Team/d.json', 'Team', { key: 'nobody', league: 'west' });
-    await reindexed(['Team/d.json']);
-    assert.strictEqual(await value('Team/d', 'players'), 0);
-    await current(assert, 'after an owner changed on disk');
-  });
-
-  test('an owner removed on disk loses its watches, and the fields that read it are right', async function (assert) {
-    let ofTeamC = async () =>
-      (await watches(stack)).filter((w) => w.owner_url.endsWith('Team/c.json'));
-    assert.strictEqual((await ofTeamC()).length, 6);
-    let standings = (await value('League/west', 'standings')) as unknown[];
-    rmSync(join(stack.realm.dir!, 'Team/c.json'));
-    await reindexed(['Team/c.json'], { delete: true });
-    assert.deepEqual(await ofTeamC(), [], 'its watches went with its row');
-    assert.strictEqual(
-      ((await value('League/west', 'standings')) as unknown[]).length,
-      standings.length - 1,
-      'the league that listed it no longer does',
-    );
-    let result = await current(assert, 'after an owner was removed on disk');
-    assert.strictEqual(result.compared + result.pending.length, 26);
-
-    // Put back, it gets its watches again and they are filled.
-    cardOnDisk(stack, 'Team/c.json', 'Team', { key: 'c', league: 'west' });
-    await reindexed(['Team/c.json']);
-    assert.strictEqual((await ofTeamC()).length, 6);
-    await current(assert, 'after it was put back');
-    assert.strictEqual(
-      ((await value('League/west', 'standings')) as unknown[]).length,
-      standings.length,
-    );
-  });
-
-  function value(id: string, name: string) {
-    return watch(stack, id, name).then((w) => w.value);
   }
-});
 
-// The definitions cannot be had when the first index lands: the lookup fails
-// as it does while a module is still being rendered. The rules are looked for
-// again, and the fields are filled when they are found, with no write made.
-module(
-  `${basename(import.meta.filename)} with definitions that come late`,
-  function (hooks) {
+  // An index pass of files nothing wrote through the realm, as the file
+  // watcher starts one, waited for along with what the refresher does about it.
+  async function passOf(
+    stack: Stack,
+    paths: string[],
+    opts?: { delete: true },
+  ): Promise<void> {
+    for (let path of paths) {
+      // The watcher drops what the realm cached of the file before it starts
+      // the pass.
+      stack.realm.invalidateCache(path);
+    }
+    await bounded(
+      stack.realm.realmIndexUpdater.update(
+        paths.map((path) => new URL(`${stack.realmURL}${path}`)),
+        opts,
+      ),
+      'the pass to land',
+    );
+    await settle(stack);
+  }
+
+  // The world above with one derived field the rules refuse: its lag is not one.
+  function worldWithRefusal(realmURL: string): World {
+    let made = world(realmURL);
+    let league = made.byName.League;
+    return {
+      ...made,
+      byName: {
+        ...made.byName,
+        League: withDerived(
+          {
+            ...league,
+            fields: { ...league.fields, missing: 'missing' },
+            fieldDefs: { ...league.fieldDefs, missing: number() },
+          },
+          { missing: { query: { type: 'Player' }, lag: 'soon' } },
+        ),
+      },
+    };
+  }
+
+  // The refused rules `_indexing-errors` answers with, as `<field> <code>`.
+  async function refusals(stack: Stack): Promise<string[]> {
+    let response = await bounded(
+      stack.realm.handle(
+        new Request(`${stack.realmURL}_indexing-errors`, {
+          headers: { Accept: SupportedMimeType.JSONAPI },
+        }),
+      ),
+      'the indexing errors to answer',
+    );
+    return ((await response!.json()).data as any[])
+      .filter((finding) => finding.type === 'derived-field-refused')
+      .map((f) => `${f.attributes.field} ${f.attributes.code}`);
+  }
+
+  async function moduleRows(stack: Stack): Promise<number> {
+    let [found] = (await stack.dbAdapter.execute(
+      `SELECT count(*)::int AS n FROM modules WHERE resolved_realm_url = $1`,
+      { bind: [stack.realmURL] },
+    )) as { n: number }[];
+    return found.n;
+  }
+
+  // A realm that is indexed and never written to: nothing but the index pass
+  // landing tells the refresher there is anything to fill. No definition is cached
+  // anywhere: the lookup answers when it is asked, as the real one does, and
+  // the rules are found from the types the index lists.
+  module('with no write', function (hooks) {
+    let runner = transforms({ explode: false });
+    let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-idle/', true, {
+      ...worldWithRefusal('http://127.0.0.1:4461/refresh-idle/'),
+      transforms: runner,
+    });
+    let queries = 0;
+    let current = (assert: Assert, when: string) =>
+      allCurrent(stack, runner, assert, when);
+    let onDisk = (path: string, attributes: Record<string, unknown>) =>
+      cardOnDisk(stack, path, 'Player', attributes);
+    let reindexed = (paths: string[], opts?: { delete: true }) =>
+      passOf(stack, paths, opts);
+
+    hooks.before(function () {
+      stack.realm.derivedFields.refresher!.onQuery = () => queries++;
+    });
+
+    test('a realm built from files has every field filled once its first index has landed', async function (assert) {
+      await open(stack);
+      let all = await watches(stack);
+      assert.strictEqual(
+        all.length,
+        4 * 6 + 2 * 4,
+        'every owner has its watches',
+      );
+      let result = await current(assert, 'with no write made');
+      assert.true(result.compared >= 26, `${result.compared} fields compared`);
+      assert.strictEqual((await value('Team/a', 'players')) as number, 6);
+      assert.strictEqual((await stack.realm.derivedFields.status()).errored, 0);
+      assert.strictEqual(await moduleRows(stack), 0, 'no module was cached');
+      assert.deepEqual(
+        await refusals(stack),
+        ['missing bad-lag'],
+        'the refused rule is reported',
+      );
+    });
+
+    test('a landing that changes nothing runs no search', async function (assert) {
+      await current(assert, 'before');
+      let before = queries;
+      await bounded(stack.realm.derivedFields.indexLanded(), 'the reconcile');
+      await settle(stack);
+      assert.strictEqual(queries, before, 'no owner was queried');
+    });
+
+    test('a full reindex keeps the values and leaves nothing due', async function (assert) {
+      let kept = (await watches(stack)).map((w) => [
+        w.owner_url,
+        w.field,
+        w.value,
+      ]);
+      let before = queries;
+      await bounded(stack.realm.reindex(), 'the reindex');
+      await open(stack);
+      await current(assert, 'after a reindex');
+      assert.deepEqual(
+        (await watches(stack)).map((w) => [w.owner_url, w.field, w.value]),
+        kept,
+        'every value is what it was',
+      );
+      let line = `# DERIVED FIELDS reindex of a realm with values: ${queries - before} refresh queries for ${kept.length} watches`;
+      console.log(line);
+      assert.ok(true, line);
+
+      // A reindex that finds a file changed moves the owners that read it.
+      let players = (await value('Team/c', 'players')) as number;
+      onDisk('Player/2.json', {
+        name: 'Player 2',
+        team: 'c',
+        points: 20,
+        active: true,
+      });
+      stack.realm.invalidateCache('Player/2.json');
+      await bounded(stack.realm.reindex(), 'the second reindex');
+      await open(stack);
+      assert.strictEqual(
+        (await row(stack, 'Player/2')).search_doc.team,
+        'c',
+        'the reindex read the changed file',
+      );
+      assert.strictEqual(await value('Team/c', 'players'), players + 1);
+      await current(assert, 'after a reindex that found a changed file');
+    });
+
+    test('a card changed, added and removed on disk moves the owners that read it', async function (assert) {
+      let players = {
+        a: (await value('Team/a', 'players')) as number,
+        b: (await value('Team/b', 'players')) as number,
+      };
+      // Player 1 moves from team a to team b.
+      onDisk('Player/1.json', {
+        name: 'Player 1',
+        team: 'b',
+        points: 10,
+        active: true,
+      });
+      await reindexed(['Player/1.json']);
+      assert.strictEqual(await value('Team/a', 'players'), players.a - 1);
+      assert.strictEqual(await value('Team/b', 'players'), players.b + 1);
+      await current(assert, 'after a file changed');
+
+      onDisk('Player/200.json', {
+        name: 'From disk',
+        team: 'a',
+        points: 77,
+        active: true,
+      });
+      await reindexed(['Player/200.json']);
+      assert.strictEqual(await value('Team/a', 'players'), players.a);
+      await current(assert, 'after a file was added');
+
+      rmSync(join(stack.realm.dir!, 'Player/200.json'));
+      await reindexed(['Player/200.json'], { delete: true });
+      assert.strictEqual(await value('Team/a', 'players'), players.a - 1);
+      await current(assert, 'after a file was removed');
+    });
+
+    test('an owner whose key changed on disk is followed', async function (assert) {
+      cardOnDisk(stack, 'Team/d.json', 'Team', {
+        key: 'nobody',
+        league: 'west',
+      });
+      await reindexed(['Team/d.json']);
+      assert.strictEqual(await value('Team/d', 'players'), 0);
+      await current(assert, 'after an owner changed on disk');
+    });
+
+    test('an owner removed on disk loses its watches, and the fields that read it are right', async function (assert) {
+      let ofTeamC = async () =>
+        (await watches(stack)).filter((w) =>
+          w.owner_url.endsWith('Team/c.json'),
+        );
+      assert.strictEqual((await ofTeamC()).length, 6);
+      let standings = (await value('League/west', 'standings')) as unknown[];
+      rmSync(join(stack.realm.dir!, 'Team/c.json'));
+      await reindexed(['Team/c.json'], { delete: true });
+      assert.deepEqual(await ofTeamC(), [], 'its watches went with its row');
+      assert.strictEqual(
+        ((await value('League/west', 'standings')) as unknown[]).length,
+        standings.length - 1,
+        'the league that listed it no longer does',
+      );
+      let result = await current(assert, 'after an owner was removed on disk');
+      assert.strictEqual(result.compared + result.pending.length, 26);
+
+      // Put back, it gets its watches again and they are filled.
+      cardOnDisk(stack, 'Team/c.json', 'Team', { key: 'c', league: 'west' });
+      await reindexed(['Team/c.json']);
+      assert.strictEqual((await ofTeamC()).length, 6);
+      await current(assert, 'after it was put back');
+      assert.strictEqual(
+        ((await value('League/west', 'standings')) as unknown[]).length,
+        standings.length,
+      );
+    });
+
+    function value(id: string, name: string) {
+      return watch(stack, id, name).then((w) => w.value);
+    }
+  });
+
+  // The definitions cannot be had when the first index lands: the lookup fails
+  // as it does while a module is still being rendered. The rules are looked for
+  // again, and the fields are filled when they are found, with no write made.
+  module('with definitions that come late', function (hooks) {
     let runner = transforms({ explode: false });
     let ready = { yet: false };
     let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-late/', true, {
@@ -3158,1179 +3153,1213 @@ module(
         [],
       );
     });
-  },
-);
-
-// Two realm server processes refreshing one realm: two refreshers, each with
-// its own refresher, over the same tables. Nothing orders a mark made by one
-// against a refresh running in the other, so only what the watch rows record
-// keeps a mark that arrives while a refresh is reading.
-module(`${basename(import.meta.filename)} two refreshers`, function (hooks) {
-  let runner = transforms({ explode: false });
-  let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-two/', true, {
-    ...world('http://127.0.0.1:4461/refresh-two/'),
-    transforms: runner,
   });
 
-  test('a mark that arrives while another refresher is reading is not cleared by it', async function (assert) {
-    await open(stack);
-    let before = await watch(stack, 'Team/a', 'players');
-    let players = before.value as number;
-    // The search that counts team a's players, which each refresher below
-    // holds once.
-    let counts = (query: Query) =>
-      query.page?.size === 0 &&
-      JSON.stringify(query.filter).includes('"team":"a"');
-    let gate = () => {
-      let open!: () => void;
-      let reached!: () => void;
-      return {
-        opened: new Promise<void>((resolve) => (open = resolve)),
-        reached: new Promise<void>((resolve) => (reached = resolve)),
-        open: () => open(),
-        arrive: () => reached(),
-        used: false,
+  // Two realm server processes refreshing one realm: two refreshers, each with
+  // its own refresher, over the same tables. Nothing orders a mark made by one
+  // against a refresh running in the other, so only what the watch rows record
+  // keeps a mark that arrives while a refresh is reading.
+  module('two refreshers', function (hooks) {
+    let runner = transforms({ explode: false });
+    let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-two/', true, {
+      ...world('http://127.0.0.1:4461/refresh-two/'),
+      transforms: runner,
+    });
+
+    test('a mark that arrives while another refresher is reading is not cleared by it', async function (assert) {
+      await open(stack);
+      let before = await watch(stack, 'Team/a', 'players');
+      let players = before.value as number;
+      // The search that counts team a's players, which each refresher below
+      // holds once.
+      let counts = (query: Query) =>
+        query.page?.size === 0 &&
+        JSON.stringify(query.filter).includes('"team":"a"');
+      let gate = () => {
+        let open!: () => void;
+        let reached!: () => void;
+        return {
+          opened: new Promise<void>((resolve) => (open = resolve)),
+          reached: new Promise<void>((resolve) => (reached = resolve)),
+          open: () => open(),
+          arrive: () => reached(),
+          used: false,
+        };
       };
-    };
-    let one = gate();
-    let two = gate();
-    // The first reads the index and then holds what it read. The second
-    // waits before it reads.
-    let first = replica(stack, {
-      search: async (query, real) => {
-        let found = await real(query);
-        if (counts(query) && !one.used) {
-          one.used = true;
-          one.arrive();
-          await one.opened;
-        }
-        return found;
-      },
+      let one = gate();
+      let two = gate();
+      // The first reads the index and then holds what it read. The second
+      // waits before it reads.
+      let first = replica(stack, {
+        search: async (query, real) => {
+          let found = await real(query);
+          if (counts(query) && !one.used) {
+            one.used = true;
+            one.arrive();
+            await one.opened;
+          }
+          return found;
+        },
+      });
+      let second = replica(stack, {
+        search: async (query, real) => {
+          if (counts(query) && !two.used) {
+            two.used = true;
+            two.arrive();
+            await two.opened;
+          }
+          return await real(query);
+        },
+      });
+      let target = first;
+      let restore = route(stack, () => target);
+      try {
+        // The first refresher counts team a with player 1 gone, and holds it.
+        await save(
+          stack,
+          'Player/1',
+          { attributes: { team: 'nobody' } },
+          { type: 'Player' },
+        );
+        await bounded(one.reached, 'the first refresher to read');
+        let noted = await stamp(stack, 'Team/a', 'players');
+
+        // Another save takes player 2 out of team a. The second refresher
+        // marks team a and has not read yet.
+        target = second;
+        await save(
+          stack,
+          'Player/2',
+          { attributes: { team: 'nobody' } },
+          { type: 'Player' },
+        );
+        await bounded(two.reached, 'the second refresher to mark');
+        assert.true(
+          (await stamp(stack, 'Team/a', 'players')) > noted,
+          'the second mark carries a later generation',
+        );
+
+        // The first refresher stores what it read, which is one too many now.
+        one.open();
+        await bounded(first.settled(), 'the first refresher to settle');
+        let stale = await watch(stack, 'Team/a', 'players');
+        assert.strictEqual(
+          stale.value,
+          players - 1,
+          'the older read is stored',
+        );
+        assert.true(stale.pending, 'and the mark that arrived since is kept');
+
+        // The second refresher reads and leaves it right.
+        two.open();
+        await bounded(second.settled(), 'the second refresher to settle');
+        let fresh = await watch(stack, 'Team/a', 'players');
+        assert.strictEqual(fresh.value, players - 2);
+        assert.false(fresh.pending);
+      } finally {
+        one.open();
+        two.open();
+        restore();
+        first.refresher?.stop();
+        second.refresher?.stop();
+      }
+      await open(stack);
+      await allCurrent(stack, runner, assert, 'after both');
     });
-    let second = replica(stack, {
-      search: async (query, real) => {
-        if (counts(query) && !two.used) {
-          two.used = true;
-          two.arrive();
-          await two.opened;
-        }
-        return await real(query);
-      },
-    });
-    let target = first;
-    let restore = route(stack, () => target);
-    try {
-      // The first refresher counts team a with player 1 gone, and holds it.
-      await save(
-        stack,
-        'Player/1',
-        { attributes: { team: 'nobody' } },
-        { type: 'Player' },
-      );
-      await bounded(one.reached, 'the first refresher to read');
-      let noted = await stamp(stack, 'Team/a', 'players');
 
-      // Another save takes player 2 out of team a. The second refresher
-      // marks team a and has not read yet.
-      target = second;
-      await save(
-        stack,
-        'Player/2',
-        { attributes: { team: 'nobody' } },
-        { type: 'Player' },
-      );
-      await bounded(two.reached, 'the second refresher to mark');
-      assert.true(
-        (await stamp(stack, 'Team/a', 'players')) > noted,
-        'the second mark carries a later generation',
-      );
-
-      // The first refresher stores what it read, which is one too many now.
-      one.open();
-      await bounded(first.settled(), 'the first refresher to settle');
-      let stale = await watch(stack, 'Team/a', 'players');
-      assert.strictEqual(stale.value, players - 1, 'the older read is stored');
-      assert.true(stale.pending, 'and the mark that arrived since is kept');
-
-      // The second refresher reads and leaves it right.
-      two.open();
-      await bounded(second.settled(), 'the second refresher to settle');
-      let fresh = await watch(stack, 'Team/a', 'players');
-      assert.strictEqual(fresh.value, players - 2);
-      assert.false(fresh.pending);
-    } finally {
-      one.open();
-      two.open();
-      restore();
-      first.refresher?.stop();
-      second.refresher?.stop();
-    }
-    await open(stack);
-    await allCurrent(stack, runner, assert, 'after both');
-  });
-
-  // A refresher's value commit and the other's mark, for a change that
-  // reaches the same two owners, take the same two watch rows at once. The
-  // commit lists its values in the order their refreshes finished, here
-  // Team/d before Team/a, and the mark, for a player who moved from team d
-  // to team a, finds its rows in the order the table gives them, Team/a
-  // first. Each statement takes the rows one after the other, and in
-  // opposite orders the two deadlock. The commit's transaction is run again;
-  // the mark is a statement of its own and is not, so the change it was for
-  // is lost and both teams keep values computed without it. A third
-  // transaction holds Team/d's row, so that the commit waits for it holding
-  // nothing and the mark takes Team/a and waits for it too; when it lets go
-  // the commit takes Team/d and asks for Team/a.
-  test('a value commit and a mark that take the same two watch rows at once both land', async function (assert) {
-    await open(stack);
-    let { realmURL, dbAdapter } = stack;
-    let field = 'total';
-    let ownerOf = (team: string) => `${realmURL}Team/${team}.json`;
-    let rows = (await dbAdapter.execute(
-      `SELECT owner_url, rule_id, fingerprint, key_value, value,
+    // A refresher's value commit and the other's mark, for a change that
+    // reaches the same two owners, take the same two watch rows at once. The
+    // commit lists its values in the order their refreshes finished, here
+    // Team/d before Team/a, and the mark, for a player who moved from team d
+    // to team a, finds its rows in the order the table gives them, Team/a
+    // first. Each statement takes the rows one after the other, and in
+    // opposite orders the two deadlock. The commit's transaction is run again;
+    // the mark is a statement of its own and is not, so the change it was for
+    // is lost and both teams keep values computed without it. A third
+    // transaction holds Team/d's row, so that the commit waits for it holding
+    // nothing and the mark takes Team/a and waits for it too; when it lets go
+    // the commit takes Team/d and asks for Team/a.
+    test('a value commit and a mark that take the same two watch rows at once both land', async function (assert) {
+      await open(stack);
+      let { realmURL, dbAdapter } = stack;
+      let field = 'total';
+      let ownerOf = (team: string) => `${realmURL}Team/${team}.json`;
+      let rows = (await dbAdapter.execute(
+        `SELECT owner_url, rule_id, fingerprint, key_value, value,
               marked_generation::int AS marked_generation
          FROM invalidation_watches
         WHERE owner_url = ANY($1) AND field = $2 ORDER BY owner_url`,
-      { bind: [[ownerOf('a'), ownerOf('d')], field] },
-    )) as {
-      owner_url: string;
-      rule_id: string;
-      fingerprint: string;
-      key_value: string;
-      value: unknown;
-      marked_generation: number | null;
-    }[];
-    assert.strictEqual(rows.length, 2, 'teams a and d each watch the field');
-    let [generation] = (await dbAdapter.execute(
-      `SELECT current_generation::int AS g FROM realm_generations
+        { bind: [[ownerOf('a'), ownerOf('d')], field] },
+      )) as {
+        owner_url: string;
+        rule_id: string;
+        fingerprint: string;
+        key_value: string;
+        value: unknown;
+        marked_generation: number | null;
+      }[];
+      assert.strictEqual(rows.length, 2, 'teams a and d each watch the field');
+      let [generation] = (await dbAdapter.execute(
+        `SELECT current_generation::int AS g FROM realm_generations
         WHERE realm_url = $1`,
-      { bind: [realmURL] },
-    )) as { g: number }[];
-    let values: FilledValue[] = rows.map((w) => ({
-      ownerUrl: w.owner_url,
-      field,
-      ruleId: w.rule_id,
-      fingerprint: w.fingerprint,
-      keyValue: w.key_value,
-      value: w.value,
-      computedGeneration: generation.g + 1,
-      noted: w.marked_generation,
-    }));
-    let waiting = async () =>
-      Number(
-        (
-          (await dbAdapter.execute(
-            `SELECT count(*)::int AS n FROM pg_stat_activity
+        { bind: [realmURL] },
+      )) as { g: number }[];
+      let values: FilledValue[] = rows.map((w) => ({
+        ownerUrl: w.owner_url,
+        field,
+        ruleId: w.rule_id,
+        fingerprint: w.fingerprint,
+        keyValue: w.key_value,
+        value: w.value,
+        computedGeneration: generation.g + 1,
+        noted: w.marked_generation,
+      }));
+      let waiting = async () =>
+        Number(
+          (
+            (await dbAdapter.execute(
+              `SELECT count(*)::int AS n FROM pg_stat_activity
               WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-          )) as { n: number }[]
-        )[0].n,
+            )) as { n: number }[]
+          )[0].n,
+        );
+      let let_go!: () => void;
+      let letGo = new Promise<void>((resolve) => (let_go = resolve));
+      let holding!: () => void;
+      let held = new Promise<void>((resolve) => (holding = resolve));
+      let holder = dbAdapter.withConnection(async (query) => {
+        await query(['BEGIN']);
+        await query([
+          `SELECT 1 FROM invalidation_watches WHERE field = 'total' AND owner_url =`,
+          param(ownerOf('d')),
+          'FOR UPDATE',
+        ]);
+        holding();
+        await letGo;
+        await query(['COMMIT']);
+      });
+      await bounded(held, 'the third transaction to hold Team/d');
+      // The value commit, as `storeFilled` runs it: in its own transaction.
+      let storing = dbAdapter.withConnection(async (query) => {
+        await query(['BEGIN']);
+        let run = async (expression: Parameters<typeof query>[0]) =>
+          (await query(expression)) as Record<string, unknown>[];
+        let stored = await storeValues(run, realmURL, [...values].reverse());
+        await query(['COMMIT']);
+        return stored;
+      });
+      storing.catch(() => undefined);
+      await until(
+        'the value commit to wait',
+        async () => (await waiting()) >= 1,
       );
-    let let_go!: () => void;
-    let letGo = new Promise<void>((resolve) => (let_go = resolve));
-    let holding!: () => void;
-    let held = new Promise<void>((resolve) => (holding = resolve));
-    let holder = dbAdapter.withConnection(async (query) => {
-      await query(['BEGIN']);
-      await query([
-        `SELECT 1 FROM invalidation_watches WHERE field = 'total' AND owner_url =`,
-        param(ownerOf('d')),
-        'FOR UPDATE',
+      // The mark, as a refresher's match runs it: one statement.
+      let marking = markKeys(runOn(dbAdapter), realmURL, rows[0].rule_id, [
+        rows[1].key_value,
+        rows[0].key_value,
       ]);
-      holding();
-      await letGo;
-      await query(['COMMIT']);
-    });
-    await bounded(held, 'the third transaction to hold Team/d');
-    // The value commit, as `storeFilled` runs it: in its own transaction.
-    let storing = dbAdapter.withConnection(async (query) => {
-      await query(['BEGIN']);
-      let run = async (expression: Parameters<typeof query>[0]) =>
-        (await query(expression)) as Record<string, unknown>[];
-      let stored = await storeValues(run, realmURL, [...values].reverse());
-      await query(['COMMIT']);
-      return stored;
-    });
-    storing.catch(() => undefined);
-    await until('the value commit to wait', async () => (await waiting()) >= 1);
-    // The mark, as a refresher's match runs it: one statement.
-    let marking = markKeys(runOn(dbAdapter), realmURL, rows[0].rule_id, [
-      rows[1].key_value,
-      rows[0].key_value,
-    ]);
-    marking.catch(() => undefined);
-    await until('the mark to wait', async () => (await waiting()) >= 2);
-    let_go();
-    await bounded(holder, 'the third transaction to commit');
-    let [stored, marked] = await Promise.allSettled([
-      bounded(storing, 'the value commit'),
-      bounded(marking, 'the mark'),
-    ]);
-    assert.strictEqual(
-      stored.status,
-      'fulfilled',
-      `the value commit lands${stored.status === 'rejected' ? `: ${stored.reason}` : ''}`,
-    );
-    assert.strictEqual(
-      marked.status,
-      'fulfilled',
-      `the mark lands${marked.status === 'rejected' ? `: ${marked.reason}` : ''}`,
-    );
-    if (marked.status === 'fulfilled') {
-      assert.strictEqual(marked.value.marked, 2, 'both owners are marked');
-    }
-    for (let team of ['a', 'd']) {
-      assert.true(
-        (await watch(stack, `Team/${team}`, field)).pending,
-        `Team/${team}.${field} is due after the mark`,
+      marking.catch(() => undefined);
+      await until('the mark to wait', async () => (await waiting()) >= 2);
+      let_go();
+      await bounded(holder, 'the third transaction to commit');
+      let [stored, marked] = await Promise.allSettled([
+        bounded(storing, 'the value commit'),
+        bounded(marking, 'the mark'),
+      ]);
+      assert.strictEqual(
+        stored.status,
+        'fulfilled',
+        `the value commit lands${stored.status === 'rejected' ? `: ${stored.reason}` : ''}`,
       );
-    }
-    await open(stack);
-  });
-
-  test('interleaved saves through two refreshers that queue nothing end equal to a from-scratch recompute', async function (assert) {
-    assert.timeout(5 * 60 * 1000);
-    await open(stack);
-    let own = stack.realm.derivedFields;
-    let other = replica(stack);
-    // Neither queues its steps, so drains overlap inside each as well as
-    // across the two.
-    own.refresher!.serial = false;
-    other.refresher!.serial = false;
-    let turn = 0;
-    let restore = route(stack, () => (turn++ % 2 === 0 ? own : other));
-    let script = randomWrites(stack);
-    console.log(`# DERIVED FIELDS two refreshers seed ${script.seed}`);
-    let settleBoth = async () => {
-      await bounded(other.settled(), 'the other refresher to settle');
-      await settle(stack);
-      await bounded(other.settled(), 'the other refresher to settle');
-    };
-    const BURSTS = 40;
-    let written = 0;
-    try {
-      for (let burst = 0; burst < BURSTS; burst++) {
-        // Three writes at once, to three different cards.
-        let writes: ReturnType<typeof script.next>[] = [];
-        while (writes.length < 3) {
-          let write = script.next();
-          if (!writes.some((w) => w.card === write.card)) {
-            writes.push(write);
-          }
-        }
-        written += writes.length;
-        await Promise.all(writes.map((write) => write.run()));
-        // Most bursts are not waited for, so the next lands on top of this
-        // one's refreshes.
-        if (burst % 4 === 3) {
-          await settleBoth();
-        }
-        if (burst % 10 === 9) {
-          await open(stack);
-          await settleBoth();
-          let result = await compare(stack, runner);
-          assert.deepEqual(
-            result.wrong,
-            [],
-            `after ${burst + 1} bursts (seed ${script.seed})`,
-          );
-        }
+      assert.strictEqual(
+        marked.status,
+        'fulfilled',
+        `the mark lands${marked.status === 'rejected' ? `: ${marked.reason}` : ''}`,
+      );
+      if (marked.status === 'fulfilled') {
+        assert.strictEqual(marked.value.marked, 2, 'both owners are marked');
+      }
+      for (let team of ['a', 'd']) {
+        assert.true(
+          (await watch(stack, `Team/${team}`, field)).pending,
+          `Team/${team}.${field} is due after the mark`,
+        );
       }
       await open(stack);
-      await settleBoth();
-      // Each refresher's period timer is its own.
-      await until('the period fields to be current', async () => {
-        await settleBoth();
-        return (await watches(stack)).every(
-          (w) => w.field !== 'population' || !w.pending,
-        );
-      });
-      let result = await compare(stack, runner);
-      assert.deepEqual(result.wrong, [], 'every field is right at the end');
-      assert.deepEqual(
-        result.pending.filter((w) => !waitsForRead(w)),
-        [],
-        'nothing that refreshes at once or by its period is left due',
-      );
-      let a = own.refresher!.counters;
-      let b = other.refresher!.counters;
-      let line = `# DERIVED FIELDS two refreshers: seed ${script.seed}, ${written} writes in ${BURSTS} bursts ${JSON.stringify(script.counts)}; refresh queries ${a.queries} and ${b.queries}, values stored ${a.stored} and ${b.stored}; ${result.compared} fields compared at the end`;
-      console.log(line);
-      assert.ok(true, line);
-    } finally {
-      restore();
-      own.refresher!.serial = true;
-      other.refresher?.stop();
-    }
-  });
-});
-
-// The generation a watch's last mark was stamped with.
-async function stamp(stack: Stack, id: string, name: string): Promise<number> {
-  let [found] = (await stack.dbAdapter.execute(
-    `SELECT COALESCE(marked_generation, 0)::int AS stamp FROM invalidation_watches
-      WHERE owner_url = $1 AND field = $2`,
-    { bind: [`${stack.realmURL}${id}.json`, name] },
-  )) as { stamp: number }[];
-  return found.stamp;
-}
-
-// The realm's refresher stops in the middle of its work, as its process
-// stopping would, and another takes over. What the first one held in memory
-// (changes waiting for an index pass, a period's timer) is found again from
-// the watch rows and the index.
-// An index pass that peers keep making stale runs out of validation rounds
-// and commits the rows it has anyway, with a follow-up job to re-index what
-// was left. One of those rows can be older than the row a later write's
-// patch put in: committed, a refresh read the older row and stored a value
-// from it, and the follow-up that put the row right was told to nobody, so
-// the value stayed wrong. Now such a commit keeps the newer live row, and
-// the follow-up's landing makes due the fields that read what it indexed.
-module(`${basename(import.meta.filename)} a stale commit`, function (hooks) {
-  let runner = transforms({ explode: false });
-  let realmURL = 'http://127.0.0.1:4461/refresh-stale/';
-  let stack = setupStack(hooks, realmURL, true, {
-    ...world(realmURL),
-    transforms: runner,
-  });
-
-  test('a pass out of validation rounds keeps the row a later patch put in, and its follow-up makes due the fields that read what it indexed', async function (assert) {
-    await open(stack);
-    await allCurrent(stack, runner, assert, 'to begin with');
-    let target = `${realmURL}Player/7.json`;
-    let points = async () => (await row(stack, 'Player/7')).search_doc.points;
-    let active = async () =>
-      (await watch(stack, 'Team/b', 'activePoints')).value as number;
-    let [{ last }] = (await stack.dbAdapter.execute(
-      `SELECT COALESCE(max(id), 0)::int AS last FROM jobs`,
-    )) as { last: number }[];
-
-    // The first write's pass of Player/7 is held before each try of its
-    // commit: its first, and the one after each of its validation rounds.
-    let gates = [0, 1, 2, 3].map(() => {
-      let open!: () => void;
-      let arrive!: () => void;
-      return {
-        used: false,
-        opened: new Promise<void>((resolve) => (open = resolve)),
-        reached: new Promise<void>((resolve) => (arrive = resolve)),
-        open: () => open(),
-        arrive: () => arrive(),
-      };
     });
-    let restore = setPauseHook(async (point, info) => {
-      if (point !== 'index.commit' || !info.urls?.includes(target)) {
-        return;
-      }
-      let gate = gates[info.round ?? 0];
-      if (!gate || gate.used) {
-        return;
-      }
-      gate.used = true;
-      gate.arrive();
-      await gate.opened;
-    });
-    let write = (n: number) =>
-      save(
-        stack,
-        'Player/7',
-        { attributes: { points: n } },
-        { type: 'Player' },
-      );
-    try {
-      await write(100);
-      await bounded(gates[0].reached, 'the pass to read Player/7 at 100');
-      // Before each try another write to the card is patched in and its
-      // owners refreshed, so the try finds the pass stale. The third round
-      // reads the card at 400, and the write after it puts in 500.
-      for (let round = 0; round < 4; round++) {
-        await write(200 + 100 * round);
+
+    test('interleaved saves through two refreshers that queue nothing end equal to a from-scratch recompute', async function (assert) {
+      assert.timeout(5 * 60 * 1000);
+      await open(stack);
+      let own = stack.realm.derivedFields;
+      let other = replica(stack);
+      // Neither queues its steps, so drains overlap inside each as well as
+      // across the two.
+      own.refresher!.serial = false;
+      other.refresher!.serial = false;
+      let turn = 0;
+      let restore = route(stack, () => (turn++ % 2 === 0 ? own : other));
+      let script = randomWrites(stack);
+      console.log(`# DERIVED FIELDS two refreshers seed ${script.seed}`);
+      let settleBoth = async () => {
+        await bounded(other.settled(), 'the other refresher to settle');
         await settle(stack);
-        assert.strictEqual(await points(), 200 + 100 * round);
-        if (round === 3) {
-          // The passes queued behind this one, and its follow-up, are held,
-          // so the stale row stays in the index until the test lets them go.
-          shut(stack);
+        await bounded(other.settled(), 'the other refresher to settle');
+      };
+      const BURSTS = 40;
+      let written = 0;
+      try {
+        for (let burst = 0; burst < BURSTS; burst++) {
+          // Three writes at once, to three different cards.
+          let writes: ReturnType<typeof script.next>[] = [];
+          while (writes.length < 3) {
+            let write = script.next();
+            if (!writes.some((w) => w.card === write.card)) {
+              writes.push(write);
+            }
+          }
+          written += writes.length;
+          await Promise.all(writes.map((write) => write.run()));
+          // Most bursts are not waited for, so the next lands on top of this
+          // one's refreshes.
+          if (burst % 4 === 3) {
+            await settleBoth();
+          }
+          if (burst % 10 === 9) {
+            await open(stack);
+            await settleBoth();
+            let result = await compare(stack, runner);
+            assert.deepEqual(
+              result.wrong,
+              [],
+              `after ${burst + 1} bursts (seed ${script.seed})`,
+            );
+          }
         }
-        gates[round].open();
-        if (round < 3) {
-          await bounded(gates[round + 1].reached, `round ${round + 1}`);
-        }
+        await open(stack);
+        await settleBoth();
+        // Each refresher's period timer is its own.
+        await until('the period fields to be current', async () => {
+          await settleBoth();
+          return (await watches(stack)).every(
+            (w) => w.field !== 'population' || !w.pending,
+          );
+        });
+        let result = await compare(stack, runner);
+        assert.deepEqual(result.wrong, [], 'every field is right at the end');
+        assert.deepEqual(
+          result.pending.filter((w) => !waitsForRead(w)),
+          [],
+          'nothing that refreshes at once or by its period is left due',
+        );
+        let a = own.refresher!.counters;
+        let b = other.refresher!.counters;
+        let line = `# DERIVED FIELDS two refreshers: seed ${script.seed}, ${written} writes in ${BURSTS} bursts ${JSON.stringify(script.counts)}; refresh queries ${a.queries} and ${b.queries}, values stored ${a.stored} and ${b.stored}; ${result.compared} fields compared at the end`;
+        console.log(line);
+        assert.ok(true, line);
+      } finally {
+        restore();
+        own.refresher!.serial = true;
+        other.refresher?.stop();
       }
-      assert.strictEqual(await active(), 500 + 8 + 9 + 10 + 11);
+    });
+  });
 
-      // Out of rounds, the pass commits with a follow-up job for Player/7,
-      // and leaves the card at the row the last write's patch put in rather
-      // than put back the 400 its last round read.
-      let followUp: { id: number } | undefined;
-      await until('the pass to commit', async () => {
-        [followUp] = (await stack.dbAdapter.execute(
-          `SELECT id::int AS id FROM jobs
+  // The generation a watch's last mark was stamped with.
+  async function stamp(
+    stack: Stack,
+    id: string,
+    name: string,
+  ): Promise<number> {
+    let [found] = (await stack.dbAdapter.execute(
+      `SELECT COALESCE(marked_generation, 0)::int AS stamp FROM invalidation_watches
+      WHERE owner_url = $1 AND field = $2`,
+      { bind: [`${stack.realmURL}${id}.json`, name] },
+    )) as { stamp: number }[];
+    return found.stamp;
+  }
+
+  // The realm's refresher stops in the middle of its work, as its process
+  // stopping would, and another takes over. What the first one held in memory
+  // (changes waiting for an index pass, a period's timer) is found again from
+  // the watch rows and the index.
+  // An index pass that peers keep making stale runs out of validation rounds
+  // and commits the rows it has anyway, with a follow-up job to re-index what
+  // was left. One of those rows can be older than the row a later write's
+  // patch put in: committed, a refresh read the older row and stored a value
+  // from it, and the follow-up that put the row right was told to nobody, so
+  // the value stayed wrong. Now such a commit keeps the newer live row, and
+  // the follow-up's landing makes due the fields that read what it indexed.
+  module('a stale commit', function (hooks) {
+    let runner = transforms({ explode: false });
+    let realmURL = 'http://127.0.0.1:4461/refresh-stale/';
+    let stack = setupStack(hooks, realmURL, true, {
+      ...world(realmURL),
+      transforms: runner,
+    });
+
+    test('a pass out of validation rounds keeps the row a later patch put in, and its follow-up makes due the fields that read what it indexed', async function (assert) {
+      await open(stack);
+      await allCurrent(stack, runner, assert, 'to begin with');
+      let target = `${realmURL}Player/7.json`;
+      let points = async () => (await row(stack, 'Player/7')).search_doc.points;
+      let active = async () =>
+        (await watch(stack, 'Team/b', 'activePoints')).value as number;
+      let [{ last }] = (await stack.dbAdapter.execute(
+        `SELECT COALESCE(max(id), 0)::int AS last FROM jobs`,
+      )) as { last: number }[];
+
+      // The first write's pass of Player/7 is held before each try of its
+      // commit: its first, and the one after each of its validation rounds.
+      let gates = [0, 1, 2, 3].map(() => {
+        let open!: () => void;
+        let arrive!: () => void;
+        return {
+          used: false,
+          opened: new Promise<void>((resolve) => (open = resolve)),
+          reached: new Promise<void>((resolve) => (arrive = resolve)),
+          open: () => open(),
+          arrive: () => arrive(),
+        };
+      });
+      let restore = setPauseHook(async (point, info) => {
+        if (point !== 'index.commit' || !info.urls?.includes(target)) {
+          return;
+        }
+        let gate = gates[info.round ?? 0];
+        if (!gate || gate.used) {
+          return;
+        }
+        gate.used = true;
+        gate.arrive();
+        await gate.opened;
+      });
+      let write = (n: number) =>
+        save(
+          stack,
+          'Player/7',
+          { attributes: { points: n } },
+          { type: 'Player' },
+        );
+      try {
+        await write(100);
+        await bounded(gates[0].reached, 'the pass to read Player/7 at 100');
+        // Before each try another write to the card is patched in and its
+        // owners refreshed, so the try finds the pass stale. The third round
+        // reads the card at 400, and the write after it puts in 500.
+        for (let round = 0; round < 4; round++) {
+          await write(200 + 100 * round);
+          await settle(stack);
+          assert.strictEqual(await points(), 200 + 100 * round);
+          if (round === 3) {
+            // The passes queued behind this one, and its follow-up, are held,
+            // so the stale row stays in the index until the test lets them go.
+            shut(stack);
+          }
+          gates[round].open();
+          if (round < 3) {
+            await bounded(gates[round + 1].reached, `round ${round + 1}`);
+          }
+        }
+        assert.strictEqual(await active(), 500 + 8 + 9 + 10 + 11);
+
+        // Out of rounds, the pass commits with a follow-up job for Player/7,
+        // and leaves the card at the row the last write's patch put in rather
+        // than put back the 400 its last round read.
+        let followUp: { id: number } | undefined;
+        await until('the pass to commit', async () => {
+          [followUp] = (await stack.dbAdapter.execute(
+            `SELECT id::int AS id FROM jobs
             WHERE id > $1 AND job_type = 'incremental-index'
               AND args -> 'coalescedCallers' = '[]'::jsonb`,
-          { bind: [last] },
-        )) as { id: number }[];
-        return followUp !== undefined;
-      });
-      assert.strictEqual(await points(), 500, 'the newer row is kept');
+            { bind: [last] },
+          )) as { id: number }[];
+          return followUp !== undefined;
+        });
+        assert.strictEqual(await points(), 500, 'the newer row is kept');
 
-      // Another player of team b scores, so the team's fields are refreshed
-      // against the index as it now stands.
+        // Another player of team b scores, so the team's fields are refreshed
+        // against the index as it now stands.
+        await save(
+          stack,
+          'Player/8',
+          { attributes: { points: 80 } },
+          { type: 'Player' },
+        );
+        // Not `settle`: that waits for the follow-up, which is held.
+        await until(
+          'the team to be refreshed',
+          async () => (await active()) === 500 + 80 + 9 + 10 + 11,
+        );
+
+        // Player/7 changes on disk with no write through the realm, so only
+        // the held passes read it: the follow-up, which no write announces,
+        // and the writes' own pass, which the refresher is not told of because their
+        // patches already were.
+        cardOnDisk(stack, 'Player/7.json', 'Player', {
+          name: 'Player 7',
+          team: 'b',
+          points: 700,
+          active: true,
+        });
+        stack.realm.invalidateCache('Player/7.json');
+        await open(stack);
+        await until('the follow-up job to finish', async () => {
+          let [job] = (await stack.dbAdapter.execute(
+            `SELECT status FROM jobs WHERE id = $1`,
+            { bind: [followUp!.id] },
+          )) as { status: string }[];
+          return job?.status !== 'unfulfilled';
+        });
+        await open(stack);
+        assert.strictEqual(
+          await points(),
+          700,
+          'the follow-up indexed the card',
+        );
+        assert.strictEqual(
+          await active(),
+          700 + 80 + 9 + 10 + 11,
+          'the fields that read it follow the follow-up',
+        );
+        await allCurrent(stack, runner, assert, 'at the end');
+      } finally {
+        restore();
+        for (let gate of gates) {
+          gate.open();
+        }
+        await open(stack);
+      }
+    });
+
+    // A mark is one statement. One that fails for a reason other than a
+    // deadlock, which the statement retries itself, used to end the step that
+    // took the change, and nothing marked the fields later.
+    test('a change whose mark fails is matched again, and the fields that read it are right', async function (assert) {
+      await open(stack);
+      await allCurrent(stack, runner, assert, 'to begin with');
+      let failures = 0;
+      let restore = setPauseHook((point, info) => {
+        if (
+          point === 'db.statement' &&
+          failures === 0 &&
+          info.statement?.includes('UPDATE invalidation_watches w SET')
+        ) {
+          failures++;
+          throw new Error('the connection was lost');
+        }
+      });
+      try {
+        await save(
+          stack,
+          'Player/9',
+          { attributes: { points: 900 } },
+          { type: 'Player' },
+        );
+        await until('the change to be matched again', async () => {
+          await settle(stack);
+          return (
+            (await watch(stack, 'Team/b', 'activePoints')).value ===
+            (await expected(stack, runner, 'Team/b', 'activePoints'))
+          );
+        });
+      } finally {
+        restore();
+      }
+      assert.strictEqual(failures, 1, 'a mark failed');
+      assert.strictEqual(
+        stack.realm.derivedFields.refresher!.owed,
+        0,
+        'none is owed',
+      );
+      await allCurrent(stack, runner, assert, 'at the end');
+    });
+  });
+
+  module('a restart', function (hooks) {
+    let runner = transforms({ explode: false });
+    let stack = setupStack(
+      hooks,
+      'http://127.0.0.1:4461/refresh-restart/',
+      true,
+      {
+        ...world('http://127.0.0.1:4461/refresh-restart/'),
+        transforms: runner,
+      },
+    );
+    let value = (id: string, name: string) =>
+      watch(stack, id, name).then((w) => w.value);
+
+    test('a refresher that stops while holding a change for its index pass does not lose it', async function (assert) {
+      await open(stack);
+      await allCurrent(stack, runner, assert, 'to begin with');
+      let before = {
+        activePoints: (await value('Team/a', 'activePoints')) as number,
+        population: (await value('League/east', 'population')) as number,
+      };
+
+      // No pass can land. A number written as a string is a change the row
+      // patch cannot write, so the fields that read it are held for the card's
+      // pass. A second save marks the fields that wait for their period.
+      shut(stack);
+      await save(
+        stack,
+        'Player/3',
+        { attributes: { points: 'none' } },
+        { type: 'Player' },
+      );
       await save(
         stack,
         'Player/8',
-        { attributes: { points: 80 } },
+        { attributes: { active: false } },
         { type: 'Player' },
       );
-      // Not `settle`: that waits for the follow-up, which is held.
-      await until(
-        'the team to be refreshed',
-        async () => (await active()) === 500 + 80 + 9 + 10 + 11,
-      );
-
-      // Player/7 changes on disk with no write through the realm, so only
-      // the held passes read it: the follow-up, which no write announces,
-      // and the writes' own pass, which the refresher is not told of because their
-      // patches already were.
-      cardOnDisk(stack, 'Player/7.json', 'Player', {
-        name: 'Player 7',
-        team: 'b',
-        points: 700,
-        active: true,
+      await until('the writes to reach the refresher', async () => {
+        await settle(stack);
+        return (await watch(stack, 'League/east', 'population')).pending;
       });
-      stack.realm.invalidateCache('Player/7.json');
-      await open(stack);
-      await until('the follow-up job to finish', async () => {
-        let [job] = (await stack.dbAdapter.execute(
-          `SELECT status FROM jobs WHERE id = $1`,
-          { bind: [followUp!.id] },
-        )) as { status: string }[];
-        return job?.status !== 'unfulfilled';
-      });
-      await open(stack);
-      assert.strictEqual(await points(), 700, 'the follow-up indexed the card');
       assert.strictEqual(
-        await active(),
-        700 + 80 + 9 + 10 + 11,
-        'the fields that read it follow the follow-up',
+        await value('Team/a', 'activePoints'),
+        before.activePoints,
+        'held: the index still shows the points',
       );
-      await allCurrent(stack, runner, assert, 'at the end');
-    } finally {
-      restore();
-      for (let gate of gates) {
-        gate.open();
-      }
-      await open(stack);
-    }
-  });
 
-  // A mark is one statement. One that fails for a reason other than a
-  // deadlock, which the statement retries itself, used to end the step that
-  // took the change, and nothing marked the fields later.
-  test('a change whose mark fails is matched again, and the fields that read it are right', async function (assert) {
-    await open(stack);
-    await allCurrent(stack, runner, assert, 'to begin with');
-    let failures = 0;
-    let restore = setPauseHook((point, info) => {
-      if (
-        point === 'db.statement' &&
-        failures === 0 &&
-        info.statement?.includes('UPDATE invalidation_watches w SET')
-      ) {
-        failures++;
-        throw new Error('the connection was lost');
-      }
-    });
-    try {
-      await save(
-        stack,
-        'Player/9',
-        { attributes: { points: 900 } },
-        { type: 'Player' },
-      );
-      await until('the change to be matched again', async () => {
+      // The refresher stops with that in hand, and another starts as a realm's
+      // does when its process comes up.
+      let stopped = stack.realm.derivedFields;
+      stack.realm.stopDerivedFields();
+      let started = stack.realm.derivedFields;
+      assert.notStrictEqual(started, stopped, 'a new refresher');
+      started.transforms = runner;
+      void started.indexLanded();
+
+      await open(stack);
+      await until('the new refresher to pick up what was held', async () => {
         await settle(stack);
         return (
-          (await watch(stack, 'Team/b', 'activePoints')).value ===
-          (await expected(stack, runner, 'Team/b', 'activePoints'))
+          (await value('Team/a', 'activePoints')) === before.activePoints - 30
         );
       });
-    } finally {
-      restore();
-    }
-    assert.strictEqual(failures, 1, 'a mark failed');
-    assert.strictEqual(
-      stack.realm.derivedFields.refresher!.owed,
-      0,
-      'none is owed',
-    );
-    await allCurrent(stack, runner, assert, 'at the end');
-  });
-});
-
-module(`${basename(import.meta.filename)} a restart`, function (hooks) {
-  let runner = transforms({ explode: false });
-  let stack = setupStack(
-    hooks,
-    'http://127.0.0.1:4461/refresh-restart/',
-    true,
-    {
-      ...world('http://127.0.0.1:4461/refresh-restart/'),
-      transforms: runner,
-    },
-  );
-  let value = (id: string, name: string) =>
-    watch(stack, id, name).then((w) => w.value);
-
-  test('a refresher that stops while holding a change for its index pass does not lose it', async function (assert) {
-    await open(stack);
-    await allCurrent(stack, runner, assert, 'to begin with');
-    let before = {
-      activePoints: (await value('Team/a', 'activePoints')) as number,
-      population: (await value('League/east', 'population')) as number,
-    };
-
-    // No pass can land. A number written as a string is a change the row
-    // patch cannot write, so the fields that read it are held for the card's
-    // pass. A second save marks the fields that wait for their period.
-    shut(stack);
-    await save(
-      stack,
-      'Player/3',
-      { attributes: { points: 'none' } },
-      { type: 'Player' },
-    );
-    await save(
-      stack,
-      'Player/8',
-      { attributes: { active: false } },
-      { type: 'Player' },
-    );
-    await until('the writes to reach the refresher', async () => {
-      await settle(stack);
-      return (await watch(stack, 'League/east', 'population')).pending;
-    });
-    assert.strictEqual(
-      await value('Team/a', 'activePoints'),
-      before.activePoints,
-      'held: the index still shows the points',
-    );
-
-    // The refresher stops with that in hand, and another starts as a realm's
-    // does when its process comes up.
-    let stopped = stack.realm.derivedFields;
-    stack.realm.stopDerivedFields();
-    let started = stack.realm.derivedFields;
-    assert.notStrictEqual(started, stopped, 'a new refresher');
-    started.transforms = runner;
-    void started.indexLanded();
-
-    await open(stack);
-    await until('the new refresher to pick up what was held', async () => {
-      await settle(stack);
-      return (
-        (await value('Team/a', 'activePoints')) === before.activePoints - 30
+      await allCurrent(stack, runner, assert, 'after the restart');
+      assert.strictEqual(
+        await value('League/east', 'population'),
+        before.population - 1,
+        'the period field that was due when the first one stopped ran',
       );
+      assert.strictEqual(stopped.refresher!.timers, 0);
     });
-    await allCurrent(stack, runner, assert, 'after the restart');
-    assert.strictEqual(
-      await value('League/east', 'population'),
-      before.population - 1,
-      'the period field that was due when the first one stopped ran',
-    );
-    assert.strictEqual(stopped.refresher!.timers, 0);
   });
-});
 
-// A scripted run of random saves, moves, creates, deletes and team changes,
-// and with `lists` of writes to the matches and their scorers.
-// The seed is printed by its callers, and `DERIVED_FIELD_ORACLE_SEED` sets it, so a
-// failing run can be run again. Each write is decided when it is asked for
-// and made when it is run, so a caller can run several at once.
-function randomWrites(stack: Stack, lists = false) {
-  let seed = Number(process.env.DERIVED_FIELD_ORACLE_SEED ?? 20261123);
-  let firstSeed = seed;
-  let random = () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  let pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)];
-  let teams = ['a', 'b', 'c', 'd', 'nobody'];
-  let leagues = ['east', 'west'];
-  let players = Array.from({ length: 24 }, (_, i) => i + 1);
-  let next = 100;
-  let counts = { save: 0, move: 0, create: 0, delete: 0, team: 0, match: 0 };
-  // Each match's lines as last written, so a write can change one item.
-  let matches = new Map<number, ReturnType<typeof line>[]>(
-    Array.from({ length: 6 }, (_, i) => i + 1).map((n) => [
-      n,
-      [0, 1, 2].map((k) => line(((n + k) % 5) + 1, n * 10 + k)),
-    ]),
-  );
-  let nextMatch = 100;
-  let matchDoc = (attributes: Record<string, unknown>) => ({
-    type: 'card',
-    attributes,
-    meta: { adoptsFrom: { module: rri('../cards'), name: 'Match' } },
-  });
-  // A write to a match or to a scorer: one item of the list changed, given
-  // to another player, added or removed, the list emptied, a field outside
-  // it changed with or without the list, a match made or removed, a scorer
-  // given another key.
-  let matchWrite = () => {
-    counts.match++;
-    let ids = [...matches.keys()];
-    let id = pick(ids);
-    let lines = matches.get(id)!.map((item) => ({ ...item }));
-    let player = () => 1 + Math.floor(random() * 6);
-    let roll = random();
-    let patch = (attributes: Record<string, unknown>) => ({
-      card: `Match/${id}`,
-      kind: 'match' as const,
-      timed: true,
-      run: () => save(stack, `Match/${id}`, { attributes }, { type: 'Match' }),
-    });
-    if (roll < 0.35 && lines.length > 0) {
-      pick(lines).score = Math.floor(random() * 90);
-    } else if (roll < 0.5 && lines.length > 0) {
-      let item = pick(lines);
-      Object.assign(item, line(player(), item.score));
-    } else if (roll < 0.6) {
-      lines.push(line(player(), Math.floor(random() * 90)));
-    } else if (roll < 0.68 && lines.length > 0) {
-      lines.splice(Math.floor(random() * lines.length), 1);
-    } else if (roll < 0.72) {
-      lines = [];
-    } else if (roll < 0.8) {
-      // A field outside the list, alone or with one item changed too.
-      let attributes: Record<string, unknown> =
-        random() < 0.5
-          ? { season: pick(['2031', '2032']) }
-          : { round: Math.floor(random() * 50) };
-      if (random() < 0.5 && lines.length > 0) {
-        pick(lines).score = Math.floor(random() * 90);
-        matches.set(id, lines);
-        attributes.lines = lines;
-      }
-      return patch(attributes);
-    } else if (roll < 0.87) {
-      let made = nextMatch++;
-      let fresh = [line(player(), 5), line(player(), 6)];
-      matches.set(made, fresh);
-      let data = matchDoc({
-        season: pick(['2031', '2032']),
-        round: made,
-        lines: fresh,
-      });
-      return {
-        card: `Match/${made}`,
-        kind: 'match' as const,
-        timed: true,
-        run: () =>
-          atomic(stack, [{ op: 'add', href: `Match/${made}.json`, data }]),
-      };
-    } else if (roll < 0.92 && ids.length > 3) {
-      matches.delete(id);
-      return {
-        card: `Match/${id}`,
-        kind: 'match' as const,
-        timed: true,
-        run: () => remove(stack, `Match/${id}`),
-      };
-    } else {
-      let scorer = `Scorer/${1 + Math.floor(random() * 6)}`;
-      let attributes =
-        random() < 0.6
-          ? { key: `p${player()}` }
-          : { season: pick(['2031', '2032']) };
-      return {
-        card: scorer,
-        kind: 'match' as const,
-        timed: true,
-        run: () => save(stack, scorer, { attributes }, { type: 'Scorer' }),
-      };
-    }
-    matches.set(id, lines);
-    return patch({ lines });
-  };
-  return {
-    seed: firstSeed,
-    counts,
-    // The card the write is to, what kind of write it is, whether its owners
-    // refresh at once without an index pass, and the write itself.
-    next(): {
-      card: string;
-      kind: keyof typeof counts;
-      timed: boolean;
-      run: () => Promise<void>;
-    } {
-      if (lists && random() < 0.35) {
-        return matchWrite();
-      }
-      let roll = random();
-      if (roll < 0.5 && players.length > 0) {
-        counts.save++;
-        let card = `Player/${pick(players)}`;
-        let attributes =
-          random() < 0.7
-            ? { points: Math.floor(random() * 60) }
-            : { active: random() < 0.5 };
-        return {
-          card,
-          kind: 'save',
-          timed: true,
-          run: () => save(stack, card, { attributes }, { type: 'Player' }),
-        };
-      } else if (roll < 0.7 && players.length > 0) {
-        counts.move++;
-        let card = `Player/${pick(players)}`;
-        let attributes = { team: pick(teams) };
-        return {
-          card,
-          kind: 'move',
-          timed: true,
-          run: () => save(stack, card, { attributes }, { type: 'Player' }),
-        };
-      } else if (roll < 0.82) {
-        counts.create++;
-        let id = next++;
-        players.push(id);
-        let data = playerDoc({
-          name: `Player ${id}`,
-          team: pick(teams),
-          points: Math.floor(random() * 60),
-          active: random() < 0.8,
-        });
-        return {
-          card: `Player/${id}`,
-          kind: 'create',
-          timed: true,
-          run: () =>
-            atomic(stack, [{ op: 'add', href: `Player/${id}.json`, data }]),
-        };
-      } else if (roll < 0.92 && players.length > 4) {
-        counts.delete++;
-        let id = pick(players);
-        players.splice(players.indexOf(id), 1);
-        return {
-          card: `Player/${id}`,
-          kind: 'delete',
-          timed: true,
-          run: () => remove(stack, `Player/${id}`),
-        };
-      }
-      counts.team++;
-      let card = `Team/${pick(['a', 'b', 'c', 'd'])}`;
-      let attributes = { league: pick(leagues) };
-      return {
-        card,
-        kind: 'team',
-        timed: true,
-        run: () => save(stack, card, { attributes }, { type: 'Team' }),
-      };
-    },
-  };
-}
-
-// A burst: many writes sent a few at a time, while each refresh takes a
-// while. What is due when a drain starts is refreshed by that drain, so an
-// owner the burst touches many times is refreshed a few times, not once a
-// write.
-module(`${basename(import.meta.filename)} a burst of writes`, function (hooks) {
-  let state = { explode: false };
-  let plain = transforms(state);
-  // Each transform takes this long, as a refresh over many rows does.
-  let slow = { ms: 0 };
-  // Each transform as it starts: when, and how many were running with it.
-  let starts: { at: number; running: number }[] = [];
-  let running = 0;
-  // Called as each transform starts and ends, when set.
-  let onTransform: (() => void) | undefined;
-  let runner: TransformRunner = async (...args) => {
-    running++;
-    onTransform?.();
-    starts.push({ at: Date.now(), running });
-    try {
-      if (slow.ms > 0) {
-        await new Promise((resolve) => setTimeout(resolve, slow.ms));
-      }
-      return plain(...args);
-    } finally {
-      running--;
-      onTransform?.();
-    }
-  };
-  const realmURL = 'http://127.0.0.1:4461/refresh-burst/';
-  let stack = setupStack(hooks, realmURL, true, {
-    ...world(realmURL, true),
-    transforms: runner,
-  });
-  const WRITES = 80;
-  const AT_ONCE = 20;
-
-  test(`${WRITES} writes sent ${AT_ONCE} at a time are refreshed by a few drains, each owner once a drain, and every field ends right`, async function (assert) {
-    assert.timeout(2 * 60 * 1000);
-    let derivedFields = stack.realm.derivedFields;
-    derivedFields.transforms = runner;
-    await bounded(derivedFields.reconcile(), 'the first reconcile');
-    await settle(stack);
-    await open(stack);
-    let refresher = derivedFields.refresher!;
-    let ran = new Map<string, number>();
-    refresher.onQuery = (ruleId, ownerUrl) =>
-      ran.set(
-        `${ruleId} ${ownerUrl}`,
-        (ran.get(`${ruleId} ${ownerUrl}`) ?? 0) + 1,
-      );
-    let before = { ...refresher.counters };
-    let commits = async () => {
-      let [found] = (await stack.dbAdapter.execute(
-        `SELECT count(*)::int AS n FROM realm_index_commits WHERE realm_url = $1`,
-        { bind: [stack.realmURL] },
-      )) as { n: number }[];
-      return found.n;
+  // A scripted run of random saves, moves, creates, deletes and team changes,
+  // and with `lists` of writes to the matches and their scorers.
+  // The seed is printed by its callers, and `DERIVED_FIELD_ORACLE_SEED` sets it, so a
+  // failing run can be run again. Each write is decided when it is asked for
+  // and made when it is run, so a caller can run several at once.
+  function randomWrites(stack: Stack, lists = false) {
+    let seed = Number(process.env.DERIVED_FIELD_ORACLE_SEED ?? 20261123);
+    let firstSeed = seed;
+    let random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
-    let commitsBefore = await commits();
-    let patchesBefore = stack.patchCalls.length;
-
-    // Every write changes one line of one of five matches, or one player's
-    // points, so the same few owners are due again and again.
-    let lines = new Map(
-      [1, 2, 3, 4, 5].map((n) => [
+    let pick = <T>(list: T[]): T => list[Math.floor(random() * list.length)];
+    let teams = ['a', 'b', 'c', 'd', 'nobody'];
+    let leagues = ['east', 'west'];
+    let players = Array.from({ length: 24 }, (_, i) => i + 1);
+    let next = 100;
+    let counts = { save: 0, move: 0, create: 0, delete: 0, team: 0, match: 0 };
+    // Each match's lines as last written, so a write can change one item.
+    let matches = new Map<number, ReturnType<typeof line>[]>(
+      Array.from({ length: 6 }, (_, i) => i + 1).map((n) => [
         n,
         [0, 1, 2].map((k) => line(((n + k) % 5) + 1, n * 10 + k)),
       ]),
     );
-    let writes = Array.from({ length: WRITES }, (_, i) => async () => {
-      if (i % 4 === 3) {
-        await save(
-          stack,
-          `Player/${(i % 24) + 1}`,
-          { attributes: { points: 100 + i } },
-          { type: 'Player' },
-        );
-        return;
-      }
-      let id = (i % 5) + 1;
-      let next = lines.get(id)!.map((item) => ({ ...item }));
-      next[i % 3].score = 100 + i;
-      lines.set(id, next);
-      await save(
-        stack,
-        `Match/${id}`,
-        { attributes: { lines: next } },
-        { type: 'Match' },
-      );
+    let nextMatch = 100;
+    let matchDoc = (attributes: Record<string, unknown>) => ({
+      type: 'card',
+      attributes,
+      meta: { adoptsFrom: { module: rri('../cards'), name: 'Match' } },
     });
-    shut(stack);
-    slow.ms = 150;
-    let started = performance.now();
-    let next = 0;
-    await Promise.all(
-      Array.from({ length: AT_ONCE }, async () => {
-        while (next < writes.length) {
-          await writes[next++]();
+    // A write to a match or to a scorer: one item of the list changed, given
+    // to another player, added or removed, the list emptied, a field outside
+    // it changed with or without the list, a match made or removed, a scorer
+    // given another key.
+    let matchWrite = () => {
+      counts.match++;
+      let ids = [...matches.keys()];
+      let id = pick(ids);
+      let lines = matches.get(id)!.map((item) => ({ ...item }));
+      let player = () => 1 + Math.floor(random() * 6);
+      let roll = random();
+      let patch = (attributes: Record<string, unknown>) => ({
+        card: `Match/${id}`,
+        kind: 'match' as const,
+        timed: true,
+        run: () =>
+          save(stack, `Match/${id}`, { attributes }, { type: 'Match' }),
+      });
+      if (roll < 0.35 && lines.length > 0) {
+        pick(lines).score = Math.floor(random() * 90);
+      } else if (roll < 0.5 && lines.length > 0) {
+        let item = pick(lines);
+        Object.assign(item, line(player(), item.score));
+      } else if (roll < 0.6) {
+        lines.push(line(player(), Math.floor(random() * 90)));
+      } else if (roll < 0.68 && lines.length > 0) {
+        lines.splice(Math.floor(random() * lines.length), 1);
+      } else if (roll < 0.72) {
+        lines = [];
+      } else if (roll < 0.8) {
+        // A field outside the list, alone or with one item changed too.
+        let attributes: Record<string, unknown> =
+          random() < 0.5
+            ? { season: pick(['2031', '2032']) }
+            : { round: Math.floor(random() * 50) };
+        if (random() < 0.5 && lines.length > 0) {
+          pick(lines).score = Math.floor(random() * 90);
+          matches.set(id, lines);
+          attributes.lines = lines;
         }
-      }),
-    );
-    let answered = performance.now() - started;
-    await settle(stack);
-    let current = performance.now() - started;
-    slow.ms = 0;
-
-    let now = refresher.counters;
-    let drains = now.drains - before.drains;
-    let queries = now.queries - before.queries;
-    let valueCommits = now.valueCommits - before.valueCommits;
-    let most = Math.max(0, ...ran.values());
-    let summary = `# DERIVED FIELDS burst: ${WRITES} writes ${AT_ONCE} at a time answered in ${answered.toFixed(0)} ms; ${drains} drains, ${queries} refresh queries (the busiest field ${most}), ${valueCommits} values commits, ${(await commits()) - commitsBefore} index commits (${stack.patchCalls.length - patchesBefore} through the row patch), no pass run; every at-once field right ${current.toFixed(0)} ms after the first write was sent`;
-    console.log(summary);
-    assert.deepEqual(
-      (await compare(stack, plain)).wrong,
-      [],
-      'every field that is not due is right, with no pass run',
-    );
-    assert.true(drains <= WRITES / 4, `${drains} drains for ${WRITES} writes`);
-    assert.true(
-      most <= drains,
-      `no field was refreshed more often than once a drain: ${most} times in ${drains} drains`,
-    );
-    assert.true(
-      valueCommits <= drains * 3,
-      `${valueCommits} values commits in ${drains} drains: one a level`,
-    );
-    await open(stack);
-    assert.deepEqual((await compare(stack, plain)).wrong, []);
-    assert.ok(true, summary);
-  });
-
-  test('a drain runs eight refreshes at once, and two from the moment a write is handed over until writes stop', async function (assert) {
-    assert.timeout(2 * 60 * 1000);
-    let derivedFields = stack.realm.derivedFields;
-    derivedFields.transforms = runner;
-    await settle(stack);
-    await open(stack);
-    shut(stack);
-    // Every player's points at once: each team's sum, board and summary are
-    // due together, more than eight transforms in one level.
-    let everyPlayer = (points: number) =>
-      atomic(
-        stack,
-        Array.from({ length: 24 }, (_, i) => ({
-          op: 'update' as const,
-          href: `Player/${i + 1}.json`,
-          data: playerDoc({
-            name: `Player ${i + 1}`,
-            team: ['a', 'b', 'c', 'd'][Math.floor(i / 6)],
-            points: points + i,
-            active: true,
-          }),
-        })),
-      );
-    slow.ms = 120;
-    try {
-      starts.length = 0;
-      await everyPlayer(200);
-      await settle(stack);
-      let quiet = Math.max(...starts.map((start) => start.running));
-      assert.true(quiet > 2, `with no other write, ${quiet} ran at once`);
-      assert.true(quiet <= 8, 'and never more than eight');
-
-      starts.length = 0;
-      // From before the next write until it is refreshed, a change is
-      // handed over as each transform starts and ends, and every 40 ms
-      // besides. It names no card, so it makes nothing due. Handing over at
-      // each transform, not only on a timer, keeps a change just handed over
-      // when the drain decides whether to start the next refresh, however
-      // slow the machine is.
-      let arrivals: number[] = [];
-      let handOver = () => {
-        arrivals.push(Date.now());
-        void derivedFields.refresher!.changed([]);
-      };
-      let handing = setInterval(handOver, 40);
-      onTransform = handOver;
-      handOver();
-      try {
-        await everyPlayer(300);
-        await settle(stack);
-      } finally {
-        onTransform = undefined;
-        clearInterval(handing);
+        return patch(attributes);
+      } else if (roll < 0.87) {
+        let made = nextMatch++;
+        let fresh = [line(player(), 5), line(player(), 6)];
+        matches.set(made, fresh);
+        let data = matchDoc({
+          season: pick(['2031', '2032']),
+          round: made,
+          lines: fresh,
+        });
+        return {
+          card: `Match/${made}`,
+          kind: 'match' as const,
+          timed: true,
+          run: () =>
+            atomic(stack, [{ op: 'add', href: `Match/${made}.json`, data }]),
+        };
+      } else if (roll < 0.92 && ids.length > 3) {
+        matches.delete(id);
+        return {
+          card: `Match/${id}`,
+          kind: 'match' as const,
+          timed: true,
+          run: () => remove(stack, `Match/${id}`),
+        };
+      } else {
+        let scorer = `Scorer/${1 + Math.floor(random() * 6)}`;
+        let attributes =
+          random() < 0.6
+            ? { key: `p${player()}` }
+            : { season: pick(['2031', '2032']) };
+        return {
+          card: scorer,
+          kind: 'match' as const,
+          timed: true,
+          run: () => save(stack, scorer, { attributes }, { type: 'Scorer' }),
+        };
       }
-      await settle(stack);
-      // A change was handed over before the write, so every refresh that
-      // starts until the last handover starts with at most one other
-      // running.
-      let first = arrivals[0];
-      let during = starts.filter(
-        (start) => start.at > first && start.at < arrivals[arrivals.length - 1],
-      );
-      assert.true(
-        during.length > 0,
-        `${during.length} refreshes started while writes were landing`,
-      );
-      assert.deepEqual(
-        during.filter((start) => start.running > 2),
-        [],
-        'none of them started with more than one other running',
-      );
-    } finally {
-      slow.ms = 0;
-    }
-    assert.deepEqual((await compare(stack, plain)).wrong, []);
-    await open(stack);
-  });
-});
+      matches.set(id, lines);
+      return patch({ lines });
+    };
+    return {
+      seed: firstSeed,
+      counts,
+      // The card the write is to, what kind of write it is, whether its owners
+      // refresh at once without an index pass, and the write itself.
+      next(): {
+        card: string;
+        kind: keyof typeof counts;
+        timed: boolean;
+        run: () => Promise<void>;
+      } {
+        if (lists && random() < 0.35) {
+          return matchWrite();
+        }
+        let roll = random();
+        if (roll < 0.5 && players.length > 0) {
+          counts.save++;
+          let card = `Player/${pick(players)}`;
+          let attributes =
+            random() < 0.7
+              ? { points: Math.floor(random() * 60) }
+              : { active: random() < 0.5 };
+          return {
+            card,
+            kind: 'save',
+            timed: true,
+            run: () => save(stack, card, { attributes }, { type: 'Player' }),
+          };
+        } else if (roll < 0.7 && players.length > 0) {
+          counts.move++;
+          let card = `Player/${pick(players)}`;
+          let attributes = { team: pick(teams) };
+          return {
+            card,
+            kind: 'move',
+            timed: true,
+            run: () => save(stack, card, { attributes }, { type: 'Player' }),
+          };
+        } else if (roll < 0.82) {
+          counts.create++;
+          let id = next++;
+          players.push(id);
+          let data = playerDoc({
+            name: `Player ${id}`,
+            team: pick(teams),
+            points: Math.floor(random() * 60),
+            active: random() < 0.8,
+          });
+          return {
+            card: `Player/${id}`,
+            kind: 'create',
+            timed: true,
+            run: () =>
+              atomic(stack, [{ op: 'add', href: `Player/${id}.json`, data }]),
+          };
+        } else if (roll < 0.92 && players.length > 4) {
+          counts.delete++;
+          let id = pick(players);
+          players.splice(players.indexOf(id), 1);
+          return {
+            card: `Player/${id}`,
+            kind: 'delete',
+            timed: true,
+            run: () => remove(stack, `Player/${id}`),
+          };
+        }
+        counts.team++;
+        let card = `Team/${pick(['a', 'b', 'c', 'd'])}`;
+        let attributes = { league: pick(leagues) };
+        return {
+          card,
+          kind: 'team',
+          timed: true,
+          run: () => save(stack, card, { attributes }, { type: 'Team' }),
+        };
+      },
+    };
+  }
 
-// The oracle: after a long run of random saves, moves, creates and deletes,
-// every field that is not due equals a from-scratch recompute over the index.
-module(`${basename(import.meta.filename)} oracle`, function (hooks) {
-  let state = { explode: false };
-  let runner = transforms(state);
-  let stack = setupStack(hooks, 'http://127.0.0.1:4461/refresh-oracle/', true, {
-    ...world('http://127.0.0.1:4461/refresh-oracle/', true),
-    transforms: runner,
-  });
-  const STEPS = 240;
-
-  test(`${STEPS} random saves, moves, creates and deletes leave every field that is not due equal to a from-scratch recompute`, async function (assert) {
-    assert.timeout(10 * 60 * 1000);
-    let derivedFields = stack.realm.derivedFields;
-    await bounded(derivedFields.reconcile(), 'the first reconcile');
-    let counters = derivedFields.refresher!.counters;
-    let queriesBefore = counters.queries;
-    // What the first refresher counted before it stopped.
-    let earlier: typeof counters | undefined;
-
-    let script = randomWrites(stack, true);
-    let { counts } = script;
-    let firstSeed = script.seed;
-    console.log(`# DERIVED FIELDS refresh oracle seed ${firstSeed}`);
-    let leagues = ['east', 'west'];
-    let toCurrent: number[] = [];
-    let createToCurrent: number[] = [];
-    let checks = 0;
-
-    let failedDuring = 0;
-    // The recompute runs the transforms too, and it is not the one that is
-    // made to fail.
-    let recomputed = async () => {
-      let exploding = state.explode;
-      state.explode = false;
+  // A burst: many writes sent a few at a time, while each refresh takes a
+  // while. What is due when a drain starts is refreshed by that drain, so an
+  // owner the burst touches many times is refreshed a few times, not once a
+  // write.
+  module('a burst of writes', function (hooks) {
+    let state = { explode: false };
+    let plain = transforms(state);
+    // Each transform takes this long, as a refresh over many rows does.
+    let slow = { ms: 0 };
+    // Each transform as it starts: when, and how many were running with it.
+    let starts: { at: number; running: number }[] = [];
+    let running = 0;
+    // Called as each transform starts and ends, when set.
+    let onTransform: (() => void) | undefined;
+    let runner: TransformRunner = async (...args) => {
+      running++;
+      onTransform?.();
+      starts.push({ at: Date.now(), running });
       try {
-        return await compare(stack, runner);
+        if (slow.ms > 0) {
+          await new Promise((resolve) => setTimeout(resolve, slow.ms));
+        }
+        return plain(...args);
       } finally {
-        state.explode = exploding;
+        running--;
+        onTransform?.();
       }
     };
-    for (let step = 0; step < STEPS; step++) {
-      // For a stretch one transform throws, so some refreshes fail. A failed
-      // field keeps its value and is not due, and nothing else is held up.
-      state.explode = step >= 60 && step < 100;
-      // Part way, the realm's refresher stops as its process would, with
-      // whatever it holds for passes still to land, and another starts.
-      if (step === 150) {
-        earlier = { ...counters };
-        stack.realm.stopDerivedFields();
-        derivedFields = stack.realm.derivedFields;
-        derivedFields.transforms = runner;
-        void derivedFields.indexLanded();
-        counters = derivedFields.refresher!.counters;
-      }
-      // An owner comes and goes on disk, by passes no write announced: a
-      // fifth team, which owns the players of team "nobody".
-      if (step === 110) {
-        cardOnDisk(stack, 'Team/e.json', 'Team', {
-          key: 'nobody',
-          league: 'east',
-        });
-        await passOf(stack, ['Team/e.json']);
-      } else if (step === 205) {
-        rmSync(join(stack.realm.dir!, 'Team/e.json'));
-        await passOf(stack, ['Team/e.json'], { delete: true });
-      }
-      let write = script.next();
-      let timed = write.timed;
-      await write.run();
-      let answered = performance.now();
-      await settle(stack);
-      if (timed) {
-        toCurrent.push(performance.now() - answered);
-      }
-      if (write.kind === 'create') {
-        createToCurrent.push(performance.now() - answered);
-      }
-      // With no pass awaited, every field that is not due is right already:
-      // a save's, a new card's and a deleted one's.
-      let now = await recomputed();
-      if (now.wrong.length > 0) {
-        assert.deepEqual(
-          now.wrong,
-          [],
-          `straight after step ${step + 1}, a ${write.kind} of ${write.card}, with no pass awaited (seed ${firstSeed})`,
-        );
-      }
-      // Now and then, with every pass landed, the whole realm is checked.
-      if (step % 40 === 39) {
-        await open(stack);
-        let result = await recomputed();
-        checks++;
-        failedDuring = Math.max(failedDuring, result.failed.length);
-        assert.deepEqual(
-          result.failed.filter((w) => w.pending),
-          [],
-          'a failed field is not left due',
-        );
-        assert.deepEqual(
-          result.wrong,
-          [],
-          `after ${step + 1} steps (seed ${firstSeed})`,
-        );
-      }
-    }
-
-    await open(stack);
-    let rules = await rulesOf(stack);
-    let result = await compare(stack, runner);
-    assert.deepEqual(result.wrong, [], 'every field that is not due is right');
-    let atOnce = result.pending.filter((w) => {
-      let rule = rules.get(w.rule_id)!;
-      return (
-        rule.lag.kind === 'zero' ||
-        rule.field === 'total' /* pulled by the standings */
-      );
+    const realmURL = 'http://127.0.0.1:4461/refresh-burst/';
+    let stack = setupStack(hooks, realmURL, true, {
+      ...world(realmURL, true),
+      transforms: runner,
     });
-    assert.deepEqual(atOnce, [], 'no field that refreshes at once is left due');
-    assert.true(result.compared >= 20, `${result.compared} fields compared`);
+    const WRITES = 80;
+    const AT_ONCE = 20;
 
-    // Then everything else: the period passes, and each league is read.
-    await until('the period fields to be current', async () => {
+    test(`${WRITES} writes sent ${AT_ONCE} at a time are refreshed by a few drains, each owner once a drain, and every field ends right`, async function (assert) {
+      assert.timeout(2 * 60 * 1000);
+      let derivedFields = stack.realm.derivedFields;
+      derivedFields.transforms = runner;
+      await bounded(derivedFields.reconcile(), 'the first reconcile');
       await settle(stack);
-      return (await watches(stack)).every(
-        (w) => w.field !== 'population' || !w.pending,
-      );
-    });
-    for (let league of leagues) {
-      await bounded(
-        derivedFields.readFresh(`${stack.realmURL}League/${league}.json`),
-        'the read',
-      );
-    }
-    let all = await compare(stack, runner);
-    assert.deepEqual(all.wrong, [], 'and every field, once all are current');
-    assert.deepEqual(all.pending, [], 'nothing is left due');
-    assert.deepEqual(all.failed, [], 'and a read ran each failed field again');
-    assert.strictEqual((await derivedFields.status()).errored, 0);
+      await open(stack);
+      let refresher = derivedFields.refresher!;
+      let ran = new Map<string, number>();
+      refresher.onQuery = (ruleId, ownerUrl) =>
+        ran.set(
+          `${ruleId} ${ownerUrl}`,
+          (ran.get(`${ruleId} ${ownerUrl}`) ?? 0) + 1,
+        );
+      let before = { ...refresher.counters };
+      let commits = async () => {
+        let [found] = (await stack.dbAdapter.execute(
+          `SELECT count(*)::int AS n FROM realm_index_commits WHERE realm_url = $1`,
+          { bind: [stack.realmURL] },
+        )) as { n: number }[];
+        return found.n;
+      };
+      let commitsBefore = await commits();
+      let patchesBefore = stack.patchCalls.length;
 
-    let sum = (name: keyof typeof counters) =>
-      counters[name] + (earlier?.[name] ?? 0);
-    let line = `# DERIVED FIELDS refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}, one restart; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${sum('queries') - queriesBefore} refresh queries, ${sum('stored')} values stored in ${sum('valueCommits')} commits; left asleep ${sum('byInterest')} by interest, ${sum('byThreshold')} by threshold, ${sum('byItems')} by their own items of a list being unchanged, woken ${sum('woken')}; ${sum('failed')} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a write's answer to its at-once owners being current (${toCurrent.length} writes, max ${Math.max(...toCurrent).toFixed(1)} ms); median ${median(createToCurrent).toFixed(1)} ms from a create's answer to its at-once owners being current (${createToCurrent.length} creates, max ${Math.max(...createToCurrent).toFixed(1)} ms); every step compared with no pass awaited`;
-    console.log(line);
-    assert.ok(true, line);
+      // Every write changes one line of one of five matches, or one player's
+      // points, so the same few owners are due again and again.
+      let lines = new Map(
+        [1, 2, 3, 4, 5].map((n) => [
+          n,
+          [0, 1, 2].map((k) => line(((n + k) % 5) + 1, n * 10 + k)),
+        ]),
+      );
+      let writes = Array.from({ length: WRITES }, (_, i) => async () => {
+        if (i % 4 === 3) {
+          await save(
+            stack,
+            `Player/${(i % 24) + 1}`,
+            { attributes: { points: 100 + i } },
+            { type: 'Player' },
+          );
+          return;
+        }
+        let id = (i % 5) + 1;
+        let next = lines.get(id)!.map((item) => ({ ...item }));
+        next[i % 3].score = 100 + i;
+        lines.set(id, next);
+        await save(
+          stack,
+          `Match/${id}`,
+          { attributes: { lines: next } },
+          { type: 'Match' },
+        );
+      });
+      shut(stack);
+      slow.ms = 150;
+      let started = performance.now();
+      let next = 0;
+      await Promise.all(
+        Array.from({ length: AT_ONCE }, async () => {
+          while (next < writes.length) {
+            await writes[next++]();
+          }
+        }),
+      );
+      let answered = performance.now() - started;
+      await settle(stack);
+      let current = performance.now() - started;
+      slow.ms = 0;
+
+      let now = refresher.counters;
+      let drains = now.drains - before.drains;
+      let queries = now.queries - before.queries;
+      let valueCommits = now.valueCommits - before.valueCommits;
+      let most = Math.max(0, ...ran.values());
+      let summary = `# DERIVED FIELDS burst: ${WRITES} writes ${AT_ONCE} at a time answered in ${answered.toFixed(0)} ms; ${drains} drains, ${queries} refresh queries (the busiest field ${most}), ${valueCommits} values commits, ${(await commits()) - commitsBefore} index commits (${stack.patchCalls.length - patchesBefore} through the row patch), no pass run; every at-once field right ${current.toFixed(0)} ms after the first write was sent`;
+      console.log(summary);
+      assert.deepEqual(
+        (await compare(stack, plain)).wrong,
+        [],
+        'every field that is not due is right, with no pass run',
+      );
+      assert.true(
+        drains <= WRITES / 4,
+        `${drains} drains for ${WRITES} writes`,
+      );
+      assert.true(
+        most <= drains,
+        `no field was refreshed more often than once a drain: ${most} times in ${drains} drains`,
+      );
+      assert.true(
+        valueCommits <= drains * 3,
+        `${valueCommits} values commits in ${drains} drains: one a level`,
+      );
+      await open(stack);
+      assert.deepEqual((await compare(stack, plain)).wrong, []);
+      assert.ok(true, summary);
+    });
+
+    test('a drain runs eight refreshes at once, and two from the moment a write is handed over until writes stop', async function (assert) {
+      assert.timeout(2 * 60 * 1000);
+      let derivedFields = stack.realm.derivedFields;
+      derivedFields.transforms = runner;
+      await settle(stack);
+      await open(stack);
+      shut(stack);
+      // Every player's points at once: each team's sum, board and summary are
+      // due together, more than eight transforms in one level.
+      let everyPlayer = (points: number) =>
+        atomic(
+          stack,
+          Array.from({ length: 24 }, (_, i) => ({
+            op: 'update' as const,
+            href: `Player/${i + 1}.json`,
+            data: playerDoc({
+              name: `Player ${i + 1}`,
+              team: ['a', 'b', 'c', 'd'][Math.floor(i / 6)],
+              points: points + i,
+              active: true,
+            }),
+          })),
+        );
+      slow.ms = 120;
+      try {
+        starts.length = 0;
+        await everyPlayer(200);
+        await settle(stack);
+        let quiet = Math.max(...starts.map((start) => start.running));
+        assert.true(quiet > 2, `with no other write, ${quiet} ran at once`);
+        assert.true(quiet <= 8, 'and never more than eight');
+
+        starts.length = 0;
+        // From before the next write until it is refreshed, a change is
+        // handed over as each transform starts and ends, and every 40 ms
+        // besides. It names no card, so it makes nothing due. Handing over at
+        // each transform, not only on a timer, keeps a change just handed over
+        // when the drain decides whether to start the next refresh, however
+        // slow the machine is.
+        let arrivals: number[] = [];
+        let handOver = () => {
+          arrivals.push(Date.now());
+          void derivedFields.refresher!.changed([]);
+        };
+        let handing = setInterval(handOver, 40);
+        onTransform = handOver;
+        handOver();
+        try {
+          await everyPlayer(300);
+          await settle(stack);
+        } finally {
+          onTransform = undefined;
+          clearInterval(handing);
+        }
+        await settle(stack);
+        // A change was handed over before the write, so every refresh that
+        // starts until the last handover starts with at most one other
+        // running.
+        let first = arrivals[0];
+        let during = starts.filter(
+          (start) =>
+            start.at > first && start.at < arrivals[arrivals.length - 1],
+        );
+        assert.true(
+          during.length > 0,
+          `${during.length} refreshes started while writes were landing`,
+        );
+        assert.deepEqual(
+          during.filter((start) => start.running > 2),
+          [],
+          'none of them started with more than one other running',
+        );
+      } finally {
+        slow.ms = 0;
+      }
+      assert.deepEqual((await compare(stack, plain)).wrong, []);
+      await open(stack);
+    });
   });
-});
 
-// The lists world with a second field on each scorer that asks the index the
-// same question as `scored`.
-function worldSharingSearches(realmURL: string): World {
-  let made = world(realmURL, true);
-  let scorer = made.byName.Scorer;
-  let scored = {
-    query: {
-      type: 'Match',
-      filter: {
-        every: [
-          { eq: { 'lines.player': '$this.key' } },
-          { eq: { season: '$this.season' } },
-        ],
+  // The oracle: after a long run of random saves, moves, creates and deletes,
+  // every field that is not due equals a from-scratch recompute over the index.
+  module('oracle', function (hooks) {
+    let state = { explode: false };
+    let runner = transforms(state);
+    let stack = setupStack(
+      hooks,
+      'http://127.0.0.1:4461/refresh-oracle/',
+      true,
+      {
+        ...world('http://127.0.0.1:4461/refresh-oracle/', true),
+        transforms: runner,
       },
-      select: ['lines'],
-    },
-    transform: bxl`mine:score`,
-    lag: 0 as const,
-  };
-  return {
-    ...made,
-    byName: {
-      ...made.byName,
-      Scorer: withDerived(
-        {
-          ...scorer,
-          fields: { ...scorer.fields, scoredAgain: 'scoredAgain' },
-          fieldDefs: { ...scorer.fieldDefs, scoredAgain: number() },
-        },
-        { scoredAgain: scored },
-      ),
-    },
-  };
-}
+    );
+    const STEPS = 240;
 
-// The one search many owners share, as a question for the index.
-module(
-  `${basename(import.meta.filename)} the search many owners share`,
-  function () {
+    test(`${STEPS} random saves, moves, creates and deletes leave every field that is not due equal to a from-scratch recompute`, async function (assert) {
+      assert.timeout(10 * 60 * 1000);
+      let derivedFields = stack.realm.derivedFields;
+      await bounded(derivedFields.reconcile(), 'the first reconcile');
+      let counters = derivedFields.refresher!.counters;
+      let queriesBefore = counters.queries;
+      // What the first refresher counted before it stopped.
+      let earlier: typeof counters | undefined;
+
+      let script = randomWrites(stack, true);
+      let { counts } = script;
+      let firstSeed = script.seed;
+      console.log(`# DERIVED FIELDS refresh oracle seed ${firstSeed}`);
+      let leagues = ['east', 'west'];
+      let toCurrent: number[] = [];
+      let createToCurrent: number[] = [];
+      let checks = 0;
+
+      let failedDuring = 0;
+      // The recompute runs the transforms too, and it is not the one that is
+      // made to fail.
+      let recomputed = async () => {
+        let exploding = state.explode;
+        state.explode = false;
+        try {
+          return await compare(stack, runner);
+        } finally {
+          state.explode = exploding;
+        }
+      };
+      for (let step = 0; step < STEPS; step++) {
+        // For a stretch one transform throws, so some refreshes fail. A failed
+        // field keeps its value and is not due, and nothing else is held up.
+        state.explode = step >= 60 && step < 100;
+        // Part way, the realm's refresher stops as its process would, with
+        // whatever it holds for passes still to land, and another starts.
+        if (step === 150) {
+          earlier = { ...counters };
+          stack.realm.stopDerivedFields();
+          derivedFields = stack.realm.derivedFields;
+          derivedFields.transforms = runner;
+          void derivedFields.indexLanded();
+          counters = derivedFields.refresher!.counters;
+        }
+        // An owner comes and goes on disk, by passes no write announced: a
+        // fifth team, which owns the players of team "nobody".
+        if (step === 110) {
+          cardOnDisk(stack, 'Team/e.json', 'Team', {
+            key: 'nobody',
+            league: 'east',
+          });
+          await passOf(stack, ['Team/e.json']);
+        } else if (step === 205) {
+          rmSync(join(stack.realm.dir!, 'Team/e.json'));
+          await passOf(stack, ['Team/e.json'], { delete: true });
+        }
+        let write = script.next();
+        let timed = write.timed;
+        await write.run();
+        let answered = performance.now();
+        await settle(stack);
+        if (timed) {
+          toCurrent.push(performance.now() - answered);
+        }
+        if (write.kind === 'create') {
+          createToCurrent.push(performance.now() - answered);
+        }
+        // With no pass awaited, every field that is not due is right already:
+        // a save's, a new card's and a deleted one's.
+        let now = await recomputed();
+        if (now.wrong.length > 0) {
+          assert.deepEqual(
+            now.wrong,
+            [],
+            `straight after step ${step + 1}, a ${write.kind} of ${write.card}, with no pass awaited (seed ${firstSeed})`,
+          );
+        }
+        // Now and then, with every pass landed, the whole realm is checked.
+        if (step % 40 === 39) {
+          await open(stack);
+          let result = await recomputed();
+          checks++;
+          failedDuring = Math.max(failedDuring, result.failed.length);
+          assert.deepEqual(
+            result.failed.filter((w) => w.pending),
+            [],
+            'a failed field is not left due',
+          );
+          assert.deepEqual(
+            result.wrong,
+            [],
+            `after ${step + 1} steps (seed ${firstSeed})`,
+          );
+        }
+      }
+
+      await open(stack);
+      let rules = await rulesOf(stack);
+      let result = await compare(stack, runner);
+      assert.deepEqual(
+        result.wrong,
+        [],
+        'every field that is not due is right',
+      );
+      let atOnce = result.pending.filter((w) => {
+        let rule = rules.get(w.rule_id)!;
+        return (
+          rule.lag.kind === 'zero' ||
+          rule.field === 'total' /* pulled by the standings */
+        );
+      });
+      assert.deepEqual(
+        atOnce,
+        [],
+        'no field that refreshes at once is left due',
+      );
+      assert.true(result.compared >= 20, `${result.compared} fields compared`);
+
+      // Then everything else: the period passes, and each league is read.
+      await until('the period fields to be current', async () => {
+        await settle(stack);
+        return (await watches(stack)).every(
+          (w) => w.field !== 'population' || !w.pending,
+        );
+      });
+      for (let league of leagues) {
+        await bounded(
+          derivedFields.readFresh(`${stack.realmURL}League/${league}.json`),
+          'the read',
+        );
+      }
+      let all = await compare(stack, runner);
+      assert.deepEqual(all.wrong, [], 'and every field, once all are current');
+      assert.deepEqual(all.pending, [], 'nothing is left due');
+      assert.deepEqual(
+        all.failed,
+        [],
+        'and a read ran each failed field again',
+      );
+      assert.strictEqual((await derivedFields.status()).errored, 0);
+
+      let sum = (name: keyof typeof counters) =>
+        counters[name] + (earlier?.[name] ?? 0);
+      let line = `# DERIVED FIELDS refresh oracle: seed ${firstSeed}, ${STEPS} steps ${JSON.stringify(counts)}, one restart; ${all.compared} fields compared at the end, ${checks + 2} comparisons; ${sum('queries') - queriesBefore} refresh queries, ${sum('stored')} values stored in ${sum('valueCommits')} commits; left asleep ${sum('byInterest')} by interest, ${sum('byThreshold')} by threshold, ${sum('byItems')} by their own items of a list being unchanged, woken ${sum('woken')}; ${sum('failed')} refreshes failed (${failedDuring} fields failed at a check); median ${median(toCurrent).toFixed(1)} ms from a write's answer to its at-once owners being current (${toCurrent.length} writes, max ${Math.max(...toCurrent).toFixed(1)} ms); median ${median(createToCurrent).toFixed(1)} ms from a create's answer to its at-once owners being current (${createToCurrent.length} creates, max ${Math.max(...createToCurrent).toFixed(1)} ms); every step compared with no pass awaited`;
+      console.log(line);
+      assert.ok(true, line);
+    });
+  });
+
+  // The lists world with a second field on each scorer that asks the index the
+  // same question as `scored`.
+  function worldSharingSearches(realmURL: string): World {
+    let made = world(realmURL, true);
+    let scorer = made.byName.Scorer;
+    let scored = {
+      query: {
+        type: 'Match',
+        filter: {
+          every: [
+            { eq: { 'lines.player': '$this.key' } },
+            { eq: { season: '$this.season' } },
+          ],
+        },
+        select: ['lines'],
+      },
+      transform: bxl`mine:score`,
+      lag: 0 as const,
+    };
+    return {
+      ...made,
+      byName: {
+        ...made.byName,
+        Scorer: withDerived(
+          {
+            ...scorer,
+            fields: { ...scorer.fields, scoredAgain: 'scoredAgain' },
+            fieldDefs: { ...scorer.fieldDefs, scoredAgain: number() },
+          },
+          { scoredAgain: scored },
+        ),
+      },
+    };
+  }
+
+  // The one search many owners share, as a question for the index.
+  module('the search many owners share', function () {
     let on = { module: 'http://shared/cards', name: 'Game' };
     let rule = (filter: unknown) =>
       ({
@@ -4416,13 +4445,10 @@ module(
         any: [{ eq: { home: 'a' } }, { eq: { away: 'a' } }],
       });
     });
-  },
-);
+  });
 
-// Fields of one level that ask the index the same question share one search.
-module(
-  `${basename(import.meta.filename)} searches shared in a level`,
-  function (hooks) {
+  // Fields of one level that ask the index the same question share one search.
+  module('searches shared in a level', function (hooks) {
     let plain = transforms({ explode: false });
     // The players of the lines each `mine:` transform was handed, by owner.
     let handed: { owner: string; players: string[] }[] = [];
@@ -4503,5 +4529,5 @@ module(
       );
       assert.deepEqual((await compare(stack, plain)).wrong, []);
     });
-  },
-);
+  });
+});

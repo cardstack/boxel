@@ -81,33 +81,35 @@ async function createTogether(stack: Stack, round: number): Promise<number[]> {
   }
 }
 
-for (let derivedFields of [false, true]) {
-  module(
-    `${basename(import.meta.filename)} with derived fields ${derivedFields ? 'on' : 'off'}`,
-    function (hooks) {
-      smallPool(hooks);
-      let stack = setupStack(
-        hooks,
-        `http://127.0.0.1:4461/pool-${derivedFields ? 'on' : 'off'}/`,
-        derivedFields,
-      );
-
-      test(`${WRITERS} simultaneous creates against a pool of ${POOL} all answer, round after round`, async function (assert) {
-        assert.strictEqual(
-          stack.dbAdapter.connectionStats.limit,
-          POOL,
-          'the pool is small',
+module(basename(import.meta.filename), function () {
+  for (let derivedFields of [false, true]) {
+    module(
+      `with derived fields ${derivedFields ? 'on' : 'off'}`,
+      function (hooks) {
+        smallPool(hooks);
+        let stack = setupStack(
+          hooks,
+          `http://127.0.0.1:4461/pool-${derivedFields ? 'on' : 'off'}/`,
+          derivedFields,
         );
-        for (let round = 0; round < ROUNDS; round++) {
-          let statuses = await createTogether(stack, round);
-          assert.deepEqual(
-            statuses,
-            statuses.map(() => 201),
-            `round ${round}: every create is answered 201`,
+
+        test(`${WRITERS} simultaneous creates against a pool of ${POOL} all answer, round after round`, async function (assert) {
+          assert.strictEqual(
+            stack.dbAdapter.connectionStats.limit,
+            POOL,
+            'the pool is small',
           );
-        }
-        await open(stack);
-      });
-    },
-  );
-}
+          for (let round = 0; round < ROUNDS; round++) {
+            let statuses = await createTogether(stack, round);
+            assert.deepEqual(
+              statuses,
+              statuses.map(() => 201),
+              `round ${round}: every create is answered 201`,
+            );
+          }
+          await open(stack);
+        });
+      },
+    );
+  }
+});
