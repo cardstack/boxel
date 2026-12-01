@@ -12,6 +12,10 @@ import { Token } from './token';
 class DatePickerUsage extends GlimmerComponent {
   @tracked value = '2026-08-12';
   @tracked disabled = false;
+  @tracked min = '2026-08-10';
+  @tracked max = '2026-09-05';
+  setMin = (v: string) => (this.min = v);
+  setMax = (v: string) => (this.max = v);
   setValue = (v: string) => (this.value = v);
   toggleDisabled = (v: boolean) => (this.disabled = v);
   onChange = (iso: string) => (this.value = iso);
@@ -33,8 +37,8 @@ class DatePickerUsage extends GlimmerComponent {
         <Token @value={{this.value}} />
         <DatePicker
           @defaultValue='2026-08-20'
-          @min='2026-08-10'
-          @max='2026-09-05'
+          @min={{this.min}}
+          @max={{this.max}}
         />
       </:example>
       <:api as |Args|>
@@ -45,9 +49,16 @@ class DatePickerUsage extends GlimmerComponent {
           @onInput={{this.setValue}}
         />
         <Args.String
-          @name='min / max'
-          @description='ISO yyyy-mm-dd bounds. Days outside are disabled; month buttons disable when the whole month is out of range. The second specimen is bounded to 10 Aug – 5 Sep 2026.'
-          @value='2026-08-10'
+          @name='min'
+          @description='Earliest pickable day, ISO yyyy-mm-dd. Earlier days are disabled; the previous-month button disables once the whole previous month is out of range. Drives the second specimen.'
+          @value={{this.min}}
+          @onInput={{this.setMin}}
+        />
+        <Args.String
+          @name='max'
+          @description='Latest pickable day, ISO yyyy-mm-dd. Later days are disabled; the next-month button disables once the whole next month is out of range. Drives the second specimen.'
+          @value={{this.max}}
+          @onInput={{this.setMax}}
         />
         <Args.String
           @name='defaultValue'

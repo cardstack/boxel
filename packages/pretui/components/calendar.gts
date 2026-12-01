@@ -3,6 +3,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
+import { schedule } from '@ember/runloop';
 import { nowDate } from '@cardstack/runtime-common';
 import { focusWhen, rovingTabindex } from '../focus';
 import {
@@ -69,6 +70,18 @@ export interface CalendarSignature {
 // data-outside. ISO yyyy-mm-dd strings at every boundary — they compare
 // lexicographically, so the range math needs no Date objects.
 export class Calendar extends Component<CalendarSignature> {
+  // With no value to show, open on today pulled into [minDate, maxDate] so the
+  // first month has a day to pick.
+  private clampedToday(): Date {
+    let { minDate, maxDate } = this.args;
+    let iso = toIso(nowDate());
+    if (minDate !== undefined && iso < minDate) {
+      iso = minDate;
+    } else if (maxDate !== undefined && iso > maxDate) {
+      iso = maxDate;
+    }
+    return fromIso(iso) ?? nowDate();
+  }
   private initDate =
     fromIso(
       this.args.value ??
@@ -78,7 +91,7 @@ export class Calendar extends Component<CalendarSignature> {
         this.args.range?.end ??
         this.args.defaultRange?.end ??
         '',
-    ) ?? nowDate();
+    ) ?? this.clampedToday();
   private todayIso = toIso(nowDate());
   @tracked internalValue: string | undefined = this.args.defaultValue;
   @tracked internalRange: DateRangeValue | undefined = this.args.defaultRange;
@@ -223,11 +236,28 @@ export class Calendar extends Component<CalendarSignature> {
       toIso(new Date(this.viewYear, this.viewMonth + 1, 0)) >= this.args.maxDate
     );
   }
-  prevMonth = () => {
-    this.setView(new Date(this.viewYear, this.viewMonth - 1, 1));
+  // A click that makes its own button disabled would drop focus to <body>;
+  // hand it to the roving day instead.
+  keepFocus = (e: Event) => {
+    let root = (e.currentTarget as HTMLElement).closest(
+      '[data-test-pretui-calendar]',
+    );
+    let button = e.currentTarget as HTMLButtonElement;
+    schedule('afterRender', () => {
+      if (button.disabled) {
+        root
+          ?.querySelector<HTMLElement>('.pretui-cal-day[tabindex="0"]')
+          ?.focus();
+      }
+    });
   };
-  nextMonth = () => {
+  prevMonth = (e: Event) => {
+    this.setView(new Date(this.viewYear, this.viewMonth - 1, 1));
+    this.keepFocus(e);
+  };
+  nextMonth = (e: Event) => {
     this.setView(new Date(this.viewYear, this.viewMonth + 1, 1));
+    this.keepFocus(e);
   };
   onDayKeydown = (e: Event) => {
     let key = (e as KeyboardEvent).key;

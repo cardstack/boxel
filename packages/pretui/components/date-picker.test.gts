@@ -90,4 +90,12 @@ module('Pretui | components/date-picker', function (hooks) {
     assert.strictEqual(day(10).getAttribute('tabindex'), '0');
     assert.strictEqual(day(1).getAttribute('tabindex'), '-1');
   });
+
+  test('with no value, the calendar opens on the nearest month that has an allowed day', async function (assert) {
+    await render(<template><DatePicker @min='2099-06-10' /></template>);
+    await click(trigger());
+    assert.false(day(10).disabled);
+    assert.true(day(9).disabled);
+    assert.dom('.pretui-cal-month').includesText('2099');
+  });
 });
