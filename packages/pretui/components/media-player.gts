@@ -99,7 +99,7 @@ export interface TranscriptCue {
 }
 
 /** The transport state a `MediaPlayer` reports. Every value has a text
- * channel in the UI — none of them is signalled by colour alone. */
+ * channel in the UI — none of them is signalled by color alone. */
 export type MediaPhase =
   | 'idle'
   | 'loading'
@@ -1048,7 +1048,7 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
           outline-offset: -2px;
         }
         /* The active cue is marked three ways — weight, a rule down the
-           inline start, and aria-current — because state is never colour
+           inline start, and aria-current — because state is never color
            alone and this one has to survive greyscale. */
         .pretui-media-cueBtn[data-active='true'] {
           background: color-mix(

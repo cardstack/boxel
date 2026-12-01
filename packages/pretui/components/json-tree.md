@@ -1,6 +1,6 @@
 ## What it is
 
-JSON rendered as a real APG treeview: expandable containers, type-coloured scalars, child counts, and a copy-path affordance on every node.
+JSON rendered as a real APG treeview: expandable containers, type-colored scalars, child counts, and a copy-path affordance on every node.
 
 ## The contract
 

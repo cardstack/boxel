@@ -150,7 +150,7 @@ export class AiInstructions extends Component<AiInstructionsSignature> {
                   <span class='pretui-instr-note'>{{row.note}}</span>
                 {{/if}}
                 {{#unless row.enabledNow}}
-                  {{! state is never colour alone — the word says it too }}
+                  {{! state is never color alone — the word says it too }}
                   <span class='pretui-instr-off'>off</span>
                 {{/unless}}
               </span>

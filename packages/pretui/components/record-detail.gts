@@ -470,7 +470,7 @@ class RecordField extends Component<RecordFieldSignature> {
              `edited` is a WASH. You touched this; it is not wrong. A
              luminance change across the whole field reads at a glance and
              needs no rule of its own.
-             `invalid` is a RULE. This blocks. Geometry, not colour, is what
+             `invalid` is a RULE. This blocks. Geometry, not color, is what
              says so — which also makes a rule mean exactly one thing in this
              component, so the two states can never be confused even when both
              are true.
@@ -553,9 +553,9 @@ class RecordField extends Component<RecordFieldSignature> {
 
            The inset is spent as PADDING rather than as a transparent border,
            deliberately: forced-colors mode forces border-color to a system
-           colour, so a reserved transparent border would paint a real box
+           color, so a reserved transparent border would paint a real box
            around every read-only value in high contrast. Padding has no
-           colour to force. */
+           color to force. */
         .pretui-rd-static {
           flex: 1 1 auto;
           min-width: 0;

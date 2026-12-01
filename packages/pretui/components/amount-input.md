@@ -51,7 +51,7 @@ Where it is thinner: no unit conversion — changing the unit reinterprets the n
 - **`@controlId` hands naming to a wrapper.** Without one, the control renders its own visually-hidden label rather than going unnamed — the failure this arrangement exists to prevent.
 - **The confirmation row spells out the value**, which is what makes locale-dependent separators safe: a reader can see that `1,200` was understood as twelve hundred and not as one point two.
 - **`@quiet` removes that row**, and should only be used when the surrounding form shows the same confirmation.
-- **`@invalid` paints the error and the readout still explains itself** — the state is not carried by colour alone.
+- **`@invalid` paints the error and the readout still explains itself** — the state is not carried by color alone.
 - **Arrow-key stepping works on the amount box**, with the unit's own step preferred, so precision is reachable without typing.
 
 ## Theming
