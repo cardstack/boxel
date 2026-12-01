@@ -52,10 +52,10 @@ export class DatePicker extends Component<DatePickerSignature> {
   };
 
   <template>
+    {{! template-lint-disable no-builtin-form-components }}
     <span class='pretui-datepicker' data-test-pretui-date-picker ...attributes>
       <Popover @placement='bottom-start' @label='Choose date'>
         <:trigger as |open toggle|>
-          {{! template-lint-disable no-builtin-form-components }}
           <Input
             @value={{this.display}}
             placeholder='Select date'
