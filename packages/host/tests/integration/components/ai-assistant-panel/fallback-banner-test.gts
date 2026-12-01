@@ -129,6 +129,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('isUsingFallbackSystemCard is true', function (assert) {
@@ -176,6 +177,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('isUsingFallbackSystemCard is true even with no user choice', function (assert) {
@@ -205,6 +207,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('isUsingFallbackSystemCard stays false when env default loads successfully', function (assert) {
@@ -243,6 +246,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('isUsingFallbackSystemCard is false in MVP steady state', function (assert) {
@@ -277,6 +281,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('isUsingFallbackSystemCard is false', function (assert) {
@@ -309,6 +314,7 @@ module(
       let matrixService = getService('matrix-service') as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      await matrixService.systemCardReady();
     });
 
     test('banner disappears once the user picks a healthy SystemCard', async function (assert) {

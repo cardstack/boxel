@@ -9,6 +9,7 @@ import { isTesting } from '@embroider/macros';
 import { cached, tracked } from '@glimmer/tracking';
 
 import {
+  didCancel,
   dropTask,
   rawTimeout,
   restartableTask,
@@ -218,6 +219,10 @@ const signInWaiter = buildWaiter('matrix-service:sign-in');
 // across that body, so a test that delivers an event and settles sees the
 // room with it. It ends in a `finally`, whether the drain succeeds or throws.
 const timelineDrainWaiter = buildWaiter('matrix-service:timeline-drain');
+// The boot doesn't wait for the AI system card. Code that acts on the card
+// waits through `systemCardReady`, and this waiter holds `settled()` until each
+// load of the card ends, so a test that settles sees the card too.
+const systemCardWaiter = buildWaiter('matrix-service:system-card');
 
 // Bound on the test-only `postLoginCompleted` transition record below. A boot
 // records one →true and a teardown one →false, so a handful of entries covers
@@ -344,8 +349,6 @@ export default class MatrixService extends Service {
   private roomsWaitingForSync: Map<string, Deferred<void>> = new Map();
   @tracked private _systemCard: SystemCard | undefined;
   @tracked private _systemCardLoadFailed = false;
-  // The latest system card load, for checks that must wait for it.
-  #systemCardLoading: Promise<void> | undefined;
   private _userChoiceId: string | undefined;
   private _systemCardInvalidationUnsub: (() => void) | undefined;
   // Sticky "the active SystemCard was deleted in-session" signal. Bridges the
@@ -1747,13 +1750,12 @@ export default class MatrixService extends Service {
         await this.initSlidingSync({ realms: userRealmURLs });
         if (isTesting()) console.warn('[start-phase] startClient');
         await this.client.startClient({ slidingSync: this.slidingSync });
+        // Only the AI assistant needs the system card, and its load is a
+        // chain of requests, so the boot doesn't wait for it. The assistant's
+        // model picker stays disabled until it arrives.
         if (isTesting())
-          console.warn('[start-phase] getAccountData(systemCard)');
-        let systemCardAccountData = (await this.client.getAccountDataFromServer(
-          APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
-        )) as { id?: string } | null;
-        if (isTesting()) console.warn('[start-phase] setSystemCard');
-        await this.setSystemCard(systemCardAccountData?.id);
+          console.warn('[start-phase] loadSystemCardInBackground');
+        this.loadSystemCardInBackground();
         if (noRealmsLoggedIn) {
           // In this case we want to authenticate to all accessible realms in a single request,
           // for performance reasons (otherwise we would make 2 auth requests for
@@ -2749,9 +2751,9 @@ export default class MatrixService extends Service {
   // the meantime. The used models come from the room's events, which exist
   // whether or not the room is rendered.
   async pickableModelIds(roomId: string | undefined): Promise<string[]> {
-    await this.#systemCardLoading?.catch(() => undefined);
+    let systemCard = await this.systemCardReady();
     let events = roomId ? (this.getRoomData(roomId)?.events ?? []) : [];
-    return pickableModelIds(this.systemCard, usedLLMsFromEvents(events));
+    return pickableModelIds(systemCard, usedLLMsFromEvents(events));
   }
 
   private setRoomData(roomId: string, roomData: Room) {
@@ -2788,9 +2790,10 @@ export default class MatrixService extends Service {
   // a `.md` skill file or a legacy `Skill` card; callers resolve them
   // kind-agnostically via `loadSkillSource`.
   async loadDefaultSkills(): Promise<string[]> {
+    let systemCard = await this.systemCardReady();
     let configuredIds = [
-      ...(this.systemCard?.defaultSkillCards ?? []),
-      ...(this.systemCard?.defaultSkillFiles ?? []),
+      ...(systemCard?.defaultSkillCards ?? []),
+      ...(systemCard?.defaultSkillFiles ?? []),
     ]
       .map((skill) => skill?.id)
       .filter((id): id is NonNullable<typeof id> => Boolean(id));
@@ -2860,6 +2863,7 @@ export default class MatrixService extends Service {
     this.roomsWaitingForSync.clear();
     this._systemCardInvalidationUnsub?.();
     this._systemCardInvalidationUnsub = undefined;
+    this.loadSystemCardTask.cancelAll();
     this._userChoiceId = undefined;
     this._systemCardWasLost = false;
     this._systemCard = undefined;
@@ -3155,7 +3159,8 @@ export default class MatrixService extends Service {
   // the curated fallback or the conservative floor.
   //
   //   1. caller overrides (preserves explicit false / explicit values)
-  //   2. SystemCard.modelConfigurations match by modelId
+  //   2. SystemCard.modelConfigurations match by modelId, in the card the
+  //      caller names or else the active card
   //   3. DEFAULT_FALLBACK_MODELS match by modelId
   //   4. most-recent valid prior app.boxel.active-llm event in this room
   //      for the same model (skips CS-11249-era broken events)
@@ -3171,6 +3176,7 @@ export default class MatrixService extends Service {
       inputModalities?: string[];
       reasoningEffort?: string;
     },
+    from?: { systemCard: SystemCard | undefined },
   ): {
     toolsSupported: boolean;
     inputModalities: string[];
@@ -3181,7 +3187,8 @@ export default class MatrixService extends Service {
       callerOverrides?.inputModalities;
     let reasoningEffort: string | undefined = callerOverrides?.reasoningEffort;
 
-    let scMatch = this.systemCard?.modelConfigurations?.find(
+    let systemCard = from ? from.systemCard : this.systemCard;
+    let scMatch = systemCard?.modelConfigurations?.find(
       (c) => c.modelId === model,
     );
     if (scMatch) {
@@ -3273,8 +3280,15 @@ export default class MatrixService extends Service {
       inputModalities?: string[];
       reasoningEffort?: string;
     },
+    // The card the model was picked from, or no card when it was picked with
+    // none active. Without `from`, the model's configuration comes from the
+    // active card, once it has loaded.
+    from?: { systemCard: SystemCard | undefined },
   ) {
-    let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides);
+    let systemCard = from ? from.systemCard : await this.systemCardReady();
+    let caps = this.resolveActiveLLMConfig(roomId, model, callerOverrides, {
+      systemCard,
+    });
     await this.client.sendStateEvent(roomId, APP_BOXEL_ACTIVE_LLM, {
       model,
       toolsSupported: caps.toolsSupported,
@@ -3779,81 +3793,153 @@ export default class MatrixService extends Service {
   }
 
   private async setSystemCard(userChoiceId: string | undefined) {
-    let loading = this.loadSystemCard(userChoiceId);
-    this.#systemCardLoading = loading;
-    await loading;
-  }
-
-  private async loadSystemCard(userChoiceId: string | undefined) {
-    this._userChoiceId = userChoiceId;
-    let envDefaultId = ENV.defaultSystemCardId;
-
-    if (userChoiceId && userChoiceId === this._systemCard?.id) {
-      this._systemCardLoadFailed = false;
-      return;
-    }
-
-    let loadedCard: SystemCard | undefined;
-    let userChoiceFailed = false;
-    if (userChoiceId) {
-      let result = await this.store.get(userChoiceId);
-      if (isCardErrorJSONAPI(result)) {
-        console.error(
-          `Error loading user-chosen system card: ${stringifyErrorForLog(result)}`,
-        );
-        userChoiceFailed = true;
-      } else {
-        loadedCard = result as SystemCard;
+    try {
+      await this.loadSystemCardTask.perform({ userChoiceId });
+    } catch (err) {
+      // A newer load, or a sign-out, canceled this one.
+      if (!didCancel(err)) {
+        throw err;
       }
     }
+  }
 
-    let envDefaultFailed = false;
-    if (!loadedCard && envDefaultId) {
-      if (
-        this._systemCard &&
-        this.isSameCardId(envDefaultId, this._systemCard.id)
-      ) {
-        loadedCard = this._systemCard;
-      } else {
-        let result = await this.store.get(envDefaultId);
-        if (isCardErrorJSONAPI(result)) {
-          console.error(
-            `Error loading env default system card: ${stringifyErrorForLog(result)}`,
-          );
-          envDefaultFailed = true;
-        } else {
-          loadedCard = result as SystemCard;
+  // Reads the user's choice of system card from account data and loads it,
+  // without making the caller wait.
+  private loadSystemCardInBackground() {
+    this.loadSystemCardTask
+      .perform('from-account-data')
+      .catch((err: unknown) => {
+        if (!didCancel(err)) {
+          console.error('Failed to load the system card', err);
         }
-      }
-    }
-
-    // Clear the post-loss signal before deriving the banner state so a
-    // successful resolution in this call does not re-trip the third clause.
-    if (loadedCard) {
-      this._systemCardWasLost = false;
-    }
-    this._systemCardLoadFailed =
-      envDefaultFailed ||
-      (userChoiceFailed && !envDefaultId) ||
-      (this._systemCardWasLost && !loadedCard);
-
-    if (loadedCard?.id !== this._systemCard?.id) {
-      this._systemCardInvalidationUnsub?.();
-      this._systemCardInvalidationUnsub = undefined;
-      this.store.dropReference(this._systemCard?.id);
-      if (loadedCard) {
-        this.store.addReference(loadedCard.id);
-        // Capture the id in the closure — by the time the callback fires, the
-        // store has evicted the card, so we cannot read it off `_systemCard`.
-        let subscribedId = loadedCard.id;
-        this._systemCardInvalidationUnsub =
-          this.store.subscribeToCardInvalidation(subscribedId, () =>
-            this.onSystemCardInvalidated(subscribedId),
-          );
-      }
-      this._systemCard = loadedCard;
-    }
+      });
   }
+
+  // The active system card, once the latest load has finished. The boot
+  // doesn't wait for the card, so code that acts on it, rather than only
+  // showing it, reads it here.
+  async systemCardReady(): Promise<SystemCard | undefined> {
+    let load = this.loadSystemCardTask.last;
+    while (load && !load.isFinished) {
+      try {
+        await load;
+      } catch {
+        // Canceled by a newer load or a sign-out, or failed and logged where
+        // it was performed.
+      }
+      load = this.loadSystemCardTask.last;
+    }
+    return this._systemCard;
+  }
+
+  // Whether a system card load is in flight. The model picker's choices come
+  // from the card, so it waits for this to clear.
+  get isSystemCardLoading(): boolean {
+    return this.loadSystemCardTask.isRunning;
+  }
+
+  // Loads the user's choice of system card, reading it from account data first
+  // when asked to. Each load restarts the one before, and a sign-out or the
+  // service's teardown cancels it, so a superseded load stops at its next
+  // await, without waiting for its request, and sets no card.
+  private loadSystemCardTask = restartableTask(
+    async (
+      choice: { userChoiceId: string | undefined } | 'from-account-data',
+    ) => {
+      let waiterToken = systemCardWaiter.beginAsync();
+      try {
+        let userChoiceId: string | undefined;
+        if (choice === 'from-account-data') {
+          try {
+            let accountData = (await this.client.getAccountDataFromServer(
+              APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
+            )) as { id?: string } | null;
+            userChoiceId = accountData?.id;
+          } catch (err) {
+            // A choice that synced in before the read is the latest known.
+            userChoiceId = this._userChoiceId;
+            console.error(
+              `Failed to read the user's system card choice, so the last known choice or the default is used`,
+              err,
+            );
+          }
+        } else {
+          userChoiceId = choice.userChoiceId;
+        }
+        this._userChoiceId = userChoiceId;
+        let envDefaultId = ENV.defaultSystemCardId;
+
+        if (userChoiceId && userChoiceId === this._systemCard?.id) {
+          this._systemCardLoadFailed = false;
+          return;
+        }
+
+        let loadedCard: SystemCard | undefined;
+        let userChoiceFailed = false;
+        if (userChoiceId) {
+          let result = await this.store.get(userChoiceId);
+          if (isCardErrorJSONAPI(result)) {
+            console.error(
+              `Error loading user-chosen system card: ${stringifyErrorForLog(result)}`,
+            );
+            userChoiceFailed = true;
+          } else {
+            loadedCard = result as SystemCard;
+          }
+        }
+
+        let envDefaultFailed = false;
+        if (!loadedCard && envDefaultId) {
+          if (
+            this._systemCard &&
+            this.isSameCardId(envDefaultId, this._systemCard.id)
+          ) {
+            loadedCard = this._systemCard;
+          } else {
+            let result = await this.store.get(envDefaultId);
+            if (isCardErrorJSONAPI(result)) {
+              console.error(
+                `Error loading env default system card: ${stringifyErrorForLog(result)}`,
+              );
+              envDefaultFailed = true;
+            } else {
+              loadedCard = result as SystemCard;
+            }
+          }
+        }
+
+        // Clear the post-loss signal before deriving the banner state so a
+        // successful resolution in this call does not re-trip the third clause.
+        if (loadedCard) {
+          this._systemCardWasLost = false;
+        }
+        this._systemCardLoadFailed =
+          envDefaultFailed ||
+          (userChoiceFailed && !envDefaultId) ||
+          (this._systemCardWasLost && !loadedCard);
+
+        if (loadedCard?.id !== this._systemCard?.id) {
+          this._systemCardInvalidationUnsub?.();
+          this._systemCardInvalidationUnsub = undefined;
+          this.store.dropReference(this._systemCard?.id);
+          if (loadedCard) {
+            this.store.addReference(loadedCard.id);
+            // Capture the id in the closure — by the time the callback fires,
+            // the store has evicted the card, so we cannot read it off
+            // `_systemCard`.
+            let subscribedId = loadedCard.id;
+            this._systemCardInvalidationUnsub =
+              this.store.subscribeToCardInvalidation(subscribedId, () =>
+                this.onSystemCardInvalidated(subscribedId),
+              );
+          }
+          this._systemCard = loadedCard;
+        }
+      } finally {
+        systemCardWaiter.endAsync(waiterToken);
+      }
+    },
+  );
 
   // Fires when the active SystemCard is deleted in the same session (either
   // via the in-tab UI or via a matrix-auth-room invalidation originating
