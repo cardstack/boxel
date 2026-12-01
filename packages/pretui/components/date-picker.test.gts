@@ -15,9 +15,7 @@ function triggerEl(): HTMLElement {
 }
 function trigger(): HTMLInputElement {
   let el = triggerEl();
-  return (
-    el.tagName === 'INPUT' ? el : el.querySelector('input')
-  ) as HTMLInputElement;
+  return (el.tagName === 'INPUT' ? el : el.querySelector('input')) as HTMLInputElement;
 }
 function expanded(): string | null {
   return trigger().getAttribute('aria-expanded');
@@ -26,9 +24,9 @@ function calendar(): HTMLElement | null {
   return document.querySelector('[data-test-pretui-calendar]');
 }
 function day(n: number): HTMLButtonElement {
-  return Array.from(
-    calendar()!.querySelectorAll('.pretui-cal-day:not([data-outside])'),
-  ).find((b) => b.textContent?.trim() === String(n)) as HTMLButtonElement;
+  return Array.from(calendar()!.querySelectorAll('.pretui-cal-day:not([data-outside])')).find(
+    (b) => b.textContent?.trim() === String(n),
+  ) as HTMLButtonElement;
 }
 
 module('Pretui | components/date-picker', function (hooks) {
@@ -36,35 +34,21 @@ module('Pretui | components/date-picker', function (hooks) {
 
   test('is a read-only input that opens a calendar dialog, closed at rest', async function (assert) {
     await render(<template><DatePicker /></template>);
-    assert.true(
-      trigger().readOnly,
-      'typed dates are not parsed — the calendar is the input',
-    );
+    assert.true(trigger().readOnly, 'typed dates are not parsed — the calendar is the input');
     assert.strictEqual(trigger().value, '');
     assert.strictEqual(trigger().placeholder, 'Select date');
     assert.strictEqual(expanded(), 'false');
-    assert.strictEqual(
-      calendar(),
-      null,
-      'the popover renders its content only while open',
-    );
+    assert.strictEqual(calendar(), null, 'the popover renders its content only while open');
   });
 
   test('opens on click, picks a day, reports the ISO string, shows it and closes', async function (assert) {
     let seen: string[] = [];
     const record = (iso: string) => seen.push(iso);
-    await render(
-      <template>
-        <DatePicker @defaultValue='2026-03-14' @onValueChange={{record}} />
-      </template>,
-    );
+    await render(<template><DatePicker @defaultValue='2026-03-14' @onValueChange={{record}} /></template>);
     assert.true(trigger().value.length > 0, 'the seed is displayed');
     await click(trigger());
     assert.strictEqual(expanded(), 'true');
-    assert.ok(
-      calendar(),
-      'the calendar re-derives its view from the value on every open',
-    );
+    assert.ok(calendar(), 'the calendar re-derives its view from the value on every open');
 
     await click(day(20));
     assert.deepEqual(seen, ['2026-03-20']);
@@ -83,29 +67,20 @@ module('Pretui | components/date-picker', function (hooks) {
     assert.true(trigger().disabled);
   });
 
-  test('@min / @max disable out-of-range days and the month buttons', async function (assert) {
-    await render(
-      <template>
-        <DatePicker @value='2026-03-14' @min='2026-03-10' @max='2026-03-20' />
-      </template>,
-    );
+  test('@min / @max disable out-of-range days and the month buttons only when the whole month is out', async function (assert) {
+    await render(<template><DatePicker @value='2026-03-14' @min='2026-03-10' @max='2026-03-20' /></template>);
     await click(trigger());
-    let days = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(
-        '.pretui-cal-day:not([data-outside])',
-      ),
-    );
-    assert.true(days[8].disabled, '9 Mar is before @min');
-    assert.false(days[9].disabled, '10 Mar is allowed');
-    assert.true(days[20].disabled, '21 Mar is after @max');
-    assert.true(
-      document.querySelector<HTMLButtonElement>(
-        '[aria-label="Previous month"]',
-      )!.disabled,
-    );
-    assert.true(
-      document.querySelector<HTMLButtonElement>('[aria-label="Next month"]')!
-        .disabled,
-    );
+    assert.true(day(9).disabled, '9 Mar is before @min');
+    assert.false(day(10).disabled, '10 Mar is allowed');
+    assert.true(day(21).disabled, '21 Mar is after @max');
+    assert.true((document.querySelector('[aria-label="Previous month"]') as HTMLButtonElement).disabled);
+    assert.true((document.querySelector('[aria-label="Next month"]') as HTMLButtonElement).disabled);
+  });
+
+  test('the month buttons stay enabled while the adjacent month holds an allowed day', async function (assert) {
+    await render(<template><DatePicker @value='2026-03-14' @min='2026-02-20' @max='2026-04-02' /></template>);
+    await click(trigger());
+    assert.false((document.querySelector('[aria-label="Previous month"]') as HTMLButtonElement).disabled);
+    assert.false((document.querySelector('[aria-label="Next month"]') as HTMLButtonElement).disabled);
   });
 });

@@ -3,7 +3,7 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
-// Aliased: the template linter's Ember-builtin Input rule matches the bare name
+// Aliased: Ember's built-in Input component shares the bare name
 import { Input as TextInput } from './input';
 import { Popover } from './popover';
 import { Calendar } from './calendar';

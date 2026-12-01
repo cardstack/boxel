@@ -197,7 +197,11 @@ export class Calendar extends Component<CalendarSignature> {
     );
   }
   get nextDisabled(): boolean {
-    return this.args.maxDate !== undefined && this.lastIso >= this.args.maxDate;
+    // First panel's last day: with a narrow multi-month view only that panel shows.
+    return (
+      this.args.maxDate !== undefined &&
+      toIso(new Date(this.viewYear, this.viewMonth + 1, 0)) >= this.args.maxDate
+    );
   }
   prevMonth = () => {
     this.setView(new Date(this.viewYear, this.viewMonth - 1, 1));
@@ -375,9 +379,13 @@ export class Calendar extends Component<CalendarSignature> {
           place-content: center;
           cursor: pointer;
         }
-        .pretui-cal-nav:hover {
+        .pretui-cal-nav:hover:not(:disabled) {
           background: var(--hover, var(--boxel-100));
           color: var(--foreground);
+        }
+        .pretui-cal-nav:disabled {
+          color: var(--subtle-foreground);
+          cursor: default;
         }
         /* multi-month: prev lives on the first panel, next on the last */
         .pretui-cal-panel:not(:first-child) .pretui-cal-nav[data-dir='prev'],
@@ -416,7 +424,6 @@ export class Calendar extends Component<CalendarSignature> {
         }
         .pretui-cal-day:disabled {
           color: var(--subtle-foreground);
-          opacity: 0.55;
           cursor: default;
         }
         .pretui-cal-day[data-outside] {
