@@ -98,7 +98,8 @@ SELECT automation_id, realm, payer, state, pause_reason, paused_by,
   no longer directly writes, or that someone archived or deleted.
   `pause_problems` names the realm. The `automations` skill's _Other realms a
   run reads_ says how each clears; `caps_snapshot->'readRealms'` holds the
-  realms the payer agreed to, and a deleted realm is already gone from it.
+  realms the payer agreed to, `caps_snapshot->'writeRealms'` those the runs
+  may write, and a deleted realm is already gone from both.
 - **`done`**: every trigger is spent (past `until`, or `count` reached).
 - **`active` with `next_run` in the future, past last night**: the schedule
   placed no run last night. Read the card's triggers (cron, time zone, `until`,
@@ -149,6 +150,26 @@ that is:
   `automations` skill's _Admission_ lists them). `timed-out`, `call-failed` and
   `script-error` after the script started are the script's own; `run-failed`
   is the runner or the platform failing it. Read the run log (step 5).
+  An automation that writes other realms commits every realm together. A
+  run that ended before deciding its commit (a realm would refuse: the log
+  line has `data.refusedBy`) wrote nothing anywhere. A run that ended as
+  `commit-pending` decided its commit and hasn't landed in every realm yet;
+  reconcile keeps writing the rest, and the run becomes complete once the
+  last realm lands. Each realm's part is a row in
+  `automation_run_realm_commits`:
+
+  ```sql
+  SELECT realm_url, decided_at, committed_at, applying_at
+    FROM automation_run_realm_commits WHERE run_id = '<run>'
+   ORDER BY realm_url;
+  ```
+
+  A row with `committed_at` empty is still to land. When it stays that way
+  across reconcile passes, the realm's log has the refusal, as
+  `run-token call ... held` (the identity is no longer a direct writer) or
+  the commit's refusal code; once the cause is fixed, the next pass lands it.
+  The `automations` skill's _Writes in another realm_ covers the commit.
+
 - **`canceled`**: `canceled_by` names the person; empty means an automatic
   pause or a remove, and `error_reason` names which.
 - **`complete`**: it ran. The question is what it did: steps 5 and 6.

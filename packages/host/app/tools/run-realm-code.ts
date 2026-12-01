@@ -46,6 +46,7 @@ import {
   realmsOfDisabledFeatures,
   sessionSkillFeatures,
 } from '@cardstack/runtime-common/ai/debug';
+import { createAtomicDocument } from '@cardstack/runtime-common/atomic-document';
 import { DEFAULT_BATCH_DEADLINE_MINUTES } from '@cardstack/runtime-common/automation-declaration';
 import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 import { isWrite } from '@cardstack/runtime-common/card-operations';
@@ -601,7 +602,11 @@ interface AutomationActions {
   estimate(cardURL: string): Promise<unknown>;
   start(call: AutomationStartCall, cardURL: string): Promise<unknown>;
   readRun(runId: string): Promise<unknown>;
-  readPreviewFile(runId: string, path: string): Promise<unknown>;
+  readPreviewFile(
+    runId: string,
+    path: string,
+    stagedRealm?: string,
+  ): Promise<unknown>;
 }
 
 const NO_AUTOMATIONS: AutomationActions = {
@@ -2041,18 +2046,24 @@ class RealmFsSession {
         return await this.automations.readRun(runId);
       }
       case 'automations.readPreviewFile': {
-        let [runId, path] = args;
+        let [runId, path, stagedRealm] = args;
         if (
           typeof runId !== 'string' ||
           !runId ||
           typeof path !== 'string' ||
-          !path
+          !path ||
+          (stagedRealm !== undefined &&
+            (typeof stagedRealm !== 'string' || !stagedRealm))
         ) {
           throw new TypeError(
-            'realm.automations.readPreviewFile expects the id of a Preview run and the path of a file the Preview staged',
+            'realm.automations.readPreviewFile expects the id of a Preview run, the path of a file the Preview staged, and, for a file staged in another workspace, the realm readRun names for it',
           );
         }
-        return await this.automations.readPreviewFile(runId, path);
+        return await this.automations.readPreviewFile(
+          runId,
+          path,
+          stagedRealm as string | undefined,
+        );
       }
       case 'room.enableSkills':
         return await this.room.enableSkills(args[0]);
@@ -2515,8 +2526,28 @@ class RealmFsSession {
     if (!url.startsWith(this.realmURL) || url === this.realmURL) {
       let other = this.inOtherRealm(url);
       if (other) {
+        // A write the automation surface takes in another realm the card
+        // gives `write` (ADR 026 §1.6): the realm stages it in the run's
+        // overlay, as this realm does, and commits it after the script.
+        if (
+          OTHER_REALM_WRITES.has(method) &&
+          this.otherRealms!.writeRealms.includes(other.realm) &&
+          url !== other.realm
+        ) {
+          return url;
+        }
+        if (this.otherRealms!.writeRealms.includes(other.realm)) {
+          throw new Error(
+            `realm.${method} doesn't reach ${other.realm}: in a realm the automation's card gives write, a run reads, and writes with realm.fs.writeText, realm.fs.writeBytes, realm.fs.replace, realm.fs.copy and realm.cards.update; a run deletes nothing there`,
+          );
+        }
+        let writes = this.otherRealms!.writeRealms.filter(
+          (realm) => realm !== other.realm,
+        );
         throw new Error(
-          `realm.${method} doesn't reach ${other.realm}: an automation run reads ${other.realm}, and writes only its own realm, ${this.realmURL}`,
+          writes.length > 0
+            ? `realm.${method} doesn't reach ${other.realm}: an automation run reads ${other.realm}, and writes only its own realm, ${this.realmURL}, and ${writes.join(', ')}`
+            : `realm.${method} doesn't reach ${other.realm}: an automation run reads ${other.realm}, and writes only its own realm, ${this.realmURL}`,
         );
       }
       throw new Error(`Path is outside this realm: ${path}`);
@@ -2968,8 +2999,12 @@ class RealmFsSession {
     return { url, path: this.relative(url) };
   }
 
+  // A path as the script names it: relative to the realm root in this realm,
+  // and the full URL in another realm the run writes.
   private relative(url: string): string {
-    return url.slice(this.realmURL.length);
+    return url.startsWith(this.realmURL)
+      ? url.slice(this.realmURL.length)
+      : url;
   }
 
   // The other realms this run reads, set for an automation run whose token
@@ -2980,6 +3015,7 @@ class RealmFsSession {
     this.otherRealms = {
       ...reads,
       realms: reads.realms.map((realm) => ensureTrailingSlash(realm)),
+      writeRealms: reads.writeRealms.map((realm) => ensureTrailingSlash(realm)),
     };
   }
 
@@ -3418,6 +3454,16 @@ class RealmFsSession {
   }
 }
 
+// The calls that write a file or a card, which the automation surface takes
+// in another realm the card gives `write` as in its own realm.
+const OTHER_REALM_WRITES = new Set([
+  'fs.writeText',
+  'fs.writeBytes',
+  'fs.replace',
+  'fs.copy',
+  'cards.update',
+]);
+
 // The longest console line an automation run reports; the rest is cut and
 // counted.
 const MAX_CONSOLE_LINE_CHARS = 10_000;
@@ -3527,13 +3573,18 @@ function redactEvent(
   }
 }
 
-// The other realms an automation run reads besides its own (ADR 026 §1.6),
+// The other realms an automation run reaches besides its own (ADR 026 §1.6),
 // and how it reads them. A run reads another realm's files as text and its
 // cards as the realm serves them, as data, so no module of that realm loads
-// into the run's tab (ADR 026 §1.2). A run never writes another realm.
+// into the run's tab (ADR 026 §1.2). A run writes only those the card gives
+// `write`, through the same calls as its own realm (`AutomationRealmIO`
+// routes each to its realm with the run's token), and the realm stages the
+// write in the run's overlay.
 export interface OtherRealmReads {
   // Each realm's URL, ending in a slash.
   realms: string[];
+  // Those of `realms` the run may write.
+  writeRealms: string[];
   readSource: ReadSource;
   listDirectory: ListDirectory;
   readCard: ReadCard;
@@ -4407,11 +4458,16 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'realm.automations.readRun(run) answers { run, automation, state ' +
     '(pending, running, complete, error or canceled), dryRun, ' +
     'errorReason?, errorMessage?, timings, cost, writes, stagedFiles? ' +
-    "(a complete Preview's [{ path, size }]), committedPaths? (a Run " +
-    "now's saved paths), logLines: [{ level, message, scriptLine? }], " +
-    'logLinesMore }, and realm.automations.readPreviewFile(run, path) ' +
-    'answers { path, bytes, text?, truncated? } for one file a Preview ' +
-    'staged. switchOn answers ' +
+    "(a complete Preview's [{ path, size, realm? }], realm naming another " +
+    "workspace the file was staged in), committedPaths? (a Run now's saved " +
+    'paths in its own workspace), committedRealms? ([{ realm, paths }] ' +
+    'saved in other workspaces), pendingRealms? (workspaces a run still ' +
+    'saving, errorReason commit-pending, has yet to reach: read the run ' +
+    'again later, and never rerun it for that), logLines: [{ level, message, scriptLine? ' +
+    '}], logLinesMore }, and realm.automations.readPreviewFile(run, path, ' +
+    'realm?) answers { path, bytes, text?, truncated? } for one file a ' +
+    'Preview staged, passing the realm stagedFiles names for a file in ' +
+    'another workspace. switchOn answers ' +
     '{ state, nextRun, keyApprovals: { approved, secureWindow?, forYou, ' +
     'byOthers, needShare, suspended } }: the Boxel popup opens for the ' +
     'approvals in forYou, and secureWindow says whether the popup opened ' +
@@ -4671,8 +4727,14 @@ export default class RunRealmCodeTool extends HostBaseTool<
         }
         return answer.data.attributes ?? {};
       },
-      readPreviewFile: async (runId, path) => {
-        let answer = await automationPreviewFile(io, rootURL, runId, path);
+      readPreviewFile: async (runId, path, stagedRealm) => {
+        let answer = await automationPreviewFile(
+          io,
+          rootURL,
+          runId,
+          path,
+          stagedRealm,
+        );
         if (!answer.ok) {
           throw new Error(answer.error);
         }
@@ -5829,36 +5891,73 @@ export default class RunRealmCodeTool extends HostBaseTool<
     {
       runToken,
       otherRealms = [],
+      writeRealms = [],
     }: {
-      // The run's token, which a read of another realm carries, since the
+      // The run's token, which a call to another realm carries, since the
       // tab holds a session for the automation's realm alone (ADR 026 §1.2).
       runToken?: string;
       // The other realms the token lets the run read (`run.grantedRealms`,
       // `run.readRealms`).
       otherRealms?: string[];
+      // Those of them it lets the run write (`run.writeRealms`).
+      writeRealms?: string[];
     } = {},
   ): AutomationRealmIO {
     let rootURL = ensureTrailingSlash(realmURL);
     let send = this.proxySend();
+    let resolveRealm = (realm: string) =>
+      ensureTrailingSlash(
+        this.network.virtualNetwork.resolveURL(realm, rootURL).href,
+      );
     let reads =
       otherRealms.length > 0
         ? this.otherRealmReads(
-            otherRealms.map((realm) =>
-              ensureTrailingSlash(
-                this.network.virtualNetwork.resolveURL(realm, rootURL).href,
-              ),
-            ),
+            otherRealms.map(resolveRealm),
+            writeRealms.map(resolveRealm),
             runToken,
           )
         : undefined;
+    let writable = reads?.writeRealms ?? [];
+    // The other realm a write or its conflict check reaches, or undefined
+    // for the automation's own realm. Each goes to that realm with the run's
+    // token, which stages the write in the run's overlay there.
+    let writeRealmOf = (url: string) =>
+      url.startsWith(rootURL)
+        ? undefined
+        : writable.find((realm) => url.startsWith(realm));
+    let otherWrites = reads
+      ? this.otherRealmWrites(reads, runToken)
+      : undefined;
     return {
       ...(reads ? { otherRealms: reads } : {}),
-      readSource: (url) => this.readSource(url),
+      readSource: (url) =>
+        writeRealmOf(url) && reads
+          ? reads.readSource(url)
+          : this.readSource(url),
       writeFile: (url, content, expected) =>
-        this.writeFile(undefined, url, content, expected, { lint: false }),
-      saveCards: (updates) => this.saveCards(undefined, rootURL, updates),
+        writeRealmOf(url) && otherWrites
+          ? otherWrites.writeFile(url, content, expected)
+          : this.writeFile(undefined, url, content, expected, { lint: false }),
+      // Each realm's card updates go to that realm in one atomic request.
+      // The realms commit apart after the script, each all or none.
+      saveCards: async (updates) => {
+        let byRealm = new Map<string | undefined, typeof updates>();
+        for (let update of updates) {
+          let realm = writeRealmOf(update.url);
+          byRealm.set(realm, [...(byRealm.get(realm) ?? []), update]);
+        }
+        for (let [realm, group] of byRealm) {
+          if (realm && otherWrites) {
+            await otherWrites.saveCards(realm, group);
+          } else {
+            await this.saveCards(undefined, rootURL, group);
+          }
+        }
+      },
       writeBinaryFile: (url, bytes) =>
-        this.writeBinaryFile(undefined, url, bytes),
+        writeRealmOf(url) && otherWrites
+          ? otherWrites.writeBinaryFile(url, bytes)
+          : this.writeBinaryFile(undefined, url, bytes),
       listDirectory: (url) => this.listDirectory(url),
       searchCards: (query) =>
         this.searchRealm(rootURL, query, { linksOnly: true }),
@@ -5909,6 +6008,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
   // realm's modules into the tab (ADR 026 §1.2).
   private otherRealmReads(
     realms: string[],
+    writeRealms: string[],
     runToken: string | undefined,
   ): OtherRealmReads {
     let authorized = (init: RequestInit = {}): RequestInit =>
@@ -5920,6 +6020,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
         : init;
     return {
       realms,
+      writeRealms: writeRealms.filter((realm) => realms.includes(realm)),
       readSource: async (url) => {
         let response = await this.network.authedFetch(
           url,
@@ -5988,6 +6089,133 @@ export default class RunRealmCodeTool extends HostBaseTool<
           );
         }
         return json;
+      },
+    };
+  }
+
+  // How an automation run writes another realm its card gives `write` (ADR
+  // 026 §1.6): the calls `writeFile`, `saveCards` and `writeBinaryFile` make
+  // in the run's own realm, each sent with the run's token, which the tab
+  // holds no session for. The realm stages each write in the run's overlay
+  // and serves the run's later reads through it, as its own realm does, so
+  // the conflict check before each write reads what the run staged.
+  private otherRealmWrites(
+    reads: OtherRealmReads,
+    runToken: string | undefined,
+  ) {
+    let headers = (more: Record<string, string>): Record<string, string> =>
+      runToken ? { ...more, Authorization: runToken } : more;
+    let refused = async (url: string, response: Response) => {
+      let text = '';
+      try {
+        text = (await response.text()).slice(0, 500);
+      } catch {
+        // The status is enough to report.
+      }
+      return new Error(
+        [`Unable to save ${url}: ${response.status} ${response.statusText}`]
+          .concat(text ? [text] : [])
+          .join(' | '),
+      );
+    };
+    return {
+      writeFile: async (
+        url: string,
+        content: string,
+        expected: string | undefined,
+      ): Promise<string | undefined> => {
+        if (expected !== undefined && content === expected) {
+          return undefined;
+        }
+        let current = await reads.readSource(url);
+        if (expected === undefined) {
+          if (current.status !== 404) {
+            throw new Error(`File appeared while the script ran: ${url}`);
+          }
+        } else if (
+          current.status !== 200 ||
+          current.binary ||
+          current.content !== expected
+        ) {
+          throw new Error(`File changed while the script ran: ${url}`);
+        }
+        validateWriteSize(
+          content,
+          url.endsWith('.json')
+            ? this.environmentService.cardSizeLimitBytes
+            : this.environmentService.fileSizeLimitBytes,
+          url.endsWith('.json') ? 'card' : 'file',
+        );
+        let response = await this.network.authedFetch(url, {
+          method: 'POST',
+          headers: headers({ Accept: SupportedMimeType.CardSource }),
+          body: content,
+        });
+        if (!response.ok) {
+          throw await refused(url, response);
+        }
+        return content;
+      },
+      saveCards: async (
+        realm: string,
+        updates: { url: string; content: string; expected: string }[],
+      ): Promise<void> => {
+        let changed = (
+          await Promise.all(
+            updates.map(async ({ url, expected }) => {
+              let current = await reads.readSource(url);
+              return current.status !== 200 ||
+                current.binary ||
+                current.content !== expected
+                ? url
+                : undefined;
+            }),
+          )
+        ).filter((url) => url !== undefined);
+        if (changed.length > 0) {
+          throw new Error(
+            `Cards changed while the script ran: ${changed.join(', ')}; no card update was saved`,
+          );
+        }
+        let response = await this.network.authedFetch(`${realm}_atomic`, {
+          method: 'POST',
+          headers: headers({ Accept: SupportedMimeType.JSONAPI }),
+          body: JSON.stringify(
+            createAtomicDocument(
+              updates.map(({ url, content }) => ({
+                op: 'update' as const,
+                href: url,
+                data: {
+                  type: 'source' as const,
+                  attributes: { content },
+                  meta: {},
+                },
+              })),
+            ),
+          ),
+        });
+        let json = await response.json().catch(() => undefined);
+        if (!response.ok || !Array.isArray(json?.['atomic:results'])) {
+          let detail = (json as { errors?: { detail?: string }[] })?.errors?.[0]
+            ?.detail;
+          throw new Error(
+            `The card updates in ${realm} were not saved: ${detail ?? `the realm answered ${response.status}`}`,
+          );
+        }
+      },
+      writeBinaryFile: async (url: string, bytes: Uint8Array) => {
+        let current = await reads.readSource(url);
+        if (current.status !== 404) {
+          throw new Error(`File appeared while the script ran: ${url}`);
+        }
+        let response = await this.network.authedFetch(url, {
+          method: 'POST',
+          headers: headers({ 'Content-Type': 'application/octet-stream' }),
+          body: new Blob([bytes as BlobPart]),
+        });
+        if (!response.ok) {
+          throw await refused(url, response);
+        }
       },
     };
   }

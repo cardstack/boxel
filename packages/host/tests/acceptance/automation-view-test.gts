@@ -231,6 +231,19 @@ module('Acceptance | automation view', function (hooks) {
             },
           },
         },
+        'automations/writes-roster.json': {
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              realms: [
+                { realm: 'http://test-realm/calendar/', access: 'read' },
+                { realm: 'http://test-realm/roster/', access: 'write' },
+              ],
+            },
+          },
+        },
         'automations/planned.json': {
           ...automationJSON,
           data: {
@@ -412,7 +425,37 @@ module('Acceptance | automation view', function (hooks) {
     await waitFor('[data-test-automation-read-realms]');
     assert
       .dom('[data-test-automation-read-realms]')
-      .includesText('The runs read only this workspace.');
+      .includesText('The runs read and write only this workspace.');
+  });
+
+  test('the isolated view shows which other workspaces the runs write, and how Boxel saves them', async function (assert) {
+    answer = {
+      status: 200,
+      attributes: { switchedOn: false, lastRun: null, currentRun: null },
+    };
+    await openIsolated(`${testRealmURL}automations/writes-roster`);
+    await waitFor('[data-test-automation-read-realm]');
+    assert
+      .dom('[data-test-automation-read-realms]')
+      .includesText(
+        'Boxel saves the changes in every workspace together once the script finishes. When Boxel can’t save every workspace, Boxel saves nothing.',
+      );
+    assert
+      .dom('[data-test-automation-read-realm-access="read"]')
+      .includesText('http://test-realm/calendar/')
+      .includesText('Reads');
+    assert
+      .dom('[data-test-automation-read-realm-access="write"]')
+      .includesText('http://test-realm/roster/')
+      .includesText('Reads and writes');
+  });
+
+  test('the fitted view names the other workspaces the runs read apart from those they write', async function (assert) {
+    answer = { status: 200, attributes: ACTIVE };
+    await openFormat('fitted', `${testRealmURL}automations/writes-roster`);
+    await waitFor('[data-test-automation-fitted-write-realms]');
+    assert.dom('[data-test-automation-fitted-read-realms]').hasText('calendar');
+    assert.dom('[data-test-automation-fitted-write-realms]').hasText('roster');
   });
 
   test('the fitted view names the other workspace the runs read', async function (assert) {
@@ -3281,6 +3324,9 @@ module('Acceptance | automation view', function (hooks) {
           .dom('[data-test-automation-run-writes-sentence]')
           .hasText('The run saved 2 files to the workspace.');
         assert
+          .dom('[data-test-automation-run-committed-realm="own"] h4')
+          .doesNotExist('a run that saved only its own workspace names none');
+        assert
           .dom('[data-test-automation-run-saved]')
           .exists({ count: 2 }, 'each saved file is listed');
 
@@ -3340,6 +3386,61 @@ module('Acceptance | automation view', function (hooks) {
           .includesText(
             'Boxel stops charging only when a realm administrator turns off the automation, or when someone deletes the files.',
           );
+      });
+
+      test('a run whose decided commit hasn’t reached every workspace yet says Boxel keeps saving', async function (assert) {
+        let roster = 'http://test-realm/roster/';
+        let pending = milestones('pending', 'error', [
+          { name: 'Fetch open issues', ms: 3000 },
+          { name: 'Group by label', ms: 4000 },
+          { name: 'Write digest', ms: 1000 },
+        ]);
+        list([
+          run('pending', {
+            state: 'error',
+            step: 'commit',
+            errorReason: 'commit-pending',
+            errorMessage:
+              'Boxel decided to save the run’s writes in every realm, and hasn’t saved them in every realm yet',
+            milestones: pending,
+          }),
+        ]);
+        reports.set(
+          'pending',
+          report({
+            state: 'error',
+            milestones: pending,
+            // The other workspace's part of the commit landed; the
+            // automation's own workspace's hasn't yet.
+            timings: {
+              createdAt: '2030-01-01T08:30:00.000Z',
+              startedAt: '2030-01-01T08:30:05.000Z',
+              commitStartedAt: '2030-01-01T08:30:58.000Z',
+              committedAt: null,
+              finishedAt: '2030-01-01T08:31:00.000Z',
+              queuedMs: 5000,
+              runMs: 55000,
+              commitMs: null,
+            },
+            writes: {
+              count: 1,
+              committedRealms: [{ realm: roster, paths: ['Student/ada.json'] }],
+              pendingRealms: [testRealmURL],
+            },
+          }),
+        );
+        await openRun('pending', 'Saving');
+        await showTab('Writes');
+        assert
+          .dom('[data-test-automation-run-writes-sentence]')
+          .hasText(
+            `Boxel saved the run’s changes in ${roster}, and keeps saving the run’s changes in the automation’s own workspace until every workspace has the changes.`,
+          );
+        assert
+          .dom(
+            `[data-test-automation-run-committed-realm="${roster}"] [data-test-automation-run-saved="Student/ada.json"]`,
+          )
+          .exists();
       });
 
       test('a failed run names the milestone the run failed in', async function (assert) {
@@ -5329,7 +5430,10 @@ module('Acceptance | automation view', function (hooks) {
             }
           }
           if (route === '_automation-preview-file') {
-            let bytes = previewFiles.get(url.searchParams.get('path') ?? '');
+            // A file staged in another workspace is keyed by its URL.
+            let bytes = previewFiles.get(
+              `${url.searchParams.get('stagedRealm') ?? ''}${url.searchParams.get('path') ?? ''}`,
+            );
             return bytes
               ? new Response(new Blob([new Uint8Array(bytes)]), {
                   status: 200,
@@ -5978,6 +6082,47 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-staged-content="digests/today.md"]')
         .doesNotExist('Hide closes the file');
+    });
+
+    test('a Preview groups its staged files by workspace, and opens a file staged in another workspace from that workspace', async function (assert) {
+      let roster = 'http://test-realm/roster/';
+      previewFiles.set('people.md', new TextEncoder().encode('# Own copy\n'));
+      previewFiles.set(
+        `${roster}people.md`,
+        new TextEncoder().encode('# Roster copy\n'),
+      );
+      await openPreviewWrites({
+        count: 2,
+        staged: [
+          { path: 'people.md', size: 11 },
+          { path: 'people.md', size: 14, realm: roster },
+        ],
+        stagedKeptUntil: '2030-01-06T08:31:00.000Z',
+      });
+      assert
+        .dom('[data-test-automation-run-writes-sentence]')
+        .includesText('The Preview staged 2 files in 2 workspaces');
+      assert
+        .dom('[data-test-automation-run-staged-realm="own"]')
+        .includesText('The automation’s own workspace');
+      assert
+        .dom(`[data-test-automation-run-staged-realm="${roster}"]`)
+        .includesText(roster);
+
+      await click(
+        `[data-test-automation-run-staged-realm="${roster}"] [data-test-automation-run-staged-toggle="people.md"]`,
+      );
+      await waitFor('[data-test-automation-staged-text]', { timeout: 10000 });
+      assert
+        .dom(
+          `[data-test-automation-run-staged-realm="${roster}"] [data-test-automation-staged-content="people.md"]`,
+        )
+        .includesText('Roster copy');
+      assert
+        .dom(
+          '[data-test-automation-run-staged-realm="own"] [data-test-automation-staged-content]',
+        )
+        .doesNotExist('the same path in the own workspace stays closed');
     });
 
     test('a Preview whose files Boxel dropped says when and why', async function (assert) {

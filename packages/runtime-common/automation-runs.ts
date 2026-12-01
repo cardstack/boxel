@@ -58,6 +58,7 @@ import {
 } from './automation-run-journal.ts';
 import type { AutomationVersionKey } from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
+import { hasPendingDecidedCommit } from './run-overlay.ts';
 import { isDirectWriter } from './db-queries/realm-permission-queries.ts';
 import {
   dbAdapterQuerier,
@@ -464,13 +465,13 @@ export async function startAutomationRunAttempt(
       ]);
       if (base !== null && base !== attempt) {
         await txQuery([
-          'INSERT INTO run_overlay_files (run_id, attempt, path, content, size) SELECT run_id,',
+          'INSERT INTO run_overlay_files (run_id, attempt, granted_realm, path, content, size) SELECT run_id,',
           param(attempt),
-          ', path, content, size FROM run_overlay_files WHERE run_id =',
+          ', granted_realm, path, content, size FROM run_overlay_files WHERE run_id =',
           param(id),
           'AND attempt =',
           param(base),
-          'ON CONFLICT (run_id, attempt, path) DO NOTHING',
+          'ON CONFLICT (run_id, attempt, granted_realm, path) DO NOTHING',
         ]);
       }
       if (owner?.attempt != null && Number(owner.attempt) !== attempt) {
@@ -1589,6 +1590,11 @@ async function endRun(
 // `endRun`).
 async function discardOverlays(querier: Querier, runIds: string[]) {
   for (let runId of runIds) {
+    // A decided commit whose realms haven't all landed keeps the files the
+    // realms still write (`decideRunCommit`).
+    if (await hasPendingDecidedCommit(querier, runId)) {
+      continue;
+    }
     await querier([
       'DELETE FROM run_overlay_files WHERE run_id =',
       param(runId),
@@ -1661,7 +1667,7 @@ async function keepPreviewBatch(
     ')',
   ]);
   await txQuery([
-    'INSERT INTO automation_preview_files (run_id, path, content, size) SELECT run_id, path, content, size FROM run_overlay_files WHERE run_id =',
+    'INSERT INTO automation_preview_files (run_id, granted_realm, path, content, size) SELECT run_id, granted_realm, path, content, size FROM run_overlay_files WHERE run_id =',
     param(runId),
     'AND attempt =',
     param(Number(row.attempt)),

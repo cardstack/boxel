@@ -906,11 +906,13 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
             {{else if this.readers.length}}
               <p class='readers-hint' data-test-realm-automation-readers-hint>
                 Each automation here lives in another workspace, and the runs of
-                each automation read the cards and files of this workspace.
-                Boxel runs each automation only while the payer of the
-                automation is a realm administrator of this workspace. To stop
-                an automation from reading this workspace, remove the payer as a
-                realm administrator of this workspace.
+                each automation read the cards and files of this workspace. The
+                runs of an automation marked “Reads and writes” also save cards
+                and files in this workspace, together, once each run ends. Boxel
+                runs each automation only while the payer of the automation is a
+                realm administrator of this workspace. To stop an automation
+                from reaching this workspace, remove the payer as a realm
+                administrator of this workspace.
               </p>
               <List
                 @items={{this.readers}}
@@ -1373,6 +1375,12 @@ class ReaderGlance extends GlimmerComponent<ReaderGlanceSignature> {
     return `Open ${readerTitle(this.args.reader)}`;
   }
 
+  private get access() {
+    return this.args.reader.attributes.access === 'write'
+      ? 'Reads and writes'
+      : 'Reads';
+  }
+
   <template>
     <Item
       @title={{readerTitle @reader}}
@@ -1383,6 +1391,10 @@ class ReaderGlance extends GlimmerComponent<ReaderGlanceSignature> {
         <span data-test-realm-automation-reader-realm>
           Lives in
           {{@reader.attributes.realm}}
+        </span>
+        <span data-test-realm-automation-reader-access={{this.access}}>
+          ·
+          {{this.access}}
         </span>
         {{#if this.payer}}
           <span data-test-realm-automation-reader-payer>

@@ -203,9 +203,19 @@ async function startManualRun(
 // A file a Preview staged, as its report lists it. Its bytes come from
 // `readAutomationPreviewFile`.
 export interface StagedRunFile {
-  // Realm-local.
+  // Local to the file's realm.
   path: string;
   size: number;
+  // The URL another realm the run writes is served at, when the file was
+  // staged there (ADR 026 §1.6); absent for the automation's own realm.
+  realm?: string;
+}
+
+// The files a run's commit saved in another realm it writes, as the realm's
+// commit line records them.
+export interface CommittedRealm {
+  realm: string;
+  paths: string[];
 }
 
 export interface AutomationRunTimings {
@@ -259,6 +269,17 @@ export interface AutomationRunReport {
   // its commit line records them. Absent when the run's log dropped that
   // line at its cap; the row's `writes` still counts them.
   committedPaths?: string[];
+  // The other realms the run's commit saved files in, in the order they
+  // committed, whether or not the automation's own realm committed after
+  // them. Absent when there are none.
+  committedRealms?: CommittedRealm[];
+  // The realms of a commit decided for every realm together whose batch
+  // hasn't landed yet, which Boxel keeps writing (ADR 026 §1.6), each by
+  // the URL it is served at. Unlike `committedRealms`, which leaves the
+  // automation's own realm to `committedPaths`, this list names the
+  // automation's own realm too while that realm is still to land, since a
+  // pending realm has no paths to report. Absent when there are none.
+  pendingRealms?: string[];
 }
 
 export type AutomationRunReportRead =
@@ -329,6 +350,14 @@ export async function readAutomationRunReport(
       report.committedPaths = paths;
     }
   }
+  let realms = await committedRealmsOf(dbAdapter, run, runLog.lines, options);
+  if (realms.length > 0) {
+    report.committedRealms = realms;
+  }
+  let pending = await pendingRealmsOf(dbAdapter, run);
+  if (pending.length > 0) {
+    report.pendingRealms = pending;
+  }
   return { ok: true, report };
 }
 
@@ -393,6 +422,8 @@ export interface AutomationRunSummary {
   stagedFilesDropped?: { at: string; reason: PreviewFilesDropReason };
   stagedFilesKeptUntil?: string;
   committedPaths?: string[];
+  committedRealms?: CommittedRealm[];
+  pendingRealms?: string[];
 }
 
 export type AutomationRunSummaryRead =
@@ -496,6 +527,14 @@ export async function readAutomationRunSummary(
       summary.committedPaths = paths;
     }
   }
+  let realms = await committedRealmsOf(dbAdapter, run, commitLines, options);
+  if (realms.length > 0) {
+    summary.committedRealms = realms;
+  }
+  let pending = await pendingRealmsOf(dbAdapter, run);
+  if (pending.length > 0) {
+    summary.pendingRealms = pending;
+  }
   return { ok: true, summary };
 }
 
@@ -569,13 +608,14 @@ async function listAutomationPreviewFiles(
   runId: string,
 ): Promise<StagedRunFile[]> {
   let rows = await query(dbAdapter, [
-    'SELECT path, size FROM automation_preview_files WHERE run_id =',
+    'SELECT granted_realm, path, size FROM automation_preview_files WHERE run_id =',
     param(runId),
-    'ORDER BY path',
+    'ORDER BY granted_realm, path',
   ]);
   return rows.map((row) => ({
     path: String(row.path),
     size: Number(row.size),
+    ...(row.granted_realm ? { realm: String(row.granted_realm) } : {}),
   }));
 }
 
@@ -584,12 +624,18 @@ export type AutomationPreviewFileRead =
   | { ok: false; reason: 'missing' | 'not-a-direct-writer' };
 
 // The bytes of one file a complete Preview kept, for a direct writer of the
-// run's realm. `missing` when there's no such run, or the Preview kept no
-// file at `path` (it staged none there, or a later Preview replaced its
-// batch).
+// run's realm: at `path` in the automation's own realm, or in `stagedRealm`,
+// another realm the Preview wrote (the URL it is served at). `missing` when
+// there's no such run, or the Preview kept no file there (it staged none
+// there, or a later Preview replaced its batch).
 export async function readAutomationPreviewFile(
   dbAdapter: DBAdapter,
-  { runId, path, user }: { runId: string; path: string; user: string },
+  {
+    runId,
+    path,
+    user,
+    stagedRealm,
+  }: { runId: string; path: string; user: string; stagedRealm?: string },
   options: Pick<AutomationActorOptions, 'matrixServerName' | 'virtualNetwork'>,
 ): Promise<AutomationPreviewFileRead> {
   let run = await getAutomationRun(dbAdapter, runId);
@@ -609,6 +655,8 @@ export async function readAutomationPreviewFile(
   let [row] = await query(dbAdapter, [
     "SELECT encode(content, 'base64') AS content FROM automation_preview_files WHERE run_id =",
     param(runId),
+    'AND granted_realm =',
+    param(stagedRealm ?? ''),
     'AND path =',
     param(path),
   ]);
@@ -659,7 +707,57 @@ function committedPathsOf(lines: CommitLine[]): string[] | undefined {
     (l) =>
       l.source === 'platform' &&
       l.kind === 'commit' &&
+      l.data?.realm === undefined &&
       Array.isArray(l.data?.paths),
   );
   return line?.data?.paths as string[] | undefined;
+}
+
+// The realms of the run's decided commit whose batch hasn't landed.
+async function pendingRealmsOf(
+  dbAdapter: DBAdapter,
+  run: AutomationRun,
+): Promise<string[]> {
+  let rows = await query(dbAdapter, [
+    'SELECT realm_url FROM automation_run_realm_commits WHERE run_id =',
+    param(run.id),
+    'AND decided_at IS NOT NULL AND committed_at IS NULL ORDER BY realm_url',
+  ]);
+  return rows.map((row) => String(row.realm_url));
+}
+
+// The other realms whose batch the run's commit saved, in the order they
+// committed. Each realm's claim row (`automation_run_realm_commits`) says
+// that its batch landed, whatever the run's log kept; the paths come from the
+// realm's commit line, and are empty when the log dropped that line at its
+// cap.
+async function committedRealmsOf(
+  dbAdapter: DBAdapter,
+  run: AutomationRun,
+  lines: CommitLine[],
+  { virtualNetwork }: Pick<AutomationActorOptions, 'virtualNetwork'>,
+): Promise<CommittedRealm[]> {
+  let own = ensureTrailingSlash(virtualNetwork.toURLHref(run.realm));
+  let rows = await query(dbAdapter, [
+    'SELECT realm_url FROM automation_run_realm_commits WHERE run_id =',
+    param(run.id),
+    'AND committed_at IS NOT NULL AND realm_url <>',
+    param(own),
+    'ORDER BY committed_at, realm_url',
+  ]);
+  let paths = new Map<string, string[]>();
+  for (let l of lines) {
+    if (
+      l.source === 'platform' &&
+      l.kind === 'commit' &&
+      typeof l.data?.realm === 'string' &&
+      Array.isArray(l.data?.paths)
+    ) {
+      paths.set(l.data.realm as string, l.data.paths as string[]);
+    }
+  }
+  return rows.map((row) => {
+    let realm = String(row.realm_url);
+    return { realm, paths: paths.get(realm) ?? [] };
+  });
 }

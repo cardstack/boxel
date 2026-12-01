@@ -21,6 +21,8 @@ import {
   dbAdapterQuerier,
   holdAutomationRunCredits,
   getAutomationRun,
+  finishAutomationRun,
+  startAutomationRunAttempt,
   logger,
   param,
   query,
@@ -59,7 +61,10 @@ import {
   saveRunJournal,
   type RunJournalEntry,
 } from '@cardstack/runtime-common/automation-run-journal';
-import { stageRunOverlayFile } from '@cardstack/runtime-common/run-overlay';
+import {
+  decideRunCommit,
+  stageRunOverlayFile,
+} from '@cardstack/runtime-common/run-overlay';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
 import { versionKeyOf } from '@cardstack/runtime-common/automation-key-approval';
 import { automationCreditsSince } from '@cardstack/runtime-common/automation-spend';
@@ -139,7 +144,8 @@ function automationCard(
     script?: string;
     caps?: Partial<Record<keyof typeof ROOMY_AUTOMATION_CAPS, number | null>>;
     batchedAI?: boolean;
-    realms?: string[];
+    // A realm the runs read, or `{ realm, access }`.
+    realms?: (string | { realm: string; access: string })[];
   } = {},
 ): Record<string, string> {
   let scriptName = `${path.split('/').pop()}-script.js`;
@@ -160,7 +166,9 @@ function automationCard(
           operations,
           caps: { ...ROOMY_AUTOMATION_CAPS, seconds: 300, ...caps },
           params: [],
-          realms: realms.map((realm) => ({ realm })),
+          realms: realms.map((realm) =>
+            typeof realm === 'string' ? { realm } : realm,
+          ),
           ...(batchedAI ? { batchedAI: true } : {}),
         },
         relationships: {
@@ -177,6 +185,12 @@ const CLEAN = 'automation/clean';
 // Reads another realm besides its own.
 const READS_ROSTER = 'automation/reads-roster';
 const ROSTER_URL = 'http://127.0.0.1:4444/admission-roster/';
+// Writes the roster realm besides its own.
+const WRITES_ROSTER = 'automation/writes-roster';
+// Writes two other realms, which the card names out of alphabetical order.
+const WRITES_TWO = 'automation/writes-two';
+const ZETA_URL = 'http://127.0.0.1:4444/admission-zeta/';
+const ALPHA_URL = 'http://127.0.0.1:4444/admission-alpha/';
 const NEEDS_APPROVAL = 'automation/needs-approval';
 const BROKEN = 'automation/broken';
 // Caps small enough that one run's cost ceiling (505 credits at the test
@@ -236,6 +250,15 @@ module(basename(import.meta.filename), function (hooks) {
       }),
       ...automationCard(BATCHED, { caps: SPENDING_CAPS, batchedAI: true }),
       ...automationCard(READS_ROSTER, { realms: [ROSTER_URL] }),
+      ...automationCard(WRITES_ROSTER, {
+        realms: [{ realm: ROSTER_URL, access: 'write' }],
+      }),
+      ...automationCard(WRITES_TWO, {
+        realms: [
+          { realm: ZETA_URL, access: 'write' },
+          { realm: ALPHA_URL, access: 'write' },
+        ],
+      }),
     },
     onRealmSetup(args) {
       realm = args.testRealm;
@@ -740,6 +763,318 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
+  test('a run of an automation that writes another realm carries that realm as one it writes, and its admission says so', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    assert.strictEqual(result.state, 'complete');
+    let [token] = Object.values(JSON.parse(calls[0].auth)) as string[];
+    let claims = JSON.parse(
+      Buffer.from(token.split('.')[1], 'base64url').toString(),
+    );
+    assert.deepEqual(claims.run.grantedRealms, [ROSTER_URL]);
+    assert.deepEqual(claims.run.writeRealms, [ROSTER_URL]);
+    assert.deepEqual(await admissionLines(run.id), [
+      {
+        level: 'info',
+        data: {
+          admitted: true,
+          actsAs: OWNER,
+          operations: 0,
+          readRealms: [ROSTER_URL],
+          writeRealms: [ROSTER_URL],
+        },
+      },
+    ]);
+  });
+
+  test('a run whose other realm can’t be reached saves nothing in any realm', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    // The roster realm is registered but not served here, so its commit
+    // can't land.
+    let result = await attempt(run, {
+      answer: async (input) => {
+        let started = await getAutomationRun(dbAdapter, run.id);
+        await stageRunOverlayFile(
+          dbAdapter,
+          {
+            runId: run.id,
+            attempt: started!.attempt!,
+            grantedRealm: ROSTER_URL,
+          },
+          'people.txt',
+          new TextEncoder().encode('Ada\n'),
+          10,
+        );
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: started!.attempt!, grantedRealm: '' },
+          'out/synced.txt',
+          new TextEncoder().encode('synced'),
+          10,
+        );
+        return completes(input);
+      },
+    });
+    assert.strictEqual(result.state, 'error');
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(row?.committedAt, null, 'the run didn’t commit');
+    let fileRead = (await realm.handle(
+      new Request(`${realmURL.href}out/synced.txt`, {
+        headers: {
+          Accept: 'application/vnd.card+source',
+          Authorization: `Bearer ${createJWT(realm, OWNER, ['read', 'write'])}`,
+        },
+      }),
+    ))!;
+    assert.strictEqual(
+      fileRead.status,
+      404,
+      'the automation’s own realm saved nothing',
+    );
+    let claims = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { realm_url: string }[];
+    assert.deepEqual(claims, [], 'no commit was decided');
+    let runLog = await readRunLog(dbAdapter, run.id);
+    let refused = (runLog?.lines ?? []).find(
+      (line) =>
+        line.kind === 'commit' &&
+        typeof (line.data as { refusedBy?: unknown })?.refusedBy === 'string',
+    );
+    assert.strictEqual(
+      (refused?.data as { refusedBy?: string })?.refusedBy,
+      ROSTER_URL,
+      'the log names the realm that couldn’t take the writes',
+    );
+  });
+
+  test('a run checks the realms it writes in the card’s order, the automation’s own realm last, before any realm writes', async function (assert) {
+    for (let url of [ZETA_URL, ALPHA_URL]) {
+      await insertPermissions(dbAdapter, new URL(url), {
+        [OWNER]: ['read', 'write'],
+      });
+      await registerRealm(url);
+    }
+    await switchOn(WRITES_TWO);
+    let run = await newRun(WRITES_TWO, { trigger: 'nightly' });
+    // Neither realm is served here, so the first commit can't land.
+    let result = await attempt(run, {
+      answer: async (input) => {
+        let started = await getAutomationRun(dbAdapter, run.id);
+        for (let grantedRealm of [ALPHA_URL, ZETA_URL, '']) {
+          await stageRunOverlayFile(
+            dbAdapter,
+            { runId: run.id, attempt: started!.attempt!, grantedRealm },
+            'out/synced.txt',
+            new TextEncoder().encode('synced'),
+            10,
+          );
+        }
+        return completes(input);
+      },
+    });
+    assert.strictEqual(result.state, 'error');
+    let runLog = await readRunLog(dbAdapter, run.id);
+    let refused = (runLog?.lines ?? []).find(
+      (line) =>
+        line.kind === 'commit' &&
+        typeof (line.data as { refusedBy?: unknown })?.refusedBy === 'string',
+    );
+    let data = refused?.data as
+      | { refusedBy?: string; notCommittedRealms?: string[] }
+      | undefined;
+    assert.strictEqual(
+      data?.refusedBy,
+      ZETA_URL,
+      'the realms are checked in the card’s order, not alphabetically',
+    );
+    assert.deepEqual(data?.notCommittedRealms, [
+      ZETA_URL,
+      ALPHA_URL,
+      realmURL.href,
+    ]);
+  });
+
+  test('a run whose own realm would refuse its writes saves nothing in any realm', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      answer: async (input) => {
+        let started = await getAutomationRun(dbAdapter, run.id);
+        await stageRunOverlayFile(
+          dbAdapter,
+          {
+            runId: run.id,
+            attempt: started!.attempt!,
+            grantedRealm: ROSTER_URL,
+          },
+          'people.txt',
+          new TextEncoder().encode('Ada\n'),
+          10,
+        );
+        // A file the automation's own realm refuses, put in the overlay
+        // directly, as a realm that changed since staging would leave it.
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: started!.attempt!, grantedRealm: '' },
+          'realm.json',
+          new TextEncoder().encode('{}'),
+          10,
+        );
+        return completes(input);
+      },
+    });
+    assert.strictEqual(result.state, 'error');
+    let claims = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { realm_url: string }[];
+    assert.deepEqual(claims, [], 'no realm claimed, so no realm saved');
+    let runLog = await readRunLog(dbAdapter, run.id);
+    let line = (runLog?.lines ?? []).find(
+      (each) =>
+        each.kind === 'commit' &&
+        typeof (each.data as { refusedBy?: unknown })?.refusedBy === 'string',
+    );
+    assert.ok(line, 'the log says which realm would refuse');
+    assert.true((line?.message ?? '').includes('Boxel saved nothing'));
+  });
+
+  test('a run doesn’t start while an earlier run of the automation is still saving', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    // An earlier run decided its commit, and the roster realm, which isn't
+    // served here, never took its part.
+    let first = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let started = await startAutomationRunAttempt(dbAdapter, first.id, 1);
+    assert.strictEqual(started.kind, 'run');
+    await stageRunOverlayFile(
+      dbAdapter,
+      { runId: first.id, attempt: 1, grantedRealm: ROSTER_URL },
+      'people.txt',
+      new TextEncoder().encode('Ada\n'),
+      10,
+    );
+    assert.strictEqual(
+      await decideRunCommit(dbAdapter, { runId: first.id, attempt: 1 }, [
+        ROSTER_URL,
+        realmURL.href,
+      ]),
+      'decided',
+    );
+    assert.ok(
+      await finishAutomationRun(dbAdapter, first.id, 1, {
+        state: 'error',
+        reason: 'commit-pending',
+      }),
+    );
+
+    let next = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(next, { calls });
+    assert.strictEqual(result.state, 'error');
+    assert.strictEqual(
+      (result as { reason?: string }).reason,
+      'earlier-commit-pending',
+    );
+    assert.deepEqual(calls, [], 'the later run’s script never ran');
+    let pending = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits
+         WHERE run_id = $1 AND committed_at IS NULL ORDER BY realm_url`,
+      { bind: [first.id] },
+    )) as { realm_url: string }[];
+    assert.strictEqual(pending.length, 2, 'the earlier commit still waits');
+  });
+
+  test('an attempt that takes over a run whose commit was decided finishes the commit rather than abandoning it', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    assert.strictEqual(
+      (await startAutomationRunAttempt(dbAdapter, run.id, 1)).kind,
+      'run',
+    );
+    await stageRunOverlayFile(
+      dbAdapter,
+      { runId: run.id, attempt: 1, grantedRealm: ROSTER_URL },
+      'people.txt',
+      new TextEncoder().encode('Ada\n'),
+      10,
+    );
+    assert.strictEqual(
+      await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+        ROSTER_URL,
+        realmURL.href,
+      ]),
+      'decided',
+    );
+    // The first attempt stopped after the decision; a retry takes the run
+    // over. The roster realm isn't served here, so the commit can't land
+    // yet, and the run waits on it rather than ending as interrupted.
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls, reservationId: 2 });
+    assert.deepEqual(calls, [], 'the retry runs no script');
+    assert.strictEqual(
+      (result as { reason?: string }).reason,
+      'commit-pending',
+    );
+    let overlay = (await dbAdapter.execute(
+      `SELECT count(*)::int AS n FROM run_overlay_files WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { n: number }[];
+    assert.strictEqual(
+      overlay[0].n,
+      1,
+      'the run keeps the files still to land',
+    );
+  });
+
+  test('a run that acts as the payer writes only the realms the payer agreed it may write, whatever the card gives', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    // A card edit the index hook hasn't paused the automation for yet: the
+    // card gives write where the snapshot agreed only to read.
+    await query(dbAdapter, [
+      "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{writeRealms}', '[]'::jsonb) WHERE automation_id =",
+      param(automationId(WRITES_ROSTER)),
+    ]);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    assert.strictEqual(result.state, 'complete');
+    let [token] = Object.values(JSON.parse(calls[0].auth)) as string[];
+    let claims = JSON.parse(
+      Buffer.from(token.split('.')[1], 'base64url').toString(),
+    );
+    assert.deepEqual(claims.run.grantedRealms, [ROSTER_URL]);
+    assert.deepEqual(claims.run.writeRealms, []);
+  });
+
   test('a run that acts as the payer reaches only the realms the payer agreed to, whatever the card names', async function (assert) {
     await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
       [OWNER]: ['read', 'write'],
@@ -1032,7 +1367,7 @@ module(basename(import.meta.filename), function (hooks) {
     return async (input) => {
       await stageRunOverlayFile(
         dbAdapter,
-        { runId: run.id, attempt },
+        { runId: run.id, attempt, grantedRealm: '' },
         'out/first-pass.txt',
         new TextEncoder().encode('before the batch'),
         10,
@@ -1186,7 +1521,7 @@ module(basename(import.meta.filename), function (hooks) {
       answer: async () => {
         await stageRunOverlayFile(
           dbAdapter,
-          { runId: run.id, attempt: 8 },
+          { runId: run.id, attempt: 8, grantedRealm: '' },
           'out/second-pass.txt',
           new TextEncoder().encode('never lands'),
           10,

@@ -1559,7 +1559,7 @@ export class Mine extends Automation {}`;
 
   test('a run’s staged files are bounded in bytes together, and a rewrite counts once', async function (assert) {
     let { run } = await createAutomationRunToken(dbAdapter, realm, OWNER);
-    let key = { runId: run.id, attempt: run.attempt! };
+    let key = { runId: run.id, attempt: run.attempt!, grantedRealm: '' };
     let bytes = (n: number) => new Uint8Array(n);
     assert.strictEqual(
       (await stageRunOverlayFile(dbAdapter, key, 'a.bin', bytes(6), 10, 10))
@@ -1721,7 +1721,7 @@ export class Mine extends Automation {}`;
     let other = await createAutomationRunToken(dbAdapter, realm, OWNER);
     await stageRunOverlayFile(
       dbAdapter,
-      { runId: other.run.id, attempt: other.run.attempt! },
+      { runId: other.run.id, attempt: other.run.attempt!, grantedRealm: '' },
       'Person/grace.json',
       new TextEncoder().encode(JSON.stringify(card)),
       10,

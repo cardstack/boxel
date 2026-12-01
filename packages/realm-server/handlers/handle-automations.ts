@@ -68,6 +68,7 @@ import {
   AUTOMATION_RESOURCE_TYPE,
   AUTOMATION_ROUTE_AUTOMATION_PARAM,
   AUTOMATION_ROUTE_PATH_PARAM,
+  AUTOMATION_ROUTE_STAGED_REALM_PARAM,
   AUTOMATION_ROUTE_REALM_PARAM,
   AUTOMATION_ROUTE_RUN_PARAM,
   AUTOMATION_RUN_LOG_AFTER_PARAM,
@@ -1429,6 +1430,12 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
             ...(summary.committedPaths
               ? { committed: summary.committedPaths }
               : {}),
+            ...(summary.committedRealms
+              ? { committedRealms: summary.committedRealms }
+              : {}),
+            ...(summary.pendingRealms
+              ? { pendingRealms: summary.pendingRealms }
+              : {}),
           },
           cost: summary.cost,
         },
@@ -1438,7 +1445,9 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
 }
 
 // `GET /_automation-preview-file?realm=<realm URL>&run=<run id>&path=<path>`:
-// the bytes of one file a complete Preview staged, at its realm-local path.
+// the bytes of one file a complete Preview staged, at its realm-local path,
+// with `&stagedRealm=<realm URL>` for one staged in another realm the Preview
+// wrote.
 // The script chose the bytes, so they are always served as
 // `application/octet-stream` and never sniffed: the console decides how to
 // show them from the path.
@@ -1452,9 +1461,12 @@ export function handleAutomationPreviewFile(args: CreateRoutesArgs): Handler {
         `name the staged file by its realm-local path in the "${AUTOMATION_ROUTE_PATH_PARAM}" query parameter`,
       );
     }
+    let stagedRealm =
+      ctxt.URL.searchParams.get(AUTOMATION_ROUTE_STAGED_REALM_PARAM) ??
+      undefined;
     let read = await readAutomationPreviewFile(
       args.dbAdapter,
-      { runId: run.id, path, user: caller },
+      { runId: run.id, path, user: caller, stagedRealm },
       {
         matrixServerName: args.matrixClient.serverName,
         virtualNetwork: args.virtualNetwork,

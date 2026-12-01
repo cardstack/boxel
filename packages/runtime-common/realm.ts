@@ -217,6 +217,7 @@ import {
   runTokenContext,
   runTokenSecret,
   type RunTokenClaim,
+  type RunTokenContext,
 } from './run-token.ts';
 import { automationRef } from './automation-declaration.ts';
 import {
@@ -245,8 +246,13 @@ import {
   isDirectWriter,
 } from './db-queries/realm-permission-queries.ts';
 import {
+  RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
   claimRunOverlayCommit,
+  countRunOverlayFiles,
+  recordRunRealmCommitted,
+  runRealmCommitted,
+  releaseRunRealmApplying,
   discardRunOverlay,
   releaseRunOverlayCommitClaim,
   readRunOverlayFile,
@@ -3247,8 +3253,12 @@ export interface AutomationRunCall {
   automationId: RealmResourceIdentifier;
   // The Matrix user id of the run's identity.
   actsAs: string;
-  // Set in a realm the run may only read: one its cards' modules load from.
+  // Set in a realm the run may only read: one its cards' modules load from,
+  // or another realm its card names for it to read.
   readOnly: boolean;
+  // Set in the automation's own realm. Unset in another realm, whether the
+  // run may only read it or its card gives it `write` (ADR 026 §1.6).
+  ownRealm: boolean;
   // The most files the run may write.
   writesCap: number;
 }
@@ -4311,6 +4321,14 @@ export class Realm {
         RUN_COMMIT_PATH,
         SupportedMimeType.JSONAPI,
         this.commitRunOverlay.bind(this),
+        { ...ACL_ONLY, takesRunWrites: true },
+      )
+      // Whether the realm would commit a run's files now, asked of every
+      // realm a run writes before any of them commits. It writes nothing.
+      .post(
+        RUN_COMMIT_CHECK_PATH,
+        SupportedMimeType.JSONAPI,
+        this.checkRunCommit.bind(this),
         { ...ACL_ONLY, takesRunWrites: true },
       )
       // An automation run's admission of the operations its automation
@@ -14256,10 +14274,12 @@ export class Realm {
   // Admits a call carrying a run token, or refuses it before anything about
   // the request is judged, so no policy grant can admit a call the run's row
   // refuses. The token must verify under the run-token key and within its
-  // expiry, which is the run's time limit. This realm must be the run's own,
-  // or, for a read, one the token lets the run read: the base and catalog
-  // realms, or a realm the automation's card names, whose direct writer the
-  // person the run acts as must be (ADR 026 §1.6). The person the run acts
+  // expiry, which is the run's time limit. This realm must be the run's own;
+  // a realm the card gives `write`, which stages the run's writes as the
+  // run's own realm does; or, for a read, one the token lets the run read:
+  // the base and catalog realms, or another realm the automation's card
+  // names. The person the run acts as must be a direct writer of every realm
+  // the card names that a call reaches (ADR 026 §1.6). The person the run acts
   // as must not have had their sessions revoked since the token was minted.
   // The run's row must say the run is running, owned by the attempt the
   // token names, in the realm and as the person the token names. And that
@@ -14305,6 +14325,17 @@ export class Realm {
     if (!context) {
       return refuse('the token does not name a run');
     }
+    if (context.applyOnly) {
+      if (
+        await isSessionRevoked(this.#dbAdapter, context.actsAs, context.iat)
+      ) {
+        return refuse(
+          `the sessions of ${context.actsAs}, whom run ${context.runId} acts as, were revoked after the token was minted`,
+          AuthenticationErrorMessages.SessionRevoked,
+        );
+      }
+      return await this.#admitRunCommitApply(request, context, refuse);
+    }
     let realmURL = this.#sameRealmSpelling(this.url);
     let ownRealm =
       realmURL !== undefined &&
@@ -14315,14 +14346,20 @@ export class Realm {
       context.grantedRealms.some(
         (r) => this.#sameRealmSpelling(r) === realmURL,
       );
+    // A realm the card gives `write` takes the run's writes the way its own
+    // realm does: staged in the run's overlay, under this realm.
+    let writable =
+      granted &&
+      context.writeRealms.some((r) => this.#sameRealmSpelling(r) === realmURL);
     let readOnly =
       !ownRealm &&
+      !writable &&
       realmURL !== undefined &&
       (granted ||
         context.readRealms.some(
           (r) => this.#sameRealmSpelling(r) === realmURL,
         ));
-    if (!ownRealm && !readOnly) {
+    if (!ownRealm && !readOnly && !writable) {
       return refuse(
         `run ${context.runId} is in realm ${context.realm}, not ${this.url}`,
       );
@@ -14418,13 +14455,13 @@ export class Realm {
         "The person this run acts as is not a direct writer of the automation's workspace, so the run may not continue",
       );
     }
-    // A realm the card names is read only while the run's identity
+    // A realm the card names is reached only while the run's identity
     // administers it. Losing that refuses the call, and the next run's
     // admission pauses the automation; the run itself may go on in its own
     // realm.
     if (!grantedWriter) {
       this.#log.warn(
-        `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${this.url}, which the automation reads`,
+        `run-token call ${described} refused: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${this.url}, which the automation ${writable ? 'writes' : 'reads'}`,
       );
       throw new AuthorizationError(
         'The person this automation run acts as is not a realm administrator of this workspace',
@@ -14436,6 +14473,92 @@ export class Realm {
       automationId: call.run.automationId,
       actsAs: context.actsAs,
       readOnly,
+      ownRealm,
+      writesCap: context.writesCap,
+    };
+  }
+
+  // Admits a token that finishes a run's commit decided for every realm
+  // together (ADR 026 §1.6): only `/_run-commit`, only in the run's own realm
+  // or a realm the token lets it write, only while the run's commit is
+  // decided and hasn't landed (the run may have ended meanwhile), and only
+  // while the run's identity is a direct writer of the run's realm and of
+  // this one. A realm that refuses holds its part of the commit until a
+  // later request finds the identity a direct writer again.
+  async #admitRunCommitApply(
+    request: Request,
+    context: RunTokenContext,
+    refuse: (why: string, message?: string) => never,
+  ): Promise<AutomationRunCall> {
+    let described = `${request.method} ${maskLoggedURL(request.url)}`;
+    if (
+      request.method !== 'POST' ||
+      this.paths.local(new URL(request.url)) !== RUN_COMMIT_PATH.slice(1)
+    ) {
+      return refuse(
+        `run ${context.runId}'s commit token reaches only ${RUN_COMMIT_PATH}`,
+      );
+    }
+    let realmURL = this.#sameRealmSpelling(this.url);
+    let ownRealm =
+      realmURL !== undefined &&
+      this.#sameRealmSpelling(context.realm) === realmURL;
+    let writable =
+      !ownRealm &&
+      realmURL !== undefined &&
+      context.writeRealms.some((r) => this.#sameRealmSpelling(r) === realmURL);
+    if (!ownRealm && !writable) {
+      return refuse(
+        `run ${context.runId}'s commit token doesn't reach ${this.url}`,
+      );
+    }
+    let run = await getAutomationRun(this.#dbAdapter, context.runId);
+    if (
+      !run ||
+      this.#sameRealmSpelling(run.realm) !==
+        this.#sameRealmSpelling(context.realm) ||
+      run.actsAs !== context.actsAs ||
+      !run.commitStartedAt ||
+      run.committedAt ||
+      !['running', 'error'].includes(run.state)
+    ) {
+      return refuse(
+        `run ${context.runId} has no commit left to finish`,
+        'The automation run has no commit left to finish',
+      );
+    }
+    let options = {
+      dbAdapter: this.#dbAdapter,
+      virtualNetwork: this.#virtualNetwork,
+      matrixServerName: this.#matrixClient.serverName,
+    };
+    let [ownWriter, thisWriter] = await Promise.all([
+      runActsAsDirectWriter(options, {
+        realm: ri(context.realm),
+        actsAs: context.actsAs,
+      }),
+      ownRealm
+        ? Promise.resolve(true)
+        : runActsAsDirectWriter(options, {
+            realm: ri(this.url),
+            actsAs: context.actsAs,
+          }),
+    ]);
+    if (!ownWriter || !thisWriter) {
+      this.#log.warn(
+        `run-token call ${described} held: ${context.actsAs}, whom run ${context.runId} acts as, is not a direct writer of ${ownWriter ? this.url : run.realm}`,
+      );
+      throw new AuthorizationError(
+        'The person this automation run acts as is not a realm administrator of this workspace, so the run’s commit waits',
+      );
+    }
+    return {
+      runId: context.runId,
+      attempt: context.attempt,
+      automationId: run.automationId,
+      actsAs: context.actsAs,
+      readOnly: false,
+      ownRealm,
       writesCap: context.writesCap,
     };
   }
@@ -14875,12 +14998,17 @@ export class Realm {
   }
 
   // The overlay a run-token call reads through and stages into (ADR 027):
-  // the run's own realm, for an admitted run call. A realm the run may only
-  // read has no overlay for it.
+  // the run's files for this realm, for an admitted run call in the run's own
+  // realm or in another realm its card gives `write` (ADR 026 §1.6). A realm
+  // the run may only read has no overlay for it.
   #runOverlay(requestContext: RequestContext): RunOverlayKey | undefined {
     let run = requestContext.automationRun;
     return run && !run.readOnly
-      ? { runId: run.runId, attempt: run.attempt }
+      ? {
+          runId: run.runId,
+          attempt: run.attempt,
+          grantedRealm: run.ownRealm ? '' : this.url,
+        }
       : undefined;
   }
 
@@ -15935,7 +16063,7 @@ export class Realm {
     let refuse = (status: number, code: string, detail: string) =>
       answer(status, { errors: [{ status: String(status), code, detail }] });
     let call = requestContext.automationRun;
-    if (!call || call.readOnly) {
+    if (!call || !call.ownRealm) {
       return refuse(
         403,
         'not-a-run',
@@ -16015,7 +16143,7 @@ export class Realm {
         requestContext,
       });
     let call = requestContext.automationRun;
-    if (!call || call.readOnly) {
+    if (!call || !call.ownRealm) {
       return respond(403, {
         errors: [
           {
@@ -16541,7 +16669,7 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Response> {
     let call = requestContext.automationRun;
-    let ok = Boolean(call && !call.readOnly);
+    let ok = Boolean(call && call.ownRealm);
     return createResponse({
       body: JSON.stringify(
         ok
@@ -16578,13 +16706,19 @@ export class Realm {
   ): Promise<Response> {
     let run = requestContext.automationRun;
     let startedAt = Date.now();
+    // Another realm the run writes names itself in its log lines; the
+    // automation's own realm, which every other line is about, doesn't.
+    let named = run && !run.ownRealm ? { realm: this.url } : {};
+    let where = run && !run.ownRealm ? ` in ${this.url}` : '';
     // A repeat of a commit that already landed answers as it did, and its
     // line is already in the log.
     let repeat =
       run && !run.readOnly
-        ? Boolean(
-            (await getAutomationRun(this.#dbAdapter, run.runId))?.committedAt,
-          )
+        ? run.ownRealm
+          ? Boolean(
+              (await getAutomationRun(this.#dbAdapter, run.runId))?.committedAt,
+            )
+          : await runRealmCommitted(this.#dbAdapter, run.runId, this.url)
         : false;
     let response: Response;
     try {
@@ -16594,8 +16728,8 @@ export class Realm {
         await logRunPlatformLine(this.#dbAdapter, run.runId, {
           kind: 'commit',
           level: 'error',
-          message: `The commit failed while writing, so some files may have been saved: ${err instanceof Error ? err.message : String(err)}`,
-          data: { ms: Date.now() - startedAt },
+          message: `The commit${where} failed while writing, so some files may have been saved: ${err instanceof Error ? err.message : String(err)}`,
+          data: { ...named, ms: Date.now() - startedAt },
         });
       }
       throw err;
@@ -16618,9 +16752,10 @@ export class Realm {
           level: 'info',
           message:
             files.length === 0
-              ? 'The commit saved no files'
-              : `The commit saved ${files.length} ${files.length === 1 ? 'file' : 'files'}: ${files.join(', ')}`,
+              ? `The commit${where} saved no files`
+              : `The commit${where} saved ${files.length} ${files.length === 1 ? 'file' : 'files'}: ${files.join(', ')}`,
           data: {
+            ...named,
             status: response.status,
             files: files.length,
             paths: files,
@@ -16632,8 +16767,9 @@ export class Realm {
         await logRunPlatformLine(this.#dbAdapter, run.runId, {
           kind: 'commit',
           level: 'error',
-          message: `The commit was refused (${error?.code ?? response.status}): ${error?.detail ?? response.statusText}`,
+          message: `The commit${where} was refused (${error?.code ?? response.status}): ${error?.detail ?? response.statusText}`,
           data: {
+            ...named,
             status: response.status,
             ...(error?.code ? { code: error.code } : {}),
             ms,
@@ -16681,13 +16817,23 @@ export class Realm {
         403,
         'not-a-run',
         'Forbidden',
-        "Only an automation run commits its overlay, in the run's own realm",
+        "Only an automation run commits its overlay, in the run's own realm or in another realm the run writes",
       );
     }
-    let { runId, attempt, actsAs, writesCap } = call;
-    let key = { runId, attempt };
+    let { runId, attempt, actsAs, ownRealm } = call;
+    let key: RunOverlayKey = {
+      runId,
+      attempt,
+      grantedRealm: ownRealm ? '' : this.url,
+    };
     let files = await runOverlayFiles(this.#dbAdapter, key);
+    // The `writes` cap holds the run's files in every realm together.
+    let stagedEverywhere = await countRunOverlayFiles(this.#dbAdapter, key);
     let claimed = false;
+    // Set for a realm of a commit decided for every realm together, which is
+    // never undone: a batch of it that doesn't land keeps its claim, so the
+    // next request writes it again.
+    let decided = false;
     let refusal = (
       status: number,
       code: string,
@@ -16695,47 +16841,40 @@ export class Realm {
       detail: string,
     ) => new RunCommitRefusal(status, code, title, detail);
     let precondition = async () => {
-      if (
-        !(await isDirectWriter(
-          this.#dbAdapter,
-          new URL(this.url),
-          actsAs,
-          this.#matrixClient.serverName,
-        ))
-      ) {
-        this.#log.warn(
-          `run ${runId} commit refused: ${actsAs} is no longer a direct writer of ${this.url}`,
-        );
+      let checked = await this.#runCommitRefusal(call, files, stagedEverywhere);
+      if (checked) {
+        throw checked;
+      }
+      let claim = await claimRunOverlayCommit(
+        this.#dbAdapter,
+        key,
+        this.url,
+        files,
+      );
+      if (claim.kind === 'earlier-commit-unfinished') {
         throw refusal(
-          403,
-          'not-a-direct-writer',
-          'Forbidden',
-          "The person this run acts as is no longer a direct writer of this workspace, so the run's writes were not saved",
+          409,
+          'earlier-commit-unfinished',
+          'Conflict',
+          `The run's writes to ${claim.realms.join(', ')} haven't been saved, and those workspaces commit before this one; nothing was saved`,
         );
       }
-      if (files.length > writesCap) {
+      if (claim.kind === 'not-decided') {
         throw refusal(
-          403,
-          'writes-cap',
-          'Writes cap reached',
-          `This run staged ${files.length} files, more than the ${writesCap} it may write; nothing was saved`,
+          409,
+          'commit-not-decided',
+          'Conflict',
+          "This workspace commits a run's writes only as part of a commit decided for every workspace the run writes; nothing was saved",
         );
       }
-      for (let { path, content } of files) {
-        let refused = await this.#runFileRefusal(
-          path,
-          path.endsWith('.json') ? utf8OrUndefined(content) : undefined,
+      if (claim.kind === 'applying') {
+        throw refusal(
+          409,
+          'commit-applying',
+          'Conflict',
+          "Another request is writing this workspace's part of the run's commit; nothing more was saved",
         );
-        if (refused) {
-          throw refusal(
-            refused.status,
-            refused.code,
-            refused.title,
-            `${refused.detail}; nothing was saved`,
-          );
-        }
       }
-      let claim = await claimRunOverlayCommit(this.#dbAdapter, key, files);
       if (claim.kind === 'overlay-changed') {
         throw refusal(
           409,
@@ -16755,13 +16894,17 @@ export class Realm {
         );
       }
       claimed = true;
+      decided = claim.decided;
       void this.reportRunChange(runId);
     };
 
     // A repeat of a commit that landed, such as one whose answer was lost,
     // gets the same success.
     let run = await getAutomationRun(this.#dbAdapter, runId);
-    if (run?.committedAt && run.attempt === attempt) {
+    if (
+      (ownRealm && run?.attempt === attempt && run.committedAt) ||
+      (await runRealmCommitted(this.#dbAdapter, runId, this.url))
+    ) {
       return committed([]);
     }
 
@@ -16796,8 +16939,10 @@ export class Realm {
       if (isOperationFailure(err)) {
         // Refused by the batch's own entry checks, which run before it
         // writes anything, so the claim it holds can go.
-        if (claimed) {
-          await releaseRunOverlayCommitClaim(this.#dbAdapter, key);
+        if (claimed && decided) {
+          await releaseRunRealmApplying(this.#dbAdapter, runId, this.url);
+        } else if (claimed) {
+          await releaseRunOverlayCommitClaim(this.#dbAdapter, key, this.url);
           void this.reportRunChange(runId);
         }
         this.#log.warn(
@@ -16813,14 +16958,31 @@ export class Realm {
         );
       }
       // A failure while writing can leave the files written before it on
-      // disk. The claim stays, unrecorded, so the run reads as an
-      // interrupted commit, and the next run catches up from the realm.
+      // disk. The claim stays, unrecorded. A decided realm's batch is written
+      // again by the next request, which rewrites every file from the
+      // overlay; any other run reads as an interrupted commit, and the next
+      // run catches up from the realm.
+      if (decided) {
+        await releaseRunRealmApplying(this.#dbAdapter, runId, this.url);
+      }
       this.#log.warn(
         `run ${runId} commit of ${files.length} files failed while writing, so some may have landed: ${err instanceof Error ? err.message : String(err)}`,
       );
       throw err;
     }
-    if (await recordAutomationRunCommitted(this.#dbAdapter, runId)) {
+    let { allLanded } = await recordRunRealmCommitted(
+      this.#dbAdapter,
+      runId,
+      this.url,
+    );
+    // The run's commit has landed once every realm it claimed has: for a
+    // decided commit, whichever realm lands last; otherwise the automation's
+    // own realm, which commits alone.
+    let runLanded = allLanded && (decided || ownRealm);
+    if (
+      runLanded &&
+      (await recordAutomationRunCommitted(this.#dbAdapter, runId))
+    ) {
       void this.reportRunChange(runId);
     }
     // The batch has landed, so the answer is a success from here on: the
@@ -16832,13 +16994,152 @@ export class Realm {
       await addAutomationRunCounts(this.#dbAdapter, runId, {
         writes: files.length,
       });
-      await discardRunOverlay(this.#dbAdapter, runId);
+      // The overlay stays until every realm has written its files.
+      if (runLanded) {
+        await discardRunOverlay(this.#dbAdapter, runId);
+      }
     } catch (err: unknown) {
       this.#log.warn(
         `run ${runId} committed, but counting its writes or discarding its overlay failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
     return committed(files.map((f) => f.path));
+  }
+
+  // Why this realm would refuse to commit the run's files, or undefined when
+  // it would take them: the run's identity must still be a direct writer of
+  // the realm, the run's staged files in every realm must stay within its
+  // `writes` cap, and each file must pass `#runFileRefusal` and the realm's
+  // size limit for its kind. The commit asks it inside its batch's write
+  // lock, and `/_run-commit-check` asks it of every realm a run writes
+  // before any of them commits.
+  async #runCommitRefusal(
+    call: AutomationRunCall,
+    files: { path: LocalPath; content: Uint8Array }[],
+    stagedEverywhere: number,
+  ): Promise<RunCommitRefusal | undefined> {
+    let { runId, actsAs, writesCap } = call;
+    if (
+      !(await isDirectWriter(
+        this.#dbAdapter,
+        new URL(this.url),
+        actsAs,
+        this.#matrixClient.serverName,
+      ))
+    ) {
+      this.#log.warn(
+        `run ${runId} commit refused: ${actsAs} is no longer a direct writer of ${this.url}`,
+      );
+      return new RunCommitRefusal(
+        403,
+        'not-a-direct-writer',
+        'Forbidden',
+        "The person this run acts as is no longer a direct writer of this workspace, so the run's writes were not saved",
+      );
+    }
+    if (stagedEverywhere > writesCap) {
+      return new RunCommitRefusal(
+        403,
+        'writes-cap',
+        'Writes cap reached',
+        `This run staged ${stagedEverywhere} files, more than the ${writesCap} it may write; nothing was saved`,
+      );
+    }
+    let texts = files.map(({ path, content }) =>
+      path.endsWith('.json') ? utf8OrUndefined(content) : undefined,
+    );
+    for (let [index, { path }] of files.entries()) {
+      let refused = await this.#runFileRefusal(path, texts[index]);
+      if (refused) {
+        return new RunCommitRefusal(
+          refused.status,
+          refused.code,
+          refused.title,
+          `${refused.detail}; nothing was saved`,
+        );
+      }
+    }
+    for (let [index, { path, content }] of files.entries()) {
+      let sent = texts[index] ?? content;
+      try {
+        this.assertWriteSize(sent, writeSizeType(path, sent), path);
+      } catch (err: unknown) {
+        if (!isCardError(err)) {
+          throw err;
+        }
+        return new RunCommitRefusal(
+          err.status,
+          'payload-too-large',
+          err.title ?? 'Payload Too Large',
+          `${err.message}; nothing was saved`,
+        );
+      }
+    }
+    return undefined;
+  }
+
+  // Answers whether this realm would commit the run's files now, and writes
+  // and claims nothing (ADR 026 §1.6). A run that writes other realms asks
+  // every realm it commits in before any of them commits, so a realm that
+  // would refuse stops the run before any realm saves. The commit asks the
+  // same questions again inside its write lock.
+  private async checkRunCommit(
+    _request: Request,
+    requestContext: RequestContext,
+  ): Promise<Response> {
+    let respond = (status: number, body: unknown) =>
+      createResponse({
+        body: JSON.stringify(body),
+        init: {
+          status,
+          headers: { 'content-type': SupportedMimeType.JSONAPI },
+        },
+        requestContext,
+      });
+    let call = requestContext.automationRun;
+    if (!call || call.readOnly) {
+      return respond(403, {
+        errors: [
+          {
+            status: '403',
+            code: 'not-a-run',
+            title: 'Forbidden',
+            detail:
+              "Only an automation run checks its commit, in the run's own realm or in another realm the run writes",
+          },
+        ],
+      });
+    }
+    let key: RunOverlayKey = {
+      runId: call.runId,
+      attempt: call.attempt,
+      grantedRealm: call.ownRealm ? '' : this.url,
+    };
+    let files = await runOverlayFiles(this.#dbAdapter, key);
+    let refused = await this.#runCommitRefusal(
+      call,
+      files,
+      await countRunOverlayFiles(this.#dbAdapter, key),
+    );
+    if (refused) {
+      return respond(refused.status, {
+        errors: [
+          {
+            status: String(refused.status),
+            code: refused.code,
+            title: refused.title,
+            detail: refused.detail,
+          },
+        ],
+      });
+    }
+    return respond(200, {
+      data: {
+        type: 'run-commit-check',
+        id: call.runId,
+        attributes: { files: files.map(({ path }) => path) },
+      },
+    });
   }
 
   // Why a run's commit refuses to write the file at `path`, for a reason that
