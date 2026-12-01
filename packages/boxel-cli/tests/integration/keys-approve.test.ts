@@ -716,7 +716,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
       yes: true,
     }).catch((e: Error) => e);
     expect((byKeyName as Error).message).toBe(
-      `my key is one of your keys, but the slot apiKey:snow of SharedService takes a share in ${realm}, which approve names by the share's label (the --as of \`boxel keys share\`), not by the key's name. Your share of my key there is labelled "Snow model": name it instead`,
+      `my key is one of your keys, but the slot apiKey:snow of Card takes a share in ${realm}, which approve names by the share's label (the --as of \`boxel keys share\`), not by the key's name. Your share of my key there is labelled "Snow model": name it instead`,
     );
 
     // A key with no share in the realm, beside one that has one.
