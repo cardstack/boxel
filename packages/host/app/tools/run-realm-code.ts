@@ -4206,8 +4206,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'logLinesMore }, and realm.automations.readPreviewFile(run, path) ' +
     'answers { path, bytes, text?, truncated? } for one file a Preview ' +
     'staged. switchOn answers ' +
-    '{ state, nextRun, keyApprovals: { forYou, byOthers, needShare, ' +
-    'suspended } }: the secure window opens for the approvals in forYou; ' +
+    '{ state, nextRun, keyApprovals: { approved, secureWindow?, forYou, ' +
+    'byOthers, needShare, suspended } }: the Boxel popup opens for the ' +
+    'approvals in forYou, and secureWindow says whether the popup opened ' +
+    '("opened") or the browser blocked the popup ("blocked"); on ' +
+    '"blocked", tell the user to click "Open the popup" in the dialog the ' +
+    'app shows; ' +
     'tell the person who must approve each one in byOthers, that a realm ' +
     'administrator must share a key for each operation in needShare, that ' +
     'each share in suspended waits for its owner to resume the share, and ' +
@@ -4517,8 +4521,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
       estimatedCredits: answer.meta?.estimate?.credits,
       keyApprovals: {
         approved: approvals.approved,
-        // The secure window opened ("opened"), or the browser blocked it and
-        // the app shows the person a button that opens it ("blocked").
+        // The popup opened ("opened"), or the browser blocked the popup and
+        // the app shows the person an "Open the popup" button ("blocked").
         ...(secureWindow ? { secureWindow } : {}),
         forYou: approvals.forYou,
         byOthers: approvals.byOthers,
