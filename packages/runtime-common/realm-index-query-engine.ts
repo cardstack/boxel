@@ -105,8 +105,12 @@ import {
 import {
   applyServerSearchPageBound,
   assembledLinkResourceBudget,
-  DEFINITIONS_UNAVAILABLE_RETRY_AFTER_SECONDS,
 } from './search-bounds.ts';
+import {
+  DEFINITION_NOT_READY_CODE,
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from './definition-not-ready.ts';
 import {
   capturesMetaFromManifest,
   type CaptureManifest,
@@ -225,7 +229,7 @@ type Options = {
   timings?: RequestTimings;
   // Cooperative-cancellation signal for the search handler's per-request time
   // budget. When present, `loadLinks` checks it between BFS layers so an
-  // over-budget item-leg search stops its relationship-assembly fan-out
+  // over-budget live search stops its relationship-assembly fan-out
   // promptly instead of running every layer to completion. Threaded like
   // `timings`; absent for everything except a bounded live search.
   signal?: AbortSignal;
@@ -906,6 +910,12 @@ export class RealmIndexQueryEngine {
     return results;
   }
 
+  async fetchHostRoutes() {
+    return await this.#indexQueryEngine.fetchHostRoutes(
+      new URL(this.#realm.url),
+    );
+  }
+
   async getCardDependencies(url: URL): Promise<string[]> {
     let instance = await this.instance(url);
     if (!instance) {
@@ -1012,6 +1022,19 @@ export class RealmIndexQueryEngine {
     opts?: QueryOptions,
   ): Promise<IndexedInstanceSource | undefined> {
     return await this.#indexQueryEngine.getInstanceSource(url, opts);
+  }
+
+  // Every live instance in this realm whose adoption chain carries `typeKey`
+  // (see `IndexQueryEngine.getInstanceSourcesOfType`).
+  async instanceSourcesOfType(
+    typeKey: string,
+    opts?: QueryOptions,
+  ): Promise<IndexedInstanceSource[]> {
+    return await this.#indexQueryEngine.getInstanceSourcesOfType(
+      this.realmURL,
+      typeKey,
+      opts,
+    );
   }
 
   // Liveness probe over `instance()`'s row match, without hydrating the row —
@@ -1821,20 +1844,20 @@ export class RealmIndexQueryEngine {
           this.#log.warn(
             `[loadLinks ${invocationId}] layer=${layerIndex} cross-realm fetch failed for ${url} status=${response.status}`,
           );
-          let definitionsUnavailable =
+          let definitionNotReady =
             response.status === 503 &&
-            (await answersDefinitionsUnavailable(response.clone()));
+            (await answersDefinitionNotReady(response.clone()));
           let error = await CardError.fromFetchResponse(url, response);
           // The linked card's realm could not read a definition it needed
           // just now. That is neither the link missing nor the linked card
           // unindexed, so it stays the retryable 503 it was, with its
           // `Retry-After`, for whoever asked for this card.
-          if (definitionsUnavailable) {
+          if (definitionNotReady) {
             error.status = 503;
+            error.title = DEFINITION_NOT_READY_TITLE;
             error.meta = {
               ...error.meta,
-              code: 'definitions-unavailable',
-              retryAfterSeconds: DEFINITIONS_UNAVAILABLE_RETRY_AFTER_SECONDS,
+              retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
             };
           }
           throw error;
@@ -2003,7 +2026,7 @@ export class RealmIndexQueryEngine {
     let layerIndex = 0;
     while (layer.length > 0) {
       // Bail before each layer's batched DB queries + cross-realm fetches if
-      // the search's time budget has fired, so an over-budget item-leg search
+      // the search's time budget has fired, so an over-budget live search
       // stops here rather than expanding the full transitive closure. The
       // federated fan-out treats the resulting rejection as a failed realm; the
       // handler's time-budget race is what actually returns the 408.
@@ -2900,18 +2923,19 @@ function fileResourceFromIndex(
   };
 }
 
-// Whether a realm's error response is its retryable `definitions-unavailable`
-// 503: a definition it needed to answer could not be read just now.
-async function answersDefinitionsUnavailable(
-  response: Response,
-): Promise<boolean> {
+// Whether a realm's error response is its retryable `definition-not-ready`
+// 503: a definition it needed to answer could not be read just now. A search
+// names the refusal by its `code`; a card read, by its title.
+async function answersDefinitionNotReady(response: Response): Promise<boolean> {
   try {
     let json = await response.json();
     let errors = json?.errors;
     return (
       Array.isArray(errors) &&
       errors.some(
-        (error: any) => error?.meta?.code === 'definitions-unavailable',
+        (error: any) =>
+          error?.code === DEFINITION_NOT_READY_CODE ||
+          error?.title === DEFINITION_NOT_READY_TITLE,
       )
     );
   } catch {

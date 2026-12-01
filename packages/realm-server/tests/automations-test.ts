@@ -17,7 +17,9 @@ import {
   startAutomationRunAttempt,
   VirtualNetwork,
   type DBAdapter,
+  type QueuePublisher,
 } from '@cardstack/runtime-common';
+import { startWebhookAutomationRuns } from '@cardstack/runtime-common/automation-webhook-runs';
 import {
   cancelAutomationRunFor,
   capsRaisedAbove,
@@ -61,6 +63,7 @@ import type { DefinitionLookup } from '@cardstack/runtime-common';
 import { zonedDateTimeToUnixSeconds } from '@cardstack/runtime-common/automation-schedule';
 import type { ChangedAutomation } from '@cardstack/runtime-common/automation-change-events';
 import {
+  admitAnyPayer,
   createVirtualNetwork,
   insertIncomingWebhookRow,
   setupDB,
@@ -151,7 +154,10 @@ function declaration(
 function runCounts(automation: AutomationRow) {
   return Object.fromEntries(
     Object.entries(automation.triggerRuns).map(
-      ([label, { timing: _timing, live: _live, ...counts }]) => [label, counts],
+      ([
+        label,
+        { timing: _timing, live: _live, declared: _declared, ...counts },
+      ]) => [label, counts],
     ),
   );
 }
@@ -436,7 +442,12 @@ module(basename(import.meta.filename), function () {
         );
         let resumed = await resumeAutomation(
           dbAdapter,
-          { automationId: AUTOMATION, user: ADMIN, declaration: declaration() },
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: declaration(),
+            admit: admitAnyPayer,
+          },
           options,
         );
         assert.true(resumed.ok);
@@ -770,6 +781,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: OWNER,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1023,7 +1035,12 @@ module(basename(import.meta.filename), function () {
         );
         let resumed = await resumeAutomation(
           dbAdapter,
-          { automationId: AUTOMATION, user: ADMIN, declaration: other },
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: other,
+            admit: admitAnyPayer,
+          },
           options,
         );
         assert.deepEqual(resumed, { ok: false, reason: 'other-card' });
@@ -1056,6 +1073,7 @@ module(basename(import.meta.filename), function () {
               automationId: AUTOMATION,
               user: OUTSIDER,
               declaration: declaration(),
+              admit: admitAnyPayer,
             },
             options,
           ),
@@ -1229,6 +1247,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration({ caps: lowered, batchedAI: true }),
+            admit: admitAnyPayer,
           },
           { ...options, now: later },
         );
@@ -1268,6 +1287,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1291,10 +1311,143 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: READER,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
         assert.deepEqual(result, { ok: false, reason: 'not-a-direct-writer' });
+        let automation = await getAutomation(dbAdapter, AUTOMATION);
+        assert.strictEqual(automation?.state, 'paused');
+        assert.strictEqual(automation?.payer, OWNER);
+      });
+
+      test('a resume whose admission refuses its caller leaves the automation paused under its payer', async function (assert) {
+        await switchOn(OWNER);
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options,
+        );
+        let asked: [string, { at: number | null }][] = [];
+        let result = await resumeAutomation(
+          dbAdapter,
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: declaration(),
+            admit: async (payer, firstRun) => {
+              asked.push([payer, firstRun]);
+              return { reason: 'insufficient-credits', message: 'short' };
+            },
+          },
+          options,
+        );
+        assert.deepEqual(result, {
+          ok: false,
+          reason: 'not-admitted',
+          refusal: { reason: 'insufficient-credits', message: 'short' },
+        });
+        assert.deepEqual(
+          asked,
+          [[ADMIN, { at: NEXT_DAILY }]],
+          'admission is asked once, of the caller, with when the first run after the resume would start',
+        );
+        let automation = await getAutomation(dbAdapter, AUTOMATION);
+        assert.strictEqual(automation?.state, 'paused');
+        assert.strictEqual(automation?.payer, OWNER);
+      });
+
+      test('admission is not asked of a resume refused for another reason', async function (assert) {
+        await switchOn(OWNER);
+        let asked = 0;
+        let admit = async () => {
+          asked++;
+          return undefined;
+        };
+        let active = await resumeAutomation(
+          dbAdapter,
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: declaration(),
+            admit,
+          },
+          options,
+        );
+        assert.strictEqual((active as { reason: string }).reason, 'not-paused');
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options,
+        );
+        let reader = await resumeAutomation(
+          dbAdapter,
+          {
+            automationId: AUTOMATION,
+            user: READER,
+            declaration: declaration(),
+            admit,
+          },
+          options,
+        );
+        assert.strictEqual(
+          (reader as { reason: string }).reason,
+          'not-a-direct-writer',
+        );
+        assert.strictEqual(asked, 0);
+      });
+
+      test('a pause that commits after the resume read the automation as active still has the caller admitted', async function (assert) {
+        await switchOn(OWNER);
+        // The pause commits just before the resume's transaction starts: the
+        // resume read the automation as active, so it didn't admit anyone.
+        let pausedFirst = false;
+        let racing = new Proxy(dbAdapter, {
+          get(target, property) {
+            if (property === 'withTransaction') {
+              return async (...args: unknown[]) => {
+                if (!pausedFirst) {
+                  pausedFirst = true;
+                  await pauseAutomation(
+                    dbAdapter,
+                    { automationId: AUTOMATION, user: OWNER },
+                    options,
+                  );
+                }
+                return (target.withTransaction as Function).apply(target, args);
+              };
+            }
+            let value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        }) as DBAdapter;
+        let asked = 0;
+        let result = await resumeAutomation(
+          racing,
+          {
+            automationId: AUTOMATION,
+            user: ADMIN,
+            declaration: declaration(),
+            admit: async () => {
+              asked++;
+              return { reason: 'binding-not-approved', message: 'no key' };
+            },
+          },
+          options,
+        );
+        assert.true(
+          pausedFirst,
+          'the pause committed between the read and the transaction',
+        );
+        assert.strictEqual(
+          asked,
+          1,
+          'the caller was admitted once the transaction found it paused',
+        );
+        assert.strictEqual(
+          (result as { reason: string }).reason,
+          'not-admitted',
+        );
         let automation = await getAutomation(dbAdapter, AUTOMATION);
         assert.strictEqual(automation?.state, 'paused');
         assert.strictEqual(automation?.payer, OWNER);
@@ -1480,6 +1633,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: OWNER,
             declaration: declaration({ caps: raised }),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1507,6 +1661,7 @@ module(basename(import.meta.filename), function () {
           ...CAPS,
           dailyCredits: null,
           batchedAI: false,
+          webhookPaths: [],
         };
         assert.strictEqual(
           capsRaisedAbove(snapshot, {
@@ -1555,6 +1710,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1577,6 +1733,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: OWNER,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -1801,6 +1958,84 @@ module(basename(import.meta.filename), function () {
           runCounts(again!.automation).daily.since,
           NOW,
           'indexing the card again without a timing change keeps the cursor',
+        );
+      });
+
+      test('a label the card drops is recorded as not declared, while active and while paused alike', async function (assert) {
+        let hourly = {
+          kind: 'cron' as const,
+          label: 'hourly',
+          expression: '0 * * * *',
+          timeZone: 'America/Chicago',
+        };
+        await switchOn(
+          OWNER,
+          declaration({ triggers: [...declaration().triggers, hourly] }),
+        );
+        let declared = (automation: AutomationRow | undefined) =>
+          Object.fromEntries(
+            Object.entries(automation?.triggerRuns ?? {}).map(
+              ([label, { declared }]) => [label, declared],
+            ),
+          );
+
+        let dropped = await sync(indexed({ triggers: [cronTrigger()] }));
+        assert.strictEqual(dropped?.kind, 'recomputed');
+        assert.deepEqual(
+          declared(dropped?.automation),
+          { daily: true, hourly: false },
+          'an edit that drops a trigger keeps its run state, marked not declared',
+        );
+
+        await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: OWNER },
+          options,
+        );
+        let restored = await sync(
+          indexed({
+            triggers: [
+              cronTrigger(),
+              cronTrigger({ label: 'hourly', expression: '0 * * * *' }),
+            ],
+          }),
+        );
+        assert.strictEqual(
+          restored?.kind,
+          'unchanged',
+          'a paused automation keeps its schedule',
+        );
+        assert.deepEqual(
+          declared(restored?.automation),
+          { daily: true, hourly: true },
+          'an edit while paused that brings the trigger back marks it declared',
+        );
+        assert.false(
+          restored?.automation.triggerRuns.hourly.live,
+          'the paused row leaves `live` as it was, so the trigger starts at the edit that resumes it',
+        );
+
+        let droppedWhilePaused = await sync(
+          indexed({ triggers: [cronTrigger()] }),
+        );
+        assert.deepEqual(
+          declared(droppedWhilePaused?.automation),
+          { daily: true, hourly: false },
+          'an edit while paused that drops the trigger marks it not declared',
+        );
+
+        let addedWhilePaused = await sync(
+          indexed({
+            triggers: [
+              cronTrigger(),
+              cronTrigger({ label: 'weekly', expression: '0 9 * * 1' }),
+            ],
+          }),
+        );
+        assert.deepEqual(
+          addedWhilePaused?.automation.triggerRuns.weekly,
+          { runs: 0, live: false, declared: true },
+          'an edit while paused that adds a trigger records the trigger as declared, with no cursor and not live',
         );
       });
 
@@ -2070,8 +2305,18 @@ module(basename(import.meta.filename), function () {
         assert.strictEqual(after?.payer, OWNER, 'the payer stays');
         assert.strictEqual(
           after?.scheduledSince,
-          NOW + 3600,
-          'the schedule restarts at the resume, so no slot from the pause runs',
+          paused?.scheduledSince,
+          'scheduled_since stays the payer’s switch-on, the moment a revocation of their sessions is held against',
+        );
+        assert.true(
+          Object.values(after!.triggerRuns).every(
+            ({ since }) => since === NOW + 3600,
+          ),
+          'each trigger’s cursor moves up to the resume, so no slot from the pause runs',
+        );
+        assert.true(
+          (after?.nextRun ?? 0) > NOW + 3600,
+          'the next run comes after the resume',
         );
       });
 
@@ -2271,6 +2516,7 @@ module(basename(import.meta.filename), function () {
               automationId: AUTOMATION,
               user: OWNER,
               declaration: webhookDeclaration(OUTSIDER_WEBHOOK),
+              admit: admitAnyPayer,
             },
             options,
           );
@@ -2286,6 +2532,7 @@ module(basename(import.meta.filename), function () {
               automationId: AUTOMATION,
               user: ADMIN,
               declaration: webhookDeclaration(ADMIN_WEBHOOK),
+              admit: admitAnyPayer,
             },
             options,
           );
@@ -2348,16 +2595,74 @@ module(basename(import.meta.filename), function () {
           assert.strictEqual(paused?.pauseReason, 'webhook-changed');
         });
 
-        test('a snapshot that predates the webhook record pauses for no webhook', async function (assert) {
+        test('a snapshot without webhookPaths agreed to no webhook, so the webhook its card names pauses the automation', async function (assert) {
           await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
           await dbAdapter.execute(
             `UPDATE automations SET caps_snapshot = caps_snapshot - 'webhookPaths'`,
           );
-          let result = await sync(
-            indexed({ triggers: webhookCard(OUTSIDER_WEBHOOK) }),
+          assert.deepEqual(
+            (await getAutomation(dbAdapter, AUTOMATION))?.capsSnapshot
+              .webhookPaths,
+            [],
+            'the snapshot reads as agreeing to no webhook',
           );
-          assert.strictEqual(result?.kind, 'recomputed');
+          let result = await sync(
+            indexed({ triggers: webhookCard(OWNER_WEBHOOK) }),
+          );
+          assert.strictEqual(result?.kind, 'paused');
+          assert.strictEqual(result?.automation.pauseReason, 'webhook-changed');
+        });
+
+        test('a snapshot without webhookPaths leaves an automation whose card names no webhook running', async function (assert) {
+          await switchOn();
+          await dbAdapter.execute(
+            `UPDATE automations SET caps_snapshot = caps_snapshot - 'webhookPaths'`,
+          );
+          let result = await sync(indexed());
           assert.strictEqual(result?.automation.state, 'active');
+          assert.strictEqual(result?.automation.pauseReason, null);
+        });
+
+        test('a delivery never takes an automation whose snapshot has no webhookPaths as a candidate', async function (assert) {
+          await switchOn(OWNER, webhookDeclaration(OWNER_WEBHOOK));
+          // A card that doesn't read ends a candidate's handling before any
+          // run or job, so `unreadable` shows the automation was a candidate.
+          let reads = 0;
+          let deliver = (deliveryId: string) =>
+            startWebhookAutomationRuns(
+              dbAdapter,
+              {
+                webhookPath: OWNER_WEBHOOK,
+                owner: OWNER,
+                deliveryId,
+                payload: {},
+              },
+              {
+                queue: {} as QueuePublisher,
+                readDeclaration: async () => {
+                  reads++;
+                  return { ok: false, message: 'not read in this test' };
+                },
+                virtualNetwork: options.virtualNetwork,
+                matrixServerName: 'localhost',
+              },
+            );
+          assert.deepEqual(
+            await deliver('agreed'),
+            [
+              {
+                kind: 'skipped',
+                automationId: AUTOMATION,
+                reason: 'unreadable',
+              },
+            ],
+            'a snapshot that lists the webhook makes the automation a candidate',
+          );
+          await dbAdapter.execute(
+            `UPDATE automations SET caps_snapshot = caps_snapshot - 'webhookPaths'`,
+          );
+          assert.deepEqual(await deliver('unagreed'), [], 'no candidate');
+          assert.strictEqual(reads, 1, 'the card is read only as a candidate');
         });
 
         test('an automation paused for an invalid declaration whose fixed card names another webhook pauses for the webhook', async function (assert) {
@@ -2479,6 +2784,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -2570,6 +2876,7 @@ module(basename(import.meta.filename), function () {
             automationId: AUTOMATION,
             user: ADMIN,
             declaration: declaration(),
+            admit: admitAnyPayer,
           },
           options,
         );
@@ -2620,6 +2927,7 @@ module(basename(import.meta.filename), function () {
               automationId: AUTOMATION,
               user: OWNER,
               declaration: declaration(),
+              admit: admitAnyPayer,
             },
             options,
           ),

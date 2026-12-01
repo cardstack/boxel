@@ -6,9 +6,11 @@ import { basename, join } from 'path';
 import fsExtra from 'fs-extra';
 const { writeFileSync } = fsExtra;
 import { rri, type Realm } from '@cardstack/runtime-common';
-import { requestDefinitionLookup } from '@cardstack/runtime-common/card-operations';
+import {
+  requestDefinitionLookup,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from '@cardstack/runtime-common/card-operations';
 import { FilterRefersToNonexistentTypeError } from '@cardstack/runtime-common/definition-lookup';
-import { DEFINITIONS_UNAVAILABLE_RETRY_AFTER_SECONDS } from '@cardstack/runtime-common/search-bounds';
 import {
   setupPermissionedRealmsCached,
   withRealmPath,
@@ -19,7 +21,7 @@ import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 // A card read whose type's definition cannot be read just now — its module's
 // prerender timed out or the prerenderer was unavailable, as happens to every
 // first lookup after a realm server restarts — says nothing about the card.
-// It is answered as the retryable 503 a search gets (`definitions-unavailable`,
+// It is answered as the retryable 503 a search gets (`definition-not-ready`,
 // with `Retry-After`), never as the 404 that says the card has not finished
 // indexing. A realm side-loading such a card as a cross-realm link passes the
 // 503 on rather than reporting its own card as not found. A link that is
@@ -176,16 +178,16 @@ module(basename(import.meta.filename), function (hooks) {
     };
   }
 
-  function assertDefinitionsUnavailable(assert: Assert, response: Response) {
+  function assertDefinitionNotReady(assert: Assert, response: Response) {
     assert.strictEqual(response.status, 503, `HTTP 503: ${response.text}`);
     assert.strictEqual(
       response.headers['retry-after'],
-      String(DEFINITIONS_UNAVAILABLE_RETRY_AFTER_SECONDS),
+      String(DEFINITION_RETRY_AFTER_SECONDS),
       'says when to retry',
     );
     assert.strictEqual(
-      response.body.errors?.[0]?.meta?.code,
-      'definitions-unavailable',
+      response.body.errors?.[0]?.title,
+      'Definition not ready',
     );
     assert.notOk(
       response.body.errors?.[0]?.awaitingIndex,
@@ -198,13 +200,13 @@ module(basename(import.meta.filename), function (hooks) {
     let refused = await providerRequest
       .get('/model-1')
       .set('Accept', 'application/vnd.card+json');
-    assertDefinitionsUnavailable(assert, refused);
+    assertDefinitionNotReady(assert, refused);
 
     let conditional = await providerRequest
       .get('/model-1')
       .set('Accept', 'application/vnd.card+json')
       .set('If-None-Match', '"stale-etag"');
-    assertDefinitionsUnavailable(assert, conditional);
+    assertDefinitionNotReady(assert, conditional);
 
     recover();
     let served = await providerRequest
@@ -219,7 +221,7 @@ module(basename(import.meta.filename), function (hooks) {
     let refused = await consumerRequest
       .get('/holds-model')
       .set('Accept', 'application/vnd.card+json');
-    assertDefinitionsUnavailable(assert, refused);
+    assertDefinitionNotReady(assert, refused);
 
     recover();
     let served = await consumerRequest

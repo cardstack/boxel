@@ -19,7 +19,7 @@ import type {
   OnDemandCaptureFormat,
   CaptureManifest,
 } from './capture-spec.ts';
-import type { ErrorEntry } from './error.ts';
+import type { ErrorEntry, RenderErrorSummary } from './error.ts';
 import {
   isPrefixForm,
   rri,
@@ -470,6 +470,18 @@ export interface PrerenderMetaDiagnostics extends BuildModelDiagnostics {
   // reconcile sweep re-drives these — and this bounds that, for a gateway
   // failure that keeps recurring rather than clearing on the next render.
   gatewayFailureRenders?: number;
+  // The transient-render-failure twin: the renders (or index visits) of this
+  // row in its current run of transient failures, the failure plus each of the
+  // reconcile sweep's retries that failed. The sweep retries the row with
+  // backoff while this is at most `TRANSIENT_RENDER_FAILURE_RETRY_CAP`; past it
+  // the row keeps its stale content and `_indexing-errors` lists it. A success
+  // ends the run, and a visit made for another reason starts a new one
+  // (`continuesTransientRenderRun`).
+  transientRenderFailureRenders?: number;
+  // The queue job whose attempt wrote that failure. A retry job enqueued
+  // after it, which finished without rewriting the row, died; the reconcile
+  // sweep counts such a job as a failed attempt.
+  transientRenderFailureJobId?: number;
   // Per-slot wall-clock of the declared captures this visit
   // performed, keyed by slot name — the per-name decomposition of the
   // `renderFormatsMs.card.captures` aggregate, so a slow capture is
@@ -1182,6 +1194,14 @@ export interface Diagnostics
   // own reasons), an empty array is never written, and absence means no
   // verdict — a reader must find its own row type listed before withholding.
   gatewayFailure?: ('instance' | 'file')[];
+  // The row types whose render failed transiently (`isTransientRenderError`:
+  // a render timeout, an aborted prerender request, a gateway failure).
+  // Unlike the two verdicts above it is stamped by the index and
+  // prerendered-html writers from the error itself, not by the prerender
+  // server, and it is withheld the same way. `transientRenderError` keeps what failed for an
+  // operator, since a withheld row carries no `error_doc`.
+  transientRenderFailure?: ('instance' | 'file')[];
+  transientRenderError?: RenderErrorSummary;
   // A row is produced by two prerender visits (index + prerender-html),
   // each its own HTTP request. `requestId` always carries the index visit's
   // id and this always carries the prerender-html visit's, whichever table
@@ -1759,6 +1779,9 @@ export {
   type SerializedError,
   type RenderErrorSummary,
   renderErrorSummary,
+  isTransientRenderError,
+  markVisitRequestFailure,
+  isVisitRequestFailure,
   type CardErrorJSONAPI,
   type CardErrorsJSONAPI,
   isCardErrorJSONAPI,
@@ -1838,7 +1861,8 @@ export interface RealmCards {
 // TODO should we use the secure form once we start letting lid's drive the id
 // on the server? address in CS-8343
 export { v4 as uuidv4 } from '@lukeed/uuid'; // isomorphic UUID's using Math.random
-import type { LocalPath } from './paths.ts';
+import { realmConfigHrefFor, type LocalPath } from './paths.ts';
+import { realmConfigCardURL } from './host-routes.ts';
 import type { CardTypeFilter, Query, EveryFilter } from './query.ts';
 import { Loader } from './loader.ts';
 export * from './frontmatter-parse.ts';
@@ -1969,6 +1993,7 @@ export * from './request-timings.ts';
 export * from './write-timing.ts';
 export * from './prerendered-html-format.ts';
 export * from './call-api-key-kind.ts';
+export * from './call-api-body-kinds.ts';
 export * from './query-field-utils.ts';
 export * from './relationship-utils.ts';
 export * from './formats.ts';
@@ -2022,6 +2047,8 @@ export * from './db-queries/realm-metadata-queries.ts';
 export * from './db-queries/realm-permission-queries.ts';
 export * from './db-queries/session-room-queries.ts';
 export * from './db-queries/realm-event-room-queries.ts';
+export * from './db-queries/realm-event-watcher-queries.ts';
+export * from './realm-event-watcher-copy.ts';
 export * from './db-queries/user-queries.ts';
 export * from './send-event.ts';
 
@@ -2060,7 +2087,9 @@ export * from './host-routing-validation.ts';
 export * from './host-routes.ts';
 export * from './host-route-resolver.ts';
 export * from './host-route-address.ts';
+export * from './host-route-link.ts';
 export * from './host-route-lookups.ts';
+export * from './host-route-canonical-address.ts';
 export * from './route-pattern.ts';
 export * from './path-specifier.ts';
 
@@ -2494,6 +2523,29 @@ export function passInvalidatesExecutables(urls: Iterable<string>): boolean {
 export function hasExecutableExtension(path: string): boolean {
   for (let extension of executableExtensions) {
     if (path.endsWith(extension) && !path.endsWith('.d.ts')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether an incremental index that invalidated `invalidations` may change
+// the routes a realm serves. The stored route tree changes only when the
+// index changes realm.json, under its file URL or its card URL, or a module,
+// since a module change may change a route type's fields (ADR 036 §1.5).
+// The index validates the routes again on this answer, and the app reads
+// them again on it, so the two agree on which indexes leave the tree as it
+// was.
+export function invalidationsMayChangeHostRoutes(
+  realmURL: URL,
+  invalidations: Iterable<string>,
+): boolean {
+  let realmConfigHrefs = new Set([
+    realmConfigHrefFor(realmURL),
+    realmConfigCardURL(realmURL).href,
+  ]);
+  for (let href of invalidations) {
+    if (realmConfigHrefs.has(href) || hasExecutableExtension(href)) {
       return true;
     }
   }

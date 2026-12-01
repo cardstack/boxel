@@ -11,8 +11,10 @@
 // must not end an OAuth grant (§1.9).
 
 import { logger, type DBAdapter } from '@cardstack/runtime-common';
+import { logOAuthEvent } from './events.ts';
 import { GRANT_STATE_COLUMNS, grantUsable, type GrantState } from './grants.ts';
 import { asRecord, sha256Hex } from './objects.ts';
+import type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 
 const log = logger('boxel:oauth-provider');
 
@@ -20,22 +22,11 @@ const log = logger('boxel:oauth-provider');
 // token doesn't become a write on every request.
 export const LAST_USED_INTERVAL_SECONDS = 5 * 60;
 
-// Who a valid OAuth access token speaks for, and nothing taken from the
-// request (§1.5). It never carries `secureSession` (§1.6), and it is never
-// turned into a session token's claims: those reach `isSessionRevoked`,
-// which would compare the grant against the user's session revocations.
-export interface OAuthCaller {
-  // The user's Matrix ID, the user a session token names.
-  user: string;
-  // The user's internal ID (`users.id`).
-  userId: string;
-  grantId: string;
-  clientId: string;
-  // The token's scopes that its grant still approves for the resource.
-  scopes: readonly string[];
-  // When the grant was created (its consent), in epoch seconds.
-  grantCreatedAt: number;
-}
+// Who a valid OAuth access token speaks for (`OAuthCaller`) is declared in
+// runtime-common, since a realm is a controller too. It is never turned into a
+// session token's claims: those reach `isSessionRevoked`, which would compare
+// the grant against the user's session revocations.
+export type { OAuthCaller } from '@cardstack/runtime-common/oauth-route-admission';
 
 // Why a token was refused. It goes to telemetry, never into a response.
 export type OAuthLookupRefusal =
@@ -82,9 +73,100 @@ export async function resolveOAuthAccessToken(
       `token accepted: resource ${resource}, client ${result.caller.clientId}, ${ms}ms`,
     );
   } else {
-    log.info(`token refused: ${result.reason}, resource ${resource}, ${ms}ms`);
+    logOAuthEvent(
+      'info',
+      { event: 'resource-refused', reason: result.reason, resource },
+      `token refused: ${result.reason}, resource ${resource}, ${ms}ms`,
+    );
   }
   return result;
+}
+
+interface GrantLookupRow extends GrantState {
+  client_id: string;
+  resources: string | Record<string, string[]>;
+  grant_created: number | string;
+  user_id: string;
+  matrix_user_id: string;
+}
+
+// The check of a tab token's grant (ADR 021 §1.5): given the grant a
+// verified tab token names, the user it was minted for and the scopes it
+// carries, who is calling, with the same grant checks an access token's
+// lookup makes, read on every call and cached nothing past the request. Only
+// a Boxel API controller calls it, once per request, for a tab token it has
+// verified. The scopes are the ones the token carries that the grant still
+// approves for the resource. A grant for another user than the token names
+// is refused, though only this server can mint the token.
+export async function resolveOAuthGrant(
+  dbAdapter: DBAdapter,
+  {
+    grantId,
+    user,
+    scopes,
+  }: { grantId: string; user: string; scopes: readonly string[] },
+  resource: string,
+): Promise<OAuthLookupResult> {
+  let started = Date.now();
+  let result = await lookupGrant(
+    dbAdapter,
+    { grantId, user, scopes },
+    resource,
+  );
+  let ms = Date.now() - started;
+  if (result.ok) {
+    log.debug(
+      `tab token accepted: resource ${resource}, client ${result.caller.clientId}, ${ms}ms`,
+    );
+  } else {
+    log.info(
+      `tab token refused: ${result.reason}, resource ${resource}, ${ms}ms`,
+    );
+  }
+  return result;
+}
+
+async function lookupGrant(
+  dbAdapter: DBAdapter,
+  {
+    grantId,
+    user,
+    scopes,
+  }: { grantId: string; user: string; scopes: readonly string[] },
+  resource: string,
+): Promise<OAuthLookupResult> {
+  let [row] = (await dbAdapter.execute(
+    `SELECT g.client_id, g.resources,
+            floor(extract(epoch FROM g.created_at)) AS grant_created,
+            ${GRANT_STATE_COLUMNS},
+            u.id AS user_id, u.matrix_user_id
+       FROM oauth_provider_grants AS g
+       JOIN users AS u ON u.id = g.user_id
+      WHERE g.id = $1`,
+    { bind: [grantId] },
+  )) as unknown as GrantLookupRow[];
+  if (!row || row.matrix_user_id !== user) {
+    return { ok: false, reason: 'unknown' };
+  }
+  if (!(await grantUsable(dbAdapter, grantId, row))) {
+    return { ok: false, reason: 'revoked' };
+  }
+  let resources = asRecord(row.resources) as Record<string, string[]>;
+  if (!Object.prototype.hasOwnProperty.call(resources, resource)) {
+    return { ok: false, reason: 'revoked' };
+  }
+  let approved = resources[resource];
+  return {
+    ok: true,
+    caller: {
+      user: row.matrix_user_id,
+      userId: String(row.user_id),
+      grantId,
+      clientId: row.client_id,
+      scopes: scopes.filter((scope) => approved.includes(scope)),
+      grantCreatedAt: Number(row.grant_created),
+    },
+  };
 }
 
 async function lookup(

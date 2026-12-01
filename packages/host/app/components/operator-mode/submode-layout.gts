@@ -1,6 +1,7 @@
 import { hash } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
+import type Owner from '@ember/owner';
 
 import { service } from '@ember/service';
 
@@ -54,11 +55,13 @@ import SectionRail from './dashboard/section-rail';
 import DashboardSections from './dashboard/sections';
 
 import NewFileButton, { type NewFileOptions } from './new-file-button';
+import { focusTopCardIfFocusLost } from './stack-focus';
 
 import type AiAssistantPanelService from '../../services/ai-assistant-panel-service';
 import type AssistantQuickLookService from '../../services/assistant-quick-look';
 import type KeyNoticesService from '../../services/key-notices';
 import type MatrixService from '../../services/matrix-service';
+import type OAuthProviderService from '../../services/oauth-provider';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type RecentCardsService from '../../services/recent-cards-service';
 import type SearchSheetStateService from '../../services/search-sheet-state';
@@ -109,12 +112,13 @@ let captureElement = modifier(
 );
 
 type PanelWidths = {
-  defaultWidth: number | null;
   minWidth: number | null;
 };
 
 const COLLAPSED_TOP_BAR_BUTTONS_WIDTH_REM = 46;
 const COLLAPSED_TOP_BAR_BUTTONS_NOT_EXPANDED_WIDTH_REM = 23;
+// The share of the window the assistant opens at before the window is measured.
+const AI_PANEL_UNMEASURED_WIDTH_PERCENT = 30;
 
 export default class SubmodeLayout extends Component<Signature> {
   @tracked private searchSheetMode: SearchSheetMode = SearchSheetModes.Closed;
@@ -139,12 +143,17 @@ export default class SubmodeLayout extends Component<Signature> {
   }
 
   private aiPanelWidths: PanelWidths = new TrackedObject({
-    defaultWidth: 30,
     minWidth: 25,
   });
+  @tracked private mainPanelMinWidth = 0;
+  // A window no wider than the assistant's 320px minimum leaves the main panel
+  // 0px wide, but its controls would still take focus and reach a screen
+  // reader, so it is inert while it has no width.
+  @tracked private mainPanelCollapsed = false;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private matrixService: MatrixService;
   @service declare private keyNotices: KeyNoticesService;
+  @service declare private oauthProvider: OAuthProviderService;
   @service declare private store: StoreService;
   @service declare private aiAssistantPanelService: AiAssistantPanelService;
   @service('assistant-quick-look')
@@ -152,6 +161,15 @@ export default class SubmodeLayout extends Component<Signature> {
   @service declare private recentCardsService: RecentCardsService;
   @service('search-sheet-state')
   declare private searchSheetState: SearchSheetStateService;
+
+  constructor(owner: Owner, args: Signature['Args']) {
+    super(owner, args);
+    // The profile menu offers Connected apps only while the realm server's
+    // OAuth provider is on. Asking as the profile button renders means the
+    // answer is in before the menu first opens, and the item doesn't appear
+    // in a menu the user is already reading.
+    void this.oauthProvider.check();
+  }
 
   private searchElement: HTMLElement | null = null;
   private suppressSearchClose = false;
@@ -168,36 +186,61 @@ export default class SubmodeLayout extends Component<Signature> {
     // layout is an array of two numbers,
     // the first number is the width of the main panel,
     // the second number is the width of the ai panel.
-    if (layout.length === 2) {
+    // A window no wider than the assistant's minimum leaves the main panel no
+    // room, so its whole-window width isn't saved over the one chosen on a
+    // wider window.
+    if (layout.length === 2 && this.mainPanelMinWidth > 0) {
       window.localStorage.setItem(AiAssistantPanelWidth, String(layout[1]));
+    }
+    let collapsed = layout.length === 2 && layout[0]! <= 0;
+    if (collapsed !== this.mainPanelCollapsed) {
+      this.mainPanelCollapsed = collapsed;
     }
   }
 
-  // Handles window resize and initializes AI panel width from localStorage
+  // Handles window resize: both panels' minimums are in pixels, so their
+  // shares of the window follow its width.
   onWindowResize = (windowWidth: number) => {
     this.currentWindowWidth = windowWidth;
-
-    let aiPanelDefaultWidthInPixels = 371;
-    if (windowWidth < aiPanelDefaultWidthInPixels) {
-      aiPanelDefaultWidthInPixels = windowWidth;
-    }
-    let aiPanelDefaultWidth = (aiPanelDefaultWidthInPixels / windowWidth) * 100;
-    const persistedWidth = window.localStorage.getItem(AiAssistantPanelWidth)
-      ? Number(window.localStorage.getItem(AiAssistantPanelWidth))
-      : undefined;
-
-    let aiPanelMinWidth = (Math.min(320, windowWidth) / windowWidth) * 100;
-    if (!persistedWidth || persistedWidth < aiPanelMinWidth) {
-      this.aiPanelWidths.defaultWidth = aiPanelDefaultWidth;
-    } else {
-      this.aiPanelWidths.defaultWidth = persistedWidth;
-    }
 
     // The panel opens at 371px but may be dragged down to 320px: the
     // assistant is designed to read at 320 (narrow), 440 and 680 (wide).
     let aiPanelMinWidthInPixels = Math.min(320, windowWidth);
     this.aiPanelWidths.minWidth = (aiPanelMinWidthInPixels / windowWidth) * 100;
+
+    // The main panel is at least 320px wide, so a wide assistant can't
+    // squeeze the dashboard or a stack past where its layout holds. A
+    // window too narrow for both gives the assistant its minimum and the main
+    // panel the rest. Like the assistant's, it holds when the panels lay out
+    // and while one is dragged; narrowing the window alone doesn't apply it.
+    let mainPanelMinWidthInPixels = Math.min(
+      320,
+      windowWidth - aiPanelMinWidthInPixels,
+    );
+    this.mainPanelMinWidth = (mainPanelMinWidthInPixels / windowWidth) * 100;
   };
+
+  // The width the assistant opens at: the saved one, or else 371px. Glimmer
+  // keeps this getter's reference across opens and recomputes it only when
+  // something it read has changed. The saved width isn't tracked, so reading
+  // whether the assistant is open is what makes each open read it afresh.
+  private get aiPanelDefaultWidth(): number {
+    let windowWidth = this.currentWindowWidth;
+    if (!this.aiAssistantPanelService.isOpen || !windowWidth) {
+      return AI_PANEL_UNMEASURED_WIDTH_PERCENT;
+    }
+    let standardWidth = (Math.min(371, windowWidth) / windowWidth) * 100;
+    let persistedWidth = window.localStorage.getItem(AiAssistantPanelWidth)
+      ? Number(window.localStorage.getItem(AiAssistantPanelWidth))
+      : undefined;
+    // The width is saved as a share of the window, so on another window it can
+    // leave the main panel under 320px. The panel group then keeps the main
+    // panel at its minimum and gives the assistant the rest.
+    return !persistedWidth ||
+      persistedWidth < (this.aiPanelWidths.minWidth ?? 0)
+      ? standardWidth
+      : persistedWidth;
+  }
 
   get operatorModeController(): IndexController {
     return this.operatorModeStateService.operatorModeController;
@@ -393,6 +436,20 @@ export default class SubmodeLayout extends Component<Signature> {
     return this.operatorModeStateService.workspaceChooserOpened;
   }
 
+  // Whether the dashboard covered the submode as it last rendered.
+  #submodeCovered = false;
+
+  // As the dashboard uncovers the submode, focus that went with the
+  // dashboard goes to the top card.
+  private uncoverSubmode = modifier(
+    (_element: HTMLElement, [covered]: [boolean]) => {
+      if (this.#submodeCovered && !covered) {
+        focusTopCardIfFocusLost(this.operatorModeStateService);
+      }
+      this.#submodeCovered = covered;
+    },
+  );
+
   private set workspaceChooserOpened(workspaceChooserOpened: boolean) {
     this.operatorModeStateService.workspaceChooserOpened =
       workspaceChooserOpened;
@@ -478,7 +535,13 @@ export default class SubmodeLayout extends Component<Signature> {
         class='columns'
         as |ResizablePanel ResizeHandle|
       >
-        <ResizablePanel class='main-panel'>
+        <ResizablePanel
+          class='main-panel'
+          @minSize={{this.mainPanelMinWidth}}
+          @collapsible={{false}}
+          inert={{if this.mainPanelCollapsed true}}
+          data-test-main-panel
+        >
           <div class='submode-layout-top-bar'>
             <IconButton
               @icon={{BoxelIconWithText}}
@@ -562,13 +625,22 @@ export default class SubmodeLayout extends Component<Signature> {
             </div>
           {{/if}}
 
-          {{yield
-            (hash
-              openSearchToPrompt=this.openSearchSheetToPrompt
-              openSearchToResults=this.openSearchAndShowResults
-              updateSubmode=this.updateSubmode
-            )
-          }}
+          {{! The dashboard covers the submode, which stays rendered under it
+              so closing the dashboard returns to it as it was. Meanwhile it is
+              inert, so focus, the pointer and a screen reader can't reach it. }}
+          <div
+            class='submode-content'
+            inert={{if this.workspaceChooserOpened true}}
+            {{this.uncoverSubmode this.workspaceChooserOpened}}
+          >
+            {{yield
+              (hash
+                openSearchToPrompt=this.openSearchSheetToPrompt
+                openSearchToResults=this.openSearchAndShowResults
+                updateSubmode=this.updateSubmode
+              )
+            }}
+          </div>
           {{#if @onCardSelectFromSearch}}
             <SearchSheet
               @mode={{this.searchSheetMode}}
@@ -614,7 +686,7 @@ export default class SubmodeLayout extends Component<Signature> {
         {{#if this.aiAssistantPanelService.isOpen}}
           <ResizablePanel
             class='ai-assistant-resizable-panel'
-            @defaultSize={{this.aiPanelWidths.defaultWidth}}
+            @defaultSize={{this.aiPanelDefaultWidth}}
             @minSize={{this.aiPanelWidths.minWidth}}
             @collapsible={{false}}
             data-theme='dark'
@@ -658,8 +730,12 @@ export default class SubmodeLayout extends Component<Signature> {
         position: absolute;
         height: 100%;
         width: 100%;
-        background-color: var(--boxel-800);
+        background-color: var(--host-dashboard-background);
         z-index: var(--host-workspace-chooser-z-index);
+      }
+      /* Only carries the inert state, so it lays out nothing itself. */
+      .submode-content {
+        display: contents;
       }
       .submode-layout {
         --submode-bar-item-border-radius: var(--boxel-border-radius);

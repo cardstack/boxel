@@ -19,10 +19,24 @@
 // commits at most once however many times its job runs: an attempt that
 // takes a run whose commit was already claimed learns that from the start
 // and finishes the run without running the script again.
+//
+// A pause, or a wait for a key approval, holds a batch's follow-up rather
+// than dropping it, and so does the follow-up's admission when it refuses
+// for one of those (`holdAutomationFollowUpRuns`): a pending run with no job,
+// until its automation is active again and the follow-up is enqueued once
+// more (`ai-batch-follow-ups.ts`, ADR 030 §1.5). A follow-up that had already
+// used something when it was held ends as canceled, billed to whom it acted
+// as for what it used, and a new pending run takes the batch's slot in its
+// place (`replaceHeldFollowUp`). A follow-up refused while its script runs
+// (a key approval it needs, or its payer losing write access or sessions) is
+// still ended, not held: see `docs/adr/remediation/030.md`.
 
 import { v4 as uuidv4 } from '@lukeed/uuid';
 
-import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
+import {
+  BATCH_RUN_TRIGGER,
+  MANUAL_RUN_TRIGGER,
+} from './automation-declaration.ts';
 import { logRunPlatformLine } from './automation-run-log.ts';
 import {
   clearRunMilestones,
@@ -33,6 +47,9 @@ import {
   jobOfRun,
   msBetween,
 } from './automation-run-telemetry.ts';
+import type { AutomationOperationDeclaration } from './automation-declaration.ts';
+import { heldFollowUpSlot } from './automation-run-command.ts';
+import type { AutomationVersionKey } from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
 import { isDirectWriter } from './db-queries/realm-permission-queries.ts';
 import {
@@ -81,11 +98,25 @@ export interface AutomationRun extends AutomationRunCounts {
   // For a complete Preview whose batch a later one by the same person
   // replaced: that Preview.
   previewReplacedBy: string | null;
+  // For a complete Preview whose files Boxel dropped (see
+  // `dropPreviewFiles`): when, and why.
+  previewFilesDropped: {
+    at: string;
+    reason: PreviewFilesDropReason;
+  } | null;
   // The queue attempt (the job's reservation id) that owns the run, once one
   // has started it.
   attempt: number | null;
   scriptId: RealmResourceIdentifier | null;
   scriptHash: string | null;
+  // The version of its automation the attempt that owns the run read, with
+  // the run's identity as payer (`automation-key-approval.ts`): what a
+  // binding's automation approval is compared with, at the run's admission
+  // and at each of its calls. Null until that attempt records it.
+  version: AutomationVersionKey | null;
+  // The operations the automation declared as that attempt read it, which
+  // the realm's admission checks. Null until that attempt records them.
+  versionOperations: AutomationOperationDeclaration[] | null;
   state: AutomationRunState;
   // For an error, a code such as `script-error`. A run canceled by a pause no
   // person asked for carries that pause's reason here instead.
@@ -248,6 +279,62 @@ export async function getAutomationRun(
   return row ? runFromRow(row) : undefined;
 }
 
+// One page of an automation's runs, newest first by when they were made:
+// every run a trigger, a Preview or a Run now made, from the moment the run
+// is made, whether it still waits in the queue, runs or has ended. `page`
+// counts from 1, and
+// `total` is how many runs the automation has, so a reader can tell how
+// many pages there are. Both reads walk the runs' `(automation_id,
+// created_at)` index.
+export async function listAutomationRuns(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+  { page, limit }: { page: number; limit: number },
+): Promise<{ runs: AutomationRun[]; total: number }> {
+  let [counted] = (await querier([
+    'SELECT count(*) AS total FROM automation_runs WHERE automation_id =',
+    param(automationId),
+  ] as Expression)) as { total: PgPrimitive }[];
+  let rows = (await querier([
+    'SELECT * FROM automation_runs WHERE automation_id =',
+    param(automationId),
+    'ORDER BY created_at DESC, id DESC LIMIT',
+    param(limit),
+    'OFFSET',
+    param((page - 1) * limit),
+  ] as Expression)) as Record<string, PgPrimitive>[];
+  return {
+    runs: rows.map(runFromRow),
+    total: Number(counted?.total ?? 0),
+  };
+}
+
+// An automation's runs waiting for their first attempt or running, oldest
+// first by when they were made: the runs the automation's queue holds, which
+// it runs one at a time.
+export async function listActiveRuns(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+): Promise<AutomationRun[]> {
+  let rows = (await querier([
+    'SELECT * FROM automation_runs WHERE automation_id =',
+    param(automationId),
+    "AND state IN ('pending', 'running')",
+    'ORDER BY created_at, id',
+  ] as Expression)) as Record<string, PgPrimitive>[];
+  return rows.map(runFromRow);
+}
+
+// Whether `id` can name a run: a run's id is a UUID, so anything else names
+// no run, and a read can answer so without asking the database, which would
+// refuse to compare it with the column.
+export function isAutomationRunId(id: string): boolean {
+  return RUN_ID.test(id);
+}
+
+const RUN_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // Why a run-token call was refused by the run's row: there is no such run,
 // it isn't running (it finished, was canceled or hasn't started), or another
 // attempt owns it.
@@ -294,9 +381,9 @@ export async function startAutomationRunAttempt(
   // run's row, since the takeover waited on that lock. A run whose commit was
   // already claimed keeps its files: the claiming attempt may still be
   // reading them to send its batch. An attempt that takes the run from
-  // another also clears the run's admission and milestones, since it admits
-  // the run again and the script runs again from its start and reports them
-  // afresh. The run's row is locked first, the order `appendRunLog` takes the
+  // another also clears the run's admission, the version it was admitted
+  // at, and its milestones, since it reads the automation and admits the run
+  // again, and the script runs again from its start and reports them afresh. The run's row is locked first, the order `appendRunLog` takes the
   // locks in.
   let row = await dbAdapter.withTransaction(async (txQuery) => {
     let [owner] = await txQuery([
@@ -322,9 +409,9 @@ export async function startAutomationRunAttempt(
       ]);
       if (owner?.attempt != null && Number(owner.attempt) !== attempt) {
         await clearRunMilestones(txQuery, id);
-        if (started.admitted_at != null) {
+        if (started.admitted_at != null || started.version_key != null) {
           let [readmitting] = await txQuery([
-            'UPDATE automation_runs SET admitted_at = NULL WHERE id =',
+            'UPDATE automation_runs SET admitted_at = NULL, version_key = NULL, version_call_api_calls = NULL, version_operations = NULL WHERE id =',
             param(id),
             'RETURNING *',
           ]);
@@ -369,6 +456,27 @@ export async function recordAutomationRunScript(
     param(script.scriptId),
     ', script_hash =',
     param(script.scriptHash),
+  ]);
+}
+
+// Records the version of its automation `attempt` read, and the operations
+// it declared, before it asks the realm to admit the run. Refused unless the
+// run is running and `attempt` owns it.
+export async function recordAutomationRunVersion(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+  version: AutomationVersionKey,
+  operations: readonly AutomationOperationDeclaration[],
+): Promise<AutomationRun | undefined> {
+  return await updateOwned(dbAdapter, id, attempt, [
+    'version_key =',
+    param(version.versionKey),
+    ', version_call_api_calls =',
+    param(version.callApiCalls),
+    ', version_operations =',
+    param(JSON.stringify(operations)),
+    '::jsonb',
   ]);
 }
 
@@ -431,7 +539,7 @@ export async function releaseAutomationRunCreditHold(
 export const UNRELEASED_RUN_HOLD_SECONDS = 60 * 60;
 
 // The credits held by admitted runs whose holds haven't been released, other
-// than `excludeRunId`: those of `actsAs` (the balance check), or those of
+// than `excludeRunId` when one is named: those of `actsAs` (the balance check), or those of
 // `automationId`'s runs that aren't Previews or Run nows (the credit caps).
 //
 // A run holds its cost ceiling, less what the ledger has charged it for AI
@@ -446,14 +554,15 @@ export async function creditsHeldByRunsInFlight(
   filter: (
     | { actsAs: string; automationId?: undefined }
     | { automationId: RealmResourceIdentifier; actsAs?: undefined }
-  ) & { excludeRunId: string },
+  ) & { excludeRunId?: string },
 ): Promise<number> {
   let [row] = await querier([
     'SELECT COALESCE(SUM(GREATEST(r.cost_ceiling_credits - COALESCE(ai.charged, 0), 0)), 0) AS held',
     'FROM automation_runs r LEFT JOIN LATERAL (',
     "SELECT -SUM(l.credit_amount) AS charged FROM credits_ledger l WHERE l.run_id = r.id AND l.charge_kind = 'ai'",
     ') ai ON true',
-    'WHERE r.cost_ceiling_credits IS NOT NULL AND r.credit_hold_released_at IS NULL',
+    'WHERE',
+    ...runCreditHoldCounts('r'),
     ...((filter.actsAs !== undefined
       ? ['AND r.acts_as =', param(filter.actsAs)]
       : [
@@ -462,12 +571,23 @@ export async function creditsHeldByRunsInFlight(
           'AND r.trigger <>',
           param(MANUAL_RUN_TRIGGER),
         ]) as Expression),
-    'AND (r.finished_at IS NULL OR r.finished_at > now() - make_interval(secs =>',
-    param(UNRELEASED_RUN_HOLD_SECONDS),
-    ')) AND r.id <>',
-    param(filter.excludeRunId),
+    ...((filter.excludeRunId !== undefined
+      ? ['AND r.id <>', param(filter.excludeRunId)]
+      : []) as Expression),
   ] as Expression);
   return Number(row?.held ?? 0);
+}
+
+// The condition under which the run aliased `alias` holds its cost ceiling
+// (`creditsHeldByRunsInFlight`): admitted, its hold not released, and either
+// not finished or finished within `UNRELEASED_RUN_HOLD_SECONDS`.
+export function runCreditHoldCounts(alias: string): Expression {
+  return [
+    `(${alias}.cost_ceiling_credits IS NOT NULL AND ${alias}.credit_hold_released_at IS NULL`,
+    `AND (${alias}.finished_at IS NULL OR ${alias}.finished_at > now() - make_interval(secs =>`,
+    param(UNRELEASED_RUN_HOLD_SECONDS),
+    ')))',
+  ] as Expression;
 }
 
 // Claims the run's one commit for `attempt`. The claim is refused unless the
@@ -750,27 +870,37 @@ export async function cancelAutomationRunIn(
 // realm server refuses its next call and its tab stops the script. A running
 // run whose commit was claimed is left to finish, since its writes may
 // already be landing. A person's pause or remove names them in
-// `canceled_by`. A pause no person asked for names no one, and records its
-// reason (such as `caps-raised`) in `error_reason`. With `pendingOnly`, a
-// running run is left to finish and only pending runs are canceled. The caller
-// writes each canceled run's last log line with `logAutomationRunEnded` once
-// its transaction commits.
+// `canceled_by`, and a person's pause also records its reason (`requested`)
+// in `error_reason`, so the run reads as canceled by that pause. A pause no
+// person asked for names no one, and records its reason (such as
+// `caps-raised`) in `error_reason`. With `pendingOnly`, a
+// running run is left to finish and only pending runs are canceled. With
+// `keepFollowUps`, a batch's follow-up is left for the caller to hold
+// (`holdAutomationFollowUpRuns`) rather than canceled. The caller writes each
+// canceled run's last log line with `logAutomationRunEnded` once its
+// transaction commits.
 export async function cancelUnfinishedAutomationRuns(
   querier: Querier,
   automationId: RealmResourceIdentifier,
-  by: { canceledBy: string } | { reason: string },
-  { pendingOnly = false }: { pendingOnly?: boolean } = {},
+  by:
+    | { canceledBy: string; reason?: string }
+    | { canceledBy?: undefined; reason: string },
+  {
+    pendingOnly = false,
+    keepFollowUps = false,
+  }: { pendingOnly?: boolean; keepFollowUps?: boolean } = {},
 ): Promise<AutomationRun[]> {
   let rows = await querier([
     "UPDATE automation_runs SET state = 'canceled', finished_at = now(), canceled_by =",
-    param('canceledBy' in by ? by.canceledBy : null),
+    param(by.canceledBy ?? null),
     ', error_reason =',
-    param('reason' in by ? by.reason : null),
+    param(by.reason ?? null),
     'WHERE automation_id =',
     param(automationId),
     pendingOnly
       ? "AND state = 'pending'"
       : "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL))",
+    ...(keepFollowUps ? ['AND trigger <>', param(BATCH_RUN_TRIGGER)] : []),
     'RETURNING *',
   ]);
   await discardOverlays(
@@ -778,6 +908,183 @@ export async function cancelUnfinishedAutomationRuns(
     rows.map((row) => String(row.id)),
   );
   return rows.map(runFromRow);
+}
+
+// Holds the automation's batch follow-ups that haven't ended, as a pause or a
+// wait for a key approval does, inside the caller's transaction (ADR 030
+// §1.5). A pending follow-up stays pending; a job of it that starts while the
+// automation is paused or waiting holds it again at admission
+// (`holdAutomationFollowUpRun`). A running one, or a pending one an earlier
+// attempt used something for, is replaced (`replaceHeldFollowUp`): it ends
+// as canceled with `follow-up-held`, its overlay discarded, so the realm
+// server refuses its next call, its tab stops the script, and the attempt
+// that ran it charges what it used to whom it acted as, as for any canceled
+// run; a new pending run of the same batch takes its place. One whose commit
+// was claimed is left to finish, since its writes may already be landing.
+// With `runId`, only that run is held; with `pendingOnly`, a running
+// follow-up is left to finish.
+//
+// A held run starts afresh when it is enqueued again: no start, so its time
+// limit counts from the next attempt's; no admission or version, which that
+// attempt records again; and no credit hold, which that attempt's admission
+// takes again, so a held run holds nothing against its identity's balance
+// while it waits. Its batch records the hold (`follow_up_held_at`), which is
+// what starts the run again once its automation is active. Returns the held
+// runs, and the runs that ended in their place, which the caller logs and
+// reports once its transaction commits.
+export async function holdAutomationFollowUpRuns(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+  {
+    runId,
+    pendingOnly = false,
+  }: { runId?: string; pendingOnly?: boolean } = {},
+): Promise<{ held: AutomationRun[]; ended: AutomationRun[] }> {
+  let rows = await querier([
+    'SELECT * FROM automation_runs WHERE automation_id =',
+    param(automationId),
+    'AND trigger =',
+    param(BATCH_RUN_TRIGGER),
+    pendingOnly
+      ? "AND state = 'pending'"
+      : "AND (state = 'pending' OR (state = 'running' AND commit_started_at IS NULL))",
+    ...(runId ? ['AND id =', param(runId)] : []),
+    'ORDER BY id FOR UPDATE',
+  ]);
+  let held: AutomationRun[] = [];
+  let ended: AutomationRun[] = [];
+  for (let row of rows) {
+    let run = runFromRow(row);
+    if (run.state === 'pending' && !usedSomething(run)) {
+      let [reset] = await querier([
+        'UPDATE automation_runs SET',
+        ...HELD_RUN,
+        'WHERE id =',
+        param(run.id),
+        'RETURNING *',
+      ]);
+      run = runFromRow(reset);
+      await markFollowUpHeld(querier, run);
+      held.push(run);
+    } else {
+      let replaced = await replaceHeldFollowUp(querier, run);
+      ended.push(replaced.ended);
+      held.push(replaced.held);
+    }
+  }
+  return { held, ended };
+}
+
+// Holds a batch's follow-up that `attempt` owns, once its admission found the
+// automation paused or waiting for a key approval, or found that a resume
+// made someone else its identity, as `holdAutomationFollowUpRuns` holds one.
+// Refused unless the run is running and `attempt` owns it. Answers the held
+// run, and the run that ended in its place when an earlier attempt had used
+// something for it.
+export async function holdAutomationFollowUpRun(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+): Promise<{ held: AutomationRun; ended?: AutomationRun } | undefined> {
+  return await dbAdapter.withTransaction(async (txQuery) => {
+    let [row] = await txQuery([
+      'SELECT * FROM automation_runs WHERE id =',
+      param(id),
+      "AND state = 'running' AND commit_started_at IS NULL AND attempt =",
+      param(attempt),
+      'AND trigger =',
+      param(BATCH_RUN_TRIGGER),
+      'FOR UPDATE',
+    ]);
+    if (!row) {
+      return undefined;
+    }
+    let run = runFromRow(row);
+    if (usedSomething(run)) {
+      return await replaceHeldFollowUp(txQuery, run);
+    }
+    let [reset] = await txQuery([
+      'UPDATE automation_runs SET',
+      ...HELD_RUN,
+      'WHERE id =',
+      param(id),
+      'RETURNING *',
+    ]);
+    let held = runFromRow(reset);
+    await discardOverlays(txQuery, [held.id]);
+    await markFollowUpHeld(txQuery, held);
+    return { held };
+  });
+}
+
+// The error reason of a follow-up a hold ended so a new run could take its
+// place.
+export const FOLLOW_UP_HELD_REASON = 'follow-up-held';
+
+// Ends a follow-up that is being held as canceled (`follow-up-held`), and
+// makes a new pending run of the same batch in its place, which the batch
+// then names. The ended run keeps what it used, so it is charged to the
+// identity it acted as, never to whoever a resume makes the follow-up's
+// identity later: the attempt that ran it charges it once it is done, and a
+// retry of that attempt's job does if the attempt stopped first. Its slot
+// gains a suffix naming it (`heldFollowUpSlot`), which frees the batch's slot
+// for the new run, the follow-up's slot always being its batch's id; its
+// job's dedupe key still matches it.
+async function replaceHeldFollowUp(
+  querier: Querier,
+  run: AutomationRun,
+): Promise<{ held: AutomationRun; ended: AutomationRun }> {
+  let [endedRow] = await querier([
+    "UPDATE automation_runs SET state = 'canceled', finished_at = now(), error_reason =",
+    param(FOLLOW_UP_HELD_REASON),
+    ', slot =',
+    param(heldFollowUpSlot(run.slot, run.id)),
+    'WHERE id =',
+    param(run.id),
+    'RETURNING *',
+  ]);
+  await discardOverlays(querier, [run.id]);
+  let { run: held } = await insertOrFindAutomationRun(querier, {
+    automationId: run.automationId,
+    realm: run.realm,
+    trigger: BATCH_RUN_TRIGGER,
+    slot: run.slot,
+    actsAs: run.actsAs,
+  });
+  await querier([
+    'UPDATE ai_batches SET follow_up_run_id =',
+    param(held.id),
+    '::uuid WHERE batch_id =',
+    param(run.slot),
+    'AND automation_id =',
+    param(run.automationId),
+  ]);
+  await markFollowUpHeld(querier, held);
+  return { held, ended: runFromRow(endedRow) };
+}
+
+// Whether an attempt used anything for the run that it is charged for.
+function usedSomething(run: AutomationRun): boolean {
+  return run.prerenderTabMs > 0 || run.callApiResponseBytes > 0;
+}
+
+// The columns of a held follow-up: pending again, with nothing an attempt
+// recorded for it but the attempt itself, which keeps an attempt that ran it
+// from taking it again.
+const HELD_RUN: Expression = [
+  "state = 'pending', started_at = NULL, admitted_at = NULL,",
+  'version_key = NULL, version_call_api_calls = NULL, version_operations = NULL,',
+  'credit_hold_released_at = CASE WHEN cost_ceiling_credits IS NULL THEN credit_hold_released_at ELSE now() END',
+];
+
+// Records on the follow-up's batch (its slot) that a hold is waiting on it.
+async function markFollowUpHeld(querier: Querier, run: AutomationRun) {
+  await querier([
+    'UPDATE ai_batches SET follow_up_held_at = COALESCE(follow_up_held_at, now()) WHERE batch_id =',
+    param(run.slot),
+    'AND automation_id =',
+    param(run.automationId),
+  ]);
 }
 
 // Adds the prerender tab time one attempt's script took to the run. The tab
@@ -856,19 +1163,27 @@ export type AutomationRunCallCount =
   | { kind: 'over-cap' | 'not-running'; run: AutomationRun }
   | { kind: 'missing' };
 
-// Counts one call against a running run's cap on `counter`, for the attempt
-// that owns it. The check and the count are one statement, so two calls
-// racing for a run's last call can't both make it.
+// Counts `calls` calls (one unless given) against a running run's cap on
+// `counter`, for the attempt that owns it: a batch of AI requests counts each
+// of its requests. The check and the count are one statement, so two calls
+// racing for a run's last call can't both make it, and calls that would pass
+// the cap together are none of them counted.
 export async function countAutomationRunCall(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
   counter: AutomationRunCallCounter,
   cap: number,
+  calls = 1,
 ): Promise<AutomationRunCallCount> {
   if (!Number.isSafeInteger(cap) || cap < 0) {
     throw new Error(
       `a run's ${counter} cap must be a whole number, not ${cap}`,
+    );
+  }
+  if (!Number.isSafeInteger(calls) || calls < 1) {
+    throw new Error(
+      `a run counts a whole number of calls, 1 or more, not ${calls}`,
     );
   }
   let column = COUNT_COLUMNS[counter];
@@ -876,8 +1191,8 @@ export async function countAutomationRunCall(
     dbAdapter,
     id,
     attempt,
-    [`${column} = ${column} + 1`],
-    [`AND ${column} + 1 <=`, param(cap)],
+    [`${column} = ${column} +`, param(calls)],
+    [`AND ${column} +`, param(calls), '<=', param(cap)],
   );
   if (run) {
     return { kind: 'counted', run };
@@ -898,8 +1213,22 @@ export async function countAutomationRunCall(
 // The error reason of a run that a call past one of its caps ended.
 export const HIT_A_CAP_REASON = 'hit-a-cap';
 
+// The message a run past one of its caps ends with, naming the cap.
+// `endAutomationRunAtCap` writes it and `capInErrorText` reads the cap back,
+// so the run list's `cap` and the stored message share one format.
+export function capErrorText(cap: string): string {
+  return `The run hit its ${cap} cap`;
+}
+
+const CAP_ERROR_TEXT = /^The run hit its (\w+) cap$/;
+
+// The cap `capErrorText` named in `text`, or null for any other message.
+export function capInErrorText(text: string): string | null {
+  return CAP_ERROR_TEXT.exec(text)?.[1] ?? null;
+}
+
 // Ends a run that a call past one of its caps stopped: an error with reason
-// `hit-a-cap`, whose message names the cap. Owner only, like any finish; a
+// `hit-a-cap`, whose message names the cap (`capErrorText`). Owner only, like any finish; a
 // run that already finished, or that another attempt took over, is left as
 // it is.
 export async function endAutomationRunAtCap(
@@ -911,7 +1240,7 @@ export async function endAutomationRunAtCap(
   return await finishAutomationRun(dbAdapter, id, attempt, {
     state: 'error',
     reason: HIT_A_CAP_REASON,
-    message: `The run hit its ${cap} cap`,
+    message: capErrorText(cap),
   });
 }
 
@@ -1230,9 +1559,26 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     actsAs: String(row.acts_as),
     dryRun: row.dry_run === true || row.dry_run === 1,
     previewReplacedBy: (row.preview_replaced_by as string | null) ?? null,
+    previewFilesDropped:
+      row.preview_files_dropped_at == null
+        ? null
+        : {
+            at: new Date(row.preview_files_dropped_at as string).toISOString(),
+            reason: row.preview_files_dropped_reason as PreviewFilesDropReason,
+          },
     attempt: row.attempt == null ? null : Number(row.attempt),
     scriptId: (row.script_id as RealmResourceIdentifier | null) ?? null,
     scriptHash: (row.script_hash as string | null) ?? null,
+    version:
+      row.version_key == null
+        ? null
+        : {
+            versionKey: String(row.version_key),
+            callApiCalls: Number(row.version_call_api_calls),
+          },
+    versionOperations: jsonColumn<AutomationOperationDeclaration[]>(
+      row.version_operations,
+    ),
     state: row.state as AutomationRunState,
     errorReason: (row.error_reason as string | null) ?? null,
     errorMessage: (row.error_message as string | null) ?? null,
@@ -1257,6 +1603,14 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     committedAt: iso(row.committed_at),
     finishedAt: iso(row.finished_at),
   };
+}
+
+// A jsonb column as the driver hands it back: parsed, or as its text.
+function jsonColumn<T>(value: PgPrimitive | undefined): T | null {
+  if (value == null) {
+    return null;
+  }
+  return (typeof value === 'string' ? JSON.parse(value) : value) as T;
 }
 
 function credentialRefusalFromRow(
@@ -1286,4 +1640,65 @@ function iso(value: PgPrimitive | undefined): string | null {
     return null;
   }
   return new Date(value as string).toISOString();
+}
+
+// A Preview's staged files are temporary: Boxel keeps a complete Preview's
+// files for this many days after the Preview finishes, or until the
+// automation is turned off, whichever comes first. A Preview stores nothing
+// in the realm, so its files never count toward the automation's storage.
+export const PREVIEW_FILES_KEPT_DAYS = 5;
+
+// Why Boxel dropped a complete Preview's files: they outlived
+// `PREVIEW_FILES_KEPT_DAYS` (`expired`), or the automation was turned off
+// (`turned-off`). A later Preview replacing them is recorded apart, in
+// `preview_replaced_by`.
+export type PreviewFilesDropReason = 'expired' | 'turned-off';
+
+// When a complete Preview that finished at `finishedAt` (ISO) loses its
+// files, unless the automation is turned off first.
+export function previewFilesKeptUntil(finishedAt: string): string {
+  return new Date(
+    Date.parse(finishedAt) + PREVIEW_FILES_KEPT_DAYS * 24 * 60 * 60 * 1000,
+  ).toISOString();
+}
+
+// Drops the files of the Previews that still keep them, and records on each
+// Preview's run when and why: every such Preview of `automationId` (the
+// automation was turned off), or every one that finished before `olderThan`
+// (Unix seconds; the files expired). One statement, so a Preview's run and
+// its files change together. Returns the runs whose files were dropped.
+export async function dropPreviewFiles(
+  querier: Querier,
+  which:
+    | { automationId: RealmResourceIdentifier; reason: 'turned-off' }
+    | { olderThan: number; reason: 'expired' },
+): Promise<string[]> {
+  let rows = await querier([
+    'WITH dropped AS (UPDATE automation_runs SET preview_files_dropped_at = now(), preview_files_dropped_reason =',
+    param(which.reason),
+    'WHERE dry_run AND preview_files_dropped_at IS NULL AND id IN (SELECT run_id FROM automation_preview_files) AND',
+    ...(('automationId' in which
+      ? ['automation_id =', param(which.automationId)]
+      : [
+          'finished_at <',
+          param(new Date(which.olderThan * 1000).toISOString()),
+          '::timestamptz',
+        ]) as Expression),
+    'RETURNING id), gone AS (DELETE FROM automation_preview_files WHERE run_id IN (SELECT id FROM dropped))',
+    'SELECT id FROM dropped',
+  ]);
+  return rows.map((row) => String(row.id));
+}
+
+// Drops the files of every complete Preview that finished more than
+// `PREVIEW_FILES_KEPT_DAYS` before `now` (Unix seconds). The minute tick runs
+// this.
+export async function dropExpiredPreviewFiles(
+  dbAdapter: DBAdapter,
+  now: number,
+): Promise<string[]> {
+  return await dropPreviewFiles(dbAdapterQuerier(dbAdapter), {
+    olderThan: now - PREVIEW_FILES_KEPT_DAYS * 24 * 60 * 60,
+    reason: 'expired',
+  });
 }

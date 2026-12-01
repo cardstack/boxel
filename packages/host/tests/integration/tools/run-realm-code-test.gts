@@ -4101,6 +4101,7 @@ module(
     setupRenderingTest(hooks);
     setupLocalIndexing(hooks);
     let mockMatrixUtils = setupMockMatrix(hooks, {
+      loggedInAs: '@testuser:localhost',
       autostart: true,
       activeRealms: [testRealmURL, readOnlyRealmURL],
       realmPermissions: {
@@ -5941,6 +5942,25 @@ return [out.length, out[39999].b, gauss];`);
       run(`await realm.transform('é'.repeat(300_000), '[., .]');`),
       /realm.transform returns at most 1000000 bytes/,
     );
+  });
+
+  test('an interactive run runs at most 100 transforms', async function (assert) {
+    let result = await run(`
+let ran = 0;
+let refusal;
+for (let i = 0; i < 101; i++) {
+  try {
+    await realm.transform({ i }, '.i');
+    ran++;
+  } catch (e) {
+    refusal = e.message;
+  }
+}
+return { ran, refusal };`);
+    assert.deepEqual(JSON.parse(result.scriptResult!), {
+      ran: 100,
+      refusal: 'Realm code may call realm.transform at most 100 times per run',
+    });
   });
 
   // Auto-fix answers come from the same proxy. `fix` turns the code the

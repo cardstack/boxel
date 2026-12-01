@@ -25,10 +25,18 @@ const REALM_SERVER_ENDPOINTS = [
   '_key-policy-notices/:id/decline',
   '_key-limit-notices',
   '_key-limit-notices/read',
+  '_key-approval-notices',
+  '_key-approval-notices/read',
   '_user-key-grants/:id',
   '_oauth/clients',
   '_oauth/connections',
   '_oauth/connections/complete',
+  '_oauth-provider/consent/:id',
+  '_oauth-provider/error/:id',
+  '_oauth-provider/connections',
+  '_oauth-provider/connections/:id',
+  '_oauth-provider/device/lookup',
+  '_oauth-provider/device/decision',
   '_secure-window/context',
   '_secure-window/realms',
   '_secure-window/cards',
@@ -114,6 +122,9 @@ const PAGES: Record<string, string> = {
   connected: 'connected',
   approve: 'approve',
   'review-changes': 'review-changes',
+  authorize: 'authorize',
+  'connected-apps': 'connected-apps',
+  device: 'device',
 };
 
 export function pageLabel(routeName: string | undefined): string {

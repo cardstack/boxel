@@ -25,6 +25,7 @@ import {
   logRunPlatformLine,
 } from '@cardstack/runtime-common/automation-run-log';
 import { callApiLogLine } from '@cardstack/runtime-common/automation-run-limits';
+import { previewFilesKeptUntil } from '@cardstack/runtime-common/automation-runs';
 import {
   AUTOMATION_PREVIEW_FILE_PATH,
   AUTOMATION_RUN_REPORT_PATH,
@@ -33,16 +34,12 @@ import {
 import {
   realmSecretSeed,
   setupPermissionedRealmCached,
+  setupProcessPricing,
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { resolveLogLine } from '../handlers/handle-request-forward.ts';
 import { exactMeteredCredits } from '../lib/metered-charge.ts';
-import {
-  BYTES_PER_GB,
-  checkPricingAtStartup,
-  currentPricing,
-  type PricingReporter,
-} from '../lib/pricing.ts';
+import { BYTES_PER_GB, currentPricing } from '../lib/pricing.ts';
 
 // What the automations console reads: a run's report, a Preview's staged
 // file and an automation's storage. Each answers only a direct writer of the
@@ -62,46 +59,12 @@ const REALM_USER = '@node-test_realm:localhost';
 
 const AUTOMATION = 'automation/nightly';
 
-const silent: PricingReporter = { info() {}, error() {}, alert() {} };
-
-function pricingEnv(): Record<string, string> {
-  return {
-    PRICING_PRERENDER_USD_PER_VCPU_HOUR: '0.04048',
-    PRICING_PRERENDER_USD_PER_MEMORY_GB_HOUR: '0.004445',
-    PRICING_PRERENDER_TASK_VCPUS: '4',
-    PRICING_PRERENDER_TASK_MEMORY_GB: '16',
-    PRICING_PRERENDER_TASK_TABS: '8',
-    PRICING_WORKER_USD_PER_VCPU_HOUR: '0.03238',
-    PRICING_WORKER_USD_PER_MEMORY_GB_HOUR: '0.00356',
-    PRICING_WORKER_TASK_VCPUS: '2',
-    PRICING_WORKER_TASK_MEMORY_GB: '4',
-    PRICING_WORKER_TASK_PROCESSES: '2',
-    PRICING_USD_PER_DOWNLOADED_GB: '0.045',
-    PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
-    PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
-    PRICING_MARGIN: '2',
-    PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
-  };
-}
-
 module(basename(import.meta.filename), function (hooks) {
   let realm: Realm;
   let dbAdapter: PgAdapter;
   let request: SuperTest<Test>;
 
-  let pricedBefore = currentPricing() !== undefined;
-  hooks.before(function () {
-    checkPricingAtStartup(
-      'automation-console-reads-test',
-      pricingEnv(),
-      silent,
-    );
-  });
-  hooks.after(function () {
-    if (!pricedBefore) {
-      checkPricingAtStartup('automation-console-reads-test', {}, silent);
-    }
-  });
+  setupProcessPricing(hooks, 'automation-console-reads-test');
 
   setupPermissionedRealmCached(hooks, {
     realmURL,
@@ -181,6 +144,14 @@ module(basename(import.meta.filename), function (hooks) {
       .set('Authorization', auth(user));
   }
 
+  // The UTC day `n` days before today, as YYYY-MM-DD: the storage route
+  // lists the charges of the last twelve calendar months, counted from today.
+  function daysAgo(n: number): string {
+    let day = new Date();
+    day.setUTCDate(day.getUTCDate() - n);
+    return day.toISOString().slice(0, 10);
+  }
+
   module('a run’s report', function () {
     test('a direct writer reads a run’s timings, log summary, calls, writes and cost', async function (assert) {
       let run = await newRun(OWNER);
@@ -221,16 +192,11 @@ module(basename(import.meta.filename), function (hooks) {
           bytes: 2048,
         } as Parameters<typeof callApiLogLine>[0]),
       );
-      await logRunPlatformLine(
-        dbAdapter,
-        run.id,
-        resolveLogLine({
-          model: 'test/model',
-          status: 200,
-          ms: 900,
-          costInUsd: 0.002,
-        }),
-      );
+      await logRunPlatformLine(dbAdapter, run.id, {
+        ...resolveLogLine({ model: 'test/model', status: 200, ms: 900 }),
+        // A stored line can carry an AI request's cost in its data.
+        data: { model: 'test/model', status: 200, ms: 900, costInUsd: 0.002 },
+      });
       await logRunPlatformLine(dbAdapter, run.id, {
         kind: 'commit',
         level: 'info',
@@ -297,7 +263,10 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.strictEqual(a.resolveCalls.length, 1);
       assert.strictEqual(a.resolveCalls[0].model, 'test/model');
-      assert.strictEqual(a.resolveCalls[0].costInUsd, 0.002);
+      assert.notOk(
+        'costInUsd' in a.resolveCalls[0],
+        'a writer never reads an AI request’s cost',
+      );
       assert.deepEqual(a.writes, {
         count: 2,
         committed: ['out/a.json', 'out/b.json'],
@@ -346,7 +315,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.true(ownAttributes.viewerCanceled);
     });
 
-    test('a complete Preview’s report lists the files it staged, or the Preview that replaced them', async function (assert) {
+    test('a complete Preview’s report lists the files it staged and how long Boxel keeps them, or the Preview that replaced them', async function (assert) {
       let run = await newRun(WRITER, { dryRun: true });
       await setRun(run.id, `state = 'complete', finished_at = now()`);
       await dbAdapter.execute(
@@ -365,6 +334,8 @@ module(basename(import.meta.filename), function (hooks) {
           { path: 'out/a.json', size: 1 },
           { path: 'out/b.json', size: 2 },
         ],
+        // The files last a few days past the Preview's finish.
+        stagedKeptUntil: previewFilesKeptUntil(a.timings.finishedAt),
       });
 
       let later = await newRun(WRITER, { dryRun: true });
@@ -476,6 +447,11 @@ module(basename(import.meta.filename), function (hooks) {
       let run = await newRun(OWNER);
       await writeAsRun(run.id, 'out/report.txt', 'hello world');
       await writeAsRun(run.id, 'out/log.txt', 'line one\n');
+      // A later run, which the run list puts ahead of the run that created
+      // the files.
+      let later = await newRun(OWNER);
+      await setRun(run.id, "created_at = '2026-11-14T08:00:00Z'");
+      await setRun(later.id, "created_at = '2026-11-15T08:00:00Z'");
       await query(dbAdapter, [
         'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
         param(rri(automationURL())),
@@ -486,8 +462,9 @@ module(basename(import.meta.filename), function (hooks) {
         ", 'active', '{}'::jsonb, '{}'::jsonb, now())",
       ]);
       let owner = await ownerUser();
-      for (let day of ['2026-11-14', '2026-11-16']) {
-        if (day === '2026-11-16') {
+      let [earlier, latest] = [daysAgo(14), daysAgo(12)];
+      for (let day of [earlier, latest]) {
+        if (day === latest) {
           // One daily credit, so this charge draws a credit from the daily
           // bucket and a credit from the extra one: two ledger rows.
           await addToCreditsLedger(dbAdapter, {
@@ -512,12 +489,13 @@ module(basename(import.meta.filename), function (hooks) {
       }
 
       let [{ rows }] = (await dbAdapter.execute(
-        `SELECT COUNT(*) AS rows FROM credits_ledger WHERE charge_kind = 'storage' AND charge_day = '2026-11-16'`,
+        `SELECT COUNT(*) AS rows FROM credits_ledger WHERE charge_kind = 'storage' AND charge_day = $1::date`,
+        { bind: [latest] },
       )) as { rows: string }[];
       assert.strictEqual(
         Number(rows),
         2,
-        'the charge of 2026-11-16 is two ledger rows',
+        'the latest charge is two ledger rows',
       );
 
       let response = await get(AUTOMATION_STORAGE_PATH, WRITER, {
@@ -550,6 +528,11 @@ module(basename(import.meta.filename), function (hooks) {
         a.fileBytes,
         'line one\n'.length + 'hello world'.length,
       );
+      assert.deepEqual(
+        a.files.map((f: { runsAhead: number | null }) => f.runsAhead),
+        [1, 1],
+        'one run is listed ahead of the run that created each file',
+      );
       let pricing = currentPricing()!;
       assert.strictEqual(
         a.dailyCredits,
@@ -569,10 +552,222 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(
         a.charges,
         [
-          { day: '2026-11-16', credits: 2 },
-          { day: '2026-11-14', credits: 2 },
+          {
+            day: latest,
+            firstDay: latest,
+            days: 0,
+            fileBytes: 0,
+            indexBytes: 0,
+            credits: 2,
+          },
+          {
+            day: earlier,
+            firstDay: earlier,
+            days: 0,
+            fileBytes: 0,
+            indexBytes: 0,
+            credits: 2,
+          },
         ],
-        'the storage charges written so far, newest first',
+        'the storage charges written so far, newest first, each with no measured day to list',
+      );
+      assert.false(a.moreCharges, 'every charge is listed');
+    });
+
+    test('each charge lists the days it billed since the charge before, from the switch-on day, with their bytes averaged', async function (assert) {
+      // Days relative to the switch-on, twenty days ago.
+      let d = (offset: number) => daysAgo(20 - offset);
+      await query(dbAdapter, [
+        'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since, switched_on_at) VALUES (',
+        param(rri(automationURL())),
+        ',',
+        param(ri(realm.url)),
+        ',',
+        param(OWNER),
+        ", 'active', '{}'::jsonb, '{}'::jsonb, now(),",
+        param(`${d(0)}T09:00:00Z`),
+        ')',
+      ]);
+      // The day two days before the switch-on was measured before a removal
+      // and never charged, and no measurement was kept for the day three
+      // days after it, so neither is billed.
+      let measured: [string, number, number][] = [
+        [d(-2), 9000, 900],
+        [d(0), 1000, 100],
+        [d(1), 2000, 200],
+        [d(2), 3000, 300],
+        [d(4), 4000, 0],
+        [d(5), 6000, 100],
+      ];
+      for (let [day, fileBytes, indexBytes] of measured) {
+        await query(dbAdapter, [
+          'INSERT INTO automation_storage_days (automation_id, day, realm, file_bytes, index_bytes) VALUES (',
+          param(rri(automationURL())),
+          ',',
+          param(day),
+          '::date,',
+          param(ri(realm.url)),
+          ',',
+          param(fileBytes),
+          ',',
+          param(indexBytes),
+          ')',
+        ]);
+      }
+      let owner = await ownerUser();
+      for (let day of [d(2), d(5)]) {
+        let spent = await spendCredits(dbAdapter, owner.id, 1, {
+          kind: 'storage',
+          realm: ri(realm.url),
+          automationId: rri(automationURL()),
+          day,
+          pricingVersion: 'test',
+        });
+        assert.strictEqual(
+          spent,
+          'charged',
+          `the storage through ${day} is charged`,
+        );
+      }
+
+      let response = await get(AUTOMATION_STORAGE_PATH, WRITER, {
+        automation: automationURL(),
+      });
+
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(response.body.data.attributes.charges, [
+        {
+          day: d(5),
+          firstDay: d(4),
+          days: 2,
+          fileBytes: 5000,
+          indexBytes: 50,
+          credits: 1,
+        },
+        {
+          day: d(2),
+          firstDay: d(0),
+          days: 3,
+          fileBytes: 2000,
+          indexBytes: 200,
+          credits: 1,
+        },
+      ]);
+    });
+
+    test('the route lists the charges of the last twelve calendar months, says older ones exist, and the oldest listed still spans from the charge before', async function (assert) {
+      await query(dbAdapter, [
+        'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since, switched_on_at) VALUES (',
+        param(rri(automationURL())),
+        ',',
+        param(ri(realm.url)),
+        ',',
+        param(OWNER),
+        ", 'active', '{}'::jsonb, '{}'::jsonb, now(), now() - interval '3 years')",
+      ]);
+      let owner = await ownerUser();
+      let now = new Date();
+      // The `n`th day of the month `back` months before the current UTC
+      // month (day 0 is the last day of the month before).
+      let dayOf = (back: number, n: number) =>
+        new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, n))
+          .toISOString()
+          .slice(0, 10);
+      async function measure(day: string) {
+        await query(dbAdapter, [
+          'INSERT INTO automation_storage_days (automation_id, day, realm, file_bytes, index_bytes) VALUES (',
+          param(rri(automationURL())),
+          ',',
+          param(day),
+          '::date,',
+          param(ri(realm.url)),
+          ', 1000, 0)',
+        ]);
+      }
+      // One charge on the 1st of each of the last 14 months, each billing
+      // that day alone, except that the oldest listed month's charge also
+      // bills the last day of the month before it, measured after that
+      // month's charge, which the listing leaves out.
+      for (let back = 13; back >= 0; back--) {
+        if (back === 11) {
+          await measure(dayOf(11, 0));
+        }
+        let day = dayOf(back, 1);
+        await measure(day);
+        await spendCredits(dbAdapter, owner.id, 1, {
+          kind: 'storage',
+          realm: ri(realm.url),
+          automationId: rri(automationURL()),
+          day,
+          pricingVersion: 'test',
+        });
+      }
+
+      let response = await get(AUTOMATION_STORAGE_PATH, WRITER, {
+        automation: automationURL(),
+      });
+
+      assert.strictEqual(response.status, 200, response.text);
+      let a = response.body.data.attributes;
+      assert.deepEqual(
+        a.charges.map((c: { day: string }) => c.day),
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((back) => dayOf(back, 1)),
+        'one charge for each of the last twelve calendar months, newest first',
+      );
+      assert.true(a.moreCharges, 'the two older charges are left out');
+      let oldest = a.charges[a.charges.length - 1];
+      assert.strictEqual(
+        oldest.firstDay,
+        dayOf(11, 0),
+        'the oldest listed charge starts after the charge the listing leaves out',
+      );
+      assert.strictEqual(oldest.days, 2);
+    });
+
+    test('runsAhead counts the runs the run list puts first, breaks a tie on when two runs were made by their ids, and is null for a run that no longer exists', async function (assert) {
+      let [first, second, latest, gone] = [
+        await newRun(OWNER),
+        await newRun(OWNER),
+        await newRun(OWNER),
+        await newRun(OWNER),
+      ];
+      await writeAsRun(first.id, 'out/first.txt', 'first');
+      await writeAsRun(second.id, 'out/second.txt', 'second');
+      await writeAsRun(latest.id, 'out/latest.txt', 'latest');
+      await writeAsRun(gone.id, 'out/gone.txt', 'gone');
+      // Two runs made at the same moment, and one made after them.
+      await setRun(first.id, "created_at = '2026-11-14T08:00:00Z'");
+      await setRun(second.id, "created_at = '2026-11-14T08:00:00Z'");
+      await setRun(latest.id, "created_at = '2026-11-15T08:00:00Z'");
+      await dbAdapter.execute(`DELETE FROM automation_runs WHERE id = $1`, {
+        bind: [gone.id],
+      });
+      // The run list orders runs made at the same moment by id, the greater
+      // id first.
+      let [ahead, behind] =
+        first.id > second.id ? [first, second] : [second, first];
+
+      let response = await get(AUTOMATION_STORAGE_PATH, WRITER, {
+        automation: automationURL(),
+      });
+      assert.strictEqual(response.status, 200, response.text);
+      let runsAhead = Object.fromEntries(
+        response.body.data.attributes.files.map(
+          (f: { run: string; runsAhead: number | null }) => [
+            f.run,
+            f.runsAhead,
+          ],
+        ),
+      );
+      assert.deepEqual(
+        runsAhead,
+        {
+          [latest.id]: 0,
+          [ahead.id]: 1,
+          [behind.id]: 2,
+          [gone.id]: null,
+        },
+        'the latest run is first, the tie goes to the greater id, and a deleted run has no place',
       );
     });
 

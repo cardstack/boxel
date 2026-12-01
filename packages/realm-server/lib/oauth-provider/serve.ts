@@ -4,18 +4,28 @@ import type Router from '@koa/router';
 import { CLIENT_IP_HEADER } from '@cardstack/runtime-common';
 import { fullRequestURL } from '../../middleware/index.ts';
 import {
+  handleMCP,
+  handleMCPMethodNotAllowed,
+} from '../../handlers/handle-mcp.ts';
+import {
   OAUTH_AUTHORIZATION_PATH,
   OAUTH_ERROR_PATH,
   OAUTH_INTERACTION_PATH,
 } from './authorization.ts';
 import { inMetadataDocumentRequest } from './client-metadata-document.ts';
+import { OAUTH_CONNECTIONS_PATH } from './connections.ts';
 import { OAUTH_CONSENT_PATH } from './consent.ts';
+import {
+  OAUTH_DEVICE_DECISION_PATH,
+  OAUTH_DEVICE_LOOKUP_PATH,
+} from './device.ts';
 import {
   OAUTH_PROTECTED_RESOURCE_PATH,
   protectedResourceMetadataHandler,
   resourcePath,
 } from './resource.ts';
 import {
+  OAUTH_DEVICE_AUTHORIZATION_PATH,
   OAUTH_DISCOVERY_PATH,
   OAUTH_REGISTRATION_PATH,
   OAUTH_REVOCATION_PATH,
@@ -23,6 +33,7 @@ import {
   type ConsentRouteDeps,
   type OAuthProviderService,
 } from './provider.ts';
+import { MCP_RESOURCE_PATH } from './registry.ts';
 
 // Registers the provider's routes on the realm server's router. The library
 // is a whole Koa app that answers every path it knows (its signing keys, its
@@ -37,12 +48,12 @@ import {
 // sets its flow cookies on whatever host a request names. A request on any
 // other host goes on to the realm server's own routing.
 //
-// A registration, the request that starts a flow, a token request, a
-// revocation, and the request that resumes a finished one go through Boxel's
-// own handling first, which hands them on to the library only once Boxel
-// allows them. The interaction, finish, error and
-// consent routes are Boxel's alone, though finishing hands the result to the
-// library, which answers the request.
+// A registration, the request that starts a flow, a device authorization, a
+// token request, a revocation, and the request that resumes a finished one go
+// through Boxel's own handling first, which hands them on to the library only
+// once Boxel allows them. The interaction, finish, error, consent, device
+// lookup and decision, and connections routes are Boxel's alone, though
+// finishing hands the result to the library, which answers the request.
 export function registerOAuthProviderRoutes(
   router: Router,
   {
@@ -56,7 +67,10 @@ export function registerOAuthProviderRoutes(
     handleResume,
     handleErrorDetails,
     handleErrorReturn,
+    handleDeviceAuthorization,
+    deviceHandlers,
     consentHandlers,
+    connectionsHandlers,
     issuer,
     registry,
     resourceController,
@@ -65,6 +79,10 @@ export function registerOAuthProviderRoutes(
 ) {
   let { handleConsentDetails, handleConsentDecision } =
     consentHandlers(consentDeps);
+  let { handleConnectionsList, handleConnectionsDisconnect } =
+    connectionsHandlers(consentDeps);
+  let { handleDeviceLookup, handleDeviceDecision } =
+    deviceHandlers(consentDeps);
   let issuerURL = new URL(provider.issuer);
   let issuerHost = issuerURL.host;
   let callback = provider.callback();
@@ -96,6 +114,24 @@ export function registerOAuthProviderRoutes(
       Promise.resolve(handle(ctxt, async () => {}));
 
   router.get(OAUTH_DISCOVERY_PATH, onIssuerHost(serve));
+  // The placeholder MCP endpoint (`handle-mcp.ts`), behind its resource's
+  // controller. It is stateless, so `GET` (an event stream) and `DELETE` (a
+  // session's end) serve nothing and look at no token.
+  let mcp = registry.find(
+    (resource) =>
+      !resource.testOnly && resourcePath(resource) === MCP_RESOURCE_PATH,
+  );
+  if (mcp) {
+    let controller = resourceController(mcp);
+    router.post(
+      MCP_RESOURCE_PATH,
+      onIssuerHost((ctxt) =>
+        Promise.resolve(controller(ctxt, () => handleMCP(ctxt))),
+      ),
+    );
+    router.get(MCP_RESOURCE_PATH, onIssuerHost(handleMCPMethodNotAllowed));
+    router.delete(MCP_RESOURCE_PATH, onIssuerHost(handleMCPMethodNotAllowed));
+  }
   for (let resource of registry) {
     // Each resource's protected-resource metadata (RFC 9728), which a client
     // reads from the challenge a resource answers without a token.
@@ -169,6 +205,22 @@ export function registerOAuthProviderRoutes(
     onIssuerHost((ctxt) => handleRevocation(ctxt, () => serve(ctxt))),
   );
   router.options(OAUTH_REVOCATION_PATH, onIssuerHost(serve));
+  // Device sign-in (`device.ts`): an app asks for a device code here, and the
+  // secure origin's `device` page looks a user code up and decides it. The
+  // library's own page for entering a code (`/_oauth-provider/device`) is
+  // never registered.
+  router.post(
+    OAUTH_DEVICE_AUTHORIZATION_PATH,
+    onIssuerHost((ctxt) => handleDeviceAuthorization(ctxt, () => serve(ctxt))),
+  );
+  router.post(
+    OAUTH_DEVICE_LOOKUP_PATH,
+    onIssuerHost(boxelOnly(handleDeviceLookup)),
+  );
+  router.post(
+    OAUTH_DEVICE_DECISION_PATH,
+    onIssuerHost(boxelOnly(handleDeviceDecision)),
+  );
   router.get(
     `${OAUTH_INTERACTION_PATH}/:uid`,
     onIssuerHost(boxelOnly(handleInteraction)),
@@ -196,6 +248,14 @@ export function registerOAuthProviderRoutes(
   router.post(
     `${OAUTH_CONSENT_PATH}/:uid`,
     onIssuerHost(boxelOnly(handleConsentDecision)),
+  );
+  router.get(
+    OAUTH_CONNECTIONS_PATH,
+    onIssuerHost(boxelOnly(handleConnectionsList)),
+  );
+  router.delete(
+    `${OAUTH_CONNECTIONS_PATH}/:grantId`,
+    onIssuerHost(boxelOnly(handleConnectionsDisconnect)),
   );
 }
 

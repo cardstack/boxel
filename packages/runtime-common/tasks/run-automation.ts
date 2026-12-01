@@ -3,11 +3,14 @@ import { Sha256 } from '@aws-crypto/sha256-js';
 import {
   admitRunIdentity,
   admitRunOperations,
-  scriptParseError,
+  scriptRefusal,
+  type AdmissionRefusal,
   type AdmittedRunKind,
   type AutomationAdmissionChecks,
 } from '../automation-admission.ts';
+import { recordAIBatchUnreadable } from '../ai-batches.ts';
 import { MAX_RUN_SECONDS } from '../automation-declaration.ts';
+import { automationVersion, versionKeyOf } from '../automation-key-approval.ts';
 import {
   type AutomationJobInput,
   type AutomationRunTriggerKind,
@@ -15,14 +18,18 @@ import {
   type AutomationScriptOutcome,
   AUTOMATION_COMMAND,
   AUTOMATION_TAB_GRACE_MS,
-  MAX_AUTOMATION_SCRIPT_CHARS,
   automationRunDedupeKey,
+  isWebhookDeliverySlot,
   isAutomationScriptOutcome,
+  MAX_WEBHOOK_PAYLOAD_CHARS,
+  scriptErrorText,
+  WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
 } from '../automation-run-command.ts';
 import type { ReportAutomationChange } from '../automation-change-events.ts';
 import type { ReportRunChange } from '../automation-run-events.ts';
 import { readRunLimits, readRunDeclaration } from '../automation-run-limits.ts';
-import { pauseAfterRepeatedFailures } from '../automations.ts';
+import { getAutomation, pauseAfterRepeatedFailures } from '../automations.ts';
+import { JOB_LOST_REASON } from '../automation-reconcile.ts';
 import { logRunPlatformLine } from '../automation-run-log.ts';
 import {
   automationRunLogTag,
@@ -35,8 +42,12 @@ import {
   addAutomationRunTabTime,
   finishAutomationRun,
   getAutomationRun,
+  FOLLOW_UP_HELD_REASON,
+  holdAutomationFollowUpRun,
+  logAutomationRunEnded,
   recordAutomationRunAdmitted,
   recordAutomationRunScript,
+  recordAutomationRunVersion,
   startAutomationRunAttempt,
   type AutomationRun,
   type AutomationRunOutcome,
@@ -73,6 +84,13 @@ export type MintRunToken = (args: {
 // The realms a run's cards' modules load from, which its token lets it read.
 // Each realm resolves the prefix form through its own mappings.
 export const RUN_READ_REALMS = ['@cardstack/base/', '@cardstack/catalog/'];
+
+// Why a batch's follow-up was held after its tab answered without reading the
+// batch.
+export const FOLLOW_UP_TAB_TOO_OLD_REASON = 'follow-up-tab-too-old';
+// Why a batch's follow-up was held after its tab found the batch completed but
+// couldn't read its results.
+export const FOLLOW_UP_BATCH_UNREADABLE_REASON = 'follow-up-batch-unreadable';
 
 // How many times a commit is sent again when a write was staged while it
 // started (`overlay-changed`).
@@ -284,13 +302,28 @@ async function attemptRun(
     });
   // A refusal at admission: the run ends with the refusal's code, and its
   // log says admission refused it.
-  let refuse = async (reason: string, message: string) => {
+  let refuse = async (
+    reason: string,
+    message: string,
+    refused: Pick<AdmissionRefusal, 'operation' | 'targetType'> = {},
+  ) => {
     admitted(reason);
     await logRunPlatformLine(dbAdapter, runId, {
       kind: 'admission',
       level: 'error',
       message: `Admission refused the run (${reason}): ${message}`,
-      data: { admitted: false, reason, actsAs: run.actsAs },
+      data: {
+        admitted: false,
+        reason,
+        actsAs: run.actsAs,
+        ...(refused.operation ? { operation: refused.operation } : {}),
+        ...(refused.targetType
+          ? {
+              targetModule: refused.targetType.module,
+              targetName: refused.targetType.name,
+            }
+          : {}),
+      },
     });
     return await fail(reason, message);
   };
@@ -303,6 +336,30 @@ async function attemptRun(
     return await fail(
       'dry-run-mismatch',
       `The run's job ${input.dryRun ? 'is' : "isn't"} a Preview and its row ${dryRun ? 'is' : "isn't"}, so the run didn't start`,
+    );
+  }
+
+  // A delivery whose body was too large to send to the tab ends its run
+  // before anything else, so a redelivery of the same body ends the same way.
+  if (input.webhookPayloadChars !== undefined) {
+    return await fail(
+      WEBHOOK_PAYLOAD_TOO_LARGE_REASON,
+      `The webhook delivery's body is ${input.webhookPayloadChars} characters, more than the ${MAX_WEBHOOK_PAYLOAD_CHARS} a run takes, so the script didn't run`,
+    );
+  }
+
+  // A webhook delivery's run needs the delivery's payload, which only its
+  // job carries. A job without one (made again by something other than the
+  // delivery) would run the script on nothing, so the run ends as lost, as
+  // reconcile ends a webhook run whose job is gone.
+  if (
+    input.triggerKind === undefined &&
+    isWebhookDeliverySlot(run.slot) &&
+    input.webhookPayload === undefined
+  ) {
+    return await fail(
+      JOB_LOST_REASON,
+      "The webhook delivery's run has no payload in its job, so it didn't start",
     );
   }
 
@@ -335,7 +392,78 @@ async function attemptRun(
     reportRunChange: ctx.reportRunChange,
     reportAutomationChange: ctx.reportAutomationChange,
   };
+  // Holds a batch's follow-up rather than ending it, once its automation is
+  // paused or waiting for a key approval, or a resume made someone else its
+  // identity (ADR 030 §1.5): the run goes back to pending, and starts again
+  // once its automation is active. A pause this attempt's own refusal made
+  // may already have held it, ending it in favor of a new run of the batch.
+  let hold = async (
+    reason: string,
+    message: string,
+    { atAdmission = true }: { atAdmission?: boolean } = {},
+  ): Promise<AutomationAttemptResult> => {
+    if (atAdmission) {
+      admitted(reason);
+    }
+    let held = await holdAutomationFollowUpRun(dbAdapter, runId, attempt);
+    let current = held ? undefined : await getAutomationRun(dbAdapter, runId);
+    if (
+      !held &&
+      !(
+        current?.state === 'canceled' &&
+        current.errorReason === FOLLOW_UP_HELD_REASON
+      )
+    ) {
+      log.info(`${tag} left alone: another attempt owns the run, or it ended`);
+      return { state: 'left', reason: 'superseded' };
+    }
+    // An earlier attempt had used something for the run, so it ended in
+    // favor of a new pending run of the batch; this attempt's charge of it
+    // follows, to whom it acted as.
+    if (held?.ended) {
+      await logAutomationRunEnded(dbAdapter, held.ended);
+    }
+    await logRunPlatformLine(dbAdapter, held?.held.id ?? runId, {
+      kind: 'admission',
+      level: 'info',
+      message: atAdmission
+        ? `Admission held the run (${reason}): ${message}`
+        : `The run was held (${reason}): ${message}`,
+      data: { admitted: false, held: true, reason },
+    });
+    await ctx.reportRunChange?.(runId);
+    if (held && held.held.id !== runId) {
+      await ctx.reportRunChange?.(held.held.id);
+    }
+    log.info(`${tag} held: ${message}`);
+    return { state: 'left', reason: 'held' };
+  };
+  // Whether the run's automation is now paused or waiting for a key
+  // approval, as a refusal of a follow-up can leave it.
+  let automationStopped = async () => {
+    let now = await getAutomation(dbAdapter, run.automationId);
+    return now?.state === 'paused' || now?.state === 'waiting-for-key-approval';
+  };
+
   let identity = await admitRunIdentity(admission, run, { kind });
+  if (!identity.ok && identity.hold) {
+    return await hold(identity.reason, identity.message);
+  }
+  if (!identity.ok && kind === 'batch' && identity.pause) {
+    // The payer lost access, so the automation pauses, and a pause holds a
+    // follow-up: this one too, rather than ending with the refusal's code.
+    try {
+      await identity.pause();
+    } catch (e: any) {
+      log.error(
+        `${tag} couldn't pause the automation after its payer lost access: ${e?.message ?? e}`,
+      );
+    }
+    if (await automationStopped()) {
+      return await hold(identity.reason, identity.message);
+    }
+    return await refuse(identity.reason, identity.message);
+  }
   if (!identity.ok) {
     let refused = await refuse(identity.reason, identity.message);
     // The payer lost access: the automation pauses, which cancels its other
@@ -403,18 +531,33 @@ async function attemptRun(
       redact(`The script ${scriptURL} could not be read: ${e?.message ?? e}`),
     );
   }
-  if (!code.trim() || code.length > MAX_AUTOMATION_SCRIPT_CHARS) {
-    return await refuse(
-      'script-error',
-      `The script ${scriptURL} must be between 1 and ${MAX_AUTOMATION_SCRIPT_CHARS} characters`,
-    );
+  let unrunnable = scriptRefusal(code, scriptURL);
+  if (unrunnable) {
+    return await refuse(unrunnable.reason, unrunnable.message);
   }
-  let parseError = scriptParseError(code);
-  if (parseError) {
-    return await refuse(
-      'script-error',
-      `The script ${scriptURL} doesn't parse: ${parseError}`,
-    );
+  // The automation's version as this attempt read its card and script, with
+  // the run's identity as payer, and the operations the card declared: the
+  // realm admits those operations and compares each binding's automation
+  // approval with that version, at admission and at every call the run
+  // makes, so an edit landing after these reads never decides what the run
+  // is served by.
+  let version = await versionKeyOf(
+    await automationVersion(declaration.declaration, {
+      payer: run.actsAs,
+      script: code,
+    }),
+  );
+  if (
+    !(await recordAutomationRunVersion(
+      dbAdapter,
+      runId,
+      attempt,
+      version,
+      declaration.declaration.operations,
+    ))
+  ) {
+    log.info(`${tag} left alone: another attempt owns the run, or it ended`);
+    return { state: 'left', reason: 'superseded' };
   }
   let operationsAdmitted = await admitRunOperations(admission, run, {
     automation: identity.automation,
@@ -424,7 +567,16 @@ async function attemptRun(
     token,
   });
   if (!operationsAdmitted.ok) {
-    return await refuse(operationsAdmitted.reason, operationsAdmitted.message);
+    // A refusal that moved the automation to waiting for a key approval
+    // holds a follow-up, as the wait holds its pending ones.
+    if (kind === 'batch' && (await automationStopped())) {
+      return await hold(operationsAdmitted.reason, operationsAdmitted.message);
+    }
+    return await refuse(
+      operationsAdmitted.reason,
+      operationsAdmitted.message,
+      operationsAdmitted,
+    );
   }
   if (!(await recordAutomationRunAdmitted(dbAdapter, runId, attempt))) {
     log.info(`${tag} left alone: another attempt owns the run, or it ended`);
@@ -470,6 +622,10 @@ async function attemptRun(
     },
     secondsCap: remainingMs / 1000,
     endsAt: new Date(deadline).toISOString(),
+    batchDeadlineMinutes: declaration.declaration.batchDeadlineMinutes,
+    batchedAI: declaration.declaration.batchedAI,
+    // A batch's follow-up: its slot is its batch's id.
+    followUpBatchId: kind === 'batch' ? run.slot : null,
   };
 
   let outcome: AutomationScriptOutcome;
@@ -507,13 +663,44 @@ async function attemptRun(
   emitAutomationRunEvent(() =>
     scriptEvent(ids, tabStartedAt, tabMs, answered, answer),
   );
+  if (
+    kind === 'batch' &&
+    result?.status === 'ready' &&
+    outcome.followUpBatchId === run.slot &&
+    outcome.followUpBatchUnreadable
+  ) {
+    // The batch completed, and OpenRouter couldn't be read for its results,
+    // which the follow-up must use while OpenRouter holds them. Nothing the
+    // script staged lands; the tick starts the follow-up again once its
+    // batch's backoff has passed, which grows with each such hold.
+    await recordAIBatchUnreadable(dbAdapter, run.slot);
+    return await hold(
+      FOLLOW_UP_BATCH_UNREADABLE_REASON,
+      "the batch completed, and its results couldn't be read from OpenRouter",
+      { atAdmission: false },
+    );
+  }
+  if (
+    kind === 'batch' &&
+    result?.status === 'ready' &&
+    outcome.followUpBatchId !== run.slot
+  ) {
+    // The tab answered without having read the batch: it runs a host that
+    // predates follow-ups reading their batch, as a tab warmed before a
+    // deploy does. Nothing the script staged lands; the follow-up is held,
+    // and the tick starts it again on another tab.
+    return await hold(
+      FOLLOW_UP_TAB_TOO_OLD_REASON,
+      "the run's tab didn't read the batch, so its script ran without the batch's answers",
+      { atAdmission: false },
+    );
+  }
   if (outcome.state === 'error') {
     // The finish discards the overlay, so nothing the script staged lands.
-    let message =
-      outcome.line !== undefined
-        ? `line ${outcome.line}: ${outcome.message}`
-        : outcome.message;
-    return await fail(outcome.reason, message);
+    return await fail(
+      outcome.reason,
+      scriptErrorText(outcome.message, outcome.line),
+    );
   }
   if (dryRun) {
     // A Preview stops before the commit. Its finish keeps a copy of what it

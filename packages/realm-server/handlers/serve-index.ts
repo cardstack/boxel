@@ -1,21 +1,29 @@
 import type Koa from 'koa';
+import { createHash } from 'crypto';
 import { JSDOM } from 'jsdom';
 import { merge } from 'lodash-es';
 import type {
   DBAdapter,
   HostRoute,
+  HostRoutesValidation,
   HostRoutingRule,
   PrerenderedHtmlFormat,
   Realm,
 } from '@cardstack/runtime-common';
 import {
   CAPTURE_SERVING_PREFIXES,
+  CLIENT_CLASS_HEADER,
+  CLIENT_IP_HEADER,
   PRERENDERED_HTML_FORMATS,
   PREFIX_REALMS,
   RealmPaths,
   SCOPED_CSS_SERVING_PREFIX,
   foreignQueryParams,
   hasExtension,
+  hasUnavailableRoutes,
+  hostRouteCanonicalAddress,
+  HOST_ROUTES_RETRY_AFTER_SECONDS,
+  HostRoutesReadError,
   isCaptureServingPath,
   isHashedScopedCSSRequest,
   isRedirectRoutingRule,
@@ -24,6 +32,7 @@ import {
   query,
   resolveRedirectTarget,
   sanitizeHeadHTMLToString,
+  SupportedMimeType,
 } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import {
@@ -32,6 +41,7 @@ import {
   injectIsolatedHTML,
   retrieveHeadHTML,
   retrieveIsolatedHTML,
+  type PageRead,
 } from '../lib/index-html-injection.ts';
 import { retrieveScopedCSS } from '../lib/retrieve-scoped-css.ts';
 import { fullRequestURL } from '../middleware/index.ts';
@@ -44,6 +54,7 @@ import {
   isRealmFilePath,
   matchHostRoutingRule,
   resolveDynamicHostRoute,
+  unavailableRouteMayAnswerRequest,
   type RealmRoutingDeps,
   type ResolvedHostRoute,
 } from '../lib/realm-routing.ts';
@@ -52,6 +63,8 @@ import {
   visitorHostRouteLookups,
 } from '../lib/host-route-lookups.ts';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
+import { requestHostURL } from '../lib/realm-host-urls.ts';
+import { anonymousStatus } from '../lib/anonymous-home-page.ts';
 import {
   prefixRealmURLsOf,
   type PrefixRealmSource,
@@ -67,24 +80,101 @@ async function unshareableFormatsForPage(
   routedRealm: Realm | undefined,
   routingDeps: RealmRoutingDeps,
 ): Promise<PrerenderedHtmlFormat[]> {
-  let holds = (realm: Realm) => {
-    let realmURL = new URL(realm.url);
-    realmURL.protocol = readURL.protocol;
-    return new RealmPaths(realmURL).inRealm(readURL);
-  };
-  let realm =
-    routedRealm && holds(routedRealm)
-      ? routedRealm
-      : await findOrMountRealm(readURL, routingDeps);
+  let realm = await realmHoldingPage(readURL, routedRealm, routingDeps);
   if (!realm) {
     return [...PRERENDERED_HTML_FORMATS];
   }
-  // The request may arrive under a different protocol than the realm is
-  // mounted with, and the declaration is resolved against the realm's own
-  // spelling of the URL.
-  let url = new URL(readURL);
-  url.protocol = new URL(realm.url).protocol;
-  return await realm.unshareableFormatsFor(url);
+  return await realm.unshareableFormatsFor(inRealmSpelling(readURL, realm));
+}
+
+// The realm that holds the card or file at `readURL`: the one the request was
+// routed to where it holds it, and otherwise the one a routing rule pointed
+// into.
+async function realmHoldingPage(
+  readURL: URL,
+  routedRealm: Realm | undefined,
+  routingDeps: RealmRoutingDeps,
+): Promise<Realm | undefined> {
+  if (routedRealm) {
+    let realmURL = new URL(routedRealm.url);
+    realmURL.protocol = readURL.protocol;
+    if (new RealmPaths(realmURL).inRealm(readURL)) {
+      return routedRealm;
+    }
+  }
+  return await findOrMountRealm(readURL, routingDeps);
+}
+
+// The request may arrive under a different protocol than the realm is mounted
+// with, and the realm resolves a URL in its own spelling.
+function inRealmSpelling(url: URL, realm: Realm): URL {
+  let spelled = new URL(url);
+  spelled.protocol = new URL(realm.url).protocol;
+  return spelled;
+}
+
+// Whether a visitor who isn't signed in may read the card or file `read`
+// names, as the realm that holds it answers. Public read in the realm's
+// permissions admits every card, since a policy only widens them. Otherwise
+// the realm is sent the read such a visitor's browser sends: no credentials,
+// and the visitor's address headers, so the realm's policy admits, limits and
+// refuses it as it would the visitor's own read. Nothing here evaluates a
+// permission or a policy grant of its own.
+async function visitorMayReadPage(
+  read: PageRead,
+  routedRealm: Realm | undefined,
+  routingDeps: RealmRoutingDeps,
+  visitorHeaders: Record<string, string | string[] | undefined>,
+): Promise<boolean> {
+  let realm = await realmHoldingPage(read.url, routedRealm, routingDeps);
+  if (!realm) {
+    return false;
+  }
+  if (await hasPublicPermissions(realm, routingDeps)) {
+    return true;
+  }
+  let addressHeaders: Record<string, string> = {};
+  for (let name of [CLIENT_IP_HEADER, CLIENT_CLASS_HEADER]) {
+    let value = visitorHeaders[name];
+    if (typeof value === 'string') {
+      addressHeaders[name] = value;
+    }
+  }
+  let accept = read.isCard
+    ? SupportedMimeType.CardJson
+    : SupportedMimeType.FileMeta;
+  let status = await anonymousStatus(
+    realm,
+    inRealmSpelling(read.url, realm).href,
+    accept,
+    addressHeaders,
+  );
+  return status === 200;
+}
+
+// Whether `html` is the markup the prerenderer stores for a realm's default
+// index card when the realm has not opted in to rendering it in full: a
+// placeholder the host app replaces once it boots. It is not the page, so a
+// host URL does not serve it. The placeholder is the whole markup, a
+// prerender section whose one element is the index shell, so a card that
+// only mentions or embeds the shell's attribute is still served.
+function isDefaultIndexPlaceholder(html: string, doc: Document): boolean {
+  let fragment = doc.createRange().createContextualFragment(html);
+  let section = fragment.firstElementChild;
+  let shell = section?.firstElementChild;
+  return (
+    fragment.childElementCount === 1 &&
+    section?.matches('section[data-prerender]') === true &&
+    section.childElementCount === 1 &&
+    shell?.matches('div[data-boxel-realm-index]') === true
+  );
+}
+
+function escapeAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;');
 }
 
 export type ServeIndexDeps = {
@@ -121,6 +211,19 @@ const headLog = logger('realm-server:head');
 const isolatedLog = logger('realm-server:isolated');
 const scopedCSSLog = logger('realm-server:scoped-css');
 const hostRoutesLog = logger('realm-server:host-routes');
+const hostURLCacheLog = logger('realm-server:host-url-cache');
+
+// Whether an `If-None-Match` header names `etag`, weak or strong.
+function ifNoneMatchMatches(ifNoneMatch: string, etag: string): boolean {
+  return (
+    ifNoneMatch === '*' ||
+    ifNoneMatch
+      .split(',')
+      .some((tag) => tag.trim().replace(/^W\//, '') === etag)
+  );
+}
+
+const REVALIDATE = 'max-age=0, must-revalidate';
 
 // An <object>/<embed> load advertises text/html in its Accept header (the
 // browser issues it as a frame-style navigation), but it is always embedding
@@ -380,7 +483,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     ];
   }
 
-  let serveIndex = async (ctxt: Koa.Context, next: Koa.Next) => {
+  let serveRoutedIndex = async (ctxt: Koa.Context, next: Koa.Next) => {
     // Derive the request URL via fullRequestURL so the protocol honors
     // `x-forwarded-proto` from a TLS-terminating proxy (ALB/Traefik), matching
     // the rest of the request pipeline. Building it from the raw `ctxt.protocol`
@@ -388,6 +491,13 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // probe (isIndexedCardInstance → hasExtensionlessSourceModule) throw on the
     // http-vs-https mismatch and mis-serve a module URL as the HTML page.
     let requestURL = fullRequestURL(ctxt);
+
+    // The host URL the request came in on, when it came in on one. The realm
+    // is then served as a site: its routing rules apply, and each page is
+    // server-rendered when a visitor who isn't signed in may read its card
+    // (see below). `resolveHostURLs` has already made `requestURL` name the
+    // realm's URL, and `translateAtHostURLs` translates the response back.
+    let hostURL = requestHostURL(ctxt);
 
     // The request's resolution through its realm's dynamic host routes, run
     // at most once: the generic-Accept gate below may need it before the
@@ -403,6 +513,55 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
           visitorHeaders: ctxt.req.headers,
         }),
       ));
+    // Whether `url` is a card's own path, or names a file of the realm, as
+    // this request may learn it. On a host URL, the index and the realm's
+    // directory are not enough: a path counts only where a visitor who isn't
+    // signed in may read the card or file there, so that a realm without
+    // public read answers a path that holds something the visitor can't read
+    // as it answers a path that holds nothing.
+    let visitorMayRead = (read: PageRead) =>
+      visitorMayReadPage(read, undefined, routingDeps, ctxt.req.headers);
+    let isCardPath = async (url: URL) =>
+      (await isIndexedCardInstance(url, routingDeps)) &&
+      (!hostURL || (await visitorMayRead({ url, isCard: true })));
+    let isFilePath = async (url: URL) =>
+      (await isRealmFilePath(url, routingDeps)) &&
+      (!hostURL || (await visitorMayRead({ url, isCard: false })));
+
+    // Whether a page on a host URL is the same for every caller, so a shared
+    // cache may keep it. It is not when the request is signed in, or when a
+    // realm it reads lacks public read: the routed realm's dynamic routes
+    // and path checks then run as the visitor, and a policy grant that
+    // admits the markup limits and blocks callers by address, so two
+    // visitors can get two different pages.
+    let sameForEveryCaller = async (
+      reads: (PageRead | null)[],
+    ): Promise<boolean> => {
+      if (ctxt.get('Authorization')) {
+        return false;
+      }
+      let routed = await findOrMountRealm(requestURL, routingDeps);
+      if (!(await hasPublicPermissions(routed, routingDeps))) {
+        return false;
+      }
+      for (let read of reads) {
+        if (!read) {
+          continue;
+        }
+        let realm = await realmHoldingPage(read.url, routed, routingDeps);
+        if (!(await hasPublicPermissions(realm, routingDeps))) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    // The realm's host routes for this request, read at most once. They are
+    // the tree the realm's last index validated and stored, so reading them
+    // never waits for a type's definition.
+    let requestHostRoutes: Promise<HostRoutesValidation> | undefined;
+    let hostRoutesFor = (realm: Realm) =>
+      (requestHostRoutes ??= realm.getHostRoutes());
     // For a generic-Accept request of a path that is no card's own and no
     // fixed route's: whether a dynamic route answers it, with a card, a
     // redirect or an error, so it gets what a browser gets. A path that
@@ -410,24 +569,32 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // left to the realm.
     let dynamicRouteAnswers = async () => {
       let realm = await findOrMountRealm(requestURL, routingDeps);
-      if (!realm || !(await hasPublicPermissions(realm, routingDeps))) {
+      if (
+        !realm ||
+        (!hostURL && !(await hasPublicPermissions(realm, routingDeps)))
+      ) {
         return false;
       }
-      let { routes, complete } = await realm.getHostRoutes();
+      let validation = await hostRoutesFor(realm);
+      let { routes } = validation;
+      // A path that only a route dropped for an unreadable type matches gets
+      // the 503 a browser gets.
+      let unavailableMayAnswer = unavailableRouteMayAnswerRequest(
+        requestURL,
+        realm,
+        validation,
+      );
       if (
-        !hasDynamicHostRoutes(routes) ||
+        (!unavailableMayAnswer && !hasDynamicHostRoutes(routes)) ||
         (await isRealmFilePath(requestURL, routingDeps))
       ) {
         return false;
       }
-      let resolution = (await resolveDynamic(realm, routes))?.resolution;
-      if (!resolution) {
-        return false;
+      if (unavailableMayAnswer) {
+        return true;
       }
-      return (
-        resolution.kind !== 'nothing' ||
-        (!complete && resolution.trace.length > 0)
-      );
+      let resolution = (await resolveDynamic(realm, routes))?.resolution;
+      return !!resolution && resolution.kind !== 'nothing';
     };
 
     if (
@@ -458,7 +625,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         );
         publishedRealmInfoFetched = true;
 
-        if (publishedRealmInfo) {
+        if (publishedRealmInfo || hostURL) {
           return next();
         }
       }
@@ -474,21 +641,20 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       publishedRealmInfo = await getPublishedRealmInfo(requestURL, routingDeps);
       publishedRealmInfoFetched = true;
 
-      if (!publishedRealmInfo) {
+      if (!publishedRealmInfo && !hostURL) {
         return next();
       }
 
-      // For published realms with generic Accept headers (like */*), we need to
-      // distinguish card URLs from module URLs. Module imports (e.g., "./person")
-      // resolve to URLs without extensions and would incorrectly get HTML served.
-      // Only serve HTML if:
+      // For published realms and host URLs with generic Accept headers (like
+      // */*), we need to distinguish card URLs from module URLs. Module
+      // imports (e.g., "./person") resolve to URLs without extensions and
+      // would incorrectly get HTML served. Only serve HTML if:
       // 1. This is a directory index request (path ends with /), OR
       // 2. The URL corresponds to an indexed card instance
       let isIndexRequest = requestURL.pathname.endsWith('/');
       if (!isIndexRequest) {
         let cardURL = requestURL;
-        let isCardInstance = await isIndexedCardInstance(cardURL, routingDeps);
-        if (!isCardInstance) {
+        if (!(await isCardPath(cardURL))) {
           // A bare routed sub-path (e.g. /pricing) is not itself an indexed
           // card instance — its host routing rule maps it to a card that
           // lives elsewhere (e.g. /pages/pricing). Only fall through to the
@@ -502,9 +668,14 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
           // route falls through to the generic 200 shell, a non-route 404s).
           // Requiring public read makes routed and non-routed bare paths
           // behave identically (both next() → 404) on a non-public realm.
+          // A host URL serves the realm as a site, whose routes are its
+          // addresses, so there the rule match needs no public read.
           let matchedRule = await matchHostRoutingRule(requestURL, routingDeps);
           if (matchedRule) {
-            if (!(await hasPublicPermissions(matchedRule.realm, routingDeps))) {
+            if (
+              !hostURL &&
+              !(await hasPublicPermissions(matchedRule.realm, routingDeps))
+            ) {
               return next();
             }
           } else if (!(await dynamicRouteAnswers())) {
@@ -580,20 +751,19 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     if (!publishedRealmInfoFetched) {
       publishedRealmInfo = await getPublishedRealmInfo(requestURL, routingDeps);
     }
-    let lastPublishedAt = publishedRealmInfo?.lastPublishedAt;
+    // A page on a host URL is validated only by the hash of the page as
+    // built (see below), never by this publish-time tag, which would answer
+    // a 304 before the page and its access decisions are worked out.
+    let lastPublishedAt = hostURL
+      ? undefined
+      : publishedRealmInfo?.lastPublishedAt;
     let etag =
       lastPublishedAt && indexHTMLHash
         ? `"${lastPublishedAt}-${indexHTMLHash}"`
         : null;
 
     if (etag) {
-      let ifNoneMatch = ctxt.get('If-None-Match');
-      if (
-        ifNoneMatch === '*' ||
-        ifNoneMatch
-          .split(',')
-          .some((t) => t.trim().replace(/^W\//, '') === etag)
-      ) {
+      if (ifNoneMatchMatches(ctxt.get('If-None-Match'), etag)) {
         ctxt.status = 304;
         ctxt.set('ETag', etag);
         ctxt.set('Cache-Control', 'public, max-age=0, must-revalidate');
@@ -604,12 +774,12 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         return;
       }
     }
-    let publicPermissions = await hasPublicPermissions(
-      routedRealm,
-      routingDeps,
-    );
-
-    if (!publicPermissions) {
+    // A realm without public read is served the bare shell, and renders in
+    // the browser as the visitor. On a host URL the realm is served as a
+    // site instead: its routing rules apply whatever its permissions, as
+    // they are the site's addresses, and each page's stored markup is
+    // served only where a visitor who isn't signed in may read its card.
+    if (!hostURL && !(await hasPublicPermissions(routedRealm, routingDeps))) {
       ctxt.body = injectHeadHTML(
         indexHTML,
         `<title>Boxel</title>\n${defaultIconLinks().join('\n')}`,
@@ -621,7 +791,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // (e.g. /whitepaper) to a target card. This runs AFTER the public-
     // permission gate above so a non-public realm never has its routing map
     // consulted — otherwise the canonical redirect below would disclose that
-    // a private routed path exists to an unauthenticated caller. The map is
+    // a private routed path exists to an unauthenticated caller. A realm on a
+    // host URL is the exception the gate makes: its routes are the site's
+    // published addresses. The map is
     // also written into the @cardstack/host/config/environment meta tag
     // further down so the SPA can resolve the path post-hydration.
     let routingMap: HostRoutingRule[] = routedRealm
@@ -646,19 +818,11 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
           // `sid` / `clientSecret` are password-reset tokens. The SPA
           // drops the same list on its in-app navigation.
           let { redirectTo, statusCode } = matched.rule;
-          let target = new URL(
-            resolveRedirectTarget(
-              redirectTo,
-              new URL(matched.realm.url).pathname,
-            ),
+          let target = routeRedirectTarget(
+            redirectTo,
+            matched.realm.url,
             requestURL,
           );
-          if (requestURL.search && !target.search) {
-            let forwarded = foreignQueryParams(requestURL.search);
-            if (forwarded) {
-              target.search = forwarded;
-            }
-          }
           ctxt.redirect(target.href);
           ctxt.status = statusCode;
           return;
@@ -692,15 +856,14 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // child routes) resolves the path through all of its validated routes.
     // The lookups run as the visitor, against the live realm, so a route
     // resolves only to a card the visitor's own card request would get.
-    let hostRoutesValidation = routedRealm
-      ? await routedRealm.getHostRoutes()
+    let hostRoutesValidation: HostRoutesValidation | undefined = routedRealm
+      ? await hostRoutesFor(routedRealm)
       : undefined;
     let hostRoutes: readonly HostRoute[] = hostRoutesValidation?.routes ?? [];
-    // False while a route is dropped because its type's definition can't be
-    // read yet: a path that route would have answered may resolve to nothing.
-    let hostRoutesComplete = hostRoutesValidation?.complete ?? true;
     let dynamicRoutes = hasDynamicHostRoutes(hostRoutes);
     let notFound = false;
+    // Whether a dynamic route matched the path and it resolved to nothing.
+    let matchedNothing = false;
     // The serve rule for a path a dynamic route resolved, added to the
     // routing map this response injects. The host app resolves its first
     // render from that map synchronously, so without it the app would load
@@ -719,32 +882,48 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
       if (resolved && resolution?.kind === 'redirect') {
         // As for a fixed redirect: straight to the target from either
-        // trailing-slash form, with the request's query string, minus the
-        // host app's own params, when the target has none.
-        let target = new URL(
-          resolveRedirectTarget(
-            resolution.location,
-            new URL(routedRealm.url).pathname,
-          ),
+        // trailing-slash form.
+        let target = routeRedirectTarget(
+          resolution.location,
+          routedRealm.url,
           requestURL,
         );
-        if (requestURL.search && !target.search) {
-          let forwarded = foreignQueryParams(requestURL.search);
-          if (forwarded) {
-            target.search = forwarded;
-          }
-        }
         ctxt.redirect(target.href);
         ctxt.status = resolution.statusCode;
         return;
       }
+      // While a route is dropped because its type couldn't be read, the
+      // tree may be missing the card's canonical route, and a later route
+      // would look canonical. A 301 is cached for good, so the alias serves
+      // its card at its own path instead.
       if (
         resolved &&
+        resolution?.kind === 'alias' &&
+        !hasUnavailableRoutes(hostRoutesValidation!)
+      ) {
+        let target = await aliasRedirectTarget({
+          requestURL,
+          realm: routedRealm,
+          routes: hostRoutes,
+          cardHref: resolution.cardHref,
+          canonicalPathname: resolved.canonicalPathname,
+          visitorHeaders: ctxt.req.headers,
+        });
+        if (target) {
+          ctxt.redirect(target.href);
+          ctxt.status = resolution.statusCode;
+          return;
+        }
+      }
+      let lookupError: { error: unknown } | undefined =
+        resolution?.kind === 'error' ? { error: resolution.error } : undefined;
+      if (
+        resolved &&
+        !lookupError &&
         (resolution?.kind === 'card' || resolution?.kind === 'alias')
       ) {
-        // An alias serves its card here, which is what it does when the
-        // card has no other address. Answering 301 to the card's canonical
-        // address needs the reverse lookup from a card to its address.
+        // An alias whose card has no other address it can be sent to serves
+        // its card here.
         if (requestURL.pathname !== resolved.canonicalPathname) {
           ctxt.redirect(
             new URL(resolved.canonicalPathname + requestURL.search, requestURL)
@@ -759,10 +938,10 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
           id: resolution.cardHref,
         };
       }
-      if (resolution?.kind === 'error') {
+      if (lookupError) {
         // A failed or refused lookup is never answered as not found, so a
         // crawler keeps the page.
-        let error = resolution.error;
+        let { error } = lookupError;
         let status = error instanceof HostRouteLookupError ? error.status : 503;
         hostRoutesLog.warn(
           `host route lookup for ${requestURL.href} failed: ${
@@ -778,29 +957,42 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
           status === 429 ? 'Too Many Requests' : 'Service Unavailable';
         return;
       }
-      // A path some route matched that resolved to nothing answers 404,
-      // unless it is a card's own path or names a file of the realm, which
-      // are still served there. While a route is dropped for a type that
-      // can't be read yet, the dropped route might have answered the path,
-      // so it answers 503 rather than not found. A path no route matched at
-      // all is served as it was before routes.
-      if (
-        resolution?.kind === 'nothing' &&
-        resolution.trace.length > 0 &&
-        !(await isIndexedCardInstance(cardURL, routingDeps)) &&
-        !(await isRealmFilePath(requestURL, routingDeps))
-      ) {
-        if (!hostRoutesComplete) {
-          hostRoutesLog.warn(
-            `${requestURL.href} resolved to nothing while a host route is dropped for a type that is not available yet`,
-          );
-          ctxt.status = 503;
-          ctxt.type = 'text';
-          ctxt.body = 'Service Unavailable';
-          return;
-        }
-        notFound = true;
+      if (resolution?.kind === 'nothing' && resolution.trace.length > 0) {
+        matchedNothing = true;
       }
+    }
+    // A path some route matched that resolved to nothing answers 404, unless
+    // it is a card's own path or names a file of the realm, which are still
+    // served there. A path that a route dropped because its type couldn't
+    // be read may answer gets 503 rather than not found, so a crawler or a
+    // CDN keeps the page: the realm's next index may route it. A path no
+    // route matched at all is served as it was before routes.
+    let unavailableMayAnswer =
+      !fixedRouteMatched &&
+      !dynamicServeRule &&
+      !!routedRealm &&
+      !!hostRoutesValidation &&
+      unavailableRouteMayAnswerRequest(
+        requestURL,
+        routedRealm,
+        hostRoutesValidation,
+      );
+    if (
+      (matchedNothing || unavailableMayAnswer) &&
+      !(await isCardPath(cardURL)) &&
+      !(await isFilePath(requestURL))
+    ) {
+      if (unavailableMayAnswer) {
+        hostRoutesLog.warn(
+          `${requestURL.href} answers 503: a host route that may answer it is dropped because its type could not be read`,
+        );
+        ctxt.status = 503;
+        ctxt.set('Retry-After', HOST_ROUTES_RETRY_AFTER_SECONDS);
+        ctxt.type = 'text';
+        ctxt.body = 'Service Unavailable';
+        return;
+      }
+      notFound = true;
     }
 
     headLog.debug(`Fetching head HTML for ${cardURL.href}`);
@@ -833,17 +1025,17 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
     // definition lookup.
     let formatsFor = new Map<string, Promise<PrerenderedHtmlFormat[]>>();
     let withheld = async (
-      markup: { html: string | null; readURL: URL | null },
+      markup: { html: string | null; read: PageRead | null },
       format: PrerenderedHtmlFormat,
     ) => {
-      if (markup.html == null || !markup.readURL) {
+      if (markup.html == null || !markup.read) {
         return false;
       }
-      let key = markup.readURL.href;
+      let key = markup.read.url.href;
       let formats = formatsFor.get(key);
       if (!formats) {
         formats = unshareableFormatsForPage(
-          markup.readURL,
+          markup.read.url,
           routedRealm,
           routingDeps,
         );
@@ -851,14 +1043,60 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       }
       return (await formats).includes(format);
     };
-    let [headWithheld, isolatedWithheld] = await Promise.all([
+    // On a host URL, a card's stored markup was rendered with its owner's
+    // authority and goes to every visitor, so it is served only where a
+    // visitor who isn't signed in may read the card. Otherwise the page
+    // renders in the browser, as the visitor. The card's scoped CSS is
+    // judged by the card its row was read from, on its own, since a row can
+    // hold scoped CSS where it holds no isolated markup.
+    let readableFor = new Map<string, Promise<boolean>>();
+    let unreadable = async (markup: {
+      html: string | null;
+      read: PageRead | null;
+    }) => {
+      if (!hostURL || markup.html == null || !markup.read) {
+        return false;
+      }
+      let key = `${markup.read.isCard}:${markup.read.url.href}`;
+      let readable = readableFor.get(key);
+      if (!readable) {
+        readable = visitorMayReadPage(
+          markup.read,
+          routedRealm,
+          routingDeps,
+          ctxt.req.headers,
+        );
+        readableFor.set(key, readable);
+      }
+      return !(await readable);
+    };
+    let [
+      headWithheld,
+      isolatedWithheld,
+      headUnreadable,
+      isolatedUnreadable,
+      scopedCSSUnreadable,
+    ] = await Promise.all([
       withheld(headMarkup, 'head'),
       withheld(isolatedMarkup, 'isolated'),
+      unreadable(headMarkup),
+      unreadable(isolatedMarkup),
+      unreadable({ html: scopedCSS.css, read: scopedCSS.read }),
     ]);
-    let headHTML = headWithheld ? null : headMarkup.html;
-    let isolatedHTML = isolatedWithheld ? null : isolatedMarkup.html;
-
+    let headHTML = headWithheld || headUnreadable ? null : headMarkup.html;
+    let isolatedHTML =
+      isolatedWithheld || isolatedUnreadable ? null : isolatedMarkup.html;
+    let pageScopedCSS =
+      isolatedUnreadable || scopedCSSUnreadable ? null : scopedCSS.css;
     let doc = new JSDOM().window.document;
+    if (
+      hostURL &&
+      isolatedHTML != null &&
+      isDefaultIndexPlaceholder(isolatedHTML, doc)
+    ) {
+      isolatedHTML = null;
+    }
+
     if (headHTML != null) {
       let sanitized = sanitizeHeadHTMLToString(headHTML, doc);
       if (sanitized !== null) {
@@ -880,9 +1118,9 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       );
     }
 
-    if (scopedCSS != null) {
+    if (pageScopedCSS != null) {
       scopedCSSLog.debug(
-        `Using scoped CSS for ${cardURL.href} (length ${scopedCSS.length})`,
+        `Using scoped CSS for ${cardURL.href} (length ${pageScopedCSS.length})`,
       );
     } else {
       scopedCSSLog.debug(
@@ -899,21 +1137,20 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       headFragments.push('<title>Boxel</title>');
     }
 
-    if (scopedCSS != null) {
+    if (pageScopedCSS != null) {
       scopedCSSLog.debug(`Injecting scoped CSS for ${cardURL.href}`);
       headFragments.push(
-        `<style data-boxel-scoped-css>\n${scopedCSS}\n</style>`,
+        `<style data-boxel-scoped-css>\n${pageScopedCSS}\n</style>`,
       );
     }
 
-    let hasFavicon = false;
-    let hasAppleTouchIcon = false;
-    if (headHTML != null) {
-      let fragment = doc.createRange().createContextualFragment(headHTML);
-      hasFavicon = fragment.querySelector('link[rel~="icon"]') != null;
-      hasAppleTouchIcon =
-        fragment.querySelector('link[rel~="apple-touch-icon"]') != null;
-    }
+    let headFragment =
+      headHTML != null
+        ? doc.createRange().createContextualFragment(headHTML)
+        : undefined;
+    let hasFavicon = headFragment?.querySelector('link[rel~="icon"]') != null;
+    let hasAppleTouchIcon =
+      headFragment?.querySelector('link[rel~="apple-touch-icon"]') != null;
     let faviconURL = new URL('boxel-favicon.png', assetsURL).href;
     let webclipURL = new URL('boxel-webclip.png', assetsURL).href;
     if (!hasFavicon) {
@@ -923,6 +1160,27 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       headFragments.push(
         `<link href="${webclipURL}" rel="apple-touch-icon" />`,
       );
+    }
+
+    // A page on a host URL names its own address as canonical, unless its
+    // head names one. The address is written in the realm's URL, and
+    // `translateAtHostURLs` puts the canonical host URL in its place, so the
+    // page names the same canonical address on every host URL it is served
+    // at. A not-found page has no address to name.
+    if (hostURL && routedRealm && !notFound) {
+      let pageURL = escapeAttribute(
+        new URL(requestURL.pathname, routedRealm.url).href,
+      );
+      if (!headFragment?.querySelector('link[rel~="canonical" i]')) {
+        headFragments.push(`<link rel="canonical" href="${pageURL}" />`);
+      }
+      if (
+        !headFragment?.querySelector(
+          'meta[property="og:url" i], meta[name="og:url" i]',
+        )
+      ) {
+        headFragments.push(`<meta property="og:url" content="${pageURL}" />`);
+      }
     }
 
     if (headFragments.length > 0) {
@@ -969,22 +1227,18 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       configFields.hostRoutingMap = hostScopedMap;
     }
 
-    if ((dynamicRoutes || !hostRoutesComplete) && routedRealm) {
+    if (hostRoutes.length > 0 && routedRealm) {
       // The realm's validated routes, the whole tree, fixed routes
       // included, as plain JSON: what the resolver takes, so the host app
-      // can resolve a path the way this server does. `realmURL` is the URL
-      // card id templates are filled under; a request path is resolved
-      // relative to its pathname. `complete` is false while a route is
-      // dropped for a type that can't be read yet, so a path that resolves
-      // to nothing is an error then, not a not-found page. It is injected
-      // then even when no dynamic route survived, so the host app can tell
-      // a route that isn't available yet from no route.
+      // can resolve a path the way this server does, and what its links
+      // get their routed addresses from. So a realm with only fixed routes
+      // gets it too. `realmURL` is the URL card id templates are filled
+      // under; a request path is resolved relative to its pathname.
       // `hostRoutingMap` above stays the fixed routes the host resolves
       // synchronously.
       configFields.hostDynamicRoutes = {
         realmURL: routedRealm.url,
         routes: hostRoutes,
-        complete: hostRoutesComplete,
       };
     }
 
@@ -1017,11 +1271,70 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       ctxt.vary('Sec-Fetch-Dest');
     }
 
+    // A page on a host URL with stored markup in it is validated by a hash
+    // of the page as built. Everything it draws on is in that hash: the
+    // shell, the stored markup, which the policy decided to serve, content
+    // from other realms in that markup, and the routing config. The boundary
+    // adds the suffix that names the host URL's translation, so a change to
+    // the canonical host URL changes the ETag too. The page is built in full
+    // before the comparison, so a 304 saves the bytes, not the build.
+    let servedMarkup =
+      headHTML != null || isolatedHTML != null || pageScopedCSS != null;
+    if (hostURL && !notFound && servedMarkup) {
+      let started = performance.now();
+      let hostETag = `"${createHash('sha256')
+        .update(responseHTML)
+        .digest('base64url')
+        .slice(0, 27)}"`;
+      hostURLCacheLog.debug(
+        `hashed ${responseHTML.length} characters for ${requestURL.href} in ${(
+          performance.now() - started
+        ).toFixed(2)}ms`,
+      );
+      let shared = await sameForEveryCaller([
+        headMarkup.read,
+        isolatedMarkup.read,
+        scopedCSS.read,
+      ]);
+      ctxt.set('ETag', hostETag);
+      ctxt.set(
+        'Cache-Control',
+        `${shared ? 'public' : 'private'}, ${REVALIDATE}`,
+      );
+      ctxt.vary('Accept');
+      // The shell is withheld from document embeds (see
+      // isDocumentEmbedRequest), so a cached copy must not satisfy them.
+      ctxt.vary('Sec-Fetch-Dest');
+      ctxt.vary('Authorization');
+      if (ifNoneMatchMatches(ctxt.get('If-None-Match'), hostETag)) {
+        ctxt.status = 304;
+        return;
+      }
+    }
+
     ctxt.body = responseHTML;
     if (notFound) {
       ctxt.status = 404;
     }
     return;
+  };
+
+  // A realm's host routes that can't be read from its index answer 503, for
+  // a fixed route or the home page as for any other page: the read may pass
+  // when tried again, and a 500 or a page without routes would be wrong.
+  let serveIndex = async (ctxt: Koa.Context, next: Koa.Next) => {
+    try {
+      return await serveRoutedIndex(ctxt, next);
+    } catch (error) {
+      if (!(error instanceof HostRoutesReadError)) {
+        throw error;
+      }
+      hostRoutesLog.warn(`${ctxt.href} answers 503: ${error.message}`);
+      ctxt.status = 503;
+      ctxt.set('Retry-After', HOST_ROUTES_RETRY_AFTER_SECONDS);
+      ctxt.type = 'text';
+      ctxt.body = 'Service Unavailable';
+    }
   };
 
   let serveHostApp = async (ctxt: Koa.Context, next: Koa.Next) => {
@@ -1042,6 +1355,97 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
   };
 
   return { serveIndex, serveHostApp, retrieveIndexHTML };
+}
+
+// Where a redirect route sends the request: the route's target, resolved
+// under the realm's mount path, from either trailing-slash form. The request's
+// query string carries over when the target has none, minus the host app's
+// own params (`foreignQueryParams`).
+function routeRedirectTarget(
+  location: string,
+  realmURL: string,
+  requestURL: URL,
+): URL {
+  let target = new URL(
+    resolveRedirectTarget(location, new URL(realmURL).pathname),
+    requestURL,
+  );
+  if (requestURL.search && !target.search) {
+    let forwarded = foreignQueryParams(requestURL.search);
+    if (forwarded) {
+      target.search = forwarded;
+    }
+  }
+  return target;
+}
+
+// Where an alias sends the request with its 301: the canonical address of
+// the alias's card, worked out from the index as the visitor. `routes` is the
+// whole validated tree. `undefined` when the alias serves the card at its own
+// path instead, which it does whenever a permanent redirect could be wrong
+// or can't be worked out:
+// - the card has no canonical address, or it is the alias's own path;
+// - the address resolves to another card, which has the same value;
+// - a lookup fails or is refused.
+async function aliasRedirectTarget({
+  requestURL,
+  realm,
+  routes,
+  cardHref,
+  canonicalPathname,
+  visitorHeaders,
+}: {
+  requestURL: URL;
+  realm: Realm;
+  routes: readonly HostRoute[];
+  cardHref: string;
+  canonicalPathname: string;
+  visitorHeaders: Record<string, string | string[] | undefined>;
+}): Promise<URL | undefined> {
+  try {
+    let lookups = visitorHostRouteLookups({ realm, visitorHeaders });
+    let canonical = await hostRouteCanonicalAddress(cardHref, {
+      routes,
+      realmURL: new URL(realm.url),
+      ...lookups,
+    });
+    if (!canonical) {
+      return undefined;
+    }
+    let target = routeRedirectTarget(canonical.address, realm.url, requestURL);
+    // Two dynamic routes can give the same path.
+    if (target.pathname === canonicalPathname) {
+      return undefined;
+    }
+    if (canonical.route.kind !== 'fixed-card') {
+      // A field value isn't unique, and the address serves the first card
+      // that has it, so the address is checked against the card it serves.
+      let served = (
+        await resolveDynamicHostRoute(target, realm, routes, lookups)
+      )?.resolution;
+      if (served?.kind !== 'card' || served.cardHref !== cardHref) {
+        hostRoutesLog.warn(
+          `alias ${requestURL.pathname} serves its card: its canonical address ${target.pathname} serves ${
+            served?.kind === 'card'
+              ? served.cardHref
+              : `no card (${served?.kind})`
+          }`,
+        );
+        return undefined;
+      }
+    }
+    hostRoutesLog.debug(
+      `alias ${requestURL.pathname} redirects to ${target.pathname}`,
+    );
+    return target;
+  } catch (error) {
+    hostRoutesLog.warn(
+      `alias ${requestURL.pathname} serves its card: the lookup of its canonical address failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return undefined;
+  }
 }
 
 function truncateLogLines(value: string, maxLines = 3): string {

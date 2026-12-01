@@ -1,5 +1,6 @@
 import type { Rule } from 'eslint';
 import { lowerCallApiRequest } from '../card-operations/lowering.ts';
+import { CALL_API_BODY_KINDS } from '../call-api-body-kinds.ts';
 import { operationLabelProblem } from '../card-operations/label.ts';
 import type { CallApiClauses } from '../card-operations/call-api.ts';
 
@@ -48,8 +49,7 @@ const REQUEST_MEMBERS = [
   'path',
   'headers',
   'query',
-  'json',
-  'graphql',
+  ...CALL_API_BODY_KINDS,
   'perInstance',
   'keyKind',
 ] as const;
@@ -248,7 +248,7 @@ function makeRule(check: Check): Rule.RuleModule {
       },
     },
     create(context) {
-      let sourceCode = context.sourceCode ?? context.getSourceCode();
+      let sourceCode = context.sourceCode;
       return {
         PropertyDefinition(node: Node) {
           // `satisfies OperationDeclaration` and `as const` are erased before

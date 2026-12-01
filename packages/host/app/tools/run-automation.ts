@@ -3,6 +3,7 @@ import { service } from '@ember/service';
 import {
   ensureTrailingSlash,
   isAutomationScriptInput,
+  type AIBatchFollowUpRead,
   type AutomationScriptOutcome,
 } from '@cardstack/runtime-common';
 import { presentsAsRunToken } from '@cardstack/runtime-common/run-token';
@@ -16,6 +17,7 @@ import {
 } from '../lib/realm-runner/automation';
 import {
   resolve as resolveJSON,
+  resolveChat,
   type ProxySend,
 } from '../lib/realm-runner/research';
 import { RunLogSink } from '../lib/realm-runner/run-log-sink';
@@ -24,8 +26,10 @@ import { RealmCallFailure, RealmScriptError } from '../lib/realm-runner/runner';
 import { claimsFromRawToken } from '../services/realm';
 
 import RunRealmCodeTool, {
+  BatchNotReadableYet,
   runAutomationScript,
   type AutomationRealmIO,
+  type SubmitResolveBatch,
 } from './run-realm-code';
 
 import type NetworkService from '../services/network';
@@ -102,9 +106,25 @@ export default class RunAutomationTool extends HostBaseTool<
     });
     let runner = new RunRealmCodeTool(this.toolContext);
     let send = this.runTokenSend(runToken);
+    let readBatchFollowUp = this.runTokenBatchFollowUp(runToken);
+    // Whether the follow-up's last read of its batch found it completed but
+    // unreadable, so the worker holds the follow-up rather than ending it.
+    let batchUnreadable = false;
     let io: AutomationRealmIO = {
       ...runner.automationRealmIO(realmURL),
       resolve: (request, signal) => resolveJSON(request, send, signal),
+      resolveChat: (body, signal) => resolveChat(body, send, signal),
+      resolveBatch: this.runTokenBatchSubmit(runToken),
+      readBatchFollowUp: async (batchId, signal) => {
+        try {
+          let read = await readBatchFollowUp(batchId, signal);
+          batchUnreadable = false;
+          return read;
+        } catch (error) {
+          batchUnreadable = error instanceof BatchNotReadableYet;
+          throw error;
+        }
+      },
     };
 
     // The run's time limit counts from its start, so the time it waited for
@@ -140,6 +160,11 @@ export default class RunAutomationTool extends HostBaseTool<
               realmURL,
               automation: scriptInput.automation,
               secondsCap,
+              batchDeadlineMinutes: scriptInput.batchDeadlineMinutes,
+              batchedAI: scriptInput.batchedAI === true,
+              ...(typeof scriptInput.followUpBatchId === 'string'
+                ? { followUpBatchId: scriptInput.followUpBatchId }
+                : {}),
               io,
               progress,
               secrets,
@@ -159,6 +184,14 @@ export default class RunAutomationTool extends HostBaseTool<
     // anyway.
     await flushBefore(progress, endsAt - FINAL_FLUSH_MARGIN_MS);
 
+    // The worker holds a follow-up whose tab doesn't say it ran the batch's
+    // follow-up, so it never commits without the batch's answers.
+    if (typeof scriptInput.followUpBatchId === 'string') {
+      outcome.followUpBatchId = scriptInput.followUpBatchId;
+      if (batchUnreadable) {
+        outcome.followUpBatchUnreadable = true;
+      }
+    }
     let commandModule = await this.loadToolModule();
     return new commandModule.JsonCard({ json: outcome });
   }
@@ -168,13 +201,7 @@ export default class RunAutomationTool extends HostBaseTool<
   // cap, prices it against its `aiCredits` cap and bills it to the run's
   // identity. The token names the realm server that minted it.
   private runTokenSend(runToken: string): ProxySend {
-    let { realmServerURL } = claimsFromRawToken(runToken) as {
-      realmServerURL?: string;
-    };
-    if (!realmServerURL) {
-      throw new Error('The run token names no realm server');
-    }
-    let forwardURL = `${ensureTrailingSlash(realmServerURL)}_request-forward`;
+    let forwardURL = `${realmServerOf(runToken)}_request-forward`;
     return async ({ url, requestBody, signal }) => {
       let response = await this.network.fetch(forwardURL, {
         method: 'POST',
@@ -203,6 +230,123 @@ export default class RunAutomationTool extends HostBaseTool<
       return response;
     };
   }
+
+  // `realm.resolve.batch`'s submit carries the run's token to the realm
+  // server's batch path, which refuses it unless the automation turns on
+  // batched AI, counts each request against the run's `resolve` cap,
+  // reserves the batch on its `aiCredits` cap and records it for its
+  // follow-up run and its bill. A refusal comes back as the call's error,
+  // with the server's reason.
+  private runTokenBatchSubmit(runToken: string): SubmitResolveBatch {
+    let batchesURL = `${realmServerOf(runToken)}_ai-batches`;
+    return async (submit, signal) => {
+      let response = await this.network.fetch(batchesURL, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${runToken}`,
+        },
+        body: JSON.stringify(submit),
+        signal,
+      });
+      let text = await response.text();
+      if (!response.ok) {
+        throw new Error(
+          `realm.resolve.batch was refused: ${response.status} - ${batchRefusal(text)}`,
+        );
+      }
+      let id: unknown;
+      try {
+        id = JSON.parse(text)?.id;
+      } catch {
+        id = undefined;
+      }
+      if (typeof id !== 'string' || id.length === 0) {
+        throw new Error(
+          'realm.resolve.batch: the batch path answered with no batch id',
+        );
+      }
+      return { id };
+    };
+  }
+
+  // A batch's follow-up reads its batch with the run's token, from the realm
+  // server's batch path, which answers only the batch's own follow-up run:
+  // the batch's results, or its requests to send at the normal price.
+  private runTokenBatchFollowUp(
+    runToken: string,
+  ): NonNullable<AutomationRealmIO['readBatchFollowUp']> {
+    let batchesURL = `${realmServerOf(runToken)}_ai-batches`;
+    return async (batchId, signal) => {
+      let response = await this.network.fetch(
+        `${batchesURL}/${encodeURIComponent(batchId)}/follow-up`,
+        {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${runToken}`,
+          },
+          signal,
+        },
+      );
+      let text = await response.text();
+      if (response.status === 503) {
+        throw new BatchNotReadableYet(
+          `The follow-up couldn't read batch ${batchId} yet: ${batchRefusal(text)}`,
+        );
+      }
+      if (!response.ok) {
+        throw new Error(
+          `The follow-up couldn't read batch ${batchId}: ${response.status} - ${batchRefusal(text)}`,
+        );
+      }
+      let read: AIBatchFollowUpRead;
+      try {
+        read = JSON.parse(text);
+      } catch {
+        throw new Error(
+          `The follow-up couldn't read batch ${batchId}: the batch path answered with no batch`,
+        );
+      }
+      if (!read || !Array.isArray(read.requests)) {
+        throw new Error(
+          `The follow-up couldn't read batch ${batchId}: the batch path answered with no requests`,
+        );
+      }
+      return read;
+    };
+  }
+}
+
+// The reason in a refusal from the batch path: its JSON:API `errors`, or the
+// body as it came.
+function batchRefusal(text: string): string {
+  try {
+    let errors = JSON.parse(text)?.errors;
+    if (Array.isArray(errors) && errors.length > 0) {
+      return errors
+        .map((error) =>
+          typeof error === 'string'
+            ? error
+            : (error?.detail ?? JSON.stringify(error)),
+        )
+        .join('; ');
+    }
+  } catch {
+    // not JSON
+  }
+  return text;
+}
+
+// The realm server the run token names, ending in a slash.
+function realmServerOf(runToken: string): string {
+  let { realmServerURL } = claimsFromRawToken(runToken) as {
+    realmServerURL?: string;
+  };
+  if (!realmServerURL) {
+    throw new Error('The run token names no realm server');
+  }
+  return ensureTrailingSlash(realmServerURL);
 }
 
 // Resolves once `progress` has sent what it holds, or at `deadline` (ms since

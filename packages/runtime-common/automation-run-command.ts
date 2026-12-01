@@ -11,7 +11,10 @@
 
 import type * as JSONTypes from 'json-typescript';
 
-import { MAX_RUN_SECONDS } from './automation-declaration.ts';
+import {
+  BATCH_RUN_TRIGGER,
+  MAX_RUN_SECONDS,
+} from './automation-declaration.ts';
 
 // The command a run executes, as the command runner resolves it. No other
 // path may run it: `prepareRunCommand` refuses it, so it runs only with a
@@ -27,19 +30,60 @@ export function isAutomationCommand(command: string): boolean {
 // three a run row is unique by. The worker runs a job that names the
 // automation command only when its key is its run's, so a `run-command` job
 // that some other publisher enqueued (a bot command, a webhook receiver)
-// can't start a run by naming its id.
+// can't start a run by naming its id. A batch's follow-up that a hold ended
+// keeps the key it was enqueued under (`heldFollowUpSlot`), so a retry of its
+// job still finds it, and charges what it used.
 export function automationRunDedupeKey(run: {
   automationId: string;
   trigger: string;
   slot: string;
 }): string {
-  return `automation:${run.automationId}:${run.trigger}:${run.slot}`;
+  let slot =
+    run.trigger === BATCH_RUN_TRIGGER
+      ? run.slot.split(HELD_FOLLOW_UP_SLOT_MARK)[0]
+      : run.slot;
+  return `automation:${run.automationId}:${run.trigger}:${slot}`;
+}
+
+// What a hold appends to the slot of a batch's follow-up it ends in favor of
+// a new run, so the new run can take the batch's id as its slot.
+const HELD_FOLLOW_UP_SLOT_MARK = ':held:';
+
+// The slot of a batch's follow-up `runId`, slot `slot`, that a hold ended.
+export function heldFollowUpSlot(slot: string, runId: string): string {
+  return `${slot}${HELD_FOLLOW_UP_SLOT_MARK}${runId}`;
+}
+
+// A webhook run's slot: `delivery:` and the delivery's id. The prefix marks
+// the run as a delivery's for good, whatever its card says later: the
+// delivery's payload lives only in the run's job, so a webhook run is never
+// enqueued again without it (`isWebhookDeliverySlot`). A cron or one-time
+// slot is an ISO instant, a click's or a batch's an id, and none of those
+// carries the prefix.
+const WEBHOOK_DELIVERY_SLOT_PREFIX = 'delivery:';
+
+export function webhookDeliverySlot(deliveryId: string): string {
+  return `${WEBHOOK_DELIVERY_SLOT_PREFIX}${deliveryId}`;
+}
+
+export function isWebhookDeliverySlot(slot: string): boolean {
+  return slot.startsWith(WEBHOOK_DELIVERY_SLOT_PREFIX);
 }
 
 // The longest script a run takes, in characters: the interactive surface's
 // limit. The script rides the request to the prerender server and the tab's
 // storage, so it is bounded before it is sent.
 export const MAX_AUTOMATION_SCRIPT_CHARS = 100_000;
+
+// The largest webhook delivery body a run takes, in characters of its JSON.
+// The body rides the same way the script does, to the prerender server and
+// into the tab's storage, so a delivery over this starts a run that ends
+// without running the script, saying the body was too large.
+export const MAX_WEBHOOK_PAYLOAD_CHARS = 1_000_000;
+
+// The code a run ends with when its delivery's body is over
+// `MAX_WEBHOOK_PAYLOAD_CHARS`.
+export const WEBHOOK_PAYLOAD_TOO_LARGE_REASON = 'webhook-payload-too-large';
 
 // What starts a run, besides its trigger label: the kind of a run started by
 // hand or by a batch, which no trigger on the card names.
@@ -64,6 +108,9 @@ export interface AutomationJobInput {
   triggerKind?: 'manual' | 'batch';
   // The delivery's JSON body, for a run a webhook started.
   webhookPayload?: JSONTypes.Value;
+  // Set in place of `webhookPayload` when the delivery's body is longer than
+  // `MAX_WEBHOOK_PAYLOAD_CHARS`. The run ends without running the script.
+  webhookPayloadChars?: number;
 }
 
 export function isAutomationJobInput(
@@ -81,7 +128,9 @@ export function isAutomationJobInput(
     typeof input.dryRun === 'boolean' &&
     (input.triggerKind === undefined ||
       input.triggerKind === 'manual' ||
-      input.triggerKind === 'batch')
+      input.triggerKind === 'batch') &&
+    (input.webhookPayloadChars === undefined ||
+      typeof input.webhookPayloadChars === 'number')
   );
 }
 
@@ -108,6 +157,19 @@ export interface AutomationScriptInput extends JSONTypes.Object {
   // later than this, so time spent waiting for the tab counts against it,
   // and the run's token expires at the same moment.
   endsAt: string;
+  // The card's `batchDeadlineMinutes`: how long a batch the script submits
+  // with `realm.resolve.batch` and no `by` of its own may take. A tab given
+  // none takes `DEFAULT_BATCH_DEADLINE_MINUTES`.
+  batchDeadlineMinutes: number;
+  // The card's `batchedAI`. A Preview's `realm.resolve.batch` sends its
+  // requests at once, at the normal price, only when it is on, as a run's
+  // batch is submitted only then.
+  batchedAI: boolean;
+  // For a batch's follow-up, the batch's id; null for any other run. The tab
+  // reads the batch with it before the script runs, and gives the script its
+  // results, or the answers its requests get at the normal price, as
+  // `realm.current.automation.batch`.
+  followUpBatchId: string | null;
 }
 
 export function isAutomationScriptInput(
@@ -126,6 +188,11 @@ export function isAutomationScriptInput(
     input.secondsCap > 0 &&
     typeof input.endsAt === 'string' &&
     !Number.isNaN(Date.parse(input.endsAt)) &&
+    (input.batchDeadlineMinutes === undefined ||
+      typeof input.batchDeadlineMinutes === 'number') &&
+    (input.followUpBatchId == null ||
+      (typeof input.followUpBatchId === 'string' &&
+        input.followUpBatchId.length > 0)) &&
     !!automation &&
     typeof automation === 'object' &&
     typeof automation.url === 'string' &&
@@ -156,6 +223,15 @@ export type AutomationScriptOutcome = (
   // the tab's clock, for the run's telemetry. Absent when the script never
   // started.
   timing?: AutomationScriptTiming;
+  // The batch whose follow-up the tab ran, echoing the input's
+  // `followUpBatchId`: a tab that leaves it out never read the batch, so its
+  // script ran without the batch's answers (`run-automation.ts` holds such a
+  // follow-up for another attempt).
+  followUpBatchId?: string;
+  // Set when the follow-up's batch completed and its results couldn't be read
+  // from OpenRouter within the run. The worker holds the follow-up for the
+  // tick to start again, since the batch's results must be used.
+  followUpBatchUnreadable?: boolean;
 };
 
 export interface AutomationScriptTiming extends JSONTypes.Object {
@@ -183,6 +259,27 @@ export type AutomationScriptErrorReason =
   | 'call-failed'
   | 'run-failed'
   | 'stopped';
+
+// A script error's message as the run row keeps it (`error_message`): the
+// line of the script the error points at, when known, then the error's own
+// message. `scriptErrorLine` reads the two back apart.
+export function scriptErrorText(message: string, line?: number): string {
+  return line !== undefined ? `line ${line}: ${message}` : message;
+}
+
+const SCRIPT_ERROR_LINE = /^line (\d+): ([\s\S]*)$/;
+
+// The script line and message a `script-error` run's `error_message` holds,
+// as `scriptErrorText` wrote them; a message with no line comes back whole.
+export function scriptErrorLine(text: string): {
+  line?: number;
+  message: string;
+} {
+  let match = SCRIPT_ERROR_LINE.exec(text);
+  return match
+    ? { line: Number(match[1]), message: match[2] }
+    : { message: text };
+}
 
 export function isAutomationScriptOutcome(
   value: unknown,

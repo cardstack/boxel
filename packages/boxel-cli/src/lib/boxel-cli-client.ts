@@ -46,6 +46,8 @@ import {
 import { waitForReady as coreWaitForReady } from '../commands/realm/wait-for-ready.ts';
 import { getProfileManager, type ProfileManager } from './profile-manager.ts';
 import { resolveRealmNetwork } from './resolve-realm-identifier.ts';
+import { describeFetchError } from './describe-fetch-error.ts';
+import { OAUTH_REFUSALS, describeInsufficientScope } from './oauth-refusals.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 
 export type {
@@ -304,7 +306,8 @@ export class BoxelCLIClient {
 
   /**
    * Execute a Boxel host command on the realm server via the `_run-command`
-   * endpoint. Uses the server-scoped token.
+   * endpoint, with the profile's realm-server token: a session on a profile
+   * signed in with Matrix, the access token on one signed in with OAuth.
    */
   async runCommand(
     realmServerUrl: string,
@@ -337,11 +340,18 @@ export class BoxelCLIClient {
     } catch (err) {
       return {
         status: 'error',
-        error: `run-command fetch failed: ${err instanceof Error ? err.message : String(err)}`,
+        error: `run-command fetch failed: ${describeFetchError(err)}`,
       };
     }
 
     if (!response.ok) {
+      let insufficientScope = describeInsufficientScope(
+        response,
+        'Running a command',
+      );
+      if (insufficientScope) {
+        return { status: 'error', error: insufficientScope };
+      }
       return {
         status: 'error',
         error: `run-command HTTP ${response.status}: ${await response.text().catch(() => '(no body)')}`,
@@ -499,12 +509,34 @@ export class BoxelCLIClient {
    * Perform an arbitrary fetch against a realm server URL with the server
    * JWT injected. Use for server-level endpoints not exposed as typed
    * helpers (e.g., `_request-forward` for the OpenRouter proxy).
+   *
+   * On a profile signed in with OAuth, a call to a route that spends AI
+   * credits throws `AiCreditsNotAllowedError` when the connection lacks
+   * `boxel:spend-credit`, before the request or in place of the realm
+   * server's refusal.
    */
   async authedServerFetch(
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> {
     return this.pm.authedRealmServerFetch(input, init);
+  }
+
+  /**
+   * Whether the active profile may spend AI credits: a profile signed in with
+   * Matrix always may, and one signed in with OAuth when it was signed in
+   * with `--allow-ai-credits`. Undefined when an OAuth connection's scopes
+   * aren't known, which leaves the realm server to decide on each call.
+   */
+  canSpendAiCredits(): boolean | undefined {
+    return this.pm.canSpendAiCredits();
+  }
+
+  /**
+   * Whether the active profile is signed in with OAuth.
+   */
+  isOAuthProfile(): boolean {
+    return Boolean(this.pm.getActiveProfile()?.profile.oauth);
   }
 
   /**
@@ -518,8 +550,15 @@ export class BoxelCLIClient {
    * Prefer `authedServerFetch` for server endpoints called from JS — it handles
    * the per-request 401 retries this getter cannot, and so keeps the shorter
    * lifetime.
+   *
+   * Throws on a profile signed in with OAuth, which has no realm-server JWT
+   * to give. Such a profile reaches the realm server's routes, the ones that
+   * spend AI credits included, only through `authedServerFetch`.
    */
   async getServerToken(): Promise<string> {
+    if (this.pm.getActiveProfile()?.profile.oauth) {
+      throw new Error(OAUTH_REFUSALS.serverToken);
+    }
     return this.pm.mintExtendedServerToken();
   }
 

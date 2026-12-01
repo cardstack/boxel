@@ -28,7 +28,9 @@ import {
   insertProxyEndpoints,
   insertUser,
   setupPermissionedRealmCached,
+  setupProcessPricing,
   setupSecretsKeyring,
+  testPricing,
 } from './helpers/index.ts';
 import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 import { startStubVendor, type StubVendor } from './helpers/stub-vendor.ts';
@@ -152,9 +154,13 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
-  async function runOf(automation: string) {
+  async function runOf(
+    automation: string,
+    { trigger }: { trigger?: string } = {},
+  ) {
     return await createAutomationRunToken(dbAdapter, realm, OWNER, {
       automation,
+      trigger,
     });
   }
 
@@ -570,6 +576,20 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a batch follow-up’s requests sent at the normal price count against its resolveCalls cap, past which the run ends', async function (assert) {
+      let { token, run } = await runOf(TIGHT, { trigger: 'batch' });
+      assert.strictEqual((await resolve(token)).status, 200);
+
+      let second = await resolve(token);
+      assert.strictEqual(second.status, 403, JSON.stringify(second.body));
+      assert.strictEqual(forwarded.length, 1, 'only the first was forwarded');
+      let row = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.strictEqual(row.trigger, 'batch');
+      assert.strictEqual(row.state, 'error');
+      assert.strictEqual(row.errorReason, HIT_A_CAP_REASON);
+      assert.strictEqual(row.resolveCalls, 1);
+    });
+
     test('a run whose person loses direct write mid-run is refused its next resolve, which ends the run, and nothing is sent or billed', async function (assert) {
       let { token, run } = await runOf(ROOMY);
       assert.strictEqual((await resolve(token)).status, 200);
@@ -650,6 +670,33 @@ module(basename(import.meta.filename), function (hooks) {
         });
       assert.strictEqual(response.status, 403, JSON.stringify(response.body));
       assert.strictEqual(forwarded.length, 0);
+    });
+
+    module('in a process with prices', function (hooks) {
+      setupProcessPricing(hooks, 'automation-run-limits-test');
+
+      test("a resolve's AI charge records the pricing version of the process that wrote it", async function (assert) {
+        let { token, run } = await runOf(ROOMY);
+        let response = await resolve(token);
+        assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+
+        let charges = await aiChargesOf(run.id);
+        assert.deepEqual(
+          charges.map(({ chargeKind, runId, pricingVersion }) => ({
+            chargeKind,
+            runId,
+            pricingVersion,
+          })),
+          [
+            {
+              chargeKind: 'ai',
+              runId: run.id,
+              pricingVersion: testPricing().version,
+            },
+          ],
+          "the run's AI charge carries the realm server's pricing version",
+        );
+      });
     });
   });
 });

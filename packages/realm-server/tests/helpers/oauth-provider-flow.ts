@@ -20,8 +20,11 @@ import {
   testOAuthSecureOriginURL,
 } from './oauth-provider.ts';
 import type { CallerLimit } from '../../lib/oauth-provider/caller-limit.ts';
+import type { DeviceCodeLimit } from '../../lib/oauth-provider/device.ts';
+import { CONFIRMATION_CODE_PARAM } from '@cardstack/secure-origin/security/confirmation-code.js';
 import type { OAuthResourceDefinition } from '../../lib/oauth-provider/registry.ts';
 import type { TokenLimit } from '../../lib/oauth-provider/token-limit.ts';
+import type { ProviderTransport } from '../support/mock-oauth-client/client.ts';
 import type { RealmHttpServer as Server } from '../../server.ts';
 
 const { copySync, ensureDirSync } = fsExtra;
@@ -52,6 +55,13 @@ export const ROOMY_TOKEN_LIMIT: TokenLimit = {
   },
 };
 
+// Device-code entry limits no test reaches, for modules that aren't testing
+// them.
+export const ROOMY_DEVICE_CODE_LIMIT: DeviceCodeLimit = {
+  perUser: { requests: 1000, windowSeconds: 600 },
+  caller: ROOMY_LIMIT,
+};
+
 // The verifier every flow these helpers start proves its code with, and the
 // S256 challenge it starts with.
 export const OAUTH_TEST_CODE_VERIFIER = 'test-verifier-'.padEnd(64, 'v');
@@ -74,14 +84,23 @@ export async function startOAuthProviderServer(
   name: string,
   {
     tokenLimit,
+    authorizationLimit,
+    deviceCodeLimit,
     testResources,
     documentOrigins,
+    trustedProxyHops = 0,
   }: {
     tokenLimit?: TokenLimit;
+    authorizationLimit?: CallerLimit;
+    deviceCodeLimit?: DeviceCodeLimit;
     testResources?: OAuthResourceDefinition[];
     // Client ID metadata documents served from a stub: each `https://` origin
     // maps to the stub's plain HTTP origin on loopback.
     documentOrigins?: ReadonlyMap<string, string>;
+    // 1 reads each caller's address from the last `X-Forwarded-For` entry,
+    // as behind the load balancer, so a test can send requests from
+    // addresses of its choosing; 0 reads the socket's.
+    trustedProxyHops?: number;
   } = {},
 ): Promise<Server> {
   let realmsRootPath = join(dirSync().name, name);
@@ -98,11 +117,12 @@ export async function startOAuthProviderServer(
     runner,
     matrixURL,
     secureOriginURL: testOAuthSecureOriginURL,
-    clientAddress: { trustedProxyHops: 0, infraAddresses: [] },
+    clientAddress: { trustedProxyHops, infraAddresses: [] },
     oauthProvider: testOAuthProviderConfig(),
     oauthNewClientLimit: ROOMY_LIMIT,
-    oauthAuthorizationLimit: ROOMY_LIMIT,
+    oauthAuthorizationLimit: authorizationLimit ?? ROOMY_LIMIT,
     oauthTokenLimit: tokenLimit ?? ROOMY_TOKEN_LIMIT,
+    oauthDeviceCodeLimit: deviceCodeLimit ?? ROOMY_DEVICE_CODE_LIMIT,
     ...(testResources ? { oauthTestResources: testResources } : {}),
     ...(documentOrigins ? { oauthTestDocumentOrigins: documentOrigins } : {}),
   });
@@ -154,21 +174,28 @@ export async function startOAuthFlow(
     scope = 'boxel:read',
     resources = [OAUTH_TEST_MCP],
     codeChallenge = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    confirmationCode,
   }: {
-    redirectUri?: string;
+    // null leaves `redirect_uri` out, as a client with one registered may.
+    redirectUri?: string | null;
     scope?: string;
     resources?: string[];
     codeChallenge?: string;
+    // The code a pre-registered app on the user's computer sends.
+    confirmationCode?: string;
   } = {},
 ): Promise<string> {
   let query = new URLSearchParams({
     client_id: clientId,
     response_type: 'code',
-    redirect_uri: redirectUri,
+    ...(redirectUri === null ? {} : { redirect_uri: redirectUri }),
     scope,
     state: OAUTH_TEST_STATE,
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
+    ...(confirmationCode
+      ? { [CONFIRMATION_CODE_PARAM]: confirmationCode }
+      : {}),
   });
   for (let resource of resources) {
     query.append('resource', resource);
@@ -270,19 +297,23 @@ export async function codeForOAuthClient(
     scope = 'boxel:read',
     resources,
     redirectUri,
+    confirmationCode,
   }: {
     renew?: boolean;
     scope?: string;
     resources?: string[];
-    redirectUri?: string;
+    // null leaves `redirect_uri` out of the authorization request.
+    redirectUri?: string | null;
+    confirmationCode?: string;
   } = {},
 ): Promise<string> {
   let browser = supertest.agent(server);
   let uid = await startOAuthFlow(browser, clientId, {
     scope,
     codeChallenge: OAUTH_TEST_CODE_CHALLENGE,
+    confirmationCode,
     ...(resources ? { resources } : {}),
-    ...(redirectUri ? { redirectUri } : {}),
+    ...(redirectUri !== undefined ? { redirectUri } : {}),
   });
   let ticket = await decideOAuthFlow(server, uid, session, { renew });
   return await finishOAuthFlow(browser, uid, ticket);
@@ -388,4 +419,37 @@ export interface OAuthTestUser {
 
 export function randomMatrixId(prefix: string): string {
   return `@${prefix}-${randomBytes(6).toString('hex')}:localhost`;
+}
+
+// The mock client's requests to the provider, sent to the test's realm server
+// in process, as the issuer's host.
+export function inProcessProviderTransport(
+  server: () => Server,
+): ProviderTransport {
+  let pathOf = (url: string) => {
+    let parsed = new URL(url);
+    return `${parsed.pathname}${parsed.search}`;
+  };
+  let answer = (response: supertest.Response) => ({
+    status: response.status,
+    body: response.type === 'application/json' ? response.body : undefined,
+  });
+  return {
+    async get(url) {
+      return answer(
+        await supertest(server())
+          .get(pathOf(url))
+          .set('Host', OAUTH_TEST_SERVER_URL.host),
+      );
+    },
+    async post(url, contentType, body) {
+      return answer(
+        await supertest(server())
+          .post(pathOf(url))
+          .set('Host', OAUTH_TEST_SERVER_URL.host)
+          .set('Content-Type', contentType)
+          .send(body),
+      );
+    },
+  };
 }

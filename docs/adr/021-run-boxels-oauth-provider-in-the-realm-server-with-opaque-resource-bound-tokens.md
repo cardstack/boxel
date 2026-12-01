@@ -4,6 +4,9 @@ date: 2026-11-06
 scope:
   - packages/realm-server/lib/oauth-provider/**
   - packages/realm-server/handlers/handle-oauth-provider-*.ts
+  - packages/realm-server/handlers/handle-mcp.ts
+  - packages/realm-server/handlers/handle-request-forward.ts
+  - packages/realm-server/handlers/handle-openrouter-passthrough.ts
   - packages/realm-server/middleware/index.ts
   - packages/realm-server/middleware/multi-realm-authorization.ts
   - packages/realm-server/routes.ts
@@ -12,12 +15,28 @@ scope:
   - packages/realm-server/lib/secure-session.ts
   - packages/realm-server/handlers/handle-revoke-user-sessions.ts
   - packages/runtime-common/realm.ts
+  - packages/runtime-common/oauth-tab-token.ts
+  - packages/realm-server/lib/oauth-tab-token.ts
+  - packages/realm-server/handlers/handle-run-command.ts
+  - packages/realm-server/handlers/handle-capture.ts
+  - packages/realm-server/handlers/handle-search.ts
+  - packages/runtime-common/jobs/capture.ts
+  - packages/runtime-common/tasks/capture.ts
+  - packages/host/app/utils/realm-sessions.ts
+  - packages/host/app/services/realm-server.ts
+  - packages/host/app/utils/auth-service-worker-registration.ts
+  - packages/host/public/auth-service-worker.js
+  - packages/realm-server/prerender/affinity.ts
+  - packages/realm-server/prerender/page-pool.ts
+  - packages/realm-server/prerender/render-runner.ts
   - packages/postgres/migrations/*oauth-provider*
   - packages/secure-origin/src/shell/pages.js
   - packages/secure-origin/src/shell/authorize/**
   - packages/secure-origin/src/shell/connected-apps/**
   - packages/secure-origin/src/shell/device/**
   - packages/secure-origin/src/security/oauth-provider*
+  - packages/secure-origin/src/security/oauth-error*
+  - packages/secure-origin/src/security/confirmation-code.js
 ---
 
 # 021. Run Boxel's OAuth provider in the realm server, with opaque tokens bound to one resource
@@ -139,8 +158,20 @@ an account holder controls. A CIMD client ID's scheme MUST be written
 Consent MUST take what the access means (each resource's name, what it covers
 and what each scope allows) from the registry. Consent MUST name a CIMD client
 by its client ID's registrable domain, and a DCR client as unverified, beside
-its redirect URI's registrable domain. It MUST NOT show a client's logo or
+its redirect URI's registrable domain. It MUST name a pre-registered client by
+the name its entry in code gives. It MUST NOT show a client's logo or
 website link.
+
+A pre-registered client that runs on the user's computer MUST send a
+confirmation code with each authorization request, which it shows the user
+where they started signing in, and a flow from it without one MUST be refused.
+A flow from any other client that sends one MUST be refused. Its consent MUST
+show the code, and MUST tell the user to allow only a sign-in they started
+themselves. In the device authorization grant the user code, which the user
+reads from the app and types in, stands in for the confirmation code. The
+provider MUST NOT offer a verification address with the user code already in
+it (`verification_uri_complete`, RFC 8628 §5.4), and a device code MUST expire
+within 10 minutes.
 
 The endpoints that need no sign-in (registration, authorization, token,
 revocation and device-code entry) MUST be rate-limited. The token endpoint's limit MUST NOT
@@ -148,12 +179,21 @@ be keyed on the caller's address alone, since a hosted client refreshes every
 user's tokens from a few addresses. A client registered by DCR SHOULD be
 deleted once it has gone unused for a set period.
 
+A DCR client has never connected while it has no record of a connection and
+none of its grants has had its code exchanged. Registration MUST be refused
+while the provider holds a set number of such clients, until some are deleted
+or connect. The count MAY be approximate, so registrations admitted together
+can take the provider a little past that number. The provider MUST NOT delete
+a client to make room. The number SHOULD sit above what the registration rate
+limit can admit while the cleanup keeps a client that never connected, so a
+flood within the limit can't reach it.
+
 ### 1.5. Validating a token
 
 A resource MUST check an OAuth token only through the provider's shared
 lookup. Only its controller MAY call the lookup, and it MUST call it at most
 once per request. `/mcp`'s controller is its entry point. The Boxel API's
-controllers are `Realm.#verifySession`, `multiRealmAuthorization` and
+controllers are `Realm.#admitOAuthToken`, `multiRealmAuthorization` and
 `jwtMiddleware`. A route that checks a session token itself, such as
 `/_download-realm`, MUST refuse an OAuth token. The lookup MUST be called from
 the controller itself, not from a helper that such a route and the controller
@@ -177,20 +217,61 @@ token's scopes MUST only narrow what its caller may do: the
 user's current realm permissions MUST still decide each call, and a scope MUST
 NOT grant what they don't (ADR 006). An OAuth token MUST NOT be exchanged for a
 realm-server session, a realm session, a delegated session or a Matrix login.
+A session the realm server mints in process for work a route starts, such as
+publishing a realm, is not an exchange when it never reaches the caller, nor
+any code the caller chose, and acts only for that work. A route that runs code
+the caller chose, such as running a command or capturing a card, MUST hand
+that code no credential but tab tokens, and MUST NOT be mapped otherwise.
+
+A tab token names the user and the OAuth grant, never the OAuth token or its
+hash. It MUST be signed under a key no other verifier accepts, and MUST expire
+when the work it was minted for is given up on. Each call that carries one
+MUST be judged as the OAuth caller its grant names, after the lookup's grant
+checks, read on that call. It MUST then meet the route map, the scope ceiling
+and §1.6 as an OAuth token does. A realm that can't admit a tab token, because it can't verify it (such as one
+another realm server minted) or the grant it names fails the grant checks
+there, MUST judge it as a session that doesn't verify, which gains nothing a
+request with no credential lacks. A tab token for work that only reads, such as
+a capture, MUST allow reading only, whatever its grant allows. A realm-server
+route MUST refuse a tab token, except the federated reads a tab makes through
+`multiRealmAuthorization`, and the routes that spend AI credits (§1.6), which
+MUST refuse a capture's tab token and judge a command's as above. The tab MUST hold nothing but its tab tokens,
+and those only in memory. It MAY give one to its browser context's auth
+service worker for the one request the worker asks about, so its images draw,
+and the worker MUST NOT keep it. The tab MUST NOT share a browser context with
+any other render's tab. Its tab, page and browser context MUST NOT pass to another
+render, nor be taken from one, even when the prerender pool has no fresh tab
+to give.
 
 ### 1.6. What an OAuth token never reaches
 
 A verified caller MUST NOT carry `secureSession` (ADR 005 §1.2). An entry
 MUST NOT map a scope to key management, reads included, to a route that needs a
 secure session, to a route that mints a token or a signed URL, or to a route
-that changes a realm's permissions. Each of these refusals MUST be tested on
+that changes a realm's permissions. Creating a realm, which writes only its
+creator's own permissions on a realm that didn't exist, doesn't change a
+realm's permissions. Nor does publishing one: it writes read for everyone
+only on the published copy, a separate read-only realm it creates, and the
+realm published from keeps the permissions it had. Each of these refusals MUST be tested on
 the realm server, and each that names a realm route in the realm too.
 
+A route that spends the user's AI credits MUST be mapped only by a scope of its
+own, which no other scope implies and which admits nothing else, and only by an
+entry that accepts only pre-registered clients. Forwarding a call with a
+system key the caller never sees is not key management. A call already sent
+upstream when its grant ends MUST be let finish and charged to the grant's
+user, since the AI provider charges for it either way.
+
 An OAuth token MUST NOT change what a realm's policy admits (ADR 006 §1.3): a
-write that changes `realm.json`'s `policy` or `config`, or the `RealmPolicy`
-card `policy` names, MUST be refused. A policy grant that reads the card it
+write that changes `realm.json`'s `policy`, `config` or type, any change to a
+`realm.json` whose type is a RealmConfig subclass (which may compute `config`
+from any field), or a write to the `RealmPolicy` card `policy` names, MUST be
+refused. A policy grant that reads the card it
 guards gives that part of the decision to anyone who can write the card, OAuth
 tokens included.
+
+A named query's unshareable formats MUST be withheld from an OAuth caller's
+search, whatever it says about being a render.
 
 ### 1.7. Consent
 
@@ -211,8 +292,25 @@ route's interaction and a single-use ticket returned by the decision all name
 the same interaction. A ticket MUST be spent on its first presentation,
 whether or not the flow finishes.
 
+When a flow of a pre-registered app on the user's computer finishes with
+Allow, the provider MUST record the network of the browser that finished it,
+as the IPv4 /24 or IPv6 /48 its address is in (the grouping of the rate
+limits' `network` limit), and the exchange of its code MUST compare its own
+network with that record. The record MUST expire within a few minutes of the
+finish. An exchange the provider refuses MUST NOT spend the record, so the
+exchange that follows compares against it too. The provider MUST NOT log
+either network or send it to error reporting: it logs how they compared, and
+MUST name a network in a log line, here or anywhere else, only by a pseudonym
+keyed with a secret only the server holds.
+
 In the device authorization grant, the user MUST enter the user code on the
 secure origin's device page, under a secure session, and see the same consent.
+The page MUST take the code only from what the user types, never from its
+address, and MUST tell the user to enter only a code their own terminal shows.
+The routes that look a user code up and take its decision MUST meet the rules
+above for a flow's details and decision. Allowing MUST create the grant and
+record it on the device code, which the app's next poll exchanges; the
+library's own pages for entering and confirming a code MUST NOT be served.
 
 ### 1.8. Errors
 
@@ -223,8 +321,10 @@ library renders, MUST go to the secure origin's error page. A link from that
 page back to the client MUST go through a realm-server route that reads the
 redirect URI it stored with the error. The secure origin MUST NOT receive a
 redirect address. A user who denies consent MAY be returned to the client at
-once. An error the library raises for a request Boxel has already checked MAY
-redirect.
+once. Boxel's checks MUST refuse every authorization parameter Boxel doesn't
+accept, and every value the library would refuse. An error the library raises
+on the authorization endpoint MUST go to the error page, even for a request
+Boxel has already checked.
 
 ### 1.9. Renewal and revocation
 
@@ -249,6 +349,18 @@ An operator's revocation of a user's sessions, and the first revocation after
 a password change (ADR 005 §1.6), MUST also revoke the user's OAuth grants.
 The later revocation that covers Matrix OpenID tokens MUST NOT, since an
 OpenID token can't create a grant (§1.7).
+
+A grant is live while it passes the grant checks of §1.5: it hasn't ended or
+expired, and no revocation of the user's grants covers it. A user MUST be able
+to see their live grants whose code has been exchanged, and end any one of
+their live grants, from the secure origin's Connected apps page. The routes
+that list and end them MUST answer only a request whose `Origin` is the secure
+origin's, under the secure window's own session, as consent's routes do
+(§1.7). Ending one grant MUST NOT end another, including another grant of the
+same client. Ending a grant of the signed-in user's that is no longer live
+SHOULD be answered as done, so that a repeated request succeeds, and MUST
+change nothing. A grant ID that doesn't name a grant of the signed-in user's
+MUST be answered as unknown, and MUST change nothing.
 
 ## 2. Rationale
 
@@ -299,6 +411,27 @@ An outside app acts on content the user didn't write, so widening who can
 reach a realm stays with the user in Boxel itself, whether by its permissions
 or by its policy.
 
+Reading and changing workspaces costs the user nothing, and spending AI
+credits costs them money, so consent names spending on a line of its own and
+a stolen token that may change workspaces can't drain the balance. Only Boxel's
+own apps may ask for it, since an openly registered app is named on consent
+only by its domain. A command an OAuth app runs may spend through its tab,
+since the app could spend directly with the same grant, but a capture only
+reads.
+
+Running a command or capturing a card renders in a prerender tab, which runs
+code the caller may have written, so whatever the tab holds can reach the
+caller. With the user's sessions there, an OAuth token would buy a day-long
+session that administers every realm the user can reach and that
+disconnecting the app doesn't end. A tab token reaches no further than the
+OAuth token behind it: the same routes, scopes and permissions, ended by the
+same disconnect. What code in the tab can do until it expires, the caller
+could already do with the token. A render's search is served markup a live
+caller isn't, because that markup becomes stored HTML the embedding card's
+own declarations govern. A tab marks every request it sends as a render's,
+and an access token's caller sets their own headers, so neither is trusted
+to say so.
+
 A password change revokes the user's sessions twice. The second revocation,
 about an hour later, ends sessions a signed-out Matrix device could still mint
 with an OpenID token it obtained before. A grant needs a secure session, which
@@ -316,6 +449,35 @@ port, so any program on the user's machine that knows a client ID can start a
 flow. RFC 8252 §8.6 rules out skipping consent for such clients even when the
 user has approved them before.
 
+Pre-registration names Boxel's own apps plainly, but proves nothing about the
+program asking: anyone can send a pre-registered client's ID. The loopback
+redirect and PKCE keep the code on the computer that consented. What remains
+is an attacker who starts a flow as Boxel's app, so holds its verifier, sends
+the user the link, and talks them into allowing it and pasting back the
+loopback address their browser lands on, code included. Consent that names
+Boxel's own app makes that more convincing, not less. The confirmation code
+gives the user something concrete to check: a user who never started signing
+in has nothing that shows it. It is friction, not proof, since whoever starts
+the flow picks the code. The attacker exchanges the code from their own
+network, though, not the one whose browser finished the flow, so comparing
+the two is the one check that fails the attack itself. A browser and an app
+on one computer can still leave by different routes (IPv6 for one and IPv4
+for the other, a VPN that covers only the browser, a proxy). The app can also
+run on another machine than the browser, as in a development container, a
+cloud workspace, or over SSH with its callback port forwarded, and its
+exchange then always comes from another network. A user refused in either
+case can't fix it by retrying. So the comparison is logged, not enforced,
+until its outcomes show how often a real sign-in differs. The record is never
+sent to error reporting, though an error report carries the caller's address
+among its request's headers, on this route as on every other.
+
+A network's pseudonym lets the alerts on the provider's events count refusals
+and denied consents per network without the logs naming one. It is keyed
+because there are few enough IPv4 /24s to hash every one, so a plain hash
+would name the network to anyone who reads the logs. The key derives from the
+realm server's secret seed, so whoever holds the seed can still reverse a
+pseudonym by hashing every network; reading the logs is not enough.
+
 The library binds a flow to its browser only through its own cookie, which
 the secure origin's pages never send, so Boxel adds the ticket check itself.
 Without it, a user sent an attacker's consent link could approve a flow that
@@ -325,7 +487,8 @@ because the secure origin's pages post forms only to themselves (ADR 005
 The ticket travels in its URL, but it is spent on first presentation, so one
 that reaches a log is already dead. With open registration, error redirects
 would let anyone use Boxel's domain as a redirect to their own site (RFC 9700
-§4.11.2).
+§4.11.2). A redirect URI the client registered doesn't prevent it: anyone can
+register a client whose redirect URI is their own site.
 
 A refresh can fail on the way back: the client's request is used, but the
 response is lost, or the client refreshes twice at once. The grace window
@@ -342,6 +505,14 @@ is a long random value, so its hash is enough to find it, and a database
 reader can't use what it reads. The user code is short by design, so its entry
 is rate-limited and it expires in minutes. The envelope would protect nothing
 more.
+
+Registration needs no sign-in, so anyone can make the provider store a
+client. The rate limit bounds how fast clients arrive and the cleanup how long
+an unused one stays, but how many are kept then depends on the cleanup running
+and the limit staying as set. The cap bounds it without either. Refusing at
+the cap shuts out every new app until the cleanup frees room, which can take
+days, so the cap sits where only a stopped cleanup or a raised limit reaches
+it, and the provider warns before it does.
 
 ## 3. Considered options
 
@@ -371,6 +542,17 @@ more.
 - **Exchanging the OAuth token for a realm session.** A realm session is
   stateless and outlives the grant, so revoking one grant would mean revoking
   every session the user has.
+- **Handing the tab the OAuth access token.** It may outlive the work, it
+  identifies the caller's token, and code in the tab could present it at the
+  token and revocation endpoints.
+- **Running OAuth callers' commands on the automation run token (ADR 026).**
+  A run token is checked against an automation run's row, reaches one realm,
+  and puts every call in automation mode, which a command with no run,
+  declaration or caps would fail. Nothing ties it to an OAuth grant, so
+  disconnecting the app wouldn't end it.
+- **One tab token for every realm.** The host looks up a session by realm, and
+  a token for any realm would be sent to any URL the tab takes for a realm,
+  including realms on other servers.
 - **Only `/mcp` accepts OAuth tokens.** boxel-cli could not sign in with
   OAuth, since it calls realm and realm-server routes directly.
 - **One resource derived from the server's URL.** A second resource would need
@@ -393,9 +575,19 @@ more.
   revocation after a password change would end grants made in the hour after
   it, though nothing it covers can create one.
 - **Pre-registered clients only.** Outside MCP clients could not connect.
+- **Letting the library redirect its own errors once Boxel has checked the
+  client and its redirect URI.** With open registration that redirect URI is
+  anyone's, so a parameter only the library refuses, such as a request
+  object, would still send a browser from Boxel's domain to any site.
 - **Boxel's own apps registered by DCR or CIMD.** DCR shows them as
   unverified, which teaches users to click through the label. CIMD needs a
   client ID off Boxel's own hosts.
+- **No confirmation code for Boxel's own apps.** Consent would vouch for the
+  name of whatever program sent the client ID, with nothing for the user to
+  check it against.
+- **A code Boxel generates and the user types into the app.** The attacker in
+  the paste attack asks for that code along with the address, so it adds a
+  step for every user and stops no one the shown code doesn't.
 - **Private-use redirect schemes, such as `cursor://`.** Any app on the device
   can claim a scheme (RFC 8252 §8.1), so the redirect proves nothing about the
   client. A client that offers only such a scheme can't connect.
@@ -411,6 +603,26 @@ more.
   the connection, and the user would have to connect the app again.
 - **A grace window that keeps every token it issues.** A stolen refresh token
   and the real one would each keep a live chain, so reuse would never be seen.
+- **Deleting the oldest never-connected client to make room at the cap.**
+  Someone registering clients in a loop could delete a real app between its
+  registration and its user's consent.
+- **A cap below what the rate limit admits while the cleanup keeps a client.**
+  A day-long flood within the limit would fill it, and registration would stay
+  refused for everyone for up to the cleanup's retention.
+- **Spending AI credits under `boxel:write`.** Every app that may change
+  workspaces could also drain the user's balance, which costs money where a
+  write costs none.
+- **Spending AI credits through `/mcp`.** MCP clients bring their own model,
+  and `/mcp` takes openly registered clients, so any app that registers could
+  ask to spend.
+- **A spending cap on each grant.** A stolen token is already held to the
+  user's balance and to the calls one user may have in flight, and a cap needs
+  each charge to name its grant, a cap chosen at consent, and settlement
+  against a running total.
+- **A long-lived OAuth token, or a server session, for a client that can't
+  refresh, such as an AI SDK with a fixed `Authorization` header.** A longer
+  lifetime breaks §1.9, and a session is an exchange (§1.5). Such a client
+  calls through a local forwarder of the app, which refreshes.
 
 ## 4. Sources
 

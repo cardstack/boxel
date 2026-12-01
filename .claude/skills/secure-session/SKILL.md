@@ -20,14 +20,16 @@ A secure session is a realm-server JWT with `user`, `sessionRoom` and
 `secureSession`: the id of a `secure_sessions` row. It works anywhere the
 user's session does, and additionally:
 
-| Gate                                 | Requires                                                                                                            |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `POST /_key-write-tickets`           | `isSecureSession`: the claim, naming a row of the token's user, not expired                                         |
-| `GET /_secure-session`               | The same; answers 204, or 401 `signed-out`                                                                          |
-| `POST /_secure-session/login-token`  | The same, and `Origin` the secure origin's; answers a single-use Matrix login token for the user                    |
-| `POST /_secure-session/renewal`      | `Origin` the secure origin's, a `window` row that hasn't ended, and the row's current token, which may have expired |
-| `GET /_oauth-provider/consent/:uid`  | `Origin` the secure origin's, a session that verifies and isn't revoked, and a `window` row that hasn't ended       |
-| `POST /_oauth-provider/consent/:uid` | The same; records the flow's decision once and answers its ticket                                                   |
+| Gate                                           | Requires                                                                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `POST /_key-write-tickets`                     | `isSecureSession`: the claim, naming a row of the token's user, not expired                                         |
+| `GET /_secure-session`                         | The same; answers 204, or 401 `signed-out`                                                                          |
+| `POST /_secure-session/login-token`            | The same, and `Origin` the secure origin's; answers a single-use Matrix login token for the user                    |
+| `POST /_secure-session/renewal`                | `Origin` the secure origin's, a `window` row that hasn't ended, and the row's current token, which may have expired |
+| `GET /_oauth-provider/consent/:uid`            | `Origin` the secure origin's, a session that verifies and isn't revoked, and a `window` row that hasn't ended       |
+| `POST /_oauth-provider/consent/:uid`           | The same; records the flow's decision once and answers its ticket                                                   |
+| `GET /_oauth-provider/connections`             | The same; lists the user's live OAuth grants (Connected apps)                                                       |
+| `DELETE /_oauth-provider/connections/:grantId` | The same; ends one of the user's live grants (`user`), or answers 404 for any other ID                              |
 
 Minting also still requires the request's `Origin` to be the secure origin's
 or absent (the CLI). Only `createSecureSessionJWT` mints the claim (ADR 005
@@ -104,6 +106,17 @@ renewal finds the device gone.
 | Signing out of the app | `DELETE /_secure-sessions?client=window` | Every unended `window` row of the token's user                      |
 | Changing the password  | `POST /_secure-sessions/password-change` | Every unended row of the account, `cli` included, once it is set    |
 | Revoking all sessions  | —                                        | Every session of the user (`isSessionRevoked`)                      |
+
+Two of these also end the user's OAuth connections, the outside apps they
+let sign in to Boxel (ADR 021 §1.9). Revoking all sessions (the operator's
+`POST /_grafana-revoke-user-sessions`) ends every grant of the user with
+`sessions-revoked`. Changing the password does too, through its device sweep
+(below). Signing out, of a session or of the app, leaves them. One app's
+connection is ended through `DELETE /_oauth-provider/connections/:grantId`,
+which the secure origin's Connected apps page will call; the page isn't built
+yet, so for now an operator ends one by hand. An ended grant doesn't come back by
+itself; the app's next refresh fails and the user approves it again. The
+`oauth-provider` skill covers the grants.
 
 The app's sign-out (`MatrixService.logout()`) calls `DELETE
 /_secure-sessions?client=window` with the outgoing account's realm-server
@@ -369,6 +382,19 @@ server's password check.
    http://localhost:4200?", unless it is the realm server's own. A `return` on an
    origin that isn't listed is dropped, and the window just says it is
    signed in.
+   A page may also name the account it needs, `user` beside `return` (ADR 005
+   §1.7): the app does so for a link carrying `?signInAs=<Matrix user ID>`,
+   which `boxel browse` sends for a profile with no Matrix token. The window
+   then hands over only when its session is that account's. Signed in as
+   another, it offers that account's sign-in, filled in, with Cancel to keep
+   its own; a sign-in as yet another account hands nothing over and says so.
+   Cancel, on either, goes back to `return` with no token.
+   The app takes only a Matrix user ID too. Signed in as another account, it
+   doesn't boot it but sends the user on with the account named, once in a
+   short while (the same redirect guard a signed-out app uses), so coming back
+   without switching boots the stored account. Holding the named account's
+   session, it boots it, and keeps the account for the sign-in that follows
+   should that session turn out to be dead.
 3. The app redeems the token (from the fragment, or the query, where
    `boxel browse` puts it) with an `m.login.token` login,
    as the fragment's `deviceId` when it names one, before it loads any card, takes it out of the address, and boots as after any sign-in:

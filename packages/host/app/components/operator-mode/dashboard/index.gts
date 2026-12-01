@@ -1,6 +1,7 @@
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
+import { renderSettled } from '@ember/renderer';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
@@ -16,7 +17,7 @@ import { Collapsible } from '@cardstack/pretui/components/collapsible';
 import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
 import { Spinner } from '@cardstack/pretui/components/spinner';
 import { add, and, eq, gt, not, or } from '@cardstack/pretui/helpers';
-import { didCancel, dropTask } from 'ember-concurrency';
+import { didCancel, dropTask, task } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
@@ -26,7 +27,12 @@ import {
 } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
-import { logger, nowDate } from '@cardstack/runtime-common';
+import {
+  logger,
+  nowDate,
+  ri,
+  type RealmIdentifier,
+} from '@cardstack/runtime-common';
 
 import {
   isHostedRealm,
@@ -45,7 +51,7 @@ import Agents from './agents';
 import AgentsFlyout from './agents-flyout';
 import ArchivedWorkspace from './archived-workspace';
 import CatalogSection from './catalog-section';
-import GetStarted from './get-started';
+import GetStarted, { showsStepsOnLoad } from './get-started';
 import { greetingFor } from './greeting';
 import KeyboardCursor from './keyboard-cursor';
 import { realmListFlyout } from './realm-list-flyout';
@@ -72,6 +78,11 @@ interface Signature {
 }
 
 const log = logger('component:dashboard');
+
+// A workspace tile's or row's key in the keyboard cursor's walk.
+function workspaceWalkKey(realmIdentifier: string) {
+  return `workspace:${realmIdentifier}`;
+}
 
 const SCOPE_OPTIONS: { value: Scope; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -155,8 +166,26 @@ export default class Dashboard extends Component<Signature> {
       this.scope = option.value;
       // A different list starts collapsed.
       this.showAllWorkspaces = false;
+      this.hiddenRestore = undefined;
     }
   }
+
+  // A restored workspace the Hosted scope hid, which the Archived section
+  // names until the scope changes.
+  @tracked private hiddenRestore:
+    | { realmIdentifier: RealmIdentifier; name: string }
+    | undefined;
+
+  // Shown while Hosted still hides the workspace: info that arrives later
+  // and says it's published lists it instead.
+  private get restoredNotice() {
+    let restored = this.hiddenRestore;
+    return restored && !this.isHosted(restored.realmIdentifier)
+      ? restored
+      : undefined;
+  }
+
+  private restoredNoticeId = `${guidFor(this)}-restored-notice`;
 
   @tracked private isArchivedExpanded = false;
 
@@ -206,6 +235,109 @@ export default class Dashboard extends Component<Signature> {
     if (this.isArchivedExpanded) {
       this.loadArchivedRealms();
     }
+  }
+
+  private dashboardElement: HTMLElement | undefined;
+
+  private captureDashboard = modifier((element: HTMLElement) => {
+    this.dashboardElement = element;
+    return () => {
+      if (this.dashboardElement === element) {
+        this.dashboardElement = undefined;
+      }
+    };
+  });
+
+  // Restores an archived workspace for its row, answering with the error to
+  // show, if any. The dashboard runs it because a restore that succeeds
+  // removes the row, taking its focused Restore button with it.
+  @action private async restoreWorkspace(url: string) {
+    return await this.restoreTask.perform(url);
+  }
+
+  private restoreTask = task(
+    async (url: string): Promise<string | undefined> => {
+      // Read first: a restore takes the workspace off the archived list, and
+      // the realm's own info may fail to load.
+      let name = this.archivedRealms.find((realm) => realm.url === url)?.name;
+      try {
+        await this.realmServer.unarchiveRealm(url);
+      } catch (error: any) {
+        return error.message;
+      }
+      await this.focusRestoredWorkspace(url, name);
+      return undefined;
+    },
+  );
+
+  // Focus fell to the page when the restored workspace's row left. Unless the
+  // user has put it somewhere since, it goes to the restored workspace once
+  // that has loaded. When the Hosted scope hides the workspace, the Archived
+  // section says so, and focus goes to its Show all instead.
+  private async focusRestoredWorkspace(url: string, name: string | undefined) {
+    let realmIdentifier = ri(url);
+    try {
+      // Loads the realm as its workspace does: the Hosted filter and the
+      // recent tiles' order read its info, so the walk only places it after.
+      await this.realm.login(realmIdentifier);
+      await this.realm.ensureRealmMeta(realmIdentifier);
+    } catch {
+      // The workspace reports its own load failure.
+    }
+    let isHidden = this.scope === 'hosted' && !this.isHosted(realmIdentifier);
+    if (isHidden) {
+      this.hiddenRestore = {
+        realmIdentifier,
+        name: name ?? this.realm.info(realmIdentifier).name,
+      };
+    }
+    await renderSettled();
+    let active = document.activeElement;
+    // Focus the user has put somewhere stays. The cursor's container holds
+    // focus while its item is out of view.
+    if (
+      !this.dashboardElement ||
+      (active && active !== document.body && active !== this.dashboardElement)
+    ) {
+      return;
+    }
+    if (isHidden) {
+      this.dashboardElement
+        .querySelector<HTMLElement>('[data-restored-show-all]')
+        ?.focus();
+      return;
+    }
+    this.focusWorkspace(realmIdentifier);
+  }
+
+  @action private async showRestoredWorkspace() {
+    let restored = this.hiddenRestore;
+    if (!restored) {
+      return;
+    }
+    this.setScope('all');
+    // The re-render can hand focus to the cursor's item, so focus is taken
+    // from it without checking whether it is free.
+    await renderSettled();
+    this.focusWorkspace(restored.realmIdentifier);
+  }
+
+  // Focuses a workspace's tile or row and scrolls it into view, or the
+  // Archived toggle if the workspace isn't shown.
+  private focusWorkspace(realmIdentifier: RealmIdentifier) {
+    let container = this.dashboardElement;
+    if (!container) {
+      return;
+    }
+    let index = this.walkKeys.indexOf(workspaceWalkKey(realmIdentifier));
+    let target =
+      index >= 0
+        ? container.querySelector<HTMLElement>(`[data-nav-index="${index}"]`)
+        : container
+            .querySelector('[data-archived-section]')
+            ?.querySelector<HTMLElement>('button[aria-expanded]');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
   }
 
   @action private loadArchivedRealms() {
@@ -427,8 +559,8 @@ export default class Dashboard extends Component<Signature> {
     return [
       ...this.favoriteRealmIdentifiers.map((url) => `desk:${url}`),
       ...(this.isAddWorkspaceShown ? ['new-workspace'] : []),
-      ...this.recentRealmIdentifiers.map((url) => `workspace:${url}`),
-      ...this.visibleRowRealmIdentifiers.map((url) => `workspace:${url}`),
+      ...this.recentRealmIdentifiers.map(workspaceWalkKey),
+      ...this.visibleRowRealmIdentifiers.map(workspaceWalkKey),
       ...this.filteredCatalogRealmIdentifiers.map((url) => `catalog:${url}`),
     ];
   }
@@ -523,9 +655,22 @@ export default class Dashboard extends Component<Signature> {
     ),
   };
 
+  @tracked private isGetStartedLoaded = false;
+
+  @action private setGetStartedLoaded() {
+    this.isGetStartedLoaded = true;
+  }
+
+  // Get started's steps, when they show on load, show once their ticks can be
+  // read, which can be after the walk has rendered, and push it down.
+  private get isGetStartedSettling() {
+    return !this.isGetStartedLoaded && showsStepsOnLoad(this.matrixService);
+  }
+
   private cursor = new KeyboardCursor({
     keys: () => this.walkKeys,
     defaultIndex: () => this.defaultSelectedIndex,
+    isSettling: () => this.isGetStartedSettling,
   });
 
   <template>
@@ -535,6 +680,7 @@ export default class Dashboard extends Component<Signature> {
       aria-label='Dashboard'
       data-theme='dark'
       data-keyboard-cursor
+      {{this.captureDashboard}}
       {{on 'keydown' this.cursor.onKeydown}}
       {{on 'focusin' this.cursor.onFocusIn}}
       {{on 'pointerup' this.cursor.onPointerUp}}
@@ -575,7 +721,10 @@ export default class Dashboard extends Component<Signature> {
           </div>
 
           {{! Get started's steps open right below the header. }}
-          <GetStarted @showAgents={{this.showAgents}}>
+          <GetStarted
+            @showAgents={{this.showAgents}}
+            @onLoad={{this.setGetStartedLoaded}}
+          >
             <:head as |getStarted|>
               <header class='page-head'>
                 <div class='greeting-line'>
@@ -645,8 +794,13 @@ export default class Dashboard extends Component<Signature> {
                 @count={{this.favoritesCount}}
               >Workspaces you favorited, kept at the top.</SectionHead>
               {{#if this.favoritesCount}}
-                <div
+                {{! The role keeps the list semantics Safari drops from a list
+                    with no markers; the workspace lists below carry the role
+                    too. }}
+                <ul
                   class='desk-list'
+                  role='list'
+                  data-workspace-list
                   {{this.trackFavoriteCounts
                     this.favoriteRealmIdentifiers
                     this.realm.indexCountsRevision
@@ -654,15 +808,17 @@ export default class Dashboard extends Component<Signature> {
                   data-test-favorites-list
                 >
                   {{#each this.favoriteRealmIdentifiers as |realmIdentifier i|}}
-                    <Workspace
-                      @realmIdentifier={{realmIdentifier}}
-                      @variant='desk'
-                      @navIndex={{i}}
-                      @isSelected={{eq this.cursor.currentIndex i}}
-                      @selectionActive={{this.cursor.isRingShown}}
-                    />
+                    <li class='list-item'>
+                      <Workspace
+                        @realmIdentifier={{realmIdentifier}}
+                        @variant='desk'
+                        @navIndex={{i}}
+                        @isSelected={{eq this.cursor.currentIndex i}}
+                        @selectionActive={{this.cursor.isRingShown}}
+                      />
+                    </li>
                   {{/each}}
-                </div>
+                </ul>
               {{else}}
                 <p class='group-empty' data-test-favorites-empty>No matching
                   results</p>
@@ -701,40 +857,50 @@ export default class Dashboard extends Component<Signature> {
                   data-test-workspaces-empty
                 >{{this.userWorkspacesEmptyMessage}}</p>
               {{else}}
-                {{! One list: the rows carry straight on from the tiles. }}
+                {{! The rows carry straight on from the tiles. }}
                 <div class='your-workspaces' data-test-workspace-list>
-                  <div
+                  <ul
                     class='recent-list'
+                    role='list'
+                    data-workspace-list
                     {{this.measureColumns 'recent'}}
                     data-test-workspace-recent-list
                   >
-                    <AddWorkspace
-                      @navIndex={{this.addWorkspaceNavIndex}}
-                      @isSelected={{eq
-                        this.cursor.currentIndex
-                        this.addWorkspaceNavIndex
-                      }}
-                      @selectionActive={{this.cursor.isRingShown}}
-                    />
+                    {{! New Workspace shares the tiles' grid, so it is an
+                        item of their list. }}
+                    <li class='list-item'>
+                      <AddWorkspace
+                        @navIndex={{this.addWorkspaceNavIndex}}
+                        @isSelected={{eq
+                          this.cursor.currentIndex
+                          this.addWorkspaceNavIndex
+                        }}
+                        @selectionActive={{this.cursor.isRingShown}}
+                      />
+                    </li>
                     {{#each this.recentRealmIdentifiers as |realmIdentifier i|}}
                       {{#let (add this.recentNavBase i) as |navIndex|}}
-                        <Workspace
-                          @realmIdentifier={{realmIdentifier}}
-                          @variant='tile'
-                          @navIndex={{navIndex}}
-                          @isSelected={{eq this.cursor.currentIndex navIndex}}
-                          @selectionActive={{this.cursor.isRingShown}}
-                        />
+                        <li class='list-item'>
+                          <Workspace
+                            @realmIdentifier={{realmIdentifier}}
+                            @variant='tile'
+                            @navIndex={{navIndex}}
+                            @isSelected={{eq this.cursor.currentIndex navIndex}}
+                            @selectionActive={{this.cursor.isRingShown}}
+                          />
+                        </li>
                       {{/let}}
                     {{/each}}
-                  </div>
+                  </ul>
                   {{#if this.rowRealmIdentifiers.length}}
-                    <div
+                    <ul
                       id={{this.rowListId}}
                       class={{cn
                         'row-list'
                         is-clipped=(gt this.hiddenRowCount 0)
                       }}
+                      role='list'
+                      data-workspace-list
                       {{this.measureColumns 'rows'}}
                       data-test-workspace-rows
                     >
@@ -743,19 +909,21 @@ export default class Dashboard extends Component<Signature> {
                         as |realmIdentifier i|
                       }}
                         {{#let (add this.rowsNavBase i) as |navIndex|}}
-                          <Workspace
-                            @realmIdentifier={{realmIdentifier}}
-                            @variant='row'
-                            @navIndex={{navIndex}}
-                            @isSelected={{eq this.cursor.currentIndex navIndex}}
-                            @selectionActive={{this.cursor.isRingShown}}
-                          />
+                          <li class='list-item'>
+                            <Workspace
+                              @realmIdentifier={{realmIdentifier}}
+                              @variant='row'
+                              @navIndex={{navIndex}}
+                              @isSelected={{eq
+                                this.cursor.currentIndex
+                                navIndex
+                              }}
+                              @selectionActive={{this.cursor.isRingShown}}
+                            />
+                          </li>
                         {{/let}}
                       {{/each}}
-                      {{#if this.hiddenRowCount}}
-                        <div class='list-scrim' aria-hidden='true'></div>
-                      {{/if}}
-                    </div>
+                    </ul>
                     {{! One button for both, so focus stays on it as the
                         list grows and shrinks. }}
                     {{#if this.isRowListCollapsible}}
@@ -789,7 +957,7 @@ export default class Dashboard extends Component<Signature> {
               {{/if}}
             </div>
 
-            <div class='group' data-test-archived-section>
+            <div class='group' data-archived-section data-test-archived-section>
               <Collapsible
                 @open={{this.isArchivedExpanded}}
                 @onOpenChange={{this.setArchivedExpanded}}
@@ -812,6 +980,29 @@ export default class Dashboard extends Component<Signature> {
                 </:trigger>
                 <:default>
                   <div class='archived-content'>
+                    {{! Rendered empty up front: a live region inserted
+                        already filled is often not announced. }}
+                    <div role='status'>
+                      {{#if this.restoredNotice}}
+                        <p
+                          class='group-empty restored-notice'
+                          data-test-restored-notice
+                        >
+                          <span
+                            id={{this.restoredNoticeId}}
+                          >{{this.restoredNotice.name}}
+                            is restored. Hosted shows only published workspaces.</span>
+                          <Button
+                            @tone='primary'
+                            @appearance='link'
+                            aria-describedby={{this.restoredNoticeId}}
+                            data-restored-show-all
+                            {{on 'click' this.showRestoredWorkspace}}
+                            data-test-restored-show-all
+                          >Show all</Button>
+                        </p>
+                      {{/if}}
+                    </div>
                     {{#if this.loadArchivedRealmsTask.isRunning}}
                       <Spinner
                         @size={{20}}
@@ -819,11 +1010,16 @@ export default class Dashboard extends Component<Signature> {
                         data-test-archived-loading
                       />
                     {{else if this.archivedRealms.length}}
-                      <div class='row-list' data-test-archived-list>
+                      <ul class='row-list' role='list' data-test-archived-list>
                         {{#each this.archivedRealms as |archivedRealm|}}
-                          <ArchivedWorkspace @archivedRealm={{archivedRealm}} />
+                          <li class='list-item'>
+                            <ArchivedWorkspace
+                              @archivedRealm={{archivedRealm}}
+                              @onRestore={{this.restoreWorkspace}}
+                            />
+                          </li>
                         {{/each}}
-                      </div>
+                      </ul>
                     {{else if this.archivedLoadFailed}}
                       <p
                         class='group-empty'
@@ -959,7 +1155,7 @@ export default class Dashboard extends Component<Signature> {
           calc(-1 * var(--dashboard-gutter-start));
         background-color: color-mix(
           in oklch,
-          var(--boxel-800) 55%,
+          var(--host-dashboard-background) 55%,
           transparent
         );
         backdrop-filter: blur(1.125rem) saturate(140%);
@@ -981,6 +1177,11 @@ export default class Dashboard extends Component<Signature> {
               var(--boxel-sp-xl)
           )
         );
+        /* Positioned, so a workspace's options menu follows the page's
+           scroll: its button sits in an absolutely positioned wrapper, and
+           the dropdown then looks for the scroll container among positioned
+           ancestors only. */
+        position: relative;
         height: 100%;
         overflow: auto;
         /* Tiles scrolled into view by the keyboard land below the frosted band. */
@@ -1053,7 +1254,7 @@ export default class Dashboard extends Component<Signature> {
         /* Both knobs set, so a touch screen keeps this size too. */
         --pretui-seg-h: var(--dashboard-head-control-height);
         --pretui-seg-px: var(--boxel-sp-sm);
-        --inset: var(--boxel-800);
+        --inset: var(--host-dashboard-background);
         --border: var(--boxel-light-10);
         --border-strong: var(--boxel-light-25);
         --card: var(--boxel-dark);
@@ -1105,9 +1306,15 @@ export default class Dashboard extends Component<Signature> {
         padding-top: var(--boxel-sp-lg);
       }
       .group-empty {
+        /* A link button in the sentence matches its text. */
+        --pretui-size-m: var(--boxel-font-size-sm);
         margin: 0;
         color: var(--muted-foreground);
         font: 400 var(--boxel-font-sm);
+      }
+      .restored-notice {
+        margin-bottom: var(--boxel-sp-sm);
+        overflow-wrap: break-word;
       }
       /* As many desks per row as fit at their minimum width, spanning the
          section like the lists below them. */
@@ -1118,7 +1325,9 @@ export default class Dashboard extends Component<Signature> {
           minmax(min(var(--dashboard-desk-min-width), 100%), 1fr)
         );
         gap: var(--dashboard-desk-gap);
+        margin: 0;
         padding: var(--boxel-sp-xs) 0;
+        list-style: none;
       }
       .your-workspaces {
         display: flex;
@@ -1132,7 +1341,9 @@ export default class Dashboard extends Component<Signature> {
           minmax(min(var(--dashboard-tile-min-width), 100%), 1fr)
         );
         gap: var(--boxel-sp-lg) var(--boxel-sp);
+        margin: 0;
         padding: var(--boxel-sp-xs) 0;
+        list-style: none;
       }
       .row-list {
         display: grid;
@@ -1141,13 +1352,24 @@ export default class Dashboard extends Component<Signature> {
           minmax(min(var(--dashboard-row-min-width), 100%), 1fr)
         );
         gap: var(--boxel-sp-sm);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      /* A one-cell grid, so what it holds fills the list's grid cell. */
+      .list-item {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        min-width: 0;
       }
       /* A clipped list fades out over its last row, where the button to show
-         the rest sits. */
+         the rest sits. The list draws the scrim itself, since a list holds
+         only its items. */
       .row-list.is-clipped {
         position: relative;
       }
-      .list-scrim {
+      .row-list.is-clipped::after {
+        content: '';
         position: absolute;
         right: 0;
         bottom: 0;
@@ -1157,7 +1379,7 @@ export default class Dashboard extends Component<Signature> {
         background-image: linear-gradient(
           to bottom,
           transparent,
-          var(--boxel-800) 72%
+          var(--host-dashboard-background) 72%
         );
         pointer-events: none;
       }

@@ -14,12 +14,24 @@ import {
   type NewClientLimit,
 } from './new-client-limit.ts';
 import {
+  DEFAULT_DEVICE_CODE_LIMIT,
+  deviceCodeLimitFormat,
+  OAUTH_DEVICE_CODE_RATE_LIMIT_VAR,
+  parseDeviceCodeLimit,
+  type DeviceCodeLimit,
+} from './device.ts';
+import {
   DEFAULT_TOKEN_LIMIT,
   OAUTH_TOKEN_RATE_LIMIT_VAR,
   parseTokenLimit,
   tokenLimitFormat,
   type TokenLimit,
 } from './token-limit.ts';
+import {
+  DEFAULT_UNCONNECTED_CLIENT_CAP,
+  OAUTH_UNCONNECTED_CLIENT_CAP_VAR,
+  parseUnconnectedClientCap,
+} from './unconnected-client-cap.ts';
 
 // What the OAuth provider needs from its environment. The provider runs only
 // where `BOXEL_OAUTH_PROVIDER_ENABLED=true`; anywhere else nothing here is
@@ -93,6 +105,25 @@ export function readNewClientLimit(
   return limit;
 }
 
+// The cap on never-connected clients (see `unconnected-client-cap.ts`). Read
+// only when the provider is on. Unset, the default; a value that is not a
+// whole number of clients stops the server.
+export function readUnconnectedClientCap(
+  env: Record<string, string | undefined>,
+): number {
+  let spec = env[OAUTH_UNCONNECTED_CLIENT_CAP_VAR]?.trim();
+  if (!spec) {
+    return DEFAULT_UNCONNECTED_CLIENT_CAP;
+  }
+  let cap = parseUnconnectedClientCap(spec);
+  if (cap === undefined) {
+    throw new OAuthProviderConfigError(
+      `${OAUTH_UNCONNECTED_CLIENT_CAP_VAR} must be a whole number of clients, at least 1, not "${spec}"`,
+    );
+  }
+  return cap;
+}
+
 export function parseOAuthProviderConfig(value: unknown): OAuthProviderConfig {
   if (!isRecord(value)) {
     throw new OAuthProviderConfigError(
@@ -143,6 +174,25 @@ export function readAuthorizationLimit(
   if (!limit) {
     throw new OAuthProviderConfigError(
       `${OAUTH_AUTHORIZATION_RATE_LIMIT_VAR} must be ${callerLimitFormat(DEFAULT_AUTHORIZATION_LIMIT)}, not "${spec}"`,
+    );
+  }
+  return limit;
+}
+
+// The limit on entering a device sign-in's user code (see `device.ts`). Read
+// only when the provider is on. Unset, the default; a value that is not a
+// limit stops the server.
+export function readDeviceCodeLimit(
+  env: Record<string, string | undefined>,
+): DeviceCodeLimit {
+  let spec = env[OAUTH_DEVICE_CODE_RATE_LIMIT_VAR]?.trim();
+  if (!spec) {
+    return DEFAULT_DEVICE_CODE_LIMIT;
+  }
+  let limit = parseDeviceCodeLimit(spec);
+  if (!limit) {
+    throw new OAuthProviderConfigError(
+      `${OAUTH_DEVICE_CODE_RATE_LIMIT_VAR} must be ${deviceCodeLimitFormat()}, not "${spec}"`,
     );
   }
   return limit;
