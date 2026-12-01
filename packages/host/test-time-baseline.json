@@ -1,15 +1,6 @@
 {
   "main": [
     {
-      "run": 45371959925,
-      "at": "2026-11-24T10:08:53Z",
-      "minutes": 169.1,
-      "slowestShard": 13,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
       "run": 45393950483,
       "at": "2026-11-24T12:29:09Z",
       "minutes": 170.6,
@@ -359,54 +350,18 @@
       "shards": 16,
       "runsOn": true,
       "indexCache": false
+    },
+    {
+      "run": 46655557266,
+      "at": "2026-12-01T13:21:59Z",
+      "minutes": 199.7,
+      "slowestShard": 14,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
     }
   ],
   "pullRequest": [
-    {
-      "run": 45674092351,
-      "at": "2026-11-25T18:20:12Z",
-      "minutes": 179,
-      "slowestShard": 13.7,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
-      "run": 45676999035,
-      "at": "2026-11-25T18:37:09Z",
-      "minutes": 265.6,
-      "slowestShard": 21.9,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
-      "run": 45683810221,
-      "at": "2026-11-25T19:18:04Z",
-      "minutes": 250.5,
-      "slowestShard": 19.5,
-      "shards": 16,
-      "runsOn": false,
-      "indexCache": true
-    },
-    {
-      "run": 45691362718,
-      "at": "2026-11-25T20:04:17Z",
-      "minutes": 248.5,
-      "slowestShard": 20.6,
-      "shards": 16,
-      "runsOn": false,
-      "indexCache": false
-    },
-    {
-      "run": 45691424917,
-      "at": "2026-11-25T20:04:41Z",
-      "minutes": 255.5,
-      "slowestShard": 20.6,
-      "shards": 16,
-      "runsOn": false,
-      "indexCache": false
-    },
     {
       "run": 45691649453,
       "at": "2026-11-25T20:06:00Z",
@@ -3037,6 +2992,51 @@
       "shards": 16,
       "runsOn": false,
       "indexCache": false
+    },
+    {
+      "run": 46636578191,
+      "at": "2026-12-01T11:27:19Z",
+      "minutes": 277.3,
+      "slowestShard": 21.5,
+      "shards": 16,
+      "runsOn": false,
+      "indexCache": false
+    },
+    {
+      "run": 46638871084,
+      "at": "2026-12-01T11:41:29Z",
+      "minutes": 206.6,
+      "slowestShard": 17.2,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
+    },
+    {
+      "run": 46639336796,
+      "at": "2026-12-01T11:44:27Z",
+      "minutes": 280.6,
+      "slowestShard": 20.5,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": true
+    },
+    {
+      "run": 46642324734,
+      "at": "2026-12-01T12:03:05Z",
+      "minutes": 180.5,
+      "slowestShard": 14.5,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": true
+    },
+    {
+      "run": 46651072282,
+      "at": "2026-12-01T12:55:52Z",
+      "minutes": 276.7,
+      "slowestShard": 21.3,
+      "shards": 16,
+      "runsOn": false,
+      "indexCache": true
     }
   ]
 }
