@@ -20,9 +20,11 @@ import { annotationsFor, type DerivedAnnotation } from './annotations.ts';
 // One derived field as an expression reads it. Every member is always
 // there, so an expression never has to ask whether one is.
 export interface DerivedFieldState {
-  // The field is due a refresh, so its value may be behind.
+  // The field is due a refresh the realm will run by itself, so its value
+  // may be behind until it lands.
   pending: boolean;
-  // A field it reads, at some depth, is due and waits for a read.
+  // Its value is out of date until somebody reads it fresh: it is due and
+  // only a fresh read refreshes it, or a field it reads, at some depth, is.
   behind: boolean;
   // Its cadence, as an author writes it: 'immediate', a period such as
   // '5s', 'with-reader' or 'on-read'.
@@ -128,7 +130,7 @@ export function derivedGuideEntries(
   if (state.pending) {
     pills.push({ label: 'updating', tone: 'pending' });
   } else if (state.behind) {
-    // Not due itself: a field it reads is, and waits for a read.
+    // Due, or reading a field that is, and waiting for a fresh read.
     pills.push({ label: 'behind', tone: 'pending' });
   } else if (!state.overridden) {
     pills.push({ label: cadence(state.lag), tone: 'neutral' });

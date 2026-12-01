@@ -4466,19 +4466,14 @@ export default class StoreService extends Service implements StoreInterface {
   // broadcast a failed indexing pass sends, which names the URLs it was handed
   // and carries neither member, so nothing here can suppress the re-read that
   // finds whatever it swapped in.
-  // Whether a derived field of the card is due, as its last read or event
-  // said, and is one the realm refreshes by itself. A field that waits for a
-  // read, or for a field that reads it, stays due through any number of
-  // events, and a read of the card would find it due still.
+  // Whether a derived field of the card is due a refresh the realm runs by
+  // itself, as its last read or event said. `pending` says only that: a field
+  // that only a fresh read refreshes is reported `behind` instead, stays so
+  // through any number of events, and is no reason to read the card again.
   #derivedFieldDue(id: string): boolean {
-    return fieldsWith(id, 'derived').some((field) => {
-      let derived = annotationsFor(id, field).derived;
-      return (
-        derived?.pending === true &&
-        derived.lag !== 'on-read' &&
-        derived.lag !== 'with-reader'
-      );
-    });
+    return fieldsWith(id, 'derived').some(
+      (field) => annotationsFor(id, field).derived?.pending === true,
+    );
   }
 
   #indexStateAlreadyHeld(

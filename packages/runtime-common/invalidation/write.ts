@@ -1231,10 +1231,13 @@ export class DerivedFields {
   }
 
   // How many fields are watched, how many are due, how many last failed, and
-  // for each rule how long its longest-waiting field has been due.
+  // for each rule how long its longest-waiting field has been due. A field due
+  // that only a fresh read refreshes is counted as behind, not pending.
   async status(): Promise<DerivedFieldsStatus> {
+    let refresher = this.refresher;
+    let rules = refresher ? await this.#rules() : undefined;
     return (
-      (await this.refresher?.status()) ?? {
+      (await refresher?.status(rules)) ?? {
         watches: 0,
         pending: 0,
         errored: 0,

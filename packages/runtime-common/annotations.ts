@@ -32,10 +32,12 @@ export interface AnnotationActor {
 
 // The realm server fills this field from a query.
 export interface DerivedAnnotation {
-  // The field is due a refresh, so the value shown may be behind.
+  // The field is due a refresh the realm will run by itself, so the value
+  // shown may be behind until it lands.
   pending: boolean;
-  // A field this one reads, at some depth, is due and waits for a read, so
-  // the value shown is old though the field itself is not due.
+  // The value shown is out of date until somebody reads the card fresh: the
+  // field is due and only a fresh read refreshes it, or a field it reads, at
+  // some depth, is.
   behind?: true;
   // How the field refreshes, as an author writes it: 'immediate', a period
   // such as '1s', 'with-reader' or 'on-read'.

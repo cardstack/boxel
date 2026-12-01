@@ -14,14 +14,17 @@ import type { DerivedFieldRule } from '../invalidation/rules.ts';
 import type { FieldStatus } from '../invalidation/watches.ts';
 
 export interface DerivedFieldState {
-  // Whether the field is due a refresh, so the value read may be behind.
+  // Whether the field is due a refresh that the realm will run by itself, so
+  // the value read may be behind until that refresh lands. A field due that
+  // only a fresh read refreshes is not pending: it is `behind`.
   pending: boolean;
   // How the field refreshes, in the form an author writes: at once, at most
   // once a period, when a field that reads it is refreshed, or when a read
   // asks for it.
   lag: 'immediate' | `${number}ms` | `${number}s` | 'with-reader' | 'on-read';
-  // A field this one reads, at some depth, is due and waits for a read, so
-  // the value read is old though nothing has made the field itself due.
+  // The value read is out of date until somebody reads the card fresh: the
+  // field is due and nothing refreshes it but a fresh read, or a field it
+  // reads, at some depth, is.
   behind?: true;
   // Why the last refresh failed, when it did. The field keeps the value it
   // had.
@@ -51,6 +54,83 @@ export function lagOf(rule: DerivedFieldRule): DerivedFieldState['lag'] {
   }
 }
 
+// Which rules' due fields the realm refreshes without being asked, as the
+// refresher's drain picks them. A rule that refreshes at once or with a
+// period does. One that refreshes with its reader does when some rule that
+// reads it does, since a drain that runs a reader runs the downstream rules it
+// reads. One that waits for a read does not, and neither does a downstream
+// rule whose every reader waits for a read (or that nothing reads).
+//
+// `firstOnly` are the rules whose fields are filled once without being asked,
+// when their watch is first made and has never been computed: the rules that
+// wait for a read, and the downstream rules beneath them that are not
+// refreshed by themselves anyway.
+export interface SelfRefreshing {
+  always: Set<string>;
+  firstOnly: Set<string>;
+}
+
+export function selfRefreshing(
+  rules: Iterable<DerivedFieldRule>,
+): SelfRefreshing {
+  let all = [...rules];
+  let byId = new Map(all.map((rule) => [rule.id, rule]));
+  let always = new Set(
+    all
+      .filter((rule) => rule.lag.kind === 'zero' || rule.lag.kind === 'period')
+      .map((rule) => rule.id),
+  );
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (let reader of all) {
+      if (!always.has(reader.id)) {
+        continue;
+      }
+      for (let id of reader.reads) {
+        if (byId.get(id)?.lag.kind === 'downstream' && !always.has(id)) {
+          always.add(id);
+          grew = true;
+        }
+      }
+    }
+  }
+  let firstOnly = new Set(
+    all.filter((rule) => rule.lag.kind === 'read').map((rule) => rule.id),
+  );
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (let id of [...firstOnly]) {
+      for (let lower of byId.get(id)?.reads ?? []) {
+        if (
+          byId.get(lower)?.lag.kind === 'downstream' &&
+          !always.has(lower) &&
+          !firstOnly.has(lower)
+        ) {
+          firstOnly.add(lower);
+          grew = true;
+        }
+      }
+    }
+  }
+  return { always, firstOnly };
+}
+
+// Whether a due field of this rule is one the realm will refresh by itself.
+// A rule it does not know (one retired since) is taken to be, as before rules
+// told the two apart.
+export function refreshedByItself(
+  refreshing: SelfRefreshing,
+  ruleId: string,
+  computed: boolean,
+  known = true,
+): boolean {
+  return (
+    !known ||
+    refreshing.always.has(ruleId) ||
+    (!computed && refreshing.firstOnly.has(ruleId))
+  );
+}
+
 // The state of each field the card has a watch for, by field name. Undefined
 // when it has none under the rules as they are now.
 export function fieldStates(
@@ -60,7 +140,9 @@ export function fieldStates(
   if (kept.length === 0) {
     return undefined;
   }
-  let byId = new Map([...rules].map((rule) => [rule.id, rule]));
+  let all = [...rules];
+  let byId = new Map(all.map((rule) => [rule.id, rule]));
+  let refreshing = selfRefreshing(all);
   let states: DerivedFieldStates = {};
   for (let status of kept) {
     let rule = byId.get(status.ruleId);
@@ -68,10 +150,13 @@ export function fieldStates(
       continue;
     }
     let message = (status.lastError as { message?: unknown } | null)?.message;
+    let due = status.pendingSince !== null && !status.overridden;
+    let owed = due && refreshedByItself(refreshing, rule.id, status.computed);
+    let behind = !status.overridden && (status.behind || (due && !owed));
     states[status.field] = {
-      pending: status.pendingSince !== null && !status.overridden,
+      pending: owed,
       lag: lagOf(rule),
-      ...(status.behind && !status.overridden ? { behind: true as const } : {}),
+      ...(behind ? { behind: true as const } : {}),
       ...(status.lastError ? { error: String(message ?? 'failed') } : {}),
       ...(status.overridden ? { overridden: true as const } : {}),
       ...(status.computed ? {} : { neverComputed: true as const }),

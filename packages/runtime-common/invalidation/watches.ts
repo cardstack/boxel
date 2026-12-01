@@ -1137,46 +1137,73 @@ export async function currentGeneration(
   return Number(row?.generation ?? 0);
 }
 
+// How a rule's fields stand, as the realm reports it.
 export interface RuleStatus {
   watches: number;
+  // Fields due a refresh the realm will run by itself.
   pending: number;
   errored: number;
-  // Fields that are not due themselves and read, at some depth, one that is.
+  // Fields out of date until somebody reads them fresh: due, and refreshed
+  // only by a fresh read, or not due themselves and reading, at some depth,
+  // a field that is.
   behind: number;
-  // When the rule's longest-waiting field was marked, in milliseconds since
-  // the epoch. Null when none is due.
+  // When the rule's longest-waiting pending field was marked, in
+  // milliseconds since the epoch. Null when none is pending.
   oldestPending: number | null;
+}
+
+// The counts a rule's watch rows give, before they are told apart by whether
+// the realm refreshes the rule by itself.
+export interface WatchCounts {
+  watches: number;
+  // Fields due, whatever refreshes them.
+  pending: number;
+  // Of those, the ones never computed.
+  pendingUncomputed: number;
+  errored: number;
+  // Fields not due themselves that read, at some depth, one that is.
+  behind: number;
+  oldestPending: number | null;
+  oldestPendingUncomputed: number | null;
 }
 
 // How many watches each rule has, how many are due and how many last failed.
 export async function watchStatus(
   run: Run,
   realmURL: string,
-): Promise<Map<string, RuleStatus>> {
+): Promise<Map<string, WatchCounts>> {
   let rows = await run([
     `SELECT w.rule_id,
             COUNT(*)::int AS watches,
             COUNT(w.pending_since)::int AS pending,
+            (COUNT(*) FILTER (WHERE w.pending_since IS NOT NULL
+                                AND w.computed_generation IS NULL))::int
+              AS pending_uncomputed,
             COUNT(w.last_error)::int AS errored,
             (COUNT(*) FILTER (WHERE w.behind_since IS NOT NULL
                                 AND w.pending_since IS NULL))::int AS behind,
             (EXTRACT(EPOCH FROM MIN(w.pending_since)) * 1000)::float8
-              AS oldest_pending
+              AS oldest_pending,
+            (EXTRACT(EPOCH FROM MIN(w.pending_since)
+               FILTER (WHERE w.computed_generation IS NULL)) * 1000)::float8
+              AS oldest_pending_uncomputed
        FROM invalidation_watches w
       WHERE w.realm_url =`,
     param(realmURL),
     `GROUP BY w.rule_id`,
   ] as Expression);
+  let time = (value: unknown) => (value == null ? null : Number(value));
   return new Map(
     rows.map((row) => [
       row.rule_id as string,
       {
         watches: Number(row.watches),
         pending: Number(row.pending),
+        pendingUncomputed: Number(row.pending_uncomputed),
         errored: Number(row.errored),
         behind: Number(row.behind),
-        oldestPending:
-          row.oldest_pending == null ? null : Number(row.oldest_pending),
+        oldestPending: time(row.oldest_pending),
+        oldestPendingUncomputed: time(row.oldest_pending_uncomputed),
       },
     ]),
   );

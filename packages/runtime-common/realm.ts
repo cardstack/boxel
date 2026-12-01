@@ -21362,21 +21362,12 @@ export class Realm {
     requestContext: RequestContext,
   ): Promise<Response> {
     let fresh = await this.#derivedFieldsFreshRead(request, requestContext);
-    let behind = fresh?.behind === true;
     // With derived fields on, a card that has derived fields says how each stands
     // in its document's `meta.annotations`. See `derived-fields/field-state.ts`.
+    // A fresh read whose refresh did not finish in time says so in
+    // `card.freshRead`; a field it has not yet brought up to date still says
+    // it is behind, and the refresh's own event says when it no longer is.
     let states = await this.#derivedFieldStates(request, requestContext);
-    if (behind && states) {
-      // The read asked for current fields and their refresh did not finish
-      // in time. A field that waits for a read is not marked due by a
-      // change, so the document says here that it may be behind.
-      states = Object.fromEntries(
-        Object.entries(states).map(([field, state]) => [
-          field,
-          state.lag === 'on-read' ? { ...state, pending: true } : state,
-        ]),
-      );
-    }
     return states
       ? await readWithFieldStates(
           states,

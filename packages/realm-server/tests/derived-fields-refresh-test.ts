@@ -25,6 +25,7 @@ import {
   type ChangeFact,
 } from '@cardstack/runtime-common/invalidation/match';
 import { IndexQueryEngine } from '@cardstack/runtime-common/index-query-engine';
+import { parseSearchEntryQueryFromPayload } from '@cardstack/runtime-common/search-entry';
 import { setPauseHook } from '@cardstack/runtime-common/invalidation/jitter';
 import { param } from '@cardstack/runtime-common/expression';
 import {
@@ -574,7 +575,10 @@ async function read(
   response: Response;
   attributes: Record<string, any>;
   // The `derived` annotation of each field the document carries one for.
-  derived: Record<string, { pending: boolean; lag: string; error?: string }>;
+  derived: Record<
+    string,
+    { pending: boolean; lag: string; behind?: boolean; error?: string }
+  >;
 }> {
   let response = await bounded(
     stack.realm.handle(
@@ -2230,7 +2234,11 @@ module(basename(import.meta.filename), function () {
       try {
         let late = await read(stack, 'League/east', fresh);
         assert.strictEqual(late.attributes.lazy, was + step, 'what was there');
-        assert.true(late.derived.lazy.pending, 'and says it may be behind');
+        assert.deepEqual(
+          late.derived.lazy,
+          { pending: false, behind: true, lag: 'on-read' },
+          'and says it is behind',
+        );
       } finally {
         derivedFields.freshReadBudgetMs = 5000;
       }
@@ -2432,6 +2440,156 @@ module(basename(import.meta.filename), function () {
         (await named.json()).data.type,
         'derived-field-status',
       );
+    });
+
+    test('a field that waits for a read, made due by a write, is behind and not pending everywhere its state is told, until a fresh read; a field refreshed at once is pending until its refresh lands', async function (assert) {
+      let fresh = { 'x-boxel-fresh-read': 'true' };
+      let rules = [...(await rulesOf(stack)).values()];
+      let lazyId = rules.find((rule) => rule.field === 'lazy')!.id;
+      let standingsId = rules.find((rule) => rule.field === 'standings')!.id;
+      let freshen = async () => {
+        for (let league of ['east', 'west']) {
+          await bounded(
+            stack.realm.derivedFields.readFresh(
+              `${stack.realmURL}League/${league}.json`,
+            ),
+            `the fresh read of ${league}`,
+          );
+        }
+        await until('no period to be running', async () => {
+          await settle(stack);
+          return stack.realm.derivedFields.refresher!.timers === 0;
+        });
+      };
+      let ruleStatus = async (id: string) =>
+        (await (await statusOf(stack)).json()).data.attributes.rules[id];
+      let searchLeagues = async () => {
+        let page = await bounded(
+          stack.realm.searchEntries(
+            parseSearchEntryQueryFromPayload({
+              filter: {
+                'item.on': { module: `${stack.realmURL}cards`, name: 'League' },
+              },
+              fields: { entry: ['item'] },
+            }),
+          ),
+          'the search over leagues',
+        );
+        return Object.fromEntries(
+          [...page.data, ...(page.included ?? [])]
+            .filter((resource: any) => resource.type === 'card')
+            .map((card: any) => [
+              card.id.slice(stack.realmURL.length),
+              card.meta?.annotations?.fields?.lazy?.derived,
+            ]),
+        );
+      };
+      await freshen();
+      let home = (await read(stack, 'Team/b')).attributes.league as string;
+      let move = async (league: string) => {
+        await save(
+          stack,
+          'Team/b',
+          { attributes: { league } },
+          { type: 'Team' },
+        );
+        await settle(stack);
+      };
+      stack.events.length = 0;
+      try {
+        // Moving a team between leagues makes both leagues' sums due, and
+        // only a fresh read refreshes them.
+        await move(home === 'east' ? 'west' : 'east');
+        assert.true(
+          (await watch(stack, 'League/east', 'lazy')).pending,
+          'the write made the field due',
+        );
+        let stale = { pending: false, behind: true, lag: 'on-read' };
+        assert.deepEqual(
+          (await read(stack, 'League/east')).derived.lazy,
+          stale,
+          'a card read says it is behind, not pending',
+        );
+        assert.deepEqual(
+          await searchLeagues(),
+          { 'League/east': stale, 'League/west': stale },
+          'and so does a search page',
+        );
+        assert.deepEqual(
+          await ruleStatus(lazyId),
+          {
+            watches: 2,
+            pending: 0,
+            errored: 0,
+            behind: 2,
+            oldestPending: null,
+          },
+          'the status route counts both under behind',
+        );
+        let announced = reloads(stack)
+          .map(
+            (event) =>
+              event.derivedStates?.[`${stack.realmURL}League/east`] as
+                | Record<string, unknown>
+                | undefined,
+          )
+          .filter((states) => states?.lazy !== undefined)
+          .map((states) => states!.lazy);
+        assert.ok(announced.length > 0, 'an event announced the field');
+        assert.deepEqual(
+          announced,
+          announced.map(() => stale),
+          'as behind, never as pending',
+        );
+
+        // A fresh read refreshes it and clears both.
+        let asked = await read(stack, 'League/east', fresh);
+        assert.deepEqual(asked.derived.lazy, {
+          pending: false,
+          lag: 'on-read',
+        });
+        assert.deepEqual(
+          (await read(stack, 'League/east')).derived.lazy,
+          { pending: false, lag: 'on-read' },
+          'and a plain read after it',
+        );
+        assert.strictEqual(
+          (await ruleStatus(lazyId)).behind,
+          1,
+          'the league not read is still behind',
+        );
+        await right(assert, 'League/east', 'lazy');
+
+        // A field the realm refreshes at once is pending while it is due.
+        await stack.dbAdapter.execute(
+          `UPDATE invalidation_watches SET pending_since = now()
+            WHERE owner_url = $1 AND field = 'standings'`,
+          { bind: [`${stack.realmURL}League/east.json`] },
+        );
+        assert.deepEqual(
+          (await read(stack, 'League/east')).derived.standings,
+          { pending: true, lag: 'immediate' },
+          'a field refreshed at once is pending',
+        );
+        let owed = await ruleStatus(standingsId);
+        assert.strictEqual(owed.pending, 1, 'counted as pending');
+        assert.strictEqual(owed.behind, 0);
+        assert.strictEqual(typeof owed.oldestPending, 'number');
+        await bounded(
+          stack.realm.derivedFields.refresher!.due([standingsId]),
+          'the refresh',
+        );
+        await settle(stack);
+        assert.deepEqual(
+          (await read(stack, 'League/east')).derived.standings,
+          { pending: false, lag: 'immediate' },
+          'and not once its refresh has landed',
+        );
+        assert.strictEqual((await ruleStatus(standingsId)).pending, 0);
+      } finally {
+        await move(home);
+        await freshen();
+      }
     });
   });
 

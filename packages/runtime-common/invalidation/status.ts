@@ -2,6 +2,10 @@
 // for the whole realm. A card's own read says how its fields stand, in its
 // document's `meta.annotations`.
 
+import {
+  refreshedByItself,
+  selfRefreshing,
+} from '../derived-fields/field-state.ts';
 import type { DerivedFieldsStatus } from '../derived-fields/refresh.ts';
 import type { RefusedRule, DerivedFieldRule, UnresolvedType } from './rules.ts';
 import type { FieldStatus } from './watches.ts';
@@ -14,12 +18,15 @@ export interface CardFieldStatus {
   // False for a field nothing is kept for yet: the card has not been given
   // its watches, which happens when it is first indexed.
   watched: boolean;
-  // Whether the field is due a refresh. A field with nothing kept is.
+  // Whether the field is due a refresh the realm will run by itself. A field
+  // with nothing kept is.
   pending: boolean;
-  // Whether a field this one reads, at some depth, is due and waits for a
-  // read.
+  // Whether the field is out of date until somebody reads it fresh: it is
+  // due and only a fresh read refreshes it, or a field it reads, at some
+  // depth, is.
   behind: boolean;
-  // Milliseconds since the epoch, or null.
+  // When the field became due, whichever of the two it is, in milliseconds
+  // since the epoch, or null.
   pendingSince: number | null;
   lastRunAt: number | null;
   lastError: unknown;
@@ -33,19 +40,25 @@ export function cardFieldStatus(
   kept: FieldStatus[],
 ): CardFieldStatus[] {
   let byRule = new Map(kept.map((status) => [status.ruleId, status]));
+  let all = [...rules];
+  let refreshing = selfRefreshing(all);
   let fields: CardFieldStatus[] = [];
-  for (let rule of rules) {
+  for (let rule of all) {
     let status = byRule.get(rule.id);
     if (!status && !types.includes(rule.ownerType)) {
       continue;
     }
+    let due = status ? status.pendingSince !== null : true;
+    let owed =
+      due &&
+      (!status || refreshedByItself(refreshing, rule.id, status.computed));
     fields.push({
       field: rule.field,
       ruleId: rule.id,
       lag: rule.lag.kind,
       watched: status !== undefined,
-      pending: status ? status.pendingSince !== null : true,
-      behind: status?.behind ?? false,
+      pending: owed,
+      behind: (status?.behind ?? false) || (due && !owed),
       pendingSince: status?.pendingSince ?? null,
       lastRunAt: status?.lastRunAt ?? null,
       lastError: status?.lastError ?? null,

@@ -242,7 +242,11 @@ module(basename(import.meta.filename), function () {
       await post(stack, 'Entry/1', 110);
 
       let statement = await read(stack, 'Statement/jan');
-      assert.true(statement.derived.figures.pending, 'the statement is due');
+      assert.deepEqual(
+        [statement.derived.figures.pending, statement.derived.figures.behind],
+        [false, true],
+        'the statement is due, and only a fresh read refreshes it, so it is behind and not pending',
+      );
       let quarter = await read(stack, 'Quarter/q1');
       assert.deepEqual(
         [
@@ -272,8 +276,8 @@ module(basename(import.meta.filename), function () {
       let status = await await stack.realm.derivedFields.status();
       assert.deepEqual(
         [status.pending, status.behind],
-        [1, 2],
-        'the realm counts one field due and two behind',
+        [0, 3],
+        'the realm owes no refresh and counts the due statement and the two fields above it as behind',
       );
 
       stack.events.length = 0;

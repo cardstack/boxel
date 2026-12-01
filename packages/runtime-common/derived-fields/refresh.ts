@@ -53,6 +53,7 @@ import {
   type ChangeFact,
 } from '../invalidation/match.ts';
 import type { DerivedFieldRule } from '../invalidation/rules.ts';
+import { refreshedByItself, selfRefreshing } from './field-state.ts';
 import { TypeSizes } from '../invalidation/type-sizes.ts';
 import {
   candidates,
@@ -953,16 +954,49 @@ export class Refresher {
     });
   }
 
-  async status(): Promise<DerivedFieldsStatus> {
-    let rules = await watchStatus(this.#host.run, this.#host.realmURL);
+  // `pending` counts the fields the realm owes a refresh it will run by
+  // itself; a field due that only a fresh read refreshes is counted under
+  // `behind`. Without `rules` every due field is taken to be owed.
+  async status(rules?: Rules): Promise<DerivedFieldsStatus> {
+    let counts = await watchStatus(this.#host.run, this.#host.realmURL);
+    let refreshing = rules ? selfRefreshing(rules.values()) : undefined;
     let total = { watches: 0, pending: 0, errored: 0, behind: 0 };
-    for (let status of rules.values()) {
+    let byRule: Record<string, RuleStatus> = {};
+    for (let [id, count] of counts) {
+      let status: RuleStatus;
+      if (
+        !refreshing ||
+        !rules!.has(id) ||
+        refreshedByItself(refreshing, id, true)
+      ) {
+        status = {
+          watches: count.watches,
+          pending: count.pending,
+          errored: count.errored,
+          behind: count.behind,
+          oldestPending: count.oldestPending,
+        };
+      } else {
+        // Only a fresh read refreshes these, except a field never computed
+        // of a rule that is filled once without being asked.
+        let owed = refreshedByItself(refreshing, id, false)
+          ? count.pendingUncomputed
+          : 0;
+        status = {
+          watches: count.watches,
+          pending: owed,
+          errored: count.errored,
+          behind: count.behind + count.pending - owed,
+          oldestPending: owed > 0 ? count.oldestPendingUncomputed : null,
+        };
+      }
+      byRule[id] = status;
       total.watches += status.watches;
       total.pending += status.pending;
       total.errored += status.errored;
       total.behind += status.behind;
     }
-    return { ...total, rules: Object.fromEntries(rules) };
+    return { ...total, rules: byRule };
   }
 
   // -- owners ---------------------------------------------------------------
