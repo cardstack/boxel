@@ -18,14 +18,12 @@ import {
 } from './helpers/index.ts';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
 
-// A card read whose type's definition cannot be read just now — its module's
-// prerender timed out or the prerenderer was unavailable, as happens to every
-// first lookup after a realm server restarts — says nothing about the card.
-// It is answered as the retryable 503 a search gets (`definition-not-ready`,
-// with `Retry-After`), never as the 404 that says the card has not finished
-// indexing. A realm side-loading such a card as a cross-realm link passes the
-// 503 on rather than reporting its own card as not found. A link that is
-// genuinely missing, and a card that is genuinely unindexed, keep their 404s.
+// A card read whose type's definition cannot be read just now (its module's
+// prerender timed out, or the prerenderer was unavailable) says nothing about
+// the card. It is answered as the retryable `Definition not ready` 503 a search
+// gets, with `Retry-After`. A realm side-loading such a card as a cross-realm
+// link passes the 503 on. A card that is missing or not indexed yet keeps its
+// 404, and a link to one is not turned into a retryable 503.
 
 const providerRealmURL = 'http://127.0.0.1:5541/test/';
 const consumerRealmURL = 'http://127.0.0.1:5542/test/';
@@ -216,7 +214,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(served.body.data.attributes.cardTitle, 'Model 1');
   });
 
-  test('a card whose cross-realm link cannot be read just now answers 503, not 404', async function (assert) {
+  test('a card whose cross-realm link cannot be read just now answers 503, then serves once it can', async function (assert) {
     let { recover } = failModelLookups();
     let refused = await consumerRequest
       .get('/holds-model')
