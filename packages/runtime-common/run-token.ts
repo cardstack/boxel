@@ -41,6 +41,11 @@ export interface RunTokenClaim {
   // The most files the run may write, in every realm together: the
   // automation's `writes` cap.
   writesCap: number;
+  // Set on a token that finishes a commit decided for every realm together
+  // (ADR 026 §1.6): it admits only `/_run-commit`, for a realm of that
+  // commit whose batch hasn't landed, whether or not the run is still
+  // running, and expires on its own clock rather than the run's time limit.
+  applyOnly?: true;
 }
 
 // What a verified run token says, in the shape a realm-server route or a
@@ -56,6 +61,7 @@ export interface RunTokenContext {
   grantedRealms: string[];
   writeRealms: string[];
   writesCap: number;
+  applyOnly: boolean;
   iat: number;
   exp: number;
 }
@@ -137,8 +143,15 @@ export function runTokenContext(claims: {
   ) {
     return undefined;
   }
-  let { id, attempt, readRealms, grantedRealms, writeRealms, writesCap } =
-    run as Record<string, unknown>;
+  let {
+    id,
+    attempt,
+    readRealms,
+    grantedRealms,
+    writeRealms,
+    writesCap,
+    applyOnly,
+  } = run as Record<string, unknown>;
   grantedRealms ??= [];
   writeRealms ??= [];
   if (
@@ -169,6 +182,7 @@ export function runTokenContext(claims: {
     grantedRealms: grantedRealms as string[],
     writeRealms: writeRealms as string[],
     writesCap,
+    applyOnly: applyOnly === true,
     iat,
     exp,
   };

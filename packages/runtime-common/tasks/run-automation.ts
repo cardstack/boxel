@@ -67,6 +67,8 @@ import { renderTabMs } from '../run-indexing.ts';
 import {
   RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
+  decideRunCommit,
+  pendingDecidedRunCommits,
   runRealmCommitted,
   stagedRunOverlayRealms,
 } from '../run-overlay.ts';
@@ -88,6 +90,11 @@ export type MintRunToken = (args: {
   writeRealms?: string[];
   writesCap: number;
   timeLimitSeconds: number;
+  // Mints the token that finishes a commit decided for every realm together
+  // instead (`mintRunCommitApplyToken`): the attempt whose overlay holds the
+  // commit's files. Such a token admits only `/_run-commit`, and outlasts
+  // the run's time limit.
+  applyOnly?: { attempt: number };
 }) => string;
 
 // The realms a run's cards' modules load from, which its token lets it read.
@@ -843,14 +850,18 @@ async function addTabTime(
   }
 }
 
-// Commits what the run staged: each other realm the token lets it write and
-// it staged files for, in the order its card names them, then the
-// automation's own realm (ADR 026 §1.6). Each realm's batch lands whole or
-// not at all. A run that writes other realms first asks every one of those
-// realms whether it would commit (`/_run-commit-check`), and commits none
-// when one would refuse, so a refusal leaves no realm saved. A realm whose
-// batch then doesn't land stops every realm after it, and the run's log
-// says which realms committed.
+// Commits what the run staged. A run that writes only its own realm commits
+// that realm's batch, which lands whole or not at all.
+//
+// A run that writes other realms commits every realm together, all or
+// nothing (ADR 026 §1.6). It asks each realm it will commit in whether the
+// realm would commit the run's files (`/_run-commit-check`); one that would
+// refuse ends the run with nothing saved anywhere. Otherwise the commit is
+// decided for every realm in one transaction (`decideRunCommit`), and from
+// then on never undone: each realm writes its batch from the run's overlay,
+// in the card's order and then the automation's own realm, and a realm whose
+// batch doesn't land is written again, here and by later passes
+// (`finishDecidedRunCommits`), until every realm's batch has landed.
 async function commit(
   ctx: AutomationAttemptContext,
   tag: string,
@@ -867,62 +878,208 @@ async function commit(
   let others = writeRealms
     .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
     .filter((url) => staged.has(url));
-  let order = [...others, realmURL];
-  if (others.length > 0) {
-    for (let realm of order) {
-      let checked = await checkRealmCommit(
-        ctx,
-        realm,
-        token,
-        realm === realmURL,
-      );
-      if (!checked.ok) {
-        await logRunPlatformLine(ctx.dbAdapter, run.id, {
-          kind: 'commit',
-          level: 'error',
-          message: `Boxel saved nothing in any realm: ${realm} would refuse the run's writes`,
-          data: {
-            refusedBy: realm,
-            committedRealms: [],
-            notCommittedRealms: order,
-          },
-        });
-        return await finish(ctx, tag, run.id, attempt, checked.outcome);
-      }
-    }
+  if (others.length === 0) {
+    let answer = await commitRealm(ctx, ids, realmURL, token, true);
+    return answer.ok
+      ? await finish(ctx, tag, run.id, attempt, { state: 'complete' })
+      : await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
   }
+  let order = [...others, realmURL];
   for (let realm of order) {
-    let own = realm === realmURL;
-    let answer = await commitRealm(ctx, ids, realm, token, own);
-    if (answer.ok) {
-      continue;
-    }
-    if (others.length > 0) {
-      // Each realm's claim row says whether its batch landed, which a send
-      // that threw every time can't: a batch can land after its answer was
-      // lost.
-      let committed: string[] = [];
-      let notCommitted: string[] = [];
-      for (let each of order) {
-        ((await runRealmCommitted(ctx.dbAdapter, run.id, each))
-          ? committed
-          : notCommitted
-        ).push(each);
-      }
+    let checked = await checkRealmCommit(ctx, realm, token, realm === realmURL);
+    if (!checked.ok) {
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
         kind: 'commit',
         level: 'error',
-        message: `${
-          committed.length > 0
-            ? `The run saved its writes in ${committed.join(', ')}. `
-            : ''
-        }The commit in ${realm} didn't answer that it landed, so the run's writes in ${notCommitted.join(', ')} were not saved`,
-        data: { committedRealms: committed, notCommittedRealms: notCommitted },
+        message: `Boxel saved nothing in any realm: ${realm} would refuse the run's writes`,
+        data: {
+          refusedBy: realm,
+          committedRealms: [],
+          notCommittedRealms: order,
+        },
       });
+      return await finish(ctx, tag, run.id, attempt, checked.outcome);
     }
-    return await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
   }
-  return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+  if (
+    !(await decideRunCommit(ctx.dbAdapter, { runId: run.id, attempt }, order))
+  ) {
+    return await finishAfterCommit(ctx, tag, run.id, attempt, {
+      state: 'error',
+      reason: 'not-running',
+      message:
+        'The run stopped running before its commit was decided, so Boxel saved nothing',
+    });
+  }
+  await logRunPlatformLine(ctx.dbAdapter, run.id, {
+    kind: 'commit',
+    level: 'info',
+    message: `Boxel decided to save the run's writes in ${order.join(', ')}, and saves every one`,
+    data: { decidedRealms: order },
+  });
+  // The run's own token expires at its time limit; the commit, once
+  // decided, is written whatever the time.
+  let applyToken = ctx.mintRunToken!({
+    run,
+    realmURL,
+    readRealms: [],
+    grantedRealms: others,
+    writeRealms: others,
+    writesCap: 0,
+    timeLimitSeconds: 1,
+    applyOnly: { attempt },
+  });
+  let pending = await applyDecidedRealms(
+    ctx,
+    ids,
+    run.id,
+    order,
+    realmURL,
+    applyToken,
+  );
+  if (pending.length === 0) {
+    return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+  }
+  await logRunPlatformLine(ctx.dbAdapter, run.id, {
+    kind: 'commit',
+    level: 'warn',
+    message: `Boxel hasn't saved the run's writes in ${pending.join(', ')} yet, and keeps trying until every realm has them`,
+    data: { pendingRealms: pending },
+  });
+  return await finishAfterCommit(ctx, tag, run.id, attempt, {
+    state: 'error',
+    reason: COMMIT_PENDING_REASON,
+    message: `Boxel decided to save the run's writes in every realm, and hasn't saved them in ${pending.join(', ')} yet; Boxel keeps trying`,
+  });
+}
+
+// Why a run ended whose commit was decided and whose realms haven't all
+// landed yet. A later pass writes the rest, and the run becomes complete
+// once every realm has landed.
+export const COMMIT_PENDING_REASON = 'commit-pending';
+
+// Writes each realm of a decided commit that hasn't landed, in `order`,
+// each tried a few times, the automation's own realm only once every other
+// realm has landed. Answers the realms still to write.
+async function applyDecidedRealms(
+  ctx: {
+    dbAdapter: DBAdapter;
+    virtualNetwork: Pick<VirtualNetwork, 'fetch'>;
+  },
+  ids: AutomationRunIds | undefined,
+  runId: string,
+  order: string[],
+  ownRealmURL: string,
+  applyToken: string,
+): Promise<string[]> {
+  let pending: string[] = [];
+  for (let realm of order) {
+    if (await runRealmCommitted(ctx.dbAdapter, runId, realm)) {
+      continue;
+    }
+    // The automation's own realm lands last, so what the run keeps there
+    // (a cursor, a "synced at" card) never gets ahead of the other realms.
+    if (realm === ownRealmURL && pending.length > 0) {
+      pending.push(realm);
+      continue;
+    }
+    let landed = false;
+    for (let round = 0; round < MAX_APPLY_ROUNDS && !landed; round++) {
+      if (round > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, APPLY_RETRY_MS * round),
+        );
+      }
+      let answer = await commitRealm(
+        ctx,
+        ids,
+        realm,
+        applyToken,
+        realm === ownRealmURL,
+      );
+      landed =
+        answer.ok || (await runRealmCommitted(ctx.dbAdapter, runId, realm));
+    }
+    if (!landed) {
+      pending.push(realm);
+    }
+  }
+  return pending;
+}
+
+// How many rounds of tries an attempt gives each realm of a decided commit,
+// and the pause that grows between them. A realm still not landed after
+// them is left to a later pass.
+const MAX_APPLY_ROUNDS = 3;
+const APPLY_RETRY_MS = 1000;
+
+// Finishes decided commits whose realms haven't all landed: a run whose
+// attempt ran out of tries, or whose attempt stopped while it wrote. Each
+// realm still to write is written again with a commit token, and a run whose
+// realms have all landed becomes complete (`recordAutomationRunCommitted`).
+// Answers how many realms landed.
+export async function finishDecidedRunCommits(ctx: {
+  dbAdapter: DBAdapter;
+  virtualNetwork: Pick<VirtualNetwork, 'fetch' | 'toURLHref'>;
+  mintRunToken: MintRunToken;
+  log: Log;
+  // Seconds after its decision a commit of a run that hasn't ended is left
+  // to its own attempt.
+  graceSeconds: number;
+}): Promise<number> {
+  let landed = 0;
+  let commits = await pendingDecidedRunCommits(ctx.dbAdapter, {
+    olderThanSeconds: ctx.graceSeconds,
+    limit: 100,
+  });
+  for (let { runId, attempt, realmURLs } of commits) {
+    let run = await getAutomationRun(ctx.dbAdapter, runId);
+    if (!run) {
+      continue;
+    }
+    let realmURL = ensureTrailingSlash(ctx.virtualNetwork.toURLHref(run.realm));
+    // The automation's own realm last, as the attempt writes it.
+    let order = [
+      ...realmURLs.filter((realm) => realm !== realmURL),
+      ...realmURLs.filter((realm) => realm === realmURL),
+    ];
+    let applyToken = ctx.mintRunToken({
+      run,
+      realmURL,
+      readRealms: [],
+      grantedRealms: order.filter((realm) => realm !== realmURL),
+      writeRealms: order.filter((realm) => realm !== realmURL),
+      writesCap: 0,
+      timeLimitSeconds: 1,
+      applyOnly: { attempt },
+    });
+    let pending = await applyDecidedRealms(
+      ctx,
+      undefined,
+      runId,
+      order,
+      realmURL,
+      applyToken,
+    );
+    let saved = order.filter((realm) => !pending.includes(realm));
+    landed += saved.length;
+    if (saved.length > 0) {
+      await logRunPlatformLine(ctx.dbAdapter, runId, {
+        kind: 'commit',
+        level: pending.length > 0 ? 'warn' : 'info',
+        message:
+          pending.length > 0
+            ? `Boxel saved the run's writes in ${saved.join(', ')}, and keeps trying ${pending.join(', ')}`
+            : `Boxel finished saving the run's writes in ${saved.join(', ')}`,
+        data: { committedRealms: saved, pendingRealms: pending },
+      });
+    } else {
+      ctx.log.warn(
+        `run ${runId}'s decided commit still waits on ${pending.join(', ')}`,
+      );
+    }
+  }
+  return landed;
 }
 
 type RealmCommitAnswer =
@@ -985,8 +1142,10 @@ async function checkRealmCommit(
 // Sends one realm's commit, again while whether it landed is unknown or the
 // run's overlay changed under it, and answers whether it landed.
 async function commitRealm(
-  ctx: AutomationAttemptContext,
-  ids: AutomationRunIds,
+  ctx: { virtualNetwork: Pick<VirtualNetwork, 'fetch'> },
+  // The run's telemetry ids, for an attempt's commit; a later pass that
+  // finishes a decided commit emits no commit event.
+  ids: AutomationRunIds | undefined,
   realmURL: string,
   token: string,
   own: boolean,
@@ -1000,6 +1159,9 @@ async function commitRealm(
     details: { code?: string; status?: number } = {},
   ) => {
     let answeredAt = Date.now();
+    if (!ids) {
+      return;
+    }
     emitAutomationRunEvent({
       kind: 'commit',
       ...ids,

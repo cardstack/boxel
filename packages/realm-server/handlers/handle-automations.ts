@@ -1433,6 +1433,9 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
             ...(summary.committedRealms
               ? { committedRealms: summary.committedRealms }
               : {}),
+            ...(summary.pendingRealms
+              ? { pendingRealms: summary.pendingRealms }
+              : {}),
           },
           cost: summary.cost,
         },

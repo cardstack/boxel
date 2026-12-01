@@ -58,6 +58,7 @@ import {
 } from './automation-run-journal.ts';
 import type { AutomationVersionKey } from './automation-key-approval.ts';
 import type { DBAdapter } from './db.ts';
+import { hasPendingDecidedCommit } from './run-overlay.ts';
 import { isDirectWriter } from './db-queries/realm-permission-queries.ts';
 import {
   dbAdapterQuerier,
@@ -1589,6 +1590,11 @@ async function endRun(
 // `endRun`).
 async function discardOverlays(querier: Querier, runIds: string[]) {
   for (let runId of runIds) {
+    // A decided commit whose realms haven't all landed keeps the files the
+    // realms still write (`decideRunCommit`).
+    if (await hasPendingDecidedCommit(querier, runId)) {
+      continue;
+    }
     await querier([
       'DELETE FROM run_overlay_files WHERE run_id =',
       param(runId),

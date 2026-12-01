@@ -225,6 +225,9 @@ export const PLATFORM_FAILURE_REASONS = [
   'run-failed',
   'commit-failed',
   'commit-interrupted',
+  // A commit decided for every realm together that hasn't landed in every
+  // realm yet; it lands later, and the run becomes complete.
+  'commit-pending',
   'job-lost',
   'dry-run-mismatch',
 ] as const;

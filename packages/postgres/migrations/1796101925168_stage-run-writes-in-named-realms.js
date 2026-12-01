@@ -15,10 +15,14 @@
 // - `automation_run_realm_commits` holds one row for each realm whose batch a
 //   run's commit claimed: `started_at` when the realm claimed it, and
 //   `committed_at` once the batch landed. `realm_url` is the URL the realm is
-//   served at. The run's own `commit_started_at` is when the first realm
-//   claimed, and its `committed_at` when the automation's own realm, which
-//   commits last, landed. Deleting the run row deletes its rows. The table is
-//   server-only, and excluded from the SQLite schema dump.
+//   served at. A run that writes other realms decides its commit once, for
+//   every realm together, in one transaction: each realm's row then carries
+//   `decided_at` and the `attempt` whose overlay holds the realm's files, and
+//   `applying_at` while a request is writing the realm's batch, so two never
+//   write it at once. The run's own `commit_started_at` is when its commit was
+//   claimed or decided, and its `committed_at` when every realm's batch had
+//   landed. Deleting the run row deletes its rows. The table is server-only,
+//   and excluded from the SQLite schema dump.
 
 exports.up = (pgm) => {
   pgm.sql(`
@@ -43,6 +47,9 @@ exports.up = (pgm) => {
       realm_url text NOT NULL,
       started_at timestamptz NOT NULL DEFAULT now(),
       committed_at timestamptz,
+      attempt bigint,
+      decided_at timestamptz,
+      applying_at timestamptz,
       PRIMARY KEY (run_id, realm_url)
     )
   `);

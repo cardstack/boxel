@@ -13,12 +13,19 @@ import { finishAutomationRun } from '@cardstack/runtime-common';
 import {
   RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
+  decideRunCommit,
   stageRunOverlayFile,
 } from '@cardstack/runtime-common/run-overlay';
+import { finishDecidedRunCommits } from '@cardstack/runtime-common/tasks/run-automation';
+import {
+  buildMintRunToken,
+  mintRunCommitApplyToken,
+} from '../lib/run-token.ts';
 import {
   createAutomationRunToken,
   createJWT,
   createVirtualNetwork,
+  realmSecretSeed,
   setupPermissionedRealmsCached,
 } from './helpers/index.ts';
 import { nodeStreamToBuffer } from '../stream.ts';
@@ -442,6 +449,151 @@ module(basename(import.meta.filename), function (hooks) {
       403,
       'a realm the run only reads answers no check',
     );
+  });
+
+  // A token that finishes the run's decided commit, as the worker mints it.
+  function applyToken(run: { id: string } & Record<string, any>) {
+    return mintRunCommitApplyToken({
+      realmSecretSeed,
+      run: run as any,
+      realmURL: own.url,
+      attempt: 1,
+      writeRealms: [roster.url],
+      realmServerURL: own.realmServerURL,
+    });
+  }
+
+  test('a decided commit writes each realm, keeps a realm that can’t write yet, and lands once every realm has', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    await stage(own, token, 'reports/synced.txt', 'synced');
+    assert.true(
+      await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+        roster.url,
+        own.url,
+      ]),
+    );
+    assert.false(
+      await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+        roster.url,
+        own.url,
+      ]),
+      'a commit is decided once',
+    );
+    assert.strictEqual(
+      (await stage(own, token, 'late.txt', 'late')).status,
+      401,
+      'nothing stages once the commit is decided',
+    );
+
+    // A file in the way of the automation's own realm, which its batch
+    // refuses until the file goes.
+    await own.write('reports', 'in the way');
+    let rosterCommit = await commit(roster, token);
+    assert.strictEqual(
+      rosterCommit.status,
+      200,
+      JSON.stringify(rosterCommit.json),
+    );
+    let blocked = await commit(own, token);
+    assert.strictEqual(blocked.status, 409, JSON.stringify(blocked.json));
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(row?.committedAt, null, 'the run hasn’t landed');
+
+    // The attempt ends; the decided commit and its files stay.
+    assert.ok(
+      await finishAutomationRun(dbAdapter, run.id, 1, {
+        state: 'error',
+        reason: 'commit-pending',
+        message: 'waiting on the own realm',
+      }),
+    );
+    assert.deepEqual(await overlayRows(run.id), [
+      { granted_realm: '', path: 'reports/synced.txt' },
+      { granted_realm: roster.url, path: 'people.txt' },
+    ]);
+    assert.strictEqual(
+      (await commit(own, token)).status,
+      401,
+      'the run’s own token no longer admits a call',
+    );
+
+    await own.delete('reports');
+    let finished = await commit(own, applyToken(run));
+    assert.strictEqual(finished.status, 200, JSON.stringify(finished.json));
+    let done = await getAutomationRun(dbAdapter, run.id);
+    assert.ok(done?.committedAt, 'the run landed once every realm had');
+    assert.strictEqual(done?.state, 'complete', 'and became complete');
+    assert.deepEqual(await overlayRows(run.id), [], 'the overlay is gone');
+    assert.deepEqual(await read(own, session(own), 'reports/synced.txt'), {
+      status: 200,
+      text: 'synced',
+    });
+  });
+
+  test('a commit token reaches only the commit, and only a decided commit that hasn’t landed', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    let apply = applyToken(run);
+    assert.strictEqual(
+      (await commit(roster, apply)).status,
+      401,
+      'a commit nobody decided is refused',
+    );
+    await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+      roster.url,
+      own.url,
+    ]);
+    assert.strictEqual(
+      (await read(roster, apply, 'people.txt')).status,
+      401,
+      'a read is refused',
+    );
+    assert.strictEqual(
+      (await commit(calendar, apply)).status,
+      401,
+      'a realm outside the commit is refused',
+    );
+    assert.strictEqual((await commit(roster, apply)).status, 200);
+  });
+
+  test('a later pass finishes a decided commit the attempt left', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    await stage(own, token, 'synced.txt', 'synced');
+    await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+      roster.url,
+      own.url,
+    ]);
+    assert.ok(
+      await finishAutomationRun(dbAdapter, run.id, 1, {
+        state: 'error',
+        reason: 'commit-pending',
+      }),
+    );
+    let warnings: string[] = [];
+    let landed = await finishDecidedRunCommits({
+      dbAdapter,
+      virtualNetwork: createVirtualNetwork(),
+      mintRunToken: buildMintRunToken(realmSecretSeed),
+      log: {
+        info: () => {},
+        warn: (...args: any[]) => warnings.push(args.join(' ')),
+        error: (...args: any[]) => warnings.push(args.join(' ')),
+      },
+      graceSeconds: 0,
+    });
+    assert.strictEqual(landed, 2, warnings.join('\n'));
+    let done = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(done?.state, 'complete');
+    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
+      status: 200,
+      text: 'Ada\nGrace\n',
+    });
+    assert.deepEqual(await read(own, session(own), 'synced.txt'), {
+      status: 200,
+      text: 'synced',
+    });
   });
 
   test('a realm the token doesn’t let the run write commits nothing', async function (assert) {

@@ -150,23 +150,25 @@ that is:
   `automations` skill's _Admission_ lists them). `timed-out`, `call-failed` and
   `script-error` after the script started are the script's own; `run-failed`
   is the runner or the platform failing it. Read the run log (step 5).
-  A commit error (`commit-failed`, `earlier-commit-unfinished`, or a code a
-  realm's batch refused with) on an automation that writes other realms can
-  follow other realms' batches that landed. The run's last `commit` line
-  names them in `data.committedRealms` and `data.notCommittedRealms`, and each
-  realm's claim is a row in `automation_run_realm_commits`:
+  An automation that writes other realms commits every realm together. A
+  run that ended before deciding its commit (a realm would refuse: the log
+  line has `data.refusedBy`) wrote nothing anywhere. A run that ended as
+  `commit-pending` decided its commit and hasn't landed in every realm yet;
+  reconcile keeps writing the rest, and the run becomes complete once the
+  last realm lands. Each realm's part is a row in
+  `automation_run_realm_commits`:
 
   ```sql
-  SELECT realm_url, started_at, committed_at
+  SELECT realm_url, decided_at, committed_at, applying_at
     FROM automation_run_realm_commits WHERE run_id = '<run>'
-   ORDER BY started_at;
+   ORDER BY realm_url;
   ```
 
-  A row with `committed_at` set landed in that realm, so that realm is ahead
-  of the automation's own until the next run catches up. A row with
-  `committed_at` empty was claimed and didn't land, and may have written part
-  of its batch. The `automations` skill's _Writes in another realm_ covers the
-  order.
+  A row with `committed_at` empty is still to land. When it stays that way
+  across reconcile passes, the realm's log has the refusal, as
+  `run-token call ... held` (the identity is no longer a direct writer) or
+  the commit's refusal code; once the cause is fixed, the next pass lands it.
+  The `automations` skill's _Writes in another realm_ covers the commit.
 
 - **`canceled`**: `canceled_by` names the person; empty means an automatic
   pause or a remove, and `error_reason` names which.

@@ -30,7 +30,7 @@
 // The table is server-only and excluded from the SQLite schema dump.
 
 import type { DBAdapter } from './db.ts';
-import { param, query } from './expression.ts';
+import { param, query, type Querier } from './expression.ts';
 
 // The realm route a run commits its overlay at: a `POST` carrying the run's
 // token, with no body, to the automation's own realm or to another realm the
@@ -277,10 +277,14 @@ export async function runOverlayFiles(
 
 export type RunOverlayCommitClaim =
   // The realm's commit is claimed, and the overlay holds exactly the files
-  // read for it.
-  | { kind: 'claimed' }
+  // read for it. `decided` is set for a realm of a commit decided for every
+  // realm together (`decideRunCommit`), whose claim stays when its batch
+  // doesn't land.
+  | { kind: 'claimed'; decided: boolean }
   // The overlay changed since the files were read. Nothing is claimed.
   | { kind: 'overlay-changed' }
+  // Another request is writing this realm's batch of a decided commit.
+  | { kind: 'applying' }
   // Another realm's batch hasn't landed: one that claimed and didn't land,
   // which stops every later realm, or, for the automation's own realm, which
   // commits last, any other realm the attempt staged files for. Nothing is
@@ -330,6 +334,44 @@ export async function claimRunOverlayCommit(
       param(key.runId),
       'FOR UPDATE',
     ]);
+    // A realm of a commit decided for every realm together writes its batch
+    // whenever it is asked to, by the run's own attempt or by a later pass
+    // that finishes the commit, until the batch has landed. Only one request
+    // writes it at a time (`applying_at`), and the overlay can't change once
+    // the commit is decided, since staging refuses a run whose commit is
+    // claimed.
+    let [decided] = await txQuery([
+      'SELECT attempt, committed_at, applying_at FROM automation_run_realm_commits WHERE run_id =',
+      param(key.runId),
+      'AND realm_url =',
+      param(realmURL),
+      'AND decided_at IS NOT NULL',
+    ]);
+    if (decided) {
+      if (
+        !run ||
+        run.committed_at != null ||
+        decided.committed_at != null ||
+        !['running', 'error'].includes(String(run.state)) ||
+        Number(decided.attempt) !== key.attempt
+      ) {
+        return {
+          kind: 'refused',
+          committed: decided.committed_at != null,
+          claimedByThisAttempt: true,
+        } as const;
+      }
+      let [taken] = await txQuery([
+        'UPDATE automation_run_realm_commits SET applying_at = now() WHERE run_id =',
+        param(key.runId),
+        'AND realm_url =',
+        param(realmURL),
+        "AND (applying_at IS NULL OR applying_at < now() - interval '10 minutes') RETURNING run_id",
+      ]);
+      return taken
+        ? ({ kind: 'claimed', decided: true } as const)
+        : ({ kind: 'applying' } as const);
+    }
     if (
       !run ||
       run.state !== 'running' ||
@@ -418,7 +460,7 @@ export async function claimRunOverlayCommit(
       'UPDATE automation_runs SET commit_started_at = COALESCE(commit_started_at, now()) WHERE id =',
       param(key.runId),
     ]);
-    return { kind: 'claimed' } as const;
+    return { kind: 'claimed', decided: false } as const;
   });
 }
 
@@ -436,21 +478,137 @@ export async function stagedRunOverlayRealms(
   return rows.map((row) => String(row.granted_realm));
 }
 
-// Records that the batch of the realm served at `realmURL` landed. True when
-// this call recorded it.
+// Records that the batch of the realm served at `realmURL` landed. Answers
+// whether every realm the run's commit claimed has landed now.
 export async function recordRunRealmCommitted(
   dbAdapter: DBAdapter,
   runId: string,
   realmURL: string,
-): Promise<boolean> {
-  let rows = await query(dbAdapter, [
-    'UPDATE automation_run_realm_commits SET committed_at = now() WHERE run_id =',
+): Promise<{ allLanded: boolean }> {
+  await query(dbAdapter, [
+    'UPDATE automation_run_realm_commits SET committed_at = COALESCE(committed_at, now()), applying_at = NULL WHERE run_id =',
     param(runId),
     'AND realm_url =',
     param(realmURL),
-    'AND committed_at IS NULL RETURNING run_id',
   ]);
-  return rows.length > 0;
+  let [pending] = await query(dbAdapter, [
+    'SELECT 1 FROM automation_run_realm_commits WHERE run_id =',
+    param(runId),
+    'AND committed_at IS NULL LIMIT 1',
+  ]);
+  return { allLanded: !pending };
+}
+
+// Lets go of a decided realm's batch that a request was writing and that
+// didn't land, so the next request writes it again.
+export async function releaseRunRealmApplying(
+  dbAdapter: DBAdapter,
+  runId: string,
+  realmURL: string,
+): Promise<void> {
+  await query(dbAdapter, [
+    'UPDATE automation_run_realm_commits SET applying_at = NULL WHERE run_id =',
+    param(runId),
+    'AND realm_url =',
+    param(realmURL),
+    'AND committed_at IS NULL',
+  ]);
+}
+
+// Decides a run's commit for every realm in `realmURLs` together, in one
+// transaction (ADR 026 §1.6): only while the run is running under this
+// attempt and its commit was never claimed. From here on the commit is never
+// undone: each realm writes its batch from the overlay, which the decision
+// keeps, until every batch has landed, retried by the attempt and by later
+// passes (`pendingDecidedRunCommits`). True when this call decided it.
+export async function decideRunCommit(
+  dbAdapter: DBAdapter,
+  key: Pick<RunOverlayKey, 'runId' | 'attempt'>,
+  realmURLs: string[],
+): Promise<boolean> {
+  return await dbAdapter.withTransaction(async (txQuery) => {
+    let [run] = await txQuery([
+      'SELECT state, attempt, commit_started_at FROM automation_runs WHERE id =',
+      param(key.runId),
+      'FOR UPDATE',
+    ]);
+    if (
+      !run ||
+      run.state !== 'running' ||
+      Number(run.attempt) !== key.attempt ||
+      run.commit_started_at != null
+    ) {
+      return false;
+    }
+    for (let realmURL of realmURLs) {
+      await txQuery([
+        'INSERT INTO automation_run_realm_commits (run_id, realm_url, attempt, decided_at) VALUES (',
+        param(key.runId),
+        ',',
+        param(realmURL),
+        ',',
+        param(key.attempt),
+        ', now())',
+      ]);
+    }
+    await txQuery([
+      'UPDATE automation_runs SET commit_started_at = now() WHERE id =',
+      param(key.runId),
+    ]);
+    return true;
+  });
+}
+
+// A decided commit with a realm whose batch hasn't landed: the run, the
+// attempt whose overlay holds the files, and the realms still to write.
+export interface PendingRunCommit {
+  runId: string;
+  attempt: number;
+  realmURLs: string[];
+}
+
+// The decided commits whose realms haven't all landed, of runs that ended
+// or whose commit was decided more than `olderThanSeconds` ago, so a pass
+// finishing them doesn't race the attempt still writing them.
+export async function pendingDecidedRunCommits(
+  dbAdapter: DBAdapter,
+  { olderThanSeconds, limit }: { olderThanSeconds: number; limit: number },
+): Promise<PendingRunCommit[]> {
+  let rows = await query(dbAdapter, [
+    'SELECT c.run_id, c.attempt, c.realm_url FROM automation_run_realm_commits c JOIN automation_runs r ON r.id = c.run_id',
+    "WHERE c.decided_at IS NOT NULL AND c.committed_at IS NULL AND r.committed_at IS NULL AND r.state IN ('running', 'error')",
+    "AND (r.state = 'error' OR c.decided_at < now() - make_interval(secs =>",
+    param(olderThanSeconds),
+    '))',
+    'ORDER BY c.decided_at, c.run_id, c.realm_url LIMIT',
+    param(limit),
+  ]);
+  let byRun = new Map<string, PendingRunCommit>();
+  for (let row of rows) {
+    let runId = String(row.run_id);
+    let pending = byRun.get(runId) ?? {
+      runId,
+      attempt: Number(row.attempt),
+      realmURLs: [],
+    };
+    pending.realmURLs.push(String(row.realm_url));
+    byRun.set(runId, pending);
+  }
+  return [...byRun.values()];
+}
+
+// Whether the run has a decided commit whose realms haven't all landed, so
+// its overlay must be kept for the realms still to write.
+export async function hasPendingDecidedCommit(
+  querier: Querier,
+  runId: string,
+): Promise<boolean> {
+  let [row] = await querier([
+    'SELECT 1 FROM automation_run_realm_commits WHERE run_id =',
+    param(runId),
+    'AND decided_at IS NOT NULL AND committed_at IS NULL LIMIT 1',
+  ]);
+  return Boolean(row);
 }
 
 // Whether the batch of the realm served at `realmURL` landed for the run.
@@ -497,7 +655,7 @@ export async function releaseRunOverlayCommitClaim(
       param(key.runId),
       'AND realm_url =',
       param(realmURL),
-      'AND committed_at IS NULL',
+      'AND committed_at IS NULL AND decided_at IS NULL',
     ]);
     await txQuery([
       'UPDATE automation_runs SET commit_started_at = NULL WHERE id =',

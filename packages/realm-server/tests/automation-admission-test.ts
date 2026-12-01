@@ -788,7 +788,7 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
-  test('a run whose commit in another realm it writes doesn’t land saves nothing in its own realm, and its log names both', async function (assert) {
+  test('a run whose other realm can’t be reached saves nothing in any realm', async function (assert) {
     await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
       [OWNER]: ['read', 'write'],
     });
@@ -837,24 +837,25 @@ module(basename(import.meta.filename), function (hooks) {
       404,
       'the automation’s own realm saved nothing',
     );
+    let claims = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { realm_url: string }[];
+    assert.deepEqual(claims, [], 'no commit was decided');
     let runLog = await readRunLog(dbAdapter, run.id);
-    let summary = (runLog?.lines ?? []).find(
+    let refused = (runLog?.lines ?? []).find(
       (line) =>
         line.kind === 'commit' &&
-        Array.isArray(
-          (line.data as { notCommittedRealms?: unknown })?.notCommittedRealms,
-        ),
+        typeof (line.data as { refusedBy?: unknown })?.refusedBy === 'string',
     );
-    let data = summary?.data as
-      | { committedRealms?: string[]; notCommittedRealms?: string[] }
-      | undefined;
-    assert.deepEqual(
-      [data?.committedRealms, data?.notCommittedRealms],
-      [[], [ROSTER_URL, realmURL.href]],
+    assert.strictEqual(
+      (refused?.data as { refusedBy?: string })?.refusedBy,
+      ROSTER_URL,
+      'the log names the realm that couldn’t take the writes',
     );
   });
 
-  test('a run commits the realms it writes in the card’s order, and the first that doesn’t land stops the rest', async function (assert) {
+  test('a run checks the realms it writes in the card’s order, the automation’s own realm last, before any realm writes', async function (assert) {
     for (let url of [ZETA_URL, ALPHA_URL]) {
       await insertPermissions(dbAdapter, new URL(url), {
         [OWNER]: ['read', 'write'],
@@ -881,36 +882,24 @@ module(basename(import.meta.filename), function (hooks) {
     });
     assert.strictEqual(result.state, 'error');
     let runLog = await readRunLog(dbAdapter, run.id);
-    let summary = (runLog?.lines ?? []).find(
+    let refused = (runLog?.lines ?? []).find(
       (line) =>
         line.kind === 'commit' &&
-        Array.isArray(
-          (line.data as { notCommittedRealms?: unknown })?.notCommittedRealms,
-        ),
+        typeof (line.data as { refusedBy?: unknown })?.refusedBy === 'string',
     );
-    let data = summary?.data as
-      | {
-          committedRealms?: string[];
-          notCommittedRealms?: string[];
-          refusedBy?: string;
-        }
+    let data = refused?.data as
+      | { refusedBy?: string; notCommittedRealms?: string[] }
       | undefined;
-    assert.deepEqual(
-      [data?.committedRealms, data?.notCommittedRealms],
-      [[], [ZETA_URL, ALPHA_URL, realmURL.href]],
-      'the realms are named in the card’s order, not alphabetically',
+    assert.strictEqual(
+      data?.refusedBy,
+      ZETA_URL,
+      'the realms are checked in the card’s order, not alphabetically',
     );
-    let message = summary?.message ?? '';
-    assert.true(message.includes(ZETA_URL), message);
-    assert.false(
-      message.includes(`in ${ALPHA_URL}`),
-      `the run stopped at the first realm the card names: ${message}`,
-    );
-    let claims = (await dbAdapter.execute(
-      `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
-      { bind: [run.id] },
-    )) as { realm_url: string }[];
-    assert.deepEqual(claims, [], 'no realm after the failed one was asked');
+    assert.deepEqual(data?.notCommittedRealms, [
+      ZETA_URL,
+      ALPHA_URL,
+      realmURL.href,
+    ]);
   });
 
   test('a run whose own realm would refuse its writes saves nothing in any realm', async function (assert) {

@@ -438,7 +438,7 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-read-realms]')
       .includesText(
-        'Boxel saves each workspace’s changes together once the script finishes. When Boxel can’t save one workspace, the run’s log names the workspaces Boxel saved.',
+        'Boxel saves the changes in every workspace together once the script finishes. When Boxel can’t save every workspace, Boxel saves nothing.',
       );
     assert
       .dom('[data-test-automation-read-realm-access="read"]')
@@ -3388,29 +3388,30 @@ module('Acceptance | automation view', function (hooks) {
           );
       });
 
-      test('a run whose own workspace didn’t save after another workspace did lists the files each workspace saved', async function (assert) {
+      test('a run whose decided commit hasn’t reached every workspace yet says Boxel keeps saving', async function (assert) {
         let roster = 'http://test-realm/roster/';
-        let partial = milestones('partial', 'error', [
+        let pending = milestones('pending', 'error', [
           { name: 'Fetch open issues', ms: 3000 },
           { name: 'Group by label', ms: 4000 },
           { name: 'Write digest', ms: 1000 },
         ]);
         list([
-          run('partial', {
+          run('pending', {
             state: 'error',
             step: 'commit',
-            errorReason: 'commit-failed',
-            errorMessage: 'The commit was refused (409): the realm changed',
-            milestones: partial,
+            errorReason: 'commit-pending',
+            errorMessage:
+              'Boxel decided to save the run’s writes in every realm, and hasn’t saved them in every realm yet',
+            milestones: pending,
           }),
         ]);
         reports.set(
-          'partial',
+          'pending',
           report({
             state: 'error',
-            milestones: partial,
-            // The other workspace's commit landed; the automation's own
-            // workspace's didn't.
+            milestones: pending,
+            // The other workspace's part of the commit landed; the
+            // automation's own workspace's hasn't yet.
             timings: {
               createdAt: '2030-01-01T08:30:00.000Z',
               startedAt: '2030-01-01T08:30:05.000Z',
@@ -3424,28 +3425,22 @@ module('Acceptance | automation view', function (hooks) {
             writes: {
               count: 1,
               committedRealms: [{ realm: roster, paths: ['Student/ada.json'] }],
+              pendingRealms: [testRealmURL],
             },
           }),
         );
-        await openRun('partial', 'Failed');
+        await openRun('pending', 'Failed');
         await showTab('Writes');
         assert
           .dom('[data-test-automation-run-writes-sentence]')
-          .includesText(
-            `The run saved the files the script wrote to ${roster}.`,
-          )
-          .includesText('the automation’s own workspace included');
-        assert
-          .dom(`[data-test-automation-run-committed-realm="${roster}"]`)
-          .includesText(roster);
+          .hasText(
+            `Boxel saved the run’s changes in ${roster}, and keeps saving the run’s changes in the automation’s own workspace until every workspace has the changes.`,
+          );
         assert
           .dom(
             `[data-test-automation-run-committed-realm="${roster}"] [data-test-automation-run-saved="Student/ada.json"]`,
           )
           .exists();
-        assert
-          .dom('[data-test-automation-run-committed-realm="own"]')
-          .doesNotExist('the automation’s own workspace saved nothing');
       });
 
       test('a failed run names the milestone the run failed in', async function (assert) {

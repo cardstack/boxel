@@ -273,6 +273,10 @@ export interface AutomationRunReport {
   // committed, whether or not the automation's own realm committed after
   // them. Absent when there are none.
   committedRealms?: CommittedRealm[];
+  // The realms of a commit decided for every realm together whose batch
+  // hasn't landed yet, which Boxel keeps writing (ADR 026 §1.6). Absent when
+  // there are none.
+  pendingRealms?: string[];
 }
 
 export type AutomationRunReportRead =
@@ -347,6 +351,10 @@ export async function readAutomationRunReport(
   if (realms.length > 0) {
     report.committedRealms = realms;
   }
+  let pending = await pendingRealmsOf(dbAdapter, run);
+  if (pending.length > 0) {
+    report.pendingRealms = pending;
+  }
   return { ok: true, report };
 }
 
@@ -412,6 +420,7 @@ export interface AutomationRunSummary {
   stagedFilesKeptUntil?: string;
   committedPaths?: string[];
   committedRealms?: CommittedRealm[];
+  pendingRealms?: string[];
 }
 
 export type AutomationRunSummaryRead =
@@ -518,6 +527,10 @@ export async function readAutomationRunSummary(
   let realms = await committedRealmsOf(dbAdapter, run, commitLines, options);
   if (realms.length > 0) {
     summary.committedRealms = realms;
+  }
+  let pending = await pendingRealmsOf(dbAdapter, run);
+  if (pending.length > 0) {
+    summary.pendingRealms = pending;
   }
   return { ok: true, summary };
 }
@@ -702,6 +715,19 @@ function committedPathsOf(lines: CommitLine[]): string[] | undefined {
 // that its batch landed, whatever the run's log kept; the paths come from the
 // realm's commit line, and are empty when the log dropped that line at its
 // cap.
+// The realms of the run's decided commit whose batch hasn't landed.
+async function pendingRealmsOf(
+  dbAdapter: DBAdapter,
+  run: AutomationRun,
+): Promise<string[]> {
+  let rows = await query(dbAdapter, [
+    'SELECT realm_url FROM automation_run_realm_commits WHERE run_id =',
+    param(run.id),
+    'AND decided_at IS NOT NULL AND committed_at IS NULL ORDER BY realm_url',
+  ]);
+  return rows.map((row) => String(row.realm_url));
+}
+
 async function committedRealmsOf(
   dbAdapter: DBAdapter,
   run: AutomationRun,

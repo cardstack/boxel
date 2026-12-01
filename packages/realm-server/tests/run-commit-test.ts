@@ -405,7 +405,7 @@ module(basename(import.meta.filename), function (hooks) {
         realm.url,
         await runOverlayFiles(dbAdapter, key),
       ),
-      { kind: 'claimed' },
+      { kind: 'claimed', decided: false },
     );
     assert.strictEqual(
       await stage(token, 'c.txt', 'c'),
