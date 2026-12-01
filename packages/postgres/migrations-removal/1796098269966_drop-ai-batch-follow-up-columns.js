@@ -8,18 +8,18 @@
 //   their partial index `ai_batches_follow_up_held_idx`
 // - `follow_up_results_read_at`, whose values `results_read_at` carries
 //
-// The indexes are dropped CONCURRENTLY, outside a transaction, so the drop
-// doesn't block the batch path's or the settle job's writes.
+// `up()` runs in one transaction. Dropping a column only changes the catalog,
+// so the table's ACCESS EXCLUSIVE lock is held briefly.
 //
 // `down()` puts the columns and indexes back empty: the values they held are
-// gone.
+// gone. It builds the indexes CONCURRENTLY, outside a transaction, so the
+// build doesn't block the batch path's or the settle job's writes.
 
 exports.shorthands = undefined;
 
 exports.up = (pgm) => {
-  pgm.noTransaction();
-  pgm.sql(`DROP INDEX CONCURRENTLY IF EXISTS ai_batches_follow_up_due_idx`);
-  pgm.sql(`DROP INDEX CONCURRENTLY IF EXISTS ai_batches_follow_up_held_idx`);
+  pgm.sql(`DROP INDEX IF EXISTS ai_batches_follow_up_due_idx`);
+  pgm.sql(`DROP INDEX IF EXISTS ai_batches_follow_up_held_idx`);
   pgm.sql(`
     ALTER TABLE ai_batches
       DROP COLUMN IF EXISTS follow_up_run_id,
