@@ -107,7 +107,6 @@ import {
   assembledLinkResourceBudget,
 } from './search-bounds.ts';
 import {
-  DEFINITION_NOT_READY_CODE,
   DEFINITION_NOT_READY_TITLE,
   DEFINITION_RETRY_AFTER_SECONDS,
 } from './definition-not-ready.ts';
@@ -1844,20 +1843,23 @@ export class RealmIndexQueryEngine {
           this.#log.warn(
             `[loadLinks ${invocationId}] layer=${layerIndex} cross-realm fetch failed for ${url} status=${response.status}`,
           );
-          let definitionNotReady =
-            response.status === 503 &&
-            (await answersDefinitionNotReady(response.clone()));
           let error = await CardError.fromFetchResponse(url, response);
           // The linked card's realm could not read a definition it needed
           // just now. That is neither the link missing nor the linked card
-          // unindexed, so it stays the retryable 503 it was, with its
-          // `Retry-After`, for whoever asked for this card.
-          if (definitionNotReady) {
-            error.status = 503;
-            error.title = DEFINITION_NOT_READY_TITLE;
+          // unindexed, so it stays the retryable 503 it was for whoever asked
+          // for this card. The error keeps the 503's status and title but not
+          // its `meta`, so the wait comes from the linked realm's own
+          // `Retry-After`.
+          if (
+            error instanceof CardError &&
+            error.status === 503 &&
+            error.title === DEFINITION_NOT_READY_TITLE
+          ) {
+            let retryAfter = Number(response.headers.get('Retry-After'));
             error.meta = {
               ...error.meta,
-              retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS,
+              retryAfterSeconds:
+                retryAfter > 0 ? retryAfter : DEFINITION_RETRY_AFTER_SECONDS,
             };
           }
           throw error;
@@ -2921,24 +2923,4 @@ function fileResourceFromIndex(
     },
     links: { self: fileURL.href },
   };
-}
-
-// Whether a realm's error response is its retryable `definition-not-ready`
-// 503: a definition it needed to answer could not be read just now. A search
-// names the refusal by its `code`; a card read, by its title.
-async function answersDefinitionNotReady(response: Response): Promise<boolean> {
-  try {
-    let json = await response.json();
-    let errors = json?.errors;
-    return (
-      Array.isArray(errors) &&
-      errors.some(
-        (error: any) =>
-          error?.code === DEFINITION_NOT_READY_CODE ||
-          error?.title === DEFINITION_NOT_READY_TITLE,
-      )
-    );
-  } catch {
-    return false;
-  }
 }
