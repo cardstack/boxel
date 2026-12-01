@@ -1256,7 +1256,14 @@ where it stopped. The console shows one run.
   chat completions `realm.resolve` would send (`resolveChatBody`), keyed
   `"0"`, `"1"`, …; the deadline from the card's `batchDeadlineMinutes`; the
   milestone the script is in; and the run's journal, with one unanswered
-  `resolve` entry per request carrying its `customId`. The handler
+  `resolve` entry per request carrying its `customId`. A `system` text of
+  1,024 characters or more that the requests share is held once, as a
+  `journal.text` entry (its id in `args`, the text in `value`), and each
+  request's arguments name it as `{ "journalText": "<id>" }`; `RunJournal`
+  keys, replays and rebuilds late requests with the text back in place, and
+  the server sees ordinary entries. The requests go to the one model they
+  name; requests waiting together on more than one model go at the normal
+  price (ADR 030 §1.2). The handler
   (`handle-ai-batches.ts`) refuses it when `AI_BATCH_SUBMITS_ENABLED` is
   `false` on the realm server (`aiBatchSubmitsEnabled`; on otherwise), for a
   Preview, for an automation whose caps snapshot has `batchedAI` off, for a

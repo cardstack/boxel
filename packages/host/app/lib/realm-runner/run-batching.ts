@@ -1,5 +1,6 @@
 import {
   MAX_RUN_JOURNAL_CHARS,
+  runJournalChars,
   type RunBatchAnswers,
   type RunJournalEntry,
   type RunJournalRead,
@@ -82,10 +83,12 @@ export async function journalFromRead(
   let byId = new Map(
     batch?.requests.map((request) => [request.customId, request]),
   );
+  // Expands the requests' shared texts for a request sent again.
+  let readJournal = new RunJournal(read.entries);
   let answers = new Map<string, { value: string } | { error: string }>();
   let sendLate = async (entry: RunJournalEntry) => {
     let request = byId.get(entry.customId!);
-    let body = request?.body ?? bodyOf(entry);
+    let body = request?.body ?? bodyOf(entry, readJournal);
     if (!body) {
       throw new Error(
         request?.error ??
@@ -176,9 +179,14 @@ function lateBatchOutcome(batch: RunBatchAnswers | null): string {
 
 // The chat completion body of a journaled `realm.resolve` request, built
 // again from its arguments.
-function bodyOf(entry: RunJournalEntry): Record<string, unknown> | undefined {
+function bodyOf(
+  entry: RunJournalEntry,
+  journal: RunJournal,
+): Record<string, unknown> | undefined {
   try {
-    let [raw] = JSON.parse(entry.args) as unknown[];
+    let [raw] = JSON.parse(
+      journal.expand(entry.method, entry.args),
+    ) as unknown[];
     return resolveChatBody(resolveRequest(raw, { modelOptions: true }));
   } catch {
     return undefined;
@@ -259,9 +267,14 @@ export function runReplay(options: RunBatchingOptions): RunReplay {
         customId: String(index),
         body: resolveChatBody(request),
       }));
-      let size =
-        journal.size +
-        held.reduce((sum, call) => sum + call.argsJSON.length, 0);
+      let heldEntries = journal.entriesFor(
+        held.map((call, index) => ({
+          method: call.method,
+          argsJSON: call.argsJSON,
+          customId: String(index),
+        })),
+      );
+      let size = journal.size + runJournalChars(heldEntries);
       if (size > MAX_RUN_JOURNAL_CHARS) {
         batching = false;
         journal.stopRecording();
@@ -279,14 +292,7 @@ export function runReplay(options: RunBatchingOptions): RunReplay {
             deadlineSeconds: options.deadlineSeconds,
             ...(options.milestone() ? { milestone: options.milestone() } : {}),
             requests,
-            journal: [
-              ...journal.entries,
-              ...held.map((call, index) => ({
-                method: call.method,
-                args: call.argsJSON,
-                customId: String(index),
-              })),
-            ],
+            journal: [...journal.entries, ...heldEntries],
           },
           options.signal,
         ));

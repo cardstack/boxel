@@ -5633,6 +5633,29 @@ return errors;`);
     assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
   });
 
+  test('realm.resolve in a chat run refuses the options that choose a model, and sends nothing', async function (assert) {
+    answer = () => chat('{"title":"Chili","servings":4}');
+
+    for (let option of [
+      "model: 'anthropic/claude-haiku-5.5'",
+      "reasoning: { effort: 'high' }",
+      "system: 'Normalize recipes.'",
+      'schemaInPrompt: true',
+    ]) {
+      await assert.rejects(
+        run(`await realm.resolve({
+  ${option},
+  instruction: 'Normalize this recipe header.',
+  input: { name: 'beef chili' },
+  outputSchema: ${JSON.stringify(RECIPE_SCHEMA)},
+});`),
+        /only in an automation run/,
+        option,
+      );
+    }
+    assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
+  });
+
   test('realm.resolve may be called at most 3 times per run', async function (assert) {
     answer = () => chat('{"title":"Chili","servings":4}');
 

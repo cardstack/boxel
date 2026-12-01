@@ -63,11 +63,14 @@ const RESOLVE_SCHEMA_BYTES = 32 * 1024;
 // A schema written into the prompt is read by the model, not compiled into a
 // grammar, so it may be larger.
 const RESOLVE_PROMPT_SCHEMA_BYTES = 256 * 1024;
-// The largest answer a request with the default token limits may give; an
-// answer of more tokens may be up to `RESOLVE_OUTPUT_BYTES_PER_TOKEN` bytes a
-// token.
+// The largest answer a request within the default token limit may give, and
+// the largest a request past it may give. Both are byte counts, which hold
+// whatever the model's tokenizer: the second sits far above what a model
+// writes in the largest `maxTokens` a request takes, and well under the
+// realm server's own cap on a response, so it is reached only by an answer
+// that is mostly padding.
 export const RESOLVE_OUTPUT_BYTES = 128 * 1024;
-const RESOLVE_OUTPUT_BYTES_PER_TOKEN = 8;
+export const RESOLVE_MODEL_OUTPUT_BYTES = 16 * 1024 * 1024;
 const RESOLVE_DEFAULT_MAX_TOKENS = 2_048;
 const RESOLVE_MODEL_ID = /^[a-z0-9][\w.-]*\/[\w.:-]+$/i;
 const RESOLVE_MODEL_ID_CHARS = 200;
@@ -1172,7 +1175,7 @@ export function modelLimitError(
   let over = /max_tokens:?\s*([\d,]+)\s*>\s*([\d,]+)/i.exec(message);
   if (over) {
     return new Error(
-      `realm.resolve: maxTokens ${maxTokens} is more than ${model} writes in one answer (${tokens(over[2])} tokens). Lower maxTokens. ${costNothing}`,
+      `realm.resolve: ${model} writes at most ${tokens(over[2])} tokens in one answer, and the request asked for ${tokens(over[1])}. Lower maxTokens. ${costNothing}`,
     );
   }
   // OpenRouter: "This endpoint's maximum context length is 200000 tokens";
@@ -1251,12 +1254,10 @@ export function readResolveAnswer(
   if (strictSchema) {
     validateResolved(output, strictSchema as Schema);
   }
-  let outputBytes = Math.max(
-    RESOLVE_OUTPUT_BYTES,
-    typeof maxTokens === 'number'
-      ? maxTokens * RESOLVE_OUTPUT_BYTES_PER_TOKEN
-      : 0,
-  );
+  let outputBytes =
+    typeof maxTokens === 'number' && maxTokens > RESOLVE_LIMITS.maxTokens
+      ? RESOLVE_MODEL_OUTPUT_BYTES
+      : RESOLVE_OUTPUT_BYTES;
   if (jsonBytes(output) > outputBytes) {
     throw new Error(
       `realm.resolve got an answer larger than ${outputBytes} bytes`,

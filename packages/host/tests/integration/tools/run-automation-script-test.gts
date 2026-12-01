@@ -21,6 +21,7 @@ import type {
   RunBatchSubmit,
   SubmitRunBatch,
 } from '@cardstack/host/lib/realm-runner/run-batching';
+import { JOURNAL_TEXT_METHOD } from '@cardstack/host/lib/realm-runner/run-journal';
 import runRealmCode, {
   RealmCallFailure,
   RealmScriptError,
@@ -1535,7 +1536,8 @@ return 'done';`);
   const ANALYSE = {
     model: 'anthropic/claude-haiku-5.5',
     reasoning: { effort: 'high' },
-    system: 'You read ski tickets for a groomer.',
+    // Long enough that the run's journal holds it once for every request.
+    system: 'You read ski tickets for a groomer. '.repeat(40),
     instruction: 'Classify the ticket',
     outputSchema: {
       type: 'object',
@@ -1682,10 +1684,52 @@ return 'done';`);
     );
   });
 
-  test('a script outside an automation run cannot name a model', async function (assert) {
-    assert.throws(
-      () => resolveRequest({ ...ANALYSE, input: { ticket: 'one' } }),
-      /takes the option model only in an automation run/,
+  test("a batch's journal holds a system text its requests share once, and the next pass replays and resends them whole", async function (assert) {
+    let first = batchingPass(ANALYSE_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+    let texts = batch.journal.filter(
+      (entry) => entry.method === JOURNAL_TEXT_METHOD,
+    );
+    assert.strictEqual(texts.length, 1, 'the shared text is held once');
+    assert.strictEqual(JSON.parse(texts[0].value!), ANALYSE.system);
+    let held = batch.journal.filter((entry) => entry.method === 'resolve');
+    assert.strictEqual(held.length, 2);
+    for (let entry of held) {
+      assert.false(
+        entry.args.includes(ANALYSE.system),
+        'a request names the text rather than carrying it',
+      );
+    }
+
+    // The batch is late: the next pass sends its requests again at the
+    // normal price, rebuilt whole from the journal.
+    let resent: Record<string, unknown>[] = [];
+    let next = batchingPass(ANALYSE_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: { id: 'batch_1', late: true, state: 'expired', requests: [] },
+      }),
+      resolveChat: async (body) => {
+        resent.push(body);
+        return {
+          output: { label: `late-${ticketOf(body)}` },
+          model: ANALYSE.model,
+        };
+      },
+    });
+    let result = await next.done;
+    assert.deepEqual(
+      resent,
+      [analyseBodyFor('one'), analyseBodyFor('two')],
+      'each request is sent whole, its system text in place',
+    );
+    assert.deepEqual(JSON.parse(result.scriptResult), ['late-one', 'late-two']);
+    assert.deepEqual(
+      next.submitted,
+      [],
+      'the replay answers the journaled requests rather than holding them again',
     );
   });
 
