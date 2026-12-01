@@ -2,7 +2,7 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import type { AIBatchFollowUpRead } from '@cardstack/runtime-common';
+import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 
 import type {
   FlushableRunProgressSink,
@@ -17,6 +17,10 @@ import {
   resolveChatBody,
   resolveRequest,
 } from '@cardstack/host/lib/realm-runner/research';
+import type {
+  RunBatchSubmit,
+  SubmitRunBatch,
+} from '@cardstack/host/lib/realm-runner/run-batching';
 import runRealmCode, {
   RealmCallFailure,
   RealmScriptError,
@@ -39,9 +43,8 @@ import RunRealmCodeTool, {
   BatchNotReadableYet,
   clickRequiredCallsIn,
   runAutomationScript,
+  type AutomationRealmIO,
   type AutomationRunOptions,
-  type ResolveBatchSubmit,
-  type SubmitResolveBatch,
 } from '@cardstack/host/tools/run-realm-code';
 
 import {
@@ -947,29 +950,6 @@ return 'done';`);
     assert.strictEqual(last.line, undefined, 'a time limit names no line');
     assert.strictEqual(last.stack, undefined);
   });
-  // An automation run whose batch submits are answered by `submit`, which
-  // records each batch it is sent.
-  function runWithBatches(
-    code: string,
-    {
-      submit = async () => ({ id: 'batch_1' }),
-      ...overrides
-    }: Partial<AutomationRunOptions> & {
-      submit?: SubmitResolveBatch;
-    } = {},
-  ) {
-    let submitted: ResolveBatchSubmit[] = [];
-    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
-    let io = {
-      ...tool.automationRealmIO(testRealmURL),
-      resolveBatch: async (batch: ResolveBatchSubmit, signal: AbortSignal) => {
-        submitted.push(batch);
-        return await submit(batch, signal);
-      },
-    };
-    return { submitted, ...run(code, { io, ...overrides }) };
-  }
-
   const CLASSIFY = {
     instruction: 'Classify the ticket',
     outputSchema: {
@@ -980,372 +960,6 @@ return 'done';`);
     },
   };
 
-  test('realm.resolve.batch submits the requests as one batch, starts its milestone, and the script carries on to the end of the run', async function (assert) {
-    let { submitted, events, done } = runWithBatches(`
-      const batch = await realm.resolve.batch(
-        [
-          { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } },
-          { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'two' } },
-        ],
-        { by: new Date(Date.now() + 2 * 60 * 60 * 1000), milestone: 'classify tickets' },
-      );
-      realm.progress.task('saved the cursor');
-      return batch;
-    `);
-    let result = JSON.parse((await done).scriptResult);
-
-    assert.strictEqual(submitted.length, 1, 'one batch is submitted');
-    let [batch] = submitted;
-    assert.strictEqual(batch.model, RESOLVE_LLM);
-    assert.deepEqual(
-      batch.requests.map((request) => request.customId),
-      ['0', '1'],
-      'each request is keyed by its place in the list',
-    );
-    assert.deepEqual(
-      batch.requests[1].body,
-      resolveChatBody(
-        resolveRequest({ ...CLASSIFY, input: { ticket: 'two' } }),
-      ),
-      'each request is the chat completion realm.resolve would send',
-    );
-    let twoHours = 2 * 60 * 60;
-    let byTheScriptsDeadline =
-      batch.deadlineSeconds > twoHours - 30 &&
-      batch.deadlineSeconds <= twoHours;
-    assert.true(
-      byTheScriptsDeadline,
-      `the deadline is the script's \`by\` (${batch.deadlineSeconds}s)`,
-    );
-    assert.strictEqual(result.batchId, 'batch_1');
-    assert.strictEqual(result.requests, 2);
-    assert.strictEqual(result.milestone, 'classify tickets');
-    assert.false(Number.isNaN(Date.parse(result.deadline)));
-    assert.deepEqual(
-      events
-        .filter((event) => event.kind === 'milestone' || event.kind === 'task')
-        .map((event) => (event.kind === 'milestone' ? event.name : event.kind)),
-      ['classify tickets', 'task', 'task'],
-      'the batch starts its milestone, reports its submit, and the script may report tasks in it',
-    );
-  });
-
-  test("a batch with no `by` takes the card's batch deadline, and with no milestone is named batched AI", async function (assert) {
-    let { submitted, events, done } = runWithBatches(
-      `return await realm.resolve.batch([
-        { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } },
-      ]);`,
-      { batchDeadlineMinutes: 90 },
-    );
-    let result = JSON.parse((await done).scriptResult);
-
-    assert.strictEqual(submitted[0].deadlineSeconds, 90 * 60);
-    assert.strictEqual(result.milestone, 'batched AI');
-    assert.true(
-      events.some(
-        (event) => event.kind === 'milestone' && event.name === 'batched AI',
-      ),
-    );
-  });
-
-  test('a batch whose `by` is more than 24 hours away, or already past, is refused before anything is sent', async function (assert) {
-    let { submitted, done } = runWithBatches(`
-      const request = { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } };
-      const results = {};
-      for (const [name, by] of [
-        ['late', new Date(Date.now() + 25 * 60 * 60 * 1000)],
-        ['past', new Date(Date.now() - 60 * 1000)],
-        ['not a time', 'tomorrow'],
-      ]) {
-        try {
-          await realm.resolve.batch([request], { by });
-          results[name] = 'submitted';
-        } catch (error) {
-          results[name] = error.message;
-        }
-      }
-      return results;
-    `);
-    let results = JSON.parse((await done).scriptResult);
-
-    assert.true(/at most 24 hours/.test(results.late), results.late);
-    assert.true(/at most 24 hours/.test(results.past), results.past);
-    assert.true(/must be a time/.test(results['not a time']));
-    assert.strictEqual(submitted.length, 0, 'nothing was submitted');
-  });
-
-  test('a run submits at most one batch', async function (assert) {
-    let { submitted, done } = runWithBatches(`
-      const request = { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } };
-      await realm.resolve.batch([request]);
-      try {
-        await realm.resolve.batch([request]);
-        return 'submitted twice';
-      } catch (error) {
-        return error.message;
-      }
-    `);
-    let message = JSON.parse((await done).scriptResult);
-
-    assert.true(/at most one batch/.test(message), message);
-    assert.strictEqual(submitted.length, 1);
-  });
-
-  test("a batch the realm server refuses is the call's error in the script", async function (assert) {
-    let { done } = runWithBatches(
-      `return await realm.resolve.batch([
-        { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } },
-      ]);`,
-      {
-        submit: async () => {
-          throw new Error(
-            "realm.resolve.batch was refused: 403 - This automation hasn't turned on batched AI, so its runs can't submit batches",
-          );
-        },
-      },
-    );
-
-    await assert.rejects(done, /hasn't turned on batched AI/);
-  });
-
-  test('a run whose tab holds no run token to submit with refuses realm.resolve.batch', async function (assert) {
-    let { done } = run(
-      `return await realm.resolve.batch([
-        { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } },
-      ]);`,
-    );
-
-    await assert.rejects(done, /needs an automation run's token/);
-  });
-
-  // A Preview of an automation whose card turns on batched AI.
-  function previewWithBatches(
-    code: string,
-    overrides: Partial<AutomationRunOptions> = {},
-  ) {
-    return runWithBatches(code, {
-      automation: { ...CONTEXT, dryRun: true },
-      batchedAI: true,
-      ...overrides,
-    });
-  }
-
-  const PREVIEW_SCRIPT = `
-    const automation = realm.current.automation;
-    if (automation.trigger.kind === 'batch') {
-      const batch = automation.batch;
-      await realm.fs.writeText(
-        'out/labels.json',
-        JSON.stringify(batch.results.map((r) => r.output ? r.output.label : r.error)),
-      );
-      return {
-        followUp: true,
-        firstPass: await realm.fs.readText('out/first.txt'),
-        label: automation.trigger.label,
-        id: batch.id,
-        late: batch.late,
-        milestone: batch.milestone,
-        deadline: batch.deadline,
-        results: batch.results.map((r) => r.output ? r.output.label : 'failed: ' + r.error),
-      };
-    }
-    await realm.fs.writeText('out/first.txt', 'before the batch');
-    return await realm.resolve.batch(
-      [
-        { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } },
-        { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'broken' } },
-        { ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'three' } },
-      ],
-      { milestone: 'classify tickets' },
-    );
-  `;
-
-  test('a Preview submits no batch: it sends the requests at once, at the normal price, and runs the follow-up in the same Preview', async function (assert) {
-    let sent: unknown[] = [];
-    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
-    let { submitted, events, done } = previewWithBatches(PREVIEW_SCRIPT, {
-      io: {
-        ...tool.automationRealmIO(testRealmURL),
-        resolveBatch: async () => {
-          throw new Error('a Preview never submits a batch');
-        },
-        resolve: async (request) => {
-          sent.push(request.input);
-          let ticket = (request.input as { ticket: string }).ticket;
-          if (ticket === 'broken') {
-            throw new Error('the model refused');
-          }
-          return { output: { label: `label-${ticket}` }, model: 'test/model' };
-        },
-      },
-    });
-    let outcome = await done;
-    let result = JSON.parse(outcome.scriptResult);
-
-    assert.strictEqual(submitted.length, 0, 'no batch is submitted');
-    assert.deepEqual(
-      sent,
-      [{ ticket: 'one' }, { ticket: 'broken' }, { ticket: 'three' }],
-      'each request is sent as realm.resolve sends it',
-    );
-    assert.deepEqual(
-      {
-        followUp: result.followUp,
-        label: result.label,
-        id: result.id,
-        late: result.late,
-        milestone: result.milestone,
-      },
-      {
-        followUp: true,
-        label: 'batch',
-        id: null,
-        late: false,
-        milestone: 'classify tickets',
-      },
-      'the script runs again as the batch’s follow-up',
-    );
-    assert.strictEqual(
-      result.firstPass,
-      'before the batch',
-      'the follow-up pass reads what the first pass staged',
-    );
-    assert.false(Number.isNaN(Date.parse(result.deadline)));
-    assert.strictEqual(result.results[0], 'label-one');
-    assert.true(
-      /the model refused/.test(result.results[1]),
-      'a failed request keeps its error in its place',
-    );
-    assert.strictEqual(result.results[2], 'label-three');
-    assert.deepEqual(
-      outcome.written.map((url) => url.replace(testRealmURL, '')).sort(),
-      ['out/first.txt', 'out/labels.json'],
-      'the Preview shows what both passes staged',
-    );
-    assert.true(
-      events.some(
-        (event) =>
-          event.kind === 'milestone' && event.name === 'classify tickets',
-      ),
-      'the batch starts its milestone',
-    );
-  });
-
-  test('a Preview whose follow-up sends a batch of its own runs that batch’s follow-up too', async function (assert) {
-    let sent: unknown[] = [];
-    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
-    let { submitted, done } = previewWithBatches(
-      `
-      const automation = realm.current.automation;
-      const step = automation.trigger.kind === 'batch' ? automation.batch.milestone : 'start';
-      if (step === 'second batch') {
-        return { steps: [automation.batch.results[0].output.label] };
-      }
-      return await realm.resolve.batch(
-        [{ ...${JSON.stringify(CLASSIFY)}, input: { ticket: step } }],
-        { milestone: step === 'start' ? 'first batch' : 'second batch' },
-      );
-      `,
-      {
-        io: {
-          ...tool.automationRealmIO(testRealmURL),
-          resolveBatch: async () => {
-            throw new Error('a Preview never submits a batch');
-          },
-          resolve: async (request) => {
-            sent.push(request.input);
-            let ticket = (request.input as { ticket: string }).ticket;
-            return {
-              output: { label: `label-${ticket}` },
-              model: 'test/model',
-            };
-          },
-        },
-      },
-    );
-    let outcome = await done;
-
-    assert.strictEqual(submitted.length, 0, 'no batch is submitted');
-    assert.deepEqual(
-      sent,
-      [{ ticket: 'start' }, { ticket: 'first batch' }],
-      'each pass’s batch is sent at the normal price',
-    );
-    assert.deepEqual(
-      JSON.parse(outcome.scriptResult),
-      { steps: ['label-first batch'] },
-      'the last follow-up pass reads the answers the pass before it got',
-    );
-  });
-
-  test('a Preview of an automation that doesn’t turn on batched AI refuses realm.resolve.batch, as its runs’ batches are refused', async function (assert) {
-    let { submitted, done } = previewWithBatches(PREVIEW_SCRIPT, {
-      batchedAI: false,
-    });
-
-    await assert.rejects(done, /turn on batchedAI/);
-    assert.strictEqual(submitted.length, 0);
-  });
-
-  // A batch's follow-up run of a batch of two CLASSIFY requests, whose read
-  // of its batch answers `read` (with the batch's requests' bodies filled
-  // in), and whose requests sent at the normal price are answered by
-  // `resolveChat`.
-  function followUp(
-    code: string,
-    read: Partial<AIBatchFollowUpRead> & {
-      answers?: (unknown | { error: string })[];
-    },
-    resolveChat: (body: Record<string, unknown>) => Promise<{
-      output: Record<string, unknown>;
-      model: string;
-    }> = async () => {
-      throw new Error('nothing is sent at the normal price');
-    },
-  ) {
-    let bodies = ['one', 'two'].map((ticket) =>
-      resolveChatBody(resolveRequest({ ...CLASSIFY, input: { ticket } })),
-    );
-    let sent: Record<string, unknown>[] = [];
-    let { answers, ...rest } = read;
-    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
-    let { events, done } = run(code, {
-      automation: {
-        ...CONTEXT,
-        trigger: { label: 'batch', kind: 'batch' },
-        scheduledAt: '2026-11-13T12:30:00.000Z',
-      },
-      followUpBatchId: 'batch_1',
-      io: {
-        ...tool.automationRealmIO(testRealmURL),
-        readBatchFollowUp: async (batchId) => ({
-          id: batchId,
-          deadline: '2026-11-13T12:30:00.000Z',
-          milestone: 'classify tickets',
-          plan: ['classify tickets', 'save labels'],
-          late: false,
-          state: 'completed',
-          requests: bodies.map((body, index) => {
-            let answer = answers?.[index];
-            return answer &&
-              typeof answer === 'object' &&
-              'error' in (answer as object)
-              ? { body, error: (answer as { error: string }).error }
-              : answer === undefined
-                ? { body }
-                : { body, answer };
-          }),
-          ...rest,
-        }),
-        resolveChat: async (body) => {
-          sent.push(body);
-          return await resolveChat(body);
-        },
-      },
-    });
-    return { bodies, sent, events, done };
-  }
-
   function chatAnswer(content: string) {
     return {
       model: 'openai/gpt-4.1-mini-batch',
@@ -1353,19 +967,9 @@ return 'done';`);
     };
   }
 
-  const FOLLOW_UP_SCRIPT = `
-    realm.progress.task('read the answers');
-    realm.progress.milestone('save labels');
-    const { batch } = realm.current.automation;
-    return {
-      id: batch.id,
-      late: batch.late,
-      milestone: batch.milestone,
-      deadline: batch.deadline,
-      results: batch.results.map((r) => r.output ? r.output.label : 'failed: ' + r.error),
-      models: batch.results.map((r) => r.model ?? null),
-    };
-  `;
+  function bodyFor(ticket: string) {
+    return resolveChatBody(resolveRequest({ ...CLASSIFY, input: { ticket } }));
+  }
 
   // The run's plan, milestone and task events, in order.
   function milestoneEvents(events: RunProgressEvent[]) {
@@ -1380,175 +984,591 @@ return 'done';`);
     );
   }
 
-  test("a batch's follow-up gets the completed batch's results, each read as realm.resolve reads its answer, and carries on the batch's milestones", async function (assert) {
-    let { sent, events, done } = followUp(FOLLOW_UP_SCRIPT, {
-      answers: [
-        chatAnswer('{"label":"bug"}'),
-        chatAnswer('{"category":"bug"}'),
-      ],
-    });
-    let result = JSON.parse((await done).scriptResult);
+  // A script written for plain `realm.resolve`, which runs the same with
+  // batched AI on and off: it reads its cursor, logs, writes a file, asks
+  // for two labels together, then writes them.
+  const LABELS_SCRIPT = `
+    realm.progress.plan(['classify tickets', 'save labels']);
+    realm.progress.milestone('classify tickets');
+    const cursor = await realm.fs.readText('cursor.txt');
+    console.log('cursor ' + cursor.trim());
+    await realm.fs.writeText('out/started.txt', 'from ' + cursor.trim());
+    const answers = await Promise.all(
+      ['one', 'two'].map((ticket) =>
+        realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket } }),
+      ),
+    );
+    realm.progress.milestone('save labels');
+    const labels = answers.map((answer) => answer.output.label);
+    await realm.fs.writeText('out/labels.json', JSON.stringify(labels));
+    console.log('saved ' + labels.join(','));
+    return labels;
+  `;
 
-    assert.deepEqual(
-      {
-        id: result.id,
-        late: result.late,
-        milestone: result.milestone,
-        deadline: result.deadline,
+  // One pass of an automation run with batched AI on. `submit` answers the
+  // batch a pass ends with, `resolve` answers a request sent at the normal
+  // price, and `read` answers the run's journal for a later pass
+  // (`replayFrom`). Records what each was sent, and each file the pass
+  // wrote.
+  function batchingPass(
+    code: string,
+    {
+      submit = async () => ({ id: 'batch_1' }),
+      resolve,
+      resolveChat,
+      read,
+      ...overrides
+    }: Partial<AutomationRunOptions> & {
+      submit?: SubmitRunBatch;
+      resolve?: AutomationRealmIO['resolve'];
+      resolveChat?: AutomationRealmIO['resolveChat'];
+      read?: () => Promise<RunJournalRead>;
+    } = {},
+  ) {
+    let submitted: RunBatchSubmit[] = [];
+    let sentNow: unknown[] = [];
+    let writes: string[] = [];
+    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+    let base = tool.automationRealmIO(testRealmURL);
+    let io: AutomationRealmIO = {
+      ...base,
+      writeFile: async (url, content, expected) => {
+        writes.push(url.slice(testRealmURL.length));
+        return await base.writeFile(url, content, expected);
       },
-      {
-        id: 'batch_1',
-        late: false,
-        milestone: 'classify tickets',
-        deadline: '2026-11-13T12:30:00.000Z',
+      resolve: async (request, signal) => {
+        sentNow.push(request.input);
+        if (resolve) {
+          return await resolve(request, signal);
+        }
+        throw new Error('nothing is sent at the normal price');
       },
+      ...(resolveChat ? { resolveChat } : {}),
+      submitBatch: async (batch, signal) => {
+        submitted.push(batch);
+        return await submit(batch, signal);
+      },
+      ...(read ? { readRunJournal: async () => await read() } : {}),
+    };
+    return {
+      submitted,
+      sentNow,
+      writes,
+      ...run(code, {
+        io,
+        batching: true,
+        batchDeadlineMinutes: 90,
+        ...overrides,
+      }),
+    };
+  }
+
+  test('with batched AI on, a pass whose script waits only on realm.resolve sends every request it waits on as one batch, and ends', async function (assert) {
+    let { submitted, sentNow, writes, events, done } =
+      batchingPass(LABELS_SCRIPT);
+    let result = await done;
+
+    assert.strictEqual(
+      result.waitingOn,
+      'batch_1',
+      'the run waits on the batch',
     );
-    assert.strictEqual(result.results[0], 'bug');
-    assert.strictEqual(result.models[0], 'openai/gpt-4.1-mini-batch');
-    assert.true(
-      /does not match outputSchema/.test(result.results[1]),
-      `an answer that doesn't match the request's schema is that request's error: ${result.results[1]}`,
+    assert.strictEqual(
+      sentNow.length,
+      0,
+      'nothing is sent at the normal price',
     );
-    assert.strictEqual(sent.length, 0, 'nothing is sent at the normal price');
+    assert.strictEqual(submitted.length, 1, 'one batch is submitted');
+    let [batch] = submitted;
+    assert.strictEqual(batch.model, RESOLVE_LLM);
+    assert.strictEqual(batch.deadlineSeconds, 90 * 60, "the card's deadline");
+    assert.strictEqual(batch.milestone, 'classify tickets');
     assert.deepEqual(
-      milestoneEvents(events),
+      batch.requests,
       [
-        'plan: classify tickets, save labels',
-        'milestone: classify tickets',
-        'task: Batch completed: picked up the answers to its 2 AI requests; 1 failed',
-        'task: read the answers',
-        'milestone: save labels',
+        { customId: '0', body: bodyFor('one') },
+        { customId: '1', body: bodyFor('two') },
       ],
-      "the follow-up enters the batch's milestone, ends it as completed, and the script carries on",
+      'each request is the chat completion realm.resolve would send',
+    );
+    assert.deepEqual(
+      batch.journal.map(({ method, customId, value, error }) => ({
+        method,
+        customId,
+        answered: value !== undefined || error !== undefined,
+      })),
+      [
+        { method: 'fs.readText', customId: undefined, answered: true },
+        { method: 'fs.writeText', customId: undefined, answered: true },
+        { method: 'resolve', customId: '0', answered: false },
+        { method: 'resolve', customId: '1', answered: false },
+      ],
+      'the journal holds every call the pass made, and the requests the batch answers',
+    );
+    assert.deepEqual(writes, ['out/started.txt'], 'the script went no further');
+    assert.true(
+      milestoneEvents(events).some((line) =>
+        /^task: Sent 2 AI requests as one batch, answered by .*; the run waits for it$/.test(
+          line,
+        ),
+      ),
+      milestoneEvents(events).join('\n'),
     );
   });
 
-  test("a late batch's follow-up sends its requests at the normal price, and the script gets those answers marked late", async function (assert) {
-    let { bodies, sent, events, done } = followUp(
-      FOLLOW_UP_SCRIPT,
-      { late: true, state: 'in_progress' },
-      async (body) => {
-        let content = JSON.parse(
-          ((body.messages as { content: string }[])[1] as { content: string })
-            .content,
-        );
-        if (content.input.ticket === 'two') {
-          throw new Error('realm.resolve: the model refused');
-        }
-        return { output: { label: 'urgent' }, model: 'openai/gpt-4.1-mini' };
+  test("the next pass replays the run's journal and the batch's answers, and the script goes on from where it stopped", async function (assert) {
+    let first = batchingPass(LABELS_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+
+    let { submitted, sentNow, writes, events, done } = batchingPass(
+      LABELS_SCRIPT,
+      {
+        replayFrom: '2026-11-13T11:30:00.000Z',
+        read: async () => ({
+          entries: batch.journal,
+          batch: {
+            id: 'batch_1',
+            late: false,
+            state: 'completed',
+            requests: [
+              {
+                customId: '0',
+                body: bodyFor('one'),
+                answer: chatAnswer('{"label":"bug"}'),
+              },
+              {
+                customId: '1',
+                body: bodyFor('two'),
+                answer: chatAnswer('{"label":"idea"}'),
+              },
+            ],
+          },
+        }),
       },
     );
-    let result = JSON.parse((await done).scriptResult);
+    let result = await done;
 
-    assert.true(result.late, 'the answers are marked late');
-    assert.deepEqual(sent, bodies, 'each request is sent as it was batched');
-    assert.strictEqual(result.results[0], 'urgent');
-    assert.true(
-      /the model refused/.test(result.results[1]),
-      'a request that fails keeps its error in its place',
+    assert.strictEqual(result.waitingOn, undefined, 'the script finished');
+    assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'idea']);
+    assert.strictEqual(submitted.length, 0, 'no other batch is submitted');
+    assert.strictEqual(
+      sentNow.length,
+      0,
+      'nothing is sent at the normal price',
     );
-    assert.deepEqual(milestoneEvents(events).slice(0, 3), [
-      'plan: classify tickets, save labels',
-      'milestone: classify tickets',
-      "task: Deadline reached: sent the batch's 2 AI requests at the normal price; 1 failed",
+    assert.deepEqual(
+      writes,
+      ['out/labels.json'],
+      'the write the last pass made is answered from the journal, not made again',
+    );
+    let consoleLines = events.flatMap((event) =>
+      event.kind === 'console' ? [event.message] : [],
+    );
+    assert.deepEqual(
+      consoleLines,
+      ['saved bug,idea'],
+      'only what the script does past the journal reaches the run log',
+    );
+    assert.deepEqual(milestoneEvents(events), [
+      'task: Batched AI completed: picked up the answers to its 2 AI requests',
+      'milestone: save labels',
     ]);
   });
 
-  test("a failed batch's follow-up says the batch failed, and sends its requests at the normal price", async function (assert) {
-    let { sent, events, done } = followUp(
-      FOLLOW_UP_SCRIPT,
-      { late: true, state: 'failed' },
-      async () => ({ output: { label: 'idea' }, model: 'openai/gpt-4.1-mini' }),
-    );
-    let result = JSON.parse((await done).scriptResult);
+  test("a late batch's requests go at the normal price before the replay, and the script gets those answers", async function (assert) {
+    let first = batchingPass(LABELS_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+    let sentLate: Record<string, unknown>[] = [];
 
-    assert.true(result.late);
-    assert.deepEqual(result.results, ['idea', 'idea']);
-    assert.strictEqual(sent.length, 2);
+    let { events, done } = batchingPass(LABELS_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: true,
+          state: 'in_progress',
+          requests: [
+            { customId: '0', body: bodyFor('one') },
+            { customId: '1', body: bodyFor('two') },
+          ],
+        },
+      }),
+      resolveChat: async (body) => {
+        sentLate.push(body);
+        return { output: { label: 'urgent' }, model: 'openai/gpt-4.1-mini' };
+      },
+    });
+    let result = await done;
+
+    assert.deepEqual(JSON.parse(result.scriptResult), ['urgent', 'urgent']);
+    assert.deepEqual(
+      sentLate,
+      [bodyFor('one'), bodyFor('two')],
+      'each request is sent as it was batched',
+    );
     assert.true(
       milestoneEvents(events).includes(
-        "task: Batch failed: sent the batch's 2 AI requests at the normal price",
+        "task: Deadline reached: sent the batch's 2 AI requests at the normal price",
       ),
+      milestoneEvents(events).join('\n'),
     );
   });
 
-  test('a follow-up asks again for a completed batch it couldn’t read yet, and gets its results once it can', async function (assert) {
-    let tries = 0;
-    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
-    let body = resolveChatBody(
-      resolveRequest({ ...CLASSIFY, input: { ticket: 'one' } }),
-    );
-    let { done } = run(FOLLOW_UP_SCRIPT, {
-      automation: { ...CONTEXT, trigger: { label: 'batch', kind: 'batch' } },
-      followUpBatchId: 'batch_1',
-      secondsCap: 30,
-      io: {
-        ...tool.automationRealmIO(testRealmURL),
-        readBatchFollowUp: async (batchId) => {
-          tries++;
-          if (tries < 2) {
-            throw new BatchNotReadableYet('not yet');
-          }
-          return {
-            id: batchId,
-            deadline: '2026-11-13T12:30:00.000Z',
-            milestone: 'classify tickets',
-            plan: [],
+  test('a batch answer that fails is that request’s realm.resolve error in the next pass', async function (assert) {
+    let first = batchingPass(LABELS_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+
+    let { done } = batchingPass(
+      `
+      try {
+        return await (async () => { ${LABELS_SCRIPT} })();
+      } catch (error) {
+        return 'failed: ' + error.message;
+      }
+      `,
+      {
+        replayFrom: '2026-11-13T11:30:00.000Z',
+        read: async () => ({
+          entries: batch.journal,
+          batch: {
+            id: 'batch_1',
             late: false,
             state: 'completed',
-            requests: [{ body, answer: chatAnswer('{"label":"bug"}') }],
-          };
-        },
+            requests: [
+              {
+                customId: '0',
+                body: bodyFor('one'),
+                answer: chatAnswer('{"label":"bug"}'),
+              },
+              {
+                customId: '1',
+                body: bodyFor('two'),
+                answer: chatAnswer('{"category":"bug"}'),
+              },
+            ],
+          },
+        }),
       },
-    });
+    );
     let result = JSON.parse((await done).scriptResult);
 
-    assert.strictEqual(tries, 2);
-    assert.false(result.late);
-    assert.deepEqual(result.results, ['bug']);
+    assert.true(
+      /does not match outputSchema/.test(result),
+      `an answer that doesn't match the request's schema is that request's error: ${result}`,
+    );
   });
 
-  test('a follow-up that can’t read its completed batch within its share of the time limit fails with that, for the worker to hold it', async function (assert) {
+  test('a script that takes another path on replay fails the run, and commits nothing', async function (assert) {
+    let first = batchingPass(LABELS_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
+    let entries = batch.journal.map((entry) =>
+      entry.method === 'fs.readText'
+        ? { ...entry, args: JSON.stringify(['elsewhere.txt']) }
+        : entry,
+    );
+
+    let { done } = batchingPass(LABELS_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: [
+            {
+              customId: '0',
+              body: bodyFor('one'),
+              answer: chatAnswer('{"label":"bug"}'),
+            },
+            {
+              customId: '1',
+              body: bodyFor('two'),
+              answer: chatAnswer('{"label":"idea"}'),
+            },
+          ],
+        },
+      }),
+    });
+
+    await assert.rejects(done, /took another path/);
+  });
+
+  test("a later pass's script reads the time the run's first pass started", async function (assert) {
+    let { done } = batchingPass(
+      `return { day: new Date().toISOString().slice(0, 10), now: Date.now(), called: Date().length > 0, given: new Date('2020-02-02T00:00:00Z').toISOString() };`,
+      {
+        replayFrom: '2026-01-01T00:00:00.000Z',
+        read: async () => ({ entries: [], batch: null }),
+      },
+    );
+    let result = JSON.parse((await done).scriptResult);
+
+    assert.strictEqual(result.day, '2026-01-01');
+    assert.true(
+      result.now - Date.parse('2026-01-01T00:00:00.000Z') < 60_000,
+      `Date.now() reads the first pass's start plus this pass's time: ${result.now}`,
+    );
+    assert.true(result.called);
+    assert.strictEqual(
+      result.given,
+      '2020-02-02T00:00:00.000Z',
+      'a Date made from a given time is that time',
+    );
+  });
+
+  test('without batching (a Preview, or a card that leaves batched AI off), the same script sends each realm.resolve at the normal price, in one pass', async function (assert) {
+    for (let overrides of [
+      { automation: { ...CONTEXT, dryRun: true } },
+      { batching: false },
+    ]) {
+      let { submitted, sentNow, done } = batchingPass(LABELS_SCRIPT, {
+        ...overrides,
+        resolve: async (request) => ({
+          output: {
+            label: `label-${(request.input as { ticket: string }).ticket}`,
+          },
+          model: 'test/model',
+        }),
+      });
+      let result = await done;
+
+      assert.strictEqual(result.waitingOn, undefined);
+      assert.deepEqual(JSON.parse(result.scriptResult), [
+        'label-one',
+        'label-two',
+      ]);
+      assert.strictEqual(submitted.length, 0, 'no batch is submitted');
+      assert.deepEqual(sentNow, [{ ticket: 'one' }, { ticket: 'two' }]);
+    }
+  });
+
+  test('a batch the realm server refuses sends the requests at the normal price, and the pass goes on', async function (assert) {
+    let { submitted, sentNow, events, done } = batchingPass(LABELS_SCRIPT, {
+      submit: async () => {
+        throw new Error(
+          "The batch of AI requests was refused: 403 - Batched AI isn't turned on on this realm server, so it submits no batches",
+        );
+      },
+      resolve: async () => ({ output: { label: 'now' }, model: 'test/model' }),
+    });
+    let result = await done;
+
+    assert.strictEqual(submitted.length, 1);
+    assert.strictEqual(result.waitingOn, undefined);
+    assert.deepEqual(JSON.parse(result.scriptResult), ['now', 'now']);
+    assert.strictEqual(sentNow.length, 2);
+    assert.true(
+      milestoneEvents(events).some((line) =>
+        /isn't turned on on this realm server.*go at the normal price from here on/.test(
+          line,
+        ),
+      ),
+      milestoneEvents(events).join('\n'),
+    );
+  });
+
+  test('a request realm.resolve refuses is not held for a batch: the script gets its error at once', async function (assert) {
+    let { submitted, done } = batchingPass(`
+      try {
+        await realm.resolve({ outputSchema: ${JSON.stringify(CLASSIFY.outputSchema)} });
+        return 'resolved';
+      } catch (error) {
+        return error.message;
+      }
+    `);
+    let result = await done;
+
+    assert.strictEqual(submitted.length, 0);
+    assert.true(/instruction/.test(JSON.parse(result.scriptResult)));
+  });
+
+  test('a later pass asks again for a completed batch it couldn’t read yet, and gets its results once it can', async function (assert) {
+    let first = batchingPass(LABELS_SCRIPT);
+    await first.done;
+    let [batch] = first.submitted;
     let tries = 0;
-    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
-    let { done } = run(FOLLOW_UP_SCRIPT, {
-      automation: { ...CONTEXT, trigger: { label: 'batch', kind: 'batch' } },
-      followUpBatchId: 'batch_1',
-      secondsCap: 30,
-      io: {
-        ...tool.automationRealmIO(testRealmURL),
-        readBatchFollowUp: async () => {
-          tries++;
-          throw new BatchNotReadableYet(
-            "The follow-up couldn't read batch batch_1 yet",
-          );
-        },
-        resolveChat: async () => {
-          throw new Error('nothing is sent at the normal price');
-        },
+
+    let { done } = batchingPass(LABELS_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => {
+        tries++;
+        if (tries < 2) {
+          throw new BatchNotReadableYet('not yet');
+        }
+        return {
+          entries: batch.journal,
+          batch: {
+            id: 'batch_1',
+            late: false,
+            state: 'completed',
+            requests: ['one', 'two'].map((ticket, index) => ({
+              customId: String(index),
+              body: bodyFor(ticket),
+              answer: chatAnswer('{"label":"bug"}'),
+            })),
+          },
+        };
+      },
+    });
+    let result = await done;
+
+    assert.strictEqual(tries, 2);
+    assert.deepEqual(JSON.parse(result.scriptResult), ['bug', 'bug']);
+  });
+
+  test('a later pass that can’t read its completed batch within its share of the time limit fails with that, for the worker to put the run back to waiting', async function (assert) {
+    let tries = 0;
+    let { done } = batchingPass(LABELS_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => {
+        tries++;
+        throw new BatchNotReadableYet("The run couldn't read its batch yet");
       },
     });
 
-    await assert.rejects(done, /couldn't read batch batch_1 yet/);
+    await assert.rejects(done, /couldn't read its batch yet/);
     assert.strictEqual(tries, 2, 'it asks once more, then gives up');
   });
 
-  test('a follow-up whose batch can’t be read fails its run before the script runs', async function (assert) {
-    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
-    let { done } = run(`await realm.fs.writeText('ran.txt', 'yes');`, {
-      automation: { ...CONTEXT, trigger: { label: 'batch', kind: 'batch' } },
-      followUpBatchId: 'batch_1',
-      io: {
-        ...tool.automationRealmIO(testRealmURL),
-        readBatchFollowUp: async () => {
+  test("a later pass whose journal can't be read fails its run before the script runs", async function (assert) {
+    let { writes, done } = batchingPass(
+      `await realm.fs.writeText('ran.txt', 'yes');`,
+      {
+        replayFrom: '2026-11-13T11:30:00.000Z',
+        read: async () => {
           throw new Error(
-            "The follow-up couldn't read batch batch_1: 403 - Only the follow-up run of batch batch_1 reads it for its results",
+            "The run couldn't read its journal: 404 - This run has no journal: it never waited on a batch",
           );
         },
       },
-    });
+    );
 
-    await assert.rejects(done, /couldn't read batch batch_1/);
+    await assert.rejects(done, /couldn't read its journal/);
+    assert.deepEqual(writes, []);
+  });
+
+  // The ticket a `realm.resolve` chat completion body asks about.
+  function ticketOf(body: Record<string, unknown>): string {
+    let [, user] = body.messages as { content: string }[];
+    return (JSON.parse(user.content) as { input: { ticket: string } }).input
+      .ticket;
+  }
+
+  test('one realm.resolve script runs to the same result and writes with batched AI off, against the model at the normal price, and on, against a batch', async function (assert) {
+    // One mocked model, which labels each ticket, answers both ways.
+    let labelFor = (ticket: string) => `label-${ticket}`;
+
+    // Batched AI on: the first pass sends both requests as one batch and
+    // ends; the batch answers them; the next pass replays and finishes.
+    let first = batchingPass(LABELS_SCRIPT);
+    let firstResult = await first.done;
+    assert.strictEqual(firstResult.waitingOn, 'batch_1', 'on: the run waits');
+    let [batch] = first.submitted;
+    let next = batchingPass(LABELS_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: batch.requests.map(({ customId, body }) => ({
+            customId,
+            body,
+            answer: chatAnswer(
+              JSON.stringify({ label: labelFor(ticketOf(body)) }),
+            ),
+          })),
+        },
+      }),
+    });
+    let onResult = await next.done;
+    assert.deepEqual(
+      [...first.sentNow, ...next.sentNow],
+      [],
+      'on: nothing goes at the normal price',
+    );
+
+    // Batched AI off: each realm.resolve goes to the model at the normal
+    // price, in one pass.
+    let off = batchingPass(LABELS_SCRIPT, {
+      batching: false,
+      resolve: async (request) => ({
+        output: {
+          label: labelFor((request.input as { ticket: string }).ticket),
+        },
+        model: 'test/model',
+      }),
+    });
+    let offResult = await off.done;
+    assert.strictEqual(off.submitted.length, 0, 'off: no batch is sent');
+    assert.deepEqual(
+      off.sentNow,
+      [{ ticket: 'one' }, { ticket: 'two' }],
+      'off: each request goes at the normal price',
+    );
+
+    assert.deepEqual(
+      JSON.parse(onResult.scriptResult),
+      JSON.parse(offResult.scriptResult),
+      'the script returns the same either way',
+    );
+    assert.deepEqual(JSON.parse(offResult.scriptResult), [
+      'label-one',
+      'label-two',
+    ]);
+    assert.deepEqual(
+      [...first.writes, ...next.writes],
+      ['out/started.txt', 'out/labels.json'],
+      'batched, the run writes each file once across its passes, as it does in one pass',
+    );
+  });
+
+  test('a later pass that batches again names the milestone its script entered before the point where the last pass stopped', async function (assert) {
+    let script = `
+      realm.progress.milestone('classify tickets');
+      const one = await realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } });
+      const two = await realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'two' } });
+      return [one.output.label, two.output.label];
+    `;
+    let first = batchingPass(script);
+    await first.done;
+    let [batch] = first.submitted;
+    assert.strictEqual(batch.milestone, 'classify tickets');
+
+    let second = batchingPass(script, {
+      submit: async () => ({ id: 'batch_2' }),
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: [
+            {
+              customId: '0',
+              body: bodyFor('one'),
+              answer: chatAnswer('{"label":"bug"}'),
+            },
+          ],
+        },
+      }),
+    });
+    let result = await second.done;
+
+    assert.strictEqual(result.waitingOn, 'batch_2');
+    assert.strictEqual(
+      second.submitted[0]?.milestone,
+      'classify tickets',
+      'the second batch names the milestone the replay passed through',
+    );
   });
 
   test("the progress sink is flushed before each call the realm server logs, so the run's log keeps one order", async function (assert) {

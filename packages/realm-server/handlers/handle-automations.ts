@@ -53,7 +53,7 @@ import {
 import { admitPayer } from '@cardstack/runtime-common/automation-admission';
 import { automationNotices } from '@cardstack/runtime-common/automation-notices';
 import { automationCredentialNotices } from '../lib/automation-credential-notices.ts';
-import { startResumedAIBatchFollowUps } from '@cardstack/runtime-common/ai-batch-follow-ups';
+import { startResumedWaitingRuns } from '@cardstack/runtime-common/ai-batch-waits';
 import {
   confirmationOf,
   KEY_APPROVAL_REFUSAL_REASONS,
@@ -1020,7 +1020,7 @@ export function handleAutomationResume(args: CreateRoutesArgs): Handler {
       }
     }
     if (change.ok) {
-      await startHeldFollowUps(args, automationId);
+      await startHeldWaitingRuns(args, automationId);
     }
     await answerChange(ctxt, args, change, caller, 200, {
       ...(keyApprovals
@@ -1037,33 +1037,33 @@ export function handleAutomationResume(args: CreateRoutesArgs): Handler {
   });
 }
 
-// Starts each batch follow-up a resume lets start at once: one the pause
-// held, and one whose batch's deadline passed or that reached a final status
-// (ADR 030 §1.5). The resume has committed, so a failure here is logged, and
-// the minute tick starts what this missed.
-async function startHeldFollowUps(
+// Starts the next pass of each waiting run a resume lets go on at once: one
+// whose batch's deadline passed or that reached a final status (ADR 030
+// §1.5). The resume has committed, so a failure here is logged, and the
+// minute tick starts what this missed.
+async function startHeldWaitingRuns(
   args: CreateRoutesArgs,
   automationId: RealmResourceIdentifier,
 ) {
   try {
     let reportRunChange = realmServerRunChangeReporter(args);
-    for (let followUp of await startResumedAIBatchFollowUps(
+    for (let pass of await startResumedWaitingRuns(
       args.dbAdapter,
       automationId,
       { queue: args.queue, virtualNetwork: args.virtualNetwork },
     )) {
-      if (followUp.kind === 'failed') {
+      if (pass.kind === 'failed') {
         log.error(
-          `couldn't start batch ${followUp.batchId}'s follow-up after resuming ${automationId}; the tick starts it:`,
-          followUp.error,
+          `couldn't start the next pass of run ${pass.runId} after resuming ${automationId}; the tick starts it:`,
+          pass.error,
         );
-      } else if (followUp.kind === 'started' || followUp.kind === 'resumed') {
-        await reportRunChange?.(followUp.runId);
+      } else if (pass.kind === 'started') {
+        await reportRunChange?.(pass.runId);
       }
     }
   } catch (error) {
     log.error(
-      `couldn't start the batch follow-ups of ${automationId} after its resume; the tick starts them:`,
+      `couldn't start the waiting runs of ${automationId} after its resume; the tick starts them:`,
       error,
     );
   }
@@ -1363,7 +1363,6 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
           callApiCalls: summary.callApiCalls,
           resolveCalls: summary.resolveCalls,
           batches: summary.batches,
-          followUpOf: summary.followUpOf,
           writes: {
             count: run.writes,
             ...(summary.stagedFiles ? { staged: summary.stagedFiles } : {}),

@@ -46,11 +46,12 @@
 // Pausing and removing cancel the automation's pending run, so nothing it
 // queued starts once it stops, and its running run, which the realm server
 // refuses from its next call and its tab stops (unless the run already
-// claimed its commit). A pause holds a batch's follow-up instead, pending or
-// running, and so does a wait for a key approval
-// (`holdAutomationFollowUpRuns`): the batch is paid for either way, and a
-// resume, or the automation going active again, starts the follow-up (ADR 030
-// §1.5). Remove drops it with the automation's other runs. A person cancels
+// claimed its commit). A pause holds a run that has waited on a batch
+// instead, waiting or pending, and leaves a pass of one that is running to
+// finish, and so does a wait for a key approval
+// (`holdWaitedAutomationRuns`): the batch is paid for either way,
+// and a resume, or the automation going active again, starts the run's next
+// pass (ADR 030 §1.5). Remove cancels it with the automation's other runs. A person cancels
 // one run, leaving the automation as it is, with `cancelAutomationRunFor`.
 //
 // The tick, the card's index hook and the run task own `next_run`,
@@ -94,7 +95,7 @@ import {
   cancelUnfinishedAutomationRuns,
   dropPreviewFiles,
   getAutomationRun,
-  holdAutomationFollowUpRuns,
+  holdWaitedAutomationRuns,
   insertOrFindAutomationRun,
   logAutomationRunEnded,
   type AutomationRun,
@@ -501,7 +502,8 @@ export async function switchOnAutomation(
 
 // Pauses an automation for `user`, a direct writer of its realm, cancels its
 // pending run and its running one (see `cancelUnfinishedAutomationRuns`), and
-// holds its batch follow-ups (`holdAutomationFollowUpRuns`). An automation
+// holds its runs that have waited on a batch (`holdWaitedAutomationRuns`).
+// An automation
 // that is paused already keeps the reason it has.
 export async function pauseAutomation(
   dbAdapter: DBAdapter,
@@ -537,12 +539,11 @@ export async function pauseAutomation(
 // the card now) sets. Its schedule starts again now, so the slots that passed
 // while it was paused don't run. Each trigger keeps its run count. Its
 // failure streak starts afresh: runs created before the resume no longer
-// count toward a pause for repeated failures. Each batch follow-up the pause
-// held acts as, and is billed to, `user` from the resume on
-// (`follow_up_acts_as`), its authority dating from the resume
-// (`follow_up_resumed_at`); the batch itself stays billed to the submitting
-// run's identity (ADR 030 §1.5). The caller then starts those follow-ups
-// (`startResumedAIBatchFollowUps`).
+// count toward a pause for repeated failures. Each waiting run the pause held
+// acts as, and is billed to, `user` from the resume on; each of its batches
+// stays billed to whom the run acted as when it was submitted (ADR 030
+// §1.5). The caller then starts the next pass of each such run whose batch
+// is answered or whose deadline passed (`startResumedWaitingRuns`).
 //
 // `admit` admits `user` as the payer the way a run of the automation's
 // triggers would be admitted (`admitPayer`), told when the automation's
@@ -755,14 +756,11 @@ async function resumeInTransaction(
       'RETURNING *',
     ]);
     await txQuery([
-      'UPDATE ai_batches b SET follow_up_acts_as =',
+      'UPDATE automation_runs SET acts_as =',
       param(user),
-      ', follow_up_resumed_at =',
-      param(unixSecondsToISO(now)),
-      '::timestamptz WHERE b.automation_id =',
+      'WHERE automation_id =',
       param(automationId),
-      'AND',
-      ...followUpNotStarted(),
+      "AND state = 'waiting'",
     ]);
     let automation = automationFromRow(row);
     changes.automations.push(automation);
@@ -792,7 +790,6 @@ export async function removeAutomation(
         canceledBy: user,
       })),
     );
-    await dropHeldFollowUps(txQuery, automationId);
     await dropUnchargedStorageDays(txQuery, automationId);
     // A Preview's files last only while the automation is on.
     await dropPreviewFiles(txQuery, { automationId, reason: 'turned-off' });
@@ -1178,7 +1175,7 @@ export interface AutomationFailures {
 
 // Reads the automation's failure streak from its runs. Only the automation's
 // own runs count: those its triggers started (a scheduled slot, a webhook
-// delivery, a batch follow-up), never a Preview or a Run now, which a person
+// delivery), never a Preview or a Run now, which a person
 // starts as themselves whether or not the automation is on. Of those, only
 // runs created at or after the row's `failures_since` count, which switch-on
 // and resume set, so a resume clears the streak. A complete run ends the
@@ -1603,9 +1600,9 @@ export async function waitForKeyApproval(
 }
 
 // Moves the locked row to *waiting for key approval*, with no next run,
-// cancels its pending runs and holds its pending batch follow-ups
-// (`holdAutomationFollowUpRuns`), which start again once it is active. A
-// running run finishes: its calls are checked as every call is.
+// cancels its pending runs and holds its pending runs that have waited on a
+// batch (`holdWaitedAutomationRuns`), whose next passes start once it is
+// active. A running run finishes: its calls are checked as every call is.
 async function toKeyApprovalWait(
   txQuery: Querier,
   changes: AutomationChanges,
@@ -1621,14 +1618,14 @@ async function toKeyApprovalWait(
       txQuery,
       automationId,
       { reason: 'waiting-for-key-approval' },
-      { pendingOnly: true, keepFollowUps: true },
+      { pendingOnly: true, keepWaited: true },
     )),
   );
-  let waitHeld = await holdAutomationFollowUpRuns(txQuery, automationId, {
-    pendingOnly: true,
-  });
-  changes.held.push(...waitHeld.held);
-  changes.canceled.push(...waitHeld.ended);
+  changes.held.push(
+    ...(await holdWaitedAutomationRuns(txQuery, automationId, {
+      pendingOnly: true,
+    })),
+  );
   let waiting = automationFromRow(row);
   changes.automations.push(waiting);
   return waiting;
@@ -2012,7 +2009,6 @@ async function removeForCard(
       reason,
     })),
   );
-  await dropHeldFollowUps(txQuery, automation.automationId);
   await dropUnchargedStorageDays(txQuery, automation.automationId);
   await dropPreviewFiles(txQuery, {
     automationId: automation.automationId,
@@ -2118,8 +2114,9 @@ export function lastDeclaredLabels(
     .map(([label]) => label);
 }
 
-// Pauses the row, cancels its pending and running runs, and holds its batch
-// follow-ups, pending or running (`holdAutomationFollowUpRuns`). A run a
+// Pauses the row, cancels its pending and running runs, and holds its
+// pending runs that have waited on a batch (`holdWaitedAutomationRuns`),
+// leaving a pass of one that is running to finish. A run a
 // person's pause cancels names them in `canceled_by`; one any other pause
 // cancels names no one, and carries the pause's reason in `error_reason`.
 async function pause(
@@ -2134,8 +2131,8 @@ async function pause(
   }: {
     pausedBy?: string;
     problems?: AutomationProblem[];
-    // Leave a running run to finish, a follow-up among them, and cancel or
-    // hold only pending ones.
+    // Leave a running run to finish, one that has waited on a batch among
+    // them, and cancel or hold only pending ones.
     keepRunning?: boolean;
   } = {},
 ): Promise<AutomationRow> {
@@ -2157,21 +2154,25 @@ async function pause(
       // A person's pause names them as who canceled each run, and the pause
       // as why.
       pausedBy ? { canceledBy: pausedBy, reason } : { reason },
-      { pendingOnly: keepRunning, keepFollowUps: true },
+      { pendingOnly: keepRunning, keepWaited: true },
     )),
   );
-  let pauseHeld = await holdAutomationFollowUpRuns(txQuery, automationId, {
-    pendingOnly: keepRunning,
-  });
-  changes.held.push(...pauseHeld.held);
-  changes.canceled.push(...pauseHeld.ended);
+  // A pass of a run that has waited on a batch is left to finish whatever
+  // the pause: holding it would send its calls again when the run replays
+  // (ADR 030 §1.5). A pending one is held.
+  changes.held.push(
+    ...(await holdWaitedAutomationRuns(txQuery, automationId, {
+      pendingOnly: true,
+    })),
+  );
   let paused = automationFromRow(row);
   changes.automations.push(paused);
   return paused;
 }
 
-// What a change did, for its reporters: the runs it canceled, the batch
-// follow-ups it held, and the automations whose rows it changed.
+// What a change did, for its reporters: the runs it canceled, the runs that
+// had waited on a batch that it put back to waiting, and the automations
+// whose rows it changed.
 interface AutomationChanges {
   canceled: AutomationRun[];
   held: AutomationRun[];
@@ -2238,7 +2239,7 @@ async function withChanges<T>(
       kind: 'trigger',
       level: 'info',
       message:
-        "The automation stopped, so this batch's follow-up is held: it starts again once the automation is resumed or active again",
+        'The automation stopped, so the run waits on its batch until the automation is resumed or active again',
       data: { held: true },
     });
   }
@@ -2520,22 +2521,6 @@ function currentUnixSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
 
-// A batch of the automation, aliased `b`, whose follow-up hasn't started: it
-// has none yet and none was dropped, or the one it has is held, or pending
-// (enqueued and not yet taken). A held follow-up counts whatever its run's
-// state: a job enqueued before the pause can take the run just before the
-// resume, and admission then holds it again for the identity the resume
-// sets. Its batch was submitted since the automation was last switched on,
-// so it can still get a follow-up.
-function followUpNotStarted(): Expression {
-  return [
-    'b.follow_up_dropped_at IS NULL',
-    'AND b.submitted_at >= (SELECT a.switched_on_at FROM automations a WHERE a.automation_id = b.automation_id)',
-    'AND (b.follow_up_held_at IS NOT NULL OR b.follow_up_run_id IS NULL OR EXISTS (SELECT 1 FROM automation_runs r',
-    "WHERE r.id = b.follow_up_run_id AND r.state = 'pending'))",
-  ];
-}
-
 // Deletes a removed automation's storage days measured after its last
 // storage charge. Removing the automation stops its storage charge, and
 // switching the automation on again starts a new span from that day, so
@@ -2555,18 +2540,4 @@ async function dropUnchargedStorageDays(
     param(automationId),
     "), '-infinity'::date)",
   ] as Expression);
-}
-
-// Clears the hold on each batch of a removed automation: its follow-up was
-// canceled with the automation's other runs, and nothing starts it again.
-// The batch is still settled and billed.
-async function dropHeldFollowUps(
-  txQuery: Querier,
-  automationId: RealmResourceIdentifier,
-): Promise<void> {
-  await txQuery([
-    'UPDATE ai_batches SET follow_up_held_at = NULL WHERE automation_id =',
-    param(automationId),
-    'AND follow_up_held_at IS NOT NULL',
-  ]);
 }

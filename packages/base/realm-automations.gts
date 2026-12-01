@@ -443,9 +443,16 @@ export function automationNoticeText(
 }
 
 function credentialHappened(notice: AutomationNotice, name: string): string {
-  switch (notice.credential?.kind) {
+  let credential = notice.credential;
+  switch (credential?.kind) {
+    case 'reconnect':
+      return credential.cause === 'app-replaced'
+        ? `A run of ${name} ended because a realm administrator replaced the workspace’s shared app after the payer connected the account.`
+        : `A run of ${name} ended because the service refused the payer’s connection.`;
     case 'connect-again':
-      return `A run of ${name} ended because the app that the payer’s connection signed in through no longer exists.`;
+      return credential.cause === 'share-holds-no-app'
+        ? `A run of ${name} ended because a realm administrator replaced the workspace’s shared app with a shared key that isn’t a sign-in app for the same service.`
+        : `A run of ${name} ended because the app that the payer’s connection signed in through no longer exists.`;
     case 'fix-client':
       return `A run of ${name} ended because the app that the connection signs in through is broken.`;
     case 'fix-share':
@@ -457,9 +464,16 @@ function credentialHappened(notice: AutomationNotice, name: string): string {
 
 // Who fixes a rejected credential, and how.
 function credentialFix(notice: AutomationNotice): string {
-  switch (notice.credential?.kind) {
+  let credential = notice.credential;
+  switch (credential?.kind) {
+    case 'reconnect':
+      return credential.cause === 'app-replaced'
+        ? 'The payer should reconnect the account through the workspace’s shared app.'
+        : 'The payer should reconnect the account.';
     case 'connect-again':
-      return 'The payer should connect the account again through an app that exists.';
+      return credential.cause === 'share-holds-no-app'
+        ? 'The payer should connect the account again through another sign-in app for the service, and then approve the automation for the new connection.'
+        : 'The payer should connect the account again through an app that exists.';
     case 'fix-client':
       return 'The app’s owner should replace the app’s secret.';
     case 'fix-share':
@@ -1136,9 +1150,9 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
   }
 
   // The open batches of an active automation with no run in progress, when
-  // the earliest deadline comes before the next run: the automation waits on
-  // batched AI until then. Past the deadline, the automation waits for the
-  // batch's follow-up run to start.
+  // the earliest deadline comes before the next run: the automation's run
+  // waits on batched AI until then. Past the deadline, the run waits for the
+  // tick to start its next pass.
   private get waitingBatches() {
     let { attributes } = this.args.automation;
     let batches =
@@ -1183,7 +1197,7 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
                 @timeStyle='short'
               />
             {{else}}
-              Waiting for the batched AI follow-up run to start
+              Waiting for the run to go on after batched AI
             {{/if}}
           </span>
         {{else if this.nextRun}}

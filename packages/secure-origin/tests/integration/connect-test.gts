@@ -1077,6 +1077,29 @@ module('Integration | connecting an account', function (hooks) {
       ]);
     });
 
+    test('a connection whose shared app a realm administrator replaced offers Reconnect', async function (assert) {
+      serve({
+        'GET _user-keys': () =>
+          json(200, { data: [connection('app-replaced', 'Team GitHub app')] }),
+      });
+      visitShell('keys');
+      await render(KeyPage);
+      let row = '[data-test-key-row="Work GitHub"]';
+      await waitFor(row);
+      assert
+        .dom(`${row} [data-test-oauth-status="app-replaced"]`)
+        .includesText(
+          'A realm administrator replaced the app this account signs in with.',
+        );
+      assert
+        .dom(`${row} [data-test-oauth-status="needs-admin"]`)
+        .doesNotExist();
+      await click(`${row} [data-test-key-reconnect]`);
+      assert.deepEqual(navigations, [
+        { how: 'assign', url: '/secure/connect#reconnect=conn-1&back=keys' },
+      ]);
+    });
+
     test('a connection whose app is broken says it needs an administrator', async function (assert) {
       serve({
         'GET _user-keys': () =>

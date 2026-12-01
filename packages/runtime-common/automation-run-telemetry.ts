@@ -98,7 +98,8 @@ export interface AutomationRunAdmittedEvent extends AutomationRunIds {
 
 export interface AutomationRunScriptEvent extends AutomationRunIds {
   kind: 'script';
-  outcome: 'complete' | 'error';
+  // `waiting`: the pass ended on a batch, and the run waits (ADR 030 §1.2).
+  outcome: 'complete' | 'error' | 'waiting';
   reason?: string;
   // When the worker asked for a tab and when the tab answered, by the
   // worker's clock.
