@@ -204,6 +204,22 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('an ETag without quotes, as a module has, is marked and read back the same way', function (assert) {
+      let realmETag = 'abc:module-v4-https://realms.example.test/owner/store/';
+      let etag = translator.outboundHeader('ETag', realmETag);
+      assert.notStrictEqual(etag, realmETag, 'the ETag names the translation');
+      assert.strictEqual(
+        translator.inboundConditional(etag),
+        realmETag,
+        'a tag of this translation is the realm ETag',
+      );
+      assert.strictEqual(
+        translator.inboundConditional(realmETag),
+        `${realmETag}.stale`,
+        "the realm's own ETag matches none",
+      );
+    });
+
     test('translates from a URL stored HTML was rendered against', function (assert) {
       let match = {
         hostURL: 'https://site.example.test/shop/',
@@ -542,6 +558,50 @@ module(basename(import.meta.filename), function () {
       assert.false(
         response.text.includes(realmURL.href),
         'the realm URL appears nowhere in the document',
+      );
+    });
+
+    test("a module names the host URL as its exports' module, and revalidates with its own ETag", async function (assert) {
+      let response = await get(`${SPACE_PREFIX}person`, '*/*');
+
+      assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+      assert.true(
+        response.headers['content-type'].startsWith('text/javascript'),
+        response.headers['content-type'],
+      );
+      assert.true(
+        response.text.includes(`"${SPACE_HOST_URL}person"`),
+        'the module names its exports by the host URL',
+      );
+      assert.false(
+        response.text.includes(realmURL.href),
+        'the realm URL appears nowhere in the module',
+      );
+
+      let realmResponse = await request
+        .get(`${realmURL.pathname}person`)
+        .set('Accept', '*/*');
+      assert.true(
+        realmResponse.text.includes(`"${realmURL.href}person"`),
+        'on the realm URL the module names the realm URL',
+      );
+      let etag = response.headers.etag;
+      assert.ok(etag, 'the module has an ETag on the host URL');
+      assert.notStrictEqual(etag, realmResponse.headers.etag);
+
+      let revalidated = await get(`${SPACE_PREFIX}person`, '*/*').set(
+        'If-None-Match',
+        etag,
+      );
+      assert.strictEqual(revalidated.status, 304, 'its own ETag revalidates');
+      let withRealmETag = await get(`${SPACE_PREFIX}person`, '*/*').set(
+        'If-None-Match',
+        realmResponse.headers.etag,
+      );
+      assert.strictEqual(
+        withRealmETag.status,
+        200,
+        "the realm's own ETag does not revalidate the translated module",
       );
     });
 
