@@ -124,6 +124,7 @@ export default class Workspace extends Component<Signature> {
           workspace-background-image-url=this.workspace.backgroundImageURL
         }}
         data-workspace-tile
+        data-nav-frame
         {{this.workspace.captureTile}}
         data-test-workspace={{this.workspace.name}}
         data-test-workspace-variant={{@variant}}

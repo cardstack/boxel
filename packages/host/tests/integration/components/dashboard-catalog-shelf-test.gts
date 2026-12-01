@@ -243,6 +243,78 @@ module('Integration | dashboard | catalog shelf', function (hooks) {
       );
   });
 
+  test('arrowing onto a story below the fold brings the whole story into view', async function (assert) {
+    let scroller = find('[data-test-dashboard-scroller]') as HTMLElement;
+    let story = find(
+      `[data-test-catalog-story="${wineCellar}"]`,
+    ) as HTMLElement;
+    // Items scrolled into view land below the frosted band at the top.
+    let band = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+    // Room for one story below the band, with the shelf starting below it.
+    scroller.style.height = `${band + story.offsetHeight + 16}px`;
+    scroller.scrollTop = 0;
+    assert.ok(
+      story.getBoundingClientRect().bottom >
+        scroller.getBoundingClientRect().bottom,
+      'the story starts below the fold',
+    );
+
+    await focus('[data-test-workspace-button="Workspace A"]');
+    await pressKey('ArrowRight');
+    await pressKey('ArrowRight');
+    assert
+      .dom(
+        `[data-test-catalog-story="${wineCellar}"] [data-test-catalog-story-open]`,
+      )
+      .isFocused();
+
+    let shown = scroller.getBoundingClientRect();
+    // The runner may draw the app scaled down; the band is in CSS pixels.
+    let scale = shown.height / scroller.offsetHeight || 1;
+    let { top, bottom } = story.getBoundingClientRect();
+    assert.ok(
+      top >= shown.top + band * scale - 1,
+      `the story's top clears the band (story ${top}, scroller ${shown.top}, band ${band * scale})`,
+    );
+    assert.ok(
+      bottom <= shown.bottom + 1,
+      `its picture and buttons are in view (story ${bottom}, scroller ${shown.bottom})`,
+    );
+  });
+
+  test('Down treats the stories as one row when their headlines sit at different heights', async function (assert) {
+    let first = find(
+      `[data-test-catalog-story="${wineCellar}"]`,
+    ) as HTMLElement;
+    let second = find(
+      `[data-test-catalog-story="${recipeBox}"]`,
+    ) as HTMLElement;
+    assert.strictEqual(
+      Math.round(first.getBoundingClientRect().top),
+      Math.round(second.getBoundingClientRect().top),
+      'the stories share a row',
+    );
+    // As a longer eyebrow that wraps would.
+    second.querySelector<HTMLElement>(
+      '[data-test-catalog-story-open]',
+    )!.style.marginBlockStart = '3rem';
+
+    await focus('[data-test-workspace-button="Workspace A"]');
+    await pressKey('ArrowRight');
+    await pressKey('ArrowRight');
+    assert
+      .dom('[data-test-catalog-story-selected]')
+      .hasAttribute('data-test-catalog-story-selected', 'Wine Cellar');
+
+    await pressKey('ArrowDown');
+    assert
+      .dom('[data-test-catalog-story-selected]')
+      .doesNotExist('Down leaves the row of stories');
+    assert
+      .dom('[data-test-catalog-list] [data-test-workspace-selected]')
+      .exists('for the catalog tiles below it');
+  });
+
   test('Hosted takes the stories out of the walk along with the shelf', async function (assert) {
     markHosted(testRealmURL);
     markHosted(skillsRealmURL);

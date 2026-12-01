@@ -124,20 +124,34 @@ export function favoritesTileWidth(
   return (rowWidth - (slots - 1) * gap) / slots;
 }
 
-// From the tile at `currentIndex`, finds the nearest row of `[data-nav-index]`
-// tiles in `direction` and returns the index of the tile whose horizontal
-// center is closest. Undefined when there is no row that way.
+// What an item in the keyboard walk shows as: the `[data-nav-frame]` around
+// its stop, as a story's card is around its headline, or else the stop itself.
+// Scrolling and measuring the item go by its frame.
+export function navFrame(stop: HTMLElement): HTMLElement {
+  return stop.closest<HTMLElement>('[data-nav-frame]') ?? stop;
+}
+
+// Brings the whole item into view, then its stop, so the stop still shows
+// when the item is taller than the view.
+export function scrollNavItemIntoView(stop: HTMLElement) {
+  navFrame(stop).scrollIntoView({ block: 'nearest' });
+  stop.scrollIntoView({ block: 'nearest' });
+}
+
+// From the item at `currentIndex`, finds the nearest row of items in
+// `direction`, each measured by its frame, and returns the index of the one
+// whose horizontal center is closest. Undefined when there is no row that way.
 export function nearestNavIndexInRow(
   container: HTMLElement,
   currentIndex: number,
   direction: 1 | -1,
 ): number | undefined {
-  let tiles = [...container.querySelectorAll('[data-nav-index]')].map(
-    (element) => ({
-      index: Number((element as HTMLElement).dataset.navIndex),
-      rect: element.getBoundingClientRect(),
-    }),
-  );
+  let tiles = [
+    ...container.querySelectorAll<HTMLElement>('[data-nav-index]'),
+  ].map((element) => ({
+    index: Number(element.dataset.navIndex),
+    rect: navFrame(element).getBoundingClientRect(),
+  }));
   let current = tiles.find((tile) => tile.index === currentIndex);
   if (!current) {
     return undefined;

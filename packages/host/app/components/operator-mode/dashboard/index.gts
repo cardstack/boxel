@@ -38,6 +38,7 @@ import {
   isHostedRealm,
   listedFavoriteRealmIdentifiers,
   orderedCatalogRealmURLs,
+  scrollNavItemIntoView,
   unreachableRealmServersMessage,
 } from '@cardstack/host/lib/workspace-list';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -300,8 +301,10 @@ export default class Dashboard extends Component<Signature> {
         : container
             .querySelector('[data-archived-section]')
             ?.querySelector<HTMLElement>('button[aria-expanded]');
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: 'nearest' });
+    if (target) {
+      target.focus({ preventScroll: true });
+      scrollNavItemIntoView(target);
+    }
   }
 
   @action private loadArchivedRealms() {

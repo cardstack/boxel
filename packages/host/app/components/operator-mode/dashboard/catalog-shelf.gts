@@ -394,7 +394,7 @@ export default class CatalogShelf extends Component<Signature> {
                     is-selected=(and isSelected @cursor.isRingShown)
                   }}
                   data-theme={{story.scheme}}
-                  data-catalog-story
+                  data-nav-frame
                   data-test-catalog-story={{story.id}}
                   data-test-catalog-story-selected={{if isSelected story.name}}
                   data-test-catalog-story-ring={{if
@@ -647,8 +647,6 @@ export default class CatalogShelf extends Component<Signature> {
         letter-spacing: -0.015em;
       }
       /* Its hit area covers the story; the actions sit above it. */
-      /* Full width, so Up and Down measure from the story's middle, not the
-         middle of its headline. */
       .story-open {
         display: block;
         width: 100%;
