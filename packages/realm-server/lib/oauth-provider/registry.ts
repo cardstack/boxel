@@ -274,7 +274,7 @@ const BOXEL_API: OAuthResourceDefinition = {
     {
       name: 'boxel:write',
       description:
-        'Create and change cards and files, and create, publish, archive and delete workspaces you own.',
+        'Create and change cards and files, and create, publish, archive and delete workspaces you own or administer.',
       label: 'Change',
       caution: true,
       routes: BOXEL_API_WRITE_ROUTES,
