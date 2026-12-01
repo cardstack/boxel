@@ -87,6 +87,11 @@ interface RealmRow {
   kind: string;
 }
 
+// A realm the caller administers, with the caller's Matrix user id.
+interface AdministeredRealm extends RealmRow {
+  administrator: string;
+}
+
 type Outcome<T> = { ok: T } | { status: number; message: string };
 
 export function handleListHostURLs(
@@ -253,8 +258,6 @@ export function handleMountHostURL(
         return;
       }
 
-      // `administeredRealm` answered the request already when it has no user.
-      let user = requestUser(ctxt) as string;
       let outcome = await changeHostURLs(
         dbAdapter,
         realm.id,
@@ -263,7 +266,7 @@ export function handleMountHostURL(
             let bound = await bindSiteName(
               q,
               dbAdapter,
-              user,
+              realm.administrator,
               realm,
               accepted.host,
             );
@@ -285,7 +288,7 @@ export function handleMountHostURL(
             `,`,
             param(existing.length === 0),
             `,`,
-            param(user),
+            param(realm.administrator),
             `) ON CONFLICT (host, path_prefix) DO NOTHING`,
             `RETURNING id, realm_id, kind, host, path_prefix, is_canonical`,
           ])) as unknown as HostURLRow[];
@@ -531,7 +534,7 @@ async function administeredRealm(
   ctxt: Koa.Context,
   { dbAdapter, matrixClient, serverURL }: CreateRoutesArgs,
   realmURL: string,
-): Promise<RealmRow | undefined> {
+): Promise<AdministeredRealm | undefined> {
   let user = requestUser(ctxt);
   if (!user) {
     await sendResponseForSystemError(ctxt, 'token is required');
@@ -561,7 +564,7 @@ async function administeredRealm(
     );
     return undefined;
   }
-  return realm;
+  return { ...realm, administrator: user };
 }
 
 // The host URL `:id` names, and its realm, when the caller administers the
@@ -569,7 +572,7 @@ async function administeredRealm(
 async function administeredHostURL(
   ctxt: Koa.Context,
   args: CreateRoutesArgs,
-): Promise<{ realm: RealmRow; hostURL: HostURLRow } | undefined> {
+): Promise<{ realm: AdministeredRealm; hostURL: HostURLRow } | undefined> {
   let id = ctxt.params.id as string | undefined;
   if (!id || !UUID_RE.test(id)) {
     await sendResponseForNotFound(ctxt, 'Host URL not found');

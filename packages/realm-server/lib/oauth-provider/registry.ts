@@ -225,13 +225,11 @@ const BOXEL_API_WRITE_ROUTES: readonly OAuthRoute[] = [
   server('POST', '/_archive-realm'),
   server('POST', '/_unarchive-realm'),
   // Mounting a realm at a host URL, marking one canonical, unmounting it, and
-  // claiming or releasing a site name to mount at. None changes who can reach
-  // a realm or mints anything (§1.6): the server refuses to mount a realm
-  // whose home page a visitor who isn't signed in can't view, so a host URL
-  // serves only what is public already. The host URL handlers admit only a
-  // realm's administrator, never a policy grant (ADR 033 §1.6). A claim only
-  // holds a site name for its user, and serves nothing until an administrator
-  // mounts a realm there.
+  // claiming or releasing a site name to mount at. None writes a permission
+  // or mints anything (§1.6), and ADR 033 §1.6 admits a mount only of a realm
+  // whose home page is already public, and only by its administrator. A
+  // claim only holds a site name for its user, and serves nothing until an
+  // administrator mounts a realm there.
   server('POST', '/_host-urls'),
   server('PATCH', '/_host-urls/:id'),
   server('DELETE', '/_host-urls/:id'),

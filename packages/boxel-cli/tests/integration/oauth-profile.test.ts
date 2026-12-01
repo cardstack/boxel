@@ -554,6 +554,7 @@ describe('commands a profile signed in with OAuth runs on the realm server (inte
     let after = await runBoxel(['realm', 'host-urls', HOSTED_REALM, '--json'], {
       home: home.home,
     });
+    expect(after.ok, after.stderr).toBe(true);
     expect(after.json<{ hostURLs: unknown[] }>().hostURLs).toEqual([]);
   });
 
