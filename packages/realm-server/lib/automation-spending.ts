@@ -87,6 +87,10 @@ export function buildAdmitSpending({
       prices: pricing(),
       now: now(),
       actsAs: run.actsAs,
+      // A run's refusal reaches the run's row and log, which every direct
+      // writer of the realm reads, so the refusal names no one (ADR 011
+      // §1.2).
+      who: { name: 'the person the run acts as', possessive: "that person's" },
       ceilingCaps: ceilingCaps(run, caps, automation),
       creditCaps:
         kind !== 'manual' && automation
@@ -135,6 +139,9 @@ export function buildAdmitPayerSpending({
       prices: pricing(),
       now: now(),
       actsAs: payer,
+      // A resume's refusal goes only to the person resuming, who would be
+      // the payer.
+      who: { name: payer, possessive: `${payer}'s` },
       ceilingCaps: {
         seconds: caps.seconds,
         responseBytes: caps.responseBytes,
@@ -153,13 +160,14 @@ export function buildAdmitPayerSpending({
 // The check both share, under `actsAs`'s cost lock: the balance, then the
 // credit caps when `creditCaps` names them, then `hold`, which is given the
 // run's ceiling once both pass. `run`, when there is one, is left out of
-// what runs in flight hold.
+// what runs in flight hold. `who` is how a refusal names `actsAs`.
 async function spendingRefusal(
   dbAdapter: DBAdapter,
   {
     prices,
     now,
     actsAs,
+    who,
     ceilingCaps,
     creditCaps,
     run,
@@ -168,6 +176,7 @@ async function spendingRefusal(
     prices: Pricing | undefined;
     now: number;
     actsAs: string;
+    who: { name: string; possessive: string };
     ceilingCaps: RunCostCaps;
     creditCaps: CreditCaps | undefined;
     run?: AutomationRun;
@@ -193,11 +202,11 @@ async function spendingRefusal(
         excludeRunId: run?.id,
       })) + (await creditsHeldByUnsettledAIBatches(querier, { actsAs }));
     if (balance - held < minimum) {
-      // The message reaches the run's row and log, which every direct
+      // A run's message reaches the run's row and log, which every direct
       // writer of the realm reads, so it never says what the person holds.
       return refuse(
         'insufficient-credits',
-        `The credits available to ${actsAs}, after their other automation runs in flight and their unsettled AI batches, are below ${run ? "this run's" : "one run's"} minimum balance of ${minimum} credits`,
+        `The credits available to ${who.name}, after ${who.possessive} other automation runs in flight and unsettled AI batches, are below ${run ? "this run's" : "one run's"} minimum balance of ${minimum} credits`,
       );
     }
     if (creditCaps) {

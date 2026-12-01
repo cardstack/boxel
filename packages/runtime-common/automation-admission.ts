@@ -260,7 +260,7 @@ export async function admitRunIdentity(
     if (kind === 'trigger' && automation.payer !== actsAs) {
       return refuse(
         'payer-changed',
-        `The run acts as ${actsAs}, but the automation's payer is now ${automation.payer}`,
+        "A resume changed the automation's payer after the trigger enqueued the run, so the run doesn't start acting as the previous payer",
       );
     }
   }
@@ -296,7 +296,7 @@ export async function admitRunIdentity(
   ) {
     let refusal = refuse(
       'not-a-direct-writer',
-      `${actsAs}, whom the run acts as, is no longer a direct writer of ${run.realm}`,
+      `The person the run acts as is no longer a direct writer of ${run.realm}`,
     );
     return isPayer
       ? {
@@ -326,7 +326,7 @@ export async function admitRunIdentity(
     return payerLostAccess(
       refuse(
         'session-revoked',
-        `The sessions of ${actsAs}, whom the run acts as, were revoked after the run was given their authority`,
+        'Boxel revoked the sessions of the person the run acts as after the run received the authority of that person',
       ),
     );
   }
@@ -334,7 +334,7 @@ export async function admitRunIdentity(
   if (!ctx.checks) {
     return refuse(
       'account-unverifiable',
-      `This worker can't ask the Matrix server whether ${actsAs}'s account can still sign in`,
+      "This worker can't ask the Matrix server whether the account of the person the run acts as can still sign in",
     );
   }
   let standing = await askAccountStanding(
@@ -345,7 +345,7 @@ export async function admitRunIdentity(
   if (standing === 'unverifiable') {
     return refuse(
       'account-unverifiable',
-      `The Matrix server couldn't be asked whether ${actsAs}'s account can still sign in`,
+      "The worker couldn't ask the Matrix server whether the account of the person the run acts as can still sign in",
     );
   }
   if (standing !== 'usable') {
@@ -353,8 +353,8 @@ export async function admitRunIdentity(
       refuse(
         'account-deactivated',
         standing === 'missing'
-          ? `${actsAs}, whom the run acts as, has no account on the Matrix server`
-          : `The account of ${actsAs}, whom the run acts as, is ${standing}`,
+          ? 'The person the run acts as has no account on the Matrix server'
+          : `The account of the person the run acts as is ${standing}`,
       ),
     );
   }
