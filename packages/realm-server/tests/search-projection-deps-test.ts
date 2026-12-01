@@ -117,6 +117,11 @@ async function seedFile(dbAdapter: PgAdapter) {
   `);
 }
 
+// The statement that reads the page's rows: the one selecting the
+// projection's columns (the total is counted on its own).
+const isPageStatement = (sql: string) =>
+  sql.includes('GROUP BY i.url, i.type') && sql.includes('i.pristine_doc');
+
 interface BlockCounts {
   // Buffer requests (hit + read) against the prerendered_html TOAST table.
   prerenderedToast: number;
@@ -228,7 +233,7 @@ module(basename(import.meta.filename), function () {
         opts?: Parameters<typeof originalExecute>[1],
       ) => {
         executed.push(sql);
-        if (sql.includes('GROUP BY i.url, i.type') && !sql.includes('COUNT(')) {
+        if (isPageStatement(sql)) {
           let { rows, blocks } = await runCountingBlocks(
             dbAdapter,
             sql,
@@ -282,10 +287,7 @@ module(basename(import.meta.filename), function () {
         'no instance row carries prerendered deps',
       );
 
-      let page = executed.find(
-        (sql) =>
-          sql.includes('GROUP BY i.url, i.type') && !sql.includes('COUNT('),
-      );
+      let page = executed.find((sql) => isPageStatement(sql));
       assert.ok(page, 'captured the page statement');
       // Every mention of ph.deps in the projection is gated to file rows.
       let ungated = page!
