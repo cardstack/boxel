@@ -18,7 +18,8 @@ import {
   realmArgument,
 } from '../../lib/key-bindings.ts';
 import { openBrowser } from '../../lib/open-browser.ts';
-import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+import { RealmPaths } from '@cardstack/runtime-common/paths';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
 import { missingDefinitionHint } from '../../lib/missing-definition.ts';
 import { shellWord } from '../../lib/shell-word.ts';
 import {
@@ -570,16 +571,17 @@ function withMissingDefinitionHint(
   e: unknown,
   {
     module,
+    name,
     realm,
     instance,
-  }: { module: string; realm: string; instance?: string },
+  }: { module: string; name: string; realm: string; instance?: string },
 ): unknown {
   if (!(e instanceof SecureSessionRequestError) || e.status !== 404) {
     return e;
   }
   let named = instance
-    ? `the realm, the module and the card ${instance}`
-    : 'the realm and the module';
+    ? `the realm, the module, the class ${name} and the card ${instance}`
+    : `the realm, the module and the class ${name}`;
   let reason = `${e.reason || e.message}. If ${named} are right, ${missingDefinitionHint(module, realm)}`;
   return new SecureSessionRequestError(e.message, e.status, {
     errors: e.errors,
@@ -664,6 +666,7 @@ export async function keysApprove(
   }).catch((e) => {
     throw withMissingDefinitionHint(e, {
       module: parsed.source,
+      name: parsed.name,
       realm: options.realm,
       instance: options.instance,
     });
@@ -682,6 +685,7 @@ export async function keysApprove(
     }).catch((e) => {
       throw withMissingDefinitionHint(e, {
         module: parsed.source,
+        name: parsed.name,
         realm: options.realm,
         instance: options.instance,
       });
@@ -708,10 +712,11 @@ export async function keysApprove(
       // fills it already), so with none of theirs, a card whose operations
       // send a share has nothing listed. A batch names the user's shares only
       // where a slot is listed, so they are asked for here.
-      let realmUrl = ensureTrailingSlash(batch.realm.url);
+      let realmId = (realm: string) =>
+        new RealmPaths(realm as RealmIdentifier).realmId;
       let hasShare = (await listOwnShares(ctx.realmServerUrl, token)).some(
         (s) =>
-          s.state === 'active' && ensureTrailingSlash(s.realm) === realmUrl,
+          s.state === 'active' && realmId(s.realm) === realmId(batch.realm.url),
       );
       let noShare = !hasShare
         ? `. An operation that sends a share of a key ({{apiKey}}) is listed only once you have a share in ${batch.realm.url}: \`boxel keys share <key> --realm ${batch.realm.url} --as <label>\` makes one, and approve then names that label`

@@ -413,6 +413,11 @@ export class Forecast extends CardDef {
     label: 'Tidy the forecast',
     deterministic: true,
   };
+
+  @operation static sort = {
+    base: 'transform',
+    deterministic: true,
+  };
 }
 `;
     let result = await lintSource(source, 'forecast.gts');
@@ -432,12 +437,12 @@ export class Forecast extends CardDef {
     expect(invalidLabels).toHaveLength(2);
     expect(within('refresh', 'fetchForecast')).toHaveLength(1);
     expect(within('fetchForecast', 'tidy')).toHaveLength(1);
-    // A missing label is advice only for a callApi, which `tidy` isn't.
+    // A missing label is advice only for a callApi, which `sort` isn't.
     expect(
       result.messages!.some(
         (m) =>
           m.ruleId === '@cardstack/boxel-operations/call-api-advice' &&
-          m.line === lineOf('tidy'),
+          m.line === lineOf('sort'),
       ),
     ).toBe(false);
   });

@@ -756,7 +756,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
     expect(refused).toBeInstanceOf(SecureSessionRequestError);
     expect((refused as SecureSessionRequestError).status).toBe(404);
     expect((refused as SecureSessionRequestError).reason).toContain(
-      `If the realm and the module are right, the card type may have no definition`,
+      `If the realm, the module and the class LongLabel are right, the card type may have no definition`,
     );
     expect((refused as SecureSessionRequestError).reason).toContain(
       `\`boxel lint --realm ${realm}\` shows why`,

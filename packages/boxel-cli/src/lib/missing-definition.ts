@@ -1,4 +1,8 @@
-import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+import { RealmPaths } from '@cardstack/runtime-common/paths';
+import type {
+  RealmIdentifier,
+  RealmResourceIdentifier,
+} from '@cardstack/runtime-common/realm-identifiers';
 
 // A card module that throws as it loads leaves its realm with no definition
 // for the types it exports, so the realm answers about one of them as about a
@@ -20,9 +24,9 @@ export function lintCommandFor(
   module: string | undefined,
   realm: string,
 ): string {
-  let base = ensureTrailingSlash(realm);
-  if (module?.startsWith(base)) {
-    let path = module.slice(base.length);
+  let paths = new RealmPaths(realm as RealmIdentifier);
+  if (module && paths.inRealm(module as RealmResourceIdentifier)) {
+    let path = paths.local(module as RealmResourceIdentifier);
     if (HAS_EXTENSION.test(path)) {
       return `boxel lint ${path} --realm ${realm}`;
     }
