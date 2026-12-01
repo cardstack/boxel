@@ -26,7 +26,9 @@ import {
   safeEdgeFor,
   typeaheadIndex,
 } from './focus';
+import { Button } from './components/button';
 import { CommandPalette, fuzzyMatch, matchSegments, matchText } from './components/command-palette';
+import { LayoutControl } from './components/layout-control';
 import { Menu } from './components/menu';
 import { ariaKeyShortcuts, formatShortcut, parseShortcut } from './internal/menu';
 import type { MenuEntry } from './internal/menu';
@@ -793,5 +795,57 @@ module('Pretui | command palette | noun, match, trigger', function (hooks) {
     );
     await click('[data-test-pretui-palette-trigger]');
     assert.strictEqual(opened, 1);
+  });
+
+  test('the field-look trigger gets a sized LayoutControl row height, as a Button beside it does, and none outside a row', async function (assert) {
+    // Scoped CSS is inert in this harness, so the heights themselves can't be
+    // measured. What is pinned is the input to both height chains: the row's
+    // --pretui-row-h reaches the trigger as it reaches the Button.
+    let none: never[] = [];
+    let noop = () => {};
+    let one = [{ name: 'only', minWidth: 4 }];
+    await render(
+      <template>
+        <LayoutControl @label='Shop' @controlHeight='2.5rem' as |lc|>
+          <lc.Slot @id='search' @forms={{one}} @pinned={{true}}>
+            <span data-test-in-row>
+              <CommandPalette
+                @items={{none}}
+                @onOpen={{noop}}
+                @onClose={{noop}}
+                @triggerLabel='Search signs…'
+              />
+            </span>
+          </lc.Slot>
+          <lc.Slot @id='account' @forms={{one}} @pinned={{true}}>
+            <Button data-test-row-button>My account</Button>
+          </lc.Slot>
+        </LayoutControl>
+        <span data-test-out-of-row>
+          <CommandPalette
+            @items={{none}}
+            @onOpen={{noop}}
+            @onClose={{noop}}
+            @triggerLabel='Search signs…'
+          />
+        </span>
+      </template>,
+    );
+    let rowHeight = (selector: string) =>
+      getComputedStyle(document.querySelector(selector)!)
+        .getPropertyValue('--pretui-row-h')
+        .trim();
+    let inRow = rowHeight('[data-test-in-row] [data-test-pretui-palette-trigger]');
+    assert.strictEqual(inRow, '2.5rem', 'the trigger in the row has the row height');
+    assert.strictEqual(
+      inRow,
+      rowHeight('[data-test-row-button]'),
+      'the same height the Button in that row has',
+    );
+    assert.strictEqual(
+      rowHeight('[data-test-out-of-row] [data-test-pretui-palette-trigger]'),
+      '',
+      'a trigger outside a sized row has none, so it keeps its default height',
+    );
   });
 });

@@ -259,7 +259,9 @@ export interface CommandPaletteSignature {
      * the query. Stricter modes drop weak matches from the list and count. */
     match?: PaletteMatch;
     /** renders a button that looks like a search field and opens the palette
-     * (needs @onOpen); the text is its label, e.g. 'Search signs…' */
+     * (needs @onOpen); the text is its label, e.g. 'Search signs…'. It takes
+     * a sized LayoutControl row's height; --pretui-palette-trigger-h and
+     * --pretui-palette-trigger-width size it elsewhere */
     triggerLabel?: string;
   };
   Element: HTMLDialogElement;
@@ -938,7 +940,12 @@ export class CommandPalette extends Component<CommandPaletteSignature> {
           inline-size: var(--pretui-palette-trigger-width, auto);
           max-inline-size: 100%;
           gap: var(--boxel-sp-3xs);
-          min-height: var(--boxel-form-control-height-sm);
+          /* --pretui-row-h: the row height a LayoutControl sets, read first;
+             --pretui-palette-trigger-h: opt-in height knob */
+          min-height: var(
+            --pretui-row-h,
+            var(--pretui-palette-trigger-h, var(--boxel-form-control-height-sm))
+          );
           padding-inline: var(--boxel-sp-xs);
           background: var(--field);
           color: var(--muted-foreground);
