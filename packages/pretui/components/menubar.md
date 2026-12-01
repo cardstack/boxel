@@ -24,6 +24,8 @@ A persistent application menu bar — File, Edit, View — always visible, over 
 
 **Sections and separators are no-ops at the top level**, so one tree can carry structure that only matters in the panel.
 
+**An open menu closes when its title scrolls out of view**, and when a list moves the bar, since the browser hides a moved popover. If focus was in the menu, it goes back to the title without scrolling the page to it.
+
 ## Prior art
 
 **accessible-menu 4.4.0** (ISC, Nick Milton) — ported, not vendored. Its `menubar.js` and `_baseMenu.js` are the specification this follows, specifically their keyup state machine and the edge cases inside it.

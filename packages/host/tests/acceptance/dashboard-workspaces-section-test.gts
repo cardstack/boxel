@@ -398,6 +398,61 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
         .dom('[data-test-catalog-list] [data-test-workspace-selected]')
         .exists('the cursor moves on to the catalogs');
     });
+
+    test('a row with its site menu open draws over the fade at the end of the list', async function (assert) {
+      await visitDashboard(assert, 1);
+      await waitUntil(
+        () =>
+          !find(
+            '[data-test-workspace-rows] [data-test-workspace-loading-indicator]',
+          ),
+        { timeoutMessage: 'a row never finished loading' },
+      );
+      let rowName = workspaceNames(ROWS).at(-1)!;
+      markHosted(rowName === 'Workspace A' ? realmURL : urlFor(rowName));
+      await settled();
+      let list = find('[data-test-workspace-rows]')!;
+      let row = find(`${ROWS}[data-test-workspace="${rowName}"]`)!;
+      row.scrollIntoView({ block: 'center' });
+      // At the row's start, clear of the Show more toggle in its middle.
+      let topmostOverRow = () => {
+        let box = row.getBoundingClientRect();
+        return document.elementFromPoint(
+          box.left + 4,
+          box.top + box.height / 2,
+        );
+      };
+      // The fade lets the pointer through, so here it's made to catch it:
+      // what the point hits is then whatever draws on top.
+      let catchPointer = document.createElement('style');
+      catchPointer.textContent =
+        '[data-test-workspace-rows]::after { pointer-events: auto !important; }';
+      document.head.append(catchPointer);
+      try {
+        assert.strictEqual(
+          topmostOverRow(),
+          list,
+          'the fade draws over the row while its menu is closed',
+        );
+
+        await click(
+          `${ROWS}[data-test-workspace="${rowName}"] [data-test-host-trigger]`,
+        );
+
+        assert.dom('[data-test-pretui-menu-panel]').exists();
+        let hit = topmostOverRow();
+        assert.true(
+          row.contains(hit),
+          'the row draws over the fade while its menu is open',
+        );
+        assert.notOk(
+          hit?.closest('[data-test-pretui-menu-panel]'),
+          'the point is on the row itself, not on its open menu',
+        );
+      } finally {
+        catchPointer.remove();
+      }
+    });
   });
 
   module('three workspaces of their own', function (hooks) {

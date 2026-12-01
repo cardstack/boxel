@@ -199,6 +199,10 @@ export function positionPopup(
   return { top, left, side };
 }
 
+// Sent by `inTopLayer` (`top-layer.gts`) on a panel it shows again, so
+// `anchorTo` places it before the browser paints it.
+export const SHOWN_AGAIN = 'pretui-shown-again';
+
 // Positions the popup against its anchor and keeps it placed across scroll/
 // resize (listeners live only while the popup is rendered — the modifier's
 // cleanup removes them on close). Exported as the kit's shared anchored-
@@ -236,6 +240,11 @@ export const anchorTo = modifier(
       if (matchWidth) {
         el.style.minWidth = `${anchor.getBoundingClientRect().width}px`;
       }
+      // A popover the browser hid has no box to measure. It's placed again
+      // when `inTopLayer` shows it again.
+      if (el.popover && !el.matches(':popover-open')) {
+        return;
+      }
       let { width, height } = settledSize(el, settledScale);
       let p = positionPopup(
         anchor.getBoundingClientRect(),
@@ -250,9 +259,11 @@ export const anchorTo = modifier(
     apply();
     window.addEventListener('scroll', apply, { capture: true, passive: true });
     window.addEventListener('resize', apply);
+    el.addEventListener(SHOWN_AGAIN, apply);
     return () => {
       window.removeEventListener('scroll', apply, true);
       window.removeEventListener('resize', apply);
+      el.removeEventListener(SHOWN_AGAIN, apply);
       // A run that still scales sets the transform again, so a scale that
       // returns to 1 leaves none behind to misplace the panel.
       if (scale !== undefined && scale !== 1) {

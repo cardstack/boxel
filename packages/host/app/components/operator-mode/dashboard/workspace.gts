@@ -1006,11 +1006,6 @@ export default class Workspace extends Component<Signature> {
         width: 100%;
         height: var(--_workspace-chin-height);
       }
-      /* The open menu's panel is stacked with the chin, so the chin rises
-         above the tile's frame, which would otherwise draw across it. */
-      .workspace.is-open .host-menu {
-        z-index: 5;
-      }
       /* Pret UI's Menu has no knob to stretch its trigger's box. */
       .host-menu-wrap,
       .host-menu :deep(.pretui-menu-trigger) {
@@ -1133,10 +1128,9 @@ export default class Workspace extends Component<Signature> {
         z-index: 3;
         box-shadow: inset 0 0 0 2px var(--boxel-highlight);
       }
-      /* With its site menu open, the workspace sits above its neighbors and
-         the selected row, so the menu isn't drawn under them. */
-      .workspace.is-open {
-        z-index: 5;
+      /* So is a row whose site menu is open: it's the row being acted on. */
+      .workspace.is-row.is-open {
+        z-index: 3;
       }
       /* A long list of wallpapers is noise at scan distance: the row shows
          the realm's mark, and its wallpaper only while hovered. */
@@ -1247,8 +1241,9 @@ export default class Workspace extends Component<Signature> {
         display: none;
       }
 
-      /* Above an open site menu's chin, which sits over the face too. The
-         menu's panel opens below the face, out of the alert's way. */
+      /* Above the site menu's chin, which sits over the face too. An open
+         menu's panel draws over the alert, and opens below the face, out of
+         its way, when there's room. */
       .reindex-error {
         position: absolute;
         top: 0;

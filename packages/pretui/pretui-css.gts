@@ -29,7 +29,7 @@
 // ─────────────────────────────────────────────────────────────────────────
 //
 // The kit's floating surfaces (Popup, and Popover through it; Dialog,
-// Drawer, Tooltip, Menu and the other dropdowns; Toaster) take their tier
+// Drawer, Tooltip and the dropdowns; Toaster) take their tier
 // from one scale, so they order among themselves and a host can slot its own
 // chrome between them.
 //
@@ -51,13 +51,14 @@
 //                floating surface. Always one step BELOW the surface it
 //                dismisses and above everything the surface covers — a scrim
 //                that outranks its own panel eats the panel's clicks.
-//   dropdown 60  Menu (MenuPanel), MultiSelect, TreeSelect, Cascader,
-//                NavigationMenu, Mentions, EmojiPicker and Autocomplete.
-//                Anchored to a trigger, dismissed by an outside click, and
-//                always subordinate to a panel that may contain it. Select and
+//   dropdown 60  MultiSelect, TreeSelect, Cascader, NavigationMenu,
+//                Mentions, EmojiPicker and Autocomplete. Anchored to a
+//                trigger, dismissed by an outside click, and always
+//                subordinate to a panel that may contain it. Select and
 //                Combobox render boxel-ui's listbox, which takes boxel-ui's
-//                own layer (above toast), and CommandPalette is a modal
-//                <dialog> in the top layer.
+//                own layer (above toast). Menu, Menubar and ContextMenu
+//                panels (MenuPanel) are manual popovers in the top layer and
+//                take no tier, and CommandPalette is a modal <dialog> there.
 //   overlay 70   Popup and Popover — a deliberate floating panel. Above
 //                dropdown because a Popover can contain a Select, and the
 //                containing panel must never paint under its own content.
@@ -78,8 +79,8 @@
 //                Toaster's fixed region and SkipLink take it; a bare Toast is
 //                in flow and takes no tier, so whatever positions one owns
 //                its z-index. A z-index can't rise above the top layer, so
-//                Dialog, Drawer, CommandPalette and an open Tooltip still
-//                paint over the Toaster.
+//                Dialog, Drawer, CommandPalette, an open menu panel and an
+//                open Tooltip still paint over the Toaster.
 //
 // The numbers are gapped so a host can interleave its own chrome (a global
 // nav at 65, an assistant panel at 85) without editing Pretui.
