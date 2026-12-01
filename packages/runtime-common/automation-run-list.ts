@@ -12,7 +12,7 @@
 
 import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
 import {
-  shownIdentity,
+  identityShower,
   withHiddenIdentities,
 } from './automation-identities.ts';
 import { scriptErrorLine } from './automation-run-command.ts';
@@ -282,18 +282,7 @@ export async function answerAutomationRunList({
       )
     : undefined;
   // Each person a page names is looked up once, however many runs name them.
-  let shown = new Map<string, Promise<string | null>>();
-  let show = (person: string | null) => {
-    if (person === null) {
-      return Promise.resolve(null);
-    }
-    let known = shown.get(person);
-    if (!known) {
-      known = shownIdentity(dbAdapter, viewer, person);
-      shown.set(person, known);
-    }
-    return known;
-  };
+  let show = identityShower(dbAdapter, viewer);
   let data = await Promise.all(
     runs.map(
       async (run): Promise<AutomationRunItem> => ({

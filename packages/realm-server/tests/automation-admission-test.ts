@@ -483,6 +483,32 @@ module(basename(import.meta.filename), function (hooks) {
       .map((line) => ({ level: line.level, data: line.data }));
   }
 
+  // Every direct writer of the realm reads a run's row and log, and a
+  // person's Matrix id shows only to a viewer who shares a named realm grant
+  // with that person (ADR 011 §1.2). So neither names the person the run acts
+  // as or the automation's payer.
+  async function assertNamesNoOne(assert: Assert, run: AutomationRun) {
+    let [automation] = await query(dbAdapter, [
+      'SELECT payer FROM automations WHERE automation_id =',
+      param(run.automationId),
+    ]);
+    let people = [run.actsAs, automation?.payer].filter(
+      (person): person is string => typeof person === 'string',
+    );
+    let row = await getAutomationRun(dbAdapter, run.id);
+    let texts = [
+      row?.errorMessage ?? '',
+      ...((await readRunLog(dbAdapter, run.id))?.lines ?? []).map(
+        (line) => line.message,
+      ),
+    ];
+    assert.deepEqual(
+      people.filter((person) => texts.some((text) => text.includes(person))),
+      [],
+      'neither the run’s error message nor its log names a person',
+    );
+  }
+
   // Asserts that the attempt put `run`, which has waited on a batch, back to
   // waiting at admission for `reason`: its tab was never asked anything, it
   // keeps the base its last batch left, and its log says why it was held.
@@ -516,6 +542,7 @@ module(basename(import.meta.filename), function (hooks) {
       [reason],
       'the run’s log says admission held it, and why',
     );
+    await assertNamesNoOne(assert, run);
   }
 
   // The admission lines of the run's log that say a pass was held.
@@ -544,6 +571,7 @@ module(basename(import.meta.filename), function (hooks) {
       [reason],
       'the run’s log says admission refused it, and why',
     );
+    await assertNamesNoOne(assert, run);
   }
 
   test('a run that passes every check is admitted, recorded on its row and in its log, and runs', async function (assert) {

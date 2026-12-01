@@ -2029,6 +2029,52 @@ module(basename(import.meta.filename), function (hooks) {
         assert.deepEqual(other_.body.data, [], 'the route lists none to ADMIN');
       });
 
+      test("a failed run's message names a person only to a viewer who shares a named realm grant with that person", async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let message = `${STRANGER}, whom the run acts as, is no longer a direct writer of ${testRealm.url}; ${PAYER} pays for the automation`;
+        let hidden = `someone, whom the run acts as, is no longer a direct writer of ${testRealm.url}; ${PAYER} pays for the automation`;
+        await endedRun({
+          state: 'error',
+          reason: 'not-a-direct-writer',
+          message,
+        });
+        await setState('paused', 'repeated-failures');
+
+        let response = await statusOf(ADMIN, ['read', 'write']);
+        let status = attributesOf(response.body);
+        if (!status.switchedOn) {
+          throw new Error('expected a switched-on automation');
+        }
+        assert.strictEqual(
+          status.lastFailure?.message,
+          hidden,
+          'the last failure hides the id the viewer may not see, and keeps the one the viewer may',
+        );
+        assert.strictEqual(status.notice?.run?.message, hidden);
+        assert.notOk(
+          response.text.includes(STRANGER),
+          'the id appears nowhere',
+        );
+
+        let listed = await noticesRoute(PAYER);
+        assert.strictEqual(listed.status, 200);
+        assert.strictEqual(listed.body.data[0]?.attributes.run.message, hidden);
+        assert.notOk(listed.text.includes(STRANGER), 'the id appears nowhere');
+
+        // A grant that names both of them in another realm is enough.
+        await insertPermissions(dbAdapter, new URL(ELSEWHERE), {
+          [STRANGER]: ['read'],
+          [ADMIN]: ['read'],
+        });
+        status = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
+        if (!status.switchedOn) {
+          throw new Error('expected a switched-on automation');
+        }
+        assert.strictEqual(status.lastFailure?.message, message);
+        assert.strictEqual(status.notice?.run?.message, message);
+      });
+
       test('a payer whose account can no longer pay leaves the notice to every direct writer', async function (assert) {
         await writeAutomation();
         await switchOn();

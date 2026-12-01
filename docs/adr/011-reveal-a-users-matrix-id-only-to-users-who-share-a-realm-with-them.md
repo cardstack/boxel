@@ -16,6 +16,9 @@ scope:
   - packages/matrix/support/synapse/**
   - packages/runtime-common/card-operations/read-history.ts
   - packages/runtime-common/realm-history.ts
+  - packages/runtime-common/automation-*.ts
+  - packages/runtime-common/ai-batch-waits.ts
+  - packages/runtime-common/tasks/run-automation.ts
 ---
 
 # 011. Reveal a user's Matrix id only to users who share a realm with them
