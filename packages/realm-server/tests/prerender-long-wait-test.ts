@@ -34,6 +34,15 @@ module(basename(import.meta.filename), function () {
       browser = await puppeteer.launch({
         headless: true,
         protocolTimeout: PROTOCOL_TIMEOUT_MS,
+        // The sandbox stays on except on a GitHub Actions runner. The runner's
+        // Ubuntu kernel blocks unprivileged user namespaces
+        // (`kernel.apparmor_restrict_unprivileged_userns`), and no AppArmor
+        // profile there grants Chrome `userns`, so Chrome's namespace sandbox
+        // dies at startup with "credentials.cc: Permission denied". The page
+        // this test loads is blank; no realm content renders in it.
+        ...(process.env.GITHUB_ACTIONS === 'true'
+          ? { args: ['--no-sandbox'] }
+          : {}),
       });
     });
 
