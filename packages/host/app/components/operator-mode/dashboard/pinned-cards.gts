@@ -3,6 +3,7 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
+import { cached } from '@glimmer/tracking';
 
 import {
   trimJsonExtension,
@@ -13,18 +14,24 @@ import {
 } from '@cardstack/runtime-common';
 
 import SearchResults from '@cardstack/host/components/search/search-results';
+import {
+  htmlComponent,
+  type HTMLComponent,
+} from '@cardstack/host/lib/html-component';
 import { StackItem } from '@cardstack/host/lib/stack-item';
+import { getSearchEntriesResource } from '@cardstack/host/resources/search-entries';
 import type NetworkService from '@cardstack/host/services/network';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
 
 import fitPage from './fit-page';
+import { cardsReindexed } from './workspace-pins';
 
 // A desk has room for this many pins; the rest stay on the workspace's Home.
 const MAX_DESK_PINS = 4;
 
-// Only the first pins are searched, with room for some to have nothing to
-// draw, so a workspace with many pins doesn't fetch them all for one desk.
+// Only the first pins are searched, with room for some whose cards are gone,
+// so a workspace with many pins doesn't fetch them all for one desk.
 const SEARCHED_PINS = MAX_DESK_PINS * 2;
 
 // The collage is laid out on a page this many design pixels wide and zoomed
@@ -43,9 +50,19 @@ interface Signature {
   };
 }
 
+interface DeskPin {
+  id: RealmResourceIdentifier;
+  title: string | undefined;
+  // The card's fitted preview, when the index holds a usable one.
+  preview: RenderableSearchEntryLike | undefined;
+  typeIcon: HTMLComponent | undefined;
+}
+
 // A workspace's pinned cards, collaged on its desk from their prerendered
-// fitted HTML. Only rows that carry HTML are drawn, so no card code loads on
-// the dashboard. Each card is its own control and opens that card.
+// fitted HTML, so no card code loads on the dashboard. A card with no usable
+// fitted rendering, not made yet or failed, shows a placeholder with its
+// title and type icon until it has one. Each pin is its own control and
+// opens its card.
 export default class PinnedCards extends Component<Signature> {
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -56,12 +73,16 @@ export default class PinnedCards extends Component<Signature> {
   // re-runs each time any realm is found.
   private lookedUp = new Set<string>();
 
-  // One search for the first pins, not just the ones a desk draws, so a pin
-  // with no rendering yet gives its place to the next one. `html` alone would leave
-  // a pin unnamed, so the title rides along as a field-limited item, which
-  // never loads code. A pin waits for its realm to be known, which `info`
-  // looks up; the query runs again once it is.
-  private get query(): SearchEntryWireQuery | undefined {
+  // Each type icon is parsed once and kept, so a re-run leaves it as it is.
+  private typeIcons = new Map<string, HTMLComponent>();
+
+  // The first pins, not just the ones a desk draws, so a pin whose card is
+  // gone gives its place to the next one. A pin waits for its realm to be
+  // known, which `info` looks up; the searches run again once it is.
+  @cached
+  private get searchedPins():
+    | Pick<SearchEntryWireQuery, 'realms' | 'cardUrls'>
+    | undefined {
     let { virtualNetwork } = this.network;
     let realms = new Set<string>();
     let cardUrls: string[] = [];
@@ -82,48 +103,102 @@ export default class PinnedCards extends Component<Signature> {
         cardUrls.push(`${url}.json`);
       }
     }
-    if (cardUrls.length === 0) {
-      return undefined;
-    }
-    return {
-      realms: [...realms],
-      cardUrls,
-      scope: 'cards',
-      filter: { eq: { htmlQuery: { eq: { format: 'fitted' } } } },
-      fields: { entry: ['html', 'item.cardTitle'] },
-    };
+    return cardUrls.length > 0 ? { realms: [...realms], cardUrls } : undefined;
   }
 
-  // Search answers in its own order; the desk keeps the workspace's. A pin
-  // with no prerendered HTML yet is left out rather than rendered live, and
-  // the desk draws the first pins that have it.
+  // Which pinned cards exist, with their titles. It reads only the cards'
+  // data, so it finds a card whose render failed. Only a write to a pinned
+  // card can change what it finds.
+  private cards = getSearchEntriesResource(
+    this,
+    () => {
+      let pins = this.searchedPins;
+      return pins
+        ? { ...pins, scope: 'cards', fields: { entry: ['item.cardTitle'] } }
+        : undefined;
+    },
+    {
+      // A failed search has no cards to wait on, so any change retries it.
+      refreshOn: (event) =>
+        this.cards.errors !== undefined ||
+        cardsReindexed(event, this.searchedPins?.cardUrls ?? []),
+      refreshPromptly: true,
+    },
+  );
+
+  // The pinned cards' fitted renderings and type icons. A card with no
+  // rendering still answers, with an empty one.
+  private get renderingsQuery(): SearchEntryWireQuery | undefined {
+    let pins = this.searchedPins;
+    return pins
+      ? {
+          ...pins,
+          scope: 'cards',
+          filter: { eq: { htmlQuery: { eq: { format: 'fitted' } } } },
+          fields: { entry: ['html'] },
+        }
+      : undefined;
+  }
+
+  // The workspace's order decides the desk: the first pins whose cards
+  // exist take its spots. A pin waits until both searches have answered for
+  // it, so a card that has a preview doesn't flash a placeholder first.
   // Entries are named by URL and pins by either form, so both are folded
   // to one before they're matched. Each pin keeps its own id, which is what
   // opens it.
-  private inPinOrder = (entries: RenderableSearchEntryLike[]) => {
+  private deskPins = (renderings: RenderableSearchEntryLike[]): DeskPin[] => {
     let { virtualNetwork } = this.network;
-    let byId = new Map(
-      entries
-        .filter((entry) => entry.html?.html != null)
-        .map((entry) => [
+    let byPin = <T extends { id: string }>(entries: T[]) =>
+      new Map(
+        entries.map((entry) => [
           virtualNetwork.unresolveURL(trimJsonExtension(entry.id)),
           entry,
         ]),
-    );
-    return this.args.cardIds
-      .flatMap((id) => {
-        let entry = byId.get(virtualNetwork.unresolveURL(id));
-        return entry ? [{ id, entry }] : [];
-      })
-      .slice(0, MAX_DESK_PINS);
+      );
+    let cards = byPin(this.cards.entries);
+    let renderingsByPin = byPin(renderings);
+    let pins: DeskPin[] = [];
+    for (let id of this.args.cardIds) {
+      let key = virtualNetwork.unresolveURL(id);
+      let card = cards.get(key);
+      let rendering = renderingsByPin.get(key);
+      if (!card || !rendering) {
+        continue;
+      }
+      let title = card.item?.attributes?.cardTitle;
+      let preview =
+        rendering.html?.html != null && !rendering.isError
+          ? rendering
+          : undefined;
+      pins.push({
+        id,
+        title: typeof title === 'string' && title ? title : undefined,
+        preview,
+        typeIcon: preview ? undefined : this.typeIcon(rendering.iconHtml),
+      });
+      if (pins.length === MAX_DESK_PINS) {
+        break;
+      }
+    }
+    return pins;
   };
 
-  private pinLabel = (entry: RenderableSearchEntryLike) => {
-    let title = entry.item?.attributes?.cardTitle;
-    return typeof title === 'string' && title
-      ? `Open ${title}`
+  private typeIcon(iconHtml: string | undefined): HTMLComponent | undefined {
+    if (!iconHtml) {
+      return undefined;
+    }
+    let icon = this.typeIcons.get(iconHtml);
+    if (!icon) {
+      icon = htmlComponent(iconHtml);
+      this.typeIcons.set(iconHtml, icon);
+    }
+    return icon;
+  }
+
+  private pinLabel = (pin: DeskPin) =>
+    pin.title
+      ? `Open ${pin.title}`
       : `Open pinned card in ${this.args.workspaceName}`;
-  };
 
   // Over the workspace's Home, as opening it from the Home does, whatever
   // realm the pinned card is in.
@@ -144,12 +219,12 @@ export default class PinnedCards extends Component<Signature> {
   <template>
     <div class='pinned-cards' {{fitPage COLLAGE_PAGE_WIDTH_PX}} ...attributes>
       <SearchResults
-        @query={{this.query}}
+        @query={{this.renderingsQuery}}
         @mode='none'
         @overlays={{false}}
         as |results|
       >
-        {{#let (this.inPinOrder results.entries) as |pins|}}
+        {{#let (this.deskPins results.entries) as |pins|}}
           {{#if pins.length}}
             <ul
               class='collage pins-{{pins.length}}'
@@ -162,16 +237,44 @@ export default class PinnedCards extends Component<Signature> {
                   <button
                     type='button'
                     class='pin-button'
-                    aria-label={{this.pinLabel pin.entry}}
+                    aria-label={{this.pinLabel pin}}
                     {{on 'click' (fn this.openPin pin.id)}}
                     data-test-pinned-card={{pin.id}}
                   >
-                    {{! A preview, not the card: nothing in it takes focus.
-                        The dashboard is dark; a card shows in its own theme,
-                        which defaults to light. }}
-                    <span class='pin-render' data-theme='light' inert>
-                      <pin.entry.component class='pin-card' />
-                    </span>
+                    {{#if pin.preview}}
+                      {{! A preview, not the card: nothing in it takes focus.
+                          The dashboard is dark; a card shows in its own
+                          theme, which defaults to light. }}
+                      <span
+                        class='pin-render'
+                        data-theme='light'
+                        inert
+                        data-test-pinned-card-preview
+                      >
+                        <pin.preview.component class='pin-card' />
+                      </span>
+                    {{else}}
+                      <span
+                        class='pin-placeholder'
+                        data-test-pinned-card-placeholder
+                      >
+                        <span class='pin-placeholder-body'>
+                          {{#if pin.typeIcon}}
+                            <pin.typeIcon
+                              class='pin-placeholder-icon'
+                              width='48'
+                              height='48'
+                              aria-hidden='true'
+                              data-test-pinned-card-placeholder-icon
+                            />
+                          {{/if}}
+                          <span
+                            class='pin-placeholder-title'
+                            data-test-pinned-card-placeholder-title
+                          >{{pin.title}}</span>
+                        </span>
+                      </span>
+                    {{/if}}
                   </button>
                 </li>
               {{/each}}
@@ -186,6 +289,8 @@ export default class PinnedCards extends Component<Signature> {
       .pinned-cards {
         --_pinned-cards-gap: 1.125rem;
         --_pinned-cards-radius: 1.125rem;
+        --_pinned-cards-placeholder-padding: 1.5rem;
+        --_pinned-cards-placeholder-blur: 0.75rem;
         position: relative;
         min-height: 0;
         /* The space between cards is wallpaper, which opens the workspace;
@@ -273,6 +378,53 @@ export default class PinnedCards extends Component<Signature> {
       .pin-card {
         width: 100%;
         height: 100%;
+      }
+      /* Quiet on purpose: dark glass over the wallpaper, so it holds the
+         card's spot without reading as an error, and its text stays
+         readable over any wallpaper. */
+      .pin-placeholder {
+        position: absolute;
+        inset: 0;
+        container: pin-placeholder / size;
+        background-color: var(--boxel-dark-50);
+        backdrop-filter: blur(var(--_pinned-cards-placeholder-blur));
+        color: var(--boxel-light);
+      }
+      .pin-placeholder-body {
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: var(--boxel-sp);
+        height: 100%;
+        padding: var(--_pinned-cards-placeholder-padding);
+        font: 600 var(--boxel-font-lg);
+        text-align: center;
+      }
+      .pin-placeholder-icon {
+        flex: none;
+        color: var(--boxel-light-70);
+      }
+      .pin-placeholder-title {
+        display: -webkit-box;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        overflow-wrap: break-word;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 3;
+        text-wrap: balance;
+      }
+      /* A short spot has no room to stack them. */
+      @container pin-placeholder (height < 14rem) {
+        .pin-placeholder-body {
+          flex-direction: row;
+          text-align: start;
+        }
+        .pin-placeholder-title {
+          -webkit-line-clamp: 2;
+        }
       }
     </style>
   </template>

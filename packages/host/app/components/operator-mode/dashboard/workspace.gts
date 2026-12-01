@@ -876,9 +876,9 @@ export default class Workspace extends Component<Signature> {
       }
       /* Behind pins the wallpaper is dimmed, not blurred: it keeps the
          workspace's colors while the cards carry the content. It follows
-         the drawn collage, not the link count, so a desk whose pins have
-         no rendering yet keeps its wallpaper. A hover brings a little of
-         it back. */
+         the drawn collage, not the link count, so a desk whose pinned cards
+         are all gone keeps its wallpaper. A hover brings a little of it
+         back. */
       .desk-surface:has([data-pinned-collage])::before {
         content: '';
         position: absolute;

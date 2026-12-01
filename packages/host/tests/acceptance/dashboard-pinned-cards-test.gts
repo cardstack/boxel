@@ -11,7 +11,12 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import { rri, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  param,
+  query,
+  rri,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type NetworkService from '@cardstack/host/services/network';
@@ -19,6 +24,7 @@ import type RealmService from '@cardstack/host/services/realm';
 import SetWorkspacePinTool from '@cardstack/host/tools/set-workspace-pin';
 
 import {
+  getDbAdapter,
   setupAcceptanceTestRealm,
   visitOperatorMode,
   realmConfigCardJSON,
@@ -43,10 +49,10 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
   // Where `@cardstack/catalog/` resolves, so a pin can name it either way.
   let catalogRealmURL: string;
 
-  function cardJSON(name: string) {
+  function cardJSON(name: string, summary?: string) {
     return {
       data: {
-        attributes: { cardInfo: { name } },
+        attributes: { cardInfo: { name, summary } },
         meta: {
           adoptsFrom: {
             module: '@cardstack/base/card-api',
@@ -168,7 +174,7 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
         'Open Style Guide',
         'Open Glossary',
       ],
-      'a pin with nothing to draw gives its place to the next, and pins in another realm, linked by URL or by its prefix, are read from that realm',
+      'a pin whose card is missing gives its place to the next, and pins in another realm, linked by URL or by its prefix, are read from that realm',
     );
     assert
       .dom(DESK_PINS)
@@ -383,6 +389,102 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       .dom(pins)
       .hasAttribute('data-test-pinned-card', `${unlistedRealmURL}notes`);
     assert.dom(pins).hasAttribute('aria-label', 'Open Notes');
+  });
+
+  // The test realms index a card's data and render it in one pass, where a
+  // failed render fails the data too. These set a card's renderings by hand
+  // to the states a separate render can leave them in.
+  async function failRenderingsOf(cardURL: string) {
+    await query(await getDbAdapter(), [
+      `UPDATE prerendered_html SET error_doc =`,
+      param(JSON.stringify({ message: 'Render failed', status: 500 })),
+      `WHERE url =`,
+      param(`${cardURL}.json`),
+    ]);
+  }
+
+  async function dropRenderingsOf(cardURL: string) {
+    await query(await getDbAdapter(), [
+      `DELETE FROM prerendered_html WHERE url =`,
+      param(`${cardURL}.json`),
+    ]);
+  }
+
+  function deskPin(workspaceName: string, cardId: string) {
+    return `[data-test-favorites-list] [data-test-workspace="${workspaceName}"] [data-test-pinned-card="${cardId}"]`;
+  }
+
+  test('a pinned card whose render failed keeps its spot with a placeholder of its title and type icon, and opens its card', async function (assert) {
+    const pins =
+      '[data-test-favorites-list] [data-test-workspace="Workspace A"] [data-test-pinned-card]';
+    const roadmap = deskPin('Workspace A', `${realmURL}roadmap`);
+    await mainRealm.write('roadmap.json', JSON.stringify(cardJSON('Roadmap')));
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './roadmap' } },
+          'entryPoints.1': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    await failRenderingsOf(`${realmURL}roadmap`);
+    await visitWithFavorites([realmURL]);
+    await waitUntil(() => findAll(pins).length === 2);
+
+    assert.deepEqual(
+      findAll(pins).map((el) => el.getAttribute('aria-label')),
+      ['Open Roadmap', 'Open Notes'],
+      'the pin keeps its place in the workspace order',
+    );
+    assert
+      .dom(`${roadmap} [data-test-pinned-card-placeholder-title]`)
+      .hasText('Roadmap');
+    assert.dom(`${roadmap} [data-test-pinned-card-placeholder-icon]`).exists();
+    assert
+      .dom(`${roadmap} [data-test-pinned-card-preview]`)
+      .doesNotExist('its last rendering is not drawn');
+    assert
+      .dom(
+        `${deskPin('Workspace A', `${realmURL}notes`)} [data-test-pinned-card-preview]`,
+      )
+      .exists('a pin with a rendering draws it');
+
+    await click(roadmap);
+
+    assert.deepEqual(openedStack(), [
+      [`${realmURL}index`, `${realmURL}roadmap`],
+    ]);
+  });
+
+  test('a pinned card with no rendering yet shows a placeholder until its preview is rendered', async function (assert) {
+    const notes = deskPin('Workspace A', `${realmURL}notes`);
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    await dropRenderingsOf(`${realmURL}notes`);
+    await visitWithFavorites([realmURL]);
+    await waitFor(`${notes} [data-test-pinned-card-placeholder]`);
+
+    assert
+      .dom(`${notes} [data-test-pinned-card-placeholder-title]`)
+      .hasText('Notes');
+
+    // Any change to the card renders it again.
+    await mainRealm.write(
+      'notes.json',
+      JSON.stringify(cardJSON('Notes', 'Weekly')),
+    );
+    await waitFor(`${notes} [data-test-pinned-card-preview]`);
+
+    assert.dom(`${notes} [data-test-pinned-card-placeholder]`).doesNotExist();
   });
 
   const PIN = '[data-test-boxel-menu-item-text="Pin to Workspace"]';
