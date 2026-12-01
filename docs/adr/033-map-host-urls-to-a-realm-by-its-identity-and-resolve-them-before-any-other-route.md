@@ -18,6 +18,10 @@ scope:
   - packages/runtime-common/index-runner/prerender-html-visit.ts
   - packages/runtime-common/index-writer.ts
   - packages/base/default-templates/head.gts
+  - packages/realm-server/handlers/handle-realm-info.ts
+  - packages/host/app/lib/workspace-list.ts
+  - packages/host/app/lib/workspace-actions.ts
+  - packages/host/app/services/realm.ts
 ---
 
 # 033. Map host URLs to a realm by its identity, and resolve them before any other route
@@ -29,7 +33,8 @@ the realm's registry id, and routes a request on one to that realm before any
 other lookup. Ids stay canonical everywhere they are stored, but a realm's
 prerendered HTML is rendered against its canonical host URL. This ADR records
 where host URLs live, how a request finds its realm, which host URL is
-canonical, what stored HTML names, and who may change them.
+canonical, what stored HTML names, who may change them, and how the app
+learns them.
 
 ## 1. Decision
 
@@ -144,6 +149,19 @@ that isn't on a host URL MUST name the realm's URL wherever stored HTML names
 the canonical host URL in full, except as §1.4 says, so that the app links
 into the realm, not to its site.
 
+### 1.9. A realm's info names its host URLs
+
+The realm info that `/_federated-info` serves MUST list the realm's host URLs
+and MUST say which one is canonical. Any user who may read that info MAY see
+them, since a host URL serves a home page that a visitor who isn't signed in
+can read (§1.6). The realm info stamped on card and file responses SHOULD NOT
+carry them, so that a change to a realm's host URLs leaves its cards'
+validators as they were. A process that caches them MUST drop and read them
+again as §1.3 requires of any cache of host URLs. Code in the app that shows
+whether a realm is on the web, or links to its site, MUST count the realm's
+host URLs as well as its published copies, and MUST link the canonical host
+URL ahead of any copy.
+
 ## 2. Rationale
 
 Publishing a copy gave every site its own registry row, files, index and
@@ -215,6 +233,15 @@ fitted and embedded HTML that `/_federated-search` returns, and a card that
 doesn't hydrate never renders again in the app. So the path stays wrong
 there until that card's HTML is rendered again.
 
+The app shows a realm's site wherever it lists the realm, as the dashboard
+does for every workspace. It already reads every realm's info in one batch
+when it starts, so the host URLs come with that answer, not with a request per
+realm. `/_host-urls` stays with the realm's administrators, because it also
+serves what only they act on: each host URL's id, and the Boxel Space address
+the realm can be mounted at. A card's response carries the realm's info too,
+and its validator folds that info in, so host URLs stay out of it: mounting a
+site would otherwise change the validator of every card in the realm.
+
 ## 3. Considered options
 
 - **A stored mapping keyed by the registry id, resolved first (chosen).**
@@ -257,6 +284,13 @@ there until that card's HTML is rendered again.
 - **Write `includePrerenderedDefaultRealmIndex` into `realm.json` when a host
   URL is added, as v1 publishing does.** That changes a file in the realm
   (§1.1).
+- **The app reads `/_host-urls` for each realm it lists.** That is a request
+  per realm every time the app starts, and only administrators may make it,
+  so a realm shared with a reader would show no site.
+- **Host URLs in the realm info stamped on every card response.** Each
+  mount, unmount or change of canonical host URL would change the validator
+  of every card in the realm, and every card response would carry addresses
+  that only the app's realm lists read.
 
 ## 4. Remediation
 
