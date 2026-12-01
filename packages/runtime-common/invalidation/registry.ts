@@ -98,9 +98,12 @@ export async function watchedOwnerTypes(
 // values name. One that cannot be had, because the lookup failed or answered
 // with nothing for it, is left out and listed in `unresolved`. That is not
 // the same as a type with no rules: its rules are not known. The others' are
-// not held up by it, and the result says it is `degraded` when the missing
-// type is one of this realm's, one the kept values name, or one a rule
-// queries.
+// not held up by it, and the result says it is `degraded` whenever any type
+// is missing, so the registry looks again until it is found. A type from
+// another realm counts too: a card here may be of a type declared elsewhere,
+// and its derived fields are this realm's to fill. A lookup made while that
+// module was being re-indexed would otherwise stay missing until the realm
+// changed.
 export async function loadRealmRules({
   realmURL,
   dbAdapter,
@@ -179,14 +182,11 @@ export async function loadRealmRules({
     .filter((u) => !seen.has(u.type) && !!seen.add(u.type))
     .sort((a, b) => a.type.localeCompare(b.type));
   let lowerOptions = typeof options === 'function' ? options() : options;
-  let named = new Set([...watched, ...wanted]);
   return {
     ...lowerRealmRules(types, lowerOptions),
     unresolved,
     types: indexed,
-    degraded: unresolved.some(
-      (u) => u.type.startsWith(realm) || named.has(u.type),
-    ),
+    degraded: unresolved.length > 0,
   };
 }
 

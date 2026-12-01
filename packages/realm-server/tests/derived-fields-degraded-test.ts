@@ -341,4 +341,43 @@ module(basename(import.meta.filename), function (hooks) {
       registry.stop();
     }
   });
+
+  test('a type from another realm that cards here are of is looked for again until it is found', async function (assert) {
+    // Every card's row lists the base card type, from outside this realm,
+    // as `realm.json` lists the base RealmConfig. A lookup of it that fails,
+    // as one does while the base realm re-indexes, must not stay failed.
+    let { byName } = world(realmURL, [], []);
+    let lookup = lookupFor(realmURL, byName);
+    let failing = true;
+    let recovered = 0;
+    let registry = new RuleRegistry({
+      realmURL,
+      dbAdapter: stack.dbAdapter,
+      lookupDefinition: async (ref) => {
+        if (failing && (ref as any).name === 'CardDef') {
+          throw new Error('the base realm is being indexed');
+        }
+        return lookup.lookupDefinition(ref as any);
+      },
+      generation: () => 0,
+      onRecovered: () => recovered++,
+    });
+    try {
+      let first = await registry.rules();
+      assert.true(first.degraded, 'a type missing from outside the realm');
+      assert.deepEqual(
+        first.unresolved?.map((u) => u.type.endsWith('card-api/CardDef')),
+        [true],
+      );
+      assert.deepEqual([...first.rules.keys()], [`${listType}.items`]);
+
+      failing = false;
+      await until('the registry to look again', () => recovered === 1);
+      let again = await registry.rules();
+      assert.false(again.degraded);
+      assert.deepEqual(again.unresolved, []);
+    } finally {
+      registry.stop();
+    }
+  });
 });
