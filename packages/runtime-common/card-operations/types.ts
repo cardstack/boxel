@@ -1918,12 +1918,13 @@ export async function unresolvableAsUndefined<T>(
 
 export { DEFINITION_RETRY_AFTER_SECONDS };
 
-// A refusal over a type definition the realm is still rendering: a miss in its
-// definition cache whose render is queued behind other work and did not finish
-// within the request's deadline. Nothing was done, and nothing the caller sent
-// is wrong, so it is a `definition-not-ready` 503 with
-// `meta.retryAfterSeconds`, which the operations response and the card+json
-// read turn into a `Retry-After`.
+// A refusal over a type definition the realm can't read just now. Either a
+// miss in its definition cache is rendering behind other work and did not
+// finish within the request's deadline, or the lookup failed in a way that
+// says nothing about whether the type exists (`transientDefinitionRefusal`).
+// Nothing was done, and nothing the caller sent is wrong, so it is a
+// `definition-not-ready` 503 with `meta.retryAfterSeconds`, which the
+// operations response and the card+json read turn into a `Retry-After`.
 export function definitionNotReady(
   id: string | undefined,
   codeRef: unknown,
@@ -1937,6 +1938,14 @@ export function definitionNotReady(
     detail: `the definition of ${JSON.stringify(codeRef)} ${reason}; retry shortly`,
     meta: { retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS },
   });
+}
+
+// The refusal for a definition lookup that failed transiently
+// (`isTransientDefinitionLookupError`): a failure that says nothing about
+// whether the type exists. The request path's lookup and the router both
+// answer such a failure with it.
+export function transientDefinitionRefusal(codeRef: unknown): OperationFailure {
+  return definitionNotReady(undefined, codeRef, 'could not be read just now');
 }
 
 // How long a writer turned away by `WriteLockTimeoutError` is told to wait

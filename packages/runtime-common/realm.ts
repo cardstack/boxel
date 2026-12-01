@@ -20617,10 +20617,13 @@ export class Realm {
       return notIndexedYet(request, requestContext);
     }
     if (assembly.kind === 'definition-not-ready') {
-      // The card's type is still being rendered into the realm's definition
-      // cache. That says nothing about the card, which may be indexed and
-      // healthy, and nothing about the index. The render keeps going, so the
-      // retry `Retry-After` asks for finds the definition cached.
+      // The card's type definition can't be read just now: its render is
+      // still running past the read's deadline, or the lookup failed
+      // transiently. That says nothing about the card, which may be indexed
+      // and healthy, and nothing about the index. The retry `Retry-After`
+      // asks for gets a fresh answer either way: a running render populates
+      // the definition cache, and a transient failure's cached error expires
+      // within the same interval.
       let error = new CardError(assembly.detail, {
         status: 503,
         title: assembly.title,

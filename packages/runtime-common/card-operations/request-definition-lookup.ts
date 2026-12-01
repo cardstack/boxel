@@ -6,7 +6,7 @@ import {
 import type { Definition, ModuleDefinitionResult } from '../index.ts';
 import { userInitiatedPriority } from '../queue.ts';
 import type { OperationDefinitionLookup } from './dispatch.ts';
-import { definitionNotReady } from './types.ts';
+import { definitionNotReady, transientDefinitionRefusal } from './types.ts';
 
 // How long a request waits for a definition before it is turned away. A cache
 // miss renders the module, which takes a few seconds on an idle prerenderer;
@@ -49,6 +49,10 @@ export interface RequestDefinitionLookup extends OperationDefinitionLookup {
 // retryable `definition-not-ready` 503 instead of holding the request open. The
 // render is left running, so the definition it populates is there for the
 // retry.
+//
+// A lookup that fails transiently refuses with the same 503. Its own error
+// would reach readers that turn an unresolvable type into `undefined`, which
+// would read the type as one that does not exist.
 export function requestDefinitionLookup(
   lookup: RequestPathLookup,
   opts: { deadlineMs?: number } = {},
@@ -96,18 +100,8 @@ async function withinDeadline<T>(
   try {
     return await Promise.race([pending, expired]);
   } catch (err: unknown) {
-    // A lookup whose module render timed out or whose prerenderer was
-    // unavailable says nothing about whether the type exists. Raised as the
-    // lookup's own error, every reader that turns an unresolvable type into
-    // `undefined` would read it as a type that is not there. So it is the
-    // same retryable refusal as a lookup that missed the deadline, which
-    // those readers pass through.
     if (isTransientDefinitionLookupError(err)) {
-      throw definitionNotReady(
-        undefined,
-        codeRef,
-        'could not be read just now (its module did not finish rendering)',
-      );
+      throw transientDefinitionRefusal(codeRef);
     }
     throw err;
   } finally {
