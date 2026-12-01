@@ -591,6 +591,21 @@ const EXECUTABLE_TEXT = new RegExp(
 export const RESOLVE_REFUSAL =
   'realm.resolve transforms or repairs data; it does not write code, scripts, markup or commands';
 
+// Refuses text that asks for code, naming the text and the phrase that
+// matched, so an author with a long instruction or system text can find and
+// reword it.
+function refuseCodeRequest(field: string, text: string, patterns: RegExp[]) {
+  for (let pattern of patterns) {
+    let hit = pattern.exec(text);
+    if (hit) {
+      let phrase = hit[0].trim().slice(0, 120);
+      throw new Error(
+        `${RESOLVE_REFUSAL}. The ${field} reads as a request for code at "${phrase}"; reword that phrase`,
+      );
+    }
+  }
+}
+
 const SYSTEM_POLICY = `You are a bounded data resolver inside a sandboxed script.
 Transform the supplied JSON input into JSON matching the supplied schema.
 You may correct, normalize, classify, reconcile, or repair data, and may use the supplied error as evidence.
@@ -937,8 +952,8 @@ export function resolveRequest(
       `realm.resolve system must be a string of at most ${limits.systemChars} characters${orNameAModel(`${RESOLVE_MODEL_LIMITS.systemChars} characters of system text`)}`,
     );
   }
-  if (typeof system === 'string' && CODE_REQUEST.test(system)) {
-    throw new Error(RESOLVE_REFUSAL);
+  if (typeof system === 'string') {
+    refuseCodeRequest('system text', system, [CODE_REQUEST]);
   }
 
   if (
@@ -959,9 +974,10 @@ export function resolveRequest(
       `realm.resolve instruction must be 1 to ${limits.instructionChars} characters${orNameAModel(`an instruction of ${RESOLVE_MODEL_LIMITS.instructionChars} characters`)}`,
     );
   }
-  if (CODE_REQUEST.test(instruction) || EXECUTABLE_TEXT.test(instruction)) {
-    throw new Error(RESOLVE_REFUSAL);
-  }
+  refuseCodeRequest('instruction', instruction, [
+    CODE_REQUEST,
+    EXECUTABLE_TEXT,
+  ]);
   // A missing value crosses the sandbox boundary as null, so it cannot be
   // told apart from an input of null; both are refused.
   if (input === undefined || input === null) {
@@ -1179,10 +1195,15 @@ export function modelLimitError(
     );
   }
   // OpenRouter: "This endpoint's maximum context length is 200000 tokens";
-  // Anthropic: "prompt is too long: 250000 tokens > 200000 maximum".
+  // Anthropic: "prompt is too long: 250000 tokens > 200000 maximum", or
+  // "input length and `max_tokens` exceed context limit: 188240 + 128000 >
+  // 200000".
   let context =
     /maximum context length is ([\d,]+) tokens/i.exec(message) ??
-    /prompt is too long:\s*[\d,]+ tokens > ([\d,]+)/i.exec(message);
+    /prompt is too long:\s*[\d,]+ tokens > ([\d,]+)/i.exec(message) ??
+    /exceed context limit:\s*[\d,]+\s*\+\s*[\d,]+\s*>\s*([\d,]+)/i.exec(
+      message,
+    );
   if (
     context ||
     /context[_ ]length[_ ]exceeded|context window/i.test(message)
