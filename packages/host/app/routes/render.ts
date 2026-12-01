@@ -2000,13 +2000,11 @@ export default class RenderRoute extends Route<Model> {
     });
   }
 
+  // Every id given here was already decoded once by the router, so it is the
+  // id the prerenderer asked for. Decoding again turns `with%20space` into
+  // `with space`, and the prerenderer never matches that error to its render.
   #normalizeCardId(id: string): string {
-    try {
-      let decoded = decodeURIComponent(id);
-      return decoded.replace(/\.json$/, '');
-    } catch {
-      return id.replace(/\.json$/, '');
-    }
+    return id.replace(/\.json$/, '');
   }
 
   #applyErrorMetadataAttrs(context: { cardId?: string; nonce?: string }) {
