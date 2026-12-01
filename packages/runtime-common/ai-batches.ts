@@ -514,19 +514,19 @@ export const AI_BATCH_UNREADABLE_BACKOFF_SECONDS = [60, 300, 900, 3600];
 
 // Records that a run's pass couldn't read the results of its batch, which
 // completed, and when the tick may start the run's next pass again
-// (`follow_up_retry_at`), each time later than the last.
+// (`retry_at`), each time later than the last.
 export async function recordAIBatchUnreadable(
   dbAdapter: DBAdapter,
   batchId: string,
 ): Promise<void> {
   let steps = AI_BATCH_UNREADABLE_BACKOFF_SECONDS;
   await query(dbAdapter, [
-    'UPDATE ai_batches SET follow_up_unreadable_count = follow_up_unreadable_count + 1,',
-    'follow_up_retry_at = now() + make_interval(secs => (ARRAY[',
+    'UPDATE ai_batches SET unreadable_count = unreadable_count + 1,',
+    'retry_at = now() + make_interval(secs => (ARRAY[',
     ...steps.flatMap((seconds, index) =>
       index === 0 ? [param(seconds)] : [',', param(seconds)],
     ),
-    ']::integer[])[LEAST(follow_up_unreadable_count + 1,',
+    ']::integer[])[LEAST(unreadable_count + 1,',
     param(steps.length),
     ')]) WHERE batch_id =',
     param(batchId),
@@ -848,7 +848,7 @@ const OPEN_BATCH: Expression = [
 // Whether the run of open batch `b` waits on more than the batch, as
 // `OpenAIBatch.held` says it.
 const HELD_BATCH =
-  "(r.state <> 'running' AND (a.state IN ('paused', 'waiting-for-key-approval') OR (b.follow_up_retry_at IS NOT NULL AND b.follow_up_retry_at > now()))) AS held";
+  "(r.state <> 'running' AND (a.state IN ('paused', 'waiting-for-key-approval') OR (b.retry_at IS NOT NULL AND b.retry_at > now()))) AS held";
 
 // For each of `automationIds` with open batches, how many the automation has
 // and the earliest deadline among them (an ISO time), as `readOpenAIBatches`
@@ -1003,7 +1003,7 @@ export async function readRunAIBatches(
 ): Promise<RunAIBatch[]> {
   let rows = await query(dbAdapter, [
     'SELECT b.*, r.state AS run_state, a.state AS automation_state,',
-    '(b.follow_up_retry_at IS NOT NULL AND b.follow_up_retry_at > now()) AS retrying,',
+    '(b.retry_at IS NOT NULL AND b.retry_at > now()) AS retrying,',
     BATCH_CHARGED_CREDITS,
     'FROM ai_batches b JOIN automation_runs r ON r.id = b.run_id',
     'LEFT JOIN automations a ON a.automation_id = b.automation_id',

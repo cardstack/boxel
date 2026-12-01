@@ -1271,11 +1271,11 @@ module(basename(import.meta.filename), function (hooks) {
       'the run waits with the base its batch left',
     );
     let [batch] = await query(dbAdapter, [
-      'SELECT follow_up_unreadable_count, follow_up_retry_at FROM ai_batches WHERE run_id =',
+      'SELECT unreadable_count, retry_at FROM ai_batches WHERE run_id =',
       param(run.id),
     ]);
     assert.deepEqual(
-      [Number(batch.follow_up_unreadable_count), batch.follow_up_retry_at],
+      [Number(batch.unreadable_count), batch.retry_at],
       [0, null],
       'the batch gets no backoff',
     );
@@ -1337,7 +1337,7 @@ module(basename(import.meta.filename), function (hooks) {
       'the run’s log says why the pass was held',
     );
     let [batch] = await query(dbAdapter, [
-      'SELECT batch_id, deadline_missed_at, follow_up_unreadable_count, EXTRACT(EPOCH FROM follow_up_retry_at - now()) AS wait FROM ai_batches WHERE run_id =',
+      'SELECT batch_id, deadline_missed_at, unreadable_count, EXTRACT(EPOCH FROM retry_at - now()) AS wait FROM ai_batches WHERE run_id =',
       param(run.id),
     ]);
     assert.strictEqual(
@@ -1345,7 +1345,7 @@ module(basename(import.meta.filename), function (hooks) {
       null,
       'nothing fell back to the normal price',
     );
-    assert.strictEqual(Number(batch.follow_up_unreadable_count), 1);
+    assert.strictEqual(Number(batch.unreadable_count), 1);
     let wait = Number(batch.wait);
     let aboutAMinute = wait > 50 && wait <= 60;
     assert.true(aboutAMinute, `the first wait is a minute (${wait})`);

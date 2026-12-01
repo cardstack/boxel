@@ -1291,7 +1291,7 @@ module(basename(import.meta.filename), function (hooks) {
       await switchOn();
       let run = await waitingRun();
       await query(dbAdapter, [
-        `UPDATE ai_batches SET state = 'completed', follow_up_unreadable_count = 1, follow_up_retry_at = '2026-11-10T13:05:00Z' WHERE batch_id = 'batch_1'`,
+        `UPDATE ai_batches SET state = 'completed', unreadable_count = 1, retry_at = '2026-11-10T13:05:00Z' WHERE batch_id = 'batch_1'`,
       ]);
 
       assert.deepEqual(await startDue(ONE + 30), []);
