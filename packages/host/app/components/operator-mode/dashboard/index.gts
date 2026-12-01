@@ -170,26 +170,15 @@ export default class Dashboard extends Component<Signature> {
       this.scope = option.value;
       // A different list starts collapsed.
       this.showAllWorkspaces = false;
-      this.hiddenRestore = undefined;
     }
   }
 
-  // A restored workspace the Hosted scope hid, which the Archived section
-  // names until the scope changes.
-  @tracked private hiddenRestore:
-    | { realmIdentifier: RealmIdentifier; name: string }
-    | undefined;
-
-  // Shown while Hosted still hides the workspace: info that arrives later
-  // and says it's published lists it instead.
-  private get restoredNotice() {
-    let restored = this.hiddenRestore;
-    return restored && !this.isHosted(restored.realmIdentifier)
-      ? restored
-      : undefined;
+  // Archived workspaces aren't hosted workspaces, so Hosted hides the
+  // section. It hides rather than unmounts, so a row's restore in flight
+  // keeps its state, and a failure still shows once All is back.
+  private get isArchivedHidden() {
+    return this.scope === 'hosted';
   }
-
-  private restoredNoticeId = `${guidFor(this)}-restored-notice`;
 
   @tracked private isArchivedExpanded = false;
 
@@ -261,39 +250,28 @@ export default class Dashboard extends Component<Signature> {
 
   private restoreTask = task(
     async (url: string): Promise<string | undefined> => {
-      // Read first: a restore takes the workspace off the archived list, and
-      // the realm's own info may fail to load.
-      let name = this.archivedRealms.find((realm) => realm.url === url)?.name;
       try {
         await this.realmServer.unarchiveRealm(url);
       } catch (error: any) {
         return error.message;
       }
-      await this.focusRestoredWorkspace(url, name);
+      await this.focusRestoredWorkspace(url);
       return undefined;
     },
   );
 
   // Focus fell to the page when the restored workspace's row left. Unless the
   // user has put it somewhere since, it goes to the restored workspace once
-  // that has loaded. When the Hosted scope hides the workspace, the Archived
-  // section says so, and focus goes to its Show all instead.
-  private async focusRestoredWorkspace(url: string, name: string | undefined) {
+  // that has loaded.
+  private async focusRestoredWorkspace(url: string) {
     let realmIdentifier = ri(url);
     try {
-      // Loads the realm as its workspace does: the Hosted filter and the
-      // recent tiles' order read its info, so the walk only places it after.
+      // Loads the realm as its workspace does: the recent tiles' order reads
+      // its info, so the walk only places it after.
       await this.realm.login(realmIdentifier);
       await this.realm.ensureRealmMeta(realmIdentifier);
     } catch {
       // The workspace reports its own load failure.
-    }
-    let isHidden = this.scope === 'hosted' && !this.isHosted(realmIdentifier);
-    if (isHidden) {
-      this.hiddenRestore = {
-        realmIdentifier,
-        name: name ?? this.realm.info(realmIdentifier).name,
-      };
     }
     await renderSettled();
     let active = document.activeElement;
@@ -305,25 +283,7 @@ export default class Dashboard extends Component<Signature> {
     ) {
       return;
     }
-    if (isHidden) {
-      this.dashboardElement
-        .querySelector<HTMLElement>('[data-restored-show-all]')
-        ?.focus();
-      return;
-    }
     this.focusWorkspace(realmIdentifier);
-  }
-
-  @action private async showRestoredWorkspace() {
-    let restored = this.hiddenRestore;
-    if (!restored) {
-      return;
-    }
-    this.setScope('all');
-    // The re-render can hand focus to the cursor's item, so focus is taken
-    // from it without checking whether it is free.
-    await renderSettled();
-    this.focusWorkspace(restored.realmIdentifier);
   }
 
   // Focuses a workspace's tile or row and scrolls it into view, or the
@@ -706,6 +666,7 @@ export default class Dashboard extends Component<Signature> {
     >
       <div
         class='dashboard-scroller boxel-dark-scrollbar'
+        data-dashboard-scroller
         {{@sections.trackScroller}}
         data-test-dashboard-scroller
       >
@@ -974,13 +935,18 @@ export default class Dashboard extends Component<Signature> {
               {{/if}}
             </div>
 
-            <div class='group' data-archived-section data-test-archived-section>
+            <div
+              class='group'
+              hidden={{this.isArchivedHidden}}
+              data-archived-section
+              data-test-archived-section
+            >
               <Collapsible
                 @open={{this.isArchivedExpanded}}
                 @onOpenChange={{this.setArchivedExpanded}}
               >
                 <:trigger>
-                  <span class='group-head'>
+                  <span class='group-head archived-head'>
                     <ArchiveIcon
                       class='group-icon'
                       width='14'
@@ -997,29 +963,6 @@ export default class Dashboard extends Component<Signature> {
                 </:trigger>
                 <:default>
                   <div class='archived-content'>
-                    {{! Rendered empty up front: a live region inserted
-                        already filled is often not announced. }}
-                    <div role='status'>
-                      {{#if this.restoredNotice}}
-                        <p
-                          class='group-empty restored-notice'
-                          data-test-restored-notice
-                        >
-                          <span
-                            id={{this.restoredNoticeId}}
-                          >{{this.restoredNotice.name}}
-                            is restored. Hosted shows only published workspaces.</span>
-                          <Button
-                            @tone='primary'
-                            @appearance='link'
-                            aria-describedby={{this.restoredNoticeId}}
-                            data-restored-show-all
-                            {{on 'click' this.showRestoredWorkspace}}
-                            data-test-restored-show-all
-                          >Show all</Button>
-                        </p>
-                      {{/if}}
-                    </div>
                     {{#if this.loadArchivedRealmsTask.isRunning}}
                       <Spinner
                         @size={{20}}
@@ -1288,6 +1231,7 @@ export default class Dashboard extends Component<Signature> {
         --icon-color: var(--muted-foreground);
         color: var(--muted-foreground);
         flex-shrink: 0;
+        align-self: center;
       }
 
       /* Groups inside a section are quiet labels; the tiles are the
@@ -1297,12 +1241,22 @@ export default class Dashboard extends Component<Signature> {
         flex-direction: column;
         gap: var(--boxel-sp-lg);
       }
+      .group[hidden] {
+        display: none;
+      }
+      /* The text, not the icon, sets the head's baseline, which the
+         Archived fold's caret lines up with. */
       .group-head {
         display: flex;
-        align-items: center;
+        align-items: baseline;
         gap: var(--boxel-sp-xs);
         margin: 0;
         font: inherit;
+      }
+      /* Added to the Collapsible's own gap, so the caret sits about as far
+         from the icon as the icon does from the title. */
+      .archived-head {
+        margin-inline-start: var(--boxel-sp-4xs);
       }
       .group-title,
       .group-count {
@@ -1329,10 +1283,6 @@ export default class Dashboard extends Component<Signature> {
         margin: 0;
         color: var(--muted-foreground);
         font: 400 var(--boxel-font-sm);
-      }
-      .restored-notice {
-        margin-bottom: var(--boxel-sp-sm);
-        overflow-wrap: break-word;
       }
       /* As many desks per row as fit at their minimum width, spanning the
          section like the lists below them. */
