@@ -2610,7 +2610,7 @@ module('Acceptance | automation view', function (hooks) {
           });
           assert
             .dom('[data-test-automation-notice-action="swap-key"]')
-            .hasText('Replace the key');
+            .hasText('Replace the shared key');
           await click('[data-test-automation-notice-action="swap-key"]');
           assert.strictEqual(
             windowOpen.calls.length,
@@ -2657,7 +2657,7 @@ module('Acceptance | automation view', function (hooks) {
           });
           assert
             .dom('[data-test-automation-notice-action="swap-key"]')
-            .hasText('Replace the key');
+            .hasText('Replace the shared key');
           await click('[data-test-automation-notice-action="swap-key"]');
           assert.strictEqual(
             windowOpen.calls.length,
@@ -4976,6 +4976,44 @@ module('Acceptance | automation view', function (hooks) {
         .includesText(
           'Boxel suspended the shared key “Team vendor” because the key’s owner is no longer a realm administrator. A realm administrator needs to replace the shared key with another key.',
         );
+    });
+
+    test('a refused shared key links another realm administrator to replace the shared key', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: withApprovals([
+          operationWith('shared', [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'key-rejected',
+              share: { id: 'share-1', label: 'Team vendor' },
+              viewerIsKeyOwner: false,
+              keyOwner: COLLEAGUE,
+              approvedAt: '2030-01-01T09:00:00.000Z',
+              fix: 'swap-key',
+            },
+          ]),
+        ]),
+      };
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approvals]', { timeout: 10000 });
+      assert
+        .dom('[data-test-automation-key-approval="shared"]')
+        .includesText(
+          `The service refused the shared key “Team vendor”. A realm administrator needs to replace the shared key with another key, or ${COLLEAGUE} needs to replace the key.`,
+        );
+      assert
+        .dom('[data-test-automation-key-approval-fix="swap-key"]')
+        .hasText('Replace the shared key');
+      opened = [];
+      await click('[data-test-automation-key-approval-fix="swap-key"]');
+      await waitUntil(() => opened.length > 0, { timeout: 10000 });
+      assert.true(opened[0].includes('/swap-key'), opened[0]);
+      assert.deepEqual(openedFor(opened[0]), {
+        realm: testRealmURL,
+        share: 'share-1',
+      });
     });
 
     test('a run’s event during the key check doesn’t drop the check', async function (assert) {

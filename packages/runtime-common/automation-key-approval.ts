@@ -148,6 +148,11 @@ export interface SlotKeyApproval {
     state: string;
     suspensionReason?: string;
     suspendedBy?: string;
+    // The service refused the key the share holds, everywhere or where one
+    // of the share's own bindings sends it, so a realm administrator can
+    // replace the share's key with one of their own. A shared OAuth client
+    // that can't mint is its owner's to fix, and isn't refused here.
+    keyRefused?: boolean;
   };
   // For an unbound `{{apiKey}}` slot, the owner of each share in the realm
   // whose key a call can send: each of them can approve the slot.

@@ -1,15 +1,18 @@
 import {
   isFinalAIBatchState,
   listUnsettledAIBatches,
+  listWaitingOpenAIBatches,
   logger,
   recordAIBatchSettled,
   recordAIBatchSettleRead,
   recordAIBatchState,
+  recordAIBatchWaitingCheck,
   recordUnrecordedAIBatches,
   resolveRecordedAIBatches,
   type AIBatch,
   type AIBatchSettlement,
   type AIBatchSettlementResult,
+  type AIBatchWaitingCheckResult,
   type DBAdapter,
   type UnrecordedAIBatch,
 } from '@cardstack/runtime-common';
@@ -79,7 +82,104 @@ const RECONCILE_GRACE_MS = 30 * 60 * 1000;
 export function aiBatchSettlementFor(dbAdapter: DBAdapter): AIBatchSettlement {
   return {
     settle: (opts) => settleAIBatches(dbAdapter, opts),
+    checkWaiting: (opts) => checkWaitingAIBatches(dbAdapter, opts),
   };
+}
+
+// The most open batches one check reads. A batch left for a later check
+// still goes on by its deadline, and the check reads the batches it tried
+// longest ago first, so every batch takes its turn.
+const MAX_WAITING_BATCHES_PER_CHECK = 100;
+
+// How a check is bounded, so an OpenRouter that is slow or unreachable costs
+// the minute tick seconds, not minutes: each read gives up after
+// `readTimeoutMs`, `concurrency` reads run at once, and no read starts once
+// `budgetMs` has passed since the check began. The batches it didn't reach
+// are the next check's.
+export const WAITING_CHECK_READ_TIMEOUT_MS = 10_000;
+export const WAITING_CHECK_BUDGET_MS = 20_000;
+export const WAITING_CHECK_CONCURRENCY = 5;
+
+// The minute tick's backstop for OpenRouter's completion webhook (ADR 030
+// §1.2): reads the status of each open batch a run waits on and records it.
+// The tick then starts the next pass of each run whose batch reads as ended
+// (`startDueWaitingRuns`), so while OpenRouter answers, a lost webhook delays
+// a run by about a minute, and never past its batch's deadline. Every
+// attempt is recorded (`recordAIBatchWaitingCheck`), whatever comes of it.
+// It records the status only; billing is the settle job's.
+export async function checkWaitingAIBatches(
+  dbAdapter: DBAdapter,
+  {
+    now = new Date(),
+    onProgress = () => {},
+    readTimeoutMs = WAITING_CHECK_READ_TIMEOUT_MS,
+    budgetMs = WAITING_CHECK_BUDGET_MS,
+    concurrency = WAITING_CHECK_CONCURRENCY,
+  }: {
+    now?: Date;
+    onProgress?: () => void;
+    readTimeoutMs?: number;
+    budgetMs?: number;
+    concurrency?: number;
+  } = {},
+): Promise<AIBatchWaitingCheckResult> {
+  let result: AIBatchWaitingCheckResult = { ended: 0, open: 0, failed: 0 };
+  let batches = await listWaitingOpenAIBatches(dbAdapter, {
+    now,
+    limit: MAX_WAITING_BATCHES_PER_CHECK,
+  });
+  let stopAt = Date.now() + budgetMs;
+  let next = 0;
+  let reader = async () => {
+    while (next < batches.length && Date.now() < stopAt) {
+      let batch = batches[next++];
+      try {
+        result[await checkWaitingAIBatch(dbAdapter, batch, readTimeoutMs)]++;
+      } catch (error) {
+        result.failed++;
+        log.error(`could not check batch ${batch.batchId}:`, error);
+      }
+      onProgress();
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, concurrency) }, () => reader()),
+  );
+  if (next < batches.length) {
+    log.warn(
+      `read ${next} of ${batches.length} waiting runs' open batches within ${budgetMs} ms; the rest are the next check's`,
+    );
+  }
+  return result;
+}
+
+async function checkWaitingAIBatch(
+  dbAdapter: DBAdapter,
+  batch: AIBatch,
+  readTimeoutMs: number,
+): Promise<'ended' | 'open' | 'failed'> {
+  await recordAIBatchWaitingCheck(dbAdapter, batch.batchId);
+  let answer = await callOpenRouterBatchAPI(dbAdapter, {
+    url: openRouterBatchURL(batch.batchId),
+    method: 'GET',
+    signal: AbortSignal.timeout(readTimeoutMs),
+  });
+  let read =
+    answer.kind === 'answered' && answer.status >= 200 && answer.status < 300
+      ? readOpenRouterBatch(answer.json)
+      : undefined;
+  if (!read || read.id !== batch.batchId) {
+    log.warn(
+      `could not read the status of batch ${batch.batchId}, which run ${batch.runId} waits on: ${answer.kind === 'answered' ? `OpenRouter answered ${answer.status}` : describeUnanswered(answer)}`,
+    );
+    return 'failed';
+  }
+  let recorded = await recordAIBatchState(dbAdapter, batch.batchId, {
+    state: read.status,
+    expiresAt: read.expiresAt,
+    finalizedAt: read.finalizedAt,
+  });
+  return recorded && isFinalAIBatchState(recorded.state) ? 'ended' : 'open';
 }
 
 export async function settleAIBatches(

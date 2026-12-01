@@ -390,7 +390,7 @@ The Automation card's isolated view shows a direct writer each declared operatio
 - **Reading it.** The isolated view asks `_automation-status` with `keyApprovals=true` (`AUTOMATION_STATUS_KEY_APPROVALS_PARAM`). Checking approvals looks up each declared operation's definition, so the fitted and embedded views, which the console lists, never ask. The realm answers through `Realm.checkAutomationKeyApprovals` with the row's payer as payer, and `keyApprovalStatus` (`packages/runtime-common/automation-key-approval-status.ts`) shapes the answer for the viewer. The answer is absent when the automation isn't switched on, or the realm can't check (the card doesn't read as an automation, or its script can't be read).
 - **The shape.** `keyApprovals: { approved, operations: [{ operation, targetType, state, refusal?, slots }] }`. Each slot is every credential slot the operation sends a key in, not only the missing ones (`slots` beside `missing` on `OperationKeyApproval`, filled by `slotKeyApproval` in `lib/automation-key-approvals.ts`): `slot`, `kind` (`userKey` or `apiKey`), `state`, the share it sends (`share: { id, label }`, which every direct writer sees), the personal key's `name` (shown only to the key's owner), `viewerIsKeyOwner`, `keyOwner` (the key owner's Matrix id, else null: a share's owner only when a permission row of the automation's realm names both the viewer and the owner, as the realm's key-share listings name a share's owner; a personal key's owner, the payer, as the route names the payer, through `shownIdentity`), `approvedAt` (the approval row's `updated_at`), and either `fix` or `actor`.
 - **The states.** `approved` (the binding is usable and its approval matches the version), `waiting` (no binding, or no matching approval for this automation), `no-share` (an `{{apiKey}}` slot with no active share in the realm that the approve page would offer for the slot: one whose key a call can send, `sendableKeySql`, and whose key fits the slot where the request sends, `keyOfferedForSlot`; `sharesFittingSlot` reads them, and the switch-on routes' `shareApprover` counts the same shares), `needs-reapproval` (the binding's request changed), `share-suspended`, and `key-rejected` (the grant or key is rejected and no probe is due; the approval stands, so `approved` on the whole can still be true). An unbound `{{apiKey}}` slot names the share owner as `keyOwner` when one person owns every active share in the realm.
-- **Who fixes what.** A slot the viewer can fix carries `fix`, the secure window page the card opens with the host's `open-secure-window` tool: `approve` for the key's owner (`{ mode: 'approve', automation }`, the automation-scoped confirmation, or the viewer owning a share when no share is bound), `review-changes` and `replace-key` for the key's owner (on the operation's type: `module`, `name`, `realm`, `operation`), `swap-key` for a suspended share and `share-key` for no share, both open to any realm administrator, which every viewer of the route is. Any other slot carries `actor: 'key-owner'`, and the card names the person only when `keyOwner` is set.
+- **Who fixes what.** A slot the viewer can fix carries `fix`, the secure window page the card opens with the host's `open-secure-window` tool: `approve` for the key's owner (`{ mode: 'approve', automation }`, the automation-scoped confirmation, or the viewer owning a share when no share is bound), `review-changes` and `replace-key` for the key's owner (on the operation's type: `module`, `name`, `realm`, `operation`), `swap-key` for a suspended share, and, for a viewer who isn't the key's owner, for a share whose key the service refused (`shareKeyRefusedSQL`, carried as `share.keyRefused`; a shared OAuth client that can't mint stays its owner's to fix) — the same page the run's `fix-share` notice opens — and `share-key` for no share, both open to any realm administrator, which every viewer of the route is. Any other slot carries `actor: 'key-owner'`, and the card names the person only when `keyOwner` is set.
 - **Live.** The section reads the status, which every `automation` event naming the automation refreshes. Any route that changes whether a slot's key can be used reports the automations of the realms it touches, even when no automation's state moves (`reportKeyApprovalChanges` in `lib/automation-key-approvals.ts`, skipping one the follow or the ended approvals already reported): approving (`handleApproveKeyBindings`), sharing a key (`handleShareKey`), suspending and resuming a share (`handleSuspendKeyShare`, `handleResumeKeyShare`), replacing a key (`handleReplaceUserKey`) and reconnecting (`handleCompleteConnect`), the last two for every realm whose bindings use the key (`realmsBoundToKey`). A new route that changes whether a key can be used must report the same way. A run's `job` event re-reads the status without `keyApprovals=true` and keeps the approvals already shown, except when the run ends (`complete` or `error`), since a run's 401 can mark the key or grant rejected.
 
 ### When the row is recomputed: the card's index hook
@@ -508,7 +508,7 @@ SELECT r.id, r.trigger, r.slot, r.state, r.created_at, l.message
 
 The ticks themselves are `automation-tick` rows in `jobs`; their `result` counts what each did.
 
-**Waiting runs.** The same job then starts the next pass of each run that waits on a batch (`startDueWaitingRuns` in `packages/runtime-common/ai-batch-waits.ts`, ADR 030 §1.2): every `automation_runs` row in state `waiting` (read through `automation_runs_waiting_idx`) whose latest `ai_batches` row has passed its `deadline` or reached a final `state` (as the settle job last read it), and whose `follow_up_retry_at`, set when a pass couldn't read a completed batch, is null or past, of an automation that is neither `paused` nor `waiting-for-key-approval`. For each, holding the automation's row `FOR UPDATE` and checking it again under the hold, it sets the run back to `pending` and enqueues the run's own job: the run's dedupe key (`automation:<id>:<trigger>:<slot>`), the input the first pass's job carried (kept in `automation_run_journals.job_input`, so a webhook run's later pass gets its payload), and a timeout from the caps snapshot's `seconds`. The run's log gets a `trigger` line naming the batch and why the run goes on, and the worker logs:
+**Waiting runs.** The job first reads from OpenRouter the status of every open batch a run waits on (`checkWaitingAIBatches` in `lib/ai-batch-settle.ts`, through the worker's `AIBatchSettlement.checkWaiting`): each waiting run's latest batch whose recorded status isn't final and whose deadline hasn't passed, at most 100 a tick, the ones it tried longest ago first (`ai_batches.waiting_checked_at`, set on every attempt whatever comes of it, so a batch that can't be read takes its turn behind the rest). Each read gives up after 10 seconds, five run at once, and none starts once 20 seconds have passed, so an OpenRouter that is slow or down costs the tick seconds and never keeps it from starting the runs past their deadline; the batches left over are the next tick's. It records each status (`recordAIBatchState`) and bills nothing. This is the backstop for OpenRouter's completion webhook (_Batched AI: one run that replays_, _The completion webhook_): while OpenRouter answers, a lost webhook delays a run's next pass by about a minute, and never past its batch's deadline. The job's `result` counts `batchesEnded`, `batchesOpen` and `batchesUnread`, and the worker logs `read the status of waiting runs' open batches: <n> ended, <n> still open, <n> not read` when any ended or couldn't be read. The same job then starts the next pass of each run that waits on a batch (`startDueWaitingRuns` in `packages/runtime-common/ai-batch-waits.ts`, ADR 030 §1.2): every `automation_runs` row in state `waiting` (read through `automation_runs_waiting_idx`) whose latest `ai_batches` row has passed its `deadline` or reached a final `state` (as the settle job last read it), and whose `follow_up_retry_at`, set when a pass couldn't read a completed batch, is null or past, of an automation that is neither `paused` nor `waiting-for-key-approval`. For each, holding the automation's row `FOR UPDATE` and checking it again under the hold, it sets the run back to `pending` and enqueues the run's own job: the run's dedupe key (`automation:<id>:<trigger>:<slot>`), the input the first pass's job carried (kept in `automation_run_journals.job_input`, so a webhook run's later pass gets its payload), and a timeout from the caps snapshot's `seconds`. The run's log gets a `trigger` line naming the batch and why the run goes on, and the worker logs:
 
 ```
 automation-tick: run <run id> of automation <id> goes on after batch <batch id> (job <job id>)
@@ -1246,6 +1246,64 @@ where it stopped. The console shows one run.
   (`passes_tab_ms`), and the job's input and the script's hash go on the
   journal row (`job_input`, `script_hash`). The run's log says it waits on the batch. The tick starts
   its next pass (_The tick: enqueueing due runs_, _Waiting runs_).
+- **The completion webhook.** A realm server whose `serverURL` is public
+  HTTPS submits each batch with a `callback_url` of
+  `<serverURL>/_ai-batch-callback` (`aiBatchCallbackURL` in
+  `lib/openrouter-batches.ts`); a server on a local hostname submits with
+  none, since OpenRouter refuses a private one, and its runs go on when the
+  tick reads their batches. OpenRouter posts once when the batch reaches a
+  final status (`batch.completed`, `batch.failed`, `batch.expired`,
+  `batch.cancelled`; the body names only the batch's id). The route
+  (`handle-ai-batch-callback.ts`) takes no session:
+  - It verifies `X-OpenRouter-Signature` (`t=<unix seconds>,v1=<hex>`, an
+    HMAC-SHA256 over the timestamp, a comma and the raw body) with the
+    platform secret `openrouter-batch-webhook-signing` (the OpenRouter
+    workspace's webhook signing secret; see the `secrets-at-rest` skill for
+    setting it), and refuses a timestamp more than 5 minutes off with 401.
+    With the secret unset it answers 503, logging an error once per process
+    and a warning after that, since anyone can post to the route.
+  - A delivery whose event `id` (shared by every delivery of the event and
+    covered by the signature; for an event without one, its
+    `X-OpenRouter-Idempotency-Key`, `<batch id>-<status>`) the batch already
+    records in `ai_batches.callback_key` is a repeat: 200, nothing read or
+    started. The dedupe only saves a read: starting a pass holds the
+    automation's row and moves only a run still waiting, so a replayed
+    delivery can't start a run twice.
+  - It reads the batch with `GET /api/v1/batches/{id}`, trying twice more
+    (after 1 and 3 seconds) while the `GET` doesn't show a final status yet,
+    records the status, and starts the run's next pass at once
+    (`startAnsweredWaitingRun` in `ai-batch-waits.ts`: the tick's own start,
+    for that run, holding the automation's row). It then records the key and
+    `callback_received_at` and answers 200 with `runStarted`.
+  - A body over 64 KiB is refused 413 before anything else. A signed
+    delivery that isn't a batch event with an id, or carries no idempotency
+    key, is answered 200 `{ ignored: true }` and logged, since no
+    redelivery of it could be acted on.
+  - Any other answer makes OpenRouter deliver again: 404 for a batch with no
+    row yet, 503 while the `GET` shows it open or can't be read, 500 when
+    starting the pass failed. Whatever the webhook does, the tick reads the
+    batch's status and starts the pass.
+  - A run whose automation is paused or waiting for a key approval isn't
+    started: the delivery still records the status and its key, and the
+    resume (`startResumedWaitingRuns`) or the tick starts the run.
+
+  Tracing one batch's callback: the realm server logs under
+  `ai-batch-callback` (`batch <id> ended <status>, so run <run id> … goes
+on (job <job id>)`, `… wasn't started: its automation is paused …`,
+  `dropped a repeat …`, `refused a batch webhook whose signature doesn't
+verify`, `… isn't set, so it can't be verified`, `ignored a signed webhook
+…`), and:
+
+  ```sql
+  SELECT batch_id, state, state_read_at, waiting_checked_at, finalized_at, callback_key, callback_received_at
+    FROM ai_batches WHERE batch_id = '<batch id>';
+  ```
+
+  A batch with a final `state` and no `callback_received_at` was started by
+  the tick, not the webhook: look for `refused` or `isn't set` lines, or a
+  realm server that submitted with no `callback_url` (a local `serverURL`).
+  The run's log line saying why it goes on is the same either way.
+
 - **The next pass.** `startAutomationRunAttempt` copies the base's staged
   files to the new attempt (keeping the base for any attempt that takes the
   pass over), keeps the run's milestones, and sets `pass_started_at`. The
@@ -1912,7 +1970,7 @@ A pause a direct writer asked for (`requested`) or the realm's archiving raises 
 
 - `_automations` and `_automation-status` carry each automation's `notice` (or null) for the viewer.
 - The console (`realm-automations.gts`) lists every notice for the viewer in a call to action above the automations, each with a Show button that scrolls the automation's row into view and marks it, and a Needs attention chip on a row whose card doesn't load. The copy is `automationNoticeText`, which builds a pause's sentence from the console's own `PAUSED_BECAUSE`; the catalog card imports it too.
-- The Automation card's isolated view shows the notice above Status with the fix, through the host's `open-secure-window` tool: a key approval opens `approve` on the automation itself (`automation`), which is what ends the wait; a connection the vendor no longer accepts opens `connect` with `reconnect` (the key id), which signs that connection in again; a connection whose app was deleted opens `connect` on the realm; a broken share, and a `share-suspended` notice that names its share, open `swap-key` on that share (the button reads Replace the key), where a realm administrator replaces the share's key with one of their own or resumes a share a realm administrator suspended; a `share-suspended` notice with no `shareId` offers no button. A notice about a run has Show the run, which opens the Runs section on that run and moves focus to it. A failure to open the window says so in the notice. The card's fitted and embedded views mark the icon with a Pret UI `Indicator`.
+- The Automation card's isolated view shows the notice above Status with the fix, through the host's `open-secure-window` tool: a key approval opens `approve` on the automation itself (`automation`), which is what ends the wait; a connection the vendor no longer accepts opens `connect` with `reconnect` (the key id), which signs that connection in again; a connection whose app was deleted opens `connect` on the realm; a broken share, and a `share-suspended` notice that names its share, open `swap-key` on that share (the button reads Replace the shared key), where a realm administrator replaces the share's key with one of their own or resumes a share a realm administrator suspended; a `share-suspended` notice with no `shareId` offers no button. A notice about a run has Show the run, which opens the Runs section on that run and moves focus to it. A failure to open the window says so in the notice. The card's fitted and embedded views mark the icon with a Pret UI `Indicator`.
 - `GET /_automation-notices` (a realm-server route, the session's own user) lists the user's notices with `forViewer` across every realm they write directly, from their own permission rows, a few realms at a time. The host's `automation-notices` service reads it when a session starts, on every `automation` realm event and every `job` event for a run that ended (a direct writer's session room carries them for every realm they write directly; `MessageService.onEveryRealmEvent`), and when the user comes back from the secure window. The dashboard shows the count on the workspace's icon (seen only; the workspace's button is described by the count), and under the menu's Realm Settings item.
 
 To see why a notice stands, read the row (`state`, `pause_reason`, `scheduled_since`, `updated_at`) and the latest run of its own:

@@ -1,6 +1,6 @@
 import type * as JSONTypes from 'json-typescript';
 import type { Task } from './index.ts';
-import { jobIdentity } from '../index.ts';
+import { heartbeatJob, jobIdentity } from '../index.ts';
 import {
   registerQueueJobDefinition,
   type QueueCoalesceContext,
@@ -30,6 +30,10 @@ export interface AutomationTickResult extends JSONTypes.Object {
   // their next pass.
   passesStarted: number;
   passesFailed: number;
+  // Open batches runs wait on, by what reading their status found.
+  batchesEnded: number;
+  batchesOpen: number;
+  batchesUnread: number;
 }
 
 export { automationTick };
@@ -55,6 +59,7 @@ registerQueueJobDefinition({
 });
 
 const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
+  aiBatchSettlement,
   dbAdapter,
   queuePublisher,
   definitionLookup,
@@ -100,6 +105,9 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
         failed: 0,
         passesStarted: 0,
         passesFailed: 0,
+        batchesEnded: 0,
+        batchesOpen: 0,
+        batchesUnread: 0,
       };
       for (let outcome of outcomes) {
         switch (outcome.kind) {
@@ -149,6 +157,28 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
         log.info(
           `${tag}: ${result.automations} due, ${result.started} started, ${result.skipped} skipped, ${result.unreadable} unreadable, ${result.capsRaised} caps raised, ${result.failed} failed`,
         );
+      }
+
+      // OpenRouter's completion webhook starts a run's next pass once its
+      // batch ends. As a backstop for a webhook that never arrives, the tick
+      // reads the status of every open batch a run waits on first, so the
+      // search below finds the batches that have ended.
+      if (aiBatchSettlement?.checkWaiting) {
+        try {
+          let checked = await aiBatchSettlement.checkWaiting({
+            onProgress: () => heartbeatJob(jobInfo?.reservationId),
+          });
+          result.batchesEnded = checked.ended;
+          result.batchesOpen = checked.open;
+          result.batchesUnread = checked.failed;
+          if (checked.ended + checked.failed > 0) {
+            log.info(
+              `${tag}: read the status of waiting runs' open batches: ${checked.ended} ended, ${checked.open} still open, ${checked.failed} not read`,
+            );
+          }
+        } catch (error) {
+          log.error(`${tag}: reading waiting runs' batches failed:`, error);
+        }
       }
 
       // Each run that waits on a batch goes on once the batch is answered
