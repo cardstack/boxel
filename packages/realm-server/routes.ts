@@ -89,7 +89,12 @@ import {
   handleAIBatchStatus,
   handleSubmitAIBatch,
 } from './handlers/handle-ai-batches.ts';
-import { AI_BATCHES_PATH } from './lib/openrouter-batches.ts';
+import { handleAIBatchCallback } from './handlers/handle-ai-batch-callback.ts';
+import {
+  AI_BATCHES_PATH,
+  AI_BATCH_CALLBACK_PATH,
+  aiBatchCallbackURL,
+} from './lib/openrouter-batches.ts';
 import { RUN_JOURNAL_PATH } from '@cardstack/runtime-common/automation-run-journal';
 import handleOpenRouterPassthrough from './handlers/handle-openrouter-passthrough.ts';
 import handlePostDeployment from './handlers/handle-post-deployment.ts';
@@ -794,6 +799,22 @@ export function createRoutes(args: CreateRoutesArgs) {
       realmSecretSeed: args.realmSecretSeed,
       virtualNetwork: args.virtualNetwork,
       matrixServerName: args.matrixClient.serverName,
+      reportRunChange: realmServerRunChangeReporter({
+        ...args,
+        background: true,
+      }),
+      callbackURL: aiBatchCallbackURL(args.serverURL),
+    }),
+  );
+  // OpenRouter's completion webhook for a batch submitted with this server's
+  // `callback_url`. It carries no session: the handler verifies the
+  // delivery's signature with the webhook signing secret.
+  router.post(
+    AI_BATCH_CALLBACK_PATH,
+    handleAIBatchCallback({
+      dbAdapter: args.dbAdapter,
+      queue: args.queue,
+      virtualNetwork: args.virtualNetwork,
       reportRunChange: realmServerRunChangeReporter({
         ...args,
         background: true,

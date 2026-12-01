@@ -451,8 +451,13 @@ module(basename(import.meta.filename), function () {
       );
       assert.deepEqual(
         importingModule.sort(),
-        ['realm-server/handlers/handle-platform-secrets.ts'],
-        'only the operator endpoints use the store',
+        [
+          // Reads the batch webhook signing secret to verify a delivery's
+          // signature; nothing it sends carries the secret.
+          'realm-server/handlers/handle-ai-batch-callback.ts',
+          'realm-server/handlers/handle-platform-secrets.ts',
+        ],
+        'only the operator endpoints and the batch webhook use the store',
       );
       assert.false(
         importingModule.some((path) =>
