@@ -59,6 +59,11 @@ function makeBrowserStub() {
               return new Promise<never>(() => {});
             },
             async evaluate(fn: unknown, ...args: unknown[]) {
+              // As a real page does, a closed tab evaluates nothing, so an
+              // evaluate recorded here ran before the tab closed.
+              if (tab.closed) {
+                throw new Error('Protocol error: Target closed');
+              }
               tab.evaluates.push(args);
               tab.evaluateFns.push(fn);
               return undefined;
@@ -237,6 +242,15 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(pool.evicted, "the run's tab was evicted");
     await waitFor(() => handoff?.tab.closed === true, "the run's tab to close");
     assert.true(handoff?.tab.closed, "the run's tab was closed");
+    // The run's request holds its script, so the attempt removes it before
+    // the tab closes: the tab's browser context outlives the tab.
+    let requestKey = handoff?.args[4];
+    assert.true(
+      handoff?.tab.evaluates.some(
+        (args) => args.length === 1 && args[0] === requestKey,
+      ),
+      "the attempt removed the run's request before its tab closed",
+    );
   });
 
   test('a stored request is cleared only once it is too old to read, and an attempt whose command never answered removes its own', async function (assert) {

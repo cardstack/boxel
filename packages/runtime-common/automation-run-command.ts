@@ -60,7 +60,7 @@ export function isWebhookDeliverySlot(slot: string): boolean {
 // surface's 100,000. The script rides the request to the prerender server
 // and one localStorage entry in the tab, JSON-encoded beside a webhook
 // delivery's body of up to `MAX_WEBHOOK_PAYLOAD_CHARS`
-// (`MAX_AUTOMATION_SCRIPT_ENCODED_CHARS` bounds the encoded script, so the
+// (`MAX_AUTOMATION_SCRIPT_ENCODED_CHARS` bounds the encoded script, so one
 // entry fits the 5 Mi characters Chrome gives an origin). QuickJS compiles a
 // script of this size in a few hundred milliseconds. The compiled code
 // counts against the runtime's 8 MiB memory limit: a script of this size
@@ -72,7 +72,12 @@ export const MAX_AUTOMATION_SCRIPT_CHARS = 1_000_000;
 // entry holds it. Ordinary code grows by its escaped quotes, backslashes and
 // newlines, a few percent to a fifth; a control character grows sixfold
 // (`\u0001`). Twice the script limit, beside the largest webhook body, keeps
-// the entry under Chrome's 5 Mi characters for an origin's localStorage.
+// one entry under Chrome's 5 Mi characters for an origin's localStorage,
+// about 3 Mi at most. The bound is per stored request: tabs of one affinity
+// can share a browser context, so two runs near the limit storing requests
+// at once, or one beside a request a closed tab left behind, don't fit
+// together, and the run whose request doesn't fit fails with the tab's
+// quota error.
 export const MAX_AUTOMATION_SCRIPT_ENCODED_CHARS =
   2 * MAX_AUTOMATION_SCRIPT_CHARS;
 
