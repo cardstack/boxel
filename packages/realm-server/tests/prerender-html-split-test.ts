@@ -995,6 +995,147 @@ module(basename(import.meta.filename), function () {
         'nothing is left to a separate HTML job',
       );
     });
+
+    // A realm of cards that nothing links, and its realm.json, whose index
+    // row holds `rules` as the realm's routing rules.
+    async function seedRealmWithRoutes(rules: unknown[]) {
+      await adapter.execute(
+        `INSERT INTO realm_generations (realm_url, current_generation, loader_epoch)
+         VALUES ($1, 1, 'epoch-a')`,
+        { bind: [testRealm] },
+      );
+      for (let name of [
+        'edited-1',
+        'edited-2',
+        'edited-3',
+        'page-a',
+        'page-b',
+      ]) {
+        await indexRow(name, []);
+        await htmlRow(name, []);
+      }
+      await adapter.execute(
+        `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, deps, search_doc)
+         VALUES ($1, $2, $3, 'instance', 1, '[]', $4)`,
+        {
+          bind: [
+            url('realm'),
+            `${testRealm}realm`,
+            testRealm,
+            JSON.stringify({ hostRoutingRules: rules }),
+          ],
+        },
+      );
+    }
+
+    async function setRoutingRules(rules: unknown[]) {
+      await adapter.execute(
+        `UPDATE boxel_index SET search_doc = $1 WHERE realm_url = $2 AND url = $3`,
+        {
+          bind: [
+            JSON.stringify({ hostRoutingRules: rules }),
+            testRealm,
+            url('realm'),
+          ],
+        },
+      );
+    }
+
+    // One pass that edits the card `name`, and commits with the routes of
+    // the realm.json the index holds.
+    async function commitEditOf(
+      name: string,
+      opts: { splitPrerenderHtml: boolean } = { splitPrerenderHtml: true },
+    ) {
+      let batch = await indexWriter.createBatch(
+        new URL(testRealm),
+        new VirtualNetwork(),
+        undefined,
+        opts,
+      );
+      await batch.invalidate([new URL(url(name))]);
+      await batch.done({ readHostRouteTypes: async () => new Map() });
+      return batch;
+    }
+
+    async function indexGenerationOf(name: string) {
+      let [row] = (await adapter.execute(
+        `SELECT generation FROM boxel_index WHERE realm_url = $1 AND url = $2`,
+        { bind: [testRealm, url(name)] },
+      )) as { generation: number }[];
+      return row?.generation;
+    }
+
+    const postsRoute = { path: '/posts/:slug', card: './Post/:slug' };
+    const pagesRoute = { path: '/pages/:slug', card: './Page/:slug' };
+
+    test('a commit that changes the host routes hands every other row of the realm to the HTML job', async function (assert) {
+      await seedRealmWithRoutes([postsRoute]);
+
+      let first = await commitEditOf('edited-1');
+      assert.deepEqual(
+        first.renderAgainAtCommit.sort(),
+        urls('edited-2', 'edited-3', 'page-a', 'page-b', 'realm'),
+        'the first commit that stores routes renders every row it did not visit again',
+      );
+      assert.strictEqual(
+        await indexGenerationOf('page-a'),
+        first.committedGeneration,
+        "a row rendered again carries the commit's generation, so the HTML reconcile sweep can still repair it",
+      );
+      let [commit] = (await adapter.execute(
+        `SELECT render_only_urls FROM realm_index_commits
+          WHERE realm_url = $1 AND generation = $2`,
+        { bind: [testRealm, first.committedGeneration] },
+      )) as { render_only_urls: string[] | null }[];
+      assert.deepEqual(
+        commit.render_only_urls,
+        urls('edited-2', 'edited-3', 'page-a', 'page-b', 'realm'),
+        "the commit's ledger row lists the rows it restamped",
+      );
+
+      let second = await commitEditOf('edited-2');
+      assert.deepEqual(
+        second.renderAgainAtCommit,
+        [],
+        'a commit that stores the same routes renders nothing again',
+      );
+      assert.strictEqual(
+        await indexGenerationOf('page-a'),
+        first.committedGeneration,
+        'a row outside that commit is untouched',
+      );
+
+      await setRoutingRules([postsRoute, pagesRoute]);
+      let third = await commitEditOf('edited-3');
+      assert.deepEqual(
+        third.renderAgainAtCommit.sort(),
+        urls('page-a', 'page-b', 'realm'),
+        'a commit that stores other routes renders every live row it did not visit again',
+      );
+      assert.strictEqual(
+        await indexGenerationOf('page-a'),
+        third.committedGeneration,
+        'the rows carry the generation of the commit that changed the routes',
+      );
+    });
+
+    test('a fused pass that changes the host routes hands nothing to an HTML job', async function (assert) {
+      await seedRealmWithRoutes([postsRoute]);
+
+      let batch = await commitEditOf('edited-1', { splitPrerenderHtml: false });
+      assert.deepEqual(
+        batch.renderAgainAtCommit,
+        [],
+        'there is no HTML job to render the rows',
+      );
+      assert.deepEqual(batch.renderOnlyInvalidations, []);
+      assert.strictEqual(
+        await indexGenerationOf('page-a'),
+        1,
+        'no row is restamped',
+      );
+    });
   });
 
   module('prerenderHtmlOnly batch', function (hooks) {

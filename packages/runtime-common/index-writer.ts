@@ -1,4 +1,4 @@
-import { flatten } from 'lodash-es';
+import { flatten, isEqual } from 'lodash-es';
 import {
   type CardResource,
   type JobInfo,
@@ -677,6 +677,12 @@ export class Batch {
   // does visit. Always empty on the fused path, whose visits render HTML
   // inline and therefore must visit every renderer.
   #renderOnlyInvalidations = new Set<string>();
+  // The URLs this pass's commit added to `#renderOnlyInvalidations` because
+  // it changed the realm's host routes (see `#renderRealmAgain`). The pass
+  // had already announced its invalidation set when the commit found the
+  // change, so the pass announces these to its `prerender_html` job once the
+  // commit is done.
+  #renderAgainAtCommit: string[] = [];
   // CSS content hashes this batch has already interned into the `scoped_css`
   // table, so a stylesheet shared by many rows in one pass is written once.
   #internedScopedCSSHashes = new Set<string>();
@@ -1330,6 +1336,11 @@ export class Batch {
   // reached but whose index rows it leaves alone.
   get renderOnlyInvalidations() {
     return [...this.#renderOnlyInvalidations];
+  }
+
+  // See `#renderAgainAtCommit`. Empty until the pass has committed.
+  get renderAgainAtCommit(): string[] {
+    return [...this.#renderAgainAtCommit];
   }
 
   /**
@@ -3665,8 +3676,52 @@ export class Batch {
   private async updateRealmMeta() {
     let value =
       (await this.scopedRealmMetaValue()) ?? (await this.fullRealmMetaValue());
+    let stored = storedHostRoutes(await this.currentRealmMetaValue());
     let hostRoutes = await this.hostRoutesForCommit();
     await this.writeRealmMeta(hostRoutes ? { ...value, hostRoutes } : value);
+    if (hostRoutesChanged(stored, hostRoutes)) {
+      await this.#renderRealmAgain();
+    }
+  }
+
+  // Hands every live row of the realm to the pass's `prerender_html` job as
+  // a render-only dependent, leaving out the rows the pass visits. Called by
+  // the commit that changes the realm's host routes: a link's address is
+  // worked out from the routes when its card renders, and the stored HTML
+  // carries it, so every stored rendering may hold an address the new routes
+  // no longer give. The index rows read nothing from the routes, so none is
+  // visited again.
+  //
+  // Only the split path renders again. A fused pass renders in its visits,
+  // which are over when the commit compares the routes.
+  async #renderRealmAgain(): Promise<void> {
+    this.#renderAgainAtCommit = [];
+    if (!this.#splitPrerenderHtml) {
+      return;
+    }
+    let rows = (await this.#query([
+      'SELECT DISTINCT url FROM boxel_index WHERE',
+      ...every([
+        ['realm_url =', param(this.realmURL.href)],
+        any([
+          ['type =', param('instance')],
+          ['type =', param('file')],
+        ]),
+        any([['is_deleted = false'], ['is_deleted IS NULL']]),
+      ]),
+    ] as Expression)) as Pick<BoxelIndexTable, 'url'>[];
+    let urls = rows
+      .map(({ url }) => url)
+      .filter((url) => !this.#invalidations.has(url));
+    for (let url of urls) {
+      this.#renderOnlyInvalidations.add(url);
+    }
+    this.#renderAgainAtCommit = urls;
+    // The swap stamped the render-only rows it knew of before this ran.
+    await this.stampRenderOnlyEntries(urls);
+    this.#log.info(
+      `${jobIdentity(this.jobInfo)} the host routes of ${this.realmURL.href} changed: rendering the HTML of ${urls.length} more row(s) again`,
+    );
   }
 
   // The host routes this commit stores: the rules of the realm.json it
@@ -4135,11 +4190,12 @@ export class Batch {
   // pass's generation keeps a lost `prerender_html` job repairable, exactly
   // as it is for the rows this pass visits. One UPDATE stands in for the
   // visit the row no longer gets.
-  private async stampRenderOnlyEntries() {
-    if (this.#renderOnlyInvalidations.size === 0) {
+  private async stampRenderOnlyEntries(
+    urls: string[] = [...this.#renderOnlyInvalidations],
+  ) {
+    if (urls.length === 0) {
       return;
     }
-    let urls = [...this.#renderOnlyInvalidations];
     let indexedAt = Date.now();
     for (let offset = 0; offset < urls.length; offset += 5000) {
       await this.#query([
@@ -5788,6 +5844,20 @@ export class Batch {
     }
     return rewritten;
   }
+}
+
+// Whether the host routes a commit stores differ from the routes the realm
+// stored before it. The stored tree has been through JSON, which drops what
+// is undefined and may give an object's keys in another order, so the new
+// tree goes through JSON too and the two are compared by value. A realm that
+// stored no tree counts as one with no routes.
+function hostRoutesChanged(
+  stored: StoredHostRoutes | undefined,
+  committed: StoredHostRoutes | undefined,
+): boolean {
+  let routes = (tree: StoredHostRoutes | undefined) =>
+    JSON.parse(JSON.stringify(tree?.routes ?? []));
+  return !isEqual(routes(stored), routes(committed));
 }
 
 // The largest of `columns`, a NULL counting as 0, in the adapter's spelling.

@@ -112,8 +112,8 @@ type RenderGlobals = {
 //
 // The endpoint serves the routes the realm's last index validated and
 // stored, so nothing here validates them again. That tree can lack routes
-// the realm's next index restores, and nothing runs the HTML visits that
-// read it again then (the ADR 036 remediation file lists this). An HTML
+// the realm's next index restores. The index that stores other routes has
+// the realm's stored HTML rendered again. An HTML
 // visit reads once for each indexing job, and waits for the read. Only two
 // answers are kept for the job: a 200, which is the routes, and a 404, which
 // is no routes, so links fall back.

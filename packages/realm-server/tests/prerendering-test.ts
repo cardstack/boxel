@@ -10225,9 +10225,79 @@ module(basename(import.meta.filename), function () {
                 },
               },
             },
+            // Reads its linked card in the fitted template only.
+            'shelf.gts': `
+              import { CardDef, field, linksTo, Component } from '@cardstack/base/card-api';
+              import { Person } from './person';
+              export class Shelf extends CardDef {
+                static displayName = "Shelf";
+                @field favorite = linksTo(Person);
+                static isolated = class extends Component<typeof this> {
+                  <template>A shelf</template>
+                }
+                static fitted = class extends Component<typeof this> {
+                  <template>{{@model.favorite.name}}</template>
+                }
+              }
+            `,
+            'shelf.json': {
+              data: {
+                attributes: {},
+                relationships: {
+                  favorite: {
+                    links: {
+                      self: './maple',
+                    },
+                  },
+                },
+                meta: {
+                  adoptsFrom: {
+                    module: rri('./shelf'),
+                    name: 'Shelf',
+                  },
+                },
+              },
+            },
           },
         },
       ],
+    });
+
+    test('a prerender-html visit reports what only a format other than isolated reads', async function (assert) {
+      let html = (
+        await prerenderer.prerenderVisit({
+          affinityType: 'realm',
+          affinityValue: realmURL,
+          realm: realmURL,
+          url: `${realmURL}shelf.json`,
+          auth: auth(),
+          visitType: 'prerender-html',
+          renderOptions: { cardRender: true },
+        })
+      ).response;
+
+      assert.notOk(
+        html.card?.error,
+        `the visit completed without error: ${JSON.stringify(html.card?.error?.error ?? null)}`,
+      );
+      let isolatedHTML = html.card?.isolatedHTML;
+      assert.strictEqual(
+        typeof isolatedHTML,
+        'string',
+        'the isolated template renders',
+      );
+      assert.false(
+        String(isolatedHTML).includes('Maple'),
+        'the isolated template does not read the linked card',
+      );
+      assert.true(
+        JSON.stringify(html.card?.fittedHTML ?? null).includes('Maple'),
+        'the fitted template reads the linked card',
+      );
+      assert.true(
+        (html.card?.deps ?? []).some((dep) => dep.endsWith('/maple.json')),
+        `the deps name the linked card: ${JSON.stringify(html.card?.deps ?? null)}`,
+      );
     });
 
     test('all three passes populate all sub-fields', async function (assert) {

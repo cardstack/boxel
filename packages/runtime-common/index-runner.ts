@@ -570,6 +570,7 @@ export class IndexRunner {
       });
       swapMs = Date.now() - finalizeStart - (commit.validationMs ?? 0);
       swapCommit = commit;
+      current.#notifyRenderAgainAtCommit();
       current.#perfLog.debug(
         `${jobIdentity(current.#jobInfo)} completed index finalization in ${swapMs} ms`,
       );
@@ -848,6 +849,7 @@ export class IndexRunner {
       });
       swapMs = Date.now() - finalizeStart - (commit.validationMs ?? 0);
       swapCommit = commit;
+      current.#notifyRenderAgainAtCommit();
       current.stats.totalIndexEntries = totalIndexEntries;
     } finally {
       current.#onProgress?.({
@@ -945,6 +947,15 @@ export class IndexRunner {
       [...new Set([...visited, ...this.batch.renderOnlyInvalidations])],
       deletes,
     );
+  }
+
+  // Announce what the commit added to the pass's HTML work after the pass
+  // had announced its invalidation set: every other row of the realm, when
+  // the commit changed the realm's host routes (see
+  // `Batch.renderAgainAtCommit`). The pass has committed, so the HTML job
+  // renders them against the routes it stored.
+  #notifyRenderAgainAtCommit() {
+    this.#announceToPrerenderHtml(this.batch.renderAgainAtCommit, new Set());
   }
 
   #announceToPrerenderHtml(urls: string[], deletes: Set<string>) {

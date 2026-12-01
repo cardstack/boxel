@@ -520,6 +520,16 @@ export default class CardPrerender extends Component {
                 subsequentRenderOptions,
               );
             }
+            if (visitType === 'prerender-html') {
+              // The snapshot taken after the isolated render predates the
+              // renders above. Take it again, so that what only another
+              // format reads (a linked card that only the fitted template
+              // shows) is in the row's deps too. The tracking session
+              // accumulates, so this snapshot holds the earlier one.
+              capturedDeps = this.network.virtualNetwork.unresolveURLs(
+                snapshotRuntimeDependencies({ excludeQueryOnly: true }).deps,
+              );
+            }
           }
         } catch (e: any) {
           try {

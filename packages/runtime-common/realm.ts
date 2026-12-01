@@ -23206,21 +23206,27 @@ export class Realm {
   // validated with no types, so each field-match route and the routes under
   // it are dropped, and a stored tree with `retryTypeReads` dropped a route
   // whose type read may pass. In both cases a read starts an index of
-  // realm.json that stores the whole tree. Nothing runs the HTML visits that
-  // read the smaller tree again when that tree is stored; the ADR 036
-  // remediation file lists this. The validation's warnings are for the
-  // server's log, not for a reader.
+  // realm.json that stores the whole tree. The commit that stores a tree
+  // with other routes than the one before it has the realm's stored HTML
+  // rendered again (`Batch.renderAgainAtCommit`). The validation's warnings
+  // are for the server's log, not for a reader.
   //
   // When the index can't be read, this answers 503 with `Retry-After`, as a
   // page does, never an empty tree: a reader would take that for a realm
   // with no routes.
   private async hostRoutes(
-    _request: Request,
+    request: Request,
     requestContext: RequestContext,
   ): Promise<Response> {
     let routes: HostRoutesValidation['routes'];
     try {
-      ({ routes } = await this.getHostRoutes());
+      // A render stores the addresses it works out from this answer. The
+      // kept tree is dropped when this process hears of an index swap, which
+      // can be after the swap's HTML job starts to render, so a render reads
+      // the index.
+      ({ routes } = isDuringPrerenderRequest(request)
+        ? await this.#readHostRoutes()
+        : await this.getHostRoutes());
     } catch (e) {
       if (!(e instanceof HostRoutesReadError)) {
         throw e;
