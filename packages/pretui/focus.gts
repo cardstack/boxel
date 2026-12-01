@@ -47,7 +47,9 @@ export const focusWhen = modifier(
       el.focus();
       return;
     }
-    if (el.matches(':focus')) {
+    // `:focus` stops matching while the window is in the background, so the
+    // active element is compared instead.
+    if ((el.getRootNode() as Document | ShadowRoot).activeElement === el) {
       return;
     }
     el.focus({ preventScroll: true });

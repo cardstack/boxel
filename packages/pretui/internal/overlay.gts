@@ -253,6 +253,12 @@ export const anchorTo = modifier(
     return () => {
       window.removeEventListener('scroll', apply, true);
       window.removeEventListener('resize', apply);
+      // A run that still scales sets the transform again, so a scale that
+      // returns to 1 leaves none behind to misplace the panel.
+      if (scale !== undefined && scale !== 1) {
+        el.style.removeProperty('transform');
+        el.style.removeProperty('transform-origin');
+      }
     };
   },
 );
