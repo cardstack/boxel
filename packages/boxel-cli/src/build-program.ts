@@ -123,7 +123,7 @@ export function buildBoxelProgram(version: string): Command {
     )
     .option(
       '--oauth',
-      "Sign in with OAuth, and fail rather than sign in with Matrix where the realm server doesn't offer it. OAuth is already the default wherever it is offered (for add command)",
+      'Accepted and does nothing: `profile add` signs in with OAuth unless -u, -p or --host-url ask for Matrix (for add command)',
     )
     .option(
       '--allow-ai-credits',
@@ -150,25 +150,25 @@ export function buildBoxelProgram(version: string): Command {
       'after',
       `
 Sign-in (for 'add'):
-  'boxel profile add' signs in with OAuth wherever the realm server offers
-  it. The profile keeps a token limited to the Boxel API, which ends within
-  30 days and shows on Connected apps, where you can end it. The browser
-  opens on the Boxel sign-in page; the terminal prints a confirmation code,
-  so check that the browser shows the same one before you allow Boxel CLI.
-  With --no-browser, over SSH, or when no browser opens, it signs in with a
-  code instead: open the page it prints on any device, sign in there, and
-  enter the code. Add --allow-ai-credits to let the connection spend your AI
-  credits too, as the software factory and calls to AI models through Boxel
-  need; consent then shows it on a line of its own. Without it, those calls
-  are refused until you sign in again with it.
+  'boxel profile add' signs in with OAuth. The profile keeps a token limited
+  to the Boxel API, which ends within 30 days and shows on Connected apps,
+  where you can end it. The browser opens on the Boxel sign-in page; the
+  terminal prints a confirmation code, so check that the browser shows the
+  same one before you allow Boxel CLI. With --no-browser, over SSH, or when
+  no browser opens, it signs in with a code instead: open the page it prints
+  on any device, sign in there, and enter the code. Add --allow-ai-credits
+  to let the connection spend your AI credits too, as the software factory
+  and calls to AI models through Boxel need; consent then shows it on a line
+  of its own. Without it, those calls are refused until you sign in again
+  with it. A realm server that doesn't offer OAuth sign-in fails it.
 
-  Where the realm server doesn't offer OAuth sign-in, 'boxel profile add'
-  signs in with Matrix, as do -u with a password (or BOXEL_PASSWORD) and
-  --host-url. The profile then keeps a Matrix token, which never expires and
+  -u with a password (or BOXEL_PASSWORD) and --host-url sign in with Matrix
+  instead. The profile then keeps a Matrix token, which never expires and
   can't be ended from Connected apps. -u with a password never opens a
   browser and asks nothing, which is the path to use in CI. --host-url opens
-  the sign-in page of the host app at that origin. --oauth makes OAuth
-  required: it fails instead of signing in with Matrix.
+  the sign-in page of the host app at that origin; with it, --no-browser
+  asks for a username and password in the terminal. --oauth is accepted and
+  does nothing.
 
 Environment (for 'add'):
   Defaults to production. Pass --staging or --local for another environment

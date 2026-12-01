@@ -19,7 +19,6 @@ import {
 import { prompt, promptPassword } from '../lib/prompt.ts';
 import { SsoTimeoutError, browserLogin } from '../lib/sso-login.ts';
 import {
-  OAuthNotOfferedError,
   discoverBoxelApi,
   grantsSpendCredit,
   oauthDeviceLogin,
@@ -54,9 +53,9 @@ export interface ProfileCommandOptions {
   // with a code on another device instead; on a Matrix sign-in it asks for a
   // username and password in the terminal.
   browser?: boolean;
-  // `--oauth`: sign in with OAuth, and fail rather than sign in with Matrix
-  // where the realm server doesn't offer it. Without it, `profile add` signs
-  // in with OAuth wherever it is offered and with Matrix elsewhere.
+  // `--oauth`: accepted and does nothing, so scripts that pass it keep
+  // working: `profile add` signs in with OAuth unless -u, -p or --host-url
+  // ask for Matrix, which it refuses alongside.
   oauth?: boolean;
   // `--allow-ai-credits`: on an OAuth sign-in, also let the connection spend
   // the user's AI credits.
@@ -248,9 +247,9 @@ export function resolveEnvironment(
 // The `profile add` flags that sign in with Matrix: a password sign-in, the
 // only one that needs no person, which is how CI and cloud agents sign in,
 // and a host app's own sign-in page. Without any of them `profile add` signs
-// in with OAuth wherever the realm server offers it. `BOXEL_PASSWORD` isn't
-// one: it lingers in a shell, and only a password passed with `-u` uses it.
-// `--no-browser` isn't either: on an OAuth sign-in it signs in with a code.
+// in with OAuth. `BOXEL_PASSWORD` isn't one: it lingers in a shell, and only
+// a password passed with `-u` uses it. `--no-browser` isn't either: on an
+// OAuth sign-in it signs in with a code.
 function matrixSignInFlags(options: ProfileCommandOptions): string[] {
   return [
     options.user ? '-u/--user' : undefined,
@@ -318,7 +317,6 @@ export async function profileCommand(
         await addOAuthProfile(manager, environment, signInDeps, {
           browser: options?.browser,
           allowAiCredits: options?.allowAiCredits === true,
-          matrixWhereNotServed: !options?.oauth,
         });
       } else if (options?.user && password) {
         // A -u Matrix ID whose domain we don't recognize, with nothing else
@@ -645,13 +643,10 @@ async function promptDisplayName(
 // `usePassword` is distinct from `cancelled`: the first means the browser path
 // couldn't finish and the caller should ask for a password instead, the second
 // means the user chose to stop and nothing more should be asked.
-// `oauthNotOffered` is the OAuth sign-in's: the realm server doesn't offer
-// it, and the caller may sign in with Matrix instead.
 type AddProfileOutcome =
   | { status: 'added'; matrixId: string }
   | { status: 'cancelled' }
-  | { status: 'usePassword' }
-  | { status: 'oauthNotOffered' };
+  | { status: 'usePassword' };
 
 // Browser sign-in. The authorization page offers both a password form and a
 // Google button, and reports back whichever account the user signed in as — so
@@ -1035,12 +1030,10 @@ export function noBrowserHere(
 // `--no-browser`, over SSH, on Linux with no display, or when no browser
 // opens here.
 //
-// With `matrixWhereNotServed`, a realm server whose discovery answers 404,
-// serving no Boxel API, gets the Matrix sign-in instead. Any other failure
-// is reported, never answered with a Matrix sign-in: a server that is down,
-// busy or half-deployed isn't a reason to hand out a token that never
-// expires. Without `matrixWhereNotServed` (`--oauth`) it never signs in with
-// Matrix: the user asked for OAuth.
+// It never signs in with Matrix. A realm server that doesn't offer OAuth
+// sign-in fails it, and the error names the sign-in that does choose Matrix
+// (`-u` with a password): a token that never expires is handed out only when
+// someone asks for one by name.
 export async function addOAuthProfile(
   manager: ProfileManager,
   environment: EnvironmentDefaults,
@@ -1048,33 +1041,18 @@ export async function addOAuthProfile(
   {
     browser,
     allowAiCredits = false,
-    matrixWhereNotServed = false,
-  }: {
-    browser?: boolean;
-    allowAiCredits?: boolean;
-    matrixWhereNotServed?: boolean;
-  } = {},
+  }: { browser?: boolean; allowAiCredits?: boolean } = {},
 ): Promise<void> {
   const ctx = addProfileContext(deps);
+  console.log(`\n${BOLD}Add New Profile${RESET}\n`);
   console.log(
-    `\n${BOLD}Add New Profile${RESET}${matrixWhereNotServed ? '' : ` ${DIM}(OAuth)${RESET}`}\n`,
+    `${DIM}Environment: ${new URL(environment.realmServerUrl).host}${RESET}`,
   );
-  const host = new URL(environment.realmServerUrl).host;
-  console.log(`${DIM}Environment: ${host}${RESET}`);
   const withCode = browser === false || ctx.noBrowserHere;
   const outcome = await addProfileViaOAuth(manager, environment, ctx, {
     withCode,
     allowAiCredits,
-    matrixWhereNotServed,
   });
-  if (outcome.status === 'oauthNotOffered') {
-    console.log(
-      `${DIM}${host} doesn't offer OAuth sign-in yet, so this signs in with Matrix.` +
-        `${allowAiCredits ? ' A profile signed in with Matrix can spend your AI credits.' : ''}${RESET}`,
-    );
-    await signInWithMatrix(manager, environment, browser !== false, ctx);
-    return;
-  }
   if (outcome.status !== 'added') {
     return;
   }
@@ -1088,12 +1066,7 @@ async function addProfileViaOAuth(
   {
     withCode,
     allowAiCredits = false,
-    matrixWhereNotServed = false,
-  }: {
-    withCode: boolean;
-    allowAiCredits?: boolean;
-    matrixWhereNotServed?: boolean;
-  },
+  }: { withCode: boolean; allowAiCredits?: boolean },
 ): Promise<AddProfileOutcome> {
   const { realmServerUrl, matrixUrl } = environment;
   let result;
@@ -1106,13 +1079,6 @@ async function addProfileViaOAuth(
           deviceFallback: true,
         });
   } catch (err) {
-    if (
-      matrixWhereNotServed &&
-      err instanceof OAuthNotOfferedError &&
-      err.notServed
-    ) {
-      return { status: 'oauthNotOffered' };
-    }
     console.error(
       `\n${FG_RED}Error:${RESET} ${err instanceof Error ? err.message : String(err)}`,
     );

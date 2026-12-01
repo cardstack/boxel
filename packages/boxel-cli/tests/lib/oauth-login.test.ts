@@ -210,7 +210,7 @@ describe('discoverBoxelApi', () => {
     );
     expect(error).toBeInstanceOf(OAuthNotOfferedError);
     expect(error.message).toContain("doesn't offer OAuth sign-in");
-    expect(error.message).toContain('without --oauth');
+    expect(error.message).toContain('boxel profile add -u <your Matrix ID>');
     expect(error.notServed).toBe(true);
   });
 

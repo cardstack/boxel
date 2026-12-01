@@ -93,10 +93,8 @@ export function makePkce(): Pkce {
 // is off, or it predates the Boxel API.
 export class OAuthNotOfferedError extends Error {
   // Whether the realm server said plainly that it serves no Boxel API: its
-  // resource metadata answered 404. Only then may `boxel profile add` sign in
-  // with Matrix instead. A server that is down, busy or half-deployed
-  // answers otherwise, and a sign-in then fails rather than save a Matrix
-  // token because of it.
+  // resource metadata answered 404. Any other failure (down, busy,
+  // half-deployed) may pass, so the error says to try again later.
   readonly notServed: boolean;
 
   constructor(
@@ -104,14 +102,11 @@ export class OAuthNotOfferedError extends Error {
     why: string,
     { notServed = false }: { notServed?: boolean } = {},
   ) {
-    // Only a server that serves no Boxel API gets a Matrix sign-in from a
-    // plain `boxel profile add`; any other needs one asked for by name.
     super(
-      notServed
-        ? `${realmServerUrl} doesn't offer OAuth sign-in for boxel-cli yet (${why}). ` +
-            'Run `boxel profile add` without --oauth to sign in with Matrix there.'
-        : `${realmServerUrl} didn't offer OAuth sign-in for boxel-cli (${why}). ` +
-            'Try again later. To sign in with Matrix instead, run `BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`.',
+      (notServed
+        ? `${realmServerUrl} doesn't offer OAuth sign-in for boxel-cli yet (${why}). `
+        : `${realmServerUrl} didn't offer OAuth sign-in for boxel-cli (${why}). Try again later. `) +
+        'To sign in with Matrix instead, run `BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`.',
     );
     this.name = 'OAuthNotOfferedError';
     this.notServed = notServed;

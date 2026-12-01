@@ -560,9 +560,7 @@ describe('boxel profile add, signing in with OAuth by default', () => {
   it('signs in with OAuth where the realm server offers it', async () => {
     let { deps: d } = deps({ tty: false });
 
-    await addOAuthProfile(manager, environment, d, {
-      matrixWhereNotServed: true,
-    });
+    await addOAuthProfile(manager, environment, d);
 
     expect(d.oauthLogin).toHaveBeenCalledOnce();
     expect(d.browserLogin).not.toHaveBeenCalled();
@@ -572,42 +570,28 @@ describe('boxel profile add, signing in with OAuth by default', () => {
     expect(logged.join('\n')).not.toContain('keeps a Matrix token');
   });
 
-  it('signs in with Matrix where the realm server offers no OAuth sign-in, and warns about the token it keeps', async () => {
+  it('fails where the realm server offers no OAuth sign-in, naming the sign-in that chooses Matrix', async () => {
     let { deps: d } = deps({ tty: false, oauthLogin: notOffered });
 
-    await addOAuthProfile(manager, environment, d, {
-      matrixWhereNotServed: true,
-    });
+    await addOAuthProfile(manager, environment, d);
 
-    expect(process.exitCode).toBeUndefined();
-    expect(d.browserLogin).toHaveBeenCalledOnce();
-    let saved = manager.getProfile(matrixId)!;
-    expect(saved.oauth).toBeUndefined();
-    expect(saved.matrixAccessToken).toBe('browser-token');
+    expect(process.exitCode).toBe(1);
+    expect(d.browserLogin).not.toHaveBeenCalled();
+    expect(manager.listProfiles()).toEqual([]);
     let text = logged.join('\n');
-    expect(text).toContain(
-      "doesn't offer OAuth sign-in yet, so this signs in with Matrix.",
-    );
-    expect(text).toContain(
-      "This profile keeps a Matrix token, which never expires and can't be ended from Connected apps.",
-    );
+    expect(text).toContain("doesn't offer OAuth sign-in for boxel-cli yet");
+    expect(text).toContain('boxel profile add -u <your Matrix ID>');
   });
 
-  it('with --no-browser, asks for a password where the realm server offers no OAuth sign-in', async () => {
+  it('with --no-browser, fails where the realm server offers no OAuth sign-in, without asking for a password', async () => {
     let { deps: d } = deps({ tty: false });
     d.oauthDeviceLogin.mockImplementation(notOffered);
 
-    await addOAuthProfile(manager, environment, d, {
-      matrixWhereNotServed: true,
-      browser: false,
-    });
+    await addOAuthProfile(manager, environment, d, { browser: false });
 
     expect(d.oauthDeviceLogin).toHaveBeenCalledOnce();
-    expect(d.browserLogin).not.toHaveBeenCalled();
-    // The Matrix password sign-in, which needs a terminal this test has none of.
-    expect(logged.join('\n')).toContain(
-      'Signing in with a password here needs a terminal.',
-    );
+    expect(process.exitCode).toBe(1);
+    expect(logged.join('\n')).not.toContain('needs a terminal');
     expect(manager.listProfiles()).toEqual([]);
   });
 
@@ -619,9 +603,7 @@ describe('boxel profile add, signing in with OAuth by default', () => {
       },
     });
 
-    await addOAuthProfile(manager, environment, d, {
-      matrixWhereNotServed: true,
-    });
+    await addOAuthProfile(manager, environment, d);
 
     expect(process.exitCode).toBe(1);
     expect(d.browserLogin).not.toHaveBeenCalled();
@@ -629,7 +611,7 @@ describe('boxel profile add, signing in with OAuth by default', () => {
     expect(logged.join('\n')).toContain('fetch failed');
   });
 
-  it("doesn't sign in with Matrix when discovery answers anything but 404", async () => {
+  it('says to try again later when discovery answers anything but 404', async () => {
     let { deps: d } = deps({
       tty: false,
       oauthLogin: async () => {
@@ -640,23 +622,18 @@ describe('boxel profile add, signing in with OAuth by default', () => {
       },
     });
 
-    await addOAuthProfile(manager, environment, d, {
-      matrixWhereNotServed: true,
-    });
+    await addOAuthProfile(manager, environment, d);
 
     expect(process.exitCode).toBe(1);
     expect(d.browserLogin).not.toHaveBeenCalled();
     expect(manager.listProfiles()).toEqual([]);
     let text = logged.join('\n');
     expect(text).toContain('answered 503');
-    // A plain `boxel profile add` would fail the same way, so the error names
-    // the sign-in that does choose Matrix.
     expect(text).toContain('Try again later.');
     expect(text).toContain('boxel profile add -u <your Matrix ID>');
-    expect(text).not.toContain('without --oauth');
   });
 
-  it("doesn't sign in with Matrix when the server offers OAuth but no sign-in with a code", async () => {
+  it('fails when the server offers OAuth but no sign-in with a code', async () => {
     let { deps: d } = deps({ tty: false });
     d.oauthDeviceLogin.mockImplementation(async () => {
       throw new OAuthNotOfferedError(
@@ -665,10 +642,7 @@ describe('boxel profile add, signing in with OAuth by default', () => {
       );
     });
 
-    await addOAuthProfile(manager, environment, d, {
-      matrixWhereNotServed: true,
-      browser: false,
-    });
+    await addOAuthProfile(manager, environment, d, { browser: false });
 
     expect(process.exitCode).toBe(1);
     expect(d.browserLogin).not.toHaveBeenCalled();
@@ -812,31 +786,16 @@ describe('boxel profile add, choosing the sign-in from its flags', () => {
     expect(manager.getProfile(matrixId)?.oauth).toBeDefined();
   });
 
-  it('signs in with Matrix where the server serves no Boxel API, and not with --oauth', async () => {
-    let { deps: d } = deps({ tty: false, oauthLogin: notServed });
-    await profileCommand(
-      'add',
-      undefined,
-      { staging: true },
-      {
-        ...d,
-        manager,
-      },
-    );
-    expect(d.browserLogin).toHaveBeenCalledOnce();
-    expect(manager.getProfile(matrixId)?.matrixAccessToken).toBe(
-      'browser-token',
-    );
-
-    let { deps: strict } = deps({ tty: false, oauthLogin: notServed });
-    await profileCommand(
-      'add',
-      undefined,
-      { staging: true, oauth: true },
-      { ...strict, manager },
-    );
-    expect(strict.browserLogin).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(1);
+  it('never signs in with Matrix without -u, -p or --host-url, with --oauth or without it', async () => {
+    for (let flags of [{ staging: true }, { staging: true, oauth: true }]) {
+      let { deps: d } = deps({ tty: false, oauthLogin: notServed });
+      await profileCommand('add', undefined, flags, { ...d, manager });
+      expect(d.oauthLogin).toHaveBeenCalledOnce();
+      expect(d.browserLogin).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+      process.exitCode = undefined;
+    }
+    expect(manager.listProfiles()).toEqual([]);
   });
 
   it('signs in with Matrix with -u and a password, and warns about the token it keeps', async () => {
