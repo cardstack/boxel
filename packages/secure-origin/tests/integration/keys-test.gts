@@ -3437,6 +3437,119 @@ module('Integration | key pages', function (hooks) {
       assert.deepEqual(navigations, [{ how: 'close' }]);
     });
 
+    test('a share a realm administrator suspended is resumed as it is, with a ticket for that share', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          suspensionReason: 'suspended-by-writer',
+        }),
+        'POST _key-shares/share-4/resume': () =>
+          json(200, {
+            data: {
+              type: 'key-share',
+              id: 'share-4',
+              attributes: { ...SHARE, state: 'active', suspensionReason: null },
+            },
+          }),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert
+        .dom('[data-test-keys-heading]')
+        .hasText('Replace key', 'the page is named for replacing the key');
+      assert
+        .dom('[data-test-swap-key]')
+        .includesText(
+          'A realm administrator suspended this shared key, so you can also resume the shared key with the original key.',
+        );
+      await click('[data-test-swap-key-resume]');
+      await waitFor('[data-test-keys-done]');
+      assert.dom('[data-test-keys-heading]').hasText('Shared key resumed');
+      assert
+        .dom('[data-test-keys-done]')
+        .includesText('works again with the original key');
+      assert.deepEqual(ticketRequests(), [
+        { action: 'resume', shareId: 'share-4' },
+      ]);
+      assert.deepEqual(
+        requests.find((r) => r.path === '_key-shares/share-4/resume')!.body,
+        { meta: { ticket: 'ticket-1' } },
+      );
+      assert.deepEqual(navigations, [{ how: 'close' }]);
+    });
+
+    test('a resumed share whose owner lost direct write stays suspended, and the page offers only a replacement', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          suspensionReason: 'suspended-by-writer',
+        }),
+        'POST _key-shares/share-4/resume': () =>
+          json(200, {
+            data: {
+              type: 'key-share',
+              id: 'share-4',
+              attributes: { ...SHARE, suspensionReason: 'owner-lost-write' },
+            },
+          }),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-resume]');
+      await click('[data-test-swap-key-resume]');
+      await waitFor('[data-test-swap-key-still-suspended]');
+      assert
+        .dom('[data-test-swap-key-still-suspended]')
+        .includesText(
+          'Boxel couldn’t resume the shared key, because the person who shared the key is no longer a realm administrator. Choose one of your keys, and then select Replace with this key.',
+        );
+      assert.dom('[data-test-keys-done]').doesNotExist();
+      assert
+        .dom('[data-test-swap-key-still-suspended]')
+        .isFocused('focus moves from the removed Resume button to the warning');
+      assert.dom('[data-test-swap-key-save]').hasText('Replace with this key');
+      assert
+        .dom('[data-test-swap-key-resume]')
+        .doesNotExist('a share whose owner lost write takes only another key');
+      assert
+        .dom('[data-test-swap-share]')
+        .includesText('no longer has direct write access to this workspace');
+      assert.deepEqual(navigations, [], 'the window stays open');
+    });
+
+    test('a share suspended for another reason offers no resume', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares(SHARE),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert.dom('[data-test-swap-key-resume]').doesNotExist();
+    });
+
+    test('a window the CLI opened offers no resume, even on a share a realm administrator suspended', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          suspensionReason: 'suspended-by-writer',
+        }),
+      });
+      visitShell(
+        `swap-key#realm=${encodeURIComponent(REALM)}&share=share-4&cli_port=51234&cli_state=${'c'.repeat(32)}`,
+      );
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert
+        .dom('[data-test-swap-key-resume]')
+        .doesNotExist('the CLI waits on a replacement alone');
+      assert.dom('[data-test-swap-key-save]').hasText('Replace with this key');
+    });
+
     test('in a workspace that lets people who aren’t signed in use shared keys, a key is swapped in only if it allows them, and the page says they will use it', async function (assert) {
       let allowing = KEYS.map((k) =>
         k.id === 'key-1' ? { ...k, anonymous: true, anonymousDailyCap: 50 } : k,
@@ -3612,6 +3725,72 @@ module('Integration | key pages', function (hooks) {
       await render(SwapKeyPage);
       await waitFor('[data-test-swap-key-active]');
       assert.dom('[data-test-swap-key-form]').doesNotExist();
+      assert
+        .dom('[data-test-swap-key-active]')
+        .includesText(
+          'isn’t suspended, and the service accepts the shared key, so there is nothing to replace.',
+        );
+    });
+
+    test('an active share whose key the service refused takes one of the user’s keys, and offers no resume', async function (assert) {
+      let refusedShare = {
+        ...SHARE,
+        state: 'active',
+        suspensionReason: null,
+        keyRefused: true,
+      };
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares(refusedShare),
+        'POST _key-shares/share-4/swap': () =>
+          json(200, {
+            data: {
+              type: 'key-share',
+              id: 'share-4',
+              attributes: { ...refusedShare, keyRefused: undefined },
+            },
+          }),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert.dom('[data-test-swap-key-active]').doesNotExist();
+      assert
+        .dom('[data-test-swap-share-state]')
+        .hasText('Active, but the service refused the shared key.');
+      assert
+        .dom('[data-test-swap-key-resume]')
+        .doesNotExist('nobody suspended the share, so nothing is resumed');
+      await click(
+        '[data-test-pretui-choice-card]:has([data-test-key-choice="Weather service"]) input',
+      );
+      await click('[data-test-swap-key-save]');
+      await waitFor('[data-test-keys-done]');
+      assert.deepEqual(ticketRequests(), [
+        { action: 'swap', keyId: 'key-1', shareId: 'share-4' },
+      ]);
+      assert.deepEqual(navigations, [{ how: 'close' }]);
+    });
+
+    test('the key the service refused is not offered to replace a refused share', async function (assert) {
+      serve({
+        'POST _secure-window/context': () => context({ realm: WORKSPACE }),
+        'GET _key-shares': shares({
+          ...SHARE,
+          owner: '@me:example.test',
+          keyId: 'key-1',
+          state: 'active',
+          suspensionReason: null,
+          keyRefused: true,
+        }),
+      });
+      visitShell(`swap-key#realm=${encodeURIComponent(REALM)}&share=share-4`);
+      await render(SwapKeyPage);
+      await waitFor('[data-test-swap-key-form]');
+      assert
+        .dom('[data-test-key-choice="Weather service"]')
+        .doesNotExist('the refused key would leave the share refused');
+      assert.dom('[data-test-key-choice="Maps"]').exists();
     });
 
     test('a reader who isn’t a direct writer is told someone with direct write access must set it up', async function (assert) {

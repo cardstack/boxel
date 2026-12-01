@@ -632,6 +632,39 @@ export async function readRequestText(ctxt: Koa.Context): Promise<string> {
   return text;
 }
 
+// A request's body as the bytes sent, read once and kept in `ctxt.state` as
+// `readRequestText` keeps text, or undefined when it is longer than
+// `maxBytes`, which stops the read there. For a route that must check a
+// signature over the exact bytes before it trusts the body.
+export async function readRequestBytes(
+  ctxt: Koa.Context,
+  maxBytes: number,
+): Promise<Buffer | undefined> {
+  let state = ctxt.state as Record<string, unknown>;
+  if (REQUEST_BODY_STATE in state) {
+    let body = state[REQUEST_BODY_STATE] as string | Buffer;
+    let bytes = typeof body === 'string' ? Buffer.from(body, 'utf8') : body;
+    return bytes.length > maxBytes ? undefined : bytes;
+  }
+  let declared = Number(ctxt.req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return undefined;
+  }
+  let chunks: Buffer[] = [];
+  let length = 0;
+  for await (let chunk of ctxt.req) {
+    let bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    length += bytes.length;
+    if (length > maxBytes) {
+      return undefined;
+    }
+    chunks.push(bytes);
+  }
+  let body = Buffer.concat(chunks);
+  state[REQUEST_BODY_STATE] = body;
+  return body;
+}
+
 // Replaces the body that every later reader of the request gets, and its
 // declared length with it.
 export function setRequestText(ctxt: Koa.Context, text: string): void {

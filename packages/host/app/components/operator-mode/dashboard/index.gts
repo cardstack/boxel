@@ -1,6 +1,7 @@
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
+import { renderSettled } from '@ember/renderer';
 import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { cached, tracked } from '@glimmer/tracking';
@@ -16,7 +17,7 @@ import { Collapsible } from '@cardstack/pretui/components/collapsible';
 import { SegmentedControl } from '@cardstack/pretui/components/segmented-control';
 import { Spinner } from '@cardstack/pretui/components/spinner';
 import { add, and, eq, gt, not, or } from '@cardstack/pretui/helpers';
-import { didCancel, dropTask } from 'ember-concurrency';
+import { didCancel, dropTask, task } from 'ember-concurrency';
 import { modifier } from 'ember-modifier';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
@@ -26,7 +27,12 @@ import {
 } from '@cardstack/boxel-ui/icons';
 import type { Icon } from '@cardstack/boxel-ui/icons';
 
-import { logger, nowDate } from '@cardstack/runtime-common';
+import {
+  logger,
+  nowDate,
+  ri,
+  type RealmIdentifier,
+} from '@cardstack/runtime-common';
 
 import {
   isHostedRealm,
@@ -45,7 +51,8 @@ import Agents from './agents';
 import AgentsFlyout from './agents-flyout';
 import ArchivedWorkspace from './archived-workspace';
 import CatalogSection from './catalog-section';
-import GetStarted from './get-started';
+import { CatalogShelfStories } from './catalog-shelf';
+import GetStarted, { showsStepsOnLoad } from './get-started';
 import { greetingFor } from './greeting';
 import KeyboardCursor from './keyboard-cursor';
 import { realmListFlyout } from './realm-list-flyout';
@@ -68,10 +75,18 @@ interface Signature {
   Args: {
     // Each section registers its entry in the section rail here.
     sections: DashboardSections;
+    // The catalog realm whose index card curates the catalog shelf. Without
+    // one there is no shelf.
+    catalogRealmURL: string | null;
   };
 }
 
 const log = logger('component:dashboard');
+
+// A workspace tile's or row's key in the keyboard cursor's walk.
+function workspaceWalkKey(realmIdentifier: string) {
+  return `workspace:${realmIdentifier}`;
+}
 
 const SCOPE_OPTIONS: { value: Scope; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -158,6 +173,13 @@ export default class Dashboard extends Component<Signature> {
     }
   }
 
+  // Archived workspaces aren't hosted workspaces, so Hosted hides the
+  // section. It hides rather than unmounts, so a row's restore in flight
+  // keeps its state, and a failure still shows once All is back.
+  private get isArchivedHidden() {
+    return this.scope === 'hosted';
+  }
+
   @tracked private isArchivedExpanded = false;
 
   private get archivedRealms() {
@@ -206,6 +228,80 @@ export default class Dashboard extends Component<Signature> {
     if (this.isArchivedExpanded) {
       this.loadArchivedRealms();
     }
+  }
+
+  private dashboardElement: HTMLElement | undefined;
+
+  private captureDashboard = modifier((element: HTMLElement) => {
+    this.dashboardElement = element;
+    return () => {
+      if (this.dashboardElement === element) {
+        this.dashboardElement = undefined;
+      }
+    };
+  });
+
+  // Restores an archived workspace for its row, answering with the error to
+  // show, if any. The dashboard runs it because a restore that succeeds
+  // removes the row, taking its focused Restore button with it.
+  @action private async restoreWorkspace(url: string) {
+    return await this.restoreTask.perform(url);
+  }
+
+  private restoreTask = task(
+    async (url: string): Promise<string | undefined> => {
+      try {
+        await this.realmServer.unarchiveRealm(url);
+      } catch (error: any) {
+        return error.message;
+      }
+      await this.focusRestoredWorkspace(url);
+      return undefined;
+    },
+  );
+
+  // Focus fell to the page when the restored workspace's row left. Unless the
+  // user has put it somewhere since, it goes to the restored workspace once
+  // that has loaded.
+  private async focusRestoredWorkspace(url: string) {
+    let realmIdentifier = ri(url);
+    try {
+      // Loads the realm as its workspace does: the recent tiles' order reads
+      // its info, so the walk only places it after.
+      await this.realm.login(realmIdentifier);
+      await this.realm.ensureRealmMeta(realmIdentifier);
+    } catch {
+      // The workspace reports its own load failure.
+    }
+    await renderSettled();
+    let active = document.activeElement;
+    // Focus the user has put somewhere stays. The cursor's container holds
+    // focus while its item is out of view.
+    if (
+      !this.dashboardElement ||
+      (active && active !== document.body && active !== this.dashboardElement)
+    ) {
+      return;
+    }
+    this.focusWorkspace(realmIdentifier);
+  }
+
+  // Focuses a workspace's tile or row and scrolls it into view, or the
+  // Archived toggle if the workspace isn't shown.
+  private focusWorkspace(realmIdentifier: RealmIdentifier) {
+    let container = this.dashboardElement;
+    if (!container) {
+      return;
+    }
+    let index = this.walkKeys.indexOf(workspaceWalkKey(realmIdentifier));
+    let target =
+      index >= 0
+        ? container.querySelector<HTMLElement>(`[data-nav-index="${index}"]`)
+        : container
+            .querySelector('[data-archived-section]')
+            ?.querySelector<HTMLElement>('button[aria-expanded]');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
   }
 
   @action private loadArchivedRealms() {
@@ -402,8 +498,13 @@ export default class Dashboard extends Component<Signature> {
     return this.scope !== 'hosted';
   }
 
+  private shelf = new CatalogShelfStories(this, () =>
+    this.isCatalogShelfShown ? this.args.catalogRealmURL : null,
+  );
+
   // Where each part of the keyboard cursor's walk starts, in page order:
-  // Favorites, New Workspace, the recent tiles, the rows shown, and Catalogs.
+  // Favorites, New Workspace, the recent tiles, the rows shown, the catalog
+  // shelf's stories, and Catalogs.
   private get addWorkspaceNavIndex() {
     return this.favoritesCount;
   }
@@ -416,8 +517,12 @@ export default class Dashboard extends Component<Signature> {
     return this.recentNavBase + this.recentRealmIdentifiers.length;
   }
 
-  private get catalogNavBase() {
+  private get shelfNavBase() {
     return this.rowsNavBase + this.visibleRowRealmIdentifiers.length;
+  }
+
+  private get catalogNavBase() {
+    return this.shelfNavBase + this.shelf.stories.length;
   }
 
   // What each `[data-nav-index]` shows, in page order. A workspace that is
@@ -427,8 +532,9 @@ export default class Dashboard extends Component<Signature> {
     return [
       ...this.favoriteRealmIdentifiers.map((url) => `desk:${url}`),
       ...(this.isAddWorkspaceShown ? ['new-workspace'] : []),
-      ...this.recentRealmIdentifiers.map((url) => `workspace:${url}`),
-      ...this.visibleRowRealmIdentifiers.map((url) => `workspace:${url}`),
+      ...this.recentRealmIdentifiers.map(workspaceWalkKey),
+      ...this.visibleRowRealmIdentifiers.map(workspaceWalkKey),
+      ...this.shelf.stories.map((story) => `story:${story.id}`),
       ...this.filteredCatalogRealmIdentifiers.map((url) => `catalog:${url}`),
     ];
   }
@@ -457,9 +563,9 @@ export default class Dashboard extends Component<Signature> {
   }
 
   // The workspace the dashboard opened over, otherwise the first favorite or
-  // workspace. The cursor takes focus on open when it is in view, so it never
-  // starts on New Workspace while anything else is shown: the first Enter
-  // would create a workspace.
+  // workspace, then the first catalog tile or story. The cursor takes focus on
+  // open when it is in view, so it never starts on New Workspace while
+  // anything else is shown: the first Enter would create a workspace.
   private get defaultSelectedIndex() {
     let returnIndex = this.returnNavIndex;
     if (returnIndex !== undefined) {
@@ -473,6 +579,9 @@ export default class Dashboard extends Component<Signature> {
     }
     if (this.renderedCatalogCount > 0) {
       return this.catalogNavBase;
+    }
+    if (this.shelf.stories.length > 0) {
+      return this.shelfNavBase;
     }
     return 0;
   }
@@ -523,9 +632,22 @@ export default class Dashboard extends Component<Signature> {
     ),
   };
 
+  @tracked private isGetStartedLoaded = false;
+
+  @action private setGetStartedLoaded() {
+    this.isGetStartedLoaded = true;
+  }
+
+  // Get started's steps, when they show on load, show once their ticks can be
+  // read, which can be after the walk has rendered, and push it down.
+  private get isGetStartedSettling() {
+    return !this.isGetStartedLoaded && showsStepsOnLoad(this.matrixService);
+  }
+
   private cursor = new KeyboardCursor({
     keys: () => this.walkKeys,
     defaultIndex: () => this.defaultSelectedIndex,
+    isSettling: () => this.isGetStartedSettling,
   });
 
   <template>
@@ -535,6 +657,7 @@ export default class Dashboard extends Component<Signature> {
       aria-label='Dashboard'
       data-theme='dark'
       data-keyboard-cursor
+      {{this.captureDashboard}}
       {{on 'keydown' this.cursor.onKeydown}}
       {{on 'focusin' this.cursor.onFocusIn}}
       {{on 'pointerup' this.cursor.onPointerUp}}
@@ -543,6 +666,7 @@ export default class Dashboard extends Component<Signature> {
     >
       <div
         class='dashboard-scroller boxel-dark-scrollbar'
+        data-dashboard-scroller
         {{@sections.trackScroller}}
         data-test-dashboard-scroller
       >
@@ -575,7 +699,10 @@ export default class Dashboard extends Component<Signature> {
           </div>
 
           {{! Get started's steps open right below the header. }}
-          <GetStarted @showAgents={{this.showAgents}}>
+          <GetStarted
+            @showAgents={{this.showAgents}}
+            @onLoad={{this.setGetStartedLoaded}}
+          >
             <:head as |getStarted|>
               <header class='page-head'>
                 <div class='greeting-line'>
@@ -808,13 +935,18 @@ export default class Dashboard extends Component<Signature> {
               {{/if}}
             </div>
 
-            <div class='group' data-test-archived-section>
+            <div
+              class='group'
+              hidden={{this.isArchivedHidden}}
+              data-archived-section
+              data-test-archived-section
+            >
               <Collapsible
                 @open={{this.isArchivedExpanded}}
                 @onOpenChange={{this.setArchivedExpanded}}
               >
                 <:trigger>
-                  <span class='group-head'>
+                  <span class='group-head archived-head'>
                     <ArchiveIcon
                       class='group-icon'
                       width='14'
@@ -843,6 +975,7 @@ export default class Dashboard extends Component<Signature> {
                           <li class='list-item'>
                             <ArchivedWorkspace
                               @archivedRealm={{archivedRealm}}
+                              @onRestore={{this.restoreWorkspace}}
                             />
                           </li>
                         {{/each}}
@@ -874,7 +1007,8 @@ export default class Dashboard extends Component<Signature> {
           <CatalogSection
             @realmIdentifiers={{this.filteredCatalogRealmIdentifiers}}
             @emptyMessage={{this.catalogEmptyMessage}}
-            @showShelf={{this.isCatalogShelfShown}}
+            @shelf={{this.shelf}}
+            @shelfNavBase={{this.shelfNavBase}}
             @navBase={{this.catalogNavBase}}
             @cursor={{this.cursor}}
             {{@sections.register this.catalogsSection}}
@@ -1004,6 +1138,11 @@ export default class Dashboard extends Component<Signature> {
               var(--boxel-sp-xl)
           )
         );
+        /* Positioned, so a workspace's options menu follows the page's
+           scroll: its button sits in an absolutely positioned wrapper, and
+           the dropdown then looks for the scroll container among positioned
+           ancestors only. */
+        position: relative;
         height: 100%;
         overflow: auto;
         /* Tiles scrolled into view by the keyboard land below the frosted band. */
@@ -1092,6 +1231,7 @@ export default class Dashboard extends Component<Signature> {
         --icon-color: var(--muted-foreground);
         color: var(--muted-foreground);
         flex-shrink: 0;
+        align-self: center;
       }
 
       /* Groups inside a section are quiet labels; the tiles are the
@@ -1101,12 +1241,22 @@ export default class Dashboard extends Component<Signature> {
         flex-direction: column;
         gap: var(--boxel-sp-lg);
       }
+      .group[hidden] {
+        display: none;
+      }
+      /* The text, not the icon, sets the head's baseline, which the
+         Archived fold's caret lines up with. */
       .group-head {
         display: flex;
-        align-items: center;
+        align-items: baseline;
         gap: var(--boxel-sp-xs);
         margin: 0;
         font: inherit;
+      }
+      /* Added to the Collapsible's own gap, so the caret sits about as far
+         from the icon as the icon does from the title. */
+      .archived-head {
+        margin-inline-start: var(--boxel-sp-4xs);
       }
       .group-title,
       .group-count {
@@ -1128,6 +1278,8 @@ export default class Dashboard extends Component<Signature> {
         padding-top: var(--boxel-sp-lg);
       }
       .group-empty {
+        /* A link button in the sentence matches its text. */
+        --pretui-size-m: var(--boxel-font-size-sm);
         margin: 0;
         color: var(--muted-foreground);
         font: 400 var(--boxel-font-sm);

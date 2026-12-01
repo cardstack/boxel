@@ -220,6 +220,10 @@ subsection below). Server code reads one by name
 where it uses it, with `readPlatformSecret(dbAdapter, '<name>')` in
 `packages/realm-server/lib/platform-secrets.ts`.
 
+| Name                               | Read by                                                                                                                                                                                                                                                                |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openrouter-batch-webhook-signing` | OpenRouter's batch completion webhook (`handlers/handle-ai-batch-callback.ts`), to verify `X-OpenRouter-Signature`. Unset, the webhook answers 503 and a waiting run goes on when the minute tick reads its batch (the `automations` skill, _The completion webhook_). |
+
 ```sh
 boxel realm-server secrets list   --realm-server <url>
 boxel realm-server secrets show   --realm-server <url> --name <name>

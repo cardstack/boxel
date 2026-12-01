@@ -3,9 +3,13 @@ import { service } from '@ember/service';
 import {
   ensureTrailingSlash,
   isAutomationScriptInput,
-  type AIBatchFollowUpRead,
   type AutomationScriptOutcome,
 } from '@cardstack/runtime-common';
+import {
+  RUN_JOURNAL_PATH,
+  isRunJournalEntry,
+  type RunJournalRead,
+} from '@cardstack/runtime-common/automation-run-journal';
 import { presentsAsRunToken } from '@cardstack/runtime-common/run-token';
 
 import HostBaseTool from '../lib/host-base-tool';
@@ -26,11 +30,13 @@ import { RealmCallFailure, RealmScriptError } from '../lib/realm-runner/runner';
 import { claimsFromRawToken } from '../services/realm';
 
 import RunRealmCodeTool, {
+  BatchNotDueYet,
   BatchNotReadableYet,
   runAutomationScript,
   type AutomationRealmIO,
-  type SubmitResolveBatch,
 } from './run-realm-code';
+
+import type { SubmitRunBatch } from '../lib/realm-runner/run-batching';
 
 import type NetworkService from '../services/network';
 import type RealmService from '../services/realm';
@@ -106,22 +112,27 @@ export default class RunAutomationTool extends HostBaseTool<
     });
     let runner = new RunRealmCodeTool(this.toolContext);
     let send = this.runTokenSend(runToken);
-    let readBatchFollowUp = this.runTokenBatchFollowUp(runToken);
-    // Whether the follow-up's last read of its batch found it completed but
-    // unreadable, so the worker holds the follow-up rather than ending it.
+    let readRunJournal = this.runTokenJournalRead(runToken);
+    // Whether the pass's last read of its journal found the run's batch
+    // completed but unreadable, so the worker puts the run back to waiting
+    // rather than ending it.
     let batchUnreadable = false;
+    // Whether the read found the run's batch still being answered, so the
+    // run waits on it again.
+    let batchNotDue = false;
     let io: AutomationRealmIO = {
       ...runner.automationRealmIO(realmURL),
       resolve: (request, signal) => resolveJSON(request, send, signal),
       resolveChat: (body, signal) => resolveChat(body, send, signal),
-      resolveBatch: this.runTokenBatchSubmit(runToken),
-      readBatchFollowUp: async (batchId, signal) => {
+      submitBatch: this.runTokenBatchSubmit(runToken),
+      readRunJournal: async (signal) => {
         try {
-          let read = await readBatchFollowUp(batchId, signal);
+          let read = await readRunJournal(signal);
           batchUnreadable = false;
           return read;
         } catch (error) {
           batchUnreadable = error instanceof BatchNotReadableYet;
+          batchNotDue = error instanceof BatchNotDueYet;
           throw error;
         }
       },
@@ -134,6 +145,7 @@ export default class RunAutomationTool extends HostBaseTool<
       (endsAt - Date.now()) / 1000,
     );
     let outcome: AutomationScriptOutcome;
+    let waitingOn: string | undefined;
     if (secondsCap <= 0) {
       outcome = {
         state: 'error',
@@ -154,22 +166,24 @@ export default class RunAutomationTool extends HostBaseTool<
       try {
         outcome = await watchedScriptOutcome(
           this.network,
-          () =>
-            runAutomationScript({
+          async () => {
+            let result = await runAutomationScript({
               code: scriptInput.code,
               realmURL,
               automation: scriptInput.automation,
               secondsCap,
               batchDeadlineMinutes: scriptInput.batchDeadlineMinutes,
-              batchedAI: scriptInput.batchedAI === true,
-              ...(typeof scriptInput.followUpBatchId === 'string'
-                ? { followUpBatchId: scriptInput.followUpBatchId }
+              batching: scriptInput.batching === true,
+              ...(typeof scriptInput.replayFrom === 'string'
+                ? { replayFrom: scriptInput.replayFrom }
                 : {}),
               io,
               progress,
               secrets,
               signal: watch.signal,
-            }),
+            });
+            waitingOn = result.waitingOn;
+          },
           secrets,
         );
       } finally {
@@ -184,13 +198,28 @@ export default class RunAutomationTool extends HostBaseTool<
     // anyway.
     await flushBefore(progress, endsAt - FINAL_FLUSH_MARGIN_MS);
 
-    // The worker holds a follow-up whose tab doesn't say it ran the batch's
-    // follow-up, so it never commits without the batch's answers.
-    if (typeof scriptInput.followUpBatchId === 'string') {
-      outcome.followUpBatchId = scriptInput.followUpBatchId;
-      if (batchUnreadable) {
-        outcome.followUpBatchUnreadable = true;
-      }
+    // A pass that ended on a batch, or that couldn't read the batch its run
+    // waited on, leaves the run waiting (ADR 030 §1.2). A tab that answers
+    // neither for a pass the worker sent `replayFrom` never read the run's
+    // journal, so the worker never commits what it did
+    // (`replayedFrom`).
+    if (waitingOn !== undefined && outcome.state === 'complete') {
+      outcome = {
+        state: 'waiting',
+        batchId: waitingOn,
+        timing: outcome.timing,
+      };
+    } else if (batchNotDue && outcome.state === 'error') {
+      outcome = { state: 'waiting', batchNotDue: true, timing: outcome.timing };
+    } else if (batchUnreadable && outcome.state === 'error') {
+      outcome = {
+        state: 'waiting',
+        batchUnreadable: true,
+        timing: outcome.timing,
+      };
+    }
+    if (typeof scriptInput.replayFrom === 'string') {
+      outcome.replayedFrom = scriptInput.replayFrom;
     }
     let commandModule = await this.loadToolModule();
     return new commandModule.JsonCard({ json: outcome });
@@ -231,13 +260,13 @@ export default class RunAutomationTool extends HostBaseTool<
     };
   }
 
-  // `realm.resolve.batch`'s submit carries the run's token to the realm
-  // server's batch path, which refuses it unless the automation turns on
-  // batched AI, counts each request against the run's `resolve` cap,
-  // reserves the batch on its `aiCredits` cap and records it for its
-  // follow-up run and its bill. A refusal comes back as the call's error,
-  // with the server's reason.
-  private runTokenBatchSubmit(runToken: string): SubmitResolveBatch {
+  // A pass's batch carries the run's token to the realm server's batch path,
+  // which refuses it unless the automation turns on batched AI, counts each
+  // request against the run's `resolve` cap, reserves the batch on its
+  // `aiCredits` cap, keeps the run's journal for its next pass and records
+  // the batch for its bill. A refusal comes back as the submit's error, with
+  // the server's reason.
+  private runTokenBatchSubmit(runToken: string): SubmitRunBatch {
     let batchesURL = `${realmServerOf(runToken)}_ai-batches`;
     return async (submit, signal) => {
       let response = await this.network.fetch(batchesURL, {
@@ -253,7 +282,7 @@ export default class RunAutomationTool extends HostBaseTool<
       let text = await response.text();
       if (!response.ok) {
         throw new Error(
-          `realm.resolve.batch was refused: ${response.status} - ${batchRefusal(text)}`,
+          `The batch of AI requests was refused: ${response.status} - ${batchRefusal(text)}`,
         );
       }
       let id: unknown;
@@ -263,55 +292,56 @@ export default class RunAutomationTool extends HostBaseTool<
         id = undefined;
       }
       if (typeof id !== 'string' || id.length === 0) {
-        throw new Error(
-          'realm.resolve.batch: the batch path answered with no batch id',
-        );
+        throw new Error('The batch path answered with no batch id');
       }
       return { id };
     };
   }
 
-  // A batch's follow-up reads its batch with the run's token, from the realm
-  // server's batch path, which answers only the batch's own follow-up run:
-  // the batch's results, or its requests to send at the normal price.
-  private runTokenBatchFollowUp(
+  // A later pass reads its run's journal with the run's token, from the
+  // realm server, which answers only the run the token names: the journal,
+  // and the answers of the batch it waits on, or that batch's requests to
+  // send at the normal price.
+  private runTokenJournalRead(
     runToken: string,
-  ): NonNullable<AutomationRealmIO['readBatchFollowUp']> {
-    let batchesURL = `${realmServerOf(runToken)}_ai-batches`;
-    return async (batchId, signal) => {
-      let response = await this.network.fetch(
-        `${batchesURL}/${encodeURIComponent(batchId)}/follow-up`,
-        {
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${runToken}`,
-          },
-          signal,
+  ): NonNullable<AutomationRealmIO['readRunJournal']> {
+    let journalURL = `${realmServerOf(runToken)}${RUN_JOURNAL_PATH.slice(1)}`;
+    return async (signal) => {
+      let response = await this.network.fetch(journalURL, {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${runToken}`,
         },
-      );
+        signal,
+      });
       let text = await response.text();
+      if (response.status === 425) {
+        throw new BatchNotDueYet(
+          `The run's batch isn't due yet: ${batchRefusal(text)}`,
+        );
+      }
       if (response.status === 503) {
         throw new BatchNotReadableYet(
-          `The follow-up couldn't read batch ${batchId} yet: ${batchRefusal(text)}`,
+          `The run couldn't read its batch yet: ${batchRefusal(text)}`,
         );
       }
       if (!response.ok) {
         throw new Error(
-          `The follow-up couldn't read batch ${batchId}: ${response.status} - ${batchRefusal(text)}`,
+          `The run couldn't read its journal: ${response.status} - ${batchRefusal(text)}`,
         );
       }
-      let read: AIBatchFollowUpRead;
+      let read: RunJournalRead;
       try {
         read = JSON.parse(text);
       } catch {
-        throw new Error(
-          `The follow-up couldn't read batch ${batchId}: the batch path answered with no batch`,
-        );
+        throw new Error("The run's journal came back as no JSON");
       }
-      if (!read || !Array.isArray(read.requests)) {
-        throw new Error(
-          `The follow-up couldn't read batch ${batchId}: the batch path answered with no requests`,
-        );
+      if (
+        !read ||
+        !Array.isArray(read.entries) ||
+        !read.entries.every(isRunJournalEntry)
+      ) {
+        throw new Error("The run's journal came back with no entries");
       }
       return read;
     };

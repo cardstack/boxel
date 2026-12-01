@@ -4,9 +4,11 @@
 // exactly, and they move together.
 import QuickJSWasmURL from '@jitl/quickjs-wasmfile-release-sync/wasm?url';
 
+import { UNJOURNALED_METHODS, type RunJournal } from './run-journal';
 import WorkerURL from './worker?worker&url';
 
 import type {
+  RealmRunnerCallMethod,
   RealmScriptErrorInfo,
   RealmScriptLocation,
   RealmRunnerCallHandler,
@@ -96,6 +98,51 @@ export function scriptLocationOf(
   return error instanceof Error ? scriptLocations.get(error) : undefined;
 }
 
+// A call the run held back rather than send (see `RunReplay.hold`).
+export interface HeldCall {
+  id: number;
+  method: RealmRunnerCallMethod;
+  args: unknown[];
+  // The arguments as JSON, as the journal keys the call.
+  argsJSON: string;
+}
+
+// The answers to held calls, by the call's id.
+export type HeldCallAnswers = Map<
+  number,
+  { value: unknown } | { error: string }
+>;
+
+// How one pass of an automation run replays what its earlier passes did, and
+// holds its AI requests for a batch (ADR 030 §1.6, §1.2):
+//
+// - A call the journal holds is answered from it, and never reaches
+//   `onCall`.
+// - A call `hold` says to hold back reaches nothing until the script waits on
+//   nothing else. Then `onStuck` hears every held call, and either answers
+//   them or ends the pass: the run rejects with `RunPassEnded`.
+// - Every other call goes to `onCall`, and its answer is added to the
+//   journal, unless the tab answers it without sending anything
+//   (`UNJOURNALED_METHODS`).
+// - One-way calls, and `activity`, are dropped while the pass replays: until
+//   every call the journal started with has been answered from it, or the
+//   script makes a call the journal doesn't hold. An earlier pass recorded
+//   them already.
+export interface RunReplay {
+  journal: RunJournal;
+  hold?: (method: RealmRunnerCallMethod, args: unknown[]) => boolean;
+  onStuck?: (held: HeldCall[]) => Promise<HeldCallAnswers | 'end'>;
+  // Told each one-way call the replay drops.
+  observe?: (method: RealmRunnerCallMethod, args: unknown[]) => void;
+}
+
+// What a run rejects with when its replay's `onStuck` ended the pass.
+export class RunPassEnded extends Error {
+  constructor() {
+    super('The pass ended while its script waits on a batch of AI requests');
+  }
+}
+
 // `onCall` does the work of each `realm.*` call the script makes. Its answer,
 // or the message of what it throws, goes back into the sandbox. A one-way
 // call (progress, console) reaches `onCall` too, and its answer goes nowhere.
@@ -103,7 +150,8 @@ export function scriptLocationOf(
 // run's limit so far.
 // `signal` ends the run from outside: the worker stops and the promise
 // rejects with the signal's reason, so a caller with its own deadline is never
-// outlived by the run.
+// outlived by the run. `replay` answers calls from an automation run's
+// journal and holds its AI requests (see `RunReplay`).
 export default function runRealmCode(
   request: Omit<
     Extract<RealmRunnerRequest, { type: 'run' }>,
@@ -112,6 +160,7 @@ export default function runRealmCode(
   onCall: RealmRunnerCallHandler,
   signal?: AbortSignal,
   onDropped?: (count: number) => void,
+  replay?: RunReplay,
 ): Promise<RealmRunnerResult> {
   return new Promise((resolve, reject) => {
     let workerURL = resolveAssetURL(WorkerURL);
@@ -176,10 +225,106 @@ export default function runRealmCode(
       );
     };
 
+    let journal = replay?.journal;
+    // The pass has made a call its journal doesn't hold, so it is past where
+    // the last pass stopped.
+    let pastJournal = false;
+    let replaying = () =>
+      !!journal && !pastJournal && journal.untakenEntries > 0;
+    let held = new Map<number, HeldCall>();
+    let stuck = false;
+    let answerHeld = (
+      id: number,
+      outcome: { value: unknown } | { error: string },
+    ) => {
+      let call = held.get(id);
+      if (!call) {
+        return;
+      }
+      held.delete(id);
+      if ('error' in outcome) {
+        journal?.record({
+          method: call.method,
+          args: call.argsJSON,
+          error: outcome.error,
+        });
+        answer({ type: 'callResult', id, error: outcome.error });
+      } else {
+        let value = JSON.stringify(outcome.value ?? null);
+        journal?.record({ method: call.method, args: call.argsJSON, value });
+        answer({ type: 'callResult', id, value });
+      }
+    };
+    let onIdle = (waiting: number[]) => {
+      if (
+        stuck ||
+        held.size === 0 ||
+        !replay?.onStuck ||
+        !waiting.every((id) => held.has(id))
+      ) {
+        return;
+      }
+      stuck = true;
+      let calls = waiting.map((id) => held.get(id)!);
+      replay.onStuck(calls).then(
+        (outcome) => {
+          stuck = false;
+          if (outcome === 'end') {
+            settle(() => reject(new RunPassEnded()));
+            return;
+          }
+          for (let call of calls) {
+            answerHeld(
+              call.id,
+              outcome.get(call.id) ?? {
+                error: 'The run had no answer for this request',
+              },
+            );
+          }
+        },
+        (error: unknown) => {
+          settle(() =>
+            reject(error instanceof Error ? error : new Error(String(error))),
+          );
+        },
+      );
+    };
+
     worker.onmessage = (event: MessageEvent<RealmRunnerResponse>) => {
       let message = event.data;
+      if (message.type === 'idle') {
+        onIdle(message.waiting);
+        return;
+      }
       if (message.type === 'call') {
         let { id, method, args } = message;
+        let journaled = !!journal && !UNJOURNALED_METHODS.has(method);
+        let argsJSON = journaled ? JSON.stringify(args) : '';
+        if (journaled) {
+          let entry = journal!.take(method, argsJSON);
+          if (
+            entry &&
+            (entry.value !== undefined || entry.error !== undefined)
+          ) {
+            answer({
+              type: 'callResult',
+              id,
+              ...(entry.error !== undefined
+                ? { error: entry.error }
+                : { value: entry.value }),
+            });
+            return;
+          }
+          pastJournal = true;
+          if (replay?.hold?.(method, args)) {
+            held.set(id, { id, method, args, argsJSON });
+            return;
+          }
+        }
+        if (method === 'activity' && replaying()) {
+          answer({ type: 'callResult', id, value: 'null' });
+          return;
+        }
         let asksPerson = method === 'ask';
         if (asksPerson) {
           waitingOnPerson++;
@@ -200,21 +345,29 @@ export default function runRealmCode(
             done();
             let extension =
               value instanceof DeadlineExtension ? value : undefined;
+            let text = JSON.stringify(
+              (extension ? extension.value : value) ?? null,
+            );
+            if (journaled) {
+              journal!.record({ method, args: argsJSON, value: text });
+            }
             answer({
               type: 'callResult',
               id,
-              value: JSON.stringify(
-                (extension ? extension.value : value) ?? null,
-              ),
+              value: text,
               extendMs: extension?.ms,
             });
           },
           (error: unknown) => {
             done();
+            let text = error instanceof Error ? error.message : String(error);
+            if (journaled) {
+              journal!.record({ method, args: argsJSON, error: text });
+            }
             answer({
               type: 'callResult',
               id,
-              error: error instanceof Error ? error.message : String(error),
+              error: text,
               extendMs: asksPerson ? Date.now() - askedAt : undefined,
             });
           },
@@ -222,7 +375,11 @@ export default function runRealmCode(
         return;
       }
       if (message.type === 'notify') {
-        onCall(message.method, message.args).catch(() => undefined);
+        if (!replaying()) {
+          onCall(message.method, message.args).catch(() => undefined);
+        } else {
+          replay?.observe?.(message.method, message.args);
+        }
         return;
       }
       if (message.type === 'dropped') {

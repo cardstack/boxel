@@ -4158,7 +4158,7 @@ export async function createAutomationRunToken(
     timeLimitSeconds?: number;
     automation?: string;
     approveBindings?: boolean;
-    // The run's trigger label: `batch` makes it a batch's follow-up.
+    // The run's trigger label.
     trigger?: string;
   } = {},
 ): Promise<{ token: string; run: AutomationRun }> {

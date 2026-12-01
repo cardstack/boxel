@@ -576,15 +576,20 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('a batch follow-up’s requests sent at the normal price count against its resolveCalls cap, past which the run ends', async function (assert) {
-      let { token, run } = await runOf(TIGHT, { trigger: 'batch' });
-      assert.strictEqual((await resolve(token)).status, 200);
+    test('a later pass of a run that waited on a batch counts its requests against the run’s resolveCalls cap, with what its earlier passes counted', async function (assert) {
+      let { token, run } = await runOf(TIGHT);
+      // The run's first pass sent its one request in a batch, which counted
+      // against the cap, and the run waited on it: this is its next pass.
+      await dbAdapter.execute(
+        `UPDATE automation_runs SET overlay_base_attempt = attempt, resolve_calls = 1 WHERE id = $1`,
+        { bind: [run.id] },
+      );
 
-      let second = await resolve(token);
-      assert.strictEqual(second.status, 403, JSON.stringify(second.body));
-      assert.strictEqual(forwarded.length, 1, 'only the first was forwarded');
+      let refused = await resolve(token);
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      assert.strictEqual(forwarded.length, 0, 'nothing was forwarded');
       let row = (await getAutomationRun(dbAdapter, run.id))!;
-      assert.strictEqual(row.trigger, 'batch');
+      assert.strictEqual(row.overlayBaseAttempt, run.attempt);
       assert.strictEqual(row.state, 'error');
       assert.strictEqual(row.errorReason, HIT_A_CAP_REASON);
       assert.strictEqual(row.resolveCalls, 1);

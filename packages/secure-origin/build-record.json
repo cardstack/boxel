@@ -2115,7 +2115,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 651894,
+      "bytes": 655823,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2558,7 +2558,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/keys.ts",
-          "size": 9508
+          "size": 9784
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2813,7 +2813,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/oauth-key-status.gts",
-          "size": 4122
+          "size": 5067
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2868,12 +2868,12 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/swap-key-page.gts",
-          "size": 12988
+          "size": 16471
         },
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/trail.ts",
-          "size": 3079
+          "size": 3082
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3038,7 +3038,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/telemetry/labels.ts",
-          "size": 2998
+          "size": 3025
         },
         {
           "package": "@cardstack/secure-origin",
