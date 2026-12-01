@@ -13,9 +13,10 @@ import type { CallApiClauses } from '../card-operations/call-api.ts';
 // it reports exactly what indexing would, one problem per issue.
 //
 // Two rules share the reading. `call-api` is an error: each lowering issue
-// of a \`callApi\` declaration, and a \`label\` the decorator refuses on any
-// \`@operation\` declaration, which stops the module loading. A destination whose path doesn't end in `/`
-// is never one to report: lowering ends every destination at a `/`.
+// of a `callApi` declaration, and a `label` the decorator refuses on any
+// `@operation` declaration, which stops the module loading. A destination
+// whose path doesn't end in `/` is never one to report: lowering ends every
+// destination at a `/`.
 // `call-api-advice` is a warning, for what lowering
 // accepts: a destination that isn't `https:`, which the realm server refuses
 // to send unless its host is on a development allowlist (as local stub
@@ -267,7 +268,7 @@ function makeRule(check: Check): Rule.RuleModule {
             return;
           }
           let declaration = value as Record<string, unknown>;
-          // The \`@operation\` decorator refuses a label it can't show on any
+          // The `@operation` decorator refuses a label it can't show on any
           // base, which stops the module loading, so every declaration's label
           // is checked.
           if (

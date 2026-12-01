@@ -426,13 +426,13 @@ export class Forecast extends CardDef {
       .map((m) => m.line);
     let lineOf = (name: string) =>
       source.split('\n').indexOf(`  @operation static ${name} = {`) + 1;
-    // One finding inside each long-labelled declaration, and none in \`tidy\`.
+    // One finding inside each long-labelled declaration, and none in `tidy`.
     let within = (from: string, to: string) =>
       invalidLabels.filter((line) => line > lineOf(from) && line < lineOf(to));
     expect(invalidLabels).toHaveLength(2);
     expect(within('refresh', 'fetchForecast')).toHaveLength(1);
     expect(within('fetchForecast', 'tidy')).toHaveLength(1);
-    // A missing label is advice only for a callApi, which \`tidy\` isn't.
+    // A missing label is advice only for a callApi, which `tidy` isn't.
     expect(
       result.messages!.some(
         (m) =>

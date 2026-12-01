@@ -146,7 +146,7 @@ function sharedServiceSource(vendorURL: string) {
   `;
 }
 
-// A label over 80 characters, which the \`@operation\` decorator refuses, so
+// A label over 80 characters, which the `@operation` decorator refuses, so
 // the module fails to load and the realm has no definition for its type.
 function longLabelSource(vendorURL: string) {
   return `
