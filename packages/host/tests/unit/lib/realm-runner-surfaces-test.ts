@@ -65,14 +65,14 @@ module('Unit | Lib | realm-runner surfaces', function () {
       'progress.plan',
       'progress.task',
       'resolve',
-      'resolve.batch',
       'transform',
     ]);
   });
 
-  test('realm.resolve.batch is on the automation surface only, since a person in a chat is waiting for an answer', function (assert) {
-    assert.true(AUTOMATION_METHODS.has('resolve.batch'));
-    assert.false(INTERACTIVE_METHODS.has('resolve.batch'));
+  test('no surface has a call of its own for batched AI: a run batches its realm.resolve requests itself', function (assert) {
+    for (let methods of [AUTOMATION_METHODS, INTERACTIVE_METHODS]) {
+      assert.false([...methods].some((method) => /batch$/.test(method)));
+    }
   });
 
   test('no automation method writes outside the final batch, reaches the network another way, or touches the UI or a room', function (assert) {

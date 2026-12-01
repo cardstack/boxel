@@ -37,8 +37,9 @@ export interface MintRunTokenOptions {
   // The automation's `writes` cap, which the run's staged writes are held to.
   writesCap: number;
   realmServerURL: string;
-  // The run's time limit: the token expires this many seconds after the run
-  // first started.
+  // The run's time limit: the token expires this many seconds after the
+  // run's current pass started, which for a run that never waited on a batch
+  // is when it first started (ADR 030 §1.2).
   timeLimitSeconds: number;
   // The current time, in milliseconds since the epoch.
   now?: number;
@@ -64,7 +65,8 @@ export function mintRunToken({
       `a run token needs a positive time limit, not ${timeLimitSeconds}`,
     );
   }
-  let deadlineMs = Date.parse(run.startedAt) + timeLimitSeconds * 1000;
+  let deadlineMs =
+    Date.parse(run.passStartedAt ?? run.startedAt) + timeLimitSeconds * 1000;
   if (deadlineMs <= now) {
     throw new Error(
       `run ${run.id}'s time limit passed at ${new Date(deadlineMs).toISOString()}, so no token is minted for it`,

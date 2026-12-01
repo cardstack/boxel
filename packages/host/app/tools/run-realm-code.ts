@@ -40,17 +40,14 @@ import {
   type SearchEntryWireQuery,
   type BaseOperation,
   type OperationWriteResult,
-  type AIBatchFollowUpRead,
 } from '@cardstack/runtime-common';
 import {
   SKILL_FEATURE_REALMS,
   realmsOfDisabledFeatures,
   sessionSkillFeatures,
 } from '@cardstack/runtime-common/ai/debug';
-import {
-  BATCH_RUN_TRIGGER,
-  DEFAULT_BATCH_DEADLINE_MINUTES,
-} from '@cardstack/runtime-common/automation-declaration';
+import { DEFAULT_BATCH_DEADLINE_MINUTES } from '@cardstack/runtime-common/automation-declaration';
+import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 import { isWrite } from '@cardstack/runtime-common/card-operations';
 import { LOCAL_SOURCE_URL_PREFIX } from '@cardstack/runtime-common/matrix-constants';
 
@@ -120,11 +117,8 @@ import {
 import {
   DEFAULT_WEB_SEARCH_LLM,
   jsonBytes,
-  readResolveAnswer,
   RESOLVE_LLM,
   resolve as resolveJSON,
-  resolveBatchRequest,
-  resolveChatBody,
   resolveRequest,
   webRead,
   webReadRequest,
@@ -142,11 +136,20 @@ import {
   RoomActions,
   type RequestedRoomChanges,
 } from '../lib/realm-runner/room-actions';
+import {
+  divergedError,
+  journalFromRead,
+  runReplay,
+  type ResolveChat,
+  type SubmitRunBatch,
+} from '../lib/realm-runner/run-batching';
+import { RunJournal } from '../lib/realm-runner/run-journal';
 import { runRealmOf, runRootURL } from '../lib/realm-runner/run-realm';
 import runRealmCode, {
   DeadlineExtension,
   RealmCallFailure,
   RealmScriptError,
+  RunPassEnded,
   scriptLocationOf,
 } from '../lib/realm-runner/runner';
 import {
@@ -207,8 +210,6 @@ import type {
   RunProgressSink,
 } from '../lib/realm-runner/automation';
 import type {
-  AutomationBatch,
-  AutomationBatchResult,
   AutomationRunContext,
   RealmRunnerCallMethod,
   RealmRunnerSurface,
@@ -403,7 +404,6 @@ const RESEARCH_METHODS = new Set<RealmRunnerCallMethod>([
   'web.search',
   'web.read',
   'resolve',
-  'resolve.batch',
 ]);
 
 // The run's research requests. Each goes through the realm server's proxy,
@@ -419,73 +419,8 @@ interface Research {
     signal: AbortSignal,
   ): Promise<WebReadResult>;
   resolve(request: ResolveRequest, signal: AbortSignal): Promise<ResolveResult>;
-  // Sends a chat completion body `resolveChatBody` built, as `realm.resolve`
-  // sends one: a batch's follow-up sends its batch's requests this way when
-  // the batch has no results to give.
-  resolveChat?(
-    body: Record<string, unknown>,
-    signal: AbortSignal,
-  ): Promise<ResolveResult>;
-  // `realm.resolve.batch`, on the automation surface only. A run that
-  // commits submits the batch (`submit`); a Preview sends its requests at
-  // once, at the normal price, instead (`inline`). `refused` says why the
-  // run may not batch at all.
-  batch?:
-    | ({
-        // The deadline of a batch whose script sets none: the automation
-        // card's `batchDeadlineMinutes`.
-        defaultDeadlineMinutes: number;
-      } & ({ submit: SubmitResolveBatch } | { inline: true }))
-    | { refused: string };
 }
 
-// The answers a Preview's `realm.resolve.batch` got by sending its requests
-// at once, at the normal price, which the Preview's follow-up pass reads as
-// `realm.current.automation.batch`.
-export interface InlineResolveBatch {
-  deadline: string;
-  milestone: string;
-  results: AutomationBatchResult[];
-}
-
-// What a late batch came to, as its follow-up's task says it: the deadline
-// passed with the batch still open, or the batch ended with no results.
-function lateBatchOutcome(state: string): string {
-  switch (state) {
-    case 'failed':
-    case 'expired':
-      return `Batch ${state}`;
-    case 'cancelled':
-      return 'Batch canceled';
-    case 'gone':
-      return 'Batch results deleted';
-    case 'unread':
-      return "Batch couldn't be read";
-    default:
-      return 'Deadline reached';
-  }
-}
-
-// How many of a Preview's batched requests are in flight at once.
-const INLINE_BATCH_CONCURRENCY = 4;
-
-// One batch of `realm.resolve` requests, as the realm server's batch path
-// takes it: each request's chat completion body under the position it has in
-// the script's list, and how many seconds after the submit the follow-up
-// run starts at the latest.
-export interface ResolveBatchSubmit {
-  model: string;
-  deadlineSeconds: number;
-  // The run milestone the batch starts, which its follow-up enters again.
-  milestone: string;
-  requests: { customId: string; body: Record<string, unknown> }[];
-}
-
-// Submits a batch with the run's token. Answers OpenRouter's id for it.
-export type SubmitResolveBatch = (
-  submit: ResolveBatchSubmit,
-  signal: AbortSignal,
-) => Promise<{ id: string }>;
 // A file as the realm serves it. `content` is empty unless the file is UTF-8
 // text; `tooLarge` marks a text file whose body was not read.
 type ReadSource = (url: string) => Promise<{
@@ -809,7 +744,6 @@ const REQUIRES_WRITE: Record<RealmRunnerCallMethod, boolean> = {
   'web.search': false,
   'web.read': false,
   resolve: false,
-  'resolve.batch': false,
   transform: false,
   activity: false,
   plan: false,
@@ -873,7 +807,6 @@ const REQUIRES_READ: Record<RealmRunnerCallMethod, boolean> = {
   'web.search': false,
   'web.read': false,
   resolve: false,
-  'resolve.batch': false,
   transform: false,
   activity: false,
   plan: false,
@@ -1415,8 +1348,6 @@ class RealmFsSession {
           return await this.webRead(args[0], args[1]);
         case 'resolve':
           return await this.resolveData(args[0]);
-        case 'resolve.batch':
-          return await this.resolveBatch(args[0], args[1]);
         default:
           throw new Error(`Unknown realm call: ${String(method)}`);
       }
@@ -1521,214 +1452,6 @@ class RealmFsSession {
     }
   }
 
-  // realm.resolve.batch: submits the requests as one batch, which starts
-  // the batch's run milestone and ends the run's part in it. A follow-up run
-  // picks up the answers. A run submits one batch: its milestone is where
-  // the run stops and the follow-up carries on.
-  //
-  // A Preview submits no batch (ADR 030 §1.1): it sends the requests at
-  // once, at the normal price, each counted as a `realm.resolve` call, and
-  // keeps their answers (`inlineBatch`) for the follow-up pass the Preview
-  // runs once the script finishes, so the person sees the whole flow.
-  private batchSubmitted = false;
-  inlineBatch: InlineResolveBatch | undefined;
-
-  private async resolveBatch(rawRequests: unknown, rawOptions: unknown) {
-    let batch = this.research.batch;
-    if (!batch) {
-      throw new Error(
-        "realm.resolve.batch needs an automation run's token to submit a batch, and this run holds none",
-      );
-    }
-    if ('refused' in batch) {
-      throw new Error(batch.refused);
-    }
-    if (this.batchSubmitted) {
-      throw new Error(
-        'An automation run submits at most one batch, and this run has submitted one: put every request that can wait in one realm.resolve.batch call',
-      );
-    }
-    let now = Date.now();
-    let { requests, deadline, milestone } = resolveBatchRequest(
-      rawRequests,
-      rawOptions,
-      {
-        now,
-        defaultDeadlineMinutes: batch.defaultDeadlineMinutes,
-        maxMilestoneChars: MAX_MILESTONE_CHARS,
-      },
-    );
-    this.batchSubmitted = true;
-    this.reportProgress('progress.milestone', [milestone]);
-    let deadlineSeconds = Math.max(1, Math.floor((deadline - now) / 1000));
-    if ('inline' in batch) {
-      return await this.resolveBatchInline(requests, {
-        deadline: new Date(now + deadlineSeconds * 1000).toISOString(),
-        milestone,
-      });
-    }
-    let { submit } = batch;
-    let { id } = await this.withResearchTimeout(
-      'realm.resolve.batch',
-      (signal) =>
-        submit(
-          {
-            model: RESOLVE_LLM,
-            deadlineSeconds,
-            milestone,
-            requests: requests.map((request, index) => ({
-              customId: String(index),
-              body: resolveChatBody(request),
-            })),
-          },
-          signal,
-        ),
-    );
-    let due = new Date(now + deadlineSeconds * 1000).toISOString();
-    this.reportProgress('progress.task', [
-      `Submitted ${requests.length} AI request${requests.length === 1 ? '' : 's'} as one batch, answered by ${due}`,
-    ]);
-    return { batchId: id, requests: requests.length, deadline: due, milestone };
-  }
-
-  // A Preview's batch: each request sent as `realm.resolve` sends it, a few at
-  // a time. A request that fails keeps its error in its place, as a batch
-  // answers each request on its own.
-  private async resolveBatchInline(
-    requests: ResolveRequest[],
-    { deadline, milestone }: { deadline: string; milestone: string },
-  ) {
-    let limit = this.surface.limits.resolveCalls;
-    if (this.resolveCalls + requests.length > limit) {
-      throw new Error(
-        `Realm code may call realm.resolve at most ${limit} times per run, and a Preview sends each of the batch's ${requests.length} requests as one`,
-      );
-    }
-    this.resolveCalls += requests.length;
-    let results: AutomationBatchResult[] = new Array(requests.length);
-    let next = 0;
-    let worker = async () => {
-      while (next < requests.length) {
-        let index = next++;
-        try {
-          let result = await this.withResearchTimeout(
-            'realm.resolve.batch',
-            (signal) => this.research.resolve(requests[index], signal),
-          );
-          this.chargeResearch('realm.resolve.batch', result);
-          results[index] = { output: result.output, model: result.model };
-        } catch (error) {
-          results[index] = {
-            error: coerceErrorMessage(error, 'unknown error'),
-          };
-        }
-      }
-    };
-    await Promise.all(
-      Array.from(
-        { length: Math.min(INLINE_BATCH_CONCURRENCY, requests.length) },
-        worker,
-      ),
-    );
-    this.inlineBatch = { deadline, milestone, results };
-    let failed = results.filter((result) => 'error' in result).length;
-    this.reportProgress('progress.task', [
-      `Preview sent ${requests.length} batched AI request${requests.length === 1 ? '' : 's'} at once, at the normal price${failed ? `; ${failed} failed` : ''}`,
-    ]);
-    return { batchId: null, requests: requests.length, deadline, milestone };
-  }
-
-  // A batch's follow-up, before its script runs: enters the batch's run
-  // milestone again, with the plan the submitting run's script declared from
-  // it on, so the milestones carry on across the two runs, and answers the
-  // batch as `realm.current.automation.batch`. A batch that completed gives
-  // each request its result, read as `realm.resolve` reads its answer. A
-  // late batch has its requests sent again at the normal price, a few at a
-  // time, each counted and charged as a `realm.resolve` call (ADR 030 §1.3).
-  // A request that fails keeps its error in its place.
-  async followUpBatch(read: AIBatchFollowUpRead): Promise<AutomationBatch> {
-    if (read.plan.length > 0) {
-      this.reportProgress('progress.plan', [read.plan]);
-    }
-    this.reportProgress('progress.milestone', [read.milestone]);
-    let count = read.requests.length;
-    let results: AutomationBatchResult[] = new Array(count);
-    if (!read.late) {
-      read.requests.forEach(({ body, answer, error }, index) => {
-        try {
-          if (error !== undefined || !body) {
-            throw new Error(
-              error ?? 'The batch has no answer for this request',
-            );
-          }
-          let result = readResolveAnswer(body, answer);
-          this.chargeResearch('realm.resolve.batch', result);
-          results[index] = { output: result.output, model: result.model };
-        } catch (failure) {
-          results[index] = {
-            error: coerceErrorMessage(failure, 'unknown error'),
-          };
-        }
-      });
-    } else {
-      let resolveChat = this.research.resolveChat;
-      let sent = read.requests.filter(({ body }) => body).length;
-      let limit = this.surface.limits.resolveCalls;
-      if (this.resolveCalls + sent > limit) {
-        throw new Error(
-          `Realm code may call realm.resolve at most ${limit} times per run, and the batch's follow-up sends each of its ${sent} requests as one`,
-        );
-      }
-      this.resolveCalls += sent;
-      let next = 0;
-      let worker = async () => {
-        while (next < count) {
-          let index = next++;
-          let { body, error } = read.requests[index];
-          try {
-            if (!body || !resolveChat) {
-              throw new Error(
-                error ??
-                  "The batch's follow-up has no way to send this request at the normal price",
-              );
-            }
-            let result = await this.withResearchTimeout(
-              'realm.resolve.batch',
-              (signal) => resolveChat!(body!, signal),
-            );
-            this.chargeResearch('realm.resolve.batch', result);
-            results[index] = { output: result.output, model: result.model };
-          } catch (failure) {
-            results[index] = {
-              error: coerceErrorMessage(failure, 'unknown error'),
-            };
-          }
-        }
-      };
-      await Promise.all(
-        Array.from(
-          { length: Math.min(INLINE_BATCH_CONCURRENCY, count) },
-          worker,
-        ),
-      );
-    }
-    let failed = results.filter((result) => 'error' in result).length;
-    let requests = `${count} AI request${count === 1 ? '' : 's'}`;
-    this.reportProgress('progress.task', [
-      (read.late
-        ? `${lateBatchOutcome(read.state)}: sent the batch's ${requests} at the normal price`
-        : `Batch completed: picked up the answers to its ${requests}`) +
-        (failed ? `; ${failed} failed` : ''),
-    ]);
-    return {
-      id: read.id,
-      deadline: read.deadline,
-      milestone: read.milestone,
-      late: read.late,
-      results,
-    };
-  }
-
   private takeWebCall(name: string) {
     if (this.webCalls >= MAX_WEB_CALLS) {
       throw new Error(
@@ -1770,7 +1493,7 @@ class RealmFsSession {
 
   // Runs one research request within RESEARCH_TIMEOUT_MS, and stops it when
   // the run ends.
-  private async withResearchTimeout<T>(
+  async withResearchTimeout<T>(
     name: string,
     request: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
@@ -3658,21 +3381,17 @@ export interface AutomationRealmIO {
   // realm.resolve's model call, billed to the run's identity and counted
   // against the automation's `resolve` cap.
   resolve: Research['resolve'];
-  // realm.resolve.batch's submit, with the run's token. Without it the
-  // script's batch is refused.
-  resolveBatch?: SubmitResolveBatch;
-  // A batch's follow-up reads its batch with the run's token, before its
-  // script runs (`AIBatchFollowUpRead`).
-  // It throws `BatchNotReadableYet` for a completed batch whose results
-  // couldn't be read yet.
-  readBatchFollowUp?: (
-    batchId: string,
-    signal: AbortSignal,
-  ) => Promise<AIBatchFollowUpRead>;
+  // Submits the batch a pass ends with, with the run's token (ADR 030 §1.2).
+  // Without it the run sends its AI requests at the normal price.
+  submitBatch?: SubmitRunBatch;
+  // Reads the run's journal with the run's token, before a later pass's
+  // script runs (`RunJournalRead`). It throws `BatchNotReadableYet` for a
+  // batch that completed and whose results couldn't be read yet.
+  readRunJournal?: (signal: AbortSignal) => Promise<RunJournalRead>;
   // Sends one of a late batch's requests at the normal price, as
   // `realm.resolve` sends its request: billed to the run's identity and
   // counted against the automation's `resolve` cap.
-  resolveChat?: Research['resolveChat'];
+  resolveChat?: ResolveChat;
 }
 
 export interface AutomationRunOptions {
@@ -3683,17 +3402,18 @@ export interface AutomationRunOptions {
   automation: AutomationRunContext;
   // The automation's `seconds` cap; see `automationTimeLimitMs`.
   secondsCap: number;
-  // The deadline of a batch whose script sets none, in minutes: the
-  // automation card's `batchDeadlineMinutes`.
+  // How long a batch the pass ends with may take, in minutes: the automation
+  // card's `batchDeadlineMinutes`.
   batchDeadlineMinutes?: number;
-  // The automation card's `batchedAI`: whether a Preview's
-  // `realm.resolve.batch` sends its requests, as a run's batch is submitted
-  // only for a card that turns it on.
-  batchedAI?: boolean;
-  // For a batch's follow-up run, the batch's id: the run reads the batch
-  // (`io.readBatchFollowUp`) before its script runs, and the script gets it
-  // as `realm.current.automation.batch`.
-  followUpBatchId?: string;
+  // Whether the pass may send its AI requests as one batch and end (ADR 030
+  // §1.2): a run, not a Preview, whose card turns batched AI on and that has
+  // batches left. Otherwise each `realm.resolve` goes at the normal price.
+  batching?: boolean;
+  // For a later pass of a run that waited on a batch: when the run's first
+  // pass started. The pass reads the run's journal (`io.readRunJournal`)
+  // before its script runs and replays it, and the script's clock reads this
+  // time plus the time the pass has taken (ADR 030 §1.6).
+  replayFrom?: string;
   io: AutomationRealmIO;
   progress: RunProgressSink;
   // Values the run holds that must never reach its progress, such as its
@@ -3703,96 +3423,50 @@ export interface AutomationRunOptions {
 }
 
 export interface AutomationRunResult {
-  // The script's return value, as JSON.
+  // The script's return value, as JSON. Empty for a pass that ended on a
+  // batch.
   scriptResult: string;
-  // The files the run wrote, in the order of their first write.
+  // The files the pass wrote, in the order of their first write.
   written: string[];
-  // Files the run wrote with the content they already held.
+  // Files the pass wrote with the content they already held.
   unchanged: string[];
+  // Set when the pass sent the AI requests its script waits on as one batch
+  // and ended without finishing the script: the run waits on the batch with
+  // this id (ADR 030 §1.2).
+  waitingOn?: string;
 }
 
-// Runs an automation's script on the automation surface (ADR 025): the
-// interactive surface's engine and method names, with the automation's
-// allowlist of methods, its time limit in place of the 100-second deadline,
-// none of the interactive per-run limits, and its progress and console lines
-// sent to `progress` rather than to a chat. A method off the surface rejects
-// in the script with a message that says so. Writes go out through `io`, to
-// be staged; committing them is the caller's step, once this resolves. The
-// script's result, its error and every progress event are redacted with
-// `secrets` before they leave here.
+// Runs one pass of an automation's script on the automation surface (ADR
+// 025): the interactive surface's engine and method names, with the
+// automation's allowlist of methods, its time limit in place of the
+// 100-second deadline, none of the interactive per-run limits, and its
+// progress and console lines sent to `progress` rather than to a chat. A
+// method off the surface rejects in the script with a message that says so.
+// Writes go out through `io`, to be staged; committing them is the caller's
+// step, once the script finishes. The script's result, its error and every
+// progress event are redacted with `secrets` before they leave here.
 //
-// A batch's follow-up (`followUpBatchId`) reads its batch first, within the
-// run's time limit, and its script gets the batch's results, or the answers
-// its requests got at the normal price when the batch has none, in
-// `realm.current.automation.batch` (see `followUpBatch`).
-//
-// A Preview whose script calls `realm.resolve.batch` sends the batch's
-// requests at once, at the normal price, and once the script finishes runs it
-// again as the batch's follow-up, in the same run and within the same time
-// limit, with the answers in `realm.current.automation.batch`. The
-// follow-up reads what the passes before it staged, as a real follow-up
-// reads what its submitting run committed. A follow-up that sends a batch of
-// its own gets a follow-up pass too, so a chain of batches runs to its end
-// unless the time limit stops it first.
+// With `batching`, a script that waits on nothing but `realm.resolve`
+// requests has them sent as one batch, and the pass ends there: the run
+// waits on the batch. A later pass (`replayFrom`) reads the run's journal
+// first, with the batch's answers, and replays it, so the script picks up
+// where the last pass stopped (ADR 030 §1.6, `run-batching.ts`). A Preview
+// never batches: its `realm.resolve` calls go at the normal price, in one
+// pass, as a run without batched AI sends them.
 export async function runAutomationScript(
   options: AutomationRunOptions,
 ): Promise<AutomationRunResult> {
-  let timeoutMs = automationTimeLimitMs(options.secondsCap);
-  let endsAt = Date.now() + timeoutMs;
-  let pass = await runAutomationPass(options, options.automation, timeoutMs, {
-    followUpBatchId: options.followUpBatchId,
-  });
-  let passes = [pass.result];
-  while (pass.inlineBatch) {
-    let { inlineBatch } = pass;
-    options.progress.record({
-      kind: 'activity',
-      at: Date.now(),
-      line: "Preview runs the batch's follow-up now, with the answers its requests got",
-    });
-    pass = await runAutomationPass(
-      options,
-      {
-        ...options.automation,
-        trigger: { label: BATCH_RUN_TRIGGER, kind: 'batch' },
-        scheduledAt: inlineBatch.deadline,
-        batch: {
-          id: null,
-          deadline: inlineBatch.deadline,
-          milestone: inlineBatch.milestone,
-          late: false,
-          results: inlineBatch.results,
-        },
-      },
-      Math.max(1, endsAt - Date.now()),
-    );
-    passes.push(pass.result);
-  }
-  if (passes.length === 1) {
-    return pass.result;
-  }
-  let written = [...new Set(passes.flatMap((result) => result.written))];
-  return {
-    scriptResult: pass.result.scriptResult,
-    written,
-    unchanged: [
-      ...new Set(passes.flatMap((result) => result.unchanged)),
-    ].filter((url) => !written.includes(url)),
-  };
+  return await runAutomationPass(
+    options,
+    automationTimeLimitMs(options.secondsCap),
+  );
 }
 
-// One pass of an automation's script, as `automation` describes the run.
-// Answers what a Preview's `realm.resolve.batch` sent at once, when it did.
 async function runAutomationPass(
   options: AutomationRunOptions,
-  automation: AutomationRunContext,
   timeoutMs: number,
-  { followUpBatchId }: { followUpBatchId?: string } = {},
-): Promise<{
-  result: AutomationRunResult;
-  inlineBatch: InlineResolveBatch | undefined;
-}> {
-  let { code, io, progress, signal } = options;
+): Promise<AutomationRunResult> {
+  let { code, io, progress, signal, automation } = options;
   // The realm server logs each call it makes for the run as it makes it, so
   // the script's lines recorded before a call are sent first, and the run's
   // log keeps one order.
@@ -3809,8 +3483,6 @@ async function runAutomationPass(
     };
   let secrets = options.secrets ?? [];
   let realmURL = ensureTrailingSlash(options.realmURL);
-  let defaultDeadlineMinutes =
-    options.batchDeadlineMinutes ?? DEFAULT_BATCH_DEADLINE_MINUTES;
   let paths = new RealmPaths(new URL(realmURL));
   // Whether a reference, in any form the network resolves, names this realm
   // itself (`root`) or anything in it.
@@ -3874,33 +3546,19 @@ async function runAutomationPass(
       search: refused('realm.web.search'),
       read: refused('realm.web.read'),
       resolve: afterFlush(io.resolve),
-      ...(io.resolveChat ? { resolveChat: afterFlush(io.resolveChat) } : {}),
-      // A Preview sends its batch at once, and only when the card turns on
-      // batched AI, as the batch path admits a run's batch only then.
-      ...(automation.dryRun
-        ? {
-            batch: options.batchedAI
-              ? { inline: true as const, defaultDeadlineMinutes }
-              : {
-                  refused:
-                    "realm.resolve.batch needs the automation card to turn on batchedAI, and this card doesn't",
-                },
-          }
-        : io.resolveBatch
-          ? {
-              batch: {
-                submit: afterFlush(io.resolveBatch),
-                defaultDeadlineMinutes,
-              },
-            }
-          : {}),
     },
     () => undefined,
     refused('realm.operations.capabilities'),
     AUTOMATION_SURFACE,
   );
-  let record = (event: RunProgressEvent) =>
+  // The milestone the script is in, which a batch the pass ends with names.
+  let milestone: string | undefined;
+  let record = (event: RunProgressEvent) => {
+    if (event.kind === 'milestone') {
+      milestone = event.name;
+    }
     progress.record(redactEvent(event, secrets));
+  };
   session.onProgress = record;
   session.onActivity = (line) =>
     record({ kind: 'activity', at: Date.now(), line });
@@ -3929,31 +3587,89 @@ async function runAutomationPass(
     }
   };
   let result;
+  let waitingOn: string | undefined;
+  let stop = signal ?? new AbortController().signal;
   try {
-    if (followUpBatchId !== undefined) {
-      automation = {
-        ...automation,
-        batch: await withinTimeLimit(
-          readFollowUpBatch(session, io, followUpBatchId, signal, endsAt),
-          endsAt,
-          signal,
+    let journal = new RunJournal();
+    let clockOffsetMs: number | undefined;
+    if (options.replayFrom !== undefined) {
+      let read = await withinTimeLimit(
+        readRunJournal(io, stop, endsAt),
+        endsAt,
+        signal,
+      );
+      let resolveChat = io.resolveChat
+        ? afterFlush(io.resolveChat)
+        : async () => {
+            throw new Error(
+              "This run's tab has no way to send a late batch's requests at the normal price",
+            );
+          };
+      let filled = await withinTimeLimit(
+        journalFromRead(read, resolveChat, stop, (work) =>
+          session.withResearchTimeout('realm.resolve', work),
         ),
-      };
+        endsAt,
+        signal,
+      );
+      journal = filled.journal;
+      if (filled.line) {
+        record({ kind: 'task', at: Date.now(), text: filled.line });
+      }
+      clockOffsetMs = Date.parse(options.replayFrom) - Date.now();
     }
-    result = await runRealmCode(
-      {
-        code,
-        // The batch's read and its requests sent at the normal price came
-        // out of the run's time limit.
-        timeoutMs: Math.max(1, endsAt - Date.now()),
-        realmURL,
-        surface: 'automation',
-        automation,
+    let replay = runReplay({
+      journal,
+      batching: options.batching === true && !automation.dryRun,
+      submit: io.submitBatch,
+      resolve: (args) => session.call('resolve', args),
+      deadlineSeconds: Math.max(
+        1,
+        Math.round(
+          (options.batchDeadlineMinutes ?? DEFAULT_BATCH_DEADLINE_MINUTES) * 60,
+        ),
+      ),
+      milestone: () => milestone,
+      // A milestone the script entered before the point where the last pass
+      // stopped is the one a batch from here names.
+      observe: (method, args) => {
+        if (method === 'progress.milestone' && typeof args[0] === 'string') {
+          milestone = args[0];
+        }
       },
-      (method, args) => session.call(method, args),
-      signal,
-      (count) => (session.progressDroppedInWorker = count),
-    );
+      flush: flushProgress,
+      note: (line) => record({ kind: 'task', at: Date.now(), text: line }),
+      signal: stop,
+      onSubmitted: (batchId) => (waitingOn = batchId),
+      model: RESOLVE_LLM,
+    });
+    try {
+      result = await runRealmCode(
+        {
+          code,
+          // The journal's read and a late batch's requests came out of the
+          // run's time limit.
+          timeoutMs: Math.max(1, endsAt - Date.now()),
+          realmURL,
+          surface: 'automation',
+          automation,
+          ...(clockOffsetMs ? { clockOffsetMs } : {}),
+        },
+        (method, args) => session.call(method, args),
+        signal,
+        (count) => (session.progressDroppedInWorker = count),
+        replay,
+      );
+    } catch (error) {
+      if (error instanceof RunPassEnded && waitingOn !== undefined) {
+        await settle();
+        return { scriptResult: '', written: [], unchanged: [], waitingOn };
+      }
+      throw error;
+    }
+    if (journal.untakenEntries > 0) {
+      throw divergedError(journal);
+    }
     await settle();
     // The card updates the script made are saved after it finishes, still
     // inside the run's time limit. A save that fails is the script's
@@ -3991,44 +3707,35 @@ async function runAutomationPass(
     throw redactedError(failure, secrets);
   }
   return {
-    result: {
-      scriptResult: redactSecrets(result.scriptResult, secrets),
-      written: [...session.saved],
-      unchanged: [...session.unchanged],
-    },
-    inlineBatch: session.inlineBatch,
+    scriptResult: redactSecrets(result.scriptResult, secrets),
+    written: [...session.saved],
+    unchanged: [...session.unchanged],
   };
 }
 
-// A batch's follow-up's batch: read with the run's token, then handed to the
-// session, which sends the requests of a late batch at the normal price.
-async function readFollowUpBatch(
-  session: RealmFsSession,
+// The run's journal, read with the run's token before a later pass's script
+// runs. A batch that completed and whose results can't be read yet is asked
+// for again, within at most a third of the pass's time left and ten seconds.
+// A read that never succeeds throws `BatchNotReadableYet`, and the run's tool
+// tells the worker, which puts the run back to waiting for the tick to try
+// again: the batch's results must be used while OpenRouter holds them.
+async function readRunJournal(
   io: AutomationRealmIO,
-  batchId: string,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   endsAt: number,
-): Promise<AutomationBatch> {
-  if (!io.readBatchFollowUp) {
+): Promise<RunJournalRead> {
+  if (!io.readRunJournal) {
     throw new Error(
-      `This run is the follow-up of batch ${batchId}, and its tab has no way to read the batch`,
+      "This run waited on a batch, and its tab has no way to read the run's journal",
     );
   }
-  let readBatch = io.readBatchFollowUp;
-  let stop = signal ?? new AbortController().signal;
-  // A completed batch whose results can't be read yet is asked for again,
-  // within at most a third of the run's time left and ten seconds. A read that
-  // never succeeds throws `BatchNotReadableYet`, and the run's tool tells the
-  // worker, which holds the follow-up for the tick to start again: the
-  // batch's results must be used while OpenRouter holds them.
   let retryUntil =
     Date.now() +
-    Math.min(FOLLOW_UP_READ_RETRY_LIMIT_MS, (endsAt - Date.now()) / 3);
-  let read: AIBatchFollowUpRead | undefined;
-  for (let retry = 0; !read; retry++) {
-    let wait = FOLLOW_UP_READ_BACKOFF_MS[retry];
+    Math.min(JOURNAL_READ_RETRY_LIMIT_MS, (endsAt - Date.now()) / 3);
+  for (let retry = 0; ; retry++) {
+    let wait = JOURNAL_READ_BACKOFF_MS[retry];
     try {
-      read = await readBatch(batchId, stop);
+      return await io.readRunJournal(signal);
     } catch (error) {
       if (
         !(error instanceof BatchNotReadableYet) ||
@@ -4040,19 +3747,23 @@ async function readFollowUpBatch(
       await new Promise((wake) => setTimeout(wake, wait));
     }
   }
-  return await session.followUpBatch(read);
 }
 
-// How long a follow-up waits before each retry of a completed batch it
-// couldn't read yet, and the most it spends retrying. The realm server
-// already retries its own read, so the tab asks once more.
-const FOLLOW_UP_READ_BACKOFF_MS = [2_000];
-const FOLLOW_UP_READ_RETRY_LIMIT_MS = 10_000;
+// How long a pass waits before each retry of a completed batch it couldn't
+// read yet, and the most it spends retrying. The realm server already
+// retries its own read, so the tab asks once more.
+const JOURNAL_READ_BACKOFF_MS = [2_000];
+const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
 
-// The batch path's answer for a completed batch whose results it couldn't
-// read from OpenRouter: the follow-up asks again, and is held when no try
-// reads it.
+// The realm server's answer for a completed batch whose results it couldn't
+// read from OpenRouter: the pass asks again, and the run goes back to
+// waiting when no try reads it.
 export class BatchNotReadableYet extends Error {}
+
+// The realm server's answer for a batch still being answered and not yet
+// due, as for an attempt that took a pass over right after its submit: the
+// run goes back to waiting on it.
+export class BatchNotDueYet extends Error {}
 
 // Settles as `work` does, or rejects once the run's time limit passes or
 // `signal` aborts, whichever comes first.

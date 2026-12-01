@@ -55,7 +55,7 @@ export interface OAuthKeyDescription {
   connection?: {
     client: { kind: string; label: string | null; ref: OAuthClientRef | null };
     scopes: string;
-    status: 'active' | 'rejected' | 'needs-admin';
+    status: 'active' | 'rejected' | 'app-replaced' | 'needs-admin';
   };
 }
 

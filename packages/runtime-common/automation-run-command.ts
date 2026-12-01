@@ -11,10 +11,7 @@
 
 import type * as JSONTypes from 'json-typescript';
 
-import {
-  BATCH_RUN_TRIGGER,
-  MAX_RUN_SECONDS,
-} from './automation-declaration.ts';
+import { MAX_RUN_SECONDS } from './automation-declaration.ts';
 
 // The command a run executes, as the command runner resolves it. No other
 // path may run it: `prepareRunCommand` refuses it, so it runs only with a
@@ -30,36 +27,23 @@ export function isAutomationCommand(command: string): boolean {
 // three a run row is unique by. The worker runs a job that names the
 // automation command only when its key is its run's, so a `run-command` job
 // that some other publisher enqueued (a bot command, a webhook receiver)
-// can't start a run by naming its id. A batch's follow-up that a hold ended
-// keeps the key it was enqueued under (`heldFollowUpSlot`), so a retry of its
-// job still finds it, and charges what it used.
+// can't start a run by naming its id. Each pass of a run that waits on a
+// batch is the same run, so its job carries the same key.
 export function automationRunDedupeKey(run: {
   automationId: string;
   trigger: string;
   slot: string;
 }): string {
-  let slot =
-    run.trigger === BATCH_RUN_TRIGGER
-      ? run.slot.split(HELD_FOLLOW_UP_SLOT_MARK)[0]
-      : run.slot;
-  return `automation:${run.automationId}:${run.trigger}:${slot}`;
-}
-
-// What a hold appends to the slot of a batch's follow-up it ends in favor of
-// a new run, so the new run can take the batch's id as its slot.
-const HELD_FOLLOW_UP_SLOT_MARK = ':held:';
-
-// The slot of a batch's follow-up `runId`, slot `slot`, that a hold ended.
-export function heldFollowUpSlot(slot: string, runId: string): string {
-  return `${slot}${HELD_FOLLOW_UP_SLOT_MARK}${runId}`;
+  return `automation:${run.automationId}:${run.trigger}:${run.slot}`;
 }
 
 // A webhook run's slot: `delivery:` and the delivery's id. The prefix marks
 // the run as a delivery's for good, whatever its card says later: the
 // delivery's payload lives only in the run's job, so a webhook run is never
-// enqueued again without it (`isWebhookDeliverySlot`). A cron or one-time
-// slot is an ISO instant, a click's or a batch's an id, and none of those
-// carries the prefix.
+// enqueued again without it (`isWebhookDeliverySlot`), except for a later
+// pass of the same run, whose job carries the payload again from the run's
+// journal. A cron or one-time slot is an ISO instant, a click's an id, and
+// none of those carries the prefix.
 const WEBHOOK_DELIVERY_SLOT_PREFIX = 'delivery:';
 
 export function webhookDeliverySlot(deliveryId: string): string {
@@ -86,13 +70,8 @@ export const MAX_WEBHOOK_PAYLOAD_CHARS = 1_000_000;
 export const WEBHOOK_PAYLOAD_TOO_LARGE_REASON = 'webhook-payload-too-large';
 
 // What starts a run, besides its trigger label: the kind of a run started by
-// hand or by a batch, which no trigger on the card names.
-export type AutomationRunTriggerKind =
-  | 'cron'
-  | 'once'
-  | 'webhook'
-  | 'manual'
-  | 'batch';
+// hand, which no trigger on the card names.
+export type AutomationRunTriggerKind = 'cron' | 'once' | 'webhook' | 'manual';
 
 // What a run's `run-command` job carries as its `commandInput`.
 export interface AutomationJobInput {
@@ -104,8 +83,8 @@ export interface AutomationJobInput {
   // A Preview: the run stages its writes and is never committed.
   dryRun: boolean;
   // Set for a run no trigger on the card names: one started by hand
-  // (Preview, Run now) or by a batch. Otherwise the kind is the trigger's.
-  triggerKind?: 'manual' | 'batch';
+  // (Preview, Run now). Otherwise the kind is the trigger's.
+  triggerKind?: 'manual';
   // The delivery's JSON body, for a run a webhook started.
   webhookPayload?: JSONTypes.Value;
   // Set in place of `webhookPayload` when the delivery's body is longer than
@@ -126,9 +105,7 @@ export function isAutomationJobInput(
     typeof input.scheduledAt === 'string' &&
     !Number.isNaN(Date.parse(input.scheduledAt)) &&
     typeof input.dryRun === 'boolean' &&
-    (input.triggerKind === undefined ||
-      input.triggerKind === 'manual' ||
-      input.triggerKind === 'batch') &&
+    (input.triggerKind === undefined || input.triggerKind === 'manual') &&
     (input.webhookPayloadChars === undefined ||
       typeof input.webhookPayloadChars === 'number')
   );
@@ -157,19 +134,19 @@ export interface AutomationScriptInput extends JSONTypes.Object {
   // later than this, so time spent waiting for the tab counts against it,
   // and the run's token expires at the same moment.
   endsAt: string;
-  // The card's `batchDeadlineMinutes`: how long a batch the script submits
-  // with `realm.resolve.batch` and no `by` of its own may take. A tab given
-  // none takes `DEFAULT_BATCH_DEADLINE_MINUTES`.
+  // The card's `batchDeadlineMinutes`: how long a batch the pass ends with
+  // may take. A tab given none takes `DEFAULT_BATCH_DEADLINE_MINUTES`.
   batchDeadlineMinutes: number;
-  // The card's `batchedAI`. A Preview's `realm.resolve.batch` sends its
-  // requests at once, at the normal price, only when it is on, as a run's
-  // batch is submitted only then.
-  batchedAI: boolean;
-  // For a batch's follow-up, the batch's id; null for any other run. The tab
-  // reads the batch with it before the script runs, and gives the script its
-  // results, or the answers its requests get at the normal price, as
-  // `realm.current.automation.batch`.
-  followUpBatchId: string | null;
+  // Whether the pass may send the AI requests its script waits on as one
+  // batch and end, leaving the run waiting (ADR 030 §1.2): a run, not a
+  // Preview, whose automation turns batched AI on and that has batches
+  // left.
+  batching: boolean;
+  // For a later pass of a run that waited on a batch, when the run's first
+  // pass started; null for a first pass. The tab reads the run's journal
+  // before the script runs and replays it, and the script's clock reads this
+  // time plus the time the pass has taken (ADR 030 §1.6).
+  replayFrom: string | null;
 }
 
 export function isAutomationScriptInput(
@@ -190,9 +167,9 @@ export function isAutomationScriptInput(
     !Number.isNaN(Date.parse(input.endsAt)) &&
     (input.batchDeadlineMinutes === undefined ||
       typeof input.batchDeadlineMinutes === 'number') &&
-    (input.followUpBatchId == null ||
-      (typeof input.followUpBatchId === 'string' &&
-        input.followUpBatchId.length > 0)) &&
+    (input.replayFrom == null ||
+      (typeof input.replayFrom === 'string' &&
+        !Number.isNaN(Date.parse(input.replayFrom)))) &&
     !!automation &&
     typeof automation === 'object' &&
     typeof automation.url === 'string' &&
@@ -210,6 +187,18 @@ export function isAutomationScriptInput(
 // itself fails only when it couldn't run the script at all.
 export type AutomationScriptOutcome = (
   | { state: 'complete' }
+  // The pass ended without finishing the script, and the run waits: on the
+  // batch the pass sent (`batchId`), or, when the pass couldn't read the
+  // answers of a batch that completed (`batchUnreadable`), on that batch
+  // still. Nothing the pass staged is committed (ADR 030 §1.2).
+  // A pass whose batch is still being answered and isn't due yet
+  // (`batchNotDue`) waits on it again too.
+  | {
+      state: 'waiting';
+      batchId?: string;
+      batchUnreadable?: boolean;
+      batchNotDue?: boolean;
+    }
   | {
       state: 'error';
       reason: AutomationScriptErrorReason;
@@ -223,15 +212,11 @@ export type AutomationScriptOutcome = (
   // the tab's clock, for the run's telemetry. Absent when the script never
   // started.
   timing?: AutomationScriptTiming;
-  // The batch whose follow-up the tab ran, echoing the input's
-  // `followUpBatchId`: a tab that leaves it out never read the batch, so its
-  // script ran without the batch's answers (`run-automation.ts` holds such a
-  // follow-up for another attempt).
-  followUpBatchId?: string;
-  // Set when the follow-up's batch completed and its results couldn't be read
-  // from OpenRouter within the run. The worker holds the follow-up for the
-  // tick to start again, since the batch's results must be used.
-  followUpBatchUnreadable?: boolean;
+  // The input's `replayFrom`, echoed by a tab that replayed the run's journal.
+  // A tab that leaves it out for a later pass never read the journal, so its
+  // script ran from the start as a first pass, and the worker puts the run
+  // back to waiting for another tab (`run-automation.ts`).
+  replayedFrom?: string;
 };
 
 export interface AutomationScriptTiming extends JSONTypes.Object {
@@ -290,6 +275,13 @@ export function isAutomationScriptOutcome(
   let outcome = value as Record<string, unknown>;
   if (outcome.state === 'complete') {
     return true;
+  }
+  if (outcome.state === 'waiting') {
+    return (
+      (typeof outcome.batchId === 'string' && outcome.batchId.length > 0) ||
+      outcome.batchUnreadable === true ||
+      outcome.batchNotDue === true
+    );
   }
   return (
     outcome.state === 'error' &&

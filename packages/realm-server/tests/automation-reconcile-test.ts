@@ -4,6 +4,7 @@ import { basename } from 'path';
 import {
   claimAutomationRunCommit,
   createAutomationRun,
+  dbAdapterQuerier,
   finishAutomationRun,
   getAutomationRun,
   insertPermissions,
@@ -14,6 +15,7 @@ import {
   rri,
   startAutomationRunAttempt,
   VirtualNetwork,
+  waitAutomationRun,
   type AutomationRun,
   type DBAdapter,
   type QueuePublisher,
@@ -29,7 +31,12 @@ import {
   type AutomationCaps,
   type AutomationDeclaration,
 } from '@cardstack/runtime-common/automation-declaration';
-import { automationJobTimeoutSec } from '@cardstack/runtime-common/automation-run-command';
+import {
+  automationJobTimeoutSec,
+  type AutomationJobInput,
+} from '@cardstack/runtime-common/automation-run-command';
+import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
+import { startDueWaitingRuns } from '@cardstack/runtime-common/ai-batch-waits';
 import {
   tickAutomations,
   type AutomationDeclarationRead,
@@ -563,182 +570,232 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
-  test("a lost batch follow-up is enqueued again with its batch's input, due at the batch's deadline", async function (assert) {
-    await switchOn();
-    await recordAIBatch(dbAdapter, {
-      batchId: 'batch_1',
-      runId: (
-        await createAutomationRun(dbAdapter, {
-          automationId: AUTOMATION,
-          realm: REALM,
-          trigger: 'hourly',
-          slot: NOON_SLOT,
-          actsAs: OWNER,
-        })
-      ).id,
-      actsAs: OWNER,
-      realm: REALM,
-      automationId: AUTOMATION,
-      model: 'openai/gpt-4.1-mini',
-      requestCount: 2,
-      estimatedUsd: 0.01,
-      runAIReservation: 'reservation-1',
-      reservedCredits: 2,
-      deadline: new Date('2026-11-10T12:05:00.000Z'),
-      expiresAt: null,
-      state: 'in_progress',
+  module('runs that waited on a batch', function () {
+    // A run whose first pass, attempt 1, ended on a batch due back at 12:05,
+    // keeping `jobInput` for its next pass; at 12:06 the tick made it pending
+    // and enqueued its next pass's job, which the queue then gave up on.
+    async function lostWaitedRun(
+      run: AutomationRun,
+      jobInput: AutomationJobInput = {
+        runId: run.id,
+        scheduledAt: run.slot,
+        dryRun: false,
+      },
+    ): Promise<AutomationRun> {
+      let start = await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      if (start.kind !== 'run') {
+        throw new Error(`expected the first pass to start, got ${start.kind}`);
+      }
+      await recordAIBatch(dbAdapter, {
+        batchId: 'batch_1',
+        runId: run.id,
+        actsAs: run.actsAs,
+        realm: REALM,
+        automationId: AUTOMATION,
+        model: 'openai/gpt-4.1-mini',
+        requestCount: 2,
+        estimatedUsd: 0.01,
+        runAIReservation: 'reservation-1',
+        reservedCredits: 2,
+        deadline: new Date('2026-11-10T12:05:00.000Z'),
+        expiresAt: null,
+        state: 'in_progress',
+      });
+      await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, [
+        { method: 'resolve', args: '[{"prompt":"summarize"}]', customId: 'r1' },
+      ]);
+      if (!(await waitAutomationRun(dbAdapter, run.id, 1, jobInput))) {
+        throw new Error('expected the run to wait on its batch');
+      }
+      let [started] = await startDueWaitingRuns(dbAdapter, {
+        queue: publisher,
+        virtualNetwork,
+        now: at('2026-11-10T12:06:00Z'),
+      });
+      if (started?.kind !== 'started') {
+        throw new Error('expected the tick to start the run’s next pass');
+      }
+      await loseJobs();
+      await madeAt(NOON + 30);
+      return (await getAutomationRun(dbAdapter, run.id))!;
+    }
+
+    // The noon slot's run, as the tick made it.
+    async function noonRun(): Promise<AutomationRun> {
+      await tick(NOON + 30);
+      let [run] = await runs();
+      return run;
+    }
+
+    function jobsOf(run: AutomationRun) {
+      return queuedRuns().then((jobs) =>
+        jobs.filter((job) => job.input.runId === run.id),
+      );
+    }
+
+    test('a lost pass of a run that waited on a batch is enqueued again as the run’s own job, with the input its first pass kept', async function (assert) {
+      await switchOn();
+      // A Run now clicked at 11:58, whose run row reads as made at noon.
+      let clicked = await createAutomationRun(dbAdapter, {
+        automationId: AUTOMATION,
+        realm: REALM,
+        trigger: 'manual',
+        slot: 'click-1',
+        actsAs: CLICKER,
+      });
+      let input: AutomationJobInput = {
+        runId: clicked.id,
+        scheduledAt: '2026-11-10T11:58:00.000Z',
+        dryRun: false,
+        triggerKind: 'manual',
+      };
+      let run = await lostWaitedRun(clicked, input);
+      await madeAt(NOON);
+      let jobsBefore = (await jobsOf(run)).length;
+
+      let outcome = (await reconcile(NOON + 10 * 60)).lostRuns.find(
+        (o) => 'runId' in o && o.runId === run.id,
+      );
+
+      assert.strictEqual(outcome?.kind, 'requeued');
+      let jobs = await jobsOf(run);
+      assert.strictEqual(jobs.length, jobsBefore + 1, 'a new job is enqueued');
+      let job = jobs[jobs.length - 1];
+      assert.strictEqual(
+        job.dedupeKey,
+        `automation:${AUTOMATION}:manual:click-1`,
+      );
+      assert.deepEqual(
+        job.input,
+        { ...input },
+        'the job carries what the first pass’s job carried, not what the run row reads',
+      );
+      let after = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.deepEqual(
+        [after.state, after.overlayBaseAttempt],
+        ['pending', 1],
+        'the run is pending for its new job, keeping its base',
+      );
+      assert.ok(await reconciledAt(run.id), 'the new job is recorded');
     });
-    let followUp = await createAutomationRun(dbAdapter, {
-      automationId: AUTOMATION,
-      realm: REALM,
-      trigger: 'batch',
-      slot: 'batch_1',
-      actsAs: OWNER,
+
+    test('a run that waited on a batch, whose pass’s job is lost again after reconcile enqueued it, is ended as any lost run is', async function (assert) {
+      await switchOn();
+      let run = await lostWaitedRun(await noonRun());
+
+      let [requeued] = (await reconcile(NOON + 10 * 60)).lostRuns;
+      assert.deepEqual(
+        [requeued.kind, 'runId' in requeued ? requeued.runId : undefined],
+        ['requeued', run.id],
+      );
+      let jobCount = (await jobsOf(run)).length;
+      assert.deepEqual(
+        (await jobsOf(run))[jobCount - 1].input,
+        { runId: run.id, scheduledAt: NOON_SLOT, dryRun: false },
+        'the job carries the input the first pass kept',
+      );
+
+      await loseJobs();
+      let outcomes = (await reconcile(NOON + 12 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['ended', run.id]],
+        'a pass whose jobs keep being lost does not go round for good',
+      );
+      let ended = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.deepEqual(
+        [ended.state, ended.errorReason],
+        ['error', JOB_LOST_REASON],
+      );
+      assert.strictEqual(
+        (await jobsOf(run)).length,
+        jobCount,
+        'no job is added',
+      );
     });
-    await query(dbAdapter, [
-      `UPDATE automation_runs SET state = 'complete' WHERE trigger = 'hourly'`,
-    ]);
-    await madeAt(NOON);
 
-    let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
+    test('a lost pass of a waited webhook delivery’s run is enqueued again with the payload its journal kept', async function (assert) {
+      await switchOn();
+      let delivery = await createAutomationRun(dbAdapter, {
+        automationId: AUTOMATION,
+        realm: REALM,
+        trigger: 'deliveries',
+        slot: 'delivery:delivery-1',
+        actsAs: OWNER,
+      });
+      let input: AutomationJobInput = {
+        runId: delivery.id,
+        scheduledAt: '2026-11-10T11:59:00.000Z',
+        dryRun: false,
+        webhookPayload: { event: 'invoice.paid' },
+      };
+      let run = await lostWaitedRun(delivery, input);
+      await madeAt(NOON);
 
-    let outcome = outcomes.find((o) => 'runId' in o && o.runId === followUp.id);
-    assert.strictEqual(
-      outcome?.kind,
-      'requeued',
-      'no trigger on the card names it, and it is still enqueued',
-    );
-    let [job] = (await queuedRuns()).filter(
-      (queued) => queued.input.runId === followUp.id,
-    );
-    assert.strictEqual(job.dedupeKey, `automation:${AUTOMATION}:batch:batch_1`);
-    assert.deepEqual(job.input, {
-      runId: followUp.id,
-      scheduledAt: '2026-11-10T12:05:00.000Z',
-      dryRun: false,
-      triggerKind: 'batch',
+      let outcome = (await reconcile(NOON + 10 * 60)).lostRuns.find(
+        (o) => 'runId' in o && o.runId === run.id,
+      );
+
+      assert.strictEqual(outcome?.kind, 'requeued');
+      let jobs = await jobsOf(run);
+      assert.deepEqual(
+        jobs[jobs.length - 1].input,
+        input as unknown as Record<string, unknown>,
+        'the job carries the delivery’s payload again',
+      );
     });
-  });
 
-  test("a paused automation's lost batch follow-up stays held, and the search passes over it after", async function (assert) {
-    await switchOn();
-    await recordAIBatch(dbAdapter, {
-      batchId: 'batch_1',
-      runId: (
-        await createAutomationRun(dbAdapter, {
-          automationId: AUTOMATION,
-          realm: REALM,
-          trigger: 'hourly',
-          slot: NOON_SLOT,
-          actsAs: OWNER,
-        })
-      ).id,
-      actsAs: OWNER,
-      realm: REALM,
-      automationId: AUTOMATION,
-      model: 'openai/gpt-4.1-mini',
-      requestCount: 2,
-      estimatedUsd: 0.01,
-      runAIReservation: 'reservation-1',
-      reservedCredits: 2,
-      deadline: new Date('2026-11-10T12:05:00.000Z'),
-      expiresAt: null,
-      state: 'in_progress',
+    test("a paused automation's lost pass of a run that waited on a batch goes back to waiting, and the search passes over it after", async function (assert) {
+      await switchOn();
+      let run = await lostWaitedRun(await noonRun());
+      await query(dbAdapter, [
+        `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
+      ]);
+
+      let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['held', run.id]],
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.state,
+        'waiting',
+        'it is not ended',
+      );
+      assert.deepEqual(
+        (await queuedRuns()).filter(
+          (job) => job.input.runId === run.id && job.status === 'unfulfilled',
+        ),
+        [],
+        'no job is added',
+      );
+      assert.deepEqual(
+        (await reconcile(NOON + 20 * 60)).lostRuns,
+        [],
+        'a waiting run has no job by design, so it isn’t lost',
+      );
     });
-    let followUp = await createAutomationRun(dbAdapter, {
-      automationId: AUTOMATION,
-      realm: REALM,
-      trigger: 'batch',
-      slot: 'batch_1',
-      actsAs: OWNER,
+
+    test('a running pass of a run that waited on a batch, whose job is lost, is ended as any lost running run is', async function (assert) {
+      await switchOn();
+      let run = await lostWaitedRun(await noonRun());
+      let start = await startAutomationRunAttempt(dbAdapter, run.id, 2);
+      assert.strictEqual(start.kind, 'run');
+
+      let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
+
+      assert.deepEqual(
+        outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
+        [['ended', run.id]],
+        'it does not stay running for good',
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.errorReason,
+        JOB_LOST_REASON,
+      );
     });
-    await query(dbAdapter, [
-      `UPDATE automation_runs SET state = 'complete' WHERE trigger = 'hourly'`,
-    ]);
-    await query(dbAdapter, [
-      `UPDATE automations SET state = 'paused', pause_reason = 'requested'`,
-    ]);
-    await madeAt(NOON);
-
-    let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
-
-    assert.deepEqual(
-      outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
-      [['held', followUp.id]],
-    );
-    let held = await getAutomationRun(dbAdapter, followUp.id);
-    assert.strictEqual(held?.state, 'pending', 'it is not ended');
-    let [batch] = await query(dbAdapter, [
-      `SELECT follow_up_held_at FROM ai_batches WHERE batch_id = 'batch_1'`,
-    ]);
-    assert.notStrictEqual(batch.follow_up_held_at, null);
-    assert.deepEqual(
-      (await queuedRuns()).filter((job) => job.input.runId === followUp.id),
-      [],
-      'no job is added',
-    );
-    assert.deepEqual(
-      (await reconcile(NOON + 20 * 60)).lostRuns,
-      [],
-      'a held follow-up has no job by design, so it isn’t lost',
-    );
-  });
-
-  test('a held follow-up that a job enqueued before the hold took is judged lost like any follow-up when that job is lost', async function (assert) {
-    await switchOn();
-    await recordAIBatch(dbAdapter, {
-      batchId: 'batch_1',
-      runId: (
-        await createAutomationRun(dbAdapter, {
-          automationId: AUTOMATION,
-          realm: REALM,
-          trigger: 'hourly',
-          slot: NOON_SLOT,
-          actsAs: OWNER,
-        })
-      ).id,
-      actsAs: OWNER,
-      realm: REALM,
-      automationId: AUTOMATION,
-      model: 'openai/gpt-4.1-mini',
-      requestCount: 2,
-      estimatedUsd: 0.01,
-      runAIReservation: 'reservation-1',
-      reservedCredits: 2,
-      deadline: new Date('2026-11-10T12:05:00.000Z'),
-      expiresAt: null,
-      state: 'in_progress',
-    });
-    let followUp = await createAutomationRun(dbAdapter, {
-      automationId: AUTOMATION,
-      realm: REALM,
-      trigger: 'batch',
-      slot: 'batch_1',
-      actsAs: OWNER,
-    });
-    await query(dbAdapter, [
-      `UPDATE automation_runs SET state = 'complete' WHERE trigger = 'hourly'`,
-    ]);
-    // Resumed with the hold still recorded, and its old job took it.
-    await query(dbAdapter, [
-      `UPDATE automation_runs SET state = 'running' WHERE trigger = 'batch'`,
-    ]);
-    await query(dbAdapter, [
-      `UPDATE ai_batches SET follow_up_held_at = now() WHERE batch_id = 'batch_1'`,
-    ]);
-    await madeAt(NOON);
-
-    let outcomes = (await reconcile(NOON + 10 * 60)).lostRuns;
-
-    assert.deepEqual(
-      outcomes.map((o) => [o.kind, 'run' in o ? o.run.id : undefined]),
-      [['ended', followUp.id]],
-      'it does not stay running for good',
-    );
-    assert.strictEqual(
-      (await getAutomationRun(dbAdapter, followUp.id))?.errorReason,
-      JOB_LOST_REASON,
-    );
   });
 
   test("a paused automation's lost run is ended, not enqueued again", async function (assert) {

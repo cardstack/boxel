@@ -136,7 +136,7 @@ export interface OAuthKeyDescription {
       ref: OAuthClientRef | null;
     };
     scopes: string;
-    status: 'active' | 'rejected' | 'needs-admin';
+    status: 'active' | 'rejected' | 'app-replaced' | 'needs-admin';
   };
 }
 
