@@ -43,7 +43,8 @@ import {
 // A card's own file row is extracted in the same visit as the card's render,
 // so a render that kills the page leaves the file with no extract. The file
 // row takes the page's error: a timeout keeps its last good row as it does the
-// card's, and a crash is stored with its own message.
+// card's, and a crash is stored with its own message, on the file row too,
+// although the crash is the card's.
 
 const logName = 'Activity/p1/reactions.jsonl';
 const postName = 'Post/p1.json';

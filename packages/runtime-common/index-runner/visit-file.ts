@@ -499,8 +499,11 @@ export async function routeIndexVisitResult(
   // tab, and the fused visit has no page left to extract on), the reason is the
   // page's error, so the file half records that error, markers included: a
   // render timeout is transient for the file as it is for the card, and a
-  // genuine crash still errors with its own message. With no extract and no
-  // page error the file indexer's own error-path handling runs on undefined.
+  // genuine crash still errors with its own message. That crash is the card's,
+  // not the file's: the file's bytes were never extracted, yet its row is in
+  // error and `_indexing-errors` lists it until the card stops crashing. With
+  // no extract and no page error the file indexer's own error-path handling
+  // runs on undefined.
   let extractResult: RenderVisitResponse['fileExtract'] =
     fileExtract ??
     (pageUnusableError
