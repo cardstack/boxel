@@ -104,10 +104,17 @@ export interface AnnotationIssue {
 }
 
 export interface AnnotationStatus {
-  // Whether the value is final.
-  phase: 'pending' | 'settled';
+  // `pending`: the server is refreshing the value and it will change without
+  // anyone acting. `behind`: the value is out of date until someone reads it
+  // fresh; nothing refreshes it by itself, so waiting for it never ends.
+  // `settled`: the value is current. Anything that waits for a subject to
+  // finish waits for "not pending"; anything that shows it marks `behind` as
+  // out of date.
+  phase: 'pending' | 'behind' | 'settled';
   // The value shown may still change without the viewer acting.
   pending: boolean;
+  // The value is out of date until someone reads it fresh.
+  behind: boolean;
   // Whether the value is acceptable: false when an issue has severity
   // `error`.
   valid: boolean;
@@ -250,16 +257,21 @@ const NONE: readonly never[] = Object.freeze([]);
 const SETTLED: AnnotationStatus = Object.freeze({
   phase: 'settled',
   pending: false,
+  behind: false,
   valid: true,
   issues: NONE,
 });
 
 const SEVERITY = { error: 0, warning: 1, info: 2 };
-const PHASES: AnnotationStatus['phase'][] = ['pending', 'settled'];
+// A fold over fields takes the earliest of these: a card with any field the
+// server is still refreshing is pending, else one with any field out of date
+// until read is behind.
+const PHASES: AnnotationStatus['phase'][] = ['pending', 'behind', 'settled'];
 
 // The status of one subject. `derived` is the one kind here that takes part:
-// a field the server says is due, or behind a field that is, is pending, and a failed refresh is an
-// issue beside the value the field kept.
+// a field the server is refreshing is pending, one out of date until someone
+// reads it fresh is behind, and a failed refresh is an issue beside the value
+// the field kept.
 function statusOf(
   read: (kind: string) => unknown,
   field?: string,
@@ -268,7 +280,8 @@ function statusOf(
   if (!derived?.pending && !derived?.behind && !derived?.error) {
     return SETTLED;
   }
-  let pending = Boolean(derived.pending || derived.behind);
+  let pending = Boolean(derived.pending);
+  let behind = !pending && Boolean(derived.behind);
   let issues: AnnotationIssue[] = derived.error
     ? [
         {
@@ -280,8 +293,9 @@ function statusOf(
       ]
     : [];
   return Object.freeze({
-    phase: pending ? 'pending' : 'settled',
+    phase: pending ? 'pending' : behind ? 'behind' : 'settled',
     pending,
+    behind,
     valid: !issues.some((issue) => issue.severity === 'error'),
     issues: Object.freeze(issues),
   });
@@ -358,6 +372,7 @@ function foldOf(card: CardEntry): FieldsFold {
   let having: Record<string, string[]> = {};
   let phase: AnnotationStatus['phase'] = 'settled';
   let pending = false;
+  let behind = false;
   let valid = true;
   let issues: AnnotationIssue[] = [];
   for (let [name, subject] of card.fields) {
@@ -371,6 +386,7 @@ function foldOf(card: CardEntry): FieldsFold {
       phase = own.phase;
     }
     pending ||= own.pending;
+    behind ||= own.behind;
     valid &&= own.valid;
     issues.push(...own.issues);
   }
@@ -382,6 +398,7 @@ function foldOf(card: CardEntry): FieldsFold {
     status: Object.freeze({
       phase,
       pending,
+      behind,
       valid,
       issues: Object.freeze(issues),
     }),

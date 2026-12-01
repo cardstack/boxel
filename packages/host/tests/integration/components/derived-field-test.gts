@@ -427,9 +427,31 @@ module('Integration | derived fields', function (hooks) {
     assert.strictEqual(typeof own.changes[0].at, 'number');
     assert.deepEqual(annotations(list, 'listId').changes, []);
 
+    // A field out of date until someone reads it fresh is behind, not
+    // pending, and so is the card's fold over its fields.
+    await updateFromSerialized(
+      list,
+      doc(2, {
+        generation: 6,
+        annotations: {
+          fields: {
+            openCount: {
+              derived: { pending: false, behind: true, lag: 'on-read' },
+            },
+          },
+        },
+      }),
+    );
+    own = annotations(list, 'openCount');
+    assert.strictEqual(own.status.phase, 'behind');
+    assert.false(own.status.pending);
+    assert.true(own.status.behind);
+    assert.strictEqual(annotations(list).fields.status.phase, 'behind');
+    assert.false(annotations(list).fields.status.pending);
+
     // The same value again is no change, and a document without the member
     // clears what the server wrote.
-    await updateFromSerialized(list, doc(2, { generation: 6 }));
+    await updateFromSerialized(list, doc(2, { generation: 7 }));
     own = annotations(list, 'openCount');
     assert.strictEqual(own.derived, undefined);
     assert.strictEqual(own.changes.length, 1);
@@ -474,6 +496,7 @@ module('Integration | annotations', function (hooks) {
     assert.deepEqual(none.status, {
       phase: 'settled',
       pending: false,
+      behind: false,
       valid: true,
       issues: [],
     });

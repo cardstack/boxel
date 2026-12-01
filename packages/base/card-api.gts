@@ -333,7 +333,8 @@ installAnnotationTracking({
 // whether the server is still updating it, what changed it last, and
 // whatever other kinds are registered (`runtime-common/annotations.ts`).
 // Always an object, and `status.phase` is 'settled' for a subject with
-// nothing to say:
+// nothing to say, 'pending' while the server is refreshing it, and 'behind'
+// when it is out of date until someone reads it fresh:
 //
 //   annotations(this.args.model, 'totals').status.pending
 //   annotations(this.args.model, 'totals').derived?.lag
