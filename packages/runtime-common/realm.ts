@@ -22812,7 +22812,8 @@ export class Realm {
   // Whether a search would answer with at least one row, asked of the index
   // for a single row and none of what an answer carries: no rendering, no
   // item and no links. Error rows count exactly where the search itself
-  // would return them, which is where it asks for renderings.
+  // would return them: any error row where it asks for renderings, and a row
+  // whose render alone failed where it reads only data.
   async #answersWithARow(searchEntryQuery: SearchEntryQuery): Promise<boolean> {
     let probe = await this.#realmIndexQueryEngine.searchEntries(
       {

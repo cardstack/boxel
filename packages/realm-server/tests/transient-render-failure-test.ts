@@ -395,7 +395,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual((await fixture.search()).ids, allIds, 'and it heals');
   });
 
-  test('a genuine render error still takes the card out of search', async function (assert) {
+  test('a genuine render error still flags the card in a search of its renderings', async function (assert) {
     await fixture.htmlPass(
       new Map([[cardURL('n2'), { kind: 'card-error', error: genuineError }]]),
     );
@@ -413,6 +413,11 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.notOk(row.diagnostics?.transientRenderFailure);
     assert.deepEqual((await fixture.search()).ids, idsWithout('n2'));
+    assert.deepEqual(
+      await fixture.searchData(),
+      allIds,
+      'a search of its data still finds it',
+    );
     assert.deepEqual(
       await fixture.sweepFinds(),
       [],
