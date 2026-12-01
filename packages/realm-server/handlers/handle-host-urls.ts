@@ -17,6 +17,7 @@ import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
 import { getUserByMatrixUserId } from '@cardstack/billing/billing-queries';
 import {
   fetchRequestFromContext,
+  requestUser,
   sendResponseForBadRequest,
   sendResponseForError,
   sendResponseForForbiddenRequest,
@@ -26,7 +27,6 @@ import {
   setContextResponse,
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { domainHostFromKey } from '../lib/domain-host.ts';
 import { announceHostURLChanges } from '../lib/realm-host-urls.ts';
@@ -253,7 +253,8 @@ export function handleMountHostURL(
         return;
       }
 
-      let token = ctxt.state.token as RealmServerTokenClaim;
+      // `administeredRealm` answered the request already when it has no user.
+      let user = requestUser(ctxt) as string;
       let outcome = await changeHostURLs(
         dbAdapter,
         realm.id,
@@ -262,7 +263,7 @@ export function handleMountHostURL(
             let bound = await bindSiteName(
               q,
               dbAdapter,
-              token.user,
+              user,
               realm,
               accepted.host,
             );
@@ -284,7 +285,7 @@ export function handleMountHostURL(
             `,`,
             param(existing.length === 0),
             `,`,
-            param(token.user),
+            param(user),
             `) ON CONFLICT (host, path_prefix) DO NOTHING`,
             `RETURNING id, realm_id, kind, host, path_prefix, is_canonical`,
           ])) as unknown as HostURLRow[];
@@ -531,8 +532,8 @@ async function administeredRealm(
   { dbAdapter, matrixClient, serverURL }: CreateRoutesArgs,
   realmURL: string,
 ): Promise<RealmRow | undefined> {
-  let token = ctxt.state.token as RealmServerTokenClaim | undefined;
-  if (!token) {
+  let user = requestUser(ctxt);
+  if (!user) {
     await sendResponseForSystemError(ctxt, 'token is required');
     return undefined;
   }
@@ -548,7 +549,7 @@ async function administeredRealm(
   if (
     !isRealmAdministrator(
       permissions,
-      token.user,
+      user,
       matrixClient.serverName,
       new URL(realm.url),
       new URL(serverURL),
@@ -556,7 +557,7 @@ async function administeredRealm(
   ) {
     await sendResponseForForbiddenRequest(
       ctxt,
-      `${token.user} does not have enough permission to manage the host URLs of this realm`,
+      `${user} does not have enough permission to manage the host URLs of this realm`,
     );
     return undefined;
   }

@@ -8,6 +8,7 @@ import {
   IndexWriter,
   param,
   query,
+  rri,
   SupportedMimeType,
   VirtualNetwork,
 } from '@cardstack/runtime-common';
@@ -21,6 +22,13 @@ import {
   testRealmURL,
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+import {
+  testOAuthProviderConfig,
+  testOAuthSecureOriginURL,
+} from './helpers/oauth-provider.ts';
+import { boxelApiToken } from './helpers/workspace-list.ts';
+import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
+import { oauthIssuer } from '../lib/oauth-provider/registry.ts';
 
 // The test realm server's Space and site domains are both `localhost`, so a
 // Boxel Space host URL is `http://<owner>.localhost/<realm name>/` and a site
@@ -32,6 +40,13 @@ const OTHER = '@lime:localhost';
 const REALM_URL = new URL('test/', testRealmURL).href;
 const SPACE_URL = 'http://mango.localhost/test/';
 const CUSTOM_DOMAIN = 'shop.example.test';
+// The Boxel API's resource on the test realm server, which its OAuth tokens
+// are bound to.
+const BOXEL_API = oauthIssuer(new URL(testRealmURL).origin);
+
+// Who a request is from: a user with a realm-server session, or the holder
+// of a Boxel API OAuth token.
+type Caller = string | { oauthToken: string };
 
 const HOME_MODULE = `
   import { contains, field, CardDef, Component } from "@cardstack/base/card-api";
@@ -88,6 +103,8 @@ module(basename(import.meta.filename), function () {
         }),
         'hello.txt': 'hello from the realm',
       },
+      oauthProvider: testOAuthProviderConfig(),
+      secureOriginURL: testOAuthSecureOriginURL,
       onRealmSetup(args) {
         testRealm = args.testRealm;
         request = args.request;
@@ -111,14 +128,17 @@ module(basename(import.meta.filename), function () {
       return rows[0].id;
     }
 
-    function auth(user: string) {
+    function auth(caller: Caller) {
+      if (typeof caller !== 'string') {
+        return `Bearer ${caller.oauthToken}`;
+      }
       return `Bearer ${createRealmServerJWT(
-        { user, sessionRoom: 'session-room-test' },
+        { user: caller, sessionRoom: 'session-room-test' },
         realmSecretSeed,
       )}`;
     }
 
-    function mount(url: string, user = OWNER, realmURL = REALM_URL) {
+    function mount(url: string, user: Caller = OWNER, realmURL = REALM_URL) {
       return request
         .post('/_host-urls')
         .set('Accept', SupportedMimeType.JSONAPI)
@@ -131,14 +151,14 @@ module(basename(import.meta.filename), function () {
         );
     }
 
-    function list(user = OWNER) {
+    function list(user: Caller = OWNER) {
       return request
         .get(`/_host-urls?realm=${encodeURIComponent(REALM_URL)}`)
         .set('Accept', SupportedMimeType.JSONAPI)
         .set('Authorization', auth(user));
     }
 
-    function homePageCheck(user = OWNER) {
+    function homePageCheck(user: Caller = OWNER) {
       return request
         .get(
           `/_host-urls/home-page-check?realm=${encodeURIComponent(REALM_URL)}`,
@@ -147,7 +167,7 @@ module(basename(import.meta.filename), function () {
         .set('Authorization', auth(user));
     }
 
-    function setCanonical(id: string, user = OWNER) {
+    function setCanonical(id: string, user: Caller = OWNER) {
       return request
         .patch(`/_host-urls/${id}`)
         .set('Accept', SupportedMimeType.JSONAPI)
@@ -160,7 +180,7 @@ module(basename(import.meta.filename), function () {
         );
     }
 
-    function unmount(id: string, user = OWNER) {
+    function unmount(id: string, user: Caller = OWNER) {
       return request
         .delete(`/_host-urls/${id}`)
         .set('Authorization', auth(user));
@@ -628,5 +648,339 @@ module(basename(import.meta.filename), function () {
         'the site name is free to claim again',
       );
     });
+
+    // boxel-cli calls these routes with a Boxel API OAuth token. Each scope's
+    // route map admits them, and the handlers still admit only a realm's
+    // administrators (ADR 033 §1.6).
+    module('with a Boxel API OAuth token', function () {
+      async function oauthCaller(
+        user: string,
+        scope = 'boxel:read boxel:write',
+      ): Promise<Caller> {
+        return {
+          oauthToken: await boxelApiToken(dbAdapter, user, BOXEL_API, scope),
+        };
+      }
+
+      function availability(subdomain: string, caller: Caller) {
+        return request
+          .get('/_check-boxel-domain-availability')
+          .query({ subdomain })
+          .set('Accept', 'application/json')
+          .set('Authorization', auth(caller));
+      }
+
+      function claim(hostname: string, caller: Caller) {
+        return request
+          .post('/_boxel-claimed-domains')
+          .set('Accept', SupportedMimeType.JSONAPI)
+          .set('Content-Type', 'application/json')
+          .set('Authorization', auth(caller))
+          .send(
+            JSON.stringify({
+              data: {
+                type: 'claimed-domain',
+                attributes: { source_realm_url: REALM_URL, hostname },
+              },
+            }),
+          );
+      }
+
+      function claimFor(caller: Caller) {
+        return request
+          .get('/_boxel-claimed-domains')
+          .query({ source_realm_url: REALM_URL })
+          .set('Accept', SupportedMimeType.JSONAPI)
+          .set('Authorization', auth(caller));
+      }
+
+      function releaseClaim(id: string, caller: Caller) {
+        return request
+          .delete(`/_boxel-claimed-domains/${id}`)
+          .set('Authorization', auth(caller));
+      }
+
+      test('a boxel:write token of an administrator mounts, marks canonical, lists and unmounts the realm’s host URLs', async function (assert) {
+        let writer = await oauthCaller(WRITER);
+
+        assert.strictEqual(
+          (await homePageCheck(writer)).status,
+          200,
+          'the home page check answers',
+        );
+        let first = await mount(SPACE_URL, writer);
+        assert.strictEqual(first.status, 201, 'mounts in the owner’s Space');
+        assert.true(first.body.data.attributes.isCanonical);
+        let second = await mount(`http://${CUSTOM_DOMAIN}/`, writer);
+        assert.strictEqual(second.status, 201, 'mounts at the custom domain');
+
+        let marked = await setCanonical(second.body.data.id, writer);
+        assert.strictEqual(marked.status, 200, 'marks a host URL canonical');
+        assert.true(marked.body.data.attributes.isCanonical);
+
+        let listed = await list(writer);
+        assert.strictEqual(listed.status, 200, 'lists the host URLs');
+        assert.strictEqual(listed.body.data.length, 2);
+        assert.strictEqual(listed.body.meta.boxelSpaceURL, SPACE_URL);
+
+        let createdBy = (await query(dbAdapter, [
+          `SELECT DISTINCT created_by FROM realm_host_urls WHERE realm_id =`,
+          param(realmId),
+        ])) as { created_by: string }[];
+        assert.deepEqual(
+          createdBy.map((row) => row.created_by),
+          [WRITER],
+          'each host URL records the token’s user as who mounted it',
+        );
+
+        let removed = await unmount(first.body.data.id, writer);
+        assert.strictEqual(removed.status, 204, 'unmounts a host URL');
+        assert.strictEqual((await list(writer)).body.data.length, 1);
+      });
+
+      test('a boxel:write token claims a site name, mounts the realm there, and releases the name', async function (assert) {
+        let owner = await oauthCaller(OWNER);
+
+        let free = await availability('oauth-site', owner);
+        assert.strictEqual(free.status, 200, 'the availability check answers');
+        assert.true(free.body.available, 'the site name is free');
+
+        let claimed = await claim('oauth-site.localhost', owner);
+        assert.strictEqual(claimed.status, 201, 'claims the site name');
+        let claimId = claimed.body.data.id;
+        let read = await claimFor(owner);
+        assert.strictEqual(read.status, 200, 'reads its own claim');
+        assert.strictEqual(
+          read.body.data.attributes.hostname,
+          'oauth-site.localhost',
+        );
+
+        let mounted = await mount('http://oauth-site.localhost/', owner);
+        assert.strictEqual(mounted.status, 201, 'mounts at the claimed name');
+        assert.strictEqual(mounted.body.data.attributes.kind, 'site-name');
+        assert.strictEqual(
+          (await claimOf('oauth-site.localhost')).realm_id,
+          realmId,
+          'the mount binds the claim to the realm',
+        );
+
+        assert.strictEqual(
+          (await unmount(mounted.body.data.id, owner)).status,
+          204,
+          'unmounts the site name',
+        );
+        assert.strictEqual(
+          (await claim('oauth-site.localhost', owner)).status,
+          201,
+          'the unmount freed the name to claim again',
+        );
+        let reclaimed = await claimFor(owner);
+        assert.strictEqual(
+          (await releaseClaim(reclaimed.body.data.id, owner)).status,
+          204,
+          'releases the claim',
+        );
+        assert.notStrictEqual(reclaimed.body.data.id, claimId);
+        assert.strictEqual(
+          (await claimFor(owner)).status,
+          404,
+          'the token’s user holds no claim for the realm any more',
+        );
+      });
+
+      test('a boxel:read token reads the host URLs and checks, and is refused every change', async function (assert) {
+        let mounted = (await mount(SPACE_URL)).body.data;
+        await claimSiteName(OWNER, 'read-only.localhost');
+        let [{ id: claimId }] = (await query(dbAdapter, [
+          `SELECT id FROM claimed_domains_for_sites WHERE hostname = 'read-only.localhost'`,
+        ])) as { id: string }[];
+        let reader = await oauthCaller(OWNER, 'boxel:read');
+
+        assert.strictEqual((await list(reader)).status, 200, 'lists');
+        assert.strictEqual(
+          (await homePageCheck(reader)).status,
+          200,
+          'asks for the home page check',
+        );
+        assert.strictEqual(
+          (await availability('another-site', reader)).status,
+          200,
+          'asks whether a site name is free',
+        );
+        assert.strictEqual(
+          (await claimFor(reader)).status,
+          404,
+          'reads its user’s claim for the realm, of which there is none',
+        );
+
+        let refusals = {
+          mount: await mount(`http://${CUSTOM_DOMAIN}/`, reader),
+          'mark canonical': await setCanonical(mounted.id, reader),
+          unmount: await unmount(mounted.id, reader),
+          claim: await claim('another-site.localhost', reader),
+          'release a claim': await releaseClaim(claimId, reader),
+        };
+        for (let [change, response] of Object.entries(refusals)) {
+          assert.strictEqual(response.status, 403, `${change}: HTTP 403`);
+          assert.true(
+            /error="insufficient_scope"/.test(
+              response.headers['www-authenticate'] ?? '',
+            ),
+            `${change}: names the missing scope`,
+          );
+        }
+        assert.strictEqual(
+          (await list()).body.data.length,
+          1,
+          'the realm’s host URLs are as they were',
+        );
+        assert.strictEqual(
+          (await claimOf('read-only.localhost')).removed_at,
+          null,
+          'the claim is held still',
+        );
+      });
+
+      test('a boxel:write token of a user who doesn’t administer the realm is refused', async function (assert) {
+        let reader = await oauthCaller(READER);
+        assert.strictEqual((await list(reader)).status, 403, 'list: 403');
+        assert.strictEqual(
+          (await homePageCheck(reader)).status,
+          403,
+          'home page check: 403',
+        );
+        assert.strictEqual(
+          (await mount(SPACE_URL, reader)).status,
+          403,
+          'mount: 403',
+        );
+      });
+    });
   });
+
+  // A policy grant lets a user write to a realm, but doesn't make them one of
+  // its administrators, so it never admits a host URL change (ADR 033 §1.6),
+  // whatever token they call with.
+  module(
+    'host URL endpoints, for a user a policy grants writes',
+    function (hooks) {
+      const POLICY_REALM_URL = new URL('policy-hosted/', testRealmURL).href;
+      let request: SuperTest<Test>;
+      let dbAdapter: PgAdapter;
+
+      setupCatalogTestSubset(hooks);
+      setupPermissionedRealmCached(hooks, {
+        realmURL: new URL(POLICY_REALM_URL),
+        permissions: {
+          '*': ['read'],
+          [OWNER]: DEFAULT_PERMISSIONS,
+        },
+        fileSystem: {
+          'realm.json': realmConfigCardJSON({
+            name: 'Policy hosted',
+            policy: `${POLICY_REALM_URL}policies/site`,
+          }),
+          'home.gts': HOME_MODULE,
+          'index.json': JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { headline: 'Welcome' },
+              meta: { adoptsFrom: { module: './home', name: 'Home' } },
+            },
+          }),
+          // Anyone may change the home card.
+          'policies/site.json': JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: {
+                rules: [
+                  {
+                    targetType: {
+                      module: `${POLICY_REALM_URL}home`,
+                      name: 'Home',
+                    },
+                    grants: [{ operation: 'read' }, { operation: 'update' }],
+                  },
+                ],
+              },
+              meta: {
+                adoptsFrom: {
+                  module: rri('@cardstack/catalog/realm-policy/realm-policy'),
+                  name: 'RealmPolicy',
+                },
+              },
+            },
+          }),
+        },
+        oauthProvider: testOAuthProviderConfig(),
+        secureOriginURL: testOAuthSecureOriginURL,
+        onRealmSetup(args) {
+          request = args.request;
+          dbAdapter = args.dbAdapter;
+        },
+      });
+
+      hooks.beforeEach(async function () {
+        await query(dbAdapter, [
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username) VALUES (`,
+          param(POLICY_REALM_URL),
+          `, 'source', 'policy-hosted', 'mango') ON CONFLICT (url) DO NOTHING`,
+        ]);
+      });
+
+      test('an OAuth token of a user whose only write is a policy grant is refused', async function (assert) {
+        let token = await boxelApiToken(dbAdapter, OTHER, BOXEL_API);
+        let authorization = `Bearer ${token}`;
+
+        let edited = await request
+          .patch(new URL(POLICY_REALM_URL).pathname + 'index')
+          .set('Accept', SupportedMimeType.CardJson)
+          .set('Authorization', authorization)
+          .send(
+            JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { headline: 'Changed by policy' },
+                meta: { adoptsFrom: { module: './home', name: 'Home' } },
+              },
+            }),
+          );
+        assert.strictEqual(
+          edited.status,
+          200,
+          'the policy grant lets the token’s user change the home card',
+        );
+
+        let listed = await request
+          .get(`/_host-urls?realm=${encodeURIComponent(POLICY_REALM_URL)}`)
+          .set('Accept', SupportedMimeType.JSONAPI)
+          .set('Authorization', authorization);
+        assert.strictEqual(listed.status, 403, 'list: 403');
+
+        let mounted = await request
+          .post('/_host-urls')
+          .set('Accept', SupportedMimeType.JSONAPI)
+          .set('Content-Type', 'application/json')
+          .set('Authorization', authorization)
+          .send(
+            JSON.stringify({
+              data: {
+                type: 'host-url',
+                attributes: {
+                  realmURL: POLICY_REALM_URL,
+                  url: 'http://mango.localhost/policy-hosted/',
+                },
+              },
+            }),
+          );
+        assert.strictEqual(mounted.status, 403, 'mount: 403');
+        assert.true(
+          String(mounted.body.errors?.[0] ?? '').includes(
+            'does not have enough permission',
+          ),
+          'the host URL handler refused it, not the route map',
+        );
+      });
+    },
+  );
 });

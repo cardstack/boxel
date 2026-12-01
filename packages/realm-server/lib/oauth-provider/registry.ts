@@ -179,6 +179,13 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   // The caller's own workspace list and display name.
   server('GET', '/_user-realms'),
   server('GET', '/_user-display-name'),
+  // A realm's host URLs, which only its administrators may list, whether a
+  // site name is free, and the caller's own site name claims. See the writes
+  // below.
+  server('GET', '/_host-urls'),
+  server('GET', '/_host-urls/home-page-check'),
+  server('GET', '/_boxel-claimed-domains'),
+  server('GET', '/_check-boxel-domain-availability'),
   // A capture only reads: its tab tokens allow reading whatever the grant
   // allows. The endpoint's former names are what released clients post to.
   server('POST', '/_capture'),
@@ -217,6 +224,19 @@ const BOXEL_API_WRITE_ROUTES: readonly OAuthRoute[] = [
   server('POST', '/_unpublish-realm'),
   server('POST', '/_archive-realm'),
   server('POST', '/_unarchive-realm'),
+  // Mounting a realm at a host URL, marking one canonical, unmounting it, and
+  // claiming or releasing a site name to mount at. None changes who can reach
+  // a realm or mints anything (§1.6): the server refuses to mount a realm
+  // whose home page a visitor who isn't signed in can't view, so a host URL
+  // serves only what is public already. The host URL handlers admit only a
+  // realm's administrator, never a policy grant (ADR 033 §1.6). A claim only
+  // holds a site name for its user, and serves nothing until an administrator
+  // mounts a realm there.
+  server('POST', '/_host-urls'),
+  server('PATCH', '/_host-urls/:id'),
+  server('DELETE', '/_host-urls/:id'),
+  server('POST', '/_boxel-claimed-domains'),
+  server('DELETE', '/_boxel-claimed-domains/:claimedDomainId'),
   // A command runs as the user, held to the grant's scopes, with tab tokens
   // in its tab.
   server('POST', '/_run-command'),
