@@ -150,6 +150,24 @@ that is:
   `automations` skill's _Admission_ lists them). `timed-out`, `call-failed` and
   `script-error` after the script started are the script's own; `run-failed`
   is the runner or the platform failing it. Read the run log (step 5).
+  A commit error (`commit-failed`, `earlier-commit-unfinished`, or a code a
+  realm's batch refused with) on an automation that writes other realms can
+  follow other realms' batches that landed. The run's last `commit` line
+  names them in `data.committedRealms` and `data.notCommittedRealms`, and each
+  realm's claim is a row in `automation_run_realm_commits`:
+
+  ```sql
+  SELECT realm_url, started_at, committed_at
+    FROM automation_run_realm_commits WHERE run_id = '<run>'
+   ORDER BY started_at;
+  ```
+
+  A row with `committed_at` set landed in that realm, so that realm is ahead
+  of the automation's own until the next run catches up. A row with
+  `committed_at` empty was claimed and didn't land, and may have written part
+  of its batch. The `automations` skill's _Writes in another realm_ covers the
+  order.
+
 - **`canceled`**: `canceled_by` names the person; empty means an automatic
   pause or a remove, and `error_reason` names which.
 - **`complete`**: it ran. The question is what it did: steps 5 and 6.
