@@ -32,7 +32,7 @@
 // Nothing here may make a page fail: every hook swallows its own errors, and a
 // beacon that fails is dropped.
 
-import { observeRequests } from '../security/session.js';
+import { observeRequests, type SignedOutReason } from '../security/session.js';
 
 import {
   reportFromErrorEvent,
@@ -174,7 +174,7 @@ export interface SessionSignedOutEvent extends BaseEvent {
   // `opening`: the window opened with no session; `open`: its session ended
   // while it was open.
   when: 'opening' | 'open';
-  reason: string;
+  reason: SignedOutReason;
   // The realm server's status for the request that decided it, when one did
   // (0: no response).
   status: number | null;
