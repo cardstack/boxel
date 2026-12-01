@@ -1535,9 +1535,23 @@ module(basename(import.meta.filename), function () {
         { custom_id: 'ticket-1', response: chatAnswer('{"label":"bug"}') },
         { custom_id: 'ticket-2', response: chatAnswer('{"label":"idea"}') },
       ]);
+      let resultsRead = async () =>
+        (
+          await dbAdapter.execute(
+            `SELECT follow_up_results_read_at FROM ai_batches WHERE batch_id = 'batch_123'`,
+          )
+        )[0]?.follow_up_results_read_at;
+      assert.notOk(
+        await resultsRead(),
+        'a read that got no results records no results read',
+      );
       let after = await readFollowUp(token);
       assert.strictEqual(after.status, 200, after.text);
       assert.false(after.body.late, 'the results are used once read');
+      assert.ok(
+        await resultsRead(),
+        'the read that hands over the results records it, which the console reads the batch as completed from',
+      );
     });
 
     test('an open batch that can’t be read falls back at once', async function (assert) {
@@ -1551,6 +1565,13 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(response.status, 200, response.text);
       assert.true(response.body.late);
       assert.strictEqual(response.body.state, 'unread');
+      let [row] = await dbAdapter.execute(
+        `SELECT follow_up_results_read_at FROM ai_batches WHERE batch_id = 'batch_123'`,
+      );
+      assert.notOk(
+        row?.follow_up_results_read_at,
+        'a fallback records no results read',
+      );
     });
 
     test('only the batch’s own follow-up reads it for its results', async function (assert) {

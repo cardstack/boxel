@@ -295,6 +295,7 @@ module(basename(import.meta.filename), function () {
               },
             },
             operations: [],
+            keyRefused: false,
           },
         ],
         `another writer sees the share's owner, state and limits, not its key`,
@@ -915,6 +916,51 @@ module(basename(import.meta.filename), function () {
         'owner-lost-write',
         'it follows its new owner',
       );
+    });
+
+    test('a direct writer swaps their own key into an active share whose key the service refused', async function (assert) {
+      let shareId = await sharedId();
+      let writerKey = await keyFor(WRITER);
+      let listedRefused = async () =>
+        (await realmShares(WRITER)).body.data.find(
+          (s: { id: string }) => s.id === shareId,
+        ).attributes.keyRefused;
+
+      assert.false(await listedRefused(), 'the service accepts the key');
+      await dbAdapter.execute(
+        `UPDATE user_keys SET state = 'rejected', rejected_at = NOW()
+          WHERE id = (SELECT key_id FROM key_shares WHERE id = $1)`,
+        { bind: [shareId] },
+      );
+      assert.true(await listedRefused(), 'the service refused the key');
+      assert.strictEqual(
+        (await shareState(shareId))!.state,
+        'active',
+        'nobody suspended the share',
+      );
+
+      let before = await shareState(shareId);
+      let sameKey = await swap(OWNER, shareId, before!.keyId as string);
+      assert.strictEqual(
+        sameKey.status,
+        409,
+        'putting the refused key back would leave the share refused',
+      );
+      assert.deepEqual(
+        await shareState(shareId),
+        before,
+        'nothing of the refused swap is kept',
+      );
+
+      let swapped = await swap(WRITER, shareId, writerKey);
+      assert.strictEqual(swapped.status, 200, swapped.text);
+      assert.deepEqual(await shareState(shareId), {
+        owner: WRITER,
+        keyId: writerKey,
+        state: 'active',
+        reason: null,
+      });
+      assert.false(await listedRefused(), 'the key swapped in is accepted');
     });
 
     test(`a non-writer can't swap, and nobody swaps in another user's key`, async function (assert) {

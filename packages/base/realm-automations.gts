@@ -1135,6 +1135,28 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
     return glanceText(this.args.automation);
   }
 
+  // The open batches of an active automation with no run in progress, when
+  // the earliest deadline comes before the next run: the automation waits on
+  // batched AI until then. Past the deadline, the automation waits for the
+  // batch's follow-up run to start.
+  private get waitingBatches() {
+    let { attributes } = this.args.automation;
+    let batches =
+      !attributes.currentRun &&
+      attributes.switchedOn &&
+      attributes.state === 'active'
+        ? attributes.openBatches
+        : null;
+    if (!batches) {
+      return undefined;
+    }
+    let deadline = Date.parse(batches.nextDeadline);
+    if (attributes.nextRun && Date.parse(attributes.nextRun) < deadline) {
+      return undefined;
+    }
+    return { ...batches, due: deadline > now() };
+  }
+
   private get nextRun() {
     let { attributes } = this.args.automation;
     return !attributes.currentRun &&
@@ -1151,7 +1173,20 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
       data-test-realm-automation={{@automation.id}}
     >
       <:description>
-        {{#if this.nextRun}}
+        {{#if this.waitingBatches}}
+          <span data-test-realm-automation-waiting-batch>
+            {{#if this.waitingBatches.due}}
+              Waiting for batched AI, due
+              <FormatDate
+                @date={{this.waitingBatches.nextDeadline}}
+                @dateStyle='medium'
+                @timeStyle='short'
+              />
+            {{else}}
+              Waiting for the batched AI follow-up run to start
+            {{/if}}
+          </span>
+        {{else if this.nextRun}}
           Next run
           <FormatDate
             @date={{this.nextRun}}

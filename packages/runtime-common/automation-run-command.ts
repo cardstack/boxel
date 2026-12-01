@@ -40,7 +40,7 @@ export function automationRunDedupeKey(run: {
 }): string {
   let slot =
     run.trigger === BATCH_RUN_TRIGGER
-      ? run.slot.split(HELD_FOLLOW_UP_SLOT_MARK)[0]
+      ? batchIdOfFollowUpSlot(run.slot)
       : run.slot;
   return `automation:${run.automationId}:${run.trigger}:${slot}`;
 }
@@ -48,6 +48,12 @@ export function automationRunDedupeKey(run: {
 // What a hold appends to the slot of a batch's follow-up it ends in favor of
 // a new run, so the new run can take the batch's id as its slot.
 const HELD_FOLLOW_UP_SLOT_MARK = ':held:';
+
+// The batch a follow-up run's slot names: the slot itself, or, for a
+// follow-up a hold ended, the slot ahead of the hold's mark.
+export function batchIdOfFollowUpSlot(slot: string): string {
+  return slot.split(HELD_FOLLOW_UP_SLOT_MARK)[0];
+}
 
 // The slot of a batch's follow-up `runId`, slot `slot`, that a hold ended.
 export function heldFollowUpSlot(slot: string, runId: string): string {
