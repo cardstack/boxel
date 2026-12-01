@@ -9,6 +9,7 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
+import { Toaster } from '@cardstack/pretui/components/toaster';
 import { task } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
@@ -40,6 +41,7 @@ import InteractSubmode from '@cardstack/host/components/operator-mode/interact-s
 import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
+import type ActionFailuresService from '@cardstack/host/services/action-failures';
 import type MarkdownEmbedChooserService from '@cardstack/host/services/markdown-embed-chooser';
 import type MessageService from '@cardstack/host/services/message-service';
 
@@ -71,6 +73,7 @@ interface Signature {
 }
 
 export default class OperatorModeContainer extends Component<Signature> {
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service declare matrixService: MatrixService;
@@ -225,6 +228,11 @@ export default class OperatorModeContainer extends Component<Signature> {
       <CardChooserModal />
       <MarkdownEmbedChooserModal />
       <FromElseWhere @name='modal-elsewhere' />
+      <Toaster
+        @store={{this.actionFailures.toasts}}
+        @label='Failed actions'
+        data-test-action-failure-toaster
+      />
 
       {{#if
         this.operatorModeStateService.operatorModeController.accountSwitchFailed

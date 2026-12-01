@@ -28,7 +28,6 @@ import {
   MenuDivider,
   MenuItem,
   getContrastColor,
-  toMenuItems,
 } from '@cardstack/boxel-ui/helpers';
 import { cn, cssVar, optional, not } from '@cardstack/boxel-ui/helpers';
 
@@ -82,6 +81,7 @@ import { STACK_ITEM_ROLE } from './motion/stack-motion';
 import OperatorModeOverlays from './operator-mode-overlays';
 import FollowFocus from './stack-focus';
 
+import type ActionFailuresService from '../../services/action-failures';
 import type CardService from '../../services/card-service';
 import type NetworkService from '../../services/network';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
@@ -144,6 +144,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @consume(CardCrudFunctionsContextName)
   declare private cardCrudFunctions: CardCrudFunctions;
 
+  @service declare private actionFailures: ActionFailuresService;
   @service declare private cardService: CardService;
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
@@ -627,7 +628,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
       return undefined;
     }
 
-    const items = toMenuItems(
+    const items = this.actionFailures.menuItems(
       this.card?.[getMenuItems]?.({
         canEdit: this.url ? this.realm.canWrite(this.url as string) : false,
         canDelete: this.url
@@ -642,6 +643,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
           ? this.workspacePins.pinStateFor(rri(this.url))
           : undefined,
       }) ?? [],
+      { subject: this.card?.cardTitle },
     );
 
     if (this.canToggleExpanded) {

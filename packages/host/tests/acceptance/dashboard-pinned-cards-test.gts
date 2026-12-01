@@ -398,6 +398,26 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     await waitFor(COPY_URL);
   }
 
+  const FAILURE_TOAST =
+    '[data-test-action-failure-toaster] [data-test-pretui-toast-item]';
+
+  // Fails every save of the Workspace card until the returned function runs.
+  function failWorkspaceSaves() {
+    let { virtualNetwork } = getService('network') as NetworkService;
+    let failIndexSave = async (request: Request) =>
+      request.method === 'PATCH' &&
+      request.url.replace(/\.json$/, '') === `${realmURL}index`
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: 500, title: 'Save failed' }],
+            }),
+            { status: 500 },
+          )
+        : null;
+    virtualNetwork.mount(failIndexSave, { prepend: true });
+    return () => virtualNetwork.unmount(failIndexSave);
+  }
+
   async function openDashboard(favorites: string[]) {
     (getService('matrix-service') as MatrixService).workspaceFavorites =
       favorites;
@@ -571,6 +591,33 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     } finally {
       virtualNetwork.unmount(failIndexSave);
     }
+  });
+
+  test("a card's menu shows why a pin couldn't be saved, and trying again saves it", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}notes`, format: 'isolated' }]],
+    });
+    let restoreSaves = failWorkspaceSaves();
+    try {
+      await openCardMenu(`${realmURL}notes`);
+      await waitFor(PIN);
+      await click(PIN);
+
+      await waitFor(FAILURE_TOAST);
+      assert.dom(FAILURE_TOAST).exists({ count: 1 });
+      assert
+        .dom(FAILURE_TOAST)
+        .containsText('Pin to Workspace failed for Notes');
+      assert.dom(FAILURE_TOAST).containsText("couldn't be saved");
+    } finally {
+      restoreSaves();
+    }
+
+    await click(`${FAILURE_TOAST} [data-test-pretui-toast-action]`);
+    assert.deepEqual(await savedPins(1), ['./notes']);
+    assert.dom(FAILURE_TOAST).doesNotExist();
   });
 
   test('two pins made at once are both kept', async function (assert) {
@@ -861,6 +908,33 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     await click('[data-test-door-unpin="0"]');
 
     assert.deepEqual(await savedPins(2), ['./missing', undefined]);
+  });
+
+  test("the Workspace Home's unpin that can't be saved shows the card's save error", async function (assert) {
+    await mainRealm.write('roadmap.json', JSON.stringify(cardJSON('Roadmap')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './roadmap' } },
+        }),
+      ),
+    );
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
+    });
+    let restoreSaves = failWorkspaceSaves();
+    try {
+      await click('[data-test-door-unpin="0"]');
+
+      let card = `[data-test-stack-card="${realmURL}index"]`;
+      await waitFor(`${card} [data-test-card-error]`);
+      assert
+        .dom(`${card} [data-test-error-message]`)
+        .containsText('Received HTTP 500');
+    } finally {
+      restoreSaves();
+    }
   });
 
   test("the Workspace Home's pin adds the chosen card and keeps the other pins, even one whose card is missing", async function (assert) {
