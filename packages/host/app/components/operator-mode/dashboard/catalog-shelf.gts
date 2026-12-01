@@ -539,6 +539,9 @@ export default class CatalogShelf extends Component<Signature> {
         gap: var(--boxel-sp-xs);
         min-width: 0;
         padding: var(--boxel-sp);
+        /* Keeps a gap around it, ring included, when the keyboard scrolls it
+           into view. */
+        scroll-margin-block: var(--boxel-sp);
         border-radius: var(--boxel-border-radius-2xl);
         background-color: var(--_story-paper);
         color: var(--foreground);

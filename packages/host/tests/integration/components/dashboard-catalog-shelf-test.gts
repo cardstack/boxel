@@ -248,10 +248,12 @@ module('Integration | dashboard | catalog shelf', function (hooks) {
     let story = find(
       `[data-test-catalog-story="${wineCellar}"]`,
     ) as HTMLElement;
-    // Items scrolled into view land below the frosted band at the top.
+    // Items scrolled into view land below the frosted band at the top, with
+    // room around them for the cursor's ring.
     let band = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+    let margin = parseFloat(getComputedStyle(story).scrollMarginBottom) || 0;
     // Room for one story below the band, with the shelf starting below it.
-    scroller.style.height = `${band + story.offsetHeight + 16}px`;
+    scroller.style.height = `${band + story.offsetHeight + 2 * margin + 16}px`;
     scroller.scrollTop = 0;
     assert.ok(
       story.getBoundingClientRect().bottom >
@@ -276,9 +278,11 @@ module('Integration | dashboard | catalog shelf', function (hooks) {
       top >= shown.top + band * scale - 1,
       `the story's top clears the band (story ${top}, scroller ${shown.top}, band ${band * scale})`,
     );
+    // The cursor's ring (`--dashboard-ring`) stands 2px outside the story.
+    let ring = 2;
     assert.ok(
-      bottom <= shown.bottom + 1,
-      `its picture and buttons are in view (story ${bottom}, scroller ${shown.bottom})`,
+      bottom + ring * scale <= shown.bottom + 0.5,
+      `its picture, buttons and ring are in view (story ${bottom}, scroller ${shown.bottom})`,
     );
   });
 
