@@ -1,7 +1,8 @@
 // Pretui — MenuPanel: one rendered menu level, shared by Menu and Menubar.
 import Component from '@glimmer/component';
 import { modifier } from 'ember-modifier';
-import { anchorTo, inTopLayer } from '../internal/overlay';
+import { anchorTo } from '../internal/overlay';
+import { inTopLayer } from '../internal/top-layer';
 import { focusWhen, rovingTabindex, safeEdgeFor } from '../focus';
 import type { PopupPlacement } from '../internal/overlay';
 import type { SafeEdge } from '../focus';

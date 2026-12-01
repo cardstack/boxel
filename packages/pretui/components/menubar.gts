@@ -50,7 +50,7 @@ import { guidFor } from '@ember/object/internals';
 // type-only gap: 'ember-modifier' resolves at realm runtime; glint can't see
 // it here (accepted parse baseline, same as menu.gts / focus.gts)
 import { modifier } from 'ember-modifier';
-import { holdsFocus, whenOutOfView } from '../internal/overlay';
+import { holdsFocus, whenOutOfView } from '../internal/top-layer';
 import type { PopupPlacement } from '../internal/overlay';
 import { MenuPanel } from './menu-panel';
 import { buildMenuLevel, detectShortcutPlatform } from '../internal/menu';

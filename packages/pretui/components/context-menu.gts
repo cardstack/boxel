@@ -60,7 +60,7 @@ import { htmlSafe } from '@ember/template';
 // type-only gap: 'ember-modifier' resolves at realm runtime; glint cannot see
 // it here (accepted parse baseline, same as menu.gts / menubar.gts)
 import { modifier } from 'ember-modifier';
-import { holdsFocus, whenOutOfView } from '../internal/overlay';
+import { holdsFocus, whenOutOfView } from '../internal/top-layer';
 import type { PopupPlacement } from '../internal/overlay';
 import { MenuPanel } from './menu-panel';
 import { buildMenuLevel, detectShortcutPlatform } from '../internal/menu';

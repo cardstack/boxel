@@ -14,7 +14,7 @@ import {
   tracksPointer,
   typeaheadIndex,
 } from '../focus';
-import { holdsFocus, whenOutOfView } from '../internal/overlay';
+import { holdsFocus, whenOutOfView } from '../internal/top-layer';
 import type { PopupPlacement } from '../internal/overlay';
 import type { SafeEdge } from '../focus';
 import { detectShortcutPlatform, buildMenuLevel } from '../internal/menu';
