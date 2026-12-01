@@ -19,9 +19,11 @@ import { module, test } from 'qunit';
 
 import {
   Deferred,
+  hostRouteAddress,
   isCardInstance,
   validateHostRoutes,
   VirtualNetwork,
+  type CardAPIForMatching,
   type HostRoute,
   type HostRouteTypeInfo,
   type HostRoutingRule,
@@ -2699,6 +2701,44 @@ module('Acceptance | host mode tests', function (hooks) {
           hostModeService.fixedRoutingRule('example-blog/posts/hello'),
           null,
           'the serve rule of the served page is left to the dynamic routes',
+        );
+      });
+
+      test("a routed link's address is taken from the host URL's routes", function (assert) {
+        let routes = getService('host-route-links').routes();
+        assert.strictEqual(
+          routes?.realmURL.href,
+          HOST_URL,
+          "the link code reads the routes of the page's config",
+        );
+        // Ids only, so only the virtual network is read.
+        let options = {
+          routes: routes!.routes,
+          realmURL: routes!.realmURL,
+          api: { virtualNetwork: new VirtualNetwork() } as CardAPIForMatching,
+        };
+        let address = (id: string) => {
+          let result = hostRouteAddress(
+            { kind: 'cards', cards: [id] },
+            options,
+          );
+          return result.ok ? result.address : result.reason;
+        };
+
+        assert.strictEqual(
+          address(`${HOST_URL}Post/hello`),
+          '/posts/hello',
+          'a card of a dynamic route',
+        );
+        assert.strictEqual(
+          address(`${HOST_URL}Page/about`),
+          '/about',
+          'the card of a fixed route',
+        );
+        assert.strictEqual(
+          address(`${HOST_URL_REALM_URL}Post/hello`),
+          'other-realm',
+          "a card on the realm's own URL is not a card of this site",
         );
       });
     },
