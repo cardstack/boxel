@@ -499,7 +499,8 @@ const secureOriginURL =
       ? `${serviceURL(secureServiceName)}/secure`
       : `https://localhost:${secureListenerPort}/secure`);
 
-// Boxel's OAuth provider, on only where BOXEL_OAUTH_PROVIDER_ENABLED=true.
+// Boxel's OAuth provider, on only where BOXEL_OAUTH_PROVIDER_ENABLED is `true`
+// or `pre-registered`.
 // Read before anything starts, so a missing or malformed configuration stops
 // the server at boot instead of at the first OAuth request.
 const oauthProvider = readOAuthProviderConfig(process.env, {
@@ -921,7 +922,9 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     ? boxelApiForRealms(
         boxelApi(dbAdapter, {
           issuer: oauthIssuer(serverURL),
-          registry: buildRegistry(oauthIssuer(serverURL)),
+          registry: buildRegistry(oauthIssuer(serverURL), [], {
+            mode: oauthProvider.mode,
+          }),
         }),
       )
     : undefined;

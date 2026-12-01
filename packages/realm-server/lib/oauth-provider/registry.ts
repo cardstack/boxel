@@ -7,6 +7,7 @@
 // nothing in production can.
 
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
+import type { OAuthProviderMode } from './config.ts';
 import type {
   OAuthRoute,
   OAuthRouteMethod,
@@ -298,33 +299,45 @@ export function oauthIssuer(serverURL: URL | string): string {
 }
 
 // The registry is frozen, all the way down, since it must not change while
-// the server runs (ADR 021 §1.3).
+// the server runs (ADR 021 §1.3). In the `pre-registered` mode it holds only
+// the resources that accept only pre-registered clients, so a resource that
+// accepts open clients (`/mcp`) is absent: not listed, not served, and any
+// request naming it refused as for a resource that doesn't exist.
 export function buildRegistry(
   issuer: string,
   testOnlyResources: readonly OAuthResourceDefinition[] = [],
+  { mode = 'all' }: { mode?: OAuthProviderMode } = {},
 ): readonly OAuthResource[] {
   let base = oauthIssuer(issuer);
   let registry = [
     ...RESOURCES.map((definition) => ({ definition, testOnly: false })),
     ...testOnlyResources.map((definition) => ({ definition, testOnly: true })),
-  ].map(
-    ({ definition: { path, scopes, ...resource }, testOnly }): OAuthResource =>
-      Object.freeze({
-        ...resource,
-        ...(testOnly ? { testOnly: true as const } : {}),
-        scopes: Object.freeze(
-          scopes.map(({ routes, ...scope }) =>
-            Object.freeze({
-              ...scope,
-              routes: Object.freeze(
-                routes.map((route) => Object.freeze({ ...route })),
-              ),
-            }),
+  ]
+    .filter(
+      ({ definition }) =>
+        mode === 'all' || definition.clients === 'pre-registered',
+    )
+    .map(
+      ({
+        definition: { path, scopes, ...resource },
+        testOnly,
+      }): OAuthResource =>
+        Object.freeze({
+          ...resource,
+          ...(testOnly ? { testOnly: true as const } : {}),
+          scopes: Object.freeze(
+            scopes.map(({ routes, ...scope }) =>
+              Object.freeze({
+                ...scope,
+                routes: Object.freeze(
+                  routes.map((route) => Object.freeze({ ...route })),
+                ),
+              }),
+            ),
           ),
-        ),
-        id: oauthIssuer(`${base}${path}`),
-      }),
-  );
+          id: oauthIssuer(`${base}${path}`),
+        }),
+    );
   let seen = new Set<string>();
   for (let { id } of registry) {
     if (seen.has(id)) {

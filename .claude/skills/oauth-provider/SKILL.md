@@ -1,6 +1,6 @@
 ---
 name: oauth-provider
-description: Operate and diagnose Boxel as an OAuth provider — outside apps (an MCP client such as Claude, a CLI, a connector) signing in to Boxel and calling it with a Boxel access token. Boxel signing in to outside vendors is the other direction, in the `oauth-connections` skill. Covers the provider's routes under `/_oauth-provider` and the discovery documents, its tables (`oauth_provider_dynamic_clients`, `oauth_provider_objects`, `oauth_provider_grants`, `oauth_provider_tokens`, `users.oauth_grants_revoked_at`) and which values are stored only as a hash, the `BOXEL_OAUTH_PROVIDER_ENABLED` flag, `BOXEL_OAUTH_CONFIG` (`cookieKeys`, `jwks`), the three rate-limit settings and the daily cleanup, every line on the `boxel:oauth-provider` log channel and what to do about it, tracing a connection that failed at registration, authorize, consent, finish, token, refresh or a call, ending a user's connections (the Connected apps routes, the operator's session revocation, or one grant by hand), and rotating `cookieKeys` and `jwks`. Use when a user reports an app that can't connect to Boxel or stopped working, a "Something went wrong" on the authorize page, an OAuth token a resource refused, an alert from the provider's rate limits, when turning the provider on in an environment, or when changing anything in `packages/realm-server/lib/oauth-provider/`.
+description: Operate and diagnose Boxel as an OAuth provider — outside apps (an MCP client such as Claude, a CLI, a connector) signing in to Boxel and calling it with a Boxel access token. Boxel signing in to outside vendors is the other direction, in the `oauth-connections` skill. Covers the provider's routes under `/_oauth-provider` and the discovery documents, its tables (`oauth_provider_dynamic_clients`, `oauth_provider_objects`, `oauth_provider_grants`, `oauth_provider_tokens`, `users.oauth_grants_revoked_at`) and which values are stored only as a hash, the `BOXEL_OAUTH_PROVIDER_ENABLED` flag and its `pre-registered` mode, `BOXEL_OAUTH_CONFIG` (`cookieKeys`, `jwks`), the three rate-limit settings and the daily cleanup, every line on the `boxel:oauth-provider` log channel and what to do about it, tracing a connection that failed at registration, authorize, consent, finish, token, refresh or a call, ending a user's connections (the Connected apps routes, the operator's session revocation, or one grant by hand), and rotating `cookieKeys` and `jwks`. Use when a user reports an app that can't connect to Boxel or stopped working, a "Something went wrong" on the authorize page, an OAuth token a resource refused, an alert from the provider's rate limits, when turning the provider on in an environment, or when changing anything in `packages/realm-server/lib/oauth-provider/`.
 ---
 
 # Boxel's OAuth provider (operators)
@@ -18,9 +18,24 @@ but the word: different tables, routes, log channel and tokens.
 
 ## Where it runs
 
-The provider is on only where `BOXEL_OAUTH_PROVIDER_ENABLED=true`. Off, the
-realm server reads none of its settings and serves none of its routes,
-discovery documents included. On, the server also needs:
+The provider is on only where `BOXEL_OAUTH_PROVIDER_ENABLED` is `true` or
+`pre-registered`, exactly; any other value is off. Off, the realm server reads
+none of its settings and serves none of its routes, discovery documents
+included.
+
+- `true` serves everything: `/mcp` and the Boxel API, and open registration
+  (client ID metadata documents and dynamic client registration). Staging and
+  development stacks run this.
+- `pre-registered` serves only the Boxel API, only to the clients Boxel
+  registers in code (boxel-cli). `/mcp`, its protected-resource document and
+  `/_oauth-provider/reg` aren't served, so each goes on to the realm server's
+  own routing as an unknown route; discovery lists no `registration_endpoint`;
+  a client ID metadata document or a client that registered itself earlier is
+  refused as `unknown-client`. Production runs this mode. When `/mcp` and
+  open registration launch in production, its flag becomes `true` and the
+  `pre-registered` value is removed from the code.
+
+On, the server also needs:
 
 - `BOXEL_OAUTH_CONFIG`: JSON `{"cookieKeys": [...], "jwks": {"keys": [...]}}`.
   Missing or malformed stops the server at start with a message naming what
@@ -35,7 +50,8 @@ A development stack turns it on by default (`mise-tasks/services/realm-server`;
 `packages/realm-server/.oauth-provider-dev-config.json`; delete that file for
 new keys. A deployed server takes both variables from its task definition in
 the infra repo. The realm server logs `OAuth provider on: issuer <url>,
-resources <ids>` at start when it is on: no such line means it is off.
+resources <ids>` at start when it is on, `OAuth provider on (pre-registered
+clients only): …` in the `pre-registered` mode: no such line means it is off.
 
 ### Turning it on in an environment
 
@@ -61,13 +77,16 @@ environment whose own `main.tf` names it in `additional_ecs_secrets`, read from
 
 2. Apply the environment's realm-server config, if it doesn't name the
    parameter yet. Its plan fails until step 1 is done.
-3. Write `true` to `/<env>/boxel/BOXEL_OAUTH_PROVIDER_ENABLED` and force a new
-   deployment of `boxel-realm-server-<env>`. A task reads its environment
-   only when it starts.
-4. Check: the `OAuth provider on:` line at start, and
-   `/.well-known/oauth-authorization-server` and
-   `/.well-known/oauth-protected-resource/mcp` on the realm server's origin
-   answering 200.
+3. Write `true` (or `pre-registered`) to
+   `/<env>/boxel/BOXEL_OAUTH_PROVIDER_ENABLED` and force a new deployment of
+   `boxel-realm-server-<env>`. A task reads its environment only when it
+   starts.
+4. Check: the `OAuth provider on` line at start, and on the realm server's
+   origin `/.well-known/oauth-authorization-server` and
+   `/.well-known/oauth-protected-resource` (the Boxel API's) answering 200.
+   With `true`, `/.well-known/oauth-protected-resource/mcp` answers 200 too;
+   with `pre-registered` it answers 404, and the authorization server's
+   document has no `registration_endpoint`.
 
 Turning it off is writing `false` and redeploying. The rows stay; nothing
 reads them while it is off, and every live grant works again when it comes
@@ -127,26 +146,26 @@ entering a code are never served: `/_oauth-provider/device` is not a route.
 
 ## Routes
 
-| Route                                                  | Who calls it       | What it does                                                                                                                                                    |
-| ------------------------------------------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /.well-known/oauth-authorization-server`          | an app             | The authorization server's metadata (RFC 8414)                                                                                                                  |
-| `GET /.well-known/oauth-protected-resource/<path>`     | an app             | A resource's metadata (RFC 9728), named in its 401 challenge                                                                                                    |
-| `POST /_oauth-provider/reg`                            | an app             | Dynamic client registration (RFC 7591); no client secret is ever issued                                                                                         |
-| `GET /_oauth-provider/auth`                            | the user's browser | Starts a flow; on success sends the browser to the interaction route, on a refusal to the authorize page with an error reference                                |
-| `GET /_oauth-provider/interaction/:uid`                | the user's browser | Sends the browser to the secure origin's authorize page                                                                                                         |
-| `GET`/`POST /_oauth-provider/consent/:uid`             | the authorize page | The flow's details, and the user's Allow or Deny (answers a ticket); secure window session only. An answer it can't read ends the flow, with an error reference |
-| `GET /_oauth-provider/interaction/:uid/finish?ticket=` | the user's browser | Finishes a decided flow, then the library's resume (`/_oauth-provider/auth/:uid`) sends the code                                                                |
-| `GET /_oauth-provider/error/:reference`                | the authorize page | What went wrong with a flow that was refused; readable again until the reference expires (10 minutes)                                                           |
-| `GET /_oauth-provider/error/:reference/return`         | the user's browser | The error page's "Return to …": sends the error to the app's redirect URI and spends the reference                                                              |
-| `POST /_oauth-provider/device/auth`                    | an app (boxel-cli) | Device sign-in's start: answers a device code, a user code and the `device` page's address                                                                      |
-| `POST /_oauth-provider/device/lookup`                  | the device page    | The consent for the sign-in a user code names; secure window session only                                                                                       |
-| `POST /_oauth-provider/device/decision`                | the device page    | The user's Allow or Deny for a user code; secure window session only                                                                                            |
-| `POST /_oauth-provider/token`                          | an app             | Code exchange, device-code poll, and refresh                                                                                                                    |
-| `POST /_oauth-provider/token/revocation`               | an app             | Revocation (RFC 7009); either token of a grant ends the whole grant                                                                                             |
-| `GET /_oauth-provider/connections`                     | Connected apps     | The user's live grants whose code was exchanged; secure window session only                                                                                     |
-| `DELETE /_oauth-provider/connections/:grantId`         | Connected apps     | Ends one of the user's live grants; secure window session only                                                                                                  |
-| `POST /mcp`                                            | an MCP client      | The placeholder MCP endpoint, behind its controller: `initialize`, `ping`, `tools/list` (no tools); every tool call is refused                                  |
-| `GET`/`DELETE /mcp`                                    | an MCP client      | `405`: the placeholder is stateless, with no event stream and no session; no token is looked at                                                                 |
+| Route                                                  | Who calls it       | What it does                                                                                                                                                            |
+| ------------------------------------------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /.well-known/oauth-authorization-server`          | an app             | The authorization server's metadata (RFC 8414)                                                                                                                          |
+| `GET /.well-known/oauth-protected-resource/<path>`     | an app             | A resource's metadata (RFC 9728), named in its 401 challenge                                                                                                            |
+| `POST /_oauth-provider/reg`                            | an app             | Dynamic client registration (RFC 7591); no client secret is ever issued. Not served in the `pre-registered` mode                                                        |
+| `GET /_oauth-provider/auth`                            | the user's browser | Starts a flow; on success sends the browser to the interaction route, on a refusal to the authorize page with an error reference                                        |
+| `GET /_oauth-provider/interaction/:uid`                | the user's browser | Sends the browser to the secure origin's authorize page                                                                                                                 |
+| `GET`/`POST /_oauth-provider/consent/:uid`             | the authorize page | The flow's details, and the user's Allow or Deny (answers a ticket); secure window session only. An answer it can't read ends the flow, with an error reference         |
+| `GET /_oauth-provider/interaction/:uid/finish?ticket=` | the user's browser | Finishes a decided flow, then the library's resume (`/_oauth-provider/auth/:uid`) sends the code                                                                        |
+| `GET /_oauth-provider/error/:reference`                | the authorize page | What went wrong with a flow that was refused; readable again until the reference expires (10 minutes)                                                                   |
+| `GET /_oauth-provider/error/:reference/return`         | the user's browser | The error page's "Return to …": sends the error to the app's redirect URI and spends the reference                                                                      |
+| `POST /_oauth-provider/device/auth`                    | an app (boxel-cli) | Device sign-in's start: answers a device code, a user code and the `device` page's address                                                                              |
+| `POST /_oauth-provider/device/lookup`                  | the device page    | The consent for the sign-in a user code names; secure window session only                                                                                               |
+| `POST /_oauth-provider/device/decision`                | the device page    | The user's Allow or Deny for a user code; secure window session only                                                                                                    |
+| `POST /_oauth-provider/token`                          | an app             | Code exchange, device-code poll, and refresh                                                                                                                            |
+| `POST /_oauth-provider/token/revocation`               | an app             | Revocation (RFC 7009); either token of a grant ends the whole grant                                                                                                     |
+| `GET /_oauth-provider/connections`                     | Connected apps     | The user's live grants whose code was exchanged; secure window session only                                                                                             |
+| `DELETE /_oauth-provider/connections/:grantId`         | Connected apps     | Ends one of the user's live grants; secure window session only                                                                                                          |
+| `POST /mcp`                                            | an MCP client      | Not served in the `pre-registered` mode. The placeholder MCP endpoint, behind its controller: `initialize`, `ping`, `tools/list` (no tools); every tool call is refused |
+| `GET`/`DELETE /mcp`                                    | an MCP client      | `405`: the placeholder is stateless, with no event stream and no session; no token is looked at                                                                         |
 
 The resources an access token may be used at are listed in `registry.ts`:
 the MCP endpoint, `<issuer>/mcp`, and the Boxel API, identified by the issuer
@@ -276,7 +295,7 @@ user, grant or network only by an event's pseudonym.
 
 | Line                                                                                                                                                                                   | Level | Means                                                                                                                                                                                                                                                                                                                                                                   | Next                                                                                                                                                                                                                                                                                                                                |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OAuth provider on: issuer …, resources …`                                                                                                                                             | info  | Started with the provider on                                                                                                                                                                                                                                                                                                                                            | —                                                                                                                                                                                                                                                                                                                                   |
+| `OAuth provider on: issuer …, resources …` / `OAuth provider on (pre-registered clients only): …`                                                                                      | info  | Started with the provider on                                                                                                                                                                                                                                                                                                                                            | —                                                                                                                                                                                                                                                                                                                                   |
 | `client metadata document: outcome=… reason=… host=…`                                                                                                                                  | info  | A metadata-document client's document was downloaded, or failed to be                                                                                                                                                                                                                                                                                                   | `reason` says why; the `outbound-guard` skill for refused hosts                                                                                                                                                                                                                                                                     |
 | `authorization started: resources …, client …`                                                                                                                                         | info  | A flow passed every check                                                                                                                                                                                                                                                                                                                                               | —                                                                                                                                                                                                                                                                                                                                   |
 | `authorization given its resource from its scopes, client …`                                                                                                                           | info  | The app named no `resource`; the flow took it from the scopes                                                                                                                                                                                                                                                                                                           | —                                                                                                                                                                                                                                                                                                                                   |

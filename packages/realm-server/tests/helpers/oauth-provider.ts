@@ -1,15 +1,22 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import type { DBAdapter } from '@cardstack/runtime-common';
-import type { OAuthProviderConfig } from '../../lib/oauth-provider/config.ts';
+import type {
+  OAuthProviderConfig,
+  OAuthProviderKeys,
+  OAuthProviderMode,
+} from '../../lib/oauth-provider/config.ts';
 
 // The OAuth provider's configuration for tests: cookie keys and a signing key
-// made fresh for each test process, never a value any environment uses.
-let config: OAuthProviderConfig | undefined;
+// made fresh for each test process, never a value any environment uses. On
+// with everything unless a test names the `pre-registered` mode.
+let keys: OAuthProviderKeys | undefined;
 
-export function testOAuthProviderConfig(): OAuthProviderConfig {
-  if (!config) {
+export function testOAuthProviderConfig(
+  mode: OAuthProviderMode = 'all',
+): OAuthProviderConfig {
+  if (!keys) {
     let { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    config = {
+    keys = {
       cookieKeys: [randomBytes(32).toString('base64url')],
       jwks: {
         keys: [
@@ -26,7 +33,7 @@ export function testOAuthProviderConfig(): OAuthProviderConfig {
       },
     };
   }
-  return config;
+  return { ...keys, mode };
 }
 
 // A secure origin for tests that turn the provider on: it needs one for its
