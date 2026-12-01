@@ -17,6 +17,7 @@ import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { ContextMenu, isContextMenuKey, keyboardPoint } from './components/context-menu';
 import type { MenuEntry } from './internal/menu';
+import { visibilityReported } from './test-support/visibility-reported';
 import { DEMOS_CONTEXT_MENU } from './components/context-menu.usage';
 
 // ── 1. The invocation contract, as data ──────────────────────────────────
@@ -338,6 +339,39 @@ module('Pretui | ContextMenu | render', function (hooks) {
       region,
       'focus went back to the thing the menu was about, not onto the body',
     );
+  });
+
+  test('an open menu closes when its region scrolls out of view, and focus goes back to the region without scrolling to it', async function (assert) {
+    let board = new Board();
+
+    await render(<template>
+      {{! template-lint-disable no-inline-styles }}
+      {{! Tall enough to hold the open panel, so focus moving into it scrolls nothing. }}
+      <div style='height: 20rem; overflow: auto' data-test-scroller>
+        <ContextMenu @items={{board.items}}>
+          <:default><div>board</div></:default>
+        </ContextMenu>
+        <div style='height: 80rem'></div>
+      </div>
+    </template>);
+
+    let scroller = document.querySelector('[data-test-scroller]') as HTMLElement;
+    let region = document.querySelector(
+      '[data-test-pretui-contextmenu-region]',
+    ) as HTMLElement;
+    region.focus();
+    await triggerKeyEvent(region, 'keydown', 'F10', { shiftKey: true });
+    assert.strictEqual(document.querySelectorAll('[data-test-pretui-menu-panel]').length, 1, 'the menu is open');
+    // The menu counts its region as in view once that's been reported.
+    await visibilityReported(region);
+
+    scroller.scrollTop = 640;
+    await waitUntil(() => document.querySelectorAll('[data-test-pretui-menu-panel]').length === 0, {
+      timeoutMessage: 'the menu stayed open',
+    });
+
+    assert.strictEqual(document.activeElement, region, 'focus went back to the region');
+    assert.strictEqual(scroller.scrollTop, 640, 'without scrolling the region back into view');
   });
 
   test('an open menu closes when a keyed list moves it, and focus goes back to the region', async function (assert) {

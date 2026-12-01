@@ -29,6 +29,7 @@ import {
 } from './focus';
 import { CommandPalette, fuzzyMatch, matchSegments, matchText } from './components/command-palette';
 import { Menu } from './components/menu';
+import { eq } from './helpers';
 import { ariaKeyShortcuts, formatShortcut, parseShortcut } from './internal/menu';
 import type { MenuEntry } from './internal/menu';
 import { visibilityReported } from './test-support/visibility-reported';
@@ -734,6 +735,46 @@ module('Pretui | menu | render', function (hooks) {
     await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
 
     assert.strictEqual(document.activeElement, trigger, 'focus went back to the trigger');
+  });
+
+  test('a menu its owner keeps open is shown again beside its trigger when a keyed list moves its row', async function (assert) {
+    let state = new MenuState();
+    let rows = new Rows();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        {{! The start padding keeps an end-aligned panel clear of the window's edge. }}
+        <div style='display: flex; gap: 2rem; padding-inline-start: 24rem'>
+          {{#each rows.order key='@identity' as |row|}}
+            <div style='width: 8rem'>
+              <Menu @items={{state.items}} @open={{eq row 'third'}} @align='end'>
+                <:trigger as |_open toggle|>
+                  <button type='button' {{on 'click' toggle}} data-test-trigger={{row}}>{{row}}</button>
+                </:trigger>
+              </Menu>
+            </div>
+          {{/each}}
+        </div>
+      </template>,
+    );
+    let trigger = root().querySelector('[data-test-trigger="third"]') as HTMLElement;
+    // `@align='end'` lines the panel's end up with the trigger's.
+    let endOffset = () =>
+      parseFloat(panels()[0].style.left) +
+      panels()[0].getBoundingClientRect().width -
+      trigger.getBoundingClientRect().right;
+    assert.true(Math.abs(endOffset()) < 1, 'the open panel ends where its trigger ends');
+    let before = trigger.getBoundingClientRect().left;
+
+    // The browser hides a moved popover with no event.
+    rows.order = ['third', 'first', 'second'];
+    await waitUntil(() => panels()[0]?.matches(':popover-open'), {
+      timeoutMessage: 'the panel stayed hidden',
+    });
+
+    assert.notStrictEqual(trigger.getBoundingClientRect().left, before, 'the move took the trigger sideways');
+    assert.true(byLabel('Duplicate').getBoundingClientRect().height > 0, 'its rows take up space');
+    assert.true(Math.abs(endOffset()) < 1, 'the panel shown again ends where its trigger now ends');
   });
 
   test('shortcuts are hidden from the name and mirrored into aria-keyshortcuts', async function (assert) {

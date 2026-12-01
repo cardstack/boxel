@@ -48,7 +48,7 @@ What this component does, and the tests assert:
 - **Arrow keys walk the rows, Home and End jump, Right opens a submenu onto its first item, Left closes it back to the parent, Enter activates.** Type-ahead comes from the shared buffer.
 - **Escape closes one level at a time**, and the last one returns focus to the region. Activating an item closes everything and returns focus the same way.
 - **A disabled row is present and skipped**, not removed.
-- **Outside pointer and a right-click elsewhere close it**; a right-click inside the region while open re-anchors rather than stacking. A list that moves it closes it too, since the browser hides a moved popover.
+- **Outside pointer, a right-click elsewhere, and the region scrolling out of view close it.** So does a list that moves it, since the browser hides a moved popover; a caller that drives `@open` and keeps it open gets the panel shown again, at the point where it opened. A right-click inside the region while open re-anchors rather than stacking.
 - **The root panel is named** by `@label`; each submenu panel is named by its parent row.
 
 The caller's part: keep the region a thing, not the page. The tab stop and the accessible name are for a reader who lands on it and presses Shift+F10, so the region should be recognisable as the object of the commands. If the region already has focusable rows, turn `@focusable` off and let the menu hang off those. And put the destructive command last, behind a separator, with `destructive: true`; the flag is what makes it visually distinct, not its position.

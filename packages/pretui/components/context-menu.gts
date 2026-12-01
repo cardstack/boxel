@@ -60,7 +60,7 @@ import { htmlSafe } from '@ember/template';
 // type-only gap: 'ember-modifier' resolves at realm runtime; glint cannot see
 // it here (accepted parse baseline, same as menu.gts / menubar.gts)
 import { modifier } from 'ember-modifier';
-import { holdsFocus } from '../internal/overlay';
+import { holdsFocus, whenOutOfView } from '../internal/overlay';
 import type { PopupPlacement } from '../internal/overlay';
 import { MenuPanel } from './menu-panel';
 import { buildMenuLevel, detectShortcutPlatform } from '../internal/menu';
@@ -352,8 +352,9 @@ export class ContextMenu extends Component<ContextMenuSignature> {
     }
   };
 
-  /** Closes when a list moves the menu and the browser hides its panel.
-   * Focus goes back where the menu found it, without scrolling to it. */
+  /** Closes when the region scrolls out of view, or when a list moves the
+   * menu and the browser hides its panel. Focus goes back where the menu
+   * found it, without scrolling to it. */
   closeAway = () => {
     if (!this.isOpen) {
       return;
@@ -775,6 +776,7 @@ export class ContextMenu extends Component<ContextMenuSignature> {
           {{listenDocument 'contextmenu' this.onDocumentContextMenu true}}
           {{listenDocument 'keydown' this.onAltDown false}}
           {{listenDocument 'keyup' this.onAltUp false}}
+          {{whenOutOfView this.regionEl this.closeAway}}
         ></span>
 
         {{#each this.levels key='depth' as |level|}}
