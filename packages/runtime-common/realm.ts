@@ -23268,6 +23268,7 @@ export class Realm {
       AUTOMATION_RUN_LIST_AUTOMATION_PARAM,
       AUTOMATION_RUN_LIST_PAGE_PARAM,
       AUTOMATION_RUN_LIST_LIMIT_PARAM,
+      AUTOMATION_RUN_LIST_RUN_PARAM,
     } = await import('./automation-run-list.ts');
     let params = new URL(request.url).searchParams;
     let answer = await answerAutomationRunList({
@@ -23279,6 +23280,7 @@ export class Realm {
       automation: params.get(AUTOMATION_RUN_LIST_AUTOMATION_PARAM),
       page: params.get(AUTOMATION_RUN_LIST_PAGE_PARAM),
       limit: params.get(AUTOMATION_RUN_LIST_LIMIT_PARAM),
+      run: params.get(AUTOMATION_RUN_LIST_RUN_PARAM),
     });
     if (answer.status !== 200) {
       return createResponse({

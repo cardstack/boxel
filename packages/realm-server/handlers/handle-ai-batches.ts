@@ -9,6 +9,7 @@ import {
   recordAIBatchFallback,
   listAIBatchesForRun,
   recordAIBatchReadByRun,
+  recordAIBatchResultsRead,
   reserveAutomationRunAICredits,
   isSessionRevoked,
   logger,
@@ -531,6 +532,12 @@ export function handleAIBatchFollowUp(args: AIBatchHandlerArgs) {
         state: read.state,
       },
     });
+    if (!late) {
+      // What the console reads a batch as completed from, recorded once the
+      // answer that carries the results is built, so a batch reads completed
+      // only when its follow-up gets the results.
+      await recordAIBatchResultsRead(dbAdapter, batch.batchId);
+    }
     sendJson(ctxt, 200, JSON.stringify(answer));
   };
 }
