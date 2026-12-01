@@ -36,10 +36,13 @@ export interface FieldDefinition {
   // plain JSON in `modules.definitions`; omitted when the field declares none.
   searchable?: Searchable;
   // Present for a derived field, one the realm server fills from a query: the
-  // `rollupVia` object it was declared with, as plain data, or why that could
+  // `deriveVia` object it was declared with, as plain data, or why that could
   // not be copied. `isComputed` is true for such a field, so whatever leaves a
   // computed out of what a card stores leaves this out too. Omitted for every
   // other field, whose entry is unchanged.
+  deriveVia?: DerivedDefinition;
+  /** @deprecated use deriveVia. A definition recorded before the option's
+   * rename carries the declaration under this name; it is read as `deriveVia`. */
   rollupVia?: DerivedDefinition;
   // Present for a computed declared with `expression()`: the program, as
   // `{ expression, compiled }`, which the server evaluates at a write. A
@@ -100,7 +103,7 @@ export interface Definition {
   operations?: { [operationName: string]: OperationDefinition };
   // The fields whose declaration of a derived field is refused before
   // lowering, by name, with why: a `computeVia` written in the shape of a
-  // `rollupVia` (`use-rollupVia`). The realm reports each as a refused
+  // `deriveVia` (`use-deriveVia`). The realm reports each as a refused
   // derived field. Omitted for every type without one.
   derivedRefused?: { [fieldName: string]: DerivedRefusal };
 }
@@ -183,7 +186,7 @@ export function getFieldDefinitions(
       searchable: field.searchable,
     };
     if (declared !== undefined) {
-      def.rollupVia = captureDerivedDeclaration(declared, refOf);
+      def.deriveVia = captureDerivedDeclaration(declared, refOf);
     } else {
       // A computed declared with `expression()` carries its program as data.
       let program = captureExpression(field.computeVia);

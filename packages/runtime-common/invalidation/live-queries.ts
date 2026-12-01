@@ -553,7 +553,7 @@ function shapeDefinition(
         module: rri(`${realmURL}${LIVE_QUERY_PATH}`),
         name: 'Page',
       },
-      rollupVia: captureDerivedDeclaration(
+      deriveVia: captureDerivedDeclaration(
         { query: kernelQuery(shape), lag: 0 },
         () => undefined,
       ),

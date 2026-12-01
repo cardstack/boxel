@@ -10,7 +10,7 @@ scope:
   - packages/realm-server/derived-fields/**
 ---
 
-# Declare a derived field as data in `rollupVia`
+# Declare a derived field as data in `deriveVia`
 
 A derived field is a card field the realm server fills from a query over
 other cards: a count of open tasks, a team's total, a league's standings. This
@@ -21,14 +21,14 @@ subsystem that fills these fields.
 
 ## 1. Decision
 
-### 1.1. The declaration is an object on the field, in `rollupVia`
+### 1.1. The declaration is an object on the field, in `deriveVia`
 
 A derived field MUST be declared by giving `contains` or `containsMany` a
-`rollupVia` that is a plain object with a `query` member:
+`deriveVia` that is a plain object with a `query` member:
 
 ```ts
 @field openCount = contains(NumberField, {
-  rollupVia: {
+  deriveVia: {
     query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
     transform: bxl`map(.points) | add`,
     lag: '5s',
@@ -38,11 +38,16 @@ A derived field MUST be declared by giving `contains` or `containsMany` a
 
 `computeVia` MUST keep the meaning it has on main: a function, or an
 expression over the card's own fields, whose value is current whenever the
-card is. A field MUST NOT have both `computeVia` and `rollupVia`; a field
+card is. A field MUST NOT have both `computeVia` and `deriveVia`; a field
 given both MUST be an error where its class is defined. A `computeVia` written
-in the shape of a `rollupVia` (an object with a `query`) MUST NOT be read as a
-derived field: it MUST be refused, as `use-rollupVia`, by the rules of §1.3,
+in the shape of a `deriveVia` (an object with a `query`) MUST NOT be read as a
+derived field: it MUST be refused, as `use-deriveVia`, by the rules of §1.3,
 and the tab MUST NOT run it.
+
+`rollupVia`, the option's earlier name, MUST be read exactly as `deriveVia`,
+and is deprecated. A field MUST NOT have both `deriveVia` and `rollupVia`; a
+field given both MUST be an error where its class is defined, as one given
+`computeVia` with either is.
 
 A `transform` MUST be written with the `bxl` template tag of
 `@cardstack/base/operations`, the tag operations use, which records it as
@@ -73,8 +78,12 @@ query reads, the server does not refresh the field.
 ### 1.2. The definition carries the declaration as data
 
 Where a type's definition is built, the declaration MUST be copied as plain
-JSON into `FieldDefinition.rollupVia`, with a class resolved to its code ref,
-and `isComputed` MUST be true for the field. A field computed by a BXL
+JSON into `FieldDefinition.deriveVia`, with a class resolved to its code ref,
+and `isComputed` MUST be true for the field, whichever of the two names it
+was declared with. A definition recorded before the rename carries the
+declaration in `FieldDefinition.rollupVia`; the server MUST read it as
+`deriveVia`. A rule's fingerprint MUST NOT depend on which name the
+declaration was recorded under, so the rename makes no stored value due. A field computed by a BXL
 expression MUST record the expression in `FieldDefinition.computeVia`, as
 `{ expression, compiled }`, so the server can compute it at a write. A field
 that is neither MUST NOT gain a member: its definition is what it was.
@@ -90,7 +99,7 @@ errors. A field refused when it is first declared is never filled. A field
 whose declaration was accepted and is then edited into one that is refused
 MUST go on being filled under the last accepted declaration, with the refusal
 reported beside it, until a declaration that is accepted replaces it. Refused
-are: a `computeVia` in the shape of a `rollupVia`; a transform that is not
+are: a `computeVia` in the shape of a `deriveVia`; a transform that is not
 written with the `bxl` tag; a field that is not a
 number, string or boolean, one compound field or a list of one; a query that
 reads a computed whose value needs card code; a queried type in another realm
@@ -100,7 +109,7 @@ sort; a field that reads its own value through other derived fields.
 
 ### 1.4. What the field's type asks of the query and the transform
 
-A `rollupVia` on a `linksTo` or `linksToMany` MUST return only cards of the
+A `deriveVia` on a `linksTo` or `linksToMany` MUST return only cards of the
 field's declared type. The lowering MUST supply the type from the field, as
 main's `normalizeQueryDefinition` does for a query-backed link (`on` on leaves
 and sorts), or MUST refuse a query that does not keep to it.
@@ -112,8 +121,8 @@ does not fit at a refresh MUST be reported as that field's error rather than
 written.
 
 main's `query` option on `linksTo` and `linksToMany` MUST be kept as a
-shorthand for, and the compatibility layer of, `rollupVia`.
-`linksToMany(Hold, { query })` MUST mean a `rollupVia` with that query, the
+shorthand for, and the compatibility layer of, `deriveVia`.
+`linksToMany(Hold, { query })` MUST mean a `deriveVia` with that query, the
 field's own card as its type (and `on` on leaves and sorts, as
 `normalizeQueryDefinition` sets it), the query's `page.size` as its limit (one
 card for a `linksTo`), no transform and lag `0`. In a realm without
@@ -121,7 +130,7 @@ card for a `linksTo`), no transform and lag `0`. In a realm without
 realms, a realm with a policy, a filter node lowering does not take), the
 field MUST keep main's behaviour, resolved when the card is visited, and a
 refusal MUST be listed as in §1.3. Anything beyond that shorthand MUST be
-written as `rollupVia`.
+written as `deriveVia`.
 
 ### 1.5. The value is kept beside the index
 
@@ -154,7 +163,7 @@ The code names the subsystem by what it does: its folders (`invalidation/`,
 routes (`_derived-field-status`, `_derived-write-result`). Nothing a card
 author or an API client reads or writes MAY name the mechanism. The public
 surface is:
-the `rollupVia` field option, `FieldDefinition.rollupVia`,
+the `deriveVia` field option, `FieldDefinition.deriveVia`,
 `FieldDefinition.computeVia` as an expression's program, the `derived`
 annotation, the `derived-field-refused` finding, the request header
 `x-boxel-fresh-read`, and `config.derivedFields` in `realm.json`.
@@ -171,7 +180,7 @@ the declaration has to be data.
 
 It goes in its own option, not in `computeVia`, so that a reader can tell at
 the declaration whether the value can lag. A `computeVia` is current whenever
-the card is: it reads only the card. A `rollupVia` reads other cards, and is
+the card is: it reads only the card. A `deriveVia` reads other cards, and is
 current only to within its lag. Folding both into `computeVia` made the two
 differ by the shape of an object, and made the definition's `computeVia`
 carry either a query or a program. Every consumer that skips a computed (the
@@ -191,10 +200,20 @@ a field derived from other cards, survives a change of mechanism.
 
 ## 3. Considered options
 
-- **A new field option beside `computeVia`, `rollupVia`.** Chosen.
-- **An object form of `computeVia`.** What this draft first chose. Rejected:
-  a field current with its card and one that can lag read the same at the
-  declaration, and `FieldDefinition.computeVia` held two kinds of thing.
+- **A new field option beside `computeVia`, `deriveVia`.** Chosen. It
+  matches "derived field", the name used everywhere else (the requirements,
+  `DerivedFieldRule`, `_derived-field-status`, the `derived` annotation), and
+  it reads as `computeVia`'s sibling: computed from the card, or derived from
+  other cards.
+- **The same option named `rollupVia`.** Built first, and kept as a
+  deprecated alias. Rejected as the name: "rollup" suggests aggregation, but
+  many transforms pick a card or a top-N page rather than total anything.
+- **An object form of `computeVia`.** What this draft chose before either
+  name. One word would cover every value the card does not store. Rejected:
+  `computeVia`'s promise, never behind its card, would hold only for the
+  function form, so a field current with its card and one that can lag read
+  the same at the declaration, and `FieldDefinition.computeVia` held two kinds
+  of thing.
 - **A class-level static** (`static <name> = { field: { query } }`).
   What this replaces. Rejected: the declaration sits away from the field it
   fills, nothing ties the two names together until the server refuses one, the
@@ -217,9 +236,12 @@ host. The earlier spellings (a class-level static, a realm config key and a
 request header that named the mechanism) were never released and are not
 read.
 The object form of `computeVia` is not an alias: a module that still uses it
-is refused, field by field, until it is rewritten with `rollupVia`.
+is refused, field by field, until it is rewritten with `deriveVia`.
+`rollupVia` is an alias: a module that uses it keeps working, and its rules
+keep their fingerprints, until it is rewritten. Renaming a `rollupVia` to
+`deriveVia` in a module is not a schema change of the module.
 
 ## 5. Remediation
 
 Known gaps are listed in
-[remediation/draft-declare-a-derived-field-as-data-in-rollupvia.md](remediation/draft-declare-a-derived-field-as-data-in-rollupvia.md).
+[remediation/draft-declare-a-derived-field-as-data-in-derivevia.md](remediation/draft-declare-a-derived-field-as-data-in-derivevia.md).

@@ -29,7 +29,7 @@ card and the host context of §1.3. It MUST NOT read a linked card, run a
 search or call the network.
 
 Data from other cards MUST reach an expression as a field of the current
-card: a derived field, declared with `rollupVia: { query, transform, lag }`
+card: a derived field, declared with `deriveVia: { query, transform, lag }`
 on the field. A rule such as "the amount is within what the budget has left"
 is then an ordinary expression over two fields.
 

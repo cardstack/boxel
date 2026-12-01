@@ -1,5 +1,5 @@
 // What a field's definition records for a derived field: a plain copy of the
-// `rollupVia` object the field was declared with, or a sentence saying why
+// `deriveVia` object the field was declared with, or a sentence saying why
 // it could not be copied. Nothing is judged here. The realm server lowers the
 // copy (rules.ts), so a change to lowering needs no rebuild of the host and
 // no re-render of the module.
@@ -63,7 +63,7 @@ export function captureDerivedDeclaration(
     typeof query !== 'object' ||
     Array.isArray(query)
   ) {
-    return { invalid: 'rollupVia needs a query object' };
+    return { invalid: 'deriveVia needs a query object' };
   }
   if (typeof query.type === 'function') {
     let ref: { module: string; name: string } | undefined;
@@ -83,11 +83,11 @@ export function captureDerivedDeclaration(
   try {
     json = JSON.stringify({ ...decl, query });
   } catch (err: any) {
-    return { invalid: `rollupVia is not plain data: ${err?.message ?? err}` };
+    return { invalid: `deriveVia is not plain data: ${err?.message ?? err}` };
   }
   if (json.length > MAX_DERIVED_DECLARATION_BYTES) {
     return {
-      invalid: `rollupVia is larger than ${MAX_DERIVED_DECLARATION_BYTES} bytes`,
+      invalid: `deriveVia is larger than ${MAX_DERIVED_DECLARATION_BYTES} bytes`,
     };
   }
   return JSON.parse(json) as DerivedDeclaration;
@@ -141,17 +141,19 @@ export function captureExpression(
 // Why a field's declaration fills nothing, in the words the realm reports a
 // refused derived field with.
 export interface DerivedRefusal {
-  code: 'use-rollupVia';
+  code: 'use-deriveVia';
   detail: string;
 }
 
 // Why a field's own declaration fills nothing, as recorded on the field where
-// its class was read (`derivedRefusal` in card-api).
+// its class was read (`derivedRefusal` in card-api). `use-rollupVia` is the
+// code's name from before the option's rename.
 export function derivedRefusal(code: string): DerivedRefusal | undefined {
   switch (code) {
+    case 'use-deriveVia':
     case 'use-rollupVia':
       return {
-        code: 'use-rollupVia',
+        code: 'use-deriveVia',
         detail:
           'the field gives its query to computeVia, which takes a function or an expression',
       };

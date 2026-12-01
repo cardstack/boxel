@@ -2,7 +2,7 @@
 // write path and the refresh read. The declaration is data on the field:
 //
 //   @field openCount = contains(NumberField, {
-//     rollupVia: {
+//     deriveVia: {
 //       query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
 //       transform: bxl`map(.points) | add`,
 //       lag: 0,
@@ -47,7 +47,7 @@ import type {
 export type RuleRefusal =
   | Refusal
   | 'bad-declaration'
-  | 'use-rollupVia'
+  | 'use-deriveVia'
   | 'transform-not-bxl-tagged';
 
 // A lowered rule as the server uses it.
@@ -107,11 +107,11 @@ export interface RuleType {
 }
 
 const MESSAGES: Record<RuleRefusal, string> = {
-  'bad-declaration': 'the rollupVia object does not declare a derived field',
+  'bad-declaration': 'the deriveVia object does not declare a derived field',
   'transform-not-bxl-tagged':
     'a transform is written with the bxl tag from @cardstack/base/operations (bxl`map(.points) | add`), not as a plain string',
-  'use-rollupVia':
-    'computeVia does not declare a derived field: a field filled from a query is declared with rollupVia',
+  'use-deriveVia':
+    'computeVia does not declare a derived field: a field filled from a query is declared with deriveVia',
   'nested-field':
     'a derived field is a top-level field, not a field inside another',
   'field-type':
@@ -395,7 +395,13 @@ export function lowerRealmRules(
     for (let [field, refusal] of Object.entries(
       definition.derivedRefused ?? {},
     )) {
-      refuse(key, field, refusal.code, refusal.detail);
+      // `use-rollupVia` is the code a definition recorded before the
+      // option's rename carries.
+      let code: RuleRefusal =
+        (refusal.code as string) === 'use-rollupVia'
+          ? 'use-deriveVia'
+          : refusal.code;
+      refuse(key, field, code, refusal.detail);
     }
     let ownerModule = ruleTypeRef(key).module;
     for (let [field, id] of Object.entries(definition.fields)) {
@@ -559,7 +565,7 @@ function withInputs(rule: LoweredRule, types: Map<string, RuleType>): string {
         name,
         id === undefined
           ? null
-          : (definition!.definition.fieldDefs[id] ?? null),
+          : fingerprintedDef(definition!.definition.fieldDefs[id]),
       ];
     });
   };
@@ -578,6 +584,21 @@ function withInputs(rule: LoweredRule, types: Map<string, RuleType>): string {
     ]),
   };
   return `${rule.fingerprint}:${digest(stableJSON(inputs))}:engine-${DERIVED_FIELDS_ENGINE}`;
+}
+
+// A field's definition as a fingerprint takes it in. A derived field's
+// declaration is taken in under `rollupVia`, the option's name before it was
+// renamed `deriveVia`: a definition recorded under either name fingerprints
+// the same, and the fingerprints kept from before the rename do not move, so
+// the rename makes no kept value due.
+function fingerprintedDef(
+  def: FieldDefinition | undefined,
+): FieldDefinition | null {
+  if (!def) {
+    return null;
+  }
+  let { deriveVia, ...rest } = def;
+  return deriveVia === undefined ? def : { ...rest, rollupVia: deriveVia };
 }
 
 // The version of how a refresh computes a value from the index. A value is

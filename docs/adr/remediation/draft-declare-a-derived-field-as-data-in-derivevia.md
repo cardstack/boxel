@@ -1,15 +1,15 @@
-# Remediation: declare a derived field as data in `rollupVia`
+# Remediation: declare a derived field as data in `deriveVia`
 
 Places where the code does not meet
-[the draft ADR](../draft-declare-a-derived-field-as-data-in-rollupvia.md)
+[the draft ADR](../draft-declare-a-derived-field-as-data-in-derivevia.md)
 yet (ADR 001 §1.6). Each entry names a file by its path from the repository
 root, in backticks, and the requirement it breaks.
 
 `packages/runtime-common/definitions.ts`:
 
 - `Definition.derivedRefused` is a member the public surface of §1.7 does
-  not list. It carries the `use-rollupVia` refusal of a `computeVia` in the
-  shape of a `rollupVia`.
+  not list. It carries the `use-deriveVia` refusal of a `computeVia` in the
+  shape of a `deriveVia`.
 
 `packages/host/app/services/store.ts`:
 
@@ -103,13 +103,13 @@ root, in backticks, and the requirement it breaks.
 
 What §1.4 asks of the field's type, none of which is built:
 
-- `packages/runtime-common/invalidation/rules.ts` and `kernel.ts`: a `rollupVia`
+- `packages/runtime-common/invalidation/rules.ts` and `kernel.ts`: a `deriveVia`
   on a `linksTo` or `linksToMany` is not taken. `card-api.gts` gives the link
-  functions no `rollupVia` option, and nothing supplies the field's type to a
+  functions no `deriveVia` option, and nothing supplies the field's type to a
   query or refuses one that leaves it.
 - `packages/runtime-common/invalidation/kernel.ts`: nothing checks that a
   transform's output fits the field's type, at lowering or at a refresh. A
   transform that gives a string to a number field writes the string.
 - The `query` option of `linksTo` and `linksToMany` is not lowered as a
-  `rollupVia`. It resolves as on main, at a visit, in every realm, and no
+  `deriveVia`. It resolves as on main, at a visit, in every realm, and no
   refusal is listed for one the rules could not take.

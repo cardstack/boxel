@@ -230,8 +230,10 @@ type CallArgument = t.CallExpression['arguments'][number];
 
 // The options that say where a computed field's value comes from: a compute
 // function, or the query a derived field is filled from. What either says is
-// not the schema; that the field has one is.
-const COMPUTE_OPTIONS = ['computeVia', 'rollupVia'];
+// not the schema; that the field has one is. `rollupVia`, the earlier name of
+// `deriveVia`, stands for the same option.
+const COMPUTE_OPTIONS = ['computeVia', 'deriveVia', 'rollupVia'];
+const CANONICAL_OPTION: Record<string, string> = { rollupVia: 'deriveVia' };
 
 // A field's compute function stands in a field function's options, or, in
 // the older form, as the argument after the field's class. Either is swapped
@@ -250,9 +252,10 @@ function withoutComputeFunction(arg: CallArgument): CallArgument {
   arg.properties = arg.properties.map((property) => {
     for (let name of COMPUTE_OPTIONS) {
       if (isNamed(property, name)) {
+        let marker = CANONICAL_OPTION[name] ?? name;
         return types.objectProperty(
-          types.identifier(name),
-          types.identifier(name),
+          types.identifier(marker),
+          types.identifier(marker),
         );
       }
     }
@@ -454,8 +457,10 @@ function namesIn(texts: string[]): string[] {
   return texts.flatMap((text) => text.match(/[A-Za-z_$][\w$]*/g) ?? []);
 }
 
-// A copy of `node` with every `computeVia` and `rollupVia` option swapped for a
-// marker, so the field still reads as computed, whatever it computes.
+// A copy of `node` with every `computeVia` and `deriveVia` option swapped for
+// a marker, so the field still reads as computed, whatever it computes. A
+// `rollupVia` gets the `deriveVia` marker, so renaming the one to the other
+// moves no schema.
 function withoutComputeFunctions<T extends t.Node>(node: T): T {
   let types = Babel.types;
   let copy = types.cloneNode(node, true, true);
@@ -463,8 +468,12 @@ function withoutComputeFunctions<T extends t.Node>(node: T): T {
     if (inner.type === 'ObjectExpression') {
       inner.properties = inner.properties.map((property) => {
         let name = COMPUTE_OPTIONS.find((option) => isNamed(property, option));
-        return name
-          ? types.objectProperty(types.identifier(name), types.identifier(name))
+        let marker = name ? (CANONICAL_OPTION[name] ?? name) : undefined;
+        return marker
+          ? types.objectProperty(
+              types.identifier(marker),
+              types.identifier(marker),
+            )
           : property;
       });
     }

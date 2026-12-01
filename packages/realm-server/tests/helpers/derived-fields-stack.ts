@@ -44,7 +44,7 @@ export function bxl(
 }
 
 // A hand-built definition with the named fields declared as derived fields,
-// each recorded the way the module route records a field's `rollupVia`
+// each recorded the way the module route records a field's `deriveVia`
 // object. A name the definition has no field for is left out, as a class has
 // no field to declare it on.
 export type DerivedDeclarations = Record<string, unknown>;
@@ -64,7 +64,7 @@ export function withDerived(
     fieldDefs[id] = {
       ...fieldDefs[id],
       isComputed: true,
-      rollupVia: captureDerivedDeclaration(declared, () => undefined),
+      deriveVia: captureDerivedDeclaration(declared, () => undefined),
     };
   }
   return { ...definition, fieldDefs };

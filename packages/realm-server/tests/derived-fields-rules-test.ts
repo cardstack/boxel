@@ -454,17 +454,17 @@ module(basename(import.meta.filename), function () {
       assert.true(withReader.refused[0].message.includes('with-reader'));
     });
 
-    test('a field that gives its query to computeVia is refused as use-rollupVia, and declares nothing', function (assert) {
+    test('a field that gives its query to computeVia is refused as use-deriveVia, and declares nothing', function (assert) {
       class Plain {}
       // The fields as card-api lists them: `derivedRefusal` is what it
-      // records for a `computeVia` in the shape of a `rollupVia`.
+      // records for a `computeVia` in the shape of a `deriveVia`.
       let api = {
         getFields: () => ({
           openCount: {
             fieldType: 'contains',
             card: Plain,
             derived: { query: { type: 'Task' } },
-            derivedRefusal: 'use-rollupVia',
+            derivedRefusal: 'use-deriveVia',
           },
           total: {
             fieldType: 'contains',
@@ -476,12 +476,12 @@ module(basename(import.meta.filename), function () {
       let recorded = getFieldDefinitions(api as any, class {} as any);
       let openCount = recorded.fieldDefs[recorded.fields.openCount];
       assert.true(openCount.isComputed, 'left out of a save as a computed is');
-      assert.false('rollupVia' in openCount, 'no declaration is recorded');
+      assert.false('deriveVia' in openCount, 'no declaration is recorded');
       assert.false('computeVia' in openCount);
       assert.deepEqual(
-        recorded.fieldDefs[recorded.fields.total].rollupVia,
+        recorded.fieldDefs[recorded.fields.total].deriveVia,
         { query: { type: 'Task' } },
-        'a rollupVia beside it is recorded',
+        'a deriveVia beside it is recorded',
       );
       assert.deepEqual(Object.keys(recorded.derivedRefused ?? {}), [
         'openCount',
@@ -506,9 +506,80 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(rules.size, 0);
       assert.deepEqual(
         refused.map((r) => [r.field, r.code]),
-        [['openCount', 'use-rollupVia']],
+        [['openCount', 'use-deriveVia']],
       );
-      assert.true(refused[0].message.includes('rollupVia'), refused[0].message);
+      assert.true(refused[0].message.includes('deriveVia'), refused[0].message);
+    });
+
+    test('a definition recorded under rollupVia, the earlier name of deriveVia, lowers to the same rule with the same fingerprint', function (assert) {
+      let declared = {
+        openCount: {
+          query: {
+            type: 'Task',
+            filter: { eq: { listId: '$this.listId' } },
+            select: ['points'],
+          },
+          transform: bxl`map(.points) | add`,
+          lag: '5s',
+        },
+      };
+      let current = lowerList(declared);
+      // What a definition recorded before the rename holds: the same
+      // declaration under `rollupVia`.
+      let [key, type] = definition(
+        'TodoList',
+        { listId: string(), openCount: number() },
+        declared,
+      );
+      let fieldDefs = Object.fromEntries(
+        Object.entries(type.definition.fieldDefs).map(([id, def]) => {
+          let { deriveVia, ...rest } = def;
+          return [id, deriveVia ? { ...rest, rollupVia: deriveVia } : def];
+        }),
+      );
+      assert.false(JSON.stringify(fieldDefs).includes('deriveVia'));
+      let recorded = lowerRealmRules(
+        new Map([
+          task(),
+          [key, { ...type, definition: { ...type.definition, fieldDefs } }],
+        ]),
+      );
+      assert.deepEqual(recorded.refused, []);
+      let rule = recorded.rules.get(`${listKey}.openCount`)!;
+      let same = current.rules.get(`${listKey}.openCount`)!;
+      assert.ok(rule, 'the rule is lowered');
+      assert.strictEqual(
+        rule.fingerprint,
+        same.fingerprint,
+        'nothing stored is re-marked by the rename',
+      );
+      assert.deepEqual(rule.lag, same.lag);
+      assert.strictEqual(rule.queriedType, same.queriedType);
+    });
+
+    test('a refusal recorded as use-rollupVia, before the rename, is reported as use-deriveVia', function (assert) {
+      let [key, type] = definition('Old', { listId: string() });
+      let { refused } = lowerRealmRules(
+        new Map([
+          task(),
+          [
+            key,
+            {
+              ...type,
+              definition: {
+                ...type.definition,
+                derivedRefused: {
+                  openCount: { code: 'use-rollupVia', detail: 'x' },
+                } as any,
+              },
+            },
+          ],
+        ]),
+      );
+      assert.deepEqual(
+        refused.map((r) => [r.field, r.code]),
+        [['openCount', 'use-deriveVia']],
+      );
     });
 
     test('a transform written as a plain string is refused as transform-not-bxl-tagged, and a tagged one is read as its source', function (assert) {

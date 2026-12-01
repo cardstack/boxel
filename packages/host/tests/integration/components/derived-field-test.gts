@@ -92,6 +92,27 @@ module('Integration | derived fields', function (hooks) {
         },
       });
       @field openCount = contains(NumberField, {
+        deriveVia: {
+          query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
+          lag: '5s',
+        },
+      });
+      @field later = contains(NumberField, {
+        deriveVia: {
+          query: { type: () => Task, select: ['points'] },
+          transform: bxl`map(.points) | add`,
+          lag: 'on-read',
+        },
+      });
+      @field labels = containsMany(StringField, {
+        deriveVia: { query: { type: 'Task' } },
+      });
+    }
+    // The same declarations under `rollupVia`, the earlier name of
+    // `deriveVia`.
+    class Renamed extends CardDef {
+      @field listId = contains(StringField);
+      @field openCount = contains(NumberField, {
         rollupVia: {
           query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
           lag: '5s',
@@ -104,11 +125,8 @@ module('Integration | derived fields', function (hooks) {
           lag: 'on-read',
         },
       });
-      @field labels = containsMany(StringField, {
-        rollupVia: { query: { type: 'Task' } },
-      });
     }
-    // A field that gives its query to `computeVia`, the spelling `rollupVia`
+    // A field that gives its query to `computeVia`, the spelling `deriveVia`
     // replaced.
     class Misdeclared extends CardDef {
       @field listId = contains(StringField);
@@ -119,10 +137,10 @@ module('Integration | derived fields', function (hooks) {
     // Derived fields beside a computed and a plain field.
     class Older extends CardDef {
       @field count = contains(NumberField, {
-        rollupVia: { query: { type: 'Task' } },
+        deriveVia: { query: { type: 'Task' } },
       });
       @field own = contains(NumberField, {
-        rollupVia: { query: { type: 'Task' }, lag: 0 },
+        deriveVia: { query: { type: 'Task' }, lag: 0 },
       });
       @field shout = contains(StringField, {
         computeVia: function (this: Older) {
@@ -135,10 +153,17 @@ module('Integration | derived fields', function (hooks) {
       skipBootIndex: true,
       mockMatrixUtils,
       contents: {
-        'test-cards.gts': { Task, Plain, TodoList, Older, Misdeclared },
+        'test-cards.gts': {
+          Task,
+          Plain,
+          TodoList,
+          Older,
+          Misdeclared,
+          Renamed,
+        },
       },
     });
-    return { Task, Plain, TodoList, Older, Misdeclared };
+    return { Task, Plain, TodoList, Older, Misdeclared, Renamed };
   }
 
   test('a card with no derived field has the definition it had before', async function (assert) {
@@ -177,15 +202,15 @@ module('Integration | derived fields', function (hooks) {
     let { TodoList } = await cards();
     let defs = fieldDefs(TodoList as unknown as typeof CardDef);
     assert.true(defs.openCount.isComputed, 'skipped wherever a computed is');
-    let task = defs.openCount.rollupVia.query.type;
+    let task = defs.openCount.deriveVia.query.type;
     assert.strictEqual(task.name, 'Task', 'the class is named by its ref');
     assert.true(task.module.includes('test-cards'), task.module);
-    assert.deepEqual(defs.openCount.rollupVia, {
+    assert.deepEqual(defs.openCount.deriveVia, {
       query: { type: task, filter: { eq: { listId: '$this.listId' } } },
       lag: '5s',
     });
     assert.deepEqual(
-      defs.later.rollupVia,
+      defs.later.deriveVia,
       {
         query: { type: task, select: ['points'] },
         transform: { $bxl: 'map(.points) | add' },
@@ -193,7 +218,7 @@ module('Integration | derived fields', function (hooks) {
       },
       'a function answering the class is called',
     );
-    assert.deepEqual(defs.labels.rollupVia, { query: { type: 'Task' } });
+    assert.deepEqual(defs.labels.deriveVia, { query: { type: 'Task' } });
     assert.strictEqual(defs.labels.type, 'containsMany');
     assert.false(
       'computeVia' in defs.openCount,
@@ -205,12 +230,12 @@ module('Integration | derived fields', function (hooks) {
     assert.false(defs.listId.isComputed);
   });
 
-  test('each field’s rollupVia is its declaration, and a computed or plain field declares nothing', async function (assert) {
+  test('each field’s deriveVia is its declaration, and a computed or plain field declares nothing', async function (assert) {
     let { Older } = await cards();
     let defs = fieldDefs(Older as unknown as typeof CardDef);
-    assert.deepEqual(defs.count.rollupVia, { query: { type: 'Task' } });
+    assert.deepEqual(defs.count.deriveVia, { query: { type: 'Task' } });
     assert.true(defs.count.isComputed);
-    assert.deepEqual(defs.own.rollupVia, {
+    assert.deepEqual(defs.own.deriveVia, {
       query: { type: 'Task' },
       lag: 0,
     });
@@ -219,7 +244,7 @@ module('Integration | derived fields', function (hooks) {
     assert.false(defs.plain.isComputed);
   });
 
-  test('a field that gives its query to computeVia is refused as use-rollupVia, and is held as a derived field', async function (assert) {
+  test('a field that gives its query to computeVia is refused as use-deriveVia, and is held as a derived field', async function (assert) {
     let { Misdeclared } = await cards();
     let recorded = getFieldDefinitions(
       CardAPI,
@@ -229,10 +254,10 @@ module('Integration | derived fields', function (hooks) {
     assert.deepEqual(Object.keys(recorded.derivedRefused!), ['openCount']);
     assert.strictEqual(
       recorded.derivedRefused!.openCount.code,
-      'use-rollupVia',
+      'use-deriveVia',
     );
     assert.true(defs.openCount.isComputed, 'left out of a save');
-    assert.false('rollupVia' in defs.openCount, 'no declaration is recorded');
+    assert.false('deriveVia' in defs.openCount, 'no declaration is recorded');
     assert.false('computeVia' in defs.openCount);
 
     let resource = {
@@ -256,18 +281,40 @@ module('Integration | derived fields', function (hooks) {
     assert.false('openCount' in serializeCard(card, {}).data.attributes!);
   });
 
-  test('a field with both computeVia and rollupVia is an error where its class is defined', async function (assert) {
+  test('a field with both computeVia and deriveVia is an error where its class is defined', async function (assert) {
     assert.throws(() => {
       class Both extends CardDef {
         @field openCount = contains(NumberField, {
           computeVia: function () {
             return 1;
           },
+          deriveVia: { query: { type: 'Task' } },
+        });
+      }
+      return Both;
+    }, /"openCount" has both computeVia and deriveVia/);
+  });
+
+  test('a field declared with rollupVia records the same declaration as deriveVia, under deriveVia', async function (assert) {
+    let { TodoList, Renamed } = await cards();
+    let defs = fieldDefs(TodoList as unknown as typeof CardDef);
+    let renamed = fieldDefs(Renamed as unknown as typeof CardDef);
+    assert.true(renamed.openCount.isComputed);
+    assert.deepEqual(renamed.openCount.deriveVia, defs.openCount.deriveVia);
+    assert.deepEqual(renamed.later.deriveVia, defs.later.deriveVia);
+    assert.false('rollupVia' in renamed.openCount, 'recorded as deriveVia');
+  });
+
+  test('a field with both deriveVia and rollupVia is an error where its class is defined', async function (assert) {
+    assert.throws(() => {
+      class Both extends CardDef {
+        @field openCount = contains(NumberField, {
+          deriveVia: { query: { type: 'Task' } },
           rollupVia: { query: { type: 'Task' } },
         });
       }
       return Both;
-    }, /"openCount" has both computeVia and rollupVia/);
+    }, /"openCount" has both deriveVia and rollupVia/);
   });
 
   test('a computed made by expression() records its program, and the recorded program gives what the card computes', async function (assert) {

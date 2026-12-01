@@ -53,11 +53,13 @@ export interface PlannedExpression {
   kind: Plain;
 }
 
-// The declaration of a derived field, or undefined for any other field.
+// The declaration of a derived field, or undefined for any other field. A
+// definition recorded before `rollupVia` was renamed `deriveVia` carries it
+// under the old name.
 export function derivedDeclarationOf(
   field: FieldDefinition | undefined,
 ): DerivedDeclaration | { invalid: string } | undefined {
-  return field?.rollupVia;
+  return field?.deriveVia ?? field?.rollupVia;
 }
 
 function plainContains(field: FieldDefinition): Plain | undefined {

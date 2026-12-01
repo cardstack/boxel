@@ -106,7 +106,7 @@ function world(realmURL: string): World {
   let derived = (make: typeof number, declared: unknown) =>
     make({
       isComputed: true,
-      rollupVia: captureDerivedDeclaration(declared, () => undefined),
+      deriveVia: captureDerivedDeclaration(declared, () => undefined),
     });
   let ofList = (select: string[], transform: string) => ({
     query: { type: 'Item', filter: { eq: { list: '$this.key' } }, select },
@@ -168,7 +168,7 @@ function world(realmURL: string): World {
           fieldOrCard: { module: rri(cards), name: 'Compound' },
         } as any),
         isComputed: true,
-        rollupVia: captureDerivedDeclaration(
+        deriveVia: captureDerivedDeclaration(
           ofList(['total'], '{ count: length, best: (map(.total) | max) }'),
           () => undefined,
         ),
@@ -390,7 +390,7 @@ module(basename(import.meta.filename), function () {
           // expression on the item that the list's sum then reads.
           fb: number({
             isComputed: true,
-            rollupVia: captureDerivedDeclaration(
+            deriveVia: captureDerivedDeclaration(
               {
                 query: {
                   type: 'List',
@@ -413,7 +413,7 @@ module(basename(import.meta.filename), function () {
           ...list.fieldDefs,
           [sumId]: number({
             isComputed: true,
-            rollupVia: captureDerivedDeclaration(
+            deriveVia: captureDerivedDeclaration(
               {
                 query: {
                   type: 'Item',

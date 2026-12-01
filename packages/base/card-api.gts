@@ -511,10 +511,10 @@ export type ByteStream = ReadableStream<Uint8Array> | Uint8Array;
 export type Searchable = true | string | string[];
 
 // A field the realm server fills from a query over other cards, declared as
-// data with `rollupVia`:
+// data with `deriveVia`:
 //
 //   @field openCount = contains(NumberField, {
-//     rollupVia: {
+//     deriveVia: {
 //       query: { type: Task, filter: { eq: { listId: '$this.listId' } } },
 //       transform: bxl`map(.points) | add`,
 //       lag: '5s',
@@ -547,9 +547,9 @@ export interface DerivedFieldDeclaration {
   [key: string]: unknown;
 }
 
-// True for an object of the shape `rollupVia` takes: a plain object with a
+// True for an object of the shape `deriveVia` takes: a plain object with a
 // `query` object. A `computeVia` written in this shape is the spelling
-// `rollupVia` replaced, and is refused (see `DerivedRefusalCode`).
+// `deriveVia` replaced, and is refused (see `DerivedRefusalCode`).
 export function isDerivedFieldDeclaration(
   declared: unknown,
 ): declared is DerivedFieldDeclaration {
@@ -565,10 +565,10 @@ export function isDerivedFieldDeclaration(
 }
 
 // Why a field declared as derived fills nothing, recorded on the field for
-// its definition to report. `use-rollupVia`: the field gave its query to
+// its definition to report. `use-deriveVia`: the field gave its query to
 // `computeVia`, which takes a function or an expression; the query form is
-// declared with `rollupVia`.
-export type DerivedRefusalCode = 'use-rollupVia';
+// declared with `deriveVia`.
+export type DerivedRefusalCode = 'use-deriveVia';
 
 interface Options {
   computeVia?: () => unknown;
@@ -579,17 +579,20 @@ interface Options {
   configuration?: ConfigurationInput<any>;
 }
 
-// What `contains` and `containsMany` take: `rollupVia` declares a derived
-// field. A field has `computeVia` or `rollupVia`, never both.
+// What `contains` and `containsMany` take: `deriveVia` declares a derived
+// field. A field has `computeVia` or `deriveVia`, never both.
 interface ContainsOptions extends Options {
+  deriveVia?: DerivedFieldDeclaration;
+  /** @deprecated use deriveVia */
   rollupVia?: DerivedFieldDeclaration;
 }
 
-// Reads the `computeVia` and `rollupVia` options of a field into the function
+// Reads the `computeVia` and `deriveVia` options of a field into the function
 // a computed runs, the declaration of a derived field, and why a declaration
-// is refused. A field given both is an error, thrown where the class is
-// defined. A `computeVia` in the shape of a `rollupVia` (the spelling this
-// replaced) is not run and not filled: the field is held as a derived field
+// is refused. `rollupVia`, the option's earlier name, is read as `deriveVia`.
+// A field given two of them is an error, thrown where the class is defined. A
+// `computeVia` in the shape of a `deriveVia` (the spelling that came before
+// both names) is not run and not filled: the field is held as a derived field
 // would be, so the tab neither runs nor saves it, and its definition reports
 // it refused.
 function readComputeOptions(
@@ -601,20 +604,28 @@ function readComputeOptions(
   derivedRefusal?: DerivedRefusalCode;
 } {
   let computeVia = options?.computeVia as unknown;
+  let deriveVia = options?.deriveVia;
   let rollupVia = options?.rollupVia;
-  if (computeVia !== undefined && rollupVia !== undefined) {
+  if (deriveVia !== undefined && rollupVia !== undefined) {
     throw new Error(
-      `the field "${fieldName}" has both computeVia and rollupVia: computeVia computes a value from the card itself and rollupVia fills it from a query, so a field has one or the other`,
+      `the field "${fieldName}" has both deriveVia and rollupVia: rollupVia is the earlier name of deriveVia, so a field has one or the other`,
     );
   }
-  if (rollupVia !== undefined) {
-    return { computeVia: undefined, derived: rollupVia };
+  let derivedOption = rollupVia !== undefined ? 'rollupVia' : 'deriveVia';
+  let derived = deriveVia ?? rollupVia;
+  if (computeVia !== undefined && derived !== undefined) {
+    throw new Error(
+      `the field "${fieldName}" has both computeVia and ${derivedOption}: computeVia computes a value from the card itself and ${derivedOption} fills it from a query, so a field has one or the other`,
+    );
+  }
+  if (derived !== undefined) {
+    return { computeVia: undefined, derived };
   }
   if (isDerivedFieldDeclaration(computeVia)) {
     return {
       computeVia: undefined,
       derived: computeVia,
-      derivedRefusal: 'use-rollupVia',
+      derivedRefusal: 'use-deriveVia',
     };
   }
   return {
@@ -1040,7 +1051,7 @@ export interface Field<
   name: string;
   fieldType: FieldType;
   computeVia: undefined | (() => unknown);
-  // Set when the field is a derived one, declared with `rollupVia`: the realm
+  // Set when the field is a derived one, declared with `deriveVia`: the realm
   // server fills it from this declaration. `computeVia` is then undefined and
   // the field reads its value from the card's data, as a stored field does.
   derived?: DerivedFieldDeclaration;
