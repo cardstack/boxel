@@ -2529,6 +2529,47 @@ module('Acceptance | host mode tests', function (hooks) {
         .dom(`[data-test-host-mode-card="${testHostModeRealmURL}Pet/mango"]`)
         .exists();
     });
+
+    test("the head lookup searches the site's realm while the card's realm is not known", async function (assert) {
+      let cardUrl = `${testHostModeRealmURL}Pet/mango`;
+      let realm = getService('realm');
+      let realmOf = realm.realmOf.bind(realm);
+      realm.realmOf = (input) =>
+        input instanceof URL && input.href === cardUrl
+          ? undefined
+          : realmOf(input);
+
+      // The head lookup goes through the global fetch, not the virtual
+      // network.
+      let headQueryRealms: unknown;
+      let realFetch = globalThis.fetch;
+      globalThis.fetch = async (input: any, init?: any) => {
+        let url = typeof input === 'string' ? input : (input?.url ?? '');
+        if (url.includes('_federated-search') && init?.body) {
+          let body = JSON.parse(init.body);
+          if (body?.filter?.eq?.htmlQuery) {
+            headQueryRealms = body.realms;
+            return new Response('{"data":[]}', {
+              status: 200,
+              headers: { 'content-type': 'application/vnd.card+json' },
+            });
+          }
+        }
+        return realFetch(input, init);
+      };
+
+      try {
+        await visit('/test/Pet/mango.json');
+
+        assert.deepEqual(
+          headQueryRealms,
+          [testHostModeRealmURL],
+          "searches the site's realm, not the card's folder",
+        );
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    });
   });
 
   module('with a custom subdomain', function (hooks) {
