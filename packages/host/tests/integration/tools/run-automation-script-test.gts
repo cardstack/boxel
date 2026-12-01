@@ -589,7 +589,7 @@ module('Integration | tools | run-automation-script', function (hooks) {
       let { done } = run(
         `
           const other = ${JSON.stringify(otherRealmURL)};
-          const written = await realm.fs.writeText(other + 'notes/new.md', '# New\n');
+          const written = await realm.fs.writeText(other + 'notes/new.md', '# New\\n');
           const updated = await realm.cards.update(other + 'Pet/kiwi', { name: 'Kiwi II' });
           return {
             written: written.path,

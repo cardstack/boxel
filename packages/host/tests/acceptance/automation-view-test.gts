@@ -438,7 +438,7 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-read-realms]')
       .includesText(
-        'Boxel saves each workspace’s files together once the script finishes, in the order of the list, then the automation’s own workspace.',
+        'Boxel saves each workspace’s files together once the script finishes: each workspace marked “reads and writes”, in the order of the list, then the automation’s own workspace.',
       );
     assert
       .dom('[data-test-automation-read-realm-access="read"]')
@@ -3409,6 +3409,18 @@ module('Acceptance | automation view', function (hooks) {
           report({
             state: 'error',
             milestones: partial,
+            // The other workspace's commit landed; the automation's own
+            // workspace's didn't.
+            timings: {
+              createdAt: '2030-01-01T08:30:00.000Z',
+              startedAt: '2030-01-01T08:30:05.000Z',
+              commitStartedAt: '2030-01-01T08:30:58.000Z',
+              committedAt: null,
+              finishedAt: '2030-01-01T08:31:00.000Z',
+              queuedMs: 5000,
+              runMs: 55000,
+              commitMs: null,
+            },
             writes: {
               count: 1,
               committedRealms: [{ realm: roster, paths: ['Student/ada.json'] }],
