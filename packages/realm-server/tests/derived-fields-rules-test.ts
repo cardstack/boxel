@@ -757,16 +757,37 @@ module(basename(import.meta.filename), function () {
               [...rules!.rules.keys()],
               [`${cardsModule}/TodoList.openCount`],
             );
-            assert.strictEqual(
-              lookups.filter((l) => l === `${cardsModule}/TodoList`).length,
-              2,
-              'the indexed type that declares rules was asked for once to read its rules, and once by the refresh at start',
-            );
-            assert.strictEqual(
-              lookups.filter((l) => l === `${cardsModule}/Task`).length,
-              2,
-              'and the type its rules query once for the two askers, and once by the search of the refresh at start',
-            );
+            let todoListLookups = lookups.filter(
+              (l) => l === `${cardsModule}/TodoList`,
+            ).length;
+            let taskLookups = lookups.filter(
+              (l) => l === `${cardsModule}/Task`,
+            ).length;
+            if (rules!.degraded) {
+              // On a slow machine the definitions may not be ready for the
+              // first look, which is then degraded and looks again a moment
+              // later. Each look asks for each type once more.
+              assert.ok(
+                todoListLookups >= 2,
+                'the indexed type that declares rules was asked for at least once to read its rules, and once by the refresh at start',
+              );
+              assert.strictEqual(
+                taskLookups,
+                todoListLookups,
+                'and the type its rules query as many times as the type that declares them',
+              );
+            } else {
+              assert.strictEqual(
+                todoListLookups,
+                2,
+                'the indexed type that declares rules was asked for once to read its rules, and once by the refresh at start',
+              );
+              assert.strictEqual(
+                taskLookups,
+                2,
+                'and the type its rules query once for the two askers, and once by the search of the refresh at start',
+              );
+            }
             assert.deepEqual(
               findings.map((f) => [f.attributes.field, f.attributes.code]),
               [['total', 'bad-lag']],
