@@ -248,22 +248,30 @@ export default class Dashboard extends Component<Signature> {
     return await this.restoreTask.perform(url);
   }
 
+  // Numbers restores as they start. Only the latest moves focus, so of two
+  // quick restores the one started last wins.
+  private restoreCount = 0;
+
   private restoreTask = task(
     async (url: string): Promise<string | undefined> => {
+      let restore = ++this.restoreCount;
       try {
         await this.realmServer.unarchiveRealm(url);
       } catch (error: any) {
         return error.message;
       }
-      await this.focusRestoredWorkspace(url);
+      await this.focusRestoredWorkspace(
+        url,
+        () => restore === this.restoreCount,
+      );
       return undefined;
     },
   );
 
   // Focus fell to the page when the restored workspace's row left. Unless the
-  // user has put it somewhere since, it goes to the restored workspace once
-  // that has loaded.
-  private async focusRestoredWorkspace(url: string) {
+  // user has put it somewhere since, or a later restore has started, it goes
+  // to the restored workspace once that has loaded.
+  private async focusRestoredWorkspace(url: string, isLatest: () => boolean) {
     let realmIdentifier = ri(url);
     try {
       // Loads the realm as its workspace does: the recent tiles' order reads
@@ -274,6 +282,9 @@ export default class Dashboard extends Component<Signature> {
       // The workspace reports its own load failure.
     }
     await renderSettled();
+    if (!isLatest()) {
+      return;
+    }
     let active = document.activeElement;
     // Focus the user has put somewhere stays. The cursor's container holds
     // focus while its item is out of view.
