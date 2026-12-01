@@ -2612,6 +2612,53 @@ module('Acceptance | automation view', function (hooks) {
           assert.strictEqual(fragment.get('realm'), testRealmURL);
         });
 
+        test('a notice about a run the service refused a shared key for opens the secure window’s swap page on that share', async function (assert) {
+          let windowOpen = stubWindowOpen(windowMock);
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              notice: notice({
+                reason: 'credential-rejected',
+                audience: 'direct-writers',
+                run: {
+                  runId: 'refused',
+                  reason: 'credential-rejected',
+                  message: 'The declared operation "fetch" was refused',
+                  finishedAt: '2030-01-01T08:31:00.000Z',
+                },
+                operation: {
+                  name: 'fetch',
+                  module: `${testRealmURL}weather`,
+                  typeName: 'Weather',
+                },
+                credential: { kind: 'fix-share', shareId: 'share-1' },
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice-action="swap-key"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice-action="swap-key"]')
+            .hasText('Replace the key');
+          await click('[data-test-automation-notice-action="swap-key"]');
+          assert.strictEqual(
+            windowOpen.calls.length,
+            1,
+            'the secure window opens',
+          );
+          let opened = new URL(windowOpen.calls[0].url);
+          assert.true(
+            opened.pathname.endsWith('/swap-key'),
+            'on the swap page',
+          );
+          let fragment = new URLSearchParams(opened.hash.slice(1));
+          assert.strictEqual(fragment.get('share'), 'share-1', 'for the share');
+          assert.strictEqual(fragment.get('realm'), testRealmURL);
+        });
+
         test('a suspended share notice that names no share offers no fix', async function (assert) {
           answer = {
             status: 200,
