@@ -2568,6 +2568,7 @@ module('Acceptance | host mode tests', function (hooks) {
         );
       } finally {
         globalThis.fetch = realFetch;
+        realm.realmOf = realmOf;
       }
     });
   });

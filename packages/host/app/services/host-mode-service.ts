@@ -794,11 +794,15 @@ export default class HostModeService extends Service {
     let card = new URL(cardURL);
     // While the card's realm is not known yet, a card inside the site is in
     // the site's realm. The card's folder is the last guess: it is the realm
-    // only for a card at the realm's root.
-    let siteRealm = this.hostDynamicRoutes?.realmURL;
+    // only for a card at the realm's root, so a site whose realm is not known
+    // either (no dynamic routes, and the page's card not resolved yet) still
+    // searches a subfolder card's folder.
+    let siteRealm = this.siteURL;
     let realmRoot =
       this.realm.realmOf(card) ??
-      (siteRealm && cardURL.startsWith(siteRealm) ? siteRealm : undefined) ??
+      (siteRealm && this.sitePath(card) !== undefined
+        ? siteRealm
+        : undefined) ??
       new URL(
         card.pathname.replace(/[^/]+$/, ''),
         `${card.protocol}//${card.host}`,
