@@ -95,6 +95,9 @@ const CANONICAL_TAG =
 
 const ENTITY_TAG = /(W\/)?"([^"]*)"/g;
 const CONDITIONAL_HEADERS = ['if-match', 'if-none-match', 'if-range'];
+// An `If-Range` can name a date in place of an entity tag.
+const HTTP_DATE =
+  /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -102,8 +105,9 @@ function escapeRegExp(text: string): string {
 
 // What may follow a URL that names a realm or host root without its trailing
 // slash: the end of the text, a query, a fragment, or the end of a quoted or
-// delimited value. Anything else, such as `realm-two/`, is another URL.
-const AFTER_BARE_ROOT = `(?=$|[?#"'\\s<>),])`;
+// delimited value, including a template literal or statement in a module.
+// Anything else, such as `realm-two/`, is another URL.
+const AFTER_BARE_ROOT = `(?=$|[?#"'\\s<>),;\`])`;
 
 // Replaces each key of `pairs` with its value in one pass, longest key first,
 // so that no replacement is translated again. Each key is a URL that ends with
@@ -311,13 +315,21 @@ export class HostURLTranslator {
   // another translation keeps a mark that matches no realm ETag.
   inboundConditional(value: string): string {
     if (!value.includes('"')) {
-      let tag = value.trim();
-      if (!tag || tag === '*') {
+      if (HTTP_DATE.test(value.trim())) {
         return value;
       }
-      return tag.endsWith(this.#validatorSuffix)
-        ? tag.slice(0, -this.#validatorSuffix.length)
-        : `${tag}.stale`;
+      return value
+        .split(',')
+        .map((token) => {
+          let tag = token.trim();
+          if (!tag || tag === '*') {
+            return tag;
+          }
+          return tag.endsWith(this.#validatorSuffix)
+            ? tag.slice(0, -this.#validatorSuffix.length)
+            : `${tag}.stale`;
+        })
+        .join(', ');
     }
     return value.replace(
       ENTITY_TAG,
@@ -596,7 +608,13 @@ async function backMapAtRealmURL(
   ctxt: Koa.Context,
   resolver: HostURLResolver,
 ): Promise<void> {
-  if (ctxt.body == null || !hasTranslatableBody(ctxt)) {
+  // Only stored HTML is rendered against another URL, so a module has
+  // nothing to map back.
+  if (
+    ctxt.body == null ||
+    !hasTranslatableBody(ctxt) ||
+    isModuleType(ctxt.response.type)
+  ) {
     return;
   }
   let renderedAgainstURLs = await resolver.renderedAgainstURLs();

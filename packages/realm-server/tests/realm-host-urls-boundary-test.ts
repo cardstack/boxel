@@ -165,6 +165,13 @@ module(basename(import.meta.filename), function () {
         'a URL the realm URL without its slash only begins is left as it is',
       );
       assert.strictEqual(
+        translator.outbound(
+          'let a = `https://realms.example.test/owner/store`; let b = https://realms.example.test/owner/store;',
+        ),
+        'let a = `https://site.example.test/shop`; let b = https://site.example.test/shop;',
+        'the realm root in a template literal or before a semicolon of a module',
+      );
+      assert.strictEqual(
         translator.inbound('{"href":"https://site.example.test/shop"}'),
         '{"href":"https://realms.example.test/owner/store"}',
       );
@@ -217,6 +224,17 @@ module(basename(import.meta.filename), function () {
         translator.inboundConditional(realmETag),
         `${realmETag}.stale`,
         "the realm's own ETag matches none",
+      );
+      assert.strictEqual(
+        translator.inboundConditional(`${etag}, ${realmETag}`),
+        `${realmETag}, ${realmETag}.stale`,
+        'each tag of a list is read back on its own',
+      );
+      let date = 'Wed, 21 Oct 2026 07:28:00 GMT';
+      assert.strictEqual(
+        translator.inboundConditional(date),
+        date,
+        'an If-Range date is left as it is',
       );
     });
 
@@ -646,6 +664,19 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(redirect?.path, `${SPACE_PREFIX}tos`);
       assert.strictEqual(redirect?.redirectTo, `${SPACE_PREFIX}terms`);
+
+      // The browser's link code reads the routes and their realm from here,
+      // so they must name the host URL too.
+      let dynamicRoutes = hostConfig(response.text).hostDynamicRoutes;
+      assert.strictEqual(dynamicRoutes?.realmURL, SPACE_HOST_URL);
+      assert.ok(
+        JSON.stringify(dynamicRoutes.routes).includes(SPACE_HOST_URL),
+        'the routes name the host URL',
+      );
+      assert.notOk(
+        JSON.stringify(dynamicRoutes.routes).includes(realmURL.href),
+        "the routes don't name the realm URL",
+      );
     });
 
     test('a redirect names the host URL in its Location', async function (assert) {
