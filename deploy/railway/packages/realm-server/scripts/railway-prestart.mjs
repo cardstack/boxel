@@ -40,6 +40,14 @@ const QV2_BOT = 'realm_server';
 // match start-railway-staging-body.sh.
 const REALM_STEMS = ['base', 'catalog', 'skills', 'pretui', 'openrouter'];
 
+// Service variables set before the rename carry the LATTICE_* names; read
+// them under the new names so a deploy needs no settings change.
+for (let name of ['REALM_SERVER_ORIGIN', 'HOST_ORIGIN', 'SITES_DOMAIN']) {
+  if (!process.env[`DERIVED_${name}`] && process.env[`LATTICE_${name}`]) {
+    process.env[`DERIVED_${name}`] = process.env[`LATTICE_${name}`];
+  }
+}
+
 function checkSettings() {
   for (let name of [
     'MATRIX_URL',
@@ -205,9 +213,42 @@ async function grantSharedRealms() {
   );
 }
 
+// A database made before the rename has the live-query tables under their
+// old names: their migrations were edited in place, so they count as run and
+// won't create the new ones. Rename the tables and their indexes once.
+// Idempotent, and a no-op on a fresh database.
+const RENAMES = [
+  ['TABLE', 'lattice_live_queries', 'live_queries'],
+  ['TABLE', 'lattice_live_query_holders', 'live_query_holders'],
+  ['INDEX', 'lattice_live_queries_realm_hash', 'live_queries_realm_hash'],
+  ['INDEX', 'lattice_live_query_holders_expires', 'live_query_holders_expires'],
+  // A primary key's index carries the key's name, so this renames both.
+  ['INDEX', 'lattice_live_queries_pkey', 'live_queries_pkey'],
+  ['INDEX', 'lattice_live_query_holders_pkey', 'live_query_holders_pkey'],
+];
+async function renameLiveQueryTables() {
+  const client = new pg.Client();
+  await client.connect();
+  try {
+    for (const [kind, from, to] of RENAMES) {
+      const { rows } = await client.query(
+        'SELECT to_regclass($1) AS old, to_regclass($2) AS new',
+        [from, to],
+      );
+      if (rows[0].old && !rows[0].new) {
+        await client.query(`ALTER ${kind} ${from} RENAME TO ${to}`);
+        console.log(`[railway-prestart] renamed ${from} to ${to}`);
+      }
+    }
+  } finally {
+    await client.end();
+  }
+}
+
 if (role === 'realm') {
   let users = checkSettings();
   await bootstrapMatrix(users);
+  await renameLiveQueryTables();
   execFileSync(process.execPath, ['scripts/run-migrations.ts'], {
     stdio: 'inherit',
   });

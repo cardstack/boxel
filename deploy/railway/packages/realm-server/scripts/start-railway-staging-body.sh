@@ -23,6 +23,12 @@ pnpm setup:openrouter-in-deployment || exit 1
 : "${MATRIX_SERVER_NAME:?set MATRIX_SERVER_NAME (the shared Synapse)}"
 # The realm server people open, the static host build it serves the app
 # from, and the stack's own secure origin (a proxy to this realm server).
+# The LATTICE_* names are what these variables were called before the
+# rename; a deploy whose service variables still carry them keeps working.
+: "${DERIVED_REALM_SERVER_ORIGIN:=${LATTICE_REALM_SERVER_ORIGIN:-}}"
+: "${DERIVED_HOST_ORIGIN:=${LATTICE_HOST_ORIGIN:-}}"
+: "${DERIVED_SITES_DOMAIN:=${LATTICE_SITES_DOMAIN:-}}"
+export DERIVED_REALM_SERVER_ORIGIN DERIVED_HOST_ORIGIN DERIVED_SITES_DOMAIN
 : "${DERIVED_REALM_SERVER_ORIGIN:?set DERIVED_REALM_SERVER_ORIGIN}"
 : "${DERIVED_HOST_ORIGIN:?set DERIVED_HOST_ORIGIN}"
 : "${SECURE_ORIGIN_URL:?set SECURE_ORIGIN_URL}"

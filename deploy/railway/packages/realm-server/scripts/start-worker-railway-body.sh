@@ -13,6 +13,9 @@ export PATH
 # the Query V2 stack's names refused) by railway-prestart.mjs before this runs.
 : "${MATRIX_URL:?set MATRIX_URL (the shared Synapse)}"
 : "${MATRIX_SERVER_NAME:?set MATRIX_SERVER_NAME (the shared Synapse)}"
+# LATTICE_REALM_SERVER_ORIGIN is the name before the rename; still read.
+: "${DERIVED_REALM_SERVER_ORIGIN:=${LATTICE_REALM_SERVER_ORIGIN:-}}"
+export DERIVED_REALM_SERVER_ORIGIN
 : "${DERIVED_REALM_SERVER_ORIGIN:?set DERIVED_REALM_SERVER_ORIGIN}"
 : "${PRERENDER_MANAGER_URL:?set PRERENDER_MANAGER_URL}"
 : "${REALM_SERVER_MATRIX_USERNAME:?set REALM_SERVER_MATRIX_USERNAME}"
