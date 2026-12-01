@@ -1,6 +1,6 @@
 import type * as JSONTypes from 'json-typescript';
 import type { Task } from './index.ts';
-import { jobIdentity } from '../index.ts';
+import { heartbeatJob, jobIdentity } from '../index.ts';
 import {
   registerQueueJobDefinition,
   type QueueCoalesceContext,
@@ -10,7 +10,8 @@ import { taskAutomationChangeReporter } from '../automation-change-events.ts';
 import { taskRunChangeReporter } from '../automation-run-events.ts';
 import { tickAutomations } from '../automation-tick.ts';
 import { readRunDeclaration } from '../automation-run-limits.ts';
-import { startDueAIBatchFollowUps } from '../ai-batch-follow-ups.ts';
+import { startDueWaitingRuns } from '../ai-batch-waits.ts';
+import { dropFinishedAIBatchRequests } from '../ai-batches.ts';
 import { dropExpiredPreviewFiles } from '../automation-runs.ts';
 import { now as clockNow } from '../clock.ts';
 
@@ -25,9 +26,14 @@ export interface AutomationTickResult extends JSONTypes.Object {
   unreadable: number;
   capsRaised: number;
   failed: number;
-  // Batches whose deadline passed, by what came of starting their follow-up.
-  followUpsStarted: number;
-  followUpsFailed: number;
+  // Waiting runs whose batch was answered or due, by what came of starting
+  // their next pass.
+  passesStarted: number;
+  passesFailed: number;
+  // Open batches runs wait on, by what reading their status found.
+  batchesEnded: number;
+  batchesOpen: number;
+  batchesUnread: number;
 }
 
 export { automationTick };
@@ -53,6 +59,7 @@ registerQueueJobDefinition({
 });
 
 const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
+  aiBatchSettlement,
   dbAdapter,
   queuePublisher,
   definitionLookup,
@@ -96,8 +103,11 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
         unreadable: 0,
         capsRaised: 0,
         failed: 0,
-        followUpsStarted: 0,
-        followUpsFailed: 0,
+        passesStarted: 0,
+        passesFailed: 0,
+        batchesEnded: 0,
+        batchesOpen: 0,
+        batchesUnread: 0,
       };
       for (let outcome of outcomes) {
         switch (outcome.kind) {
@@ -149,45 +159,61 @@ const automationTick: Task<AutomationTickArgs, AutomationTickResult> = ({
         );
       }
 
-      // Each batch whose deadline has passed gets its follow-up run, which
-      // picks up the batch's results, and a follow-up a pause or a wait for
-      // a key approval held is enqueued again once its automation is active.
-      for (let followUp of await startDueAIBatchFollowUps(dbAdapter, {
+      // OpenRouter's completion webhook starts a run's next pass once its
+      // batch ends. As a backstop for a webhook that never arrives, the tick
+      // reads the status of every open batch a run waits on first, so the
+      // search below finds the batches that have ended.
+      if (aiBatchSettlement?.checkWaiting) {
+        try {
+          let checked = await aiBatchSettlement.checkWaiting({
+            onProgress: () => heartbeatJob(jobInfo?.reservationId),
+          });
+          result.batchesEnded = checked.ended;
+          result.batchesOpen = checked.open;
+          result.batchesUnread = checked.failed;
+          if (checked.ended + checked.failed > 0) {
+            log.info(
+              `${tag}: read the status of waiting runs' open batches: ${checked.ended} ended, ${checked.open} still open, ${checked.failed} not read`,
+            );
+          }
+        } catch (error) {
+          log.error(`${tag}: reading waiting runs' batches failed:`, error);
+        }
+      }
+
+      // Each run that waits on a batch goes on once the batch is answered
+      // or its deadline passes, and its automation is active (ADR 030 §1.2).
+      for (let pass of await startDueWaitingRuns(dbAdapter, {
         queue: queuePublisher,
         virtualNetwork,
       })) {
-        switch (followUp.kind) {
+        switch (pass.kind) {
           case 'started':
-            result.followUpsStarted++;
-            await reportRunChange?.(followUp.runId);
+            result.passesStarted++;
+            await reportRunChange?.(pass.runId);
             log.info(
-              `${tag}: batch ${followUp.batchId} of automation ${followUp.automationId} reached its deadline and started follow-up run ${followUp.runId} (job ${followUp.jobId})`,
-            );
-            break;
-          case 'resumed':
-            await reportRunChange?.(followUp.runId);
-            log.info(
-              `${tag}: batch ${followUp.batchId} of automation ${followUp.automationId} had pending follow-up run ${followUp.runId}, held or from a tick that stopped; its job was enqueued again`,
+              `${tag}: run ${pass.runId} of automation ${pass.automationId} goes on after batch ${pass.batchId} (job ${pass.jobId})`,
             );
             break;
           case 'held':
             log.info(
-              `${tag}: batch ${followUp.batchId} of automation ${followUp.automationId} is held: the automation was paused, began waiting for a key approval or was removed as the tick reached it`,
-            );
-            break;
-          case 'found':
-            log.info(
-              `${tag}: batch ${followUp.batchId} of automation ${followUp.automationId} already has follow-up run ${followUp.runId}`,
+              `${tag}: run ${pass.runId} of automation ${pass.automationId} keeps waiting: the automation was paused, began waiting for a key approval or was removed as the tick reached it`,
             );
             break;
           case 'failed':
-            result.followUpsFailed++;
+            result.passesFailed++;
             log.error(
-              `${tag}: starting the follow-up of batch ${followUp.batchId} of automation ${followUp.automationId} failed:`,
-              followUp.error,
+              `${tag}: starting the next pass of run ${pass.runId} of automation ${pass.automationId} failed:`,
+              pass.error,
             );
             break;
         }
+      }
+      // A batch's requests are kept until its run ends.
+      try {
+        await dropFinishedAIBatchRequests(dbAdapter);
+      } catch (error) {
+        log.error(`${tag}: dropping finished batches' requests failed:`, error);
       }
       // A Preview's staged files are temporary: each tick drops the files
       // of every Preview that finished more than `PREVIEW_FILES_KEPT_DAYS`

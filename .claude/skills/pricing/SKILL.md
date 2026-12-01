@@ -324,7 +324,7 @@ AI      = the run's AI spending cap, already in credits, no margin
 
 **The 2× reserve for batched AI** (ADR 030 §1.4). A batch costs at most the
 normal price, and a batch that misses its deadline is paid for along with the
-same requests sent again at the normal price by its follow-up run. So
+same requests sent again at the normal price by its run's next pass. So
 wherever spending is bounded before a request is sent, each batched request
 counts at twice the most it can cost at the normal price: the run's
 `aiCredits` cap (each batch reserves twice its worst case, below), the
@@ -431,7 +431,7 @@ their other runs' checks, and in order:
    run's indexing.
 
 2. **The automation's credit caps**, for a run of the automation's own (a
-   trigger's run or a batch's follow-up; a Preview or Run now is charged to
+   trigger's run, every pass of it; a Preview or Run now is charged to
    whoever clicked and isn't held to the payer's caps). What the ledger
    charged the automation since the start of this UTC day, and of this UTC
    month, plus what its other runs in flight and its unsettled batches hold,
@@ -478,8 +478,9 @@ their other runs' checks, and in order:
    batch holds nothing then. A row with no `reserved_credits` holds
    the reservation its run's row names (`ai_reservations`), or failing that
    twice `estimated_usd` in credits (the estimate is the most the batch can
-   be billed, so this covers its own bill with headroom; a follow-up's
-   normal-price requests are held by the follow-up run). A batch stops
+   be billed, so this covers its own bill with headroom; when the run's next
+   pass sends a late batch's requests at the normal price, the batch gives
+   back half its reservation and the requests reserve on their own). A batch stops
    holding 31 days after `submitted_at` (`AI_BATCH_HOLD_SECONDS`): a `410`
    settles it at 30 days, so one still unsettled then is a `404` or a batch
    OpenRouter won't answer for, which the settle job keeps reading and the
@@ -623,8 +624,9 @@ That key is the system key whose destination covers that URL in
 nothing is charged per call. Only a run token reaches the path, from a
 running run that its token's attempt still owns, for a person whose sessions
 weren't revoked since the token was minted. A submit also needs the
-automation's caps snapshot to have `batchedAI` on; a status read doesn't, so
-a follow-up run can read a batch that is already paid for.
+automation's caps snapshot to have `batchedAI` on; a status read or a
+journal read doesn't, so a run can always read a batch that is already paid
+for.
 `_request-forward` refuses OpenRouter batch URLs, percent-encoded spellings
 included, so a batch goes out only through the batch path.
 

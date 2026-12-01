@@ -24,8 +24,34 @@ export async function shownIdentity(
   return (await shareARealmGrant(dbAdapter, viewer, person)) ? person : null;
 }
 
+// `shownIdentity` for one viewer, remembering each person's answer, for a
+// read that names one person many times.
+export function identityShower(
+  dbAdapter: DBAdapter,
+  viewer: string,
+): (person: string | null) => Promise<string | null> {
+  let shown = new Map<string, Promise<string | null>>();
+  return (person) => {
+    if (person === null) {
+      return Promise.resolve(null);
+    }
+    let known = shown.get(person);
+    if (!known) {
+      known = shownIdentity(dbAdapter, viewer, person);
+      shown.set(person, known);
+    }
+    return known;
+  };
+}
+
 // A Matrix user id, as the run's messages spell one: `@localpart:server`.
 const MATRIX_ID = /@[a-z0-9._=/+-]+:[a-z0-9.-]+(?::\d+)?/gi;
+
+// Whether `text` is one Matrix user id and nothing else.
+export function isMatrixId(text: string): boolean {
+  let match = text.match(MATRIX_ID);
+  return match?.length === 1 && match[0] === text;
+}
 
 // `text` with every Matrix id in it that `viewer` may not see (see
 // `shownIdentity`) replaced by "someone". A run's error message can name the

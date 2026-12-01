@@ -1495,7 +1495,7 @@ module('Acceptance | automation view', function (hooks) {
             batchId: 'batch_soon',
             deadline: '2030-01-01T09:30:00.000Z',
             requestCount: 3,
-            followUpHeld: false,
+            held: false,
           },
         ],
         openBatchCount: 1,
@@ -1527,7 +1527,7 @@ module('Acceptance | automation view', function (hooks) {
             batchId: 'batch_due',
             deadline: '2020-01-01T09:30:00.000Z',
             requestCount: 3,
-            followUpHeld: false,
+            held: false,
           },
         ],
         openBatchCount: 1,
@@ -1537,15 +1537,15 @@ module('Acceptance | automation view', function (hooks) {
     await waitUntil(
       () =>
         text('[data-test-automation-fitted-waiting-batch]')?.includes(
-          'follow-up run to start',
+          'Waiting for the run to go on',
         ),
       { timeout: 10000, timeoutMessage: 'the past deadline never showed' },
     );
     assert
       .dom('[data-test-automation-fitted-waiting-batch]')
       .hasText(
-        'Waiting for the batched AI follow-up run to start',
-        'a deadline already past says the follow-up is about to start, not when the batch was due',
+        'Waiting for the run to go on after batched AI',
+        'a deadline already past says the run is about to go on, not when the batch was due',
       );
   });
 
@@ -1768,6 +1768,7 @@ module('Acceptance | automation view', function (hooks) {
           trigger: 'kickoff',
           slot: '2030-06-10T14:00:00.000Z',
         }),
+        run('follow-up', { trigger: 'batch', slot: 'batch-1' }),
         run('done'),
       ]);
       await openRuns();
@@ -1787,6 +1788,7 @@ module('Acceptance | automation view', function (hooks) {
           ['preview', 'Complete'],
           ['by-hand', 'Complete'],
           ['kickoff', 'Complete'],
+          ['follow-up', 'Complete'],
           ['done', 'Complete'],
         ],
       );
@@ -1827,6 +1829,19 @@ module('Acceptance | automation view', function (hooks) {
       assert.ok(runText('by-hand').includes('Run now'));
       assert.ok(
         runText('kickoff').includes('The one-time trigger fired the run for'),
+      );
+      assert.ok(
+        runText('follow-up').includes('Batched AI follow-up'),
+        'a follow-up run, which the automation has no trigger for, reads as a Batched AI follow-up',
+      );
+      assert.ok(
+        runText('follow-up').includes(
+          'Boxel started the run to pick up the results of batched AI requests.',
+        ),
+      );
+      assert.notOk(
+        runText('follow-up').includes('batch-1'),
+        "a follow-up run doesn't name its batch's id",
       );
       assert
         .dom(
@@ -1947,7 +1962,7 @@ module('Acceptance | automation view', function (hooks) {
       );
       assert.ok(
         runText('operation').includes(
-          'Boxel didn’t start the run because nobody approved an outside service the automation calls.',
+          'Boxel didn’t start the run because nobody approved an outside service the automation calls. The person the run acts as approves the service in the Key approvals section.',
         ),
       );
       assert.ok(
@@ -2595,7 +2610,7 @@ module('Acceptance | automation view', function (hooks) {
           });
           assert
             .dom('[data-test-automation-notice-action="swap-key"]')
-            .hasText('Replace the key');
+            .hasText('Replace the shared key');
           await click('[data-test-automation-notice-action="swap-key"]');
           assert.strictEqual(
             windowOpen.calls.length,
@@ -2642,7 +2657,7 @@ module('Acceptance | automation view', function (hooks) {
           });
           assert
             .dom('[data-test-automation-notice-action="swap-key"]')
-            .hasText('Replace the key');
+            .hasText('Replace the shared key');
           await click('[data-test-automation-notice-action="swap-key"]');
           assert.strictEqual(
             windowOpen.calls.length,
@@ -3419,7 +3434,7 @@ module('Acceptance | automation view', function (hooks) {
       module('batched AI', function () {
         const BATCH = {
           batchId: 'batch_digest',
-          runId: 'submit',
+          runId: 'digest',
           milestone: 'Group by label',
           requestCount: 4,
           submittedAt: '2030-01-01T08:30:20.000Z',
@@ -3428,19 +3443,37 @@ module('Acceptance | automation view', function (hooks) {
           state: 'in_progress',
           stateReadAt: '2030-01-01T08:40:00.000Z',
           outcome: 'waiting',
-          followUp: null,
-          followUpHold: null,
+          hold: null,
           cost: { kind: 'pending' },
         };
-        const SUBMITTED = milestones('submit', 'complete', [
+        // A run whose pass sent the batch inside its second milestone, and
+        // waits on the batch.
+        const WAITING = milestones(
+          'digest',
+          'waiting',
+          [
+            { name: 'Fetch open issues', ms: 3000 },
+            { name: 'Group by label', ms: 4000, ended: false },
+          ],
+          { finishedAt: null },
+        );
+        // The same run once a later pass went on past the batch and the run
+        // completed.
+        const ENDED = milestones('digest', 'complete', [
           { name: 'Fetch open issues', ms: 3000 },
           { name: 'Group by label', ms: 4000 },
           { name: 'Write digest', ms: 1000 },
         ]);
-        const FOLLOWED_UP = milestones('follow', 'complete', [
-          { name: 'Group by label', ms: 2000 },
-          { name: 'Write digest', ms: 1000 },
-        ]);
+        const WAITING_TIMINGS = {
+          createdAt: '2030-01-01T08:30:00.000Z',
+          startedAt: '2030-01-01T08:30:05.000Z',
+          commitStartedAt: null,
+          committedAt: null,
+          finishedAt: null,
+          queuedMs: 5000,
+          runMs: null,
+          commitMs: null,
+        };
 
         function batchText(runId: string) {
           return (
@@ -3450,37 +3483,66 @@ module('Acceptance | automation view', function (hooks) {
           );
         }
 
-        test('a waiting batch reads on the milestone the batch started as waiting for batched AI, with the requests, deadline, time left, the AI provider’s status and a pending cost', async function (assert) {
-          list([run('submit', { step: 'commit', milestones: SUBMITTED })]);
+        function listWaiting() {
+          list([
+            run('digest', {
+              state: 'waiting',
+              step: 'script',
+              finishedAt: null,
+              milestones: WAITING,
+            }),
+          ]);
+          logs.set('digest', { state: 'waiting', lines: [] });
+        }
+
+        test('a waiting run reads on the milestone its pass sent the batch in as waiting for batched AI, with the requests, deadline, time left, the AI provider’s status and a pending cost', async function (assert) {
+          listWaiting();
           reports.set(
-            'submit',
+            'digest',
             report({
-              milestones: SUBMITTED,
+              state: 'waiting',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
               batches: [BATCH],
-              followUpOf: null,
             }),
           );
-          await openRun('submit', 'Complete');
+          await openRun('digest', 'Waiting for batched AI');
           await waitFor(
-            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch]',
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch]',
             { timeout: 10000 },
           );
 
           assert.deepEqual(
-            markers('submit'),
-            ['reached', 'reached', 'running', 'reached', 'reached'],
-            'the milestone the batch started waits while the rest of the run is done',
+            markers('digest'),
+            ['reached', 'reached', 'running', 'not-started', 'not-started'],
+            'the milestone the batch was sent in waits, and the milestone after it and the commit have not started',
           );
           assert
             .dom(
-              '[data-test-automation-run-timeline="submit"] [data-test-automation-milestone-list]',
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
             )
             .includesText('Waiting for batched AI');
-          let facts = batchText('submit');
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText(
+              'In this milestone for',
+              'the waiting milestone says how long the run has been in it',
+            );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .doesNotIncludeText(
+              'Running for',
+              'a waiting run reads as waiting, not running',
+            );
+          let facts = batchText('digest');
           for (let part of [
             'Requests 4',
             'AI provider status In progress',
-            'The follow-up run starts at the deadline and picks up the batch’s results.',
+            'The run continues as soon as the AI provider returns the results, or at the deadline, whichever comes first.',
             'Boxel charges for the batch once the AI provider reports what the batch cost.',
           ]) {
             assert.true(facts.includes(part), `the batch says “${part}”`);
@@ -3491,9 +3553,24 @@ module('Acceptance | automation view', function (hooks) {
           assert
             .dom('[data-test-automation-run-batch-left]')
             .exists('a waiting batch says how long is left until the deadline');
-          assert
-            .dom('[data-test-automation-run-batch-link]')
-            .doesNotExist('a batch with no follow-up yet links no run');
+
+          // A waiting run writes no lines until its next pass, so the log is
+          // read again on a job event naming the run, not at the follow
+          // interval.
+          await waitUntil(() => logAsked.length > 0, { timeout: 10000 });
+          await settled();
+          let logReads = logAsked.length;
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+          assert.strictEqual(
+            logAsked.length,
+            logReads,
+            'the log of a waiting run is not read at the follow interval',
+          );
+          sendJobEvent('digest', 'pending');
+          await waitUntil(() => logAsked.length > logReads, {
+            timeout: 10000,
+            timeoutMessage: 'a job event naming the run never read the log',
+          });
 
           await showTab('Cost');
           assert
@@ -3517,12 +3594,66 @@ module('Acceptance | automation view', function (hooks) {
             );
         });
 
-        test('a waiting batch whose deadline has passed shows no time left and says the follow-up run starts shortly', async function (assert) {
-          list([run('submit', { step: 'commit', milestones: SUBMITTED })]);
+        test('a waiting run that Boxel holds says why the run waits on more than the batch', async function (assert) {
+          listWaiting();
+          let shown = (hold: string) =>
+            reports.set(
+              'digest',
+              report({
+                state: 'waiting',
+                timings: WAITING_TIMINGS,
+                milestones: WAITING,
+                batches: [{ ...BATCH, hold }],
+              }),
+            );
+          shown('paused');
+          await openRun('digest', 'Waiting for batched AI');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch]',
+            { timeout: 10000 },
+          );
+          assert.true(
+            batchText('digest').includes(
+              'Boxel holds the run while the automation is paused. The run goes on once a realm administrator resumes the automation.',
+            ),
+          );
+
+          shown('waiting-for-key-approval');
+          sendJobEvent('digest', 'waiting');
+          await waitUntil(
+            () => batchText('digest').includes('waits for key approval'),
+            {
+              timeout: 10000,
+              timeoutMessage: 'the key approval hold never showed',
+            },
+          );
+          assert.true(
+            batchText('digest').includes(
+              'Boxel holds the run while the automation waits for key approval. The run goes on once each key owner approves the automation.',
+            ),
+          );
+
+          shown('retrying');
+          sendJobEvent('digest', 'waiting');
+          await waitUntil(
+            () => batchText('digest').includes('tries again in a few minutes'),
+            { timeout: 10000, timeoutMessage: 'the retry hold never showed' },
+          );
+          assert.true(
+            batchText('digest').includes(
+              'Boxel couldn’t read the batch’s results yet, so Boxel tries again in a few minutes.',
+            ),
+          );
+        });
+
+        test('a waiting batch whose deadline has passed shows no time left and says the run continues shortly', async function (assert) {
+          listWaiting();
           reports.set(
-            'submit',
+            'digest',
             report({
-              milestones: SUBMITTED,
+              state: 'waiting',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
               batches: [
                 {
                   ...BATCH,
@@ -3530,110 +3661,81 @@ module('Acceptance | automation view', function (hooks) {
                   deadline: '2020-01-01T09:30:20.000Z',
                 },
               ],
-              followUpOf: null,
             }),
           );
-          await openRun('submit', 'Complete');
+          await openRun('digest', 'Waiting for batched AI');
           await waitFor(
-            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-outcome="waiting"]',
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch-outcome="waiting"]',
             { timeout: 10000 },
           );
           assert
             .dom('[data-test-automation-run-batch-left]')
             .doesNotExist('a batch past its deadline has no time left to show');
           assert.true(
-            batchText('submit').includes(
-              'The deadline has passed, so the follow-up run starts shortly and picks up the batch’s results.',
+            batchText('digest').includes(
+              'The deadline has passed, so the run continues shortly.',
             ),
-            'the batch says the follow-up run starts shortly, not at the deadline',
+            'the batch says the run continues shortly, not at the deadline',
           );
         });
 
-        test('the open row of the run that submitted a batch reads the batch again when the follow-up run moves on', async function (assert) {
-          list([run('submit', { step: 'commit', milestones: SUBMITTED })]);
-          reports.set(
-            'submit',
+        test('the open row of a run whose batch cost is pending reads the batch again on any job event for the automation', async function (assert) {
+          list([
+            run('other', { trigger: 'hourly' }),
+            run('digest', { step: 'commit', milestones: ENDED }),
+          ]);
+          let ended = (cost: object) =>
             report({
-              milestones: SUBMITTED,
-              batches: [BATCH],
-              followUpOf: null,
-            }),
-          );
-          await openRun('submit', 'Complete');
-          await waitFor(
-            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-outcome="waiting"]',
-            { timeout: 10000 },
-          );
-
-          reports.set(
-            'submit',
-            report({
-              milestones: SUBMITTED,
+              milestones: ENDED,
               batches: [
                 {
                   ...BATCH,
                   state: 'completed',
                   finalizedAt: '2030-01-01T09:10:00.000Z',
                   outcome: 'completed',
-                  followUp: { runId: 'follow', state: 'complete' },
-                  cost: { kind: 'settled', credits: 12, estimated: false },
+                  cost,
                 },
               ],
-              followUpOf: null,
-            }),
-          );
-          // The event names the follow-up run, not the open run.
-          sendJobEvent('follow', 'complete');
+            });
+          reports.set('digest', ended({ kind: 'pending' }));
+          await openRun('digest', 'Complete');
           await waitFor(
-            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-outcome="completed"]',
-            {
-              timeout: 10000,
-              timeoutMessage:
-                'the open run never read its batch again after the follow-up run’s event',
-            },
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch-cost="pending"]',
+            { timeout: 10000 },
           );
-          assert
-            .dom(
-              '[data-test-automation-run-timeline="submit"] [data-test-automation-milestone-list]',
-            )
-            .includesText('Batch completed');
+
+          reports.set(
+            'digest',
+            ended({ kind: 'settled', credits: 12, estimated: false }),
+          );
+          // Boxel charges for the batch with no event of its own, so the event
+          // names another run of the automation, not the open run.
+          sendJobEvent('other', 'running');
+          await waitFor('[data-test-automation-run-batch-cost="settled"]', {
+            timeout: 10000,
+            timeoutMessage:
+              'the open run never read its batch again after another run’s event',
+          });
           assert
             .dom('[data-test-automation-run-batch-cost="settled"]')
             .hasText('12 credits');
-          assert
-            .dom(
-              '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-link="follow"]',
-            )
-            .hasText('Show the follow-up run');
         });
 
-        test('a completed batch links the run that submitted the batch and the follow-up run both ways, and shows the credits Boxel charged', async function (assert) {
-          list([
-            run('follow', {
-              trigger: 'batch',
-              slot: BATCH.batchId,
-              step: 'commit',
-              milestones: FOLLOWED_UP,
-              createdAt: '2030-01-01T09:30:30.000Z',
-              startedAt: '2030-01-01T09:30:35.000Z',
-              finishedAt: '2030-01-01T09:31:00.000Z',
-            }),
-            run('submit', { step: 'commit', milestones: SUBMITTED }),
-          ]);
-          let completed = {
-            ...BATCH,
-            state: 'completed',
-            finalizedAt: '2030-01-01T09:10:00.000Z',
-            outcome: 'completed',
-            followUp: { runId: 'follow', state: 'complete' },
-            cost: { kind: 'settled', credits: 12, estimated: false },
-          };
+        test('a completed batch shows on the one run that sent the batch, with the credits Boxel charged and no link to another run', async function (assert) {
+          list([run('digest', { step: 'commit', milestones: ENDED })]);
           reports.set(
-            'submit',
+            'digest',
             report({
-              milestones: SUBMITTED,
-              batches: [completed],
-              followUpOf: null,
+              milestones: ENDED,
+              batches: [
+                {
+                  ...BATCH,
+                  state: 'completed',
+                  finalizedAt: '2030-01-01T09:10:00.000Z',
+                  outcome: 'completed',
+                  cost: { kind: 'settled', credits: 12, estimated: false },
+                },
+              ],
               cost: {
                 credits: 12,
                 creditsByKind: { batched_ai: 12 },
@@ -3646,87 +3748,62 @@ module('Acceptance | automation view', function (hooks) {
               },
             }),
           );
-          reports.set(
-            'follow',
-            report({
-              milestones: FOLLOWED_UP,
-              batches: [],
-              followUpOf: completed,
-            }),
-          );
-          await openRun('submit', 'Complete');
+          await openRun('digest', 'Complete');
           await waitFor(
-            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-outcome="completed"]',
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch-outcome="completed"]',
             { timeout: 10000 },
+          );
+          assert.deepEqual(
+            markers('digest'),
+            ['reached', 'reached', 'reached', 'reached', 'reached'],
+            'the milestone the batch was sent in reads as done once the run used the results',
           );
           assert
             .dom(
-              '[data-test-automation-run-timeline="submit"] [data-test-automation-milestone-list]',
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
             )
-            .includesText('Batch completed');
+            .includesText('Batched AI completed');
           assert
             .dom('[data-test-automation-run-batch-cost="settled"]')
             .hasText('12 credits', 'a settled batch shows what Boxel charged');
           assert.true(
-            batchText('submit').includes(
-              'The AI provider returned the batch’s results, and the follow-up run used the results.',
+            batchText('digest').includes(
+              'The AI provider returned the batch’s results, and the run used the results.',
             ),
           );
           assert
-            .dom('[data-test-automation-runs]')
-            .includesText(
-              'Batched AI follow-up',
-              'the follow-up’s row names the follow-up',
-            );
-
-          await click(
-            '[data-test-automation-run-timeline="submit"] [data-test-automation-run-batch-link="follow"]',
-          );
-          await waitFor('[data-test-automation-run-timeline="follow"]', {
-            timeout: 10000,
-          });
-          assert.true(
-            runsAsked.some((url) => url.searchParams.get('run') === 'follow'),
-            'the link reads the page of runs that lists the follow-up',
-          );
-          await waitFor(
-            '[data-test-automation-run-timeline="follow"] [data-test-automation-run-batch-side="follow-up"]',
-            { timeout: 10000 },
-          );
+            .dom('[data-test-automation-run-batch] button')
+            .doesNotExist('the batch links to no other run');
           assert
-            .dom(
-              '[data-test-automation-run-timeline="follow"] [data-test-automation-run-batch-link="submit"]',
-            )
-            .hasText(
-              'Show the run that submitted the batch',
-              'the follow-up links back to the run that submitted the batch',
+            .dom('[data-test-automation-run]')
+            .exists(
+              { count: 1 },
+              'the run list has one row for the run, whatever passes the run took',
             );
         });
 
-        test('a batch past the deadline reads as deadline reached, the follow-up sent the requests at the normal price, and an estimated charge says so', async function (assert) {
-          list([run('submit', { step: 'commit', milestones: SUBMITTED })]);
+        test('a batch past the deadline reads as deadline reached, the run sent the requests at the normal price, and an estimated charge says so', async function (assert) {
+          list([run('digest', { step: 'commit', milestones: ENDED })]);
           reports.set(
-            'submit',
+            'digest',
             report({
-              milestones: SUBMITTED,
+              milestones: ENDED,
               batches: [
                 {
                   ...BATCH,
                   state: 'expired',
                   outcome: 'deadline-reached',
-                  followUp: { runId: 'follow', state: 'complete' },
                   cost: { kind: 'settled', credits: 7, estimated: true },
                 },
               ],
-              followUpOf: null,
             }),
           );
-          await openRun('submit', 'Complete');
+          await openRun('digest', 'Complete');
           await waitFor(
             '[data-test-automation-run-batch-outcome="deadline-reached"]',
             { timeout: 10000 },
           );
-          assert.deepEqual(markers('submit'), [
+          assert.deepEqual(markers('digest'), [
             'reached',
             'reached',
             'reached',
@@ -3735,13 +3812,13 @@ module('Acceptance | automation view', function (hooks) {
           ]);
           assert
             .dom(
-              '[data-test-automation-run-timeline="submit"] [data-test-automation-milestone-list]',
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
             )
             .includesText('Deadline reached');
-          let facts = batchText('submit');
+          let facts = batchText('digest');
           for (let part of [
             'AI provider status Expired',
-            'The AI provider hadn’t returned the batch’s results by the deadline, so the follow-up run sent the requests again at the normal price.',
+            'The AI provider hadn’t returned the batch’s results by the deadline, so the run sent the requests again at the normal price.',
             'The AI provider reported no cost for the batch, so Boxel charged the batch’s estimate.',
           ]) {
             assert.true(facts.includes(part), `the batch says “${part}”`);
@@ -3754,20 +3831,18 @@ module('Acceptance | automation view', function (hooks) {
             .doesNotExist('a batch past the deadline has no time left');
         });
 
-        test('a batch the AI provider ended reads by the provider’s status, a follow-up that ended first says so, and a held follow-up says why', async function (assert) {
-          list([run('submit', { step: 'commit', milestones: SUBMITTED })]);
-          let shown = async (batch: Record<string, unknown>) => {
+        test('a batch the AI provider ended reads by the provider’s status, and a run that ended before reading the batch says so', async function (assert) {
+          list([run('digest', { step: 'commit', milestones: ENDED })]);
+          let shown = (batch: Record<string, unknown>) =>
             reports.set(
-              'submit',
+              'digest',
               report({
-                milestones: SUBMITTED,
+                milestones: ENDED,
                 batches: [{ ...BATCH, ...batch }],
-                followUpOf: null,
               }),
             );
-          };
-          await shown({ state: 'expired', outcome: 'provider-ended' });
-          await openRun('submit', 'Complete');
+          shown({ state: 'expired', outcome: 'provider-ended' });
+          await openRun('digest', 'Complete');
           await waitFor(
             '[data-test-automation-run-batch-outcome="provider-ended"]',
             {
@@ -3776,41 +3851,31 @@ module('Acceptance | automation view', function (hooks) {
           );
           assert
             .dom(
-              '[data-test-automation-run-timeline="submit"] [data-test-automation-milestone-list]',
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
             )
-            .includesText('Batch expired');
+            .includesText('Batched AI expired');
           assert.true(
-            batchText('submit').includes(
-              'The AI provider ended the batch without results, so the follow-up run sent the requests again at the normal price.',
+            batchText('digest').includes(
+              'The AI provider ended the batch without results, so the run sent the requests again at the normal price.',
             ),
           );
 
-          await shown({
-            outcome: 'follow-up-ended',
-            followUp: { runId: 'follow', state: 'canceled' },
-          });
-          sendJobEvent('submit', 'complete');
+          shown({ outcome: 'run-ended' });
+          sendJobEvent('digest', 'complete');
           await waitFor(
-            '[data-test-automation-run-batch-outcome="follow-up-ended"]',
+            '[data-test-automation-run-batch-outcome="run-ended"]',
             {
               timeout: 10000,
             },
           );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText('Run ended first');
           assert.true(
-            batchText('submit').includes(
-              'The follow-up run ended before reading the batch’s results.',
-            ),
-          );
-
-          await shown({ followUpHold: 'retrying' });
-          sendJobEvent('submit', 'complete');
-          await waitUntil(
-            () => batchText('submit').includes('tries again in a few minutes'),
-            { timeout: 10000, timeoutMessage: 'the retry hold never showed' },
-          );
-          assert.true(
-            batchText('submit').includes(
-              'Boxel couldn’t read the batch’s results yet, so Boxel holds the follow-up run and tries again in a few minutes.',
+            batchText('digest').includes(
+              'The run ended before reading the batch’s results.',
             ),
           );
         });
@@ -4212,7 +4277,7 @@ module('Acceptance | automation view', function (hooks) {
         assert
           .dom('[data-test-automation-switch-on-payer-approves]')
           .includesText(
-            'Turning on the automation opens Boxel’s secure window, where you approve the calls the automation makes with your keys.',
+            'Turning on the automation opens a popup, where you approve the calls the automation makes with your keys.',
           );
         await click('[data-test-automation-switch-on-confirm]');
         await waitFor('[data-test-automation-switch-on-waiting]', {
@@ -4231,7 +4296,7 @@ module('Acceptance | automation view', function (hooks) {
         );
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Approve the calls in the secure window');
+          .includesText('Approve the calls in the popup');
         assert.deepEqual(keyStates(), ['Approved', 'Waiting for you']);
 
         estimateAnswer = estimate({
@@ -4279,16 +4344,77 @@ module('Acceptance | automation view', function (hooks) {
         await settled();
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Open the secure window')
-          .includesText(
-            'The browser kept Boxel from opening the secure window.',
-          );
+          .includesText('The browser blocked the popup')
+          .includesText('The browser kept Boxel from opening the popup.')
+          .doesNotIncludeText('secure window');
+        assert
+          .dom('[data-test-automation-switch-on-reopen-window]')
+          .hasText('Approve');
         stub.state.blocked = false;
         await click('[data-test-automation-switch-on-reopen-window]');
         await waitUntil(() => stub.calls.length === 2, { timeout: 10000 });
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Boxel opened the secure window');
+          .includesText('Boxel opened a popup');
+      });
+
+      test('a popup that fails to open: Approve tries the approve popup again, and a failed Share a key leaves the approve callout as it was', async function (assert) {
+        stubWindowOpen(windowMock);
+        estimateAnswer = estimate({
+          keyApprovals: keyApprovals([PAYER_MISSING]),
+        });
+        postAnswer = {
+          status: 201,
+          body: {
+            data: { type: 'automation' },
+            meta: { keyApprovals: keyApprovals([PAYER_MISSING, NOBODY_YET]) },
+          },
+        };
+        await openScreen(OFF);
+        await click('[data-test-automation-switch-on-confirm]');
+        await waitFor('[data-test-automation-switch-on-approve-keys]', {
+          timeout: 10000,
+        });
+        await settled();
+        // Rereading the switch-on route keeps the key nobody has shared yet.
+        estimateAnswer = estimate({
+          keyApprovals: keyApprovals([PAYER_MISSING, NOBODY_YET]),
+        });
+        assert
+          .dom('[data-test-automation-switch-on-approve-keys]')
+          .includesText('Boxel opened a popup');
+
+        let secureWindow = getService('secure-window');
+        secureWindow.open = () => {
+          throw new Error('the popup failed');
+        };
+        await click('[data-test-automation-switch-on-reopen-window]');
+        await waitFor('[data-test-automation-switch-on-window-failure]', {
+          timeout: 10000,
+        });
+        assert
+          .dom('[data-test-automation-switch-on-window-failure]')
+          .includesText('Boxel couldn’t open the popup')
+          .includesText('the popup failed');
+        assert
+          .dom('[data-test-automation-switch-on-approve-keys]')
+          .includesText(
+            'Press Approve to try opening the popup again, and then approve the calls the automation makes with your keys, in one step.',
+          );
+
+        await click(
+          '[data-test-automation-switch-on-no-share] [data-test-automation-switch-on-share-key]',
+        );
+        await waitFor('[data-test-automation-switch-on-window-failure]', {
+          timeout: 10000,
+        });
+        assert
+          .dom('[data-test-automation-switch-on-approve-keys]')
+          .doesNotIncludeText(
+            'Press Approve to try opening the popup again',
+            'the share popup failed, not the approve popup',
+          )
+          .includesText('Boxel opened a popup');
       });
 
       test('a suspended share waits on the share’s owner, and never opens the secure window for the payer', async function (assert) {
@@ -4621,6 +4747,9 @@ module('Acceptance | automation view', function (hooks) {
       await waitFor('[data-test-automation-key-approval-fix="approve"]', {
         timeout: 10000,
       });
+      assert
+        .dom('[data-test-automation-key-approval-fix="approve"]')
+        .hasText('Approve your keys');
       assert.true(
         slotText('userKey')?.includes(
           'You need to approve the automation’s use of the key.',
@@ -4631,6 +4760,74 @@ module('Acceptance | automation view', function (hooks) {
       await waitUntil(() => opened.length > 0, { timeout: 10000 });
       assert.true(opened[0].includes('/approve'), opened[0]);
       assert.deepEqual(openedFor(opened[0]), { automation: AUTOMATION });
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .doesNotExist();
+
+      let secureWindow = getService('secure-window');
+      secureWindow.open = () => 'blocked';
+      await click('[data-test-automation-key-approval-fix="approve"]');
+      await waitFor('[data-test-automation-key-approvals-window-blocked]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .includesText('The browser blocked the popup')
+        .includesText(
+          'The browser kept Boxel from opening the popup. Press Approve your keys to open the popup.',
+        );
+
+      secureWindow.open = () => {
+        throw new Error('the popup failed');
+      };
+      await click('[data-test-automation-key-approval-fix="approve"]');
+      await waitFor('[data-test-automation-key-approvals-window-failure]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approvals-window-failure]')
+        .includesText('Boxel couldn’t open the popup')
+        .includesText('the popup failed');
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .doesNotExist('a failed opening replaces the blocked state');
+    });
+
+    test('a row fix the browser blocks: the blocked callout names the row’s button', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: withApprovals([
+          operationWith('unshared', [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'no-share',
+              viewerIsKeyOwner: false,
+              keyOwner: null,
+              fix: 'share-key',
+            },
+          ]),
+        ]),
+      };
+      let secureWindow = getService('secure-window');
+      secureWindow.open = () => 'blocked';
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approval-fix="share-key"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approval-fix="approve"]')
+        .doesNotExist('nothing waits on the viewer’s approval');
+      await click('[data-test-automation-key-approval-fix="share-key"]');
+      await waitFor('[data-test-automation-key-approvals-window-blocked]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .includesText(
+          'The browser kept Boxel from opening the popup. Press Share a key to open the popup.',
+        )
+        .doesNotIncludeText('Approve your keys');
     });
 
     test('waiting on someone else: the row names who acts, only under ADR 011, and offers no link', async function (assert) {
@@ -4779,6 +4976,44 @@ module('Acceptance | automation view', function (hooks) {
         .includesText(
           'Boxel suspended the shared key “Team vendor” because the key’s owner is no longer a realm administrator. A realm administrator needs to replace the shared key with another key.',
         );
+    });
+
+    test('a refused shared key links another realm administrator to replace the shared key', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: withApprovals([
+          operationWith('shared', [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'key-rejected',
+              share: { id: 'share-1', label: 'Team vendor' },
+              viewerIsKeyOwner: false,
+              keyOwner: COLLEAGUE,
+              approvedAt: '2030-01-01T09:00:00.000Z',
+              fix: 'swap-key',
+            },
+          ]),
+        ]),
+      };
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approvals]', { timeout: 10000 });
+      assert
+        .dom('[data-test-automation-key-approval="shared"]')
+        .includesText(
+          `The service refused the shared key “Team vendor”. A realm administrator needs to replace the shared key with another key, or ${COLLEAGUE} needs to replace the key.`,
+        );
+      assert
+        .dom('[data-test-automation-key-approval-fix="swap-key"]')
+        .hasText('Replace the shared key');
+      opened = [];
+      await click('[data-test-automation-key-approval-fix="swap-key"]');
+      await waitUntil(() => opened.length > 0, { timeout: 10000 });
+      assert.true(opened[0].includes('/swap-key'), opened[0]);
+      assert.deepEqual(openedFor(opened[0]), {
+        realm: testRealmURL,
+        share: 'share-1',
+      });
     });
 
     test('a run’s event during the key check doesn’t drop the check', async function (assert) {
@@ -5033,13 +5268,13 @@ module('Acceptance | automation view', function (hooks) {
           batchId: 'batch_soon',
           deadline: '2030-01-01T11:00:00.000Z',
           requestCount: 3,
-          followUpHeld: false,
+          held: false,
         },
         {
           batchId: 'batch_late',
           deadline: '2030-01-01T12:00:00.000Z',
           requestCount: 1,
-          followUpHeld: false,
+          held: false,
         },
       ],
       openBatchCount: 2,
@@ -5215,18 +5450,18 @@ module('Acceptance | automation view', function (hooks) {
       });
     });
 
-    test('Pause’s confirmation says pausing holds each batch’s follow-up until a resume, and Boxel still charges for the batched AI requests sent', async function (assert) {
+    test('Pause’s confirmation says the pause holds each run waiting on a batch until a resume, and Boxel still charges for the batched AI requests sent', async function (assert) {
       await openControls({ ...ACTIVE, ...OPEN_BATCHES });
       await ask('pause');
       assert
         .dom('[data-test-automation-confirm-open-batches]')
         .includesText('The automation is waiting on batched AI requests')
         .includesText(
-          'The automation sent 2 batches of batched AI requests that haven’t come back. Pausing holds the follow-up run that picks up each batch’s results until a realm administrator resumes the automation. Boxel still charges for the batched AI requests the automation already sent.',
+          'The automation sent 2 batches of batched AI requests that haven’t come back. The pause holds each run waiting on a batch until a realm administrator resumes the automation, and Boxel still charges for the batched AI requests the automation already sent.',
         );
     });
 
-    test('Turn off’s confirmation says how turning off differs from a pause, and that turning off drops each batch’s follow-up while Boxel still charges for the batched AI requests sent; Turn off turns off', async function (assert) {
+    test('Turn off’s confirmation says how turning off differs from a pause, and that turning off cancels each run waiting on a batch while Boxel still charges for the batched AI requests sent; Turn off turns off', async function (assert) {
       await openControls({ ...ACTIVE, ...OPEN_BATCHES, openBatchCount: 1 });
       await ask('turn-off');
       assert
@@ -5238,7 +5473,7 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-confirm-open-batches]')
         .includesText('The automation is waiting on batched AI requests')
         .includesText(
-          'The automation sent 1 batch of batched AI requests that haven’t come back. Turning off drops the follow-up run of each batch, so no run picks up the batch’s results. Boxel still charges for the batched AI requests the automation already sent.',
+          'The automation sent 1 batch of batched AI requests that haven’t come back. Turning off cancels each run waiting on a batch, and Boxel still charges for the batched AI requests the automation already sent.',
         );
       await confirm('turn-off');
       assert.strictEqual(posted[0].route, '_automation-remove');
@@ -5306,33 +5541,41 @@ module('Acceptance | automation view', function (hooks) {
         );
     });
 
-    test('a paused automation lists the follow-up runs the pause holds, each with its batch’s deadline', async function (assert) {
+    test('a paused automation lists the batches whose runs the pause holds, each with the batch’s deadline', async function (assert) {
       await openControls({
         ...PAUSED,
         openBatches: OPEN_BATCHES.openBatches.map((batch) => ({
           ...batch,
-          followUpHeld: true,
+          held: true,
         })),
         openBatchCount: 2,
       });
       assert
-        .dom('[data-test-automation-held-follow-ups]')
+        .dom('[data-test-automation-held-runs]')
+        .includesText('Runs waiting on batched AI')
         .includesText(
-          'The pause holds each follow-up run until a realm administrator resumes the automation.',
+          'A run waits on each batch of batched AI requests below. The pause holds each run waiting on a batch until a realm administrator resumes the automation. Boxel still charges for the batched AI requests the automation already sent.',
         );
       assert
-        .dom('[data-test-automation-held-follow-up="batch_soon"]')
+        .dom('[data-test-automation-held-batch="batch_soon"]')
         .includesText('Batched AI: 3 requests');
       assert
-        .dom('[data-test-automation-held-follow-up="batch_soon"]')
+        .dom('[data-test-automation-held-batch="batch_soon"]')
         .includesText('Due back Jan 1');
       assert
-        .dom('[data-test-automation-held-follow-up="batch_late"]')
+        .dom('[data-test-automation-held-batch="batch_late"]')
         .includesText('Batched AI: 1 request');
     });
 
-    test('the card lists each open batch with the run that submitted the batch, the requests, the submission, the deadline, the AI provider’s status and the cost, and Show the run opens that run', async function (assert) {
-      listedRuns = [run('submit-1'), run('submit-2')];
+    test('the card lists each open batch with the run waiting on the batch, the requests, the submission, the deadline, the AI provider’s status and the cost, and Show the run opens that run', async function (assert) {
+      listedRuns = [
+        run('submit-1', { state: 'waiting', finishedAt: null }),
+        run('submit-2', {
+          slot: '2030-01-01T07:30:00.000Z',
+          state: 'waiting',
+          finishedAt: null,
+        }),
+      ];
       await openControls({
         ...ACTIVE,
         openBatches: [
@@ -5348,6 +5591,7 @@ module('Acceptance | automation view', function (hooks) {
             runId: 'submit-2',
             submittedAt: '2030-01-01T09:00:20.000Z',
             state: 'completed',
+            held: true,
             cost: { kind: 'settled', credits: 5, estimated: false },
           },
         ],
@@ -5359,6 +5603,11 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-open-batches-section]')
         .includesText('2 open batches');
+      assert
+        .dom('[data-test-automation-open-batches]')
+        .includesText(
+          'Each batch of AI requests a run waits on, earliest deadline first.',
+        );
       assert
         .dom('[data-test-automation-open-batch="batch_soon"]')
         .includesText('3')
@@ -5377,13 +5626,16 @@ module('Acceptance | automation view', function (hooks) {
         .dom(
           '[data-test-automation-open-batch="batch_late"] [data-test-automation-open-batch-state]',
         )
-        .hasText('Completed');
+        .hasText(
+          'Completed · Run on hold',
+          'a batch whose run Boxel holds says so after the AI provider’s status',
+        );
 
       assert
         .dom('[data-test-automation-open-batch-run="submit-1"]')
         .hasAttribute(
           'aria-label',
-          /^Show the run that submitted the batch due /,
+          /^Show the run waiting on the batch due /,
           'each row’s button names the batch the row is for',
         );
       await click('[data-test-automation-open-batch-run="submit-2"]');
@@ -5392,7 +5644,7 @@ module('Acceptance | automation view', function (hooks) {
       });
       assert
         .dom('[data-test-automation-run-timeline="submit-2"]')
-        .exists('Show the run opens the run that submitted the batch');
+        .exists('Show the run opens the run waiting on the batch');
     });
 
     test('an automation with no open batches and batched AI off lists no batches', async function (assert) {
@@ -5400,9 +5652,9 @@ module('Acceptance | automation view', function (hooks) {
       assert.dom('[data-test-automation-open-batches-section]').doesNotExist();
     });
 
-    test('an active automation lists no held follow-ups', async function (assert) {
+    test('an active automation lists no held runs', async function (assert) {
       await openControls({ ...ACTIVE, ...OPEN_BATCHES });
-      assert.dom('[data-test-automation-held-follow-ups]').doesNotExist();
+      assert.dom('[data-test-automation-held-runs]').doesNotExist();
     });
 
     test('a refused control shows the realm server’s message and keeps the confirmation open', async function (assert) {
@@ -5481,7 +5733,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-confirm-canceled-runs]')
         .hasText(
-          'A run the pause stopped partway saved nothing, and Boxel doesn’t start that run again. Triggers that fired while the automation was paused don’t run either.',
+          'A run the pause canceled partway saved nothing, and Boxel doesn’t start that run again. Triggers that fired while the automation was paused don’t run either.',
         );
     });
 
@@ -5633,25 +5885,49 @@ module('Acceptance | automation view', function (hooks) {
       assert.dom('[data-test-automation-run-staged-kept]').doesNotExist();
     });
 
-    test('a paused automation holding more follow-ups than the status lists says how many more', async function (assert) {
+    test('a paused automation holding more runs than the status lists says how many more', async function (assert) {
       await openControls({
         ...PAUSED,
         openBatches: OPEN_BATCHES.openBatches.map((batch) => ({
           ...batch,
-          followUpHeld: true,
+          held: true,
         })),
         openBatchCount: 5,
       });
       assert.dom('[data-test-automation-held-more]').hasText('And 3 more.');
     });
 
-    test('Resume mentions held follow-ups only when the pause holds some', async function (assert) {
+    test('Resume mentions held runs only when the pause holds some', async function (assert) {
       await openControls(PAUSED);
       await ask('resume');
       assert.false(
-        dialogText('resume').includes('follow-up'),
-        'a pause that holds no follow-up says nothing about follow-ups',
+        dialogText('resume').includes('the pause held'),
+        'a pause that holds no run says nothing about held runs',
       );
+    });
+
+    test('Resume says it goes on with each run the pause held, and a new payer pays for the rest of each', async function (assert) {
+      await openControls({
+        ...PAUSED,
+        payer: '@writer:localhost',
+        viewerIsPayer: false,
+        openBatches: OPEN_BATCHES.openBatches.map((batch) => ({
+          ...batch,
+          held: true,
+        })),
+        openBatchCount: 2,
+      });
+      await ask('resume');
+      assert.true(
+        dialogText('resume').includes(
+          'Boxel runs the automation again each time a trigger fires, and goes on with each run the pause held.',
+        ),
+      );
+      assert
+        .dom('[data-test-automation-confirm-new-payer]')
+        .includesText(
+          'Boxel charges every later run, and each run the pause held, to your credits',
+        );
     });
 
     test('the result of a control goes away once the automation moves on', async function (assert) {
@@ -5710,7 +5986,7 @@ module('Acceptance | automation view', function (hooks) {
       assert.dom('[data-test-automation-confirm="cancel-run"]').exists();
     });
 
-    test('a waiting or running run offers Cancel run, which asks first and cancels that run', async function (assert) {
+    test('a pending or running run offers Cancel run, which asks first and cancels that run', async function (assert) {
       listedRuns = [
         run('run-running', {
           state: 'running',
@@ -5746,6 +6022,9 @@ module('Acceptance | automation view', function (hooks) {
           'Boxel stops the run and saves nothing the run wrote.',
         ),
       );
+      assert
+        .dom('[data-test-automation-confirm-cancel-waiting]')
+        .doesNotExist('a running run’s confirmation says nothing of batches');
       postAnswer = {
         status: 200,
         body: { data: { type: 'automation-run', id: 'run-running' } },
@@ -5761,6 +6040,36 @@ module('Acceptance | automation view', function (hooks) {
           ),
         { timeout: 10000 },
       );
+    });
+
+    test('a run waiting on a batch reads Waiting for batched AI and offers Cancel run, whose confirmation says Boxel still charges for the batched AI requests the run sent', async function (assert) {
+      listedRuns = [run('run-waiting', { state: 'waiting', finishedAt: null })];
+      await openControls(ACTIVE);
+      await click(
+        '[data-test-automation-runs-section] [data-test-pretui-section-toggle]',
+      );
+      await waitFor('[data-test-automation-run="run-waiting"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-run="run-waiting"]')
+        .includesText('Waiting for batched AI');
+      await click('[data-test-automation-run-cancel="run-waiting"]');
+      await waitFor('[data-test-automation-confirm="cancel-run"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-confirm-cancel-waiting]')
+        .hasText(
+          'The run is waiting for batched AI. Boxel still charges for the batched AI requests the run already sent.',
+        );
+      postAnswer = {
+        status: 200,
+        body: { data: { type: 'automation-run', id: 'run-waiting' } },
+      };
+      await confirm('cancel-run');
+      assert.strictEqual(posted[0].route, '_automation-run-cancel');
+      assert.strictEqual(posted[0].body.data.id, 'run-waiting');
     });
   });
 

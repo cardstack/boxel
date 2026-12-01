@@ -125,7 +125,13 @@ export interface AutomationRunLogDocument {
     type: typeof AUTOMATION_RUN_LOG_RESOURCE_TYPE;
     id: string;
     attributes: {
-      state: 'pending' | 'running' | 'complete' | 'error' | 'canceled';
+      state:
+        | 'pending'
+        | 'running'
+        | 'waiting'
+        | 'complete'
+        | 'error'
+        | 'canceled';
       lines: AutomationRunLogLine[];
       next: number;
       more: boolean;

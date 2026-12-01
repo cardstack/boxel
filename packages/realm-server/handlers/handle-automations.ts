@@ -41,6 +41,8 @@ import {
 } from '@cardstack/runtime-common/automation-manual-runs';
 import { BYTES_PER_GB } from '@cardstack/runtime-common/metered-charges';
 import {
+  identityShower,
+  isMatrixId,
   shownIdentity,
   withHiddenIdentities,
 } from '@cardstack/runtime-common/automation-identities';
@@ -53,7 +55,7 @@ import {
 import { admitPayer } from '@cardstack/runtime-common/automation-admission';
 import { automationNotices } from '@cardstack/runtime-common/automation-notices';
 import { automationCredentialNotices } from '../lib/automation-credential-notices.ts';
-import { startResumedAIBatchFollowUps } from '@cardstack/runtime-common/ai-batch-follow-ups';
+import { startResumedWaitingRuns } from '@cardstack/runtime-common/ai-batch-waits';
 import {
   confirmationOf,
   KEY_APPROVAL_REFUSAL_REASONS,
@@ -502,7 +504,13 @@ function serializeAutomation(
   };
 }
 
-function serializeRun(args: CreateRoutesArgs, run: AutomationRun) {
+// A run as the start and cancel routes answer it, for `caller`. Who canceled
+// the run follows ADR 011 (see `shownIdentity`).
+async function serializeRun(
+  args: CreateRoutesArgs,
+  run: AutomationRun,
+  caller: string,
+) {
   return {
     type: AUTOMATION_RUN_RESOURCE_TYPE,
     id: run.id,
@@ -512,7 +520,7 @@ function serializeRun(args: CreateRoutesArgs, run: AutomationRun) {
       dryRun: run.dryRun,
       state: run.state,
       errorReason: run.errorReason,
-      canceledBy: run.canceledBy,
+      canceledBy: await shownIdentity(args.dbAdapter, caller, run.canceledBy),
       createdAt: run.createdAt,
       finishedAt: run.finishedAt,
     },
@@ -867,7 +875,9 @@ function manualRunHandler(
     if (!started.ok) {
       refuse(started.reason);
     }
-    await sendJSON(ctxt, 202, { data: serializeRun(args, started.run) });
+    await sendJSON(ctxt, 202, {
+      data: await serializeRun(args, started.run, caller),
+    });
   });
 }
 
@@ -1017,7 +1027,7 @@ export function handleAutomationResume(args: CreateRoutesArgs): Handler {
       }
     }
     if (change.ok) {
-      await startHeldFollowUps(args, automationId);
+      await startHeldWaitingRuns(args, automationId);
     }
     await answerChange(ctxt, args, change, caller, 200, {
       ...(keyApprovals
@@ -1034,33 +1044,33 @@ export function handleAutomationResume(args: CreateRoutesArgs): Handler {
   });
 }
 
-// Starts each batch follow-up a resume lets start at once: one the pause
-// held, and one whose batch's deadline passed or that reached a final status
-// (ADR 030 §1.5). The resume has committed, so a failure here is logged, and
-// the minute tick starts what this missed.
-async function startHeldFollowUps(
+// Starts the next pass of each waiting run a resume lets go on at once: one
+// whose batch's deadline passed or that reached a final status (ADR 030
+// §1.5). The resume has committed, so a failure here is logged, and the
+// minute tick starts what this missed.
+async function startHeldWaitingRuns(
   args: CreateRoutesArgs,
   automationId: RealmResourceIdentifier,
 ) {
   try {
     let reportRunChange = realmServerRunChangeReporter(args);
-    for (let followUp of await startResumedAIBatchFollowUps(
+    for (let pass of await startResumedWaitingRuns(
       args.dbAdapter,
       automationId,
       { queue: args.queue, virtualNetwork: args.virtualNetwork },
     )) {
-      if (followUp.kind === 'failed') {
+      if (pass.kind === 'failed') {
         log.error(
-          `couldn't start batch ${followUp.batchId}'s follow-up after resuming ${automationId}; the tick starts it:`,
-          followUp.error,
+          `couldn't start the next pass of run ${pass.runId} after resuming ${automationId}; the tick starts it:`,
+          pass.error,
         );
-      } else if (followUp.kind === 'started' || followUp.kind === 'resumed') {
-        await reportRunChange?.(followUp.runId);
+      } else if (pass.kind === 'started') {
+        await reportRunChange?.(pass.runId);
       }
     }
   } catch (error) {
     log.error(
-      `couldn't start the batch follow-ups of ${automationId} after its resume; the tick starts them:`,
+      `couldn't start the waiting runs of ${automationId} after its resume; the tick starts them:`,
       error,
     );
   }
@@ -1147,7 +1157,11 @@ export function handleAutomationRunLog(args: CreateRoutesArgs): Handler {
         attributes: {
           state:
             page.state as AutomationRunLogDocument['data']['attributes']['state'],
-          lines: page.lines.map(withoutUnitCost),
+          lines: await withHiddenLineIdentities(
+            args.dbAdapter,
+            caller,
+            page.lines.map(withoutUnitCost),
+          ),
           next: page.next,
           more: page.more,
           total: page.total,
@@ -1179,6 +1193,41 @@ function withoutUnitCost<
   }
   let { costInUsd: _costInUsd, ...data } = line.data;
   return { ...line, message, data };
+}
+
+// The platform's lines as `viewer` may read them: a Matrix id in a line's
+// message, or a data value that is one, shows only under ADR 011 (see
+// `shownIdentity`). The message says "someone" in a hidden id's place, and
+// the data value is null. A script's own lines are the script's to write and
+// pass as written.
+async function withHiddenLineIdentities<
+  T extends { source: string; message: string; data?: Record<string, unknown> },
+>(dbAdapter: DBAdapter, viewer: string, lines: T[]): Promise<T[]> {
+  let show = identityShower(dbAdapter, viewer);
+  return await Promise.all(
+    lines.map(async (line) => {
+      if (line.source !== 'platform') {
+        return line;
+      }
+      let message =
+        (await withHiddenIdentities(dbAdapter, viewer, line.message, show)) ??
+        line.message;
+      let data = line.data;
+      if (data) {
+        let hidden: Record<string, unknown> = {};
+        for (let [key, value] of Object.entries(data)) {
+          hidden[key] =
+            typeof value === 'string' && isMatrixId(value)
+              ? await show(value)
+              : value;
+        }
+        data = hidden;
+      }
+      return message === line.message && data === line.data
+        ? line
+        : { ...line, message, ...(data ? { data } : {}) };
+    }),
+  );
 }
 
 // The largest `seq` a run's log holds, Postgres's `integer`.
@@ -1260,7 +1309,9 @@ export function handleAutomationRunCancel(args: CreateRoutesArgs): Handler {
     if (!canceled.ok) {
       refuse(canceled.reason);
     }
-    await sendJSON(ctxt, 200, { data: serializeRun(args, canceled.run) });
+    await sendJSON(ctxt, 200, {
+      data: await serializeRun(args, canceled.run, caller),
+    });
   });
 }
 
@@ -1360,7 +1411,6 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
           callApiCalls: summary.callApiCalls,
           resolveCalls: summary.resolveCalls,
           batches: summary.batches,
-          followUpOf: summary.followUpOf,
           writes: {
             count: run.writes,
             ...(summary.stagedFiles ? { staged: summary.stagedFiles } : {}),
