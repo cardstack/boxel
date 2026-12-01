@@ -21,6 +21,7 @@ scope:
   - packages/realm-server/handlers/handle-realm-info.ts
   - packages/host/app/lib/workspace-list.ts
   - packages/host/app/lib/workspace-actions.ts
+  - packages/host/app/services/realm.ts
 ---
 
 # 033. Map host URLs to a realm by its identity, and resolve them before any other route
