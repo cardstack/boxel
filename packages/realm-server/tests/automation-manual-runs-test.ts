@@ -129,6 +129,7 @@ module(basename(import.meta.filename), function (hooks) {
       script: rri(`${realm.url}${path}-script.js`),
       triggers: [],
       operations: [],
+      realms: [],
       caps: ROOMY_AUTOMATION_CAPS,
       params: {},
       batchedAI: false,

@@ -34,6 +34,10 @@ export interface MintRunTokenOptions {
   // The URLs of the realms the run's cards' modules load from (the base and
   // catalog realms), which the token lets the run read.
   readRealms: string[];
+  // The realms the automation's card names for its runs to read, which the
+  // token lets the run read while its identity is a direct writer of each
+  // (ADR 026 §1.6).
+  grantedRealms?: string[];
   // The automation's `writes` cap, which the run's staged writes are held to.
   writesCap: number;
   realmServerURL: string;
@@ -50,6 +54,7 @@ export function mintRunToken({
   run,
   realmURL,
   readRealms,
+  grantedRealms = [],
   writesCap,
   realmServerURL,
   timeLimitSeconds,
@@ -80,7 +85,13 @@ export function mintRunToken({
     permissions: [],
     sessionRoom: undefined,
     realmServerURL,
-    run: { id: run.id, attempt: run.attempt, readRealms, writesCap },
+    run: {
+      id: run.id,
+      attempt: run.attempt,
+      readRealms,
+      grantedRealms,
+      writesCap,
+    },
     // The deadline itself, not a lifetime counted from the signing clock.
     iat: Math.floor(now / 1000),
     exp: Math.floor(deadlineMs / 1000),
@@ -113,12 +124,20 @@ export function verifyRunToken(
 // A worker serves many realm servers' realms, so each token names the origin
 // its realm is served from as its realm server.
 export function buildMintRunToken(realmSecretSeed: string): MintRunToken {
-  return ({ run, realmURL, readRealms, writesCap, timeLimitSeconds }) =>
+  return ({
+    run,
+    realmURL,
+    readRealms,
+    grantedRealms,
+    writesCap,
+    timeLimitSeconds,
+  }) =>
     mintRunToken({
       realmSecretSeed,
       run,
       realmURL,
       readRealms,
+      grantedRealms,
       writesCap,
       timeLimitSeconds,
       realmServerURL: `${new URL(realmURL).origin}/`,

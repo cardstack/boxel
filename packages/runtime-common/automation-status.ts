@@ -128,9 +128,11 @@ export type AutomationStatusAttributes =
       state: AutomationState;
       pauseReason: AutomationPauseReason | null;
       // What the declaration reader found wrong with the card, when
-      // `pauseReason` is `invalid-declaration`; null otherwise. Each problem
-      // has a `path` into the card (`triggers.0.expression`) and a message
-      // for a person.
+      // `pauseReason` is `invalid-declaration`, or the realms the runs can't
+      // read, each in `realm`, when it is `realm-access-lost`,
+      // `read-realm-archived` or `read-realm-deleted`; null otherwise. Each
+      // problem has a `path` into the card (`triggers.0.expression`) and a
+      // message for a person.
       pauseProblems: AutomationProblem[] | null;
       // The payer's Matrix id, or null when the viewer may not see who pays.
       payer: string | null;

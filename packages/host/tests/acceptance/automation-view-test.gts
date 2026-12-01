@@ -221,6 +221,16 @@ module('Acceptance | automation view', function (hooks) {
           "realm.progress.milestone('Fetch open issues');",
           '',
         ].join('\n'),
+        'automations/reads-roster.json': {
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              realms: [{ realm: 'http://test-realm/roster/' }],
+            },
+          },
+        },
         'automations/planned.json': {
           ...automationJSON,
           data: {
@@ -380,6 +390,38 @@ module('Acceptance | automation view', function (hooks) {
       .dom('[data-test-note]')
       .hasText('Loaded beside the automation', 'the other card loads');
     assert.dom('[data-test-automation]').exists();
+  });
+
+  test('the isolated view lists the other workspaces the runs read, and says so when there are none', async function (assert) {
+    answer = {
+      status: 200,
+      attributes: { switchedOn: false, lastRun: null, currentRun: null },
+    };
+    await openIsolated(`${testRealmURL}automations/reads-roster`);
+    await waitFor('[data-test-automation-read-realm]');
+    assert
+      .dom('[data-test-automation-read-realms]')
+      .includesText(
+        'The runs read the cards and files of each workspace below and never change those workspaces.',
+      );
+    assert
+      .dom('[data-test-automation-read-realm]')
+      .includesText('http://test-realm/roster/');
+
+    await openIsolated();
+    await waitFor('[data-test-automation-read-realms]');
+    assert
+      .dom('[data-test-automation-read-realms]')
+      .includesText('The runs read only this workspace.');
+  });
+
+  test('the fitted view names the other workspace the runs read', async function (assert) {
+    // The fitted view shows what the automation reaches beside its payer, so
+    // the automation is switched on.
+    answer = { status: 200, attributes: ACTIVE };
+    await openFormat('fitted', `${testRealmURL}automations/reads-roster`);
+    await waitFor('[data-test-automation-fitted-read-realms]');
+    assert.dom('[data-test-automation-fitted-read-realms]').hasText('roster');
   });
 
   test('an automation nobody has switched on reads as off', async function (assert) {
@@ -1183,6 +1225,54 @@ module('Acceptance | automation view', function (hooks) {
         { state: 'paused', pauseReason: 'payer-lost-access' },
         'Paused',
         'The payer’s account can no longer pay for runs, so Boxel paused the automation. Boxel runs nothing until a realm administrator resumes the automation and becomes the new payer.',
+      ],
+      [
+        {
+          state: 'paused',
+          pauseReason: 'realm-access-lost',
+          pauseProblems: [
+            {
+              code: 'realm-not-administered',
+              path: 'realms.0.realm',
+              realm: 'http://localhost:4202/test/calendar/',
+              message: 'not administered',
+            },
+          ],
+        },
+        'Paused',
+        'The payer is no longer a realm administrator of http://localhost:4202/test/calendar/, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can make the payer a realm administrator again, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
+      ],
+      [
+        {
+          state: 'paused',
+          pauseReason: 'read-realm-archived',
+          pauseProblems: [
+            {
+              code: 'archived-realm',
+              path: 'realms',
+              realm: 'http://localhost:4202/test/calendar/',
+              message: 'archived',
+            },
+          ],
+        },
+        'Paused',
+        'Someone archived http://localhost:4202/test/calendar/, which the automation reads, so Boxel paused the automation. A realm administrator of http://localhost:4202/test/calendar/ can restore http://localhost:4202/test/calendar/, or someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
+      ],
+      [
+        {
+          state: 'paused',
+          pauseReason: 'read-realm-deleted',
+          pauseProblems: [
+            {
+              code: 'unknown-realm',
+              path: 'realms',
+              realm: 'http://localhost:4202/test/calendar/',
+              message: 'deleted',
+            },
+          ],
+        },
+        'Paused',
+        'Someone deleted http://localhost:4202/test/calendar/, which the automation reads, so Boxel paused the automation. Someone who edits the automation can remove http://localhost:4202/test/calendar/ from the automation. Then someone who administers this workspace and each workspace the automation reads can resume the automation.',
       ],
       [
         {

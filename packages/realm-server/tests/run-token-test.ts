@@ -115,12 +115,17 @@ module(basename(import.meta.filename), function (hooks) {
     return start.run;
   }
 
-  function tokenElsewhere(run: AutomationRun, readRealms: string[] = []) {
+  function tokenElsewhere(
+    run: AutomationRun,
+    readRealms: string[] = [],
+    grantedRealms: string[] = [],
+  ) {
     return mintRunToken({
       realmSecretSeed,
       run,
       realmURL: elsewhereURL.href,
       readRealms,
+      grantedRealms,
       writesCap: 100,
       realmServerURL: realm.realmServerURL,
       timeLimitSeconds: 600,
@@ -248,6 +253,48 @@ module(basename(import.meta.filename), function (hooks) {
       (await write(token, 'from-elsewhere.txt', 'nope'))!.status,
       403,
     );
+  });
+
+  test('a realm the automation’s card names is read-only to its run while the run’s person administers it', async function (assert) {
+    let token = tokenElsewhere(await runElsewhere(), [], [realmURL.href]);
+    let response = (await read(token))!;
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(await body(response), 'hello');
+    assert.strictEqual(
+      (await write(token, 'from-elsewhere.txt', 'nope'))!.status,
+      403,
+      'the run never writes a realm it reads',
+    );
+  });
+
+  test('a call to a realm the automation’s card names is refused once the run’s person no longer administers that realm', async function (assert) {
+    let elsewhere = await runElsewhere();
+    let token = tokenElsewhere(elsewhere, [], [realmURL.href]);
+    assert.strictEqual((await read(token))!.status, 200);
+    await dbAdapter.execute(
+      `UPDATE realm_user_permissions SET write = false WHERE realm_url = $1 AND username = $2`,
+      { bind: [realmURL.href, OWNER] },
+    );
+    let refused = (await read(token))!;
+    assert.strictEqual(
+      refused.status,
+      403,
+      'the person still reads this realm, but no longer administers it',
+    );
+    assert.ok(
+      (await refused.text()).includes('not a realm administrator'),
+      'the refusal says why',
+    );
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, elsewhere.id))?.state,
+      'running',
+      'the run goes on in its own realm; the next run’s admission pauses the automation',
+    );
+  });
+
+  test('a token that names no realm for the run to read is refused in a realm it doesn’t name', async function (assert) {
+    let token = tokenElsewhere(await runElsewhere(), [], []);
+    assert.strictEqual((await read(token))!.status, 401);
   });
 
   test('a finished run’s token is refused', async function (assert) {

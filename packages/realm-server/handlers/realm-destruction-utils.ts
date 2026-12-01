@@ -1,11 +1,18 @@
-import type { DBAdapter, Expression, Querier } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  Expression,
+  Querier,
+  RealmResourceIdentifier,
+} from '@cardstack/runtime-common';
 import {
   addExplicitParens,
   cancelRunningJobsInLaneFamily,
   dbAdapterQuerier,
   param,
+  ri,
   separatedByCommas,
 } from '@cardstack/runtime-common';
+import { forgetDeletedReadRealm } from '@cardstack/runtime-common/automations';
 import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
 import { laneFamilyPredicate } from '@cardstack/runtime-common/jobs/lane-family';
@@ -69,11 +76,14 @@ export function removeRealmFiles(realmPath: string): void {
   }
 }
 
+// Returns the automations in other realms whose runs read this realm, which
+// it takes the realm from (`forgetDeletedReadRealm`), for the caller to pause
+// once the delete commits.
 export async function removeRealmDatabaseArtifacts(args: {
   dbAdapter: DBAdapter;
   realmURL: string;
   querier?: Querier;
-}) {
+}): Promise<RealmResourceIdentifier[]> {
   let { dbAdapter, realmURL, querier } = args;
   let q = querier ?? dbAdapterQuerier(dbAdapter);
   // Both of the realm's job lane families must be drained, every lane of
@@ -157,4 +167,8 @@ export async function removeRealmDatabaseArtifacts(args: {
     `DELETE FROM automation_storage_days WHERE realm =`,
     param(realmURL),
   ]);
+  // And the realm from the snapshots of the automations in other realms whose
+  // runs read it, so a realm later made at the same URL isn't read by an
+  // automation whose payer agreed to reading this one.
+  return await forgetDeletedReadRealm(q, ri(realmURL));
 }

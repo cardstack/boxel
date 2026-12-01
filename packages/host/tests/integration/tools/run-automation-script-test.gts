@@ -176,7 +176,25 @@ module('Integration | tools | run-automation-script', function (hooks) {
       setupIntegrationTestRealm({
         mockMatrixUtils,
         realmURL: otherRealmURL,
-        contents: { 'notes/elsewhere.md': '# Elsewhere\n' },
+        contents: {
+          'notes/elsewhere.md': '# Elsewhere\n',
+          'pet.gts': `
+            import { CardDef, field, contains } from '@cardstack/base/card-api';
+            import StringField from '@cardstack/base/string';
+
+            export class Pet extends CardDef {
+              static displayName = 'Pet';
+              @field name = contains(StringField);
+            }
+          `,
+          'Pet/kiwi.json': {
+            data: {
+              type: 'card',
+              attributes: { name: 'Kiwi' },
+              meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+            },
+          },
+        },
       }),
     );
     await getService('realm').login(testRealmURL);
@@ -411,6 +429,127 @@ module('Integration | tools | run-automation-script', function (hooks) {
     assert.true(
       JSON.parse((await done).scriptResult).includes(
         'An automation run searches only its own realm',
+      ),
+    );
+  });
+
+  // A run whose token admits reads of the other test realm, as a run of an
+  // automation whose card names that realm.
+  function runReadingOther(code: string, runToken?: string) {
+    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+    return run(code, {
+      io: tool.automationRealmIO(testRealmURL, {
+        runToken,
+        otherRealms: [otherRealmURL],
+      }),
+    });
+  }
+
+  test('a script reads files, listings and cards of a realm the run reads, by URL', async function (assert) {
+    let { done } = runReadingOther(`
+      const other = ${JSON.stringify(otherRealmURL)};
+      const card = await realm.cards.get(other + 'Pet/kiwi');
+      return {
+        text: await realm.fs.readText(other + 'notes/elsewhere.md'),
+        exists: await realm.fs.exists(other + 'notes/elsewhere.md'),
+        missing: await realm.fs.exists(other + 'notes/nowhere.md'),
+        listed: (await realm.fs.list(other + 'notes/')).map((e) => e.path),
+        card: { id: card.id, path: card.path, name: card.attributes.name, type: card.type },
+      };
+    `);
+    let result = JSON.parse((await done).scriptResult);
+    assert.deepEqual(result, {
+      text: '# Elsewhere\n',
+      exists: true,
+      missing: false,
+      listed: [`${otherRealmURL}notes/elsewhere.md`],
+      card: {
+        id: `${otherRealmURL}Pet/kiwi`,
+        path: `${otherRealmURL}Pet/kiwi.json`,
+        name: 'Kiwi',
+        type: { module: `${otherRealmURL}pet`, name: 'Pet' },
+      },
+    });
+  });
+
+  test('a script searches a realm the run reads, alone or beside its own', async function (assert) {
+    let { done } = runReadingOther(`
+      const other = ${JSON.stringify(otherRealmURL)};
+      const cards = await realm.cards.search({
+        realm: other,
+        filter: { on: { module: other + 'pet', name: 'Pet' }, eq: { name: 'Kiwi' } },
+      });
+      const entries = await realm.entries.search(
+        {},
+        { realms: [${JSON.stringify(testRealmURL)}, other], limit: 50 },
+      );
+      return {
+        cards: cards.cards.map((card) => card.path),
+        realms: [...new Set(entries.entries.map((e) => e.url.startsWith(other) ? 'other' : 'own'))].sort(),
+      };
+    `);
+    let result = JSON.parse((await done).scriptResult);
+    assert.deepEqual(result.cards, [`${otherRealmURL}Pet/kiwi.json`]);
+    assert.deepEqual(result.realms, ['other', 'own']);
+  });
+
+  test('each read of a realm the run reads carries the run token', async function (assert) {
+    let seen: (string | null)[] = [];
+    let network = getService('network');
+    let handler = async (request: Request) => {
+      if (!request.url.startsWith(otherRealmURL)) {
+        return null;
+      }
+      seen.push(request.headers.get('Authorization'));
+      return new Response('from the other realm', {
+        status: 200,
+        headers: { 'content-type': 'text/plain' },
+      });
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let { done } = runReadingOther(
+        `return await realm.fs.readText(${JSON.stringify(`${otherRealmURL}notes/elsewhere.md`)});`,
+        'the-run-token',
+      );
+      assert.strictEqual(
+        JSON.parse((await done).scriptResult),
+        'from the other realm',
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+    }
+    assert.deepEqual(seen, ['the-run-token']);
+  });
+
+  test('a script never writes a realm the run reads', async function (assert) {
+    let { done } = runReadingOther(`
+      try {
+        await realm.fs.writeText(${JSON.stringify(`${otherRealmURL}notes/new.md`)}, 'nope');
+        return 'written';
+      } catch (error) {
+        return error.message;
+      }
+    `);
+    let message = JSON.parse((await done).scriptResult);
+    assert.true(
+      message.includes('writes only its own realm'),
+      `the refusal names the realm the run writes: ${message}`,
+    );
+  });
+
+  test('a run that reads no other realm still searches only its own', async function (assert) {
+    let { done } = run(`
+      try {
+        await realm.cards.search({ realm: ${JSON.stringify(otherRealmURL)} });
+        return 'searched';
+      } catch (error) {
+        return error.message;
+      }
+    `);
+    assert.true(
+      JSON.parse((await done).scriptResult).includes(
+        'realm.cards.search searches only this realm',
       ),
     );
   });

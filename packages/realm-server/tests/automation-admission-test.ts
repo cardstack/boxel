@@ -9,6 +9,7 @@ import {
   getUserByMatrixUserId,
 } from '@cardstack/billing/billing-queries';
 import {
+  archiveRealm,
   automationRunDedupeKey,
   chargeAutomationRun,
   createAutomationRun,
@@ -28,6 +29,7 @@ import {
   runAutomationAttempt,
   CachingDefinitionLookup,
   type AutomationRun,
+  insertPermissions,
   type AutomationScriptInput,
   type AutomationScriptOutcome,
   type Job,
@@ -131,11 +133,13 @@ function automationCard(
     script = SCRIPT,
     caps = {},
     batchedAI = false,
+    realms = [],
   }: {
     operations?: { targetType: typeof INBOX; operation: string }[];
     script?: string;
     caps?: Partial<Record<keyof typeof ROOMY_AUTOMATION_CAPS, number | null>>;
     batchedAI?: boolean;
+    realms?: string[];
   } = {},
 ): Record<string, string> {
   let scriptName = `${path.split('/').pop()}-script.js`;
@@ -156,6 +160,7 @@ function automationCard(
           operations,
           caps: { ...ROOMY_AUTOMATION_CAPS, seconds: 300, ...caps },
           params: [],
+          realms: realms.map((realm) => ({ realm })),
           ...(batchedAI ? { batchedAI: true } : {}),
         },
         relationships: {
@@ -169,6 +174,9 @@ function automationCard(
 }
 
 const CLEAN = 'automation/clean';
+// Reads another realm besides its own.
+const READS_ROSTER = 'automation/reads-roster';
+const ROSTER_URL = 'http://127.0.0.1:4444/admission-roster/';
 const NEEDS_APPROVAL = 'automation/needs-approval';
 const BROKEN = 'automation/broken';
 // Caps small enough that one run's cost ceiling (505 credits at the test
@@ -227,6 +235,7 @@ module(basename(import.meta.filename), function (hooks) {
         caps: { ...SPENDING_CAPS, dailyCredits: 600 },
       }),
       ...automationCard(BATCHED, { caps: SPENDING_CAPS, batchedAI: true }),
+      ...automationCard(READS_ROSTER, { realms: [ROSTER_URL] }),
     },
     onRealmSetup(args) {
       realm = args.testRealm;
@@ -454,6 +463,16 @@ module(basename(import.meta.filename), function (hooks) {
         status: 200,
         headers: { 'content-type': 'application/vnd.api+json' },
       },
+    );
+  }
+
+  // A served realm's registry row, written without the notice that would
+  // have the realm server mount it.
+  async function registerRealm(url: string) {
+    await dbAdapter.execute(
+      `INSERT INTO realm_registry (url, kind, disk_id, owner_username, pinned)
+       VALUES ($1, 'source', $2, 'owner', false) ON CONFLICT (url) DO NOTHING`,
+      { bind: [url, `/persistent/${randomUUID()}`] },
     );
   }
 
@@ -691,6 +710,143 @@ module(basename(import.meta.filename), function (hooks) {
       'the pause cancels the automation’s other pending runs',
     );
     assert.strictEqual(pending?.errorReason, 'payer-lost-access');
+  });
+
+  test('a run of an automation that reads another realm carries that realm in its token, and its admission says so', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(READS_ROSTER);
+    let run = await newRun(READS_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    assert.strictEqual(result.state, 'complete');
+    let [token] = Object.values(JSON.parse(calls[0].auth)) as string[];
+    let claims = JSON.parse(
+      Buffer.from(token.split('.')[1], 'base64url').toString(),
+    );
+    assert.deepEqual(claims.run.grantedRealms, [ROSTER_URL]);
+    assert.deepEqual(await admissionLines(run.id), [
+      {
+        level: 'info',
+        data: {
+          admitted: true,
+          actsAs: OWNER,
+          operations: 0,
+          readRealms: [ROSTER_URL],
+        },
+      },
+    ]);
+  });
+
+  test('a run that acts as the payer reaches only the realms the payer agreed to, whatever the card names', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(READS_ROSTER);
+    // A card edit the index hook hasn't paused the automation for yet: the
+    // card names a realm the snapshot lacks.
+    await query(dbAdapter, [
+      "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{readRealms}', '[]'::jsonb) WHERE automation_id =",
+      param(automationId(READS_ROSTER)),
+    ]);
+    let run = await newRun(READS_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    assert.strictEqual(result.state, 'complete');
+    let [token] = Object.values(JSON.parse(calls[0].auth)) as string[];
+    let claims = JSON.parse(
+      Buffer.from(token.split('.')[1], 'base64url').toString(),
+    );
+    assert.deepEqual(claims.run.grantedRealms, []);
+  });
+
+  test('a payer who no longer administers a realm the automation reads is refused, and the automation pauses with realm-access-lost', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(READS_ROSTER);
+    await query(dbAdapter, [
+      'UPDATE realm_user_permissions SET write = false WHERE realm_url =',
+      param(ROSTER_URL),
+      'AND username =',
+      param(OWNER),
+    ]);
+    let run = await newRun(READS_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    await assertRefused(assert, run, result, calls, 'realm-not-administered');
+    let automation = await getAutomation(dbAdapter, automationId(READS_ROSTER));
+    assert.strictEqual(automation?.state, 'paused');
+    assert.strictEqual(automation?.pauseReason, 'realm-access-lost');
+    assert.deepEqual(
+      automation?.pauseProblems?.map(({ code, realm }) => ({ code, realm })),
+      [{ code: 'realm-not-administered', realm: ROSTER_URL }],
+      'the pause names the realm',
+    );
+  });
+
+  test('a scheduled run of an automation that reads an archived realm is refused, and the automation pauses naming the realm', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(READS_ROSTER);
+    await archiveRealm(dbAdapter, new URL(ROSTER_URL));
+    let run = await newRun(READS_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    await assertRefused(assert, run, result, calls, 'read-realm-archived');
+    let automation = await getAutomation(dbAdapter, automationId(READS_ROSTER));
+    assert.strictEqual(automation?.pauseReason, 'read-realm-archived');
+    assert.deepEqual(
+      automation?.pauseProblems?.map(({ realm }) => realm),
+      [ROSTER_URL],
+    );
+  });
+
+  test('a scheduled run of an automation that reads a deleted realm is refused, and the automation pauses naming the realm', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(READS_ROSTER);
+    await query(dbAdapter, [
+      'DELETE FROM realm_registry WHERE url =',
+      param(ROSTER_URL),
+    ]);
+    await query(dbAdapter, [
+      'DELETE FROM realm_user_permissions WHERE realm_url =',
+      param(ROSTER_URL),
+    ]);
+    let run = await newRun(READS_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    await assertRefused(assert, run, result, calls, 'read-realm-deleted');
+    let automation = await getAutomation(dbAdapter, automationId(READS_ROSTER));
+    assert.strictEqual(
+      automation?.pauseReason,
+      'read-realm-deleted',
+      'a deleted realm reads as deleted, not as one the payer lost',
+    );
+  });
+
+  test('a run started by hand by someone who doesn’t administer a realm the automation reads is refused, and no automation pauses', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+      [WRITER]: ['read'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(READS_ROSTER);
+    let run = await newRun(READS_ROSTER, { actsAs: WRITER });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    await assertRefused(assert, run, result, calls, 'realm-not-administered');
+    let automation = await getAutomation(dbAdapter, automationId(READS_ROSTER));
+    assert.strictEqual(automation?.state, 'active', 'the payer still pays');
   });
 
   test('someone who isn’t a direct writer is refused a run they started, and no automation pauses', async function (assert) {
