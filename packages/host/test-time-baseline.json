@@ -1,15 +1,6 @@
 {
   "main": [
     {
-      "run": 45335953590,
-      "at": "2026-11-24T05:49:05Z",
-      "minutes": 168.9,
-      "slowestShard": 14,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
       "run": 45371959925,
       "at": "2026-11-24T10:08:53Z",
       "minutes": 169.1,
@@ -359,36 +350,18 @@
       "shards": 16,
       "runsOn": true,
       "indexCache": false
+    },
+    {
+      "run": 46629392890,
+      "at": "2026-12-01T10:43:19Z",
+      "minutes": 197.4,
+      "slowestShard": 13.6,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
     }
   ],
   "pullRequest": [
-    {
-      "run": 45672604868,
-      "at": "2026-11-25T18:11:41Z",
-      "minutes": 213.1,
-      "slowestShard": 17.6,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": true
-    },
-    {
-      "run": 45672821775,
-      "at": "2026-11-25T18:12:56Z",
-      "minutes": 237.3,
-      "slowestShard": 18.2,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
-      "run": 45673583441,
-      "at": "2026-11-25T18:17:16Z",
-      "minutes": 234.7,
-      "slowestShard": 18.3,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
     {
       "run": 45674092351,
       "at": "2026-11-25T18:20:12Z",
@@ -3036,6 +3009,33 @@
       "slowestShard": 16.5,
       "shards": 16,
       "runsOn": true,
+      "indexCache": false
+    },
+    {
+      "run": 46621266728,
+      "at": "2026-12-01T09:54:47Z",
+      "minutes": 230.1,
+      "slowestShard": 15.8,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": true
+    },
+    {
+      "run": 46625768389,
+      "at": "2026-12-01T10:21:35Z",
+      "minutes": 250.1,
+      "slowestShard": 19.8,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
+    },
+    {
+      "run": 46629668693,
+      "at": "2026-12-01T10:45:00Z",
+      "minutes": 223.3,
+      "slowestShard": 18.3,
+      "shards": 16,
+      "runsOn": false,
       "indexCache": false
     }
   ]
