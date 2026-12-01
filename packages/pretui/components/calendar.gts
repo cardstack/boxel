@@ -5,12 +5,7 @@ import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { nowDate } from '@cardstack/runtime-common';
 import { focusWhen, rovingTabindex } from '../focus';
-import {
-  LABEL_FMT,
-  MONTH_FMT,
-  fromIso,
-  toIso,
-} from '../internal/reading-extras';
+import { LABEL_FMT, MONTH_FMT, fromIso, toIso } from '../internal/reading-extras';
 
 // ── Calendar ─────────────────────────────────────────────────────────────
 // THE Pretui date surface: one month-grid calendar shared by DatePicker and
@@ -420,7 +415,7 @@ export class Calendar extends Component<CalendarSignature> {
           background: var(--hover, var(--boxel-100));
         }
         .pretui-cal-day:disabled {
-          color: var(--ink-3, var(--boxel-400));
+          color: var(--subtle-foreground);
           opacity: 0.55;
           cursor: default;
         }
