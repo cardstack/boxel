@@ -184,10 +184,14 @@ export function registerOAuthProviderRoutes(
       );
     }
   }
-  router.post(
-    OAUTH_REGISTRATION_PATH,
-    onIssuerHost((ctxt) => handleRegistration(ctxt, () => serve(ctxt))),
-  );
+  // Only where open registration is on: elsewhere the path goes on to the
+  // realm server's own routing, as an unknown route.
+  if (handleRegistration) {
+    router.post(
+      OAUTH_REGISTRATION_PATH,
+      onIssuerHost((ctxt) => handleRegistration(ctxt, () => serve(ctxt))),
+    );
+  }
   router.get(
     OAUTH_AUTHORIZATION_PATH,
     onIssuerHost((ctxt) => handleAuthorization(ctxt, () => serve(ctxt))),

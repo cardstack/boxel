@@ -20,6 +20,7 @@ import {
   testOAuthSecureOriginURL,
 } from './oauth-provider.ts';
 import type { CallerLimit } from '../../lib/oauth-provider/caller-limit.ts';
+import type { OAuthProviderMode } from '../../lib/oauth-provider/config.ts';
 import type { DeviceCodeLimit } from '../../lib/oauth-provider/device.ts';
 import { CONFIRMATION_CODE_PARAM } from '@cardstack/secure-origin/security/confirmation-code.js';
 import type { OAuthResourceDefinition } from '../../lib/oauth-provider/registry.ts';
@@ -89,6 +90,7 @@ export async function startOAuthProviderServer(
     testResources,
     documentOrigins,
     trustedProxyHops = 0,
+    mode,
   }: {
     tokenLimit?: TokenLimit;
     authorizationLimit?: CallerLimit;
@@ -101,6 +103,9 @@ export async function startOAuthProviderServer(
     // as behind the load balancer, so a test can send requests from
     // addresses of its choosing; 0 reads the socket's.
     trustedProxyHops?: number;
+    // What the provider serves: everything unless a test names
+    // `pre-registered`.
+    mode?: OAuthProviderMode;
   } = {},
 ): Promise<Server> {
   let realmsRootPath = join(dirSync().name, name);
@@ -118,7 +123,7 @@ export async function startOAuthProviderServer(
     matrixURL,
     secureOriginURL: testOAuthSecureOriginURL,
     clientAddress: { trustedProxyHops, infraAddresses: [] },
-    oauthProvider: testOAuthProviderConfig(),
+    oauthProvider: testOAuthProviderConfig(mode),
     oauthNewClientLimit: ROOMY_LIMIT,
     oauthAuthorizationLimit: authorizationLimit ?? ROOMY_LIMIT,
     oauthTokenLimit: tokenLimit ?? ROOMY_TOKEN_LIMIT,

@@ -34,13 +34,32 @@ import {
 } from './unconnected-client-cap.ts';
 
 // What the OAuth provider needs from its environment. The provider runs only
-// where `BOXEL_OAUTH_PROVIDER_ENABLED=true`; anywhere else nothing here is
-// read, and the realm server serves none of its routes.
+// where `BOXEL_OAUTH_PROVIDER_ENABLED` is `true` or `pre-registered`;
+// anywhere else nothing here is read, and the realm server serves none of its
+// routes.
 
 export const OAUTH_PROVIDER_ENABLED_VAR = 'BOXEL_OAUTH_PROVIDER_ENABLED';
 export const OAUTH_PROVIDER_CONFIG_VAR = 'BOXEL_OAUTH_CONFIG';
 
-export interface OAuthProviderConfig {
+// What the provider serves while it is on, from the flag's value:
+//
+// - `all` (`true`): every resource, and open registration (client ID
+//   metadata documents and dynamic client registration).
+// - `pre-registered`: only the resources that accept only the clients Boxel
+//   registers in code (the Boxel API), and no open registration, so no app
+//   outside Boxel's own can register or connect.
+//
+// `pre-registered` is how production runs until `/mcp` and open registration
+// launch there; it goes once no environment uses it.
+export type OAuthProviderMode = 'all' | 'pre-registered';
+
+const MODE_BY_FLAG: Record<string, OAuthProviderMode> = {
+  true: 'all',
+  'pre-registered': 'pre-registered',
+};
+
+// The provider's keys, from `BOXEL_OAUTH_CONFIG`.
+export interface OAuthProviderKeys {
   // Keys the library signs its cookies with. Every replica must hold the same
   // list, and the first signs, so a rotation adds the new key at the front.
   cookieKeys: string[];
@@ -50,18 +69,35 @@ export interface OAuthProviderConfig {
   jwks: { keys: Record<string, unknown>[] };
 }
 
+export interface OAuthProviderConfig extends OAuthProviderKeys {
+  mode: OAuthProviderMode;
+}
+
+// Whether a mode lets apps outside Boxel's own register: by a client ID
+// metadata document or by dynamic client registration.
+export function openRegistration(mode: OAuthProviderMode): boolean {
+  return mode === 'all';
+}
+
 export class OAuthProviderConfigError extends Error {
   name = 'OAuthProviderConfigError';
 }
 
-// Returns undefined when the provider is off. When it is on, returns its
-// configuration, or throws naming what is missing or malformed. A message
+// Returns undefined when the provider is off: the flag is anything but `true`
+// or `pre-registered`, exactly. When it is on, returns its mode and keys, or
+// throws naming what is missing or malformed. A message
 // never includes a configured value, since they are secrets.
 export function readOAuthProviderConfig(
   env: Record<string, string | undefined>,
   { secureOriginURL }: { secureOriginURL: string | URL | undefined },
 ): OAuthProviderConfig | undefined {
-  if (env[OAUTH_PROVIDER_ENABLED_VAR] !== 'true') {
+  let flag = env[OAUTH_PROVIDER_ENABLED_VAR];
+  // `Object.hasOwn`, so a value such as `constructor` reads as off.
+  let mode =
+    flag !== undefined && Object.hasOwn(MODE_BY_FLAG, flag)
+      ? MODE_BY_FLAG[flag]
+      : undefined;
+  if (!mode) {
     return undefined;
   }
   if (!secureOriginURL) {
@@ -83,7 +119,7 @@ export function readOAuthProviderConfig(
       `${OAUTH_PROVIDER_CONFIG_VAR} is not valid JSON`,
     );
   }
-  return parseOAuthProviderConfig(parsed);
+  return { ...parseOAuthProviderConfig(parsed), mode };
 }
 
 // The limit on new clients (see `new-client-limit.ts`). Read only when the
@@ -124,7 +160,7 @@ export function readUnconnectedClientCap(
   return cap;
 }
 
-export function parseOAuthProviderConfig(value: unknown): OAuthProviderConfig {
+export function parseOAuthProviderConfig(value: unknown): OAuthProviderKeys {
   if (!isRecord(value)) {
     throw new OAuthProviderConfigError(
       `${OAUTH_PROVIDER_CONFIG_VAR} must be a JSON object with cookieKeys and jwks`,

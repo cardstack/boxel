@@ -156,8 +156,17 @@ module(basename(import.meta.filename), function () {
     const secureOriginURL = testOAuthSecureOriginURL;
     const secret = 'do-not-print-this-secret';
 
-    test('the provider is off unless the flag is exactly "true"', function (assert) {
-      for (let value of [undefined, '', 'false', '1', 'TRUE']) {
+    test('the provider is off unless the flag is exactly "true" or "pre-registered"', function (assert) {
+      for (let value of [
+        undefined,
+        '',
+        'false',
+        '1',
+        'TRUE',
+        'PRE-REGISTERED',
+        'pre-registred',
+        'constructor',
+      ]) {
         assert.strictEqual(
           readOAuthProviderConfig(
             {
@@ -185,6 +194,21 @@ module(basename(import.meta.filename), function () {
         ),
         config,
       );
+    });
+
+    test('"pre-registered" turns it on in the pre-registered mode, with the same keys', function (assert) {
+      let config = testOAuthProviderConfig();
+      assert.deepEqual(
+        readOAuthProviderConfig(
+          {
+            BOXEL_OAUTH_PROVIDER_ENABLED: 'pre-registered',
+            BOXEL_OAUTH_CONFIG: JSON.stringify(config),
+          },
+          { secureOriginURL },
+        ),
+        { ...config, mode: 'pre-registered' },
+      );
+      assert.strictEqual(config.mode, 'all', '"true" is everything');
     });
 
     test('fails clearly, without printing a value, when the flag is on and the setup is incomplete', function (assert) {
@@ -483,6 +507,19 @@ module(basename(import.meta.filename), function () {
       assert.false(
         Object.isFrozen(testResource.scopes[0].routes),
         "the caller's routes are left as they were",
+      );
+    });
+
+    test('in the pre-registered mode, holds only the resources that accept only pre-registered clients', function (assert) {
+      let registry = buildRegistry(
+        'https://a.test',
+        [testResource, { ...testResource, path: '/_open', clients: 'open' }],
+        { mode: 'pre-registered' },
+      );
+      assert.deepEqual(
+        registry.map(({ id }) => id),
+        ['https://a.test', 'https://a.test/_test-resource'],
+        'the Boxel API and the pre-registered test resource; no /mcp',
       );
     });
 

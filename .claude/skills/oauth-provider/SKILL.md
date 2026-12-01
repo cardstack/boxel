@@ -1,6 +1,6 @@
 ---
 name: oauth-provider
-description: Operate and diagnose Boxel as an OAuth provider — outside apps (an MCP client such as Claude, a CLI, a connector) signing in to Boxel and calling it with a Boxel access token. Boxel signing in to outside vendors is the other direction, in the `oauth-connections` skill. Covers the provider's routes under `/_oauth-provider` and the discovery documents, its tables (`oauth_provider_dynamic_clients`, `oauth_provider_objects`, `oauth_provider_grants`, `oauth_provider_tokens`, `users.oauth_grants_revoked_at`) and which values are stored only as a hash, the `BOXEL_OAUTH_PROVIDER_ENABLED` flag, `BOXEL_OAUTH_CONFIG` (`cookieKeys`, `jwks`), the three rate-limit settings and the daily cleanup, every line on the `boxel:oauth-provider` log channel and what to do about it, tracing a connection that failed at registration, authorize, consent, finish, token, refresh or a call, ending a user's connections (the Connected apps routes, the operator's session revocation, or one grant by hand), and rotating `cookieKeys` and `jwks`. Use when a user reports an app that can't connect to Boxel or stopped working, a "Something went wrong" on the authorize page, an OAuth token a resource refused, an alert from the provider's rate limits, when turning the provider on in an environment, or when changing anything in `packages/realm-server/lib/oauth-provider/`.
+description: Operate and diagnose Boxel as an OAuth provider — outside apps (an MCP client such as Claude, a CLI, a connector) signing in to Boxel and calling it with a Boxel access token. Boxel signing in to outside vendors is the other direction, in the `oauth-connections` skill. Covers the provider's routes under `/_oauth-provider` and the discovery documents, its tables (`oauth_provider_dynamic_clients`, `oauth_provider_objects`, `oauth_provider_grants`, `oauth_provider_tokens`, `users.oauth_grants_revoked_at`) and which values are stored only as a hash, the `BOXEL_OAUTH_PROVIDER_ENABLED` flag and its `pre-registered` mode, `BOXEL_OAUTH_CONFIG` (`cookieKeys`, `jwks`), the three rate-limit settings and the daily cleanup, every line on the `boxel:oauth-provider` log channel and what to do about it, tracing a connection that failed at registration, authorize, consent, finish, token, refresh or a call, ending a user's connections (the Connected apps routes, the operator's session revocation, or one grant by hand), and rotating `cookieKeys` and `jwks`. Use when a user reports an app that can't connect to Boxel or stopped working, a "Something went wrong" on the authorize page, an OAuth token a resource refused, an alert from the provider's rate limits, when turning the provider on in an environment, or when changing anything in `packages/realm-server/lib/oauth-provider/`.
 ---
 
 # Boxel's OAuth provider (operators)
@@ -18,9 +18,23 @@ but the word: different tables, routes, log channel and tokens.
 
 ## Where it runs
 
-The provider is on only where `BOXEL_OAUTH_PROVIDER_ENABLED=true`. Off, the
-realm server reads none of its settings and serves none of its routes,
-discovery documents included. On, the server also needs:
+The provider is on only where `BOXEL_OAUTH_PROVIDER_ENABLED` is `true` or
+`pre-registered`, exactly; any other value is off. Off, the realm server reads
+none of its settings and serves none of its routes, discovery documents
+included.
+
+- `true` serves everything: `/mcp` and the Boxel API, and open registration
+  (client ID metadata documents and dynamic client registration). Staging and
+  development stacks run this.
+- `pre-registered` serves only the Boxel API, only to the clients Boxel
+  registers in code (boxel-cli). `/mcp`, its protected-resource document and
+  `/_oauth-provider/reg` aren't served, so each goes on to the realm server's
+  own routing as an unknown route; discovery lists no `registration_endpoint`;
+  a client ID metadata document or a client that registered itself earlier is
+  refused as `unknown-client`. Production runs this until `/mcp` and open
+  registration launch there, when it writes `true` and the value is removed.
+
+On, the server also needs:
 
 - `BOXEL_OAUTH_CONFIG`: JSON `{"cookieKeys": [...], "jwks": {"keys": [...]}}`.
   Missing or malformed stops the server at start with a message naming what
@@ -35,7 +49,8 @@ A development stack turns it on by default (`mise-tasks/services/realm-server`;
 `packages/realm-server/.oauth-provider-dev-config.json`; delete that file for
 new keys. A deployed server takes both variables from its task definition in
 the infra repo. The realm server logs `OAuth provider on: issuer <url>,
-resources <ids>` at start when it is on: no such line means it is off.
+resources <ids>` at start when it is on, `OAuth provider on (pre-registered
+clients only): …` in the `pre-registered` mode: no such line means it is off.
 
 ### Turning it on in an environment
 
@@ -61,13 +76,16 @@ environment whose own `main.tf` names it in `additional_ecs_secrets`, read from
 
 2. Apply the environment's realm-server config, if it doesn't name the
    parameter yet. Its plan fails until step 1 is done.
-3. Write `true` to `/<env>/boxel/BOXEL_OAUTH_PROVIDER_ENABLED` and force a new
-   deployment of `boxel-realm-server-<env>`. A task reads its environment
-   only when it starts.
-4. Check: the `OAuth provider on:` line at start, and
-   `/.well-known/oauth-authorization-server` and
-   `/.well-known/oauth-protected-resource/mcp` on the realm server's origin
-   answering 200.
+3. Write `true` (or `pre-registered`) to
+   `/<env>/boxel/BOXEL_OAUTH_PROVIDER_ENABLED` and force a new deployment of
+   `boxel-realm-server-<env>`. A task reads its environment only when it
+   starts.
+4. Check: the `OAuth provider on` line at start, and on the realm server's
+   origin `/.well-known/oauth-authorization-server` and
+   `/.well-known/oauth-protected-resource` (the Boxel API's) answering 200.
+   With `true`, `/.well-known/oauth-protected-resource/mcp` answers 200 too;
+   with `pre-registered` it answers 404, and the authorization server's
+   document has no `registration_endpoint`.
 
 Turning it off is writing `false` and redeploying. The rows stay; nothing
 reads them while it is off, and every live grant works again when it comes
@@ -276,7 +294,7 @@ user, grant or network only by an event's pseudonym.
 
 | Line                                                                                                                                                                                   | Level | Means                                                                                                                                                                                                                                                                                                                                                                   | Next                                                                                                                                                                                                                                                                                                                                |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OAuth provider on: issuer …, resources …`                                                                                                                                             | info  | Started with the provider on                                                                                                                                                                                                                                                                                                                                            | —                                                                                                                                                                                                                                                                                                                                   |
+| `OAuth provider on: issuer …, resources …` / `OAuth provider on (pre-registered clients only): …`                                                                                      | info  | Started with the provider on                                                                                                                                                                                                                                                                                                                                            | —                                                                                                                                                                                                                                                                                                                                   |
 | `client metadata document: outcome=… reason=… host=…`                                                                                                                                  | info  | A metadata-document client's document was downloaded, or failed to be                                                                                                                                                                                                                                                                                                   | `reason` says why; the `outbound-guard` skill for refused hosts                                                                                                                                                                                                                                                                     |
 | `authorization started: resources …, client …`                                                                                                                                         | info  | A flow passed every check                                                                                                                                                                                                                                                                                                                                               | —                                                                                                                                                                                                                                                                                                                                   |
 | `authorization given its resource from its scopes, client …`                                                                                                                           | info  | The app named no `resource`; the flow took it from the scopes                                                                                                                                                                                                                                                                                                           | —                                                                                                                                                                                                                                                                                                                                   |
