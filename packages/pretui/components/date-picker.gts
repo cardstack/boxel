@@ -3,7 +3,8 @@ import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
-import { Input } from './input';
+// Aliased: the template linter's Ember-builtin Input rule matches the bare name
+import { Input as TextInput } from './input';
 import { Popover } from './popover';
 import { Calendar } from './calendar';
 import { DISPLAY_FMT, fromIso } from '../internal/reading-extras';
@@ -52,14 +53,13 @@ export class DatePicker extends Component<DatePickerSignature> {
   };
 
   <template>
-    {{! template-lint-disable no-builtin-form-components }}
     <span class='pretui-datepicker' data-test-pretui-date-picker ...attributes>
       <Popover @placement='bottom-start' @label='Choose date'>
         <:trigger as |open toggle|>
-          <Input
+          <TextInput
             @value={{this.display}}
-            placeholder='Select date'
-            disabled={{@disabled}}
+            @placeholder='Select date'
+            @disabled={{@disabled}}
             class='pretui-datepicker-trigger'
             readonly
             aria-haspopup='dialog'
