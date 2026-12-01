@@ -84,6 +84,7 @@ export function handleListConnectableClients(args: CreateRoutesArgs): Handler {
     let clients = await listConnectableClients(args.dbAdapter, {
       owner,
       realmURL,
+      mayUseShare: (url) => readsRealm(args, owner, url),
       ...(typeof reconnect === 'string' && reconnect.length > 0
         ? { reconnect }
         : {}),
