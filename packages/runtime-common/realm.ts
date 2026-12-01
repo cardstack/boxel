@@ -246,7 +246,6 @@ import {
   countRunOverlayFiles,
   recordRunRealmCommitted,
   runRealmCommitted,
-  uncommittedRunOverlayRealms,
   discardRunOverlay,
   releaseRunOverlayCommitClaim,
   readRunOverlayFile,
@@ -14260,10 +14259,12 @@ export class Realm {
   // Admits a call carrying a run token, or refuses it before anything about
   // the request is judged, so no policy grant can admit a call the run's row
   // refuses. The token must verify under the run-token key and within its
-  // expiry, which is the run's time limit. This realm must be the run's own,
-  // or, for a read, one the token lets the run read: the base and catalog
-  // realms, or a realm the automation's card names, whose direct writer the
-  // person the run acts as must be (ADR 026 §1.6). The person the run acts
+  // expiry, which is the run's time limit. This realm must be the run's own;
+  // a realm the card gives `write`, which stages the run's writes as the
+  // run's own realm does; or, for a read, one the token lets the run read:
+  // the base and catalog realms, or another realm the automation's card
+  // names. The person the run acts as must be a direct writer of every realm
+  // the card names that a call reaches (ADR 026 §1.6). The person the run acts
   // as must not have had their sessions revoked since the token was minted.
   // The run's row must say the run is running, owned by the attempt the
   // token names, in the realm and as the person the token names. And that
@@ -16743,17 +16744,6 @@ export class Realm {
           "The person this run acts as is no longer a direct writer of this workspace, so the run's writes were not saved",
         );
       }
-      let uncommitted = ownRealm
-        ? await uncommittedRunOverlayRealms(this.#dbAdapter, key)
-        : [];
-      if (uncommitted.length > 0) {
-        throw refusal(
-          409,
-          'earlier-commit-unfinished',
-          'Conflict',
-          `The run's writes to ${uncommitted.join(', ')} haven't been saved, and this workspace commits last; nothing was saved`,
-        );
-      }
       if (stagedEverywhere > writesCap) {
         throw refusal(
           403,
@@ -16787,7 +16777,7 @@ export class Realm {
           409,
           'earlier-commit-unfinished',
           'Conflict',
-          `The run's commit in ${claim.realm} hasn't landed, so nothing was saved here`,
+          `The run's writes to ${claim.realms.join(', ')} haven't been saved, and those workspaces commit before this one; nothing was saved`,
         );
       }
       if (claim.kind === 'overlay-changed') {

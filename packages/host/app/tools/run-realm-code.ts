@@ -2536,6 +2536,11 @@ class RealmFsSession {
         ) {
           return url;
         }
+        if (this.otherRealms!.writeRealms.includes(other.realm)) {
+          throw new Error(
+            `realm.${method} doesn't reach ${other.realm}: in a realm the automation's card gives write, a run reads, and writes with realm.fs.writeText, realm.fs.writeBytes, realm.fs.replace, realm.fs.copy and realm.cards.update; a run deletes nothing there`,
+          );
+        }
         let writes = this.otherRealms!.writeRealms.filter(
           (realm) => realm !== other.realm,
         );

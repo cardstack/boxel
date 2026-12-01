@@ -343,7 +343,7 @@ export async function readAutomationRunReport(
       report.committedPaths = paths;
     }
   }
-  let realms = committedRealmsOf(runLog.lines);
+  let realms = await committedRealmsOf(dbAdapter, run, runLog.lines, options);
   if (realms.length > 0) {
     report.committedRealms = realms;
   }
@@ -515,7 +515,7 @@ export async function readAutomationRunSummary(
       summary.committedPaths = paths;
     }
   }
-  let realms = committedRealmsOf(commitLines);
+  let realms = await committedRealmsOf(dbAdapter, run, commitLines, options);
   if (realms.length > 0) {
     summary.committedRealms = realms;
   }
@@ -697,19 +697,38 @@ function committedPathsOf(lines: CommitLine[]): string[] | undefined {
   return line?.data?.paths as string[] | undefined;
 }
 
-// The other realms whose batch the run's commit saved, from each realm's
-// successful commit line, in log order, which is the order they committed.
-function committedRealmsOf(lines: CommitLine[]): CommittedRealm[] {
-  return lines
-    .filter(
-      (l) =>
-        l.source === 'platform' &&
-        l.kind === 'commit' &&
-        typeof l.data?.realm === 'string' &&
-        Array.isArray(l.data?.paths),
-    )
-    .map((l) => ({
-      realm: l.data!.realm as string,
-      paths: l.data!.paths as string[],
-    }));
+// The other realms whose batch the run's commit saved, in the order they
+// committed. Each realm's claim row (`automation_run_realm_commits`) says
+// that its batch landed, whatever the run's log kept; the paths come from the
+// realm's commit line, and are empty when the log dropped that line at its
+// cap.
+async function committedRealmsOf(
+  dbAdapter: DBAdapter,
+  run: AutomationRun,
+  lines: CommitLine[],
+  { virtualNetwork }: Pick<AutomationActorOptions, 'virtualNetwork'>,
+): Promise<CommittedRealm[]> {
+  let own = ensureTrailingSlash(virtualNetwork.toURLHref(run.realm));
+  let rows = await query(dbAdapter, [
+    'SELECT realm_url FROM automation_run_realm_commits WHERE run_id =',
+    param(run.id),
+    'AND committed_at IS NOT NULL AND realm_url <>',
+    param(own),
+    'ORDER BY committed_at, realm_url',
+  ]);
+  let paths = new Map<string, string[]>();
+  for (let l of lines) {
+    if (
+      l.source === 'platform' &&
+      l.kind === 'commit' &&
+      typeof l.data?.realm === 'string' &&
+      Array.isArray(l.data?.paths)
+    ) {
+      paths.set(l.data.realm as string, l.data.paths as string[]);
+    }
+  }
+  return rows.map((row) => {
+    let realm = String(row.realm_url);
+    return { realm, paths: paths.get(realm) ?? [] };
+  });
 }

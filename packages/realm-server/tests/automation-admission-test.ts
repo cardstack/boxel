@@ -182,6 +182,10 @@ const READS_ROSTER = 'automation/reads-roster';
 const ROSTER_URL = 'http://127.0.0.1:4444/admission-roster/';
 // Writes the roster realm besides its own.
 const WRITES_ROSTER = 'automation/writes-roster';
+// Writes two other realms, which the card names out of alphabetical order.
+const WRITES_TWO = 'automation/writes-two';
+const ZETA_URL = 'http://127.0.0.1:4444/admission-zeta/';
+const ALPHA_URL = 'http://127.0.0.1:4444/admission-alpha/';
 const NEEDS_APPROVAL = 'automation/needs-approval';
 const BROKEN = 'automation/broken';
 // Caps small enough that one run's cost ceiling (505 credits at the test
@@ -243,6 +247,12 @@ module(basename(import.meta.filename), function (hooks) {
       ...automationCard(READS_ROSTER, { realms: [ROSTER_URL] }),
       ...automationCard(WRITES_ROSTER, {
         realms: [{ realm: ROSTER_URL, access: 'write' }],
+      }),
+      ...automationCard(WRITES_TWO, {
+        realms: [
+          { realm: ZETA_URL, access: 'write' },
+          { realm: ALPHA_URL, access: 'write' },
+        ],
       }),
     },
     onRealmSetup(args) {
@@ -839,6 +849,59 @@ module(basename(import.meta.filename), function (hooks) {
       committedRealms: [],
       notCommittedRealms: [ROSTER_URL, realmURL.href],
     });
+  });
+
+  test('a run commits the realms it writes in the card’s order, and the first that doesn’t land stops the rest', async function (assert) {
+    for (let url of [ZETA_URL, ALPHA_URL]) {
+      await insertPermissions(dbAdapter, new URL(url), {
+        [OWNER]: ['read', 'write'],
+      });
+      await registerRealm(url);
+    }
+    await switchOn(WRITES_TWO);
+    let run = await newRun(WRITES_TWO, { trigger: 'nightly' });
+    // Neither realm is served here, so the first commit can't land.
+    let result = await attempt(run, {
+      answer: async (input) => {
+        let started = await getAutomationRun(dbAdapter, run.id);
+        for (let grantedRealm of [ALPHA_URL, ZETA_URL, '']) {
+          await stageRunOverlayFile(
+            dbAdapter,
+            { runId: run.id, attempt: started!.attempt!, grantedRealm },
+            'out/synced.txt',
+            new TextEncoder().encode('synced'),
+            10,
+          );
+        }
+        return completes(input);
+      },
+    });
+    assert.strictEqual(result.state, 'error');
+    let runLog = await readRunLog(dbAdapter, run.id);
+    let summary = (runLog?.lines ?? []).find(
+      (line) =>
+        line.kind === 'commit' &&
+        Array.isArray(
+          (line.data as { notCommittedRealms?: unknown })?.notCommittedRealms,
+        ),
+    );
+    assert.deepEqual(
+      summary?.data,
+      {
+        committedRealms: [],
+        notCommittedRealms: [ZETA_URL, ALPHA_URL, realmURL.href],
+      },
+      'the realms are named in the card’s order, not alphabetically',
+    );
+    assert.true(
+      (summary?.message ?? '').includes(`The commit in ${ZETA_URL}`),
+      'the commit stopped at the first realm the card names',
+    );
+    let claims = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { realm_url: string }[];
+    assert.deepEqual(claims, [], 'no realm after the failed one was asked');
   });
 
   test('a run that acts as the payer writes only the realms the payer agreed it may write, whatever the card gives', async function (assert) {

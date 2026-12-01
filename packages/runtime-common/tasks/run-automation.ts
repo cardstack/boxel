@@ -64,7 +64,11 @@ import {
   type RunCommandResponse,
 } from '../index.ts';
 import { renderTabMs } from '../run-indexing.ts';
-import { RUN_COMMIT_PATH, stagedRunOverlayRealms } from '../run-overlay.ts';
+import {
+  RUN_COMMIT_PATH,
+  runRealmCommitted,
+  stagedRunOverlayRealms,
+} from '../run-overlay.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import type { JobInfo } from '../worker.ts';
@@ -859,16 +863,25 @@ async function commit(
   let others = writeRealms
     .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
     .filter((url) => staged.has(url));
-  let committed: string[] = [];
-  for (let [index, realm] of [...others, realmURL].entries()) {
+  let order = [...others, realmURL];
+  for (let realm of order) {
     let own = realm === realmURL;
     let answer = await commitRealm(ctx, ids, realm, token, own);
     if (answer.ok) {
-      committed.push(realm);
       continue;
     }
     if (others.length > 0) {
-      let notCommitted = [...others, realmURL].slice(index);
+      // Each realm's claim row says whether its batch landed, which a send
+      // that threw every time can't: a batch can land after its answer was
+      // lost.
+      let committed: string[] = [];
+      let notCommitted: string[] = [];
+      for (let each of order) {
+        ((await runRealmCommitted(ctx.dbAdapter, run.id, each))
+          ? committed
+          : notCommitted
+        ).push(each);
+      }
       await logRunPlatformLine(ctx.dbAdapter, run.id, {
         kind: 'commit',
         level: 'error',
@@ -876,7 +889,7 @@ async function commit(
           committed.length > 0
             ? `The run saved its writes in ${committed.join(', ')}. `
             : ''
-        }The commit in ${realm} didn't land, so the run's writes in ${notCommitted.join(', ')} were not saved`,
+        }The commit in ${realm} didn't answer that it landed, so the run's writes in ${notCommitted.join(', ')} were not saved`,
         data: { committedRealms: committed, notCommittedRealms: notCommitted },
       });
     }

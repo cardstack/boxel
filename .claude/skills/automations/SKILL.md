@@ -1064,9 +1064,9 @@ the run's own call in its own realm or a realm in `run.writeRealms` (403
 `not-a-run`); the call was admitted as the run's identity under their
 current permissions. It reads the attempt's files staged for that realm and
 sends them as one `commitBatch` of `rawSource` updates, one per file. The
-automation's own realm refuses while another realm still holds staged files
-whose batch hasn't landed (409 `earlier-commit-unfinished`), so it commits
-last. Inside the batch's write lock, before anything is
+automation's own realm commits last: its claim refuses while another realm
+still holds staged files whose batch hasn't landed (409
+`earlier-commit-unfinished`), read under the run's row lock. Inside the batch's write lock, before anything is
 staged, its precondition:
 
 1. re-confirms that the identity is a **direct writer** of the realm
@@ -1083,7 +1083,9 @@ staged, its precondition:
    run row, checks the run is running under this attempt and hasn't
    committed, that this realm never claimed (a row in
    `automation_run_realm_commits`), that every realm that claimed before it
-   landed (409 `earlier-commit-unfinished`), and that the overlay still holds
+   landed, and, for the automation's own realm, that every other realm the
+   attempt staged files for has landed (409 `earlier-commit-unfinished`),
+   and that the overlay still holds
    exactly the files read for the realm (409 `overlay-changed` when a write
    was staged in between). The first realm's claim also sets the run's
    `commit_started_at`, which stops staging everywhere and stops a retry
@@ -1104,10 +1106,13 @@ committed to the run's `writes` count (an unchanged file included), and
 answers `200` with `data.attributes.files`. The automation's own realm, last,
 discards the whole overlay; another realm leaves its rows for the later
 realms' `writes` check. Each realm's commit line in the run's log carries
-`data.realm` for a realm other than the automation's own; the run report
-reads them into `committedRealms` (`{ realm, paths }` each), beside
-`committedPaths` for the automation's own realm, whether or not the run's own
-realm committed after them.
+`data.realm` for a realm other than the automation's own. The run report
+lists `committedRealms` (`{ realm, paths }` each) from the claim rows whose
+batch landed, so the list survives a log that dropped those lines at its cap
+(the paths are then empty), beside `committedPaths` for the automation's own
+realm, whether or not the run's own realm committed after them. The worker's
+line naming which realms committed reads the claim rows too, since a send
+that threw every time can still have landed.
 
 Failure modes, and what the caller does:
 

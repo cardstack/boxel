@@ -258,12 +258,14 @@ const tests = Object.freeze({
           realms: [
             { realm: 'https://realm.example/roster/', access: 'admin' },
             { realm: 'https://realm.example/calendar/', access: 'write' },
+            { realm: 'https://realm.example/staff/', access: 1 },
           ],
         },
       }),
     );
     assert.deepEqual(codes(result), [
       ['invalid-realm-access', 'realms.0.access'],
+      ['invalid-realm-access', 'realms.2.access'],
     ]);
   },
 

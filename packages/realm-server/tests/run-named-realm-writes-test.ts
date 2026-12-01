@@ -306,6 +306,28 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(reported.report.committedRealms, [
       { realm: roster.url, paths: ['people.txt'] },
     ]);
+    // A log that dropped the realm's commit line at its cap still names the
+    // realm, from the realm's claim.
+    await dbAdapter.execute(
+      `DELETE FROM automation_run_log WHERE run_id = $1`,
+      {
+        bind: [run.id],
+      },
+    );
+    let capped = await readAutomationRunReport(
+      dbAdapter,
+      { runId: run.id, user: OWNER },
+      {
+        matrixServerName: 'localhost',
+        virtualNetwork: createVirtualNetwork(),
+      },
+    );
+    if (!capped.ok) {
+      throw new Error(`expected a report, got ${capped.reason}`);
+    }
+    assert.deepEqual(capped.report.committedRealms, [
+      { realm: roster.url, paths: [] },
+    ]);
     assert.strictEqual(
       reported.report.committedPaths,
       undefined,

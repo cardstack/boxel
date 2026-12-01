@@ -662,8 +662,17 @@ function readRealms(
       continue;
     }
     seen.add(key);
+    // Only an entry that gives no access reads by default; any other value
+    // that isn't `read` or `write`, a non-string included, is refused.
     let rawAccess = asRecord(item).access;
-    let access = text(rawAccess) ?? 'read';
+    let access =
+      rawAccess === undefined ||
+      rawAccess === null ||
+      (typeof rawAccess === 'string' && rawAccess.trim() === '')
+        ? 'read'
+        : typeof rawAccess === 'string'
+          ? rawAccess.trim()
+          : JSON.stringify(rawAccess);
     if (!AUTOMATION_REALM_ACCESS.includes(access as AutomationRealmAccess)) {
       report(
         'invalid-realm-access',

@@ -274,9 +274,11 @@ export type RunOverlayCommitClaim =
   | { kind: 'claimed' }
   // The overlay changed since the files were read. Nothing is claimed.
   | { kind: 'overlay-changed' }
-  // Another realm's batch was claimed and hasn't landed, so no later realm
-  // commits. Nothing is claimed.
-  | { kind: 'earlier-commit-unfinished'; realm: string }
+  // Another realm's batch hasn't landed: one that claimed and didn't land,
+  // which stops every later realm, or, for the automation's own realm, which
+  // commits last, any other realm the attempt staged files for. Nothing is
+  // claimed.
+  | { kind: 'earlier-commit-unfinished'; realms: string[] }
   // The run isn't running under this attempt, or this realm's commit was
   // claimed before. `committed` says whether that earlier claim's batch
   // landed.
@@ -301,7 +303,9 @@ export async function countRunOverlayFiles(
 // `automation_run_realm_commits` for `realmURL`, the URL the realm is served
 // at), only while the run is running, owned by `key.attempt`, hasn't
 // committed, and the realm has never claimed its commit before; only while
-// every realm that claimed before it has landed; and only when the attempt's
+// every realm that claimed before it has landed, and, for the automation's
+// own realm, every other realm the attempt staged files for; and only when
+// the attempt's
 // overlay still holds exactly `files` for the key's realm, compared by path
 // and content hash. The first realm to claim also claims the run's commit
 // (`commit_started_at`), which stops the run staging anything else and stops
@@ -347,11 +351,36 @@ export async function claimRunOverlayCommit(
         claimedByThisAttempt: true,
       } as const;
     }
-    let unfinished = claims.find((claim) => claim.committed_at == null);
-    if (unfinished) {
+    let unfinished = claims
+      .filter((claim) => claim.committed_at == null)
+      .map((claim) => String(claim.realm_url));
+    if (key.grantedRealm === '') {
+      // Read under the run's row lock, which staging takes too, so no other
+      // realm's write can land in the overlay between this read and the
+      // claim.
+      let landed = new Set(
+        claims
+          .filter((claim) => claim.committed_at != null)
+          .map((claim) => String(claim.realm_url)),
+      );
+      let staged = await txQuery([
+        "SELECT DISTINCT granted_realm FROM run_overlay_files WHERE granted_realm <> '' AND run_id =",
+        param(key.runId),
+        'AND attempt =',
+        param(key.attempt),
+        'ORDER BY granted_realm',
+      ]);
+      for (let row of staged) {
+        let realm = String(row.granted_realm);
+        if (!landed.has(realm) && !unfinished.includes(realm)) {
+          unfinished.push(realm);
+        }
+      }
+    }
+    if (unfinished.length > 0) {
       return {
         kind: 'earlier-commit-unfinished',
-        realm: String(unfinished.realm_url),
+        realms: unfinished,
       } as const;
     }
     let rows = await txQuery([
@@ -396,25 +425,6 @@ export async function stagedRunOverlayRealms(
     param(key.runId),
     'AND attempt =',
     param(key.attempt),
-  ]);
-  return rows.map((row) => String(row.granted_realm));
-}
-
-// The other realms the attempt staged files for, in realm order, whose
-// batch hasn't landed. The automation's own realm commits only once there
-// are none, so it is last.
-export async function uncommittedRunOverlayRealms(
-  dbAdapter: DBAdapter,
-  key: Pick<RunOverlayKey, 'runId' | 'attempt'>,
-): Promise<string[]> {
-  let rows = await query(dbAdapter, [
-    "SELECT DISTINCT granted_realm FROM run_overlay_files WHERE granted_realm <> '' AND run_id =",
-    param(key.runId),
-    'AND attempt =',
-    param(key.attempt),
-    'AND granted_realm NOT IN (SELECT realm_url FROM automation_run_realm_commits WHERE committed_at IS NOT NULL AND run_id =',
-    param(key.runId),
-    ') ORDER BY granted_realm',
   ]);
   return rows.map((row) => String(row.granted_realm));
 }

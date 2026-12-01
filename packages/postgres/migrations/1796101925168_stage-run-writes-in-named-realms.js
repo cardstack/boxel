@@ -7,8 +7,11 @@
 //   for: the URL the named realm is served at, or '' for the automation's own
 //   realm, which every row staged before this column existed is for. A unique
 //   index on the realm and the path lets two realms each stage a file at the
-//   same realm-local path; the removal phase makes it the primary key in
-//   place of the one without the realm.
+//   same realm-local path once the removal phase makes it the primary key in
+//   place of the one without the realm. Until then the key without the realm
+//   still holds, so for the length of the rollout a run that stages one
+//   realm-local path in two realms fails at the second staging. Only a run
+//   of a card that gives another realm `write` stages in two realms.
 // - `automation_run_realm_commits` holds one row for each realm whose batch a
 //   run's commit claimed: `started_at` when the realm claimed it, and
 //   `committed_at` once the batch landed. `realm_url` is the URL the realm is
