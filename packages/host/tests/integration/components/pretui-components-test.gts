@@ -6,6 +6,7 @@ import GlimmerComponent from '@glimmer/component';
 
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import { Button } from '@cardstack/pretui/components/button';
+import { Collapsible } from '@cardstack/pretui/components/collapsible';
 import { EmailInput } from '@cardstack/pretui/components/email-input';
 import { Field } from '@cardstack/pretui/components/field';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
@@ -113,6 +114,64 @@ module('Integration | pretui components', function (hooks) {
     assert.strictEqual(
       getComputedStyle(option).fontSize,
       `${rootSize * 0.625}px`,
+    );
+  });
+
+  test('an open Collapsible lifts its clip once the expand ends', async function (assert) {
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div data-test-open-host>
+            <Collapsible @label='Open' @defaultOpen={{true}}><p
+              >a</p></Collapsible>
+          </div>
+          <div
+            data-test-closed-host
+            style={{htmlSafe '--pretui-dur-morph: 60s'}}
+          >
+            <Collapsible @label='Closed'><p>b</p></Collapsible>
+          </div>
+        </template>
+      },
+    );
+
+    let overflow = (host: string) =>
+      getComputedStyle(
+        document.querySelector(`${host} [data-test-pretui-collapsible-inner]`)!,
+      ).overflowY;
+    let toggle = (host: string) =>
+      click(`${host} [data-test-pretui-collapsible-trigger]`);
+
+    let reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    assert.strictEqual(overflow('[data-test-open-host]'), 'visible', 'open');
+    assert.strictEqual(overflow('[data-test-closed-host]'), 'hidden', 'closed');
+
+    await toggle('[data-test-open-host]');
+    assert.strictEqual(
+      overflow('[data-test-open-host]'),
+      'hidden',
+      'the clip returns at once on collapse',
+    );
+
+    await toggle('[data-test-closed-host]');
+    assert.strictEqual(
+      overflow('[data-test-closed-host]'),
+      reducedMotion ? 'visible' : 'hidden',
+      'the clip holds while the expand runs, unless motion is reduced',
+    );
+
+    // Collapsing mid-expand cancels the pending lift, so a reopen with no
+    // morph lifts the clip at once instead of waiting on the first expand.
+    await toggle('[data-test-closed-host]');
+    document
+      .querySelector<HTMLElement>('[data-test-closed-host]')!
+      .style.setProperty('--pretui-dur-morph', '0s');
+    await toggle('[data-test-closed-host]');
+    assert.strictEqual(
+      overflow('[data-test-closed-host]'),
+      'visible',
+      'a reopen after an interrupted expand lifts the clip',
     );
   });
 
