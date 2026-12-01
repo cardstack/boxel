@@ -2,6 +2,7 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
+import { MAX_AUTOMATION_SCRIPT_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 
 import type {
@@ -759,6 +760,36 @@ return 'done';`,
         error instanceof RealmScriptError &&
         error.scriptError.line === 2 &&
         error.scriptError.message === 'upstream said no'
+      );
+    });
+  });
+
+  test('a script as long as a run takes compiles, runs and reports its lines', async function (assert) {
+    // A library of small functions, as a script that carries its own library
+    // is, padded with a comment to the longest script a run takes. Its last
+    // line throws, so the error's line shows QuickJS read all of it.
+    let library: string[] = [];
+    let size = 0;
+    let count = 0;
+    while (size < MAX_AUTOMATION_SCRIPT_CHARS - 1_000) {
+      let line = `function step${count}(value) { return { step: ${count}, value: value + ${count} }; }\n`;
+      library.push(line);
+      size += line.length;
+      count++;
+    }
+    let call = `let total = step0(1).value + step${count - 1}(1).value;\n`;
+    let last = `throw new Error('reached the end with ' + total);`;
+    let padding =
+      MAX_AUTOMATION_SCRIPT_CHARS - size - call.length - last.length - 3;
+    let code = `${library.join('')}${call}//${'x'.repeat(padding)}\n${last}`;
+    assert.strictEqual(code.length, MAX_AUTOMATION_SCRIPT_CHARS);
+
+    let { done } = run(code);
+    await assert.rejects(done, (error: unknown) => {
+      return (
+        error instanceof RealmScriptError &&
+        error.scriptError.line === count + 3 &&
+        error.scriptError.message === `reached the end with ${count + 1}`
       );
     });
   });

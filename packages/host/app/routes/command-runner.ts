@@ -20,6 +20,11 @@ import {
   rri,
 } from '@cardstack/runtime-common';
 
+import {
+  COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+  COMMAND_REQUEST_TTL_MS,
+} from '@cardstack/runtime-common/command-request-storage';
+
 import { registerBoxelTransitionTo } from '../utils/register-boxel-transition';
 
 import type CardService from '../services/card-service';
@@ -27,9 +32,6 @@ import type LoaderService from '../services/loader-service';
 import type RealmService from '../services/realm';
 import type StoreService from '../services/store';
 import type { CardDef, CardDefConstructor } from '@cardstack/base/card-api';
-
-const commandRequestStorageKeyPrefix = 'boxel-command-request:';
-const commandRequestTtlMs = 5 * 60 * 1000;
 
 interface StoredCommandRequest {
   command: string;
@@ -264,7 +266,7 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     if (!requestId || typeof requestId !== 'string') {
       return undefined;
     }
-    let key = `${commandRequestStorageKeyPrefix}${requestId}`;
+    let key = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
     let raw = window.localStorage.getItem(key);
     if (!raw) {
       return undefined;
@@ -290,7 +292,7 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     }
     if (typeof request.createdAt === 'number') {
       let ageMs = Date.now() - request.createdAt;
-      if (ageMs > commandRequestTtlMs) {
+      if (ageMs > COMMAND_REQUEST_TTL_MS) {
         return undefined;
       }
     }
