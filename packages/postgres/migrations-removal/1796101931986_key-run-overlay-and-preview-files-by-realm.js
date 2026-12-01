@@ -21,7 +21,13 @@ exports.up = (pgm) => {
   `);
 };
 
+// Restoring the keys without the realm first deletes the files staged for
+// other realms: a run may hold the same realm-local path in its own realm and
+// in a realm it writes, which the old keys can't hold, and a revision from
+// before runs wrote other realms can't read those files anyway.
 exports.down = (pgm) => {
+  pgm.sql(`DELETE FROM run_overlay_files WHERE granted_realm <> ''`);
+  pgm.sql(`DELETE FROM automation_preview_files WHERE granted_realm <> ''`);
   pgm.sql(`
     ALTER TABLE run_overlay_files
       DROP CONSTRAINT IF EXISTS run_overlay_files_pkey,
