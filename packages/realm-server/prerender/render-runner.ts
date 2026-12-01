@@ -53,6 +53,7 @@ import {
   type FileExtractCapture,
   type PrerenderCapture,
   cardRenderTimeout,
+  waitForFunctionUntil,
   withTimeout,
   transitionTo,
   buildCommandRunnerURL,
@@ -613,7 +614,10 @@ export class RenderRunner {
         page,
         requestId,
         async () => {
-          const jsHandle = await page.waitForFunction(
+          // A command waits as long as its caller gave it (an automation
+          // run's time limit), which can outlast a single protocol call.
+          const jsHandle = await waitForFunctionUntil(
+            page,
             (expectedNonce: string) => {
               let containers = Array.from(
                 document.querySelectorAll(
@@ -649,7 +653,7 @@ export class RenderRunner {
                   cardResultString.length > 0 ? cardResultString : null,
               };
             },
-            { timeout: opts?.timeoutMs ?? cardRenderTimeout },
+            { timeoutMs: opts?.timeoutMs ?? cardRenderTimeout, signal },
             nonce,
           );
           try {

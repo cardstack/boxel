@@ -27,6 +27,7 @@ import {
   type PrerenderEndpoint,
 } from './prerender-constants.ts';
 import { randomUUID } from 'crypto';
+import { dispatcherForRequestTimeout } from './command-request-dispatcher.ts';
 import { fromAffinityKey, toAffinityKey } from './affinity.ts';
 import type { AffinityType } from '@cardstack/runtime-common';
 import { withCredentialHeadersMasked } from '../lib/request-telemetry.ts';
@@ -1191,6 +1192,7 @@ export function buildPrerenderManagerApp(options?: {
         proxyTimeoutMs,
         attrs.timeoutMs,
       );
+      let proxyDispatcher = dispatcherForRequestTimeout(attemptProxyTimeoutMs);
       if (!affinityType) {
         ctxt.status = 400;
         ctxt.body = {
@@ -1330,6 +1332,7 @@ export function buildPrerenderManagerApp(options?: {
           },
           body: raw,
           signal: ac.signal,
+          ...(proxyDispatcher ? { dispatcher: proxyDispatcher } : {}),
         }).catch((e) => {
           upstreamError = e;
           if (e?.name === 'AbortError' && clientAborted) {

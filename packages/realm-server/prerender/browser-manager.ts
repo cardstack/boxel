@@ -16,6 +16,7 @@ import {
   v8ProfJsFlags,
   prepareV8ProfForLaunch,
 } from './v8-prof.ts';
+import { BROWSER_PROTOCOL_TIMEOUT_MS } from './prerender-constants.ts';
 
 const log = logger('prerenderer');
 const PUPPETEER_PROFILE_PREFIX = 'puppeteer_dev_chrome_profile-';
@@ -141,6 +142,7 @@ export class BrowserManager {
 
     this.#browser = await this.#launchChrome({
       timeout: BROWSER_LAUNCH_TIMEOUT_MS,
+      protocolTimeout: BROWSER_PROTOCOL_TIMEOUT_MS,
       headless: process.env.BOXEL_SHOW_PRERENDER !== 'true',
       ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
       ...(process.env.PUPPETEER_EXECUTABLE_PATH
