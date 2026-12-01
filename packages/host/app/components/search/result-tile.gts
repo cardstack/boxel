@@ -16,6 +16,7 @@ import {
   cardTypeDisplayName,
   cardTypeIcon,
   loadCardDef,
+  rri,
   type RenderableSearchEntryLike,
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
@@ -58,7 +59,7 @@ interface Signature {
     // The "Create New" affordance for a realm the user can write to.
     newCard?: NewCardArgs;
     // The workspace a new card goes into, named in the "Create New" tile's
-    // accessible name and tooltip.
+    // accessible name.
     newCardRealmName?: string;
     isSelected: boolean;
     multiSelect?: boolean;
@@ -137,27 +138,31 @@ export default class SearchResultTile extends Component<Signature> {
     try {
       let cardDef = await loadCardDef(newCard.ref, {
         loader: this.loaderService.loader,
-        relativeTo: newCard.relativeTo
-          ? new URL(newCard.relativeTo)
-          : undefined,
+        relativeTo: newCard.relativeTo ? rri(newCard.relativeTo) : undefined,
       });
       return cardDef.displayName;
-    } catch {
+    } catch (error) {
+      console.warn(
+        'Could not load the card type for the Create New tile',
+        newCard.ref,
+        error,
+      );
       return undefined;
     }
   });
 
-  // The "Create New" tile's accessible name and tooltip: the action, the type
-  // and the workspace, naming the type the way the chooser's heading does
-  // ("Choose a Pet card"). The base type, and a type still loading or that
-  // failed to load, reads as plain "card".
+  // The "Create New" tile's accessible name: the action, the type and the
+  // workspace. It starts with the visible label so voice control can reach the
+  // tile by saying "Create New". A type reads as "<Display name> card" ("Pet card");
+  // the base type, and a type still loading or that failed to load, reads as
+  // plain "card".
   private get createNewDescription(): string {
     let typeName = this.newCardTypeName.value;
     let noun = typeName && typeName !== 'Card' ? `${typeName} card` : 'card';
     let realmName = this.args.newCardRealmName;
     return realmName
-      ? `Create a new ${noun} in ${realmName}`
-      : `Create a new ${noun}`;
+      ? `Create new ${noun} in ${realmName}`
+      : `Create new ${noun}`;
   }
 
   private get isNewCard(): boolean {
@@ -265,11 +270,10 @@ export default class SearchResultTile extends Component<Signature> {
       {{on 'dblclick' this.handleDblClick}}
       {{on 'keydown' this.handleKeydown}}
       {{this.registerCardEl}}
+      aria-label={{if this.isNewCard this.createNewDescription}}
       data-test-item-button-create-new={{@newCard.realmURL}}
       data-test-item-button={{removeCardJsonExtension this.resolvedItemId}}
       data-test-item-button-selected={{if @isSelected 'true'}}
-      aria-label={{if this.isNewCard this.createNewDescription}}
-      title={{if this.isNewCard this.createNewDescription}}
       ...attributes
     >
       {{#if @adorn}}
@@ -397,9 +401,8 @@ export default class SearchResultTile extends Component<Signature> {
       }
       .create-new-label {
         min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: break-word;
+        white-space: normal;
       }
 
       .selection-indicator {

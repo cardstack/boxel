@@ -17,6 +17,12 @@ const baseTypeNewCard: NewCardArgs = {
   realmURL: rri('http://test/'),
 };
 
+const cardsGridNewCard: NewCardArgs = {
+  ref: { module: rri('@cardstack/base/cards-grid'), name: 'CardsGrid' },
+  relativeTo: undefined,
+  realmURL: rri('http://test/'),
+};
+
 const unloadableTypeNewCard: NewCardArgs = {
   ref: { module: rri('http://test/missing.gts'), name: 'Missing' },
   relativeTo: undefined,
@@ -41,14 +47,14 @@ module('Integration | search/result-tile (create new)', function (hooks) {
       () =>
         document
           .querySelector('[data-test-item-button-create-new]')
-          ?.getAttribute('aria-label') === 'Create a new card in Experiments',
+          ?.getAttribute('aria-label') === 'Create new card in Experiments',
     );
 
     assert.dom('[data-test-item-button-create-new]').hasText('Create New');
     assert
       .dom('[data-test-item-button-create-new]')
-      .hasAttribute('aria-label', 'Create a new card in Experiments')
-      .hasAttribute('title', 'Create a new card in Experiments');
+      .hasAttribute('aria-label', 'Create new card in Experiments')
+      .doesNotHaveAttribute('title');
     assert
       .dom('[data-test-item-button-create-new]')
       .doesNotIncludeText('CardDef');
@@ -58,6 +64,24 @@ module('Integration | search/result-tile (create new)', function (hooks) {
         ?.outerHTML.includes('CardDef'),
       'no attribute carries the code name either',
     );
+  });
+
+  test('a type is named by its display name, not its export name', async function (assert) {
+    await render(
+      <template>
+        <SearchResultTile
+          @newCard={{cardsGridNewCard}}
+          @newCardRealmName='Experiments'
+          @isSelected={{false}}
+          @onSelect={{noop}}
+        />
+      </template>,
+    );
+
+    assert.dom('[data-test-item-button-create-new]').hasText('Create New');
+    assert
+      .dom('[data-test-item-button-create-new]')
+      .hasAttribute('aria-label', 'Create new Cards Grid card in Experiments');
   });
 
   test('a type that cannot be loaded falls back to "card", never its export name', async function (assert) {
@@ -75,7 +99,7 @@ module('Integration | search/result-tile (create new)', function (hooks) {
     assert.dom('[data-test-item-button-create-new]').hasText('Create New');
     assert
       .dom('[data-test-item-button-create-new]')
-      .hasAttribute('aria-label', 'Create a new card in Experiments');
+      .hasAttribute('aria-label', 'Create new card in Experiments');
     assert.notOk(
       document
         .querySelector('[data-test-item-button-create-new]')

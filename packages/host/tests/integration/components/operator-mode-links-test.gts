@@ -352,7 +352,7 @@ module('Integration | operator-mode | links', function (hooks) {
       .hasText('Create New')
       .hasAttribute(
         'aria-label',
-        'Create a new Pet card in Operator Mode Workspace',
+        'Create new Pet card in Operator Mode Workspace',
       );
     let firstSection = document.querySelector(
       '[data-test-card-chooser-modal] [data-test-realm-url]',
@@ -410,7 +410,7 @@ module('Integration | operator-mode | links', function (hooks) {
       .hasText('Create New')
       .hasAttribute(
         'aria-label',
-        'Create a new Pet card in Operator Mode Workspace',
+        'Create new Pet card in Operator Mode Workspace',
       );
     await click('[data-test-item-button-create-new]');
 
@@ -436,7 +436,7 @@ module('Integration | operator-mode | links', function (hooks) {
       .hasText('Create New')
       .hasAttribute(
         'aria-label',
-        'Create a new Pet card in Operator Mode Workspace',
+        'Create new Pet card in Operator Mode Workspace',
       );
   });
 
