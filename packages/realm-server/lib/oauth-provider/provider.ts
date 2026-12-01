@@ -493,7 +493,9 @@ export function createOAuthProvider({
 }): Provider {
   let scopes = registryScopes(registry);
   let open = openRegistration(config.mode);
-  // A client ID metadata document is open registration too.
+  // A client ID metadata document is open registration too. The provider is
+  // built from the mode here as well as by its caller, so a closed mode can't
+  // download a document whatever the caller passes.
   let documents = open ? metadataDocuments : undefined;
   let configuration: Configuration = {
     adapter,
@@ -700,8 +702,8 @@ export function createOAuthProvider({
         },
       },
       // Dynamic client registration, open to any caller (ADR 021 §1.4) and
-      // checked by Boxel before the library sees it (`registration.ts`). Off
-      // with open registration.
+      // checked by Boxel before the library sees it (`registration.ts`). On
+      // only with open registration.
       registration: {
         enabled: open,
         // Open: a client needs no token issued ahead of time to register.
@@ -835,6 +837,8 @@ export function createOAuthProvider({
       if (open) {
         document.registration_endpoint = `${issuer}${OAUTH_REGISTRATION_PATH}`;
       } else {
+        // The library lists it only with the feature on, which a closed mode
+        // never sets; removed all the same, so discovery can't advertise it.
         delete document.client_id_metadata_document_supported;
       }
       document.device_authorization_endpoint = `${issuer}${OAUTH_DEVICE_AUTHORIZATION_PATH}`;

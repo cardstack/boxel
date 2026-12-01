@@ -49,8 +49,8 @@ export const OAUTH_PROVIDER_CONFIG_VAR = 'BOXEL_OAUTH_CONFIG';
 //   registers in code (the Boxel API), and no open registration, so no app
 //   outside Boxel's own can register or connect.
 //
-// `pre-registered` is how production runs until `/mcp` and open registration
-// launch there; it goes once no environment uses it.
+// `pre-registered` is transitional: remove it, and this type's second member,
+// once no environment sets it.
 export type OAuthProviderMode = 'all' | 'pre-registered';
 
 const MODE_BY_FLAG: Record<string, OAuthProviderMode> = {

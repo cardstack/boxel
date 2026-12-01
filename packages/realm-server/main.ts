@@ -922,7 +922,9 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     ? boxelApiForRealms(
         boxelApi(dbAdapter, {
           issuer: oauthIssuer(serverURL),
-          registry: buildRegistry(oauthIssuer(serverURL)),
+          registry: buildRegistry(oauthIssuer(serverURL), [], {
+            mode: oauthProvider.mode,
+          }),
         }),
       )
     : undefined;

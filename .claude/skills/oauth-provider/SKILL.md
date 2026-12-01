@@ -31,8 +31,9 @@ included.
   `/_oauth-provider/reg` aren't served, so each goes on to the realm server's
   own routing as an unknown route; discovery lists no `registration_endpoint`;
   a client ID metadata document or a client that registered itself earlier is
-  refused as `unknown-client`. Production runs this until `/mcp` and open
-  registration launch there, when it writes `true` and the value is removed.
+  refused as `unknown-client`. Production runs this mode. When `/mcp` and
+  open registration launch in production, its flag becomes `true` and the
+  `pre-registered` value is removed from the code.
 
 On, the server also needs:
 
@@ -145,26 +146,26 @@ entering a code are never served: `/_oauth-provider/device` is not a route.
 
 ## Routes
 
-| Route                                                  | Who calls it       | What it does                                                                                                                                                    |
-| ------------------------------------------------------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /.well-known/oauth-authorization-server`          | an app             | The authorization server's metadata (RFC 8414)                                                                                                                  |
-| `GET /.well-known/oauth-protected-resource/<path>`     | an app             | A resource's metadata (RFC 9728), named in its 401 challenge                                                                                                    |
-| `POST /_oauth-provider/reg`                            | an app             | Dynamic client registration (RFC 7591); no client secret is ever issued                                                                                         |
-| `GET /_oauth-provider/auth`                            | the user's browser | Starts a flow; on success sends the browser to the interaction route, on a refusal to the authorize page with an error reference                                |
-| `GET /_oauth-provider/interaction/:uid`                | the user's browser | Sends the browser to the secure origin's authorize page                                                                                                         |
-| `GET`/`POST /_oauth-provider/consent/:uid`             | the authorize page | The flow's details, and the user's Allow or Deny (answers a ticket); secure window session only. An answer it can't read ends the flow, with an error reference |
-| `GET /_oauth-provider/interaction/:uid/finish?ticket=` | the user's browser | Finishes a decided flow, then the library's resume (`/_oauth-provider/auth/:uid`) sends the code                                                                |
-| `GET /_oauth-provider/error/:reference`                | the authorize page | What went wrong with a flow that was refused; readable again until the reference expires (10 minutes)                                                           |
-| `GET /_oauth-provider/error/:reference/return`         | the user's browser | The error page's "Return to …": sends the error to the app's redirect URI and spends the reference                                                              |
-| `POST /_oauth-provider/device/auth`                    | an app (boxel-cli) | Device sign-in's start: answers a device code, a user code and the `device` page's address                                                                      |
-| `POST /_oauth-provider/device/lookup`                  | the device page    | The consent for the sign-in a user code names; secure window session only                                                                                       |
-| `POST /_oauth-provider/device/decision`                | the device page    | The user's Allow or Deny for a user code; secure window session only                                                                                            |
-| `POST /_oauth-provider/token`                          | an app             | Code exchange, device-code poll, and refresh                                                                                                                    |
-| `POST /_oauth-provider/token/revocation`               | an app             | Revocation (RFC 7009); either token of a grant ends the whole grant                                                                                             |
-| `GET /_oauth-provider/connections`                     | Connected apps     | The user's live grants whose code was exchanged; secure window session only                                                                                     |
-| `DELETE /_oauth-provider/connections/:grantId`         | Connected apps     | Ends one of the user's live grants; secure window session only                                                                                                  |
-| `POST /mcp`                                            | an MCP client      | The placeholder MCP endpoint, behind its controller: `initialize`, `ping`, `tools/list` (no tools); every tool call is refused                                  |
-| `GET`/`DELETE /mcp`                                    | an MCP client      | `405`: the placeholder is stateless, with no event stream and no session; no token is looked at                                                                 |
+| Route                                                  | Who calls it       | What it does                                                                                                                                                            |
+| ------------------------------------------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /.well-known/oauth-authorization-server`          | an app             | The authorization server's metadata (RFC 8414)                                                                                                                          |
+| `GET /.well-known/oauth-protected-resource/<path>`     | an app             | A resource's metadata (RFC 9728), named in its 401 challenge                                                                                                            |
+| `POST /_oauth-provider/reg`                            | an app             | Dynamic client registration (RFC 7591); no client secret is ever issued. Not served in the `pre-registered` mode                                                        |
+| `GET /_oauth-provider/auth`                            | the user's browser | Starts a flow; on success sends the browser to the interaction route, on a refusal to the authorize page with an error reference                                        |
+| `GET /_oauth-provider/interaction/:uid`                | the user's browser | Sends the browser to the secure origin's authorize page                                                                                                                 |
+| `GET`/`POST /_oauth-provider/consent/:uid`             | the authorize page | The flow's details, and the user's Allow or Deny (answers a ticket); secure window session only. An answer it can't read ends the flow, with an error reference         |
+| `GET /_oauth-provider/interaction/:uid/finish?ticket=` | the user's browser | Finishes a decided flow, then the library's resume (`/_oauth-provider/auth/:uid`) sends the code                                                                        |
+| `GET /_oauth-provider/error/:reference`                | the authorize page | What went wrong with a flow that was refused; readable again until the reference expires (10 minutes)                                                                   |
+| `GET /_oauth-provider/error/:reference/return`         | the user's browser | The error page's "Return to …": sends the error to the app's redirect URI and spends the reference                                                                      |
+| `POST /_oauth-provider/device/auth`                    | an app (boxel-cli) | Device sign-in's start: answers a device code, a user code and the `device` page's address                                                                              |
+| `POST /_oauth-provider/device/lookup`                  | the device page    | The consent for the sign-in a user code names; secure window session only                                                                                               |
+| `POST /_oauth-provider/device/decision`                | the device page    | The user's Allow or Deny for a user code; secure window session only                                                                                                    |
+| `POST /_oauth-provider/token`                          | an app             | Code exchange, device-code poll, and refresh                                                                                                                            |
+| `POST /_oauth-provider/token/revocation`               | an app             | Revocation (RFC 7009); either token of a grant ends the whole grant                                                                                                     |
+| `GET /_oauth-provider/connections`                     | Connected apps     | The user's live grants whose code was exchanged; secure window session only                                                                                             |
+| `DELETE /_oauth-provider/connections/:grantId`         | Connected apps     | Ends one of the user's live grants; secure window session only                                                                                                          |
+| `POST /mcp`                                            | an MCP client      | Not served in the `pre-registered` mode. The placeholder MCP endpoint, behind its controller: `initialize`, `ping`, `tools/list` (no tools); every tool call is refused |
+| `GET`/`DELETE /mcp`                                    | an MCP client      | `405`: the placeholder is stateless, with no event stream and no session; no token is looked at                                                                         |
 
 The resources an access token may be used at are listed in `registry.ts`:
 the MCP endpoint, `<issuer>/mcp`, and the Boxel API, identified by the issuer
