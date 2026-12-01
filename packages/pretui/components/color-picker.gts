@@ -299,7 +299,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
     if (this.args.space === undefined) {
       this.internalSpace = space;
     }
-    // Switching space must never change the COLOUR, only the coordinates it
+    // Switching space must never change the COLOR, only the coordinates it
     // is expressed in. The stored value carries over untouched; only the
     // model it is stored in (and the channels shown) change.
     this.commit(toSpace(this.color, space), true);
