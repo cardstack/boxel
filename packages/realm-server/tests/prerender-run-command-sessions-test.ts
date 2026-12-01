@@ -2,6 +2,11 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { inMemorySessionsGlobal } from '@cardstack/runtime-common/in-memory-sessions';
+import {
+  COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+  COMMAND_REQUEST_TTL_MS,
+  commandRequestId,
+} from '@cardstack/runtime-common/command-request-storage';
 import { PagePool } from '../prerender/page-pool.ts';
 import { RenderRunner } from '../prerender/render-runner.ts';
 
@@ -234,7 +239,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.true(handoff?.tab.closed, "the run's tab was closed");
   });
 
-  test('a command request no command read is cleared from the tab before the next one is stored', async function (assert) {
+  test('a stored request is cleared only once it is too old to read, and an attempt whose command never answered removes its own', async function (assert) {
     let { runner, tabs } = await setup();
     let auth = JSON.stringify({
       [REALM]: token({ user: USER, realm: REALM }),
@@ -249,10 +254,21 @@ module(basename(import.meta.filename), function (hooks) {
     });
     let handoff = sessionsHandoff(tabs, auth)!;
 
-    // Run the handoff as the tab does, against a storage that holds a
-    // request an earlier command stored and no command read.
+    // Run the handoff as the tab does, against a storage this context's
+    // tabs share: a request a closed tab left behind, a request another tab
+    // stored a moment ago and hasn't read yet, and the tab's own storage.
+    let now = Date.now();
+    let abandoned = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${commandRequestId(
+      now - COMMAND_REQUEST_TTL_MS - 60_000,
+      'closed-tab',
+    )}`;
+    let otherTabs = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${commandRequestId(
+      now,
+      'other-tab',
+    )}`;
     let stored = new Map<string, string>([
-      ['boxel-command-request:left-behind', 'x'.repeat(1000)],
+      [abandoned, 'x'.repeat(1000)],
+      [otherTabs, '{"command":"other"}'],
       ['boxel-recent-files', '[]'],
     ]);
     let storage = {
@@ -274,20 +290,35 @@ module(basename(import.meta.filename), function (hooks) {
       delete global.__boxelRenderActor;
     }
 
-    let requests = [...stored.keys()].filter((key) =>
-      key.startsWith('boxel-command-request:'),
+    let ownKey = [...stored.keys()].find(
+      (key) =>
+        key.startsWith(COMMAND_REQUEST_STORAGE_KEY_PREFIX) &&
+        key !== otherTabs &&
+        key !== abandoned,
     );
-    assert.strictEqual(requests.length, 1, 'only this command’s request');
-    assert.notStrictEqual(requests[0], 'boxel-command-request:left-behind');
+    assert.false(stored.has(abandoned), 'the abandoned request is cleared');
+    assert.strictEqual(
+      stored.get(otherTabs),
+      '{"command":"other"}',
+      'the request another tab hasn’t read yet stays',
+    );
     assert.deepEqual(
-      JSON.parse(stored.get(requests[0])!).input,
+      JSON.parse(stored.get(ownKey!)!).input,
       { json: { code: 'x'.repeat(10) } },
-      'the request holds the command’s input',
+      'this command’s request is stored',
     );
     assert.strictEqual(
       stored.get('boxel-recent-files'),
       '[]',
       'the tab’s other storage stays',
+    );
+
+    // The command never answered, so the attempt removed its own request.
+    assert.true(
+      handoff.tab.evaluates.some(
+        (args) => args.length === 1 && args[0] === ownKey,
+      ),
+      'the attempt removed the request it stored',
     );
   });
 

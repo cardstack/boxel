@@ -25,9 +25,15 @@ import {
 } from '@cardstack/runtime-common';
 import type { SerializedError } from '@cardstack/runtime-common/error';
 import { inMemorySessionsGlobal } from '@cardstack/runtime-common/in-memory-sessions';
+import {
+  COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+  COMMAND_REQUEST_TTL_MS,
+  commandRequestId,
+} from '@cardstack/runtime-common/command-request-storage';
 import type { ConsoleErrorEntry, PagePool } from './page-pool.ts';
 import { renderSessionOf, toAffinityKey } from './affinity.ts';
 import { batchStaleAfterMs } from './prerender-constants.ts';
+import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import type { UnresponsiveTabReport } from './unresponsive-tab-tracker.ts';
 import { getFailedNetworkRequests } from './network-inflight-tracker.ts';
 import {
@@ -75,7 +81,6 @@ import {
 const RUN_TAB_HEAP_BUDGET_MS = 200;
 const log = logger('prerenderer');
 const reproduceLog = logger('prerenderer-reproduce');
-const commandRequestStorageKeyPrefix = 'boxel-command-request:';
 
 // Surfaces the per-stage wait breakdown from PagePool.getPage so
 // operators can tell "waited for the render semaphore" (saturation) apart
@@ -547,6 +552,8 @@ export class RenderRunner {
     // When the command started in the tab, so a command that fails partway
     // still reports the tab time it held.
     let renderStart: number | undefined;
+    // The request this attempt stored, removed as the attempt ends.
+    let storageKey: string | undefined;
     try {
       // Page acquired but untouched — a cancel in this window doesn't
       // need eviction (the tab is still clean), so tag it `'queued'`.
@@ -556,9 +563,11 @@ export class RenderRunner {
       // tab slot if the caller aborted during the getPage handoff.
       throwIfAborted(signal, 'queued');
       renderStart = Date.now();
-      let requestId = randomUUID();
+      let createdAt = Date.now();
+      let requestId = commandRequestId(createdAt, randomUUID());
       let nonce = String(this.#nonce);
-      let storageKey = `${commandRequestStorageKeyPrefix}${requestId}`;
+      let requestKey = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
+      storageKey = requestKey;
       await abortable(signal, () =>
         page.evaluate(
           (
@@ -572,6 +581,7 @@ export class RenderRunner {
             requestNonce,
             createdAt,
             requestPrefix,
+            abandonedBefore,
           ) => {
             if (inMemory) {
               localStorage.removeItem('boxel-session');
@@ -581,14 +591,20 @@ export class RenderRunner {
               delete (globalThis as any)[sessionsGlobal];
             }
             (globalThis as any).__boxelRenderActor = actor;
-            // The tab runs one command at a time, and the host removes a
-            // request as it reads it, so a request stored here is one
-            // no command will read. Clearing them keeps the origin's storage
-            // free for this request, which can be millions of characters (an
-            // automation's script and webhook body).
+            // Other tabs sharing this browser context may have stored
+            // requests their commands haven't read yet, so only a request
+            // older than the host reads is removed: one a closed or wedged
+            // tab left behind. Its id starts with the time it was stored.
+            // That keeps the origin's storage free for this request, which
+            // can be millions of characters (an automation's script and
+            // webhook body).
             for (let i = localStorage.length - 1; i >= 0; i--) {
               let stored = localStorage.key(i);
-              if (stored?.startsWith(requestPrefix)) {
+              if (!stored?.startsWith(requestPrefix)) {
+                continue;
+              }
+              let storedAt = /^(\d+)-/.exec(stored.slice(requestPrefix.length));
+              if (storedAt && Number(storedAt[1]) < abandonedBefore) {
                 localStorage.removeItem(stored);
               }
             }
@@ -606,12 +622,13 @@ export class RenderRunner {
           sessionsInMemory,
           inMemorySessionsGlobal,
           renderActorFor(auth),
-          storageKey,
+          requestKey,
           command,
           commandInput ?? null,
           nonce,
-          Date.now(),
-          commandRequestStorageKeyPrefix,
+          createdAt,
+          COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+          createdAt - COMMAND_REQUEST_TTL_MS,
         ),
       );
       await abortable(signal, () =>
@@ -706,6 +723,9 @@ export class RenderRunner {
       }
 
       const payload = waitResult;
+      // The command-runner route answered, so it read the request and
+      // removed it.
+      storageKey = undefined;
 
       let consoleErrors = this.#pagePool.takeConsoleErrors(pageId);
 
@@ -780,6 +800,12 @@ export class RenderRunner {
         pool: poolInfo,
       };
     } finally {
+      // A command whose route never answered may have left its request
+      // stored, holding room in storage this context's other tabs share
+      // until it ages out.
+      if (storageKey && !page.isClosed()) {
+        await removeStoredRequest(page, storageKey);
+      }
       release();
     }
   }
@@ -3299,5 +3325,28 @@ export class RenderRunner {
     } catch (e) {
       log.warn(`Error disposing affinity %s on %s:`, affinityKey, reason, e);
     }
+  }
+}
+
+// How long an attempt waits to remove its own stored request from a tab, so
+// a tab that has stopped answering holds its slot no longer than this.
+const REMOVE_STORED_REQUEST_BUDGET_MS = 1_000;
+
+// Removes one stored command request from the tab's localStorage, at most
+// `REMOVE_STORED_REQUEST_BUDGET_MS` later. A request it can't remove ages out
+// under the sweep the next request's handoff makes.
+async function removeStoredRequest(page: Page, key: string): Promise<void> {
+  let removal = page.evaluate((storedKey) => {
+    localStorage.removeItem(storedKey);
+  }, key);
+  try {
+    if (
+      (await raceNodeTimeout(removal, REMOVE_STORED_REQUEST_BUDGET_MS)) ===
+      TIMED_OUT
+    ) {
+      removal.catch(() => {});
+    }
+  } catch {
+    // A tab that closed or navigated away has nothing to remove.
   }
 }
