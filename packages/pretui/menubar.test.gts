@@ -444,10 +444,9 @@ module('Pretui | menubar | render', function (hooks) {
     await render(
       <template>
         {{! template-lint-disable no-inline-styles }}
-        {{! Tall enough to hold the open panel, so focus moving into it scrolls nothing. }}
-        <div style='height: 20rem; overflow: auto' data-test-scroller>
+        <div style='height: 6rem; overflow: auto' data-test-scroller>
           <Menubar @items={{state.items}} />
-          <div style='height: 80rem'></div>
+          <div style='height: 40rem'></div>
         </div>
       </template>,
     );
@@ -458,11 +457,11 @@ module('Pretui | menubar | render', function (hooks) {
     // The bar counts its title as in view once that's been reported.
     await visibilityReported(titles()[1]);
 
-    scroller.scrollTop = 640;
+    scroller.scrollTop = 320;
     await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
 
     assert.strictEqual(document.activeElement, titles()[1], 'focus went back to Edit');
-    assert.strictEqual(scroller.scrollTop, 640, 'without scrolling the bar back into view');
+    assert.strictEqual(scroller.scrollTop, 320, 'without scrolling the bar back into view');
   });
 
   test('an open menu closes when a keyed list moves its bar, and focus goes back to its title', async function (assert) {

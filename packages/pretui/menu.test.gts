@@ -657,19 +657,44 @@ module('Pretui | menu | render', function (hooks) {
     assert.true(item.contains(topmostAtCenter(item)), 'the open panel draws over the cover');
   });
 
-  test('an open menu closes when its trigger scrolls out of view, and focus goes back to the trigger without scrolling to it', async function (assert) {
+  test('a menu opened by keyboard near the end of a short scroller scrolls nothing, and stays open', async function (assert) {
     let state = new MenuState();
     await render(
       <template>
         {{! template-lint-disable no-inline-styles }}
-        {{! Tall enough to hold the open panel, so focus moving into it scrolls nothing. }}
-        <div style='height: 20rem; overflow: auto' data-test-scroller>
+        <div style='height: 6rem; overflow: auto' data-test-scroller>
+          <div style='height: 4rem'></div>
           <Menu @items={{state.items}}>
             <:trigger as |_open toggle|>
               <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
             </:trigger>
           </Menu>
-          <div style='height: 80rem'></div>
+          <div style='height: 40rem'></div>
+        </div>
+      </template>,
+    );
+    let scroller = root().querySelector('[data-test-scroller]') as HTMLElement;
+    let trigger = root().querySelector('[data-test-trigger]') as HTMLElement;
+    await triggerKeyEvent(trigger, 'keydown', 'ArrowDown');
+    await visibilityReported(trigger);
+
+    assert.strictEqual(scroller.scrollTop, 0, 'focus moving into the menu scrolled nothing');
+    assert.strictEqual(panels().length, 1, 'the menu is still open');
+    assert.strictEqual(document.activeElement, byLabel('Duplicate'), 'its first row has focus');
+  });
+
+  test('an open menu closes when its trigger scrolls out of view, and focus goes back to the trigger without scrolling to it', async function (assert) {
+    let state = new MenuState();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div style='height: 6rem; overflow: auto' data-test-scroller>
+          <Menu @items={{state.items}}>
+            <:trigger as |_open toggle|>
+              <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+            </:trigger>
+          </Menu>
+          <div style='height: 40rem'></div>
         </div>
       </template>,
     );
@@ -680,11 +705,11 @@ module('Pretui | menu | render', function (hooks) {
     // The menu counts its trigger as in view once that's been reported.
     await visibilityReported(trigger);
 
-    scroller.scrollTop = 640;
+    scroller.scrollTop = 320;
     await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
 
     assert.strictEqual(document.activeElement, trigger, 'focus went back to the trigger');
-    assert.strictEqual(scroller.scrollTop, 640, 'without scrolling the trigger back into view');
+    assert.strictEqual(scroller.scrollTop, 320, 'without scrolling the trigger back into view');
   });
 
   test('a menu whose trigger is already out of view when it opens stays open', async function (assert) {
