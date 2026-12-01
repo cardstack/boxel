@@ -363,11 +363,14 @@ export type QueryOptions = WIPOptions & {
   timings?: RequestTimings;
 };
 
-// Selects which columns `search()` projects. `dataOnly` projects
-// the live serialization only (pristine_doc / error_doc); `renderSet` projects
-// each row's full rendering set (every per-format HTML column, JSONB maps
-// whole) plus the live serialization on every row — the caller selects
-// renderings from the set (the htmlQuery evaluation).
+// Selects which columns `search()` projects, and which error state keeps an
+// instance row out. `dataOnly` projects the live serialization only
+// (pristine_doc / error_doc) and checks an instance row's index channel alone
+// (a file row always checks the effective state); `renderSet`
+// projects each row's full rendering set (every per-format HTML column, JSONB
+// maps whole) plus the live serialization on every row — the caller selects
+// renderings from the set (the htmlQuery evaluation) — and uses the effective
+// state: it keeps an errored row out or, under `includeErrors`, flags it.
 export type SearchProjection = { kind: 'dataOnly' } | { kind: 'renderSet' };
 
 export interface WIPOptions {
@@ -1159,6 +1162,11 @@ export class IndexQueryEngine {
     opts: QueryOptions,
     selectClauseExpression: CardExpression,
     entryType: 'instance' | 'file' | 'all' = 'instance',
+    // Which error state keeps an instance row out. A search that reads only
+    // the card's data asks the index channel alone (`'index'`), since a render
+    // failure leaves the data intact. A search that reads the prerendered
+    // output asks the effective state.
+    instanceErrorState: 'index' | 'effective' = 'effective',
     // When set, the grouped projection is wrapped in an outer select so a
     // conditional live `pristine_doc` can reference the computed `html` column
     // once (see `search()`'s render branch). The inner projection must alias
@@ -1177,8 +1185,13 @@ export class IndexQueryEngine {
 
       // "not errored" spans both error channels (index + current render error),
       // matching the single-kind branches below — so a file row with a current
-      // render error is excluded from the mixed scope too.
+      // render error is excluded from the mixed scope too. An instance row in
+      // a data-only search checks the index channel alone.
       let notErrored: CardExpression = [`NOT ${effectiveHasError()}`];
+      let instanceNotErrored: CardExpression =
+        instanceErrorState === 'index'
+          ? [`NOT ${INDEX_HAS_ERROR}`]
+          : notErrored;
       if (entryType === 'all') {
         // Mixed scope. Instance rows follow `includeErrors` (their error
         // markup is rendered through the html branch); file rows are only
@@ -1186,13 +1199,18 @@ export class IndexQueryEngine {
         // `has_error` false regardless of `includeErrors`.
         let instanceBranch: CardExpression = opts.includeErrors
           ? ['i.type =', param('instance')]
-          : every([['i.type =', param('instance')], notErrored]);
+          : every([['i.type =', param('instance')], instanceNotErrored]);
         let fileBranch = every([['i.type =', param('file')], notErrored]);
         conditions.push(any([instanceBranch, fileBranch]));
       } else if (opts.includeErrors) {
         conditions.push(['i.type =', param(entryType)]);
       } else {
-        conditions.push(every([['i.type =', param(entryType)], notErrored]));
+        conditions.push(
+          every([
+            ['i.type =', param(entryType)],
+            entryType === 'instance' ? instanceNotErrored : notErrored,
+          ]),
+        );
       }
 
       // A card-instance `.json` is dual-indexed: an `instance` row and a
@@ -1216,9 +1234,22 @@ export class IndexQueryEngine {
         ]);
       }
 
+      // A search that keeps a card whose render alone failed, for its data,
+      // must not match that card's markdown: the failed render left the last
+      // good one on its row, which no longer describes the card. A data-only
+      // search that includes errors (the archived-realm probe standing in for
+      // a search of renderings) matches as a search of renderings does.
+      let skipRenderErrorsInMatches =
+        instanceErrorState === 'index' && !opts.includeErrors;
       if (filter) {
         conditions.push(
-          this.filterCondition(filter, baseCardRef, 'positive', realmURL),
+          this.filterCondition(
+            filter,
+            baseCardRef,
+            'positive',
+            realmURL,
+            skipRenderErrorsInMatches,
+          ),
         );
       }
 
@@ -1243,7 +1274,10 @@ export class IndexQueryEngine {
             `sort by "${MATCH_RELEVANCE_SORT_KEY}" requires at least one positive \`matches\` filter`,
           );
         }
-        relevanceColumn = [',', ...this.matchRelevanceExpression(matches)];
+        relevanceColumn = [
+          ',',
+          ...this.matchRelevanceExpression(matches, skipRenderErrorsInMatches),
+        ];
       }
 
       let query: CardExpression;
@@ -1337,9 +1371,9 @@ export class IndexQueryEngine {
   }
 
   // Projection-parametrized instance search. `_search` builds the shared query
-  // core (WHERE / GROUP BY url / ORDER / LIMIT); this method varies only the
-  // SELECT list by projection. `searchCards` and `searchPrerendered` are thin
-  // wrappers, each fixing one projection.
+  // core (WHERE / GROUP BY url / ORDER / LIMIT); this method varies the SELECT
+  // list and the error state by projection. `searchCards` is a thin wrapper
+  // fixing the data-only projection; `searchEntries` picks one per fieldset.
   async search(
     realmURL: URL,
     { filter, sort, page }: Query,
@@ -1394,9 +1428,10 @@ export class IndexQueryEngine {
       // The live serialization only — no rendered HTML entries (dataOnly).
       // When file rows are in scope, also carry the columns the file-row
       // assembly reads to synthesize each file's `file-meta` resource + type
-      // descriptor. The effective error columns fold in current render errors
-      // from the prerendered_html channel.
-      let dataOnly = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${effectiveHasError()}) as has_error, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(${effectiveErrorDoc()}) as error_doc, ANY_VALUE(i.generation) as generation`;
+      // descriptor. The error columns report the index channel alone, so an
+      // instance row whose render alone failed reads as healthy here; a file
+      // row passed the effective check, so both channels are clear for it.
+      let dataOnly = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${INDEX_HAS_ERROR}) as has_error, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.error_doc) as error_doc, ANY_VALUE(i.generation) as generation`;
       selectClauseExpression =
         entryType !== 'instance'
           ? [
@@ -1423,6 +1458,7 @@ export class IndexQueryEngine {
       opts,
       selectClauseExpression,
       entryType,
+      projection.kind === 'dataOnly' ? 'index' : 'effective',
     )) as {
       meta: QueryResultsMeta;
       results: (Partial<IndexRowWithHtml> & {
@@ -1615,12 +1651,14 @@ export class IndexQueryEngine {
   }
 
   // `realmURL` is the realm the search reads, which a path filter's prefixes
-  // are relative to.
+  // are relative to. `skipRenderErrorsInMatches` keeps a full-text `matches`
+  // off a card with a current render error (see `matchesCondition`).
   private filterCondition(
     filter: Filter,
     onRef: CodeRef,
     polarity: FilterPolarity,
     realmURL: URL,
+    skipRenderErrorsInMatches: boolean,
   ): CardExpression {
     let typeRef = (filter as { type?: CodeRef }).type;
     let onProp = 'on' in filter ? filter.on : undefined;
@@ -1661,11 +1699,17 @@ export class IndexQueryEngine {
         typeConditionRef,
         polarity,
         realmURL,
+        skipRenderErrorsInMatches,
       );
     } else if ('range' in filter) {
       return this.rangeCondition(filter, on, typeConditionRef);
     } else if ('matches' in filter) {
-      return this.matchesCondition(filter, on, typeConditionRef);
+      return this.matchesCondition(
+        filter,
+        on,
+        typeConditionRef,
+        skipRenderErrorsInMatches,
+      );
     } else if ('paths' in filter) {
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
@@ -1675,7 +1719,13 @@ export class IndexQueryEngine {
       return every([
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         ...filter.every.map((i) =>
-          this.filterCondition(i, on, polarity, realmURL),
+          this.filterCondition(
+            i,
+            on,
+            polarity,
+            realmURL,
+            skipRenderErrorsInMatches,
+          ),
         ),
       ]);
     } else if ('any' in filter) {
@@ -1683,7 +1733,13 @@ export class IndexQueryEngine {
         ...(typeConditionRef ? [this.typeCondition(typeConditionRef)] : []),
         any([
           ...filter.any.map((i) =>
-            this.filterCondition(i, on, polarity, realmURL),
+            this.filterCondition(
+              i,
+              on,
+              polarity,
+              realmURL,
+              skipRenderErrorsInMatches,
+            ),
           ),
         ]),
       ]);
@@ -1878,6 +1934,7 @@ export class IndexQueryEngine {
     typeConditionRef: CodeRef | undefined,
     polarity: FilterPolarity,
     realmURL: URL,
+    skipRenderErrorsInMatches: boolean,
   ): CardExpression {
     let typeRef = typeConditionRef;
     return every([
@@ -1890,6 +1947,7 @@ export class IndexQueryEngine {
             on,
             flipPolarity(polarity),
             realmURL,
+            skipRenderErrorsInMatches,
           ),
         ),
       ],
@@ -1926,7 +1984,10 @@ export class IndexQueryEngine {
   //
   // `MAX(...)` lets the value survive `GROUP BY i.url, i.type` (and any
   // table-valued fan-out, where every fanned row shares the same markdown).
-  private matchRelevanceExpression(matches: string[]): CardExpression {
+  private matchRelevanceExpression(
+    matches: string[],
+    skipRenderErrors: boolean,
+  ): CardExpression {
     let pgTsQuery: Expression = [];
     matches.forEach((m, i) => {
       if (i > 0) {
@@ -1945,16 +2006,29 @@ export class IndexQueryEngine {
         `) ESCAPE '\\'`,
       );
     });
+    let pgRank: Expression = [
+      `ts_rank_cd(to_tsvector('english', markdown_search_text(ph.markdown)), `,
+      ...pgTsQuery,
+      `, 32)`,
+    ];
+    let sqliteRank: Expression = [
+      `CASE WHEN (`,
+      ...sqliteLike,
+      `) THEN 1 ELSE 0 END`,
+    ];
+    if (skipRenderErrors) {
+      // A card `matchesCondition` skips for its render error scores 0.
+      let unlessRenderError = (rank: Expression): Expression => [
+        `CASE WHEN ${RENDER_ERROR_IS_CURRENT} THEN 0 ELSE`,
+        ...rank,
+        `END`,
+      ];
+      pgRank = unlessRenderError(pgRank);
+      sqliteRank = unlessRenderError(sqliteRank);
+    }
     return [
       'MAX(',
-      dbExpression({
-        pg: [
-          `ts_rank_cd(to_tsvector('english', markdown_search_text(ph.markdown)), `,
-          ...pgTsQuery,
-          `, 32)`,
-        ],
-        sqlite: [`CASE WHEN (`, ...sqliteLike, `) THEN 1 ELSE 0 END`],
-      }),
+      dbExpression({ pg: pgRank, sqlite: sqliteRank }),
       `) AS "${MATCH_RELEVANCE_SORT_KEY}"`,
     ];
   }
@@ -1978,7 +2052,8 @@ export class IndexQueryEngine {
   private matchesCondition(
     filter: MatchesFilter,
     _on: CodeRef,
-    typeConditionRef?: CodeRef,
+    typeConditionRef: CodeRef | undefined,
+    skipRenderErrors: boolean,
   ): CardExpression {
     let typeRef = typeConditionRef;
     let predicate: CardExpression =
@@ -2012,6 +2087,14 @@ export class IndexQueryEngine {
     return every([
       ...(typeRef ? [this.typeCondition(typeRef)] : []),
       predicate,
+      // A failed render leaves the last good markdown on its row, which no
+      // longer describes the card. A search that keeps such a card for its
+      // data finds nothing in that markdown, which counts as none: `not`
+      // over this keeps the card. A search of renderings lists the card as an
+      // error.
+      ...(skipRenderErrors
+        ? [[`NOT ${RENDER_ERROR_IS_CURRENT}`] as CardExpression]
+        : []),
     ]);
   }
 
@@ -2782,10 +2865,14 @@ export function prerenderedJoin(opts?: WIPOptions) {
 // the fresh render lands on its own channel and re-runs live searches via
 // the prerender_html event.
 //
-// The effective state is for readers of the prerendered output: searches,
-// the liveness gates of the capture routes, publishing. A reader of the
-// card's data asks the index channel alone (`INDEX_HAS_ERROR`), because a
-// render failure leaves the data the index visit read intact.
+// The effective state is for readers of the prerendered output: searches
+// that read renderings, the liveness gates of the capture routes, publishing.
+// A reader of the card's data, a data-only search among them, asks the index
+// channel alone (`INDEX_HAS_ERROR`), because a render failure leaves the data
+// the index visit read intact. A data-only search's full-text `matches` skips
+// a card with a current render error, whose markdown is left from its last
+// good render, unless the search includes errors (the archived-realm probe
+// standing in for a search of renderings).
 // A transient render failure (a render timeout, a prerender request that
 // failed transiently, a gateway failure: `isTransientRenderError`) says the
 // render did not finish, not that the card is broken. The writer keeps the

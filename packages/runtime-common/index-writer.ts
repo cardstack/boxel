@@ -4209,7 +4209,7 @@ export class Batch {
   // Only the channels the caller names are written; the other column keeps
   // whatever it holds. The index and HTML legs advance independently once
   // prerendering is split off the indexing pass, and a search reads both — it
-  // excludes rows with an effective error, and a render error lands on the
+  // can exclude rows with an effective error, and a render error lands on the
   // HTML channel.
   private async stampTypeGenerations(args: {
     types: string[];

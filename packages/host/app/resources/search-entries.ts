@@ -777,8 +777,9 @@ export class SearchEntriesResource extends Resource<Args> {
   // Refreshable = the html branch is in play (the default resolution or an
   // explicit `html`) and any other selection is `item`. An item-only fieldset
   // is NOT refreshable even though the GET could spell it: without the html
-  // branch the search runs the live-search projection, which excludes rows
-  // with an effective error — and a render error lands on the
+  // branch the search runs the data-only projection. That projection excludes
+  // file rows with an effective error, and its full-text `matches` skips a
+  // card with a current render error. A render error lands on the
   // prerendered_html channel, so such a query's membership can flip on the
   // very event being routed. It takes the coarse re-run instead.
   #fieldsetIsRefreshable(fields: string[] | undefined): boolean {

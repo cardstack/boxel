@@ -446,11 +446,13 @@ export class RealmIndexQueryEngine {
       ? { kind: 'renderSet' }
       : { kind: 'dataOnly' };
     // Error rows surface only through the `html` branch (their renderings
-    // carry `isError`); the item-only projection matches the live search
-    // path, which excludes them. The 'files' scope never includes errors —
-    // files are only ever surfaced healthy (the mixed 'all' scope forces the
-    // same for its file branch in `_search`) — so it strips includeErrors even
-    // when an html fieldset would otherwise set it.
+    // carry `isError`). The item-only projection reads only data, so it
+    // leaves out a card whose index visit failed and keeps one whose render
+    // alone failed, with its intact data (though a full-text `matches` term
+    // doesn't match it: its markdown is stale). The 'files' scope never
+    // includes errors — files are only ever surfaced healthy (the mixed 'all'
+    // scope forces the same for its file branch in `_search`) — so it strips
+    // includeErrors even when an html fieldset would otherwise set it.
     let sqlOpts: QueryOptions;
     if (entryTypeScope === 'file') {
       let { includeErrors: _drop, ...rest } = engineOpts;
