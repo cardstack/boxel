@@ -845,10 +845,13 @@ module(basename(import.meta.filename), function (hooks) {
           (line.data as { notCommittedRealms?: unknown })?.notCommittedRealms,
         ),
     );
-    assert.deepEqual(summary?.data, {
-      committedRealms: [],
-      notCommittedRealms: [ROSTER_URL, realmURL.href],
-    });
+    let data = summary?.data as
+      | { committedRealms?: string[]; notCommittedRealms?: string[] }
+      | undefined;
+    assert.deepEqual(
+      [data?.committedRealms, data?.notCommittedRealms],
+      [[], [ROSTER_URL, realmURL.href]],
+    );
   });
 
   test('a run commits the realms it writes in the card’s order, and the first that doesn’t land stops the rest', async function (assert) {
@@ -885,23 +888,78 @@ module(basename(import.meta.filename), function (hooks) {
           (line.data as { notCommittedRealms?: unknown })?.notCommittedRealms,
         ),
     );
+    let data = summary?.data as
+      | {
+          committedRealms?: string[];
+          notCommittedRealms?: string[];
+          refusedBy?: string;
+        }
+      | undefined;
     assert.deepEqual(
-      summary?.data,
-      {
-        committedRealms: [],
-        notCommittedRealms: [ZETA_URL, ALPHA_URL, realmURL.href],
-      },
+      [data?.committedRealms, data?.notCommittedRealms],
+      [[], [ZETA_URL, ALPHA_URL, realmURL.href]],
       'the realms are named in the card’s order, not alphabetically',
     );
-    assert.true(
-      (summary?.message ?? '').includes(`The commit in ${ZETA_URL}`),
-      'the commit stopped at the first realm the card names',
+    let message = summary?.message ?? '';
+    assert.true(message.includes(ZETA_URL), message);
+    assert.false(
+      message.includes(`in ${ALPHA_URL}`),
+      `the run stopped at the first realm the card names: ${message}`,
     );
     let claims = (await dbAdapter.execute(
       `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
       { bind: [run.id] },
     )) as { realm_url: string }[];
     assert.deepEqual(claims, [], 'no realm after the failed one was asked');
+  });
+
+  test('a run whose own realm would refuse its writes saves nothing in any realm', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    let run = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let result = await attempt(run, {
+      answer: async (input) => {
+        let started = await getAutomationRun(dbAdapter, run.id);
+        await stageRunOverlayFile(
+          dbAdapter,
+          {
+            runId: run.id,
+            attempt: started!.attempt!,
+            grantedRealm: ROSTER_URL,
+          },
+          'people.txt',
+          new TextEncoder().encode('Ada\n'),
+          10,
+        );
+        // A file the automation's own realm refuses, put in the overlay
+        // directly, as a realm that changed since staging would leave it.
+        await stageRunOverlayFile(
+          dbAdapter,
+          { runId: run.id, attempt: started!.attempt!, grantedRealm: '' },
+          'realm.json',
+          new TextEncoder().encode('{}'),
+          10,
+        );
+        return completes(input);
+      },
+    });
+    assert.strictEqual(result.state, 'error');
+    let claims = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits WHERE run_id = $1`,
+      { bind: [run.id] },
+    )) as { realm_url: string }[];
+    assert.deepEqual(claims, [], 'no realm claimed, so no realm saved');
+    let runLog = await readRunLog(dbAdapter, run.id);
+    let line = (runLog?.lines ?? []).find(
+      (each) =>
+        each.kind === 'commit' &&
+        typeof (each.data as { refusedBy?: unknown })?.refusedBy === 'string',
+    );
+    assert.ok(line, 'the log says which realm would refuse');
+    assert.true((line?.message ?? '').includes('Boxel saved nothing'));
   });
 
   test('a run that acts as the payer writes only the realms the payer agreed it may write, whatever the card gives', async function (assert) {

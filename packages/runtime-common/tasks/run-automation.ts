@@ -65,6 +65,7 @@ import {
 } from '../index.ts';
 import { renderTabMs } from '../run-indexing.ts';
 import {
+  RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
   runRealmCommitted,
   stagedRunOverlayRealms,
@@ -845,8 +846,11 @@ async function addTabTime(
 // Commits what the run staged: each other realm the token lets it write and
 // it staged files for, in the order its card names them, then the
 // automation's own realm (ADR 026 §1.6). Each realm's batch lands whole or
-// not at all; a realm whose batch doesn't land stops every realm after it,
-// and the run's log says which realms committed.
+// not at all. A run that writes other realms first asks every one of those
+// realms whether it would commit (`/_run-commit-check`), and commits none
+// when one would refuse, so a refusal leaves no realm saved. A realm whose
+// batch then doesn't land stops every realm after it, and the run's log
+// says which realms committed.
 async function commit(
   ctx: AutomationAttemptContext,
   tag: string,
@@ -864,6 +868,29 @@ async function commit(
     .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
     .filter((url) => staged.has(url));
   let order = [...others, realmURL];
+  if (others.length > 0) {
+    for (let realm of order) {
+      let checked = await checkRealmCommit(
+        ctx,
+        realm,
+        token,
+        realm === realmURL,
+      );
+      if (!checked.ok) {
+        await logRunPlatformLine(ctx.dbAdapter, run.id, {
+          kind: 'commit',
+          level: 'error',
+          message: `Boxel saved nothing in any realm: ${realm} would refuse the run's writes`,
+          data: {
+            refusedBy: realm,
+            committedRealms: [],
+            notCommittedRealms: order,
+          },
+        });
+        return await finish(ctx, tag, run.id, attempt, checked.outcome);
+      }
+    }
+  }
   for (let realm of order) {
     let own = realm === realmURL;
     let answer = await commitRealm(ctx, ids, realm, token, own);
@@ -901,6 +928,59 @@ async function commit(
 type RealmCommitAnswer =
   | { ok: true }
   | { ok: false; outcome: AutomationRunOutcome };
+
+// Asks one realm whether it would commit the run's files now, again while
+// the request can't be sent. A realm that answers 404 serves no check route
+// (it runs a revision that predates the route), and its commit makes the
+// same checks, so it counts as willing.
+async function checkRealmCommit(
+  ctx: AutomationAttemptContext,
+  realmURL: string,
+  token: string,
+  own: boolean,
+): Promise<RealmCommitAnswer> {
+  let checkURL = new URL(RUN_COMMIT_CHECK_PATH.replace(/^\//, ''), realmURL)
+    .href;
+  let where = own ? '' : ` in ${realmURL}`;
+  for (let tries = 1; ; tries++) {
+    let response: Response;
+    try {
+      response = await ctx.virtualNetwork.fetch(checkURL, {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.JSONAPI,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    } catch (e: any) {
+      if (tries < MAX_COMMIT_ATTEMPTS) {
+        continue;
+      }
+      return {
+        ok: false,
+        outcome: {
+          state: 'error',
+          reason: 'commit-failed',
+          message: `The commit check${where} could not be sent, so Boxel saved nothing: ${e?.message ?? e}`,
+        },
+      };
+    }
+    if (response.ok || response.status === 404) {
+      await response.body?.cancel();
+      return { ok: true };
+    }
+    let { code, detail } = await refusalOf(response);
+    return {
+      ok: false,
+      outcome: {
+        state: 'error',
+        reason:
+          code ?? (response.status === 401 ? 'not-running' : 'commit-failed'),
+        message: `The commit${where} would be refused (${response.status}), so Boxel saved nothing in any realm: ${detail}`,
+      },
+    };
+  }
+}
 
 // Sends one realm's commit, again while whether it landed is unknown or the
 // run's overlay changed under it, and answers whether it landed.

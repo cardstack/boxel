@@ -10,7 +10,11 @@ import {
   readAutomationPreviewFile,
 } from '@cardstack/runtime-common/automation-manual-runs';
 import { finishAutomationRun } from '@cardstack/runtime-common';
-import { RUN_COMMIT_PATH } from '@cardstack/runtime-common/run-overlay';
+import {
+  RUN_COMMIT_CHECK_PATH,
+  RUN_COMMIT_PATH,
+  stageRunOverlayFile,
+} from '@cardstack/runtime-common/run-overlay';
 import {
   createAutomationRunToken,
   createJWT,
@@ -127,9 +131,13 @@ module(basename(import.meta.filename), function (hooks) {
     return { status: response.status, code };
   }
 
-  async function commit(realm: Realm, token: string) {
+  async function commit(
+    realm: Realm,
+    token: string,
+    path: string = RUN_COMMIT_PATH,
+  ) {
     let response = (await realm.handle(
-      new Request(`${realm.url}${RUN_COMMIT_PATH.slice(1)}`, {
+      new Request(`${realm.url}${path.slice(1)}`, {
         method: 'POST',
         headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
       }),
@@ -397,6 +405,43 @@ module(basename(import.meta.filename), function (hooks) {
       status: 200,
       text: 'Ada\n',
     });
+  });
+
+  test('a realm answers whether it would commit the run’s files, and claims and writes nothing', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    let checked = await commit(roster, token, RUN_COMMIT_CHECK_PATH);
+    assert.strictEqual(checked.status, 200, JSON.stringify(checked.json));
+    assert.deepEqual(checked.json.data.attributes.files, ['people.txt']);
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(row?.commitStartedAt, null, 'nothing is claimed');
+    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
+      status: 200,
+      text: 'Ada\n',
+    });
+
+    // A file the realm wouldn't take, put in the overlay directly, as a
+    // realm that changed since staging would leave it.
+    await stageRunOverlayFile(
+      dbAdapter,
+      { runId: run.id, attempt: 1, grantedRealm: '' },
+      'realm.json',
+      new TextEncoder().encode('{}'),
+      100,
+    );
+    let refused = await commit(own, token, RUN_COMMIT_CHECK_PATH);
+    assert.strictEqual(refused.status, 403);
+    assert.strictEqual(refused.json.errors[0].code, 'forbidden-path');
+    assert.strictEqual(
+      (await getAutomationRun(dbAdapter, run.id))?.commitStartedAt,
+      null,
+      'a refusal claims nothing either',
+    );
+    assert.strictEqual(
+      (await commit(calendar, token, RUN_COMMIT_CHECK_PATH)).status,
+      403,
+      'a realm the run only reads answers no check',
+    );
   });
 
   test('a realm the token doesn’t let the run write commits nothing', async function (assert) {

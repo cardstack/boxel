@@ -38,6 +38,13 @@ import { param, query } from './expression.ts';
 // files it saved, or a refusal that says why nothing was saved.
 export const RUN_COMMIT_PATH = '/_run-commit';
 
+// The realm route a run asks, with the same `POST` and token, whether the
+// realm would commit the run's files now. It answers the files the realm
+// would save, or the refusal the commit would give, and writes and claims
+// nothing. A run that writes other realms asks every realm it commits in
+// before any of them commits.
+export const RUN_COMMIT_CHECK_PATH = '/_run-commit-check';
+
 // The attempt of a run whose overlay is read or written, and the realm whose
 // files are meant: the token's run and attempt, and `grantedRealm`, the URL
 // another realm the run writes is served at, or '' for the automation's own

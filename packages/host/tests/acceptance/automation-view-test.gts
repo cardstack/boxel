@@ -438,7 +438,7 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-read-realms]')
       .includesText(
-        'Boxel saves each workspace’s files together once the script finishes: each workspace marked “reads and writes”, in the order of the list, then the automation’s own workspace.',
+        'Boxel saves each workspace’s changes together once the script finishes. When Boxel can’t save one workspace, the run’s log names the workspaces Boxel saved.',
       );
     assert
       .dom('[data-test-automation-read-realm-access="read"]')
