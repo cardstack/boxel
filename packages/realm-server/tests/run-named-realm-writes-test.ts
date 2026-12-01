@@ -669,6 +669,48 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  test('a realm deleted before its delete could leave a decided commit drops out when the commit is written', async function (assert) {
+    let { token, run } = await startRun();
+    let goneURL = new URL('/named-writes-gone/', roster.url).href;
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    await stage(own, token, 'synced.txt', 'synced');
+    await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+      goneURL,
+      roster.url,
+      own.url,
+    ]);
+    assert.ok(
+      await finishAutomationRun(dbAdapter, run.id, 1, {
+        state: 'error',
+        reason: 'commit-pending',
+      }),
+    );
+    let warnings: string[] = [];
+    let landed = await finishDecidedRunCommits({
+      dbAdapter,
+      virtualNetwork: createVirtualNetwork(),
+      mintRunToken: buildMintRunToken(realmSecretSeed),
+      log: {
+        info: () => {},
+        warn: (...args: any[]) => warnings.push(args.join(' ')),
+        error: (...args: any[]) => warnings.push(args.join(' ')),
+      },
+      graceSeconds: 0,
+    });
+    assert.strictEqual(landed, 2, warnings.join('\n'));
+    let done = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(done?.state, 'complete');
+    assert.deepEqual(
+      await pendingDecidedRunCommits(dbAdapter, { runId: run.id, limit: 1 }),
+      [],
+      'nothing waits on the realm Boxel no longer serves',
+    );
+    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
+      status: 200,
+      text: 'Ada\nGrace\n',
+    });
+  });
+
   test('a realm the token doesn’t let the run write commits nothing', async function (assert) {
     let { token } = await startRun();
     let refused = await commit(calendar, token);

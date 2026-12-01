@@ -689,10 +689,11 @@ export async function pendingDecidedRunCommits(
 }
 
 // Takes a deleted realm out of every decided commit that hasn't written it,
-// in the transaction that deletes the realm: its decided row and the files
-// the runs staged for it go, so the commit's other realms can land, and a
-// realm later made at the same URL gets nothing a run staged for the one
-// deleted (ADR 026 §1.6). Returns the runs whose commits it changed.
+// in the transaction that deletes the realm, or when writing a decided batch
+// finds the realm gone: its decided row and the files those runs staged for
+// it go, so the commit's other realms can land (ADR 026 §1.6). A run that
+// hasn't decided keeps its files; its commit check finds the realm gone and
+// saves nothing anywhere. Returns the runs whose commits it changed.
 export async function forgetDeletedRealmCommits(
   querier: Querier,
   realmURL: string,

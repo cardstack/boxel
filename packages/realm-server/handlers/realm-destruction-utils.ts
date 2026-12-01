@@ -169,8 +169,9 @@ export async function removeRealmDatabaseArtifacts(args: {
     param(realmURL),
   ]);
   // And the realm from every decided commit of a run in another realm that
-  // hasn't written it yet, so the commit's other realms can land, and a
-  // realm later made at the same URL gets none of the runs' writes.
+  // hasn't written it yet, with the files those runs staged for it, so the
+  // commit's other realms can land. A run that hasn't decided keeps its
+  // files, and its commit check, which finds the realm gone, saves nothing.
   await forgetDeletedRealmCommits(q, realmURL);
   // And the realm from the snapshots of the automations in other realms whose
   // runs read it, so a realm later made at the same URL isn't read by an

@@ -55,7 +55,7 @@ import {
 import type { DBAdapter } from '../db.ts';
 import type { MeteredCharges } from '../metered-charges.ts';
 import type { DefinitionLookup } from '../definition-lookup.ts';
-import { param, query } from '../expression.ts';
+import { dbAdapterQuerier, param, query } from '../expression.ts';
 import {
   ensureTrailingSlash,
   uint8ArrayToHex,
@@ -68,6 +68,7 @@ import {
   RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
   decideRunCommit,
+  forgetDeletedRealmCommits,
   pendingDecidedRunCommits,
   recordRunRealmTried,
   runRealmCommitted,
@@ -993,7 +994,7 @@ async function commit(
     timeLimitSeconds: 1,
     applyOnly: { attempt },
   });
-  let pending = await applyDecidedRealms(
+  let { pending } = await applyDecidedRealms(
     ctx,
     ids,
     run.id,
@@ -1028,7 +1029,8 @@ export const EARLIER_COMMIT_PENDING_REASON = 'earlier-commit-pending';
 
 // Writes each realm of a decided commit that hasn't landed, in `order`,
 // each tried a few times, the automation's own realm only once every other
-// realm has landed. Answers the realms still to write.
+// realm has landed. Answers the realms still to write, and the realms that
+// dropped out because Boxel no longer serves them.
 async function applyDecidedRealms(
   ctx: {
     dbAdapter: DBAdapter;
@@ -1039,8 +1041,9 @@ async function applyDecidedRealms(
   order: string[],
   ownRealmURL: string,
   applyToken: string,
-): Promise<string[]> {
+): Promise<{ pending: string[]; dropped: string[] }> {
   let pending: string[] = [];
+  let dropped: string[] = [];
   for (let realm of order) {
     if (await runRealmCommitted(ctx.dbAdapter, runId, realm)) {
       continue;
@@ -1052,6 +1055,7 @@ async function applyDecidedRealms(
       continue;
     }
     let landed = false;
+    let gone = false;
     for (let round = 0; round < MAX_APPLY_ROUNDS && !landed; round++) {
       if (round > 0) {
         await new Promise((resolve) =>
@@ -1067,13 +1071,37 @@ async function applyDecidedRealms(
       );
       landed =
         answer.ok || (await runRealmCommitted(ctx.dbAdapter, runId, realm));
+      // A realm deleted after the commit was decided, before its delete could
+      // take it out of the commit, serves nothing and never will: it drops
+      // out as a delete drops it, so the commit's other realms can land.
+      if (
+        !landed &&
+        !answer.ok &&
+        answer.status === 404 &&
+        realm !== ownRealmURL &&
+        !(await servesUnarchived(ctx, realm))
+      ) {
+        await forgetDeletedRealmCommits(dbAdapterQuerier(ctx.dbAdapter), realm);
+        await logRunPlatformLine(ctx.dbAdapter, runId, {
+          kind: 'commit',
+          level: 'warn',
+          message: `Boxel no longer serves a workspace at ${realm}, so the run's writes there are dropped`,
+          data: { droppedRealm: realm },
+        });
+        gone = true;
+        break;
+      }
+    }
+    if (gone) {
+      dropped.push(realm);
+      continue;
     }
     if (!landed) {
       await recordRunRealmTried(ctx.dbAdapter, runId, realm);
       pending.push(realm);
     }
   }
-  return pending;
+  return { pending, dropped };
 }
 
 // How many rounds of tries an attempt gives each realm of a decided commit,
@@ -1134,7 +1162,7 @@ export async function finishDecidedRunCommits(ctx: {
       timeLimitSeconds: 1,
       applyOnly: { attempt },
     });
-    let pending = await applyDecidedRealms(
+    let { pending, dropped } = await applyDecidedRealms(
       ctx,
       undefined,
       runId,
@@ -1142,7 +1170,9 @@ export async function finishDecidedRunCommits(ctx: {
       realmURL,
       applyToken,
     );
-    let saved = order.filter((realm) => !pending.includes(realm));
+    let saved = order.filter(
+      (realm) => !pending.includes(realm) && !dropped.includes(realm),
+    );
     landed += saved.length;
     if (saved.length > 0) {
       await logRunPlatformLine(ctx.dbAdapter, runId, {
@@ -1165,7 +1195,7 @@ export async function finishDecidedRunCommits(ctx: {
 
 type RealmCommitAnswer =
   | { ok: true }
-  | { ok: false; outcome: AutomationRunOutcome };
+  | { ok: false; outcome: AutomationRunOutcome; status?: number };
 
 // Asks one realm whether it would commit the run's files now, again while
 // the request can't be sent. A realm that answers 404 serves no check route
@@ -1328,6 +1358,7 @@ async function commitRealm(
     // attempt still owns a running run.
     return {
       ok: false,
+      status: response.status,
       outcome: {
         state: 'error',
         reason:
