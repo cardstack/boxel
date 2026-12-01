@@ -97,6 +97,7 @@ function declaration(
     script: rri(`${REALM_URL}scripts/hourly-sync.js`),
     triggers: [HOURLY],
     operations: [],
+    realms: [],
     caps: CAPS,
     params: {},
     batchedAI: false,

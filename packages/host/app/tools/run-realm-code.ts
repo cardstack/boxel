@@ -1530,6 +1530,10 @@ class RealmFsSession {
   ): Promise<unknown> {
     switch (method) {
       case 'fs.readText': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          return await this.readOtherText(other.url);
+        }
         let url = this.resolve(method, args[0]);
         let content = await this.load(url);
         if (content === undefined) {
@@ -1538,6 +1542,20 @@ class RealmFsSession {
         return content;
       }
       case 'fs.exists': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          this.countOtherFile(other.url);
+          let read = await this.otherRealms!.readSource(other.url);
+          if (read.status === 404) {
+            return false;
+          }
+          if (read.status !== 200) {
+            throw new Error(
+              `realm.fs.exists couldn't read ${other.url}: ${read.status}`,
+            );
+          }
+          return true;
+        }
         let url = this.resolve(method, args[0]);
         let found = (await this.lookup(url)) !== undefined;
         // The realm answers a file the user can't read, and that no grant
@@ -1555,6 +1573,24 @@ class RealmFsSession {
       // A listing reads no file content, so it does not count toward
       // MAX_FILES.
       case 'fs.list': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          let dirURL = other.url.endsWith('/') ? other.url : `${other.url}/`;
+          let listing = await this.otherRealms!.listDirectory(dirURL);
+          if (listing.status === 404) {
+            throw new Error(`Directory not found: ${dirURL}`);
+          }
+          if (listing.status !== 200) {
+            throw new Error(`Unable to list ${dirURL}: ${listing.status}`);
+          }
+          // A path in another realm is its full URL, which every read there
+          // takes.
+          return listing.entries.map(({ name, kind }) => ({
+            name,
+            path: `${dirURL}${name}${kind === 'directory' ? '/' : ''}`,
+            kind,
+          }));
+        }
         let url = this.resolveDirectory(args[0]);
         let listing = await this.listDirectory(url);
         if (listing.status === 404) {
@@ -1698,8 +1734,14 @@ class RealmFsSession {
       // model, and not an instance. The sandbox makes reading `.data` from
       // it, or from a card a search found, throw with this shape.
       case 'cards.get': {
-        let id = this.resolve(method, args[0]).replace(/\.json$/, '');
-        let read = await this.readCard(id);
+        let other = this.inOtherRealm(args[0]);
+        let id = (other ? other.url : this.resolve(method, args[0])).replace(
+          /\.json$/,
+          '',
+        );
+        let read = other
+          ? await this.otherRealms!.readCard(id)
+          : await this.readCard(id);
         if (!('doc' in read)) {
           throw new Error(this.cardReadError(id, read));
         }
@@ -1715,7 +1757,7 @@ class RealmFsSession {
         }
         return {
           id,
-          path: `${this.relative(id)}.json`,
+          path: other ? `${id}.json` : `${this.relative(id)}.json`,
           ...(isResolvedCodeRef(adoptsFrom)
             ? { type: { module: adoptsFrom.module, name: adoptsFrom.name } }
             : {}),
@@ -2471,6 +2513,12 @@ class RealmFsSession {
       url = new URL(path, this.realmURL).href;
     }
     if (!url.startsWith(this.realmURL) || url === this.realmURL) {
+      let other = this.inOtherRealm(url);
+      if (other) {
+        throw new Error(
+          `realm.${method} doesn't reach ${other.realm}: an automation run reads ${other.realm}, and writes only its own realm, ${this.realmURL}`,
+        );
+      }
       throw new Error(`Path is outside this realm: ${path}`);
     }
     return url;
@@ -2924,13 +2972,69 @@ class RealmFsSession {
     return url.slice(this.realmURL.length);
   }
 
+  // The other realms this run reads, set for an automation run whose token
+  // admits them.
+  private otherRealms: OtherRealmReads | undefined;
+
+  readsOtherRealms(reads: OtherRealmReads) {
+    this.otherRealms = {
+      ...reads,
+      realms: reads.realms.map((realm) => ensureTrailingSlash(realm)),
+    };
+  }
+
+  // The URL a path names, and the realm holding it, when the path is an
+  // absolute identifier (a URL or a prefix-form path) in another realm this
+  // run reads. A relative path is always this realm's. The network resolves
+  // the identifier, and `RealmPaths` decides which realm holds it (ADR 002
+  // §1.2).
+  private inOtherRealm(
+    path: unknown,
+  ): { url: string; realm: string } | undefined {
+    if (
+      !this.otherRealms ||
+      typeof path !== 'string' ||
+      !isAbsoluteIdentifier(path)
+    ) {
+      return undefined;
+    }
+    let url: URL;
+    try {
+      url = new URL(this.resolveURL(path));
+    } catch {
+      return undefined;
+    }
+    if (new RealmPaths(new URL(this.realmURL)).inRealm(url)) {
+      return undefined;
+    }
+    let realm = this.otherRealms.realms.find((realm) =>
+      new RealmPaths(new URL(realm)).inRealm(url),
+    );
+    return realm ? { url: url.href, realm } : undefined;
+  }
+
+  // The realm a script names in a search, resolved by the network and
+  // ending in a slash, or undefined when the network can't resolve it.
+  private namedRealm(realm: unknown): string | undefined {
+    if (typeof realm !== 'string' || !isAbsoluteIdentifier(realm)) {
+      return undefined;
+    }
+    try {
+      return ensureTrailingSlash(this.resolveURL(realm));
+    } catch {
+      return undefined;
+    }
+  }
+
   // Why realm.cards.get found no card, with the next step that helps: a read
   // again only for a card a running index pass may still add, and otherwise
   // the call that indexes the file or the fix its error needs. A model that
   // is told to wait for a card no pass will add polls, or edits the card to
   // make the realm index it.
   private cardReadError(id: string, read: Exclude<CardRead, { doc: unknown }>) {
-    let path = `${this.relative(id)}.json`;
+    let path = id.startsWith(this.realmURL)
+      ? `${this.relative(id)}.json`
+      : `${id}.json`;
     switch (read.unread) {
       // The realm-level flag can stay set after a pass whose end event was
       // lost, so the read-again advice carries the same way out as an idle
@@ -2984,10 +3088,26 @@ class RealmFsSession {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new TypeError('realm.cards.search expects a query object');
     }
-    if ('realm' in raw || 'realms' in raw) {
+    let searchIn: string | undefined;
+    if ('realms' in raw || ('realm' in raw && !this.otherRealms)) {
       throw new Error(
-        'realm.cards.search searches only this realm; to search another realm, run code in that realm',
+        this.otherRealms
+          ? 'realm.cards.search searches one realm; name another realm the automation reads with { realm }'
+          : 'realm.cards.search searches only this realm; to search another realm, run code in that realm',
       );
+    }
+    if ('realm' in raw) {
+      let { realm, ...rest } = raw as Record<string, unknown>;
+      raw = rest;
+      let named = this.namedRealm(realm);
+      if (named !== this.realmURL) {
+        if (named === undefined || !this.otherRealms!.realms.includes(named)) {
+          throw new Error(
+            `realm.cards.search searches this realm or another realm the automation reads (${this.otherRealms!.realms.join(', ')}), not ${String(realm)}`,
+          );
+        }
+        searchIn = named;
+      }
     }
     let query = pruneEmptyQueryParts(raw as Query);
     assertQuery(query);
@@ -3001,12 +3121,14 @@ class RealmFsSession {
       { fields: ['item'], scope: 'cards' },
     );
     wireQuery.page = { ...wireQuery.page, size };
-    let doc = await this.search(wireQuery);
+    let doc = searchIn
+      ? await this.otherRealms!.search(searchIn, wireQuery)
+      : await this.search(wireQuery);
     // A realm that fails to answer is reported in the result, not thrown.
     // Answering with no cards would read as a search that found none.
     if (doc.meta.incomplete) {
       throw new Error(
-        `The search in ${this.realmURL} did not answer; no cards were returned`,
+        `The search in ${searchIn ?? this.realmURL} did not answer; no cards were returned`,
       );
     }
 
@@ -3022,7 +3144,8 @@ class RealmFsSession {
       let itemRef = entry.relationships?.item?.data;
       let item =
         itemRef && items.get(resourceIdentity(itemRef.type, itemRef.id));
-      let card = entry.id && item ? this.foundCard(entry.id, item) : undefined;
+      let card =
+        entry.id && item ? this.foundCard(entry.id, item, searchIn) : undefined;
       if (!card) {
         continue;
       }
@@ -3043,15 +3166,19 @@ class RealmFsSession {
     return { cards, total, truncated };
   }
 
+  // A card a search found, in this realm or in `otherRealm`, another realm
+  // the run reads. A card's path in another realm is its full URL.
   private foundCard(
     entryId: string,
     item: CardResource<Saved>,
+    otherRealm?: string,
   ): FoundCard | undefined {
     let id = this.resolveURL(entryId);
-    if (!id.startsWith(this.realmURL)) {
+    let root = otherRealm ?? this.realmURL;
+    if (!id.startsWith(root)) {
       return undefined;
     }
-    let file = this.relative(id);
+    let file = otherRealm ? id : this.relative(id);
     let path = file.endsWith('.json') ? file : `${file}.json`;
     // An item's references are relative to its own id.
     let adoptsFrom = item.meta.adoptsFrom;
@@ -3120,6 +3247,50 @@ class RealmFsSession {
     }
   }
 
+  // A text file in another realm this run reads. It is read fresh each time
+  // and held nowhere: the run never writes it, so no later write needs its
+  // content to check against.
+  private async readOtherText(url: string): Promise<string> {
+    this.countOtherFile(url);
+    let source = await this.otherRealms!.readSource(url);
+    if (source.status === 404) {
+      throw new Error(`File not found: ${url}`);
+    }
+    if (source.binary) {
+      throw new Error(`${url} is a binary file; realm.fs reads only text`);
+    }
+    if (source.status !== 200) {
+      throw new Error(`Unable to read ${url}: ${source.status}`);
+    }
+    if (source.tooLarge || source.content.length > MAX_FILE_SIZE) {
+      throw new Error(`File is too large: ${url}`);
+    }
+    if (!this.readUrls.has(url)) {
+      this.readUrls.add(url);
+      this.bytesRead += source.content.length;
+    }
+    return source.content;
+  }
+
+  // A file another realm holds counts toward the surface's file limit, as a
+  // file in this realm does, the first time the run reads the file.
+  private otherFiles = new Set<string>();
+
+  private countOtherFile(url: string) {
+    if (this.otherFiles.has(url)) {
+      return;
+    }
+    if (
+      this.known.size + this.binary.size + this.otherFiles.size >=
+      this.surface.limits.files
+    ) {
+      throw new Error(
+        `Realm code may touch at most ${this.surface.limits.files} files`,
+      );
+    }
+    this.otherFiles.add(url);
+  }
+
   private async load(url: string): Promise<string | undefined> {
     let content = await this.lookup(url);
     if (content === BINARY) {
@@ -3147,7 +3318,10 @@ class RealmFsSession {
     if (this.binary.has(url)) {
       return BINARY;
     }
-    if (this.known.size + this.binary.size >= this.surface.limits.files) {
+    if (
+      this.known.size + this.binary.size + this.otherFiles.size >=
+      this.surface.limits.files
+    ) {
       throw new Error(
         `Realm code may touch at most ${this.surface.limits.files} files`,
       );
@@ -3353,6 +3527,22 @@ function redactEvent(
   }
 }
 
+// The other realms an automation run reads besides its own (ADR 026 §1.6),
+// and how it reads them. A run reads another realm's files as text and its
+// cards as the realm serves them, as data, so no module of that realm loads
+// into the run's tab (ADR 026 §1.2). A run never writes another realm.
+export interface OtherRealmReads {
+  // Each realm's URL, ending in a slash.
+  realms: string[];
+  readSource: ReadSource;
+  listDirectory: ListDirectory;
+  readCard: ReadCard;
+  search: (
+    realmURL: string,
+    query: SearchEntryWireQuery,
+  ) => Promise<EntryCollectionDocument>;
+}
+
 // What an automation run reads and writes through: the realm, as its run's
 // token admits it. The realm server stages every write in the run's overlay
 // and serves the run's reads through it, so a write lands only when the
@@ -3378,6 +3568,8 @@ export interface AutomationRealmIO {
   searchEntries: SearchEntriesFn;
   // The most bytes a card file may hold, as the realm enforces it.
   cardSizeLimitBytes: number;
+  // The other realms the run's token lets it read, and how it reads them.
+  otherRealms?: OtherRealmReads;
   // realm.resolve's model call, billed to the run's identity and counted
   // against the automation's `resolve` cap.
   resolve: Research['resolve'];
@@ -3509,17 +3701,28 @@ async function runAutomationPass(
     io.readCard,
     afterFlush(io.runOperations),
     io.searchEntries,
-    // Every search stays in the automation's realm.
+    // A search reaches the automation's realm, and the other realms the
+    // run reads that it names.
     (realms) => {
-      let outside = (realms ?? []).filter(
-        (realm) => !inThisRealm(ensureTrailingSlash(realm), true),
+      let readable = new Set(
+        (io.otherRealms?.realms ?? []).map((realm) =>
+          ensureTrailingSlash(realm),
+        ),
+      );
+      let named = (realms ?? []).map((realm) =>
+        ensureTrailingSlash(io.resolveURL(realm, realmURL)),
+      );
+      let outside = named.filter(
+        (realm) => realm !== realmURL && !readable.has(realm),
       );
       if (outside.length > 0) {
         throw new Error(
-          `An automation run searches only its own realm, ${realmURL}, not ${outside.join(', ')}`,
+          readable.size > 0
+            ? `An automation run searches its own realm, ${realmURL}, and the realms it reads (${[...readable].join(', ')}), not ${outside.join(', ')}`
+            : `An automation run searches only its own realm, ${realmURL}, not ${outside.join(', ')}`,
         );
       }
-      return [realmURL];
+      return named.length > 0 ? [...new Set(named)] : [realmURL];
     },
     refused('realm.capture'),
     (reference) => inThisRealm(reference),
@@ -3551,6 +3754,9 @@ async function runAutomationPass(
     refused('realm.operations.capabilities'),
     AUTOMATION_SURFACE,
   );
+  if (io.otherRealms) {
+    session.readsOtherRealms(io.otherRealms);
+  }
   // The milestone the script is in, which a batch the pass ends with names.
   let milestone: string | undefined;
   let record = (event: RunProgressEvent) => {
@@ -5297,23 +5503,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       headers: { Accept: SupportedMimeType.CardSource },
       cache: 'no-store',
     });
-    let { status } = response;
-    if (status !== 200) {
-      await response.body?.cancel();
-      return { status, content: '', binary: false };
-    }
-    if (Number(response.headers.get('content-length')) > MAX_READ_BYTES) {
-      await response.body?.cancel();
-      let contentType = response.headers.get('content-type');
-      let binary = !!contentType && isBinaryContentType(contentType);
-      return { status, content: '', binary, tooLarge: !binary };
-    }
-    let bytes = new Uint8Array(await response.arrayBuffer());
-    try {
-      return { status, content: UTF8.decode(bytes), binary: false };
-    } catch {
-      return { status, content: '', binary: true };
-    }
+    return await sourceRead(response);
   }
 
   // Checks the file still does not exist, and saves the bytes as they are.
@@ -5634,10 +5824,35 @@ export default class RunRealmCodeTool extends HostBaseTool<
   // room. No write is tracked against a chat, and no file is linted, since a
   // run can't write a module. Each call carries the token this tab holds for
   // the realm, which for an automation run is the run's token.
-  automationRealmIO(realmURL: string): AutomationRealmIO {
+  automationRealmIO(
+    realmURL: string,
+    {
+      runToken,
+      otherRealms = [],
+    }: {
+      // The run's token, which a read of another realm carries, since the
+      // tab holds a session for the automation's realm alone (ADR 026 §1.2).
+      runToken?: string;
+      // The other realms the token lets the run read (`run.grantedRealms`,
+      // `run.readRealms`).
+      otherRealms?: string[];
+    } = {},
+  ): AutomationRealmIO {
     let rootURL = ensureTrailingSlash(realmURL);
     let send = this.proxySend();
+    let reads =
+      otherRealms.length > 0
+        ? this.otherRealmReads(
+            otherRealms.map((realm) =>
+              ensureTrailingSlash(
+                this.network.virtualNetwork.resolveURL(realm, rootURL).href,
+              ),
+            ),
+            runToken,
+          )
+        : undefined;
     return {
+      ...(reads ? { otherRealms: reads } : {}),
       readSource: (url) => this.readSource(url),
       writeFile: (url, content, expected) =>
         this.writeFile(undefined, url, content, expected, { lint: false }),
@@ -5651,11 +5866,129 @@ export default class RunRealmCodeTool extends HostBaseTool<
         this.network.virtualNetwork.resolveURL(reference, base).href,
       readCard: (id) => this.readCard(id, rootURL),
       runOperations: (entries) => this.runOperations(entries, rootURL),
-      // The run searches only its own realm, which `runAutomationScript`
-      // holds it to before a search is sent.
-      searchEntries: (query) => this.searchRealm(rootURL, query),
+      // The run searches its own realm and the other realms it reads, which
+      // `runAutomationScript` holds it to before a search is sent. Each realm
+      // answers through its own `_search`, and the answers merge as the
+      // realm server's federated search merges them.
+      searchEntries: async (query, realms) => {
+        let targets = realms?.length ? realms : [rootURL];
+        let docs = await Promise.all(
+          targets.map(async (realm) => {
+            try {
+              let doc =
+                realm === rootURL || !reads
+                  ? await this.searchRealm(rootURL, query)
+                  : await reads.search(realm, query);
+              return {
+                ...doc,
+                meta: {
+                  ...doc.meta,
+                  realmTotals: { [realm]: doc.meta.page.total },
+                },
+              };
+            } catch (error) {
+              if (targets.length === 1) {
+                throw error;
+              }
+              return undefined;
+            }
+          }),
+        );
+        return mergeEntryDocuments(docs);
+      },
       cardSizeLimitBytes: this.environmentService.cardSizeLimitBytes,
       resolve: (request, signal) => resolveJSON(request, send, signal),
+    };
+  }
+
+  // An automation run's reads of other realms. Each request carries the run's
+  // token explicitly, since the tab holds no session for those realms; a
+  // realm the run reads that is public (the base and catalog realms) answers
+  // a run's read the same way. A card is read as the realm serves it, as
+  // card+json data with its computed fields, so the read loads none of the
+  // realm's modules into the tab (ADR 026 §1.2).
+  private otherRealmReads(
+    realms: string[],
+    runToken: string | undefined,
+  ): OtherRealmReads {
+    let authorized = (init: RequestInit = {}): RequestInit =>
+      runToken
+        ? {
+            ...init,
+            headers: { ...(init.headers ?? {}), Authorization: runToken },
+          }
+        : init;
+    return {
+      realms,
+      readSource: async (url) => {
+        let response = await this.network.authedFetch(
+          url,
+          authorized({
+            headers: { Accept: SupportedMimeType.CardSource },
+            cache: 'no-store',
+          }),
+        );
+        return await sourceRead(response);
+      },
+      listDirectory: async (url) =>
+        directoryListing(
+          await this.network.authedFetch(
+            url,
+            authorized({
+              headers: { Accept: SupportedMimeType.DirectoryListing },
+            }),
+          ),
+        ),
+      readCard: async (id) => {
+        let response = await this.network.authedFetch(
+          id,
+          authorized({
+            headers: { Accept: SupportedMimeType.CardJson },
+            cache: 'no-store',
+          }),
+        );
+        if (response.status === 404) {
+          await response.body?.cancel();
+          return { unread: 'not-found' };
+        }
+        if (!response.ok) {
+          return {
+            unread: 'unreadable',
+            message: `${response.status} ${(await response.text()).slice(0, 500)}`,
+          };
+        }
+        let doc = (await response.json()) as LooseSingleCardDocument;
+        if (!doc?.data || doc.data.type !== 'card') {
+          return { unread: 'not-a-card' };
+        }
+        return { doc: absoluteCardDocument(doc, id) };
+      },
+      search: async (realm, query) => {
+        let response = await this.network.authedFetch(
+          new URL('_search', realm).href,
+          authorized({
+            method: 'QUERY',
+            headers: {
+              Accept: SupportedMimeType.CardJson,
+              'Content-Type': 'application/json',
+              [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only',
+            },
+            body: JSON.stringify(query),
+          }),
+        );
+        if (!response.ok) {
+          throw new Error(
+            `Searching ${realm} failed: ${response.status} ${(await response.text()).slice(0, 500)}`,
+          );
+        }
+        let json = await response.json();
+        if (!isEntryCollectionDocument(json)) {
+          throw new Error(
+            `Searching ${realm} answered with something other than an entry collection`,
+          );
+        }
+        return json;
+      },
     };
   }
 
@@ -5764,25 +6097,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
   private async listDirectory(
     url: string,
   ): Promise<{ status: number; entries: DirectoryEntry[] }> {
-    let response = await this.network.authedFetch(url, {
-      headers: { Accept: SupportedMimeType.DirectoryListing },
-    });
-    if (!response.ok) {
-      return { status: response.status, entries: [] };
-    }
-    let { data } = (await response.json()) as {
-      data: {
-        relationships?: Record<string, { meta?: { kind?: string } }>;
-      };
-    };
-    // Directory names carry a trailing slash in the listing.
-    return {
-      status: 200,
-      entries: Object.entries(data.relationships ?? {}).map(([name, info]) => ({
-        name: name.replace(/\/$/, ''),
-        kind: info.meta?.kind === 'directory' ? 'directory' : 'file',
-      })),
-    };
+    return await directoryListing(
+      await this.network.authedFetch(url, {
+        headers: { Accept: SupportedMimeType.DirectoryListing },
+      }),
+    );
   }
 
   // Whether the user may run a script in the realm: they can read or write
@@ -5864,3 +6183,128 @@ export default class RunRealmCodeTool extends HostBaseTool<
 }
 
 export { RunRealmCodeTool as RunRealmCodeCommand };
+
+// A file as a source read answers it. A body past MAX_READ_BYTES isn't read.
+async function sourceRead(response: Response): ReturnType<ReadSource> {
+  let { status } = response;
+  if (status !== 200) {
+    await response.body?.cancel();
+    return { status, content: '', binary: false };
+  }
+  if (Number(response.headers.get('content-length')) > MAX_READ_BYTES) {
+    await response.body?.cancel();
+    let contentType = response.headers.get('content-type');
+    let binary = !!contentType && isBinaryContentType(contentType);
+    return { status, content: '', binary, tooLarge: !binary };
+  }
+  let bytes = new Uint8Array(await response.arrayBuffer());
+  try {
+    return { status, content: UTF8.decode(bytes), binary: false };
+  } catch {
+    return { status, content: '', binary: true };
+  }
+}
+
+// A directory listing's entries. Directory names carry a trailing slash in
+// the listing.
+async function directoryListing(
+  response: Response,
+): Promise<{ status: number; entries: DirectoryEntry[] }> {
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { status: response.status, entries: [] };
+  }
+  let { data } = (await response.json()) as {
+    data: {
+      relationships?: Record<string, { meta?: { kind?: string } }>;
+    };
+  };
+  return {
+    status: 200,
+    entries: Object.entries(data.relationships ?? {}).map(([name, info]) => ({
+      name: name.replace(/\/$/, ''),
+      kind: info.meta?.kind === 'directory' ? 'directory' : 'file',
+    })),
+  };
+}
+
+// A card document as a realm serves it, with its type's module and each
+// link made absolute against the card's id, as `readCard` answers a card.
+function absoluteCardDocument(
+  doc: LooseSingleCardDocument,
+  id: string,
+): LooseSingleCardDocument {
+  let absolute = (reference: string) => new URL(reference, id).href;
+  let adoptsFrom = doc.data.meta?.adoptsFrom;
+  let relationships: Record<string, unknown> = {};
+  for (let [field, value] of Object.entries(doc.data.relationships ?? {})) {
+    let self = (value as Relationship | null)?.links?.self;
+    relationships[field] =
+      typeof self === 'string'
+        ? {
+            ...(value as Relationship),
+            links: { ...(value as Relationship).links, self: absolute(self) },
+          }
+        : value;
+  }
+  return {
+    ...doc,
+    data: {
+      ...doc.data,
+      id,
+      relationships:
+        relationships as LooseSingleCardDocument['data']['relationships'],
+      meta: {
+        ...doc.data.meta,
+        ...(isResolvedCodeRef(adoptsFrom) &&
+        (adoptsFrom.module.startsWith('./') ||
+          adoptsFrom.module.startsWith('../'))
+          ? {
+              adoptsFrom: {
+                ...adoptsFrom,
+                module: absolute(adoptsFrom.module),
+              },
+            }
+          : {}),
+      } as LooseSingleCardDocument['data']['meta'],
+    },
+  };
+}
+
+// Realms' answers to one search, as one: their entries in realm order, the
+// included resources each once, the summed total, and `incomplete` when a
+// realm failed to answer.
+function mergeEntryDocuments(
+  docs: (EntryCollectionDocument | undefined)[],
+): EntryCollectionDocument {
+  let merged: EntryCollectionDocument = {
+    data: [],
+    meta: { page: { total: 0 } },
+  };
+  let included = new Map<
+    string,
+    NonNullable<EntryCollectionDocument['included']>[number]
+  >();
+  for (let doc of docs) {
+    if (!doc) {
+      merged.meta.incomplete = true;
+      continue;
+    }
+    merged.data.push(...doc.data);
+    merged.meta.page.total += doc.meta.page.total;
+    merged.meta.realmTotals = {
+      ...merged.meta.realmTotals,
+      ...doc.meta.realmTotals,
+    };
+    if (doc.meta.incomplete) {
+      merged.meta.incomplete = true;
+    }
+    for (let resource of doc.included ?? []) {
+      included.set(resourceIdentity(resource.type, resource.id), resource);
+    }
+  }
+  if (included.size > 0) {
+    merged.included = [...included.values()];
+  }
+  return merged;
+}

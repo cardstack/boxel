@@ -23,6 +23,13 @@
 // 2. The run's identity: the person the run acts as (the payer, or whoever
 //    clicked).
 //    - They are still a direct writer of the realm (`not-a-direct-writer`).
+//    - Every other realm the card names for its runs to read is still served
+//      (`read-realm-deleted`) and not archived (`read-realm-archived`), and
+//      they are a direct writer of each (`realm-not-administered`, ADR 026
+//      §1.6). For a run its triggers started, a deleted or archived realm
+//      pauses the automation with the same reason, and a realm the payer
+//      doesn't administer pauses it with `realm-access-lost` when the run
+//      acts as the payer. The pause names the realms.
 //    - Their sessions weren't revoked since the run was given their
 //      authority (`session-revoked`): since they switched the automation on
 //      or last resumed it, for a run of its triggers and for a run that
@@ -83,12 +90,17 @@ import {
   runActsAsDirectWriter,
   type AutomationRun,
 } from './automation-runs.ts';
-import type { AutomationCaps } from './automation-declaration.ts';
+import type {
+  AutomationCaps,
+  AutomationDeclaration,
+} from './automation-declaration.ts';
+import { unreadableRealms } from './automation-read-realms.ts';
 import { KEY_APPROVAL_REFUSAL_REASONS } from './automation-key-approval.ts';
 import {
   checkAutomationPayer,
   getAutomation,
   pauseForPayerLostAccess,
+  pauseForUnreadableRealm,
   setAutomationWaitingForCredits,
   waitForKeyApproval,
   SPENDING_REFUSAL_REASONS,
@@ -191,9 +203,12 @@ export async function admitRunIdentity(
   run: AutomationRun,
   {
     kind,
+    declaration,
     waited = false,
   }: {
     kind: AdmittedRunKind;
+    // The card as the attempt read it: the other realms its runs read.
+    declaration?: Pick<AutomationDeclaration, 'realms'>;
     // The run has waited on a batch, so this is a later pass of it (ADR 030
     // §1.5): a pause, or a wait for a key approval, holds it.
     waited?: boolean;
@@ -310,6 +325,49 @@ export async function admitRunIdentity(
             }),
         }
       : refusal;
+  }
+  if (declaration && declaration.realms.length > 0) {
+    let unreadable = await unreadableRealms(dbAdapter, declaration, actsAs, {
+      matrixServerName,
+      virtualNetwork,
+    });
+    // A deleted or archived realm stops the automation whoever its trigger's
+    // run acts as; a realm the run's identity doesn't administer stops it only
+    // when that identity is its payer. A run started by hand never pauses it.
+    let byTrigger = kind !== 'manual';
+    let found = (
+      [
+        ['read-realm-deleted', unreadable.deleted, byTrigger],
+        ['read-realm-archived', unreadable.archived, byTrigger],
+        ['realm-not-administered', unreadable.notAdministered, isPayer],
+      ] as const
+    ).find(([, problems]) => problems.length > 0);
+    if (found) {
+      let [code, problems, pauses] = found;
+      let refusal = refuse(
+        code,
+        problems.map(({ message }) => message).join('; '),
+      );
+      return pauses && automation
+        ? {
+            ...refusal,
+            pause: () =>
+              pauseForUnreadableRealm(
+                dbAdapter,
+                run.automationId,
+                {
+                  reason:
+                    code === 'realm-not-administered'
+                      ? 'realm-access-lost'
+                      : code,
+                  payer: actsAs,
+                  problems,
+                },
+                { reportRunChange, reportAutomationChange },
+              ),
+          }
+        : refusal;
+    }
   }
 
   // The moment the run was given its identity's authority: the payer's

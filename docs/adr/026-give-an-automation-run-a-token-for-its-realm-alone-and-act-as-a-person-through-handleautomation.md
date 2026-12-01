@@ -25,6 +25,14 @@ scope:
   - packages/host/app/utils/auth-service-worker-registration.ts
   - packages/host/app/routes/command-runner.ts
   - packages/host/app/services/realm.ts
+  - packages/host/app/tools/run-automation.ts
+  - packages/host/app/tools/run-realm-code.ts
+  - packages/runtime-common/automation-admission.ts
+  - packages/runtime-common/automation-read-realms.ts
+  - packages/runtime-common/automation-reader-list.ts
+  - packages/realm-server/handlers/handle-archive-realm.ts
+  - packages/realm-server/handlers/handle-delete-realm.ts
+  - packages/realm-server/handlers/realm-destruction-utils.ts
 ---
 
 # 026. Give an automation run a token for its realm alone, and act as a person through `Realm.handleAutomation`
@@ -32,10 +40,12 @@ scope:
 An automation's script runs with nobody watching, in a prerender tab that the
 server doesn't trust. So the realm server, not the tab, decides what
 each of a run's calls may do. A run gets a token of its own that reaches only
-its automation's realm. Every call with that token goes through
+its automation's realm, and the other realms its automation's card names,
+each for the access the card names. Every call with that token goes through
 `Realm.handleAutomation`, which checks it against the run and the
 automation's declaration. Each call also takes the full permission check as
-the person the run acts as, never as the realm's own user. This ADR builds on
+the person the run acts as, never as the realm's own user. A realm the card
+names is reached only while the payer administers it. This ADR builds on
 ADR 006 and ADR 024 §1.3.
 
 ## 1. Decision
@@ -51,7 +61,8 @@ the direct writer who switched the automation on.
 
 Each run MUST get a token minted for that run, for the run's identity, that
 names the run. The token MUST admit read and write in the automation's realm,
-and read in the base and catalog realms, and nothing else. Every call the
+read in the base and catalog realms, and the access §1.6 allows in the realms
+the automation's card names, and nothing else. Every call the
 script makes MUST carry that token. The host MUST keep the token outside
 QuickJS and add it to the run's requests. It MUST NOT write the token
 anywhere the tab keeps state, such as `localStorage` or a cookie.
@@ -119,6 +130,61 @@ and a call that finds it is not MUST end the run. That MUST be confirmed
 again just before the run's writes commit. A run MUST NOT act as the realm's own
 user, as a service identity, or through `assume-user`. A policy grant MUST
 NOT make a user a payer or a run's identity.
+
+### 1.6. Other realms a run reaches
+
+An automation's card MAY name other realms for its runs to reach, each with
+an access of `read` or `write`. A named realm MUST be served by the realm
+server that serves the automation's realm, and switching on and resuming MUST
+refuse one it doesn't serve or that is archived. The realm registry, not a
+permission row, MUST decide whether the server serves a realm. A named realm MUST NOT be the automation's own
+realm, the base realm or the catalog realm, and the card MUST NOT name a
+realm twice. The server MUST read the named realms from the indexed card, as
+data, like the rest of the declaration (§1.4).
+
+The payer MUST be a direct writer of every realm the card names, whatever the
+access. Switching the automation on and resuming it MUST refuse a card naming
+a realm the payer doesn't directly write, and the refusal MUST name the
+realm. A run's admission MUST check it again for the run's identity, and a
+refusal of the payer MUST pause the automation. `Realm.handleAutomation` on
+a named realm MUST refuse a call unless the run's identity is a direct
+writer of that realm.
+
+The caps snapshot MUST record the realms the payer agreed to and the access
+of each (ADR 028 §1.3). A card edit that names a realm the snapshot lacks, or
+asks for `write` where the snapshot holds `read`, MUST pause the automation
+until a resume. A card edit that drops a realm or lowers its access MUST NOT
+pause it, and the snapshot MUST drop that realm or access too. A token for a
+run that acts as the payer MUST admit only what both the card and the
+snapshot name, so an edit the server hasn't yet paused the automation for
+reaches nothing the payer didn't agree to.
+
+A run MUST read a named realm only as data: file text, card documents as the
+realm serves them, directory listings and search results. A run MUST NOT
+load a module from a named realm (§1.2). The tab MUST hold no session for a
+named realm: each request to one carries the run token.
+
+A named realm with `write` access MUST take a run's writes the way the
+automation's realm does: staged in the run's overlay, held to the same
+refusals (§1.4) and to no deletes, and counted against the one `writes` cap.
+Each realm's staged writes MUST commit as one batch in that realm, after
+direct write is confirmed there. The named realms MUST commit in the order
+the card names them, and the automation's realm last. A batch that fails
+MUST stop every later realm's commit, and the run's log MUST say which
+realms committed.
+
+Archiving a named realm MUST pause every automation whose snapshot names it.
+Deleting a named realm MUST take it out of every snapshot in the transaction
+that deletes it, so a realm later made at the same URL is one no payer agreed
+to, and MUST then pause those automations. A run's admission that finds a
+named realm archived or gone MUST refuse the run and pause the automation for
+that reason, not as a payer who lost access. A pause for a named realm MUST
+record and name that realm.
+
+A realm's direct writers MUST be able to see every switched-on automation in
+another realm whose runs reach their realm, with its state, the card's title
+as the payer last agreed to it and, under ADR 011, its payer. The listing
+MUST NOT offer to open a card the viewer can't read.
 
 ## 2. Rationale
 
@@ -192,6 +258,40 @@ ADR 021 §1.6 sets the same limit for OAuth tokens, which also act as a
 person. A card that loads a module from another realm would be refused on
 every run, so it is refused once, when it is switched on.
 
+A realm server knows who administers only the realms it serves, and a run's
+token is checked by the realm server that minted it, so a named realm is one
+the automation's realm server serves.
+
+A realm the card names is reached by an unattended run, in the payer's
+name, for as long as the automation stays on. Direct write is administration
+(ADR 024 §1.3), and administering a realm is the standing to decide what
+reaches it while nobody watches, the same standing §1.5 asks of the payer in
+the automation's own realm. A payer who only reads a realm could otherwise
+set a schedule that copies its data into a realm its administrators never
+chose, for readers they never chose. So the payer administers every named
+realm, and switching on is that administrator's consent. Asking again at each
+admission and each call stops a run in the payer's name as soon as the payer
+loses that standing, as §1.5 does for the automation's own realm.
+
+A named realm's modules are written by that realm's administrators, who need
+no permission in the automation's realm, so loading them would give their
+code the payer's authority in the run (§1.2). Data needs no module: the realm
+serves its card documents with their computed fields, and its index answers
+searches. So a run reads a named realm as data and loads nothing from it.
+
+Realms commit separately, each under its own write lock and index pass, so no
+one transaction covers a run's writes to two realms. A run's state is
+its realms' files and its paths come from stable keys (ADR 027), so a run
+that commits some realms and not others is followed by one that finds those
+writes in place and finishes the rest. Committing the named realms before
+the automation's own keeps the automation's own records, such as a cursor
+file, from moving past writes that didn't land. The log says which realms
+committed, so a person can tell a partial run from a whole one.
+
+Administrators of a named realm are its gatekeepers, but the automation's
+card lives in another realm they may not be able to read. So their own realm
+lists the automations that reach it.
+
 ## 3. Considered options
 
 - **A run token for one realm, checked in `Realm.handleAutomation`, acting
@@ -225,6 +325,22 @@ every run, so it is refused once, when it is switched on.
   permission model, with the same problem.
 - **`assume-user`.** The authority would come from the realm user, not from
   the person.
+- **Named realms a payer only reads, approved by one of the realm's
+  administrators.** A second approval flow, with notices and a waiting state,
+  for consent that a payer who administers the realm gives by switching on.
+  A payer who only reads the realm would still hold no standing to decide
+  what reaches it unattended.
+- **The named realm's `RealmPolicy` admitting the automation.** A policy
+  grant governs callers the realm's own permissions decline, and a run acts
+  as a person whose permissions it takes (§1.5), so the realm would judge one
+  call by two permission models.
+- **The payer's ordinary session for the other realms.** It reaches every
+  realm the payer can, with nothing tying a call to the run or its
+  declaration.
+- **Loading a named realm's card modules into the tab.** That realm's
+  administrators would run code with the payer's authority in the run.
+- **One commit across every realm.** No transaction spans realms, which can
+  live on different realm servers.
 
 ## 4. Remediation
 

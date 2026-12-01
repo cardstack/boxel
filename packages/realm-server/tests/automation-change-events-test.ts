@@ -149,6 +149,7 @@ module(basename(import.meta.filename), function (hooks) {
         },
       ],
       operations: [],
+      realms: [],
       caps: {
         callApiCalls: 10,
         responseBytes: 100_000,

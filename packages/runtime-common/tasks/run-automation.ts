@@ -77,6 +77,8 @@ export type MintRunToken = (args: {
   // The URL the automation's realm is served at.
   realmURL: string;
   readRealms: string[];
+  // The other realms the automation's card names for its runs to read.
+  grantedRealms?: string[];
   writesCap: number;
   timeLimitSeconds: number;
 }) => string;
@@ -445,7 +447,11 @@ async function attemptRun(
     return now?.state === 'paused' || now?.state === 'waiting-for-key-approval';
   };
 
-  let identity = await admitRunIdentity(admission, run, { kind, waited });
+  let identity = await admitRunIdentity(admission, run, {
+    kind,
+    waited,
+    declaration: declaration.declaration,
+  });
   if (!identity.ok && identity.hold) {
     return await hold(identity.reason, identity.message);
   }
@@ -506,10 +512,24 @@ async function attemptRun(
       'This worker has no way to mint a run token, so it runs no automation',
     );
   }
+  // The realms the token lets the run read besides its own: the card's, held
+  // to the ones the payer agreed to for a run that acts as the payer, so a
+  // card edit the index hook hasn't paused the automation for yet reaches no
+  // realm the payer didn't agree to. A run someone started by hand acts as
+  // them, and admission checked that they administer each realm the card
+  // names.
+  let agreedRealms =
+    kind !== 'manual' && identity.ok && identity.automation
+      ? new Set(identity.automation.capsSnapshot.readRealms)
+      : undefined;
+  let grantedRealms = declaration.declaration.realms
+    .map(({ realm }) => realm as string)
+    .filter((realm) => !agreedRealms || agreedRealms.has(realm));
   let token = ctx.mintRunToken({
     run,
     realmURL,
     readRealms: RUN_READ_REALMS,
+    grantedRealms,
     writesCap: caps.writes,
     timeLimitSeconds,
   });
@@ -595,11 +615,16 @@ async function attemptRun(
   await logRunPlatformLine(dbAdapter, runId, {
     kind: 'admission',
     level: 'info',
-    message: `Admitted the run, with ${operationsAdmitted.operations} declared ${operationsAdmitted.operations === 1 ? 'operation' : 'operations'} checked`,
+    message: `Admitted the run, with ${operationsAdmitted.operations} declared ${operationsAdmitted.operations === 1 ? 'operation' : 'operations'} checked${
+      grantedRealms.length > 0
+        ? `, reading ${grantedRealms.join(', ')} besides its own realm`
+        : ''
+    }`,
     data: {
       admitted: true,
       actsAs: run.actsAs,
       operations: operationsAdmitted.operations,
+      ...(grantedRealms.length > 0 ? { readRealms: grantedRealms } : {}),
     },
   });
   let codeHash = await scriptHash(code);
