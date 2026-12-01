@@ -44,7 +44,6 @@ export type RealmRunnerCallMethod =
   | 'web.search'
   | 'web.read'
   | 'resolve'
-  | 'resolve.batch'
   | 'transform'
   | 'activity'
   | 'plan'
@@ -69,11 +68,10 @@ export interface AutomationRunContext {
   // The URL of the automation card.
   url: string;
   // The trigger that started the run. A run started by hand (Preview, Run
-  // now) has kind `manual`; a follow-up to a batch of AI requests has kind
-  // `batch`.
+  // now) has kind `manual`.
   trigger: {
     label?: string;
-    kind: 'cron' | 'once' | 'webhook' | 'manual' | 'batch';
+    kind: 'cron' | 'once' | 'webhook' | 'manual';
   };
   // When the trigger was due; for a run started by hand, when it was asked
   // for.
@@ -86,32 +84,7 @@ export interface AutomationRunContext {
   webhookPayload?: unknown;
   // True for a Preview: the run's writes are shown and then discarded.
   dryRun: boolean;
-  // For a batch's follow-up (trigger kind `batch`): the batch of
-  // `realm.resolve` requests the run before it sent with
-  // `realm.resolve.batch`, and each request's answer in the place the
-  // request had in its list.
-  batch?: AutomationBatch;
 }
-
-export interface AutomationBatch {
-  // OpenRouter's id for the batch; null for a Preview's, which sends its
-  // requests at once at the normal price and submits no batch.
-  id: string | null;
-  // When the follow-up was due at the latest (ISO 8601).
-  deadline: string;
-  // The run milestone the batch started.
-  milestone: string;
-  // True when the batch missed its deadline and its requests were sent
-  // again at the normal price after it.
-  late: boolean;
-  results: AutomationBatchResult[];
-}
-
-// One request's answer: what `realm.resolve` answers, or why the request
-// failed.
-export type AutomationBatchResult =
-  | { output: Record<string, unknown>; model: string }
-  | { error: string };
 
 export type RealmRunnerCallHandler = (
   method: RealmRunnerCallMethod,
@@ -147,6 +120,10 @@ export type RealmRunnerRequest =
       surface?: RealmRunnerSurface;
       // Given only on the automation surface.
       automation?: AutomationRunContext;
+      // Milliseconds added to the script's clock: a later pass of a run
+      // reads the time its first pass started, plus the time it has spent
+      // itself (see `run-journal.ts`). None when absent.
+      clockOffsetMs?: number;
       // Absolute URL of QuickJS's WASM file. The host resolves it because the
       // worker cannot: started from a `blob:` URL, it has no base to resolve
       // a root-relative asset path against.
@@ -176,6 +153,9 @@ export type RealmRunnerResponse =
   | { type: 'notify'; method: RealmRunnerCallMethod; args: unknown[] }
   // How many one-way calls the run has dropped past its limit so far.
   | { type: 'dropped'; count: number }
+  // The script ran until it could go no further without an answer: the ids
+  // of the calls it is waiting on, after QuickJS ran every job it could.
+  | { type: 'idle'; waiting: number[] }
   | { type: 'success'; result: RealmRunnerResult }
   | {
       type: 'error';
