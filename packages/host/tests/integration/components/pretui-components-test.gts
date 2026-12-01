@@ -7,10 +7,12 @@ import GlimmerComponent from '@glimmer/component';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import { Button } from '@cardstack/pretui/components/button';
 import { Collapsible } from '@cardstack/pretui/components/collapsible';
+import { CommandPalette } from '@cardstack/pretui/components/command-palette';
 import { EmailInput } from '@cardstack/pretui/components/email-input';
 import { Field } from '@cardstack/pretui/components/field';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input as PretuiInput } from '@cardstack/pretui/components/input';
+import { LayoutControl } from '@cardstack/pretui/components/layout-control';
 import { NativeSelect } from '@cardstack/pretui/components/native-select';
 import { Select } from '@cardstack/pretui/components/select';
 import { Switch } from '@cardstack/pretui/components/switch';
@@ -411,6 +413,59 @@ module('Integration | pretui components', function (hooks) {
       opacity('[data-test-both]'),
       '0.45',
       'disabled wins over read-only',
+    );
+  });
+
+  test('the field-look CommandPalette trigger is as tall as the Button beside it in a sized LayoutControl row, and keeps its default height outside one', async function (assert) {
+    let items: never[] = [];
+    let noop = () => {};
+    let one = [{ name: 'only', minWidth: 4 }];
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <LayoutControl @label='Shop' @controlHeight='2.5rem' as |lc|>
+            <lc.Slot @id='search' @forms={{one}} @pinned={{true}}>
+              <span data-test-in-row>
+                <CommandPalette
+                  @items={{items}}
+                  @onOpen={{noop}}
+                  @onClose={{noop}}
+                  @triggerLabel='Search signs…'
+                />
+              </span>
+            </lc.Slot>
+            <lc.Slot @id='account' @forms={{one}} @pinned={{true}}>
+              <Button data-test-row-button>My account</Button>
+            </lc.Slot>
+          </LayoutControl>
+          <span data-test-out-of-row>
+            <CommandPalette
+              @items={{items}}
+              @onOpen={{noop}}
+              @onClose={{noop}}
+              @triggerLabel='Search signs…'
+            />
+          </span>
+        </template>
+      },
+    );
+    let minHeight = (selector: string) =>
+      parseFloat(getComputedStyle(document.querySelector(selector)!).minHeight);
+    let rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    let inRow = minHeight(
+      '[data-test-in-row] [data-test-pretui-palette-trigger]',
+    );
+
+    assert.strictEqual(inRow, 2.5 * rem, "the trigger takes the row's height");
+    assert.strictEqual(
+      inRow,
+      minHeight('[data-test-row-button]'),
+      'as tall as the Button in that row',
+    );
+    assert.strictEqual(
+      minHeight('[data-test-out-of-row] [data-test-pretui-palette-trigger]'),
+      1.75 * rem,
+      'a trigger outside a sized row keeps its default height',
     );
   });
 });
