@@ -1962,7 +1962,7 @@ module('Acceptance | automation view', function (hooks) {
       );
       assert.ok(
         runText('operation').includes(
-          'Boxel didn’t start the run because nobody approved an outside service the automation calls.',
+          'Boxel didn’t start the run because nobody approved an outside service the automation calls. The person the run acts as approves the service in the Key approvals section.',
         ),
       );
       assert.ok(
@@ -4277,7 +4277,7 @@ module('Acceptance | automation view', function (hooks) {
         assert
           .dom('[data-test-automation-switch-on-payer-approves]')
           .includesText(
-            'Turning on the automation opens Boxel’s secure window, where you approve the calls the automation makes with your keys.',
+            'Turning on the automation opens a popup, where you approve the calls the automation makes with your keys.',
           );
         await click('[data-test-automation-switch-on-confirm]');
         await waitFor('[data-test-automation-switch-on-waiting]', {
@@ -4296,7 +4296,7 @@ module('Acceptance | automation view', function (hooks) {
         );
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Approve the calls in the secure window');
+          .includesText('Approve the calls in the popup');
         assert.deepEqual(keyStates(), ['Approved', 'Waiting for you']);
 
         estimateAnswer = estimate({
@@ -4344,16 +4344,77 @@ module('Acceptance | automation view', function (hooks) {
         await settled();
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Open the secure window')
-          .includesText(
-            'The browser kept Boxel from opening the secure window.',
-          );
+          .includesText('The browser blocked the popup')
+          .includesText('The browser kept Boxel from opening the popup.')
+          .doesNotIncludeText('secure window');
+        assert
+          .dom('[data-test-automation-switch-on-reopen-window]')
+          .hasText('Approve');
         stub.state.blocked = false;
         await click('[data-test-automation-switch-on-reopen-window]');
         await waitUntil(() => stub.calls.length === 2, { timeout: 10000 });
         assert
           .dom('[data-test-automation-switch-on-approve-keys]')
-          .includesText('Boxel opened the secure window');
+          .includesText('Boxel opened a popup');
+      });
+
+      test('a popup that fails to open: Approve tries the approve popup again, and a failed Share a key leaves the approve callout as it was', async function (assert) {
+        stubWindowOpen(windowMock);
+        estimateAnswer = estimate({
+          keyApprovals: keyApprovals([PAYER_MISSING]),
+        });
+        postAnswer = {
+          status: 201,
+          body: {
+            data: { type: 'automation' },
+            meta: { keyApprovals: keyApprovals([PAYER_MISSING, NOBODY_YET]) },
+          },
+        };
+        await openScreen(OFF);
+        await click('[data-test-automation-switch-on-confirm]');
+        await waitFor('[data-test-automation-switch-on-approve-keys]', {
+          timeout: 10000,
+        });
+        await settled();
+        // Rereading the switch-on route keeps the key nobody has shared yet.
+        estimateAnswer = estimate({
+          keyApprovals: keyApprovals([PAYER_MISSING, NOBODY_YET]),
+        });
+        assert
+          .dom('[data-test-automation-switch-on-approve-keys]')
+          .includesText('Boxel opened a popup');
+
+        let secureWindow = getService('secure-window');
+        secureWindow.open = () => {
+          throw new Error('the popup failed');
+        };
+        await click('[data-test-automation-switch-on-reopen-window]');
+        await waitFor('[data-test-automation-switch-on-window-failure]', {
+          timeout: 10000,
+        });
+        assert
+          .dom('[data-test-automation-switch-on-window-failure]')
+          .includesText('Boxel couldn’t open the popup')
+          .includesText('the popup failed');
+        assert
+          .dom('[data-test-automation-switch-on-approve-keys]')
+          .includesText(
+            'Press Approve to try opening the popup again, and then approve the calls the automation makes with your keys, in one step.',
+          );
+
+        await click(
+          '[data-test-automation-switch-on-no-share] [data-test-automation-switch-on-share-key]',
+        );
+        await waitFor('[data-test-automation-switch-on-window-failure]', {
+          timeout: 10000,
+        });
+        assert
+          .dom('[data-test-automation-switch-on-approve-keys]')
+          .doesNotIncludeText(
+            'Press Approve to try opening the popup again',
+            'the share popup failed, not the approve popup',
+          )
+          .includesText('Boxel opened a popup');
       });
 
       test('a suspended share waits on the share’s owner, and never opens the secure window for the payer', async function (assert) {
@@ -4686,6 +4747,9 @@ module('Acceptance | automation view', function (hooks) {
       await waitFor('[data-test-automation-key-approval-fix="approve"]', {
         timeout: 10000,
       });
+      assert
+        .dom('[data-test-automation-key-approval-fix="approve"]')
+        .hasText('Approve your keys');
       assert.true(
         slotText('userKey')?.includes(
           'You need to approve the automation’s use of the key.',
@@ -4696,6 +4760,74 @@ module('Acceptance | automation view', function (hooks) {
       await waitUntil(() => opened.length > 0, { timeout: 10000 });
       assert.true(opened[0].includes('/approve'), opened[0]);
       assert.deepEqual(openedFor(opened[0]), { automation: AUTOMATION });
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .doesNotExist();
+
+      let secureWindow = getService('secure-window');
+      secureWindow.open = () => 'blocked';
+      await click('[data-test-automation-key-approval-fix="approve"]');
+      await waitFor('[data-test-automation-key-approvals-window-blocked]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .includesText('The browser blocked the popup')
+        .includesText(
+          'The browser kept Boxel from opening the popup. Press Approve your keys to open the popup.',
+        );
+
+      secureWindow.open = () => {
+        throw new Error('the popup failed');
+      };
+      await click('[data-test-automation-key-approval-fix="approve"]');
+      await waitFor('[data-test-automation-key-approvals-window-failure]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approvals-window-failure]')
+        .includesText('Boxel couldn’t open the popup')
+        .includesText('the popup failed');
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .doesNotExist('a failed opening replaces the blocked state');
+    });
+
+    test('a row fix the browser blocks: the blocked callout names the row’s button', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: withApprovals([
+          operationWith('unshared', [
+            {
+              slot: 'apiKey',
+              kind: 'apiKey',
+              state: 'no-share',
+              viewerIsKeyOwner: false,
+              keyOwner: null,
+              fix: 'share-key',
+            },
+          ]),
+        ]),
+      };
+      let secureWindow = getService('secure-window');
+      secureWindow.open = () => 'blocked';
+      await openIsolated();
+      await waitFor('[data-test-automation-key-approval-fix="share-key"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approval-fix="approve"]')
+        .doesNotExist('nothing waits on the viewer’s approval');
+      await click('[data-test-automation-key-approval-fix="share-key"]');
+      await waitFor('[data-test-automation-key-approvals-window-blocked]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-key-approvals-window-blocked]')
+        .includesText(
+          'The browser kept Boxel from opening the popup. Press Share a key to open the popup.',
+        )
+        .doesNotIncludeText('Approve your keys');
     });
 
     test('waiting on someone else: the row names who acts, only under ADR 011, and offers no link', async function (assert) {
