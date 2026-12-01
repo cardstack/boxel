@@ -8,16 +8,23 @@ export const OAUTH_REFUSALS = {
   serverToken:
     'getServerToken() needs a profile signed in with Matrix: a profile signed in with OAuth has no realm-server session to give out. ' +
     'Call the realm server through authedServerFetch() instead, on a profile that may spend AI credits for the routes that spend them.',
-  aiCredits:
-    "This profile can't spend AI credits. Sign in again with `boxel profile add --allow-ai-credits`.",
 } as const;
+
+// What the CLI says when a profile signed in with OAuth may not spend AI
+// credits. `signInAgain` is the command that signs it in again with that
+// allowed, on its own realm server (`ProfileManager.signInAgainCommand`).
+export function aiCreditsRefusal(
+  signInAgain = 'boxel profile add --allow-ai-credits',
+): string {
+  return `This profile can't spend AI credits. Sign in again with \`${signInAgain}\`.`;
+}
 
 // Thrown, before any request or in place of the realm server's refusal, when a
 // profile signed in with OAuth calls a route that spends AI credits without
 // `boxel:spend-credit`.
 export class AiCreditsNotAllowedError extends Error {
-  constructor() {
-    super(OAUTH_REFUSALS.aiCredits);
+  constructor(signInAgain?: string) {
+    super(aiCreditsRefusal(signInAgain));
     this.name = 'AiCreditsNotAllowedError';
   }
 }
@@ -49,6 +56,7 @@ export const OAUTH_UNAVAILABLE_COMMANDS = [
 export function describeInsufficientScope(
   response: Response,
   action: string,
+  signInAgain = 'boxel profile add',
 ): string | undefined {
   if (response.status !== 403) {
     return undefined;
@@ -63,6 +71,6 @@ export function describeInsufficientScope(
   }
   return (
     `${action} needs a connection that allows ${needed.split(/\s+/).join(' or ')}, ` +
-    "and this profile's OAuth connection doesn't. Run `boxel profile add` again to get one that does."
+    `and this profile's OAuth connection doesn't. Run \`${signInAgain}\` again to get one that does.`
   );
 }

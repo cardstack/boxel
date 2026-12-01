@@ -53,9 +53,9 @@ With `-u`, the Matrix ID's own domain decides — `boxel.ai`, `stack.cards`, and
 
 ## OAuth or Matrix
 
-`boxel profile add` signs in with OAuth wherever the realm server offers it, and with Matrix where it doesn't (production, until its OAuth provider is on; the output then says "doesn't offer OAuth sign-in yet, so this signs in with Matrix").
+`boxel profile add` signs in with OAuth wherever the realm server offers it, and with Matrix where it doesn't (the output then says "doesn't offer OAuth sign-in yet, so this signs in with Matrix"). Name the environment the user means (`--staging`, `--local`, or `--realm-server-url` with `--matrix-url`): without one it signs in on production.
 
-- **OAuth**: the profile keeps a token limited to the Boxel API. It ends 30 days after the user allowed it, shows on the Connected apps page, and can be ended there. `boxel profile list` says when it ends; after that, every command fails until the user signs in again with `boxel profile add`.
+- **OAuth**: the profile keeps a token limited to the Boxel API. It ends 30 days after the user allowed it, shows on the Connected apps page, and can be ended there. `boxel profile list` says when it ends; after that, every command fails until the user signs in again with the command it names, which keeps the profile's environment.
 - **Matrix**: the profile keeps the user's Matrix token, which never expires and can't be ended from Connected apps. `-u` with a password and `--host-url` always sign in with Matrix, and say so.
 
 What a profile signed in with OAuth can't do, and what to tell the user instead:

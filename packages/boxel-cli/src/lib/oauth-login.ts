@@ -92,12 +92,24 @@ export function makePkce(): Pkce {
 // The realm server doesn't offer the Boxel API to OAuth clients: its provider
 // is off, or it predates the Boxel API.
 export class OAuthNotOfferedError extends Error {
-  constructor(realmServerUrl: string, why: string) {
+  // Whether the realm server said plainly that it serves no Boxel API: its
+  // resource metadata answered 404. Only then may `boxel profile add` sign in
+  // with Matrix instead. A server that is down, busy or half-deployed
+  // answers otherwise, and a sign-in then fails rather than save a Matrix
+  // token because of it.
+  readonly notServed: boolean;
+
+  constructor(
+    realmServerUrl: string,
+    why: string,
+    { notServed = false }: { notServed?: boolean } = {},
+  ) {
     super(
       `${realmServerUrl} doesn't offer OAuth sign-in for boxel-cli yet (${why}). ` +
         'Run `boxel profile add` without --oauth to sign in with Matrix there.',
     );
     this.name = 'OAuthNotOfferedError';
+    this.notServed = notServed;
   }
 }
 
@@ -158,6 +170,7 @@ export async function discoverBoxelApi(
     throw new OAuthNotOfferedError(
       realmServerUrl,
       `its resource metadata answered ${metadata.status}`,
+      { notServed: metadata.status === 404 },
     );
   }
   if (metadata.body.resource !== resource) {

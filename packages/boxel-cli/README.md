@@ -79,7 +79,7 @@ boxel --version
 
 `boxel profile add` signs in with OAuth wherever the realm server offers it. Your browser opens on the realm server's secure origin (`secure.stack.cards` for staging), where you sign in with a password or Google and allow Boxel CLI; the terminal prints a confirmation code the page should show too. The profile keeps a token limited to the Boxel API, which ends within 30 days and shows on the Connected apps page, where you can end it. With `--no-browser`, over SSH, or when no browser opens, it signs in with a code you type on a page on any device instead. Add `--allow-ai-credits` to let it spend your AI credits, as the software factory needs.
 
-Where the realm server doesn't offer OAuth sign-in (production, until its provider is on), `boxel profile add` signs in with Matrix: the browser opens the secure origin's sign-in page, which hands the CLI a single-use token, and `--no-browser` asks for a username and password in the terminal. The profile then keeps your Matrix token, which never expires and can't be ended from Connected apps, and the CLI says so. These always sign in with Matrix:
+Where the realm server doesn't offer OAuth sign-in, `boxel profile add` signs in with Matrix: the browser opens the secure origin's sign-in page, which hands the CLI a single-use token, and `--no-browser` asks for a username and password in the terminal. The profile then keeps your Matrix token, which never expires and can't be ended from Connected apps, and the CLI says so. These always sign in with Matrix:
 
 - `-u` with `BOXEL_PASSWORD` (or `-p`) signs in without asking anything, for CI.
 - `--host-url` opens the host app's own `/cli-auth` page at that origin.

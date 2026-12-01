@@ -59,7 +59,8 @@ function loadProfile(idOrHint) {
   }
   if (!p.matrixAccessToken) {
     throw new Error(
-      `profile ${p.matrixUserId} has no stored Matrix token; run \`boxel profile add\``,
+      `profile ${p.matrixUserId} has no stored Matrix token (a profile signed in with OAuth holds none); ` +
+        `sign it in with Matrix: \`BOXEL_PASSWORD=... boxel profile add -u ${p.matrixUserId}\``,
     );
   }
   return p;

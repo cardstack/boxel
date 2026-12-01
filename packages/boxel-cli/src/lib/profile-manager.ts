@@ -30,6 +30,7 @@ import {
   refreshTokens,
   SPEND_CREDIT_SCOPE,
 } from './oauth-login.ts';
+import { presetForRealmServer } from './environments.ts';
 import { AiCreditsNotAllowedError } from './oauth-refusals.ts';
 import { promptPassword as defaultPromptPassword } from './prompt.ts';
 import type { RealmAuthenticator } from './realm-authenticator.ts';
@@ -175,14 +176,25 @@ export interface OAuthSessionRecord {
 
 export type SignInKind = 'matrix' | 'oauth';
 
-// The command that signs an OAuth profile in again as it is: one whose
-// connection may spend AI credits asks for that again.
+// The command that signs a profile in again with OAuth, on the realm server
+// it is for: a bare `boxel profile add` would sign in on production. A
+// connection that may spend AI credits asks for that again, as does
+// `allowAiCredits`.
 export function signInAgainCommand(
-  oauth: Pick<OAuthSessionRecord, 'scope'> | undefined,
+  profile: Pick<Profile, 'realmServerUrl' | 'matrixUrl' | 'oauth'>,
+  { allowAiCredits = false }: { allowAiCredits?: boolean } = {},
 ): string {
-  return grantsSpendCredit(oauth?.scope) === true
-    ? 'boxel profile add --allow-ai-credits'
-    : 'boxel profile add';
+  let preset = presetForRealmServer(profile.realmServerUrl);
+  let parts = [
+    'boxel profile add',
+    preset
+      ? `--${preset}`
+      : `--realm-server-url ${profile.realmServerUrl} --matrix-url ${profile.matrixUrl}`,
+  ];
+  if (allowAiCredits || grantsSpendCredit(profile.oauth?.scope) === true) {
+    parts.push('--allow-ai-credits');
+  }
+  return parts.join(' ');
 }
 
 export function signInKind(profile: Profile): SignInKind {
@@ -930,6 +942,15 @@ export class ProfileManager implements RealmAuthenticator {
     }
   }
 
+  // The command that signs the active profile in again with OAuth, on its own
+  // realm server (`signInAgainCommand`).
+  signInAgainCommand(options: { allowAiCredits?: boolean } = {}): string {
+    let active = this.getActiveProfile();
+    return active
+      ? signInAgainCommand(active.profile, options)
+      : 'boxel profile add';
+  }
+
   // A live access token for the active profile's OAuth connection. It is
   // renewed first when it is about to run out, or when it is `rejected`, the
   // token a request was just refused with.
@@ -969,9 +990,11 @@ export class ProfileManager implements RealmAuthenticator {
       let profile = read.kind === 'ok' ? read.config.profiles[profileId] : null;
       let current = profile?.oauth;
       if (!profile || !current) {
+        // A profile removed meanwhile is still known from this process's copy.
+        let known = profile ?? this.config.profiles[profileId];
         throw new OAuthConnectionEndedError(
           `Profile "${profileId}" no longer has an OAuth connection: another boxel command signed it out or replaced it. ` +
-            `Run \`boxel profile add\` to sign in again.`,
+            `Run \`${known ? signInAgainCommand(known) : 'boxel profile add'}\` to sign in again.`,
         );
       }
       if (current.accessToken !== stale && !this.isOAuthNearExpiry(current)) {
@@ -984,13 +1007,13 @@ export class ProfileManager implements RealmAuthenticator {
       if (!current.refreshToken) {
         throw new OAuthConnectionEndedError(
           `The OAuth connection for ${profileId} didn't renew, so it ended with its access token at ${current.accessExpiresAt}. ` +
-            `Run \`${signInAgainCommand(current)}\` to sign in again, and allow it to renew to keep it for 30 days.`,
+            `Run \`${signInAgainCommand(profile)}\` to sign in again, and allow it to renew to keep it for 30 days.`,
         );
       }
       if (Date.parse(current.connectionEndsAt) <= this.now()) {
         throw new OAuthConnectionEndedError(
           `The OAuth connection for ${profileId} ended at ${current.connectionEndsAt}, 30 days after it was signed in. ` +
-            `Run \`${signInAgainCommand(current)}\` to sign in again.`,
+            `Run \`${signInAgainCommand(profile)}\` to sign in again.`,
         );
       }
       let renewed;
@@ -1008,7 +1031,7 @@ export class ProfileManager implements RealmAuthenticator {
           throw new OAuthConnectionEndedError(
             `The OAuth connection for ${profileId} has ended: it was disconnected, its 30 days ran out, ` +
               `or a copy of this profile elsewhere (another computer, a container, a CI secret) renewed it first, ` +
-              `which ends the connection for every copy. Run \`${signInAgainCommand(current)}\` to sign in again, ` +
+              `which ends the connection for every copy. Run \`${signInAgainCommand(profile)}\` to sign in again, ` +
               `separately on each computer that needs it.`,
           );
         }
@@ -1344,11 +1367,15 @@ export class ProfileManager implements RealmAuthenticator {
     if (this.getActiveProfile()?.profile.oauth) {
       let spends = this.spendsAiCredits(input);
       if (spends && this.canSpendAiCredits() === false) {
-        throw new AiCreditsNotAllowedError();
+        throw new AiCreditsNotAllowedError(
+          this.signInAgainCommand({ allowAiCredits: true }),
+        );
       }
       let response = await this.oauthFetch(input, init, fetch);
       if (spends && refusedForLackOfSpendCredit(response)) {
-        throw new AiCreditsNotAllowedError();
+        throw new AiCreditsNotAllowedError(
+          this.signInAgainCommand({ allowAiCredits: true }),
+        );
       }
       return response;
     }

@@ -9,6 +9,7 @@ import {
   signInKind,
 } from '../lib/profile-manager.ts';
 import { matrixLogout } from '../lib/auth.ts';
+import { ENVIRONMENTS, type EnvironmentDefaults } from '../lib/environments.ts';
 import { OAUTH_UNAVAILABLE_COMMANDS } from '../lib/oauth-refusals.ts';
 import {
   ensurePersonalRealm,
@@ -69,44 +70,6 @@ export interface ProfileCommandOptions {
   // listing.
   json?: boolean;
 }
-
-interface EnvironmentDefaults {
-  domain: string;
-  matrixUrl: string;
-  realmServerUrl: string;
-  // Only set where the app is served from a different origin than the realm
-  // server. Deployed environments serve both from one, so the sign-in page is
-  // reachable at realmServerUrl and this stays unset. Local dev splits them
-  // across ports, and the origin matters: the browser session lives in
-  // origin-scoped storage, so a page loaded from the realm server's port
-  // wouldn't see the session established on the app's.
-  appUrl?: string;
-  // Set by `--host-url`, which names the sign-in page to open: the host app's
-  // own, even where the realm server's secure origin could sign in instead.
-  signInOnHostApp?: boolean;
-}
-
-type PresetName = 'staging' | 'production' | 'local';
-
-const ENVIRONMENTS: Record<PresetName, EnvironmentDefaults> = {
-  staging: {
-    domain: 'stack.cards',
-    matrixUrl: 'https://matrix-staging.stack.cards',
-    realmServerUrl: 'https://realms-staging.stack.cards/',
-  },
-  production: {
-    domain: 'boxel.ai',
-    matrixUrl: 'https://matrix.boxel.ai',
-    realmServerUrl: 'https://app.boxel.ai/',
-  },
-  local: {
-    domain: 'localhost',
-    matrixUrl: 'http://localhost:8008',
-    realmServerUrl: 'https://localhost:4201/',
-    // The host vite dev server, which is where local dev signs in.
-    appUrl: 'https://localhost:4200/',
-  },
-};
 
 // Validate and normalize a URL provided by the user via --matrix-url,
 // --realm-server-url, or --host-url. Returns the trimmed input on success;
@@ -308,12 +271,14 @@ function nameFlags(flags: string[]): { named: string; verb: string } {
   };
 }
 
+// `deps` stands in for the sign-ins and the profile store in tests.
 export async function profileCommand(
   subcommand?: string,
   arg?: string,
   options?: ProfileCommandOptions,
+  deps: AddProfileDeps & { manager?: ProfileManager } = {},
 ): Promise<void> {
-  const manager = getProfileManager();
+  const { manager = getProfileManager(), ...signInDeps } = deps;
 
   switch (subcommand) {
     case 'list':
@@ -350,16 +315,11 @@ export async function profileCommand(
         );
       }
       if (matrixFlags.length === 0) {
-        await addOAuthProfile(
-          manager,
-          environment,
-          {},
-          {
-            browser: options?.browser,
-            allowAiCredits: options?.allowAiCredits === true,
-            orMatrix: !options?.oauth,
-          },
-        );
+        await addOAuthProfile(manager, environment, signInDeps, {
+          browser: options?.browser,
+          allowAiCredits: options?.allowAiCredits === true,
+          matrixWhereNotServed: !options?.oauth,
+        });
       } else if (options?.user && password) {
         // A -u Matrix ID whose domain we don't recognize, with nothing else
         // naming an environment, is a mistake rather than a request for
@@ -375,9 +335,15 @@ export async function profileCommand(
           options.name,
           urls.matrixUrl,
           urls.realmServerUrl,
+          signInDeps,
         );
       } else {
-        await addProfile(manager, environment, options?.browser !== false);
+        await addProfile(
+          manager,
+          environment,
+          options?.browser !== false,
+          signInDeps,
+        );
       }
       break;
     }
@@ -541,7 +507,7 @@ export function describeSignIn(
     return 'Matrix';
   }
   const ends = Date.parse(profile.oauth.connectionEndsAt);
-  const signInAgain = `\`${signInAgainCommand(profile.oauth)}\``;
+  const signInAgain = `\`${signInAgainCommand(profile)}\``;
   if (!(ends > now)) {
     return `OAuth, ${FG_RED}ended ${new Date(ends).toLocaleString()}${RESET}. Run ${signInAgain} to sign in again.`;
   }
@@ -624,12 +590,17 @@ const OAUTH_REPLACES_MATRIX =
   'give out a token with getServerToken(), or list realms outside your workspaces (`boxel realm list --hidden`), and ' +
   '`boxel browse` opens the app for the browser to sign in rather than signing it in.';
 
+const MATRIX_TOKEN_NEVER_ENDS =
+  "This profile keeps a Matrix token, which never expires and can't be ended from Connected apps.";
+
 // Said whenever a profile is saved with a Matrix token, which can't be ended
 // the way an OAuth connection can.
-function matrixTokenWarning(matrixId: string): string {
+function matrixTokenWarning(manager: ProfileManager, matrixId: string): string {
+  const saved = manager.getProfile(matrixId);
+  const oauthSignIn = saved ? signInAgainCommand(saved) : 'boxel profile add';
   return (
-    `${FG_YELLOW}This profile keeps a Matrix token, which never expires and can't be ended from Connected apps.${RESET} ` +
-    `${DIM}Where the realm server offers it, \`boxel profile add\` without -u, -p or --host-url signs in with OAuth instead: ` +
+    `${FG_YELLOW}${MATRIX_TOKEN_NEVER_ENDS}${RESET} ` +
+    `${DIM}Where the realm server offers it, \`${oauthSignIn}\` signs in with OAuth instead: ` +
     `a token limited to the Boxel API that ends within 30 days. \`boxel profile remove ${matrixId}\` signs this token out.${RESET}`
   );
 }
@@ -1064,12 +1035,12 @@ export function noBrowserHere(
 // `--no-browser`, over SSH, on Linux with no display, or when no browser
 // opens here.
 //
-// With `orMatrix`, a realm server that doesn't offer it (its discovery says
-// so, as production's does until its provider is on) gets the Matrix sign-in
-// instead, as `profile add` gave everywhere before. Any other failure is
-// reported, never answered with a Matrix sign-in: a network error isn't a
-// reason to hand out a token that never expires. Without `orMatrix`
-// (`--oauth`) it never signs in with Matrix: the user asked for OAuth.
+// With `matrixWhereNotServed`, a realm server whose discovery answers 404,
+// serving no Boxel API, gets the Matrix sign-in instead. Any other failure
+// is reported, never answered with a Matrix sign-in: a server that is down,
+// busy or half-deployed isn't a reason to hand out a token that never
+// expires. Without `matrixWhereNotServed` (`--oauth`) it never signs in with
+// Matrix: the user asked for OAuth.
 export async function addOAuthProfile(
   manager: ProfileManager,
   environment: EnvironmentDefaults,
@@ -1077,12 +1048,16 @@ export async function addOAuthProfile(
   {
     browser,
     allowAiCredits = false,
-    orMatrix = false,
-  }: { browser?: boolean; allowAiCredits?: boolean; orMatrix?: boolean } = {},
+    matrixWhereNotServed = false,
+  }: {
+    browser?: boolean;
+    allowAiCredits?: boolean;
+    matrixWhereNotServed?: boolean;
+  } = {},
 ): Promise<void> {
   const ctx = addProfileContext(deps);
   console.log(
-    `\n${BOLD}Add New Profile${RESET}${orMatrix ? '' : ` ${DIM}(OAuth)${RESET}`}\n`,
+    `\n${BOLD}Add New Profile${RESET}${matrixWhereNotServed ? '' : ` ${DIM}(OAuth)${RESET}`}\n`,
   );
   const host = new URL(environment.realmServerUrl).host;
   console.log(`${DIM}Environment: ${host}${RESET}`);
@@ -1090,7 +1065,7 @@ export async function addOAuthProfile(
   const outcome = await addProfileViaOAuth(manager, environment, ctx, {
     withCode,
     allowAiCredits,
-    orMatrix,
+    matrixWhereNotServed,
   });
   if (outcome.status === 'oauthNotOffered') {
     console.log(
@@ -1113,8 +1088,12 @@ async function addProfileViaOAuth(
   {
     withCode,
     allowAiCredits = false,
-    orMatrix = false,
-  }: { withCode: boolean; allowAiCredits?: boolean; orMatrix?: boolean },
+    matrixWhereNotServed = false,
+  }: {
+    withCode: boolean;
+    allowAiCredits?: boolean;
+    matrixWhereNotServed?: boolean;
+  },
 ): Promise<AddProfileOutcome> {
   const { realmServerUrl, matrixUrl } = environment;
   let result;
@@ -1127,7 +1106,11 @@ async function addProfileViaOAuth(
           deviceFallback: true,
         });
   } catch (err) {
-    if (orMatrix && err instanceof OAuthNotOfferedError) {
+    if (
+      matrixWhereNotServed &&
+      err instanceof OAuthNotOfferedError &&
+      err.notServed
+    ) {
       return { status: 'oauthNotOffered' };
     }
     console.error(
@@ -1249,37 +1232,31 @@ function describeConnectionEnd(tokens: {
 
 // `boxel profile`: when the active profile keeps a Matrix token and its realm
 // server offers OAuth sign-in, says how to swap the token for an OAuth
-// connection. Says nothing when the server doesn't offer it, or can't be
-// reached in `timeoutMs`: it is a suggestion, and the status before it is
-// what was asked for.
+// connection. Says nothing when the server doesn't offer it, or doesn't
+// answer within `timeoutMs` (one deadline for discovery's two requests): it
+// is a suggestion, and the status before it is what was asked for.
 export async function suggestOAuthSignIn(
   manager: ProfileManager,
   {
     discover = discoverBoxelApi,
-    fetchFn = fetch,
     timeoutMs = 3000,
-  }: {
-    discover?: typeof discoverBoxelApi;
-    fetchFn?: typeof fetch;
-    timeoutMs?: number;
-  } = {},
+  }: { discover?: typeof discoverBoxelApi; timeoutMs?: number } = {},
 ): Promise<void> {
   const active = manager.getActiveProfile();
   if (!active || signInKind(active.profile) !== 'matrix') {
     return;
   }
+  const deadline = AbortSignal.timeout(timeoutMs);
   try {
     await discover(active.profile.realmServerUrl, (input, init) =>
-      fetchFn(input, { ...init, signal: AbortSignal.timeout(timeoutMs) }),
+      fetch(input, { ...init, signal: deadline }),
     );
   } catch {
     return;
   }
+  console.log(`\n${FG_YELLOW}${MATRIX_TOKEN_NEVER_ENDS}${RESET}`);
   console.log(
-    `\n${FG_YELLOW}This profile keeps a Matrix token, which never expires and can't be ended from Connected apps.${RESET}`,
-  );
-  console.log(
-    `${DIM}Run \`boxel profile add\` to sign in again with OAuth: a token limited to the Boxel API that ends within 30 days. ` +
+    `${DIM}Run \`${signInAgainCommand(active.profile)}\` to sign in again with OAuth: a token limited to the Boxel API that ends within 30 days. ` +
       `Signing in as the same account replaces this profile and signs its Matrix token out.${RESET}`,
   );
 }
@@ -1294,7 +1271,7 @@ async function announceAdded(
   );
   let saved = manager.getProfile(matrixId);
   if (saved && signInKind(saved) === 'matrix') {
-    console.log(matrixTokenWarning(matrixId));
+    console.log(matrixTokenWarning(manager, matrixId));
   }
 
   if (manager.getActiveProfileId() === matrixId) {
@@ -1461,14 +1438,14 @@ export async function addProfileNonInteractive(
     console.log(
       `${FG_GREEN}\u2713${RESET} Profile updated: ${formatProfileBadge(matrixId)}`,
     );
-    console.log(matrixTokenWarning(matrixId));
+    console.log(matrixTokenWarning(manager, matrixId));
     return;
   }
 
   console.log(
     `${FG_GREEN}\u2713${RESET} Profile created: ${formatProfileBadge(matrixId)}`,
   );
-  console.log(matrixTokenWarning(matrixId));
+  console.log(matrixTokenWarning(manager, matrixId));
 
   const activeId = manager.getActiveProfileId();
   if (activeId !== matrixId) {
@@ -1513,7 +1490,7 @@ async function migrateFromEnv(manager: ProfileManager): Promise<void> {
         `\n${DIM}Use 'boxel profile add -u ${result.profileId} -p <password>' to update other fields.${RESET}`,
       );
     }
-    console.log(matrixTokenWarning(result.profileId));
+    console.log(matrixTokenWarning(manager, result.profileId));
   } else {
     console.log(`${FG_YELLOW}Migration failed.${RESET}`);
   }

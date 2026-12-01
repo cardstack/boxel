@@ -11,6 +11,7 @@ function clientAnswering(respond: () => Promise<Response>): BoxelCLIClient {
   return new BoxelCLIClient({
     getActiveProfile: () => null,
     authedRealmServerFetch: () => respond(),
+    signInAgainCommand: () => 'boxel profile add',
   } as unknown as ProfileManager);
 }
 

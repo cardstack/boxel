@@ -211,6 +211,18 @@ describe('discoverBoxelApi', () => {
     expect(error).toBeInstanceOf(OAuthNotOfferedError);
     expect(error.message).toContain("doesn't offer OAuth sign-in");
     expect(error.message).toContain('without --oauth');
+    expect(error.notServed).toBe(true);
+  });
+
+  it("doesn't call a realm server that is down or busy one that serves no Boxel API", async () => {
+    for (let status of [429, 500, 503]) {
+      let { fetchFn } = realmServer({ resourceMetadataStatus: status });
+      let error = await discoverBoxelApi(REALM_SERVER_URL, fetchFn).catch(
+        (e) => e,
+      );
+      expect(error).toBeInstanceOf(OAuthNotOfferedError);
+      expect(error.notServed).toBe(false);
+    }
   });
 
   it('refuses metadata for another resource', async () => {

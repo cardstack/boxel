@@ -215,7 +215,7 @@ describe('commands an OAuth profile runs with its access token', () => {
     respond = () => insufficientScope('boxel:write');
     let expected =
       "Running a command needs a connection that allows boxel:write, and this profile's OAuth connection doesn't. " +
-      'Run `boxel profile add` again to get one that does.';
+      'Run `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/` again to get one that does.';
 
     expect(
       await runCommand('example-command', REALM_URL, { profileManager: pm }),
@@ -288,7 +288,7 @@ describe('commands an OAuth profile runs with its access token', () => {
     expect(result.ok).toBe(false);
     expect(result.captures[0].error).toBe(
       "Capturing a card needs a connection that allows boxel:read, and this profile's OAuth connection doesn't. " +
-        'Run `boxel profile add` again to get one that does.',
+        'Run `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/` again to get one that does.',
     );
   });
 
