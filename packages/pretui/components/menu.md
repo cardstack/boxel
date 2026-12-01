@@ -40,7 +40,7 @@ Where Pretui improves on all of them:
 
 - **The safe triangle.** Moving the pointer diagonally from a submenu trigger toward the open submenu crosses sibling items on the way. Naïve implementations close the submenu the moment a sibling is hovered. Pretui defers a sibling's hover while the pointer is inside the triangle formed by the cursor and the submenu's near edge — the technique Amazon's mega-menu made famous. `@safeDelay` bounds it so a genuinely idle pointer still resolves.
 - **Platform-correct shortcuts.** `parseShortcut` / `formatShortcut` / `ariaKeyShortcuts` render ⌘⌥⇧ on Apple and Ctrl+Alt+Shift elsewhere, and emit a correct `aria-keyshortcuts` string. The `Kbd` component is exported so the same rendering is reachable outside a menu.
-- **Dismissal is a real focusable backdrop element**, not a `document` click listener — so focus containment and Escape behave under nested surfaces.
+- **Dismissal is a capture-phase `document` `pointerdown` listener**: a press outside the menu closes it. A press inside an ember-basic-dropdown portal counts as inside, so choosing an option from a Select hosted in the menu leaves the menu open.
 - **Timers are modifier-owned and one-shot.** The hover-intent and typeahead timers run through `OwnedTimers`, which clears every handle in its destructor. No re-arming timer, which is what keeps the component compatible with `await settled()` and therefore testable at all.
 
 ## Accessibility

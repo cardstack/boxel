@@ -410,8 +410,8 @@ export class Menubar extends Component<MenubarSignature> {
   @tracked private openPath: string[] = [];
   /** the focused row's key, or undefined when focus is on the bar itself */
   @tracked private focusKey: string | undefined;
-  /** true only while the keyboard or a hover is driving — `focusWhen` never
-   * steals focus on a plain re-render */
+  /** true while the keyboard or a hover is driving — `focusWhen` runs again
+   * on each redraw while it's set */
   @tracked private navigating = false;
   @tracked private altHeld = false;
 

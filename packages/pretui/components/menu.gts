@@ -78,8 +78,8 @@ export class Menu extends Component<MenuSignature> {
   @tracked private internalOpen = false;
   @tracked private openPath: string[] = [];
   @tracked private focusKey: string | undefined;
-  /** true only while the keyboard is driving — focusWhen never fires on a
-   * pointer path or a plain re-render */
+  /** true while the keyboard or a hover is driving — `focusWhen` runs again
+   * on each redraw while it's set */
   @tracked private navigating = false;
   @tracked private altHeld = false;
   // Deliberately NOT @tracked. Both are written from inside a modifier body
