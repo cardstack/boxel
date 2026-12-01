@@ -192,7 +192,7 @@ async function dueRuns(
       ...(index > 0 ? [','] : []),
       param(state),
     ]),
-    ')) AND (b.follow_up_retry_at IS NULL OR b.follow_up_retry_at <=',
+    ')) AND (b.retry_at IS NULL OR b.retry_at <=',
     param(nowISO),
     '::timestamptz)',
     ...((automationId

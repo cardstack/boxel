@@ -804,7 +804,7 @@ module(basename(import.meta.filename), function (hooks) {
       await recordAIBatchUnreadable(dbAdapter, 'batch_retry');
       await waitingRun('batch_retry_due', '2026-11-10T18:40:00.000Z');
       await query(dbAdapter, [
-        `UPDATE ai_batches SET state = 'completed', finalized_at = now(), follow_up_retry_at = now() - interval '1 minute' WHERE batch_id = 'batch_retry_due'`,
+        `UPDATE ai_batches SET state = 'completed', finalized_at = now(), retry_at = now() - interval '1 minute' WHERE batch_id = 'batch_retry_due'`,
       ]);
 
       async function held() {

@@ -601,7 +601,7 @@ module(basename(import.meta.filename), function (hooks) {
         'a retry still to come reads as a retry',
       );
       await query(dbAdapter, [
-        `UPDATE ai_batches SET follow_up_retry_at = now() - interval '1 minute' WHERE batch_id =`,
+        `UPDATE ai_batches SET retry_at = now() - interval '1 minute' WHERE batch_id =`,
         param(batchId),
       ]);
       assert.deepEqual(
