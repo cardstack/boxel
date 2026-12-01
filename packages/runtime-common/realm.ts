@@ -5573,6 +5573,7 @@ export class Realm {
           }
         : {}),
       ...(attributedWrites ? { coalescedWrites: attributedWrites } : {}),
+      ...(opts?.atRowCommit ? { atRowCommit: true as const } : {}),
     };
     // Everything past this point is optional and degrades to fit, so whether
     // the pass can be announced by name is settled here: a list the event
