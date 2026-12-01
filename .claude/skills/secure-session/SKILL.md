@@ -103,7 +103,7 @@ renewal finds the device gone.
 | ---------------------- | ---------------------------------------- | ------------------------------------------------------------------- |
 | Its seven days pass    | —                                        | That session, unless it is bound to an app device that still exists |
 | Signing out of it      | `DELETE /_secure-session` (the session)  | That session: `boxelSignOut()` in the window, `boxel keys sign-out` |
-| Signing out of the app | `DELETE /_secure-sessions?client=window` | Every unended `window` row of the token's user                      |
+| Signing out of the app | `DELETE /_secure-sessions?client=window` | The user's `window` rows bound to the app's device, or to none      |
 | Changing the password  | `POST /_secure-sessions/password-change` | Every unended row of the account, `cli` included, once it is set    |
 | Revoking all sessions  | —                                        | Every session of the user (`isSessionRevoked`)                      |
 
@@ -119,8 +119,21 @@ itself; the app's next refresh fails and the user approves it again. The
 `oauth-provider` skill covers the grants.
 
 The app's sign-out (`MatrixService.logout()`) calls `DELETE
-/_secure-sessions?client=window` with the outgoing account's realm-server
-session, before it drops that session. It is best effort and never awaited, so
+/_secure-sessions?client=window&device=<device>` with the outgoing account's
+realm-server session, before it drops that session. `device` is the Matrix
+device that session signed in as. The `window` rows bound to it
+(`app_device_id`) end, the windows that handed their sign-in to this app
+session, and so do the unended rows bound to no device, in every browser.
+Every `logout()` sends it, a boot that fails before it signs in included, so
+a tab in a browser whose device is gone still ends the user's unbound windows
+elsewhere. An unbound window can be serving a signed-in app: the `authorize`
+and `device` pages, and `sign-in` without a `return`, sign the window in
+without a hand-off, and an app signed in with a CLI-minted token (`boxel
+browse`) is bound to no window. Its key pages then say to sign in from an app
+that already is. That is the cost of a framed app's sign-out still ending its
+own browser's windows (ADR 005, Rationale). In the `session-signed-out`
+telemetry it shows as `check-refused` (or `renewal-refused` in the session's last
+day) with hours still left on the session. It is best effort and never awaited, so
 a failing or slow server can't hold sign-out up; a failure is only a console
 warning, and the user's window sessions then last until they expire. The app's
 session is refreshed on a timer that fires late on a slept laptop, so this
@@ -133,9 +146,15 @@ read the secure origin's storage and keeps no handle to the window (ADR 005
 That route takes any session of the user, the app's included, so card code can
 call it. All it can do is sign the user out of key management, which signing
 in again undoes; it answers 204 whether or not a row ended, and reads, lists
-and extends nothing. It ends the user's windows in every browser, since rows
-aren't tied to one, and leaves `cli` rows alone: the CLI usually runs on
-another machine.
+and extends nothing. It leaves the windows bound to the user's other devices,
+whose apps are still signed in in other browsers; ending those would leave
+each such app signed in beside a key page that says it is signed out, which
+only signing out of that app and back in fixes. A framed app never reaches
+the secure origin's `sign-out` page, so this request alone ends the windows
+of its browser; a top-level app goes on to that page too, which forgets the
+stored session and ends it. Sent without
+`device`, it ends every unended `window` row of the user. It leaves `cli`
+rows alone: the CLI usually runs on another machine.
 
 Every page that sets a password sets it through `POST
 /_secure-sessions/password-change` (a `password-change` resource), in place of

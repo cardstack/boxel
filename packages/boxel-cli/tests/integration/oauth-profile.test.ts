@@ -18,6 +18,7 @@ import {
   TEST_PASSWORD,
   TEST_REALM_SERVER_URL,
   TEST_USERNAME,
+  getTestDbAdapter,
   uniqueRealmName,
 } from '../helpers/integration.ts';
 import { runBoxel } from '../helpers/run-boxel.ts';
@@ -397,6 +398,20 @@ const CAPTURE_TARGET = JSON.stringify({
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
+// A realm whose home page a visitor who isn't signed in can view, so the
+// realm server lets its owner mount it at a host URL. The server's site
+// domain is `localhost`, so a site name is `http://<name>.localhost/`.
+const HOSTED_REALM = `${TEST_REALM_SERVER_URL}/hosted/`;
+const HOSTED_HOME = JSON.stringify({
+  data: {
+    type: 'card',
+    attributes: { title: 'Hosted with OAuth' },
+    meta: {
+      adoptsFrom: { module: '@cardstack/base/card-api', name: 'CardDef' },
+    },
+  },
+});
+
 // run-command and capture render in a prerender tab on the realm server, so
 // this suite renders for real. The realm admits only the test user, so a
 // command that writes to it, or a capture of a card in it, succeeds only as
@@ -421,8 +436,23 @@ describe('commands a profile signed in with OAuth runs on the realm server (inte
             [matrixId]: ['read', 'write', 'realm-owner'],
           },
         },
+        {
+          realmURL: new URL(HOSTED_REALM),
+          fileSystem: { 'index.json': HOSTED_HOME },
+          permissions: {
+            '*': ['read'],
+            [matrixId]: ['read', 'write', 'realm-owner'],
+          },
+        },
       ],
     });
+    // The host URL routes find a realm through the registry, which a
+    // fixture realm isn't written to.
+    await getTestDbAdapter()!.execute(
+      `INSERT INTO realm_registry (url, kind, disk_id, owner_username)
+         VALUES ($1, 'source', 'hosted', $2) ON CONFLICT (url) DO NOTHING`,
+      { bind: [HOSTED_REALM, TEST_USERNAME] },
+    );
     vi.spyOn(console, 'log').mockImplementation(() => {});
     home = createTestHome();
     await signInWithOAuth(home);
@@ -486,6 +516,46 @@ describe('commands a profile signed in with OAuth runs on the realm server (inte
     expect(result.captures[0]).toMatchObject({ status: 'ok', url: null });
     let bytes = fs.readFileSync(result.captures[0].file!);
     expect(bytes.subarray(0, 4)).toEqual(PNG_SIGNATURE);
+  });
+
+  it('mounts a realm at a site name it claims, lists its host URLs and unmounts it', async () => {
+    let siteURL = `http://site-${uniqueRealmName()}.localhost/`;
+    let mounted = await runBoxel(
+      ['realm', 'mount', HOSTED_REALM, siteURL, '--json'],
+      { home: home.home },
+    );
+    expect(mounted.ok, mounted.stderr).toBe(true);
+    let result = mounted.json<{
+      hostURL: { id: string; url: string; kind: string; isCanonical: boolean };
+      claimedSiteName?: string;
+    }>();
+    expect(result.hostURL).toMatchObject({
+      url: siteURL,
+      kind: 'site-name',
+      isCanonical: true,
+    });
+    expect(result.claimedSiteName).toBe(new URL(siteURL).host);
+
+    let listed = await runBoxel(
+      ['realm', 'host-urls', HOSTED_REALM, '--json'],
+      { home: home.home },
+    );
+    expect(listed.ok, listed.stderr).toBe(true);
+    expect(
+      listed.json<{ hostURLs: { url: string }[] }>().hostURLs.map((h) => h.url),
+    ).toEqual([siteURL]);
+
+    let unmounted = await runBoxel(
+      ['realm', 'unmount', HOSTED_REALM, siteURL, '--json'],
+      { home: home.home },
+    );
+    expect(unmounted.ok, unmounted.stderr).toBe(true);
+    expect(unmounted.json<{ unmounted: boolean }>().unmounted).toBe(true);
+    let after = await runBoxel(['realm', 'host-urls', HOSTED_REALM, '--json'], {
+      home: home.home,
+    });
+    expect(after.ok, after.stderr).toBe(true);
+    expect(after.json<{ hostURLs: unknown[] }>().hostURLs).toEqual([]);
   });
 
   it('refuses capture --url-only before making a request', async () => {

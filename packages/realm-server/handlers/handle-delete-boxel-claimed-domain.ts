@@ -2,13 +2,13 @@ import type Koa from 'koa';
 import { asExpressions, param, update } from '@cardstack/runtime-common';
 import { getUserByMatrixUserId } from '@cardstack/billing/billing-queries';
 import {
+  requestUser,
   sendResponseForError,
   sendResponseForNotFound,
   sendResponseForSystemError,
   sendResponseForUnprocessableEntity,
   setContextResponse,
 } from '../middleware/index.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 
 export default function handleDeleteBoxelClaimedDomainRequest({
@@ -16,8 +16,8 @@ export default function handleDeleteBoxelClaimedDomainRequest({
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     try {
-      const token = ctxt.state.token as RealmServerTokenClaim;
-      if (!token) {
+      const matrixUserId = requestUser(ctxt);
+      if (!matrixUserId) {
         await sendResponseForSystemError(
           ctxt,
           'token is required to delete claimed domain',
@@ -25,7 +25,6 @@ export default function handleDeleteBoxelClaimedDomainRequest({
         return;
       }
 
-      const { user: matrixUserId } = token;
       const user = await getUserByMatrixUserId(dbAdapter, matrixUserId);
       if (!user) {
         await sendResponseForNotFound(ctxt, 'user is not found');

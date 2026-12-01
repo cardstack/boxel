@@ -10,7 +10,9 @@
 //
 // 1. The row is paused for a reason a person has to act on (`repeated-failures`,
 //    `payer-lost-access`, `caps-raised`, `batched-ai-enabled`,
-//    `webhook-changed`, `webhook-owner-lost-access`, `invalid-declaration`). A
+//    `webhook-changed`, `webhook-owner-lost-access`, `realms-changed`,
+//    `realm-access-lost`, `read-realm-archived`, `read-realm-deleted`,
+//    `invalid-declaration`). A
 //    pause a direct writer asked for, or the realm's archiving, raises none:
 //    the person who did it already knows.
 // 2. The row waits for key approval. When the automation's latest run of its
@@ -47,6 +49,10 @@ import {
   CREDENTIAL_REJECTED_REASON,
   type AutomationRun,
 } from './automation-runs.ts';
+import {
+  identityShower,
+  withHiddenIdentities,
+} from './automation-identities.ts';
 import type { DBAdapter } from './db.ts';
 import {
   addExplicitParens,
@@ -76,6 +82,10 @@ export const NOTICE_PAUSE_REASONS = [
   'batched-ai-enabled',
   'webhook-changed',
   'webhook-owner-lost-access',
+  'realms-changed',
+  'realm-access-lost',
+  'read-realm-archived',
+  'read-realm-deleted',
   'invalid-declaration',
 ] as const satisfies readonly AutomationPauseReason[];
 
@@ -97,15 +107,21 @@ export type AutomationNoticeAudience =
 //
 // - `reconnect`: the vendor no longer accepts the payer's OAuth connection.
 //   The payer signs in again from the secure window (`#reconnect=<keyId>`).
+//   With `cause: 'app-replaced'`, the realm's share the connection signed in
+//   through holds another sign-in app than the one the connection's tokens
+//   were issued to, and signing in again through the share pins the
+//   connection to that app.
 // - `connect-again`: the client the payer's connection signed in through was
-//   deleted, so the payer connects through a client that exists.
+//   deleted, or, with `cause: 'share-holds-no-app'`, the realm's share of it
+//   holds a key nobody signs in through, so the payer connects through a
+//   client that exists.
 // - `fix-client`: the OAuth client the credential mints through is broken,
 //   and its owner replaces the client's secret.
 // - `fix-share`: the realm's share is broken, and a direct writer resumes it
 //   or swaps a working key into it.
 export type AutomationCredentialFix =
-  | { kind: 'reconnect'; keyId: string }
-  | { kind: 'connect-again'; keyId: string }
+  | { kind: 'reconnect'; keyId: string; cause?: 'app-replaced' }
+  | { kind: 'connect-again'; keyId: string; cause?: 'share-holds-no-app' }
   | { kind: 'fix-client'; clientKeyId: string }
   | { kind: 'fix-share'; shareId: string };
 
@@ -153,6 +169,10 @@ export interface AutomationNotice {
   // ended on one that is still broken. A notice for a repeated-failures pause
   // carries it too when the runs fail on the credential.
   credential: AutomationCredentialFix | null;
+  // The realms the runs can't read, for a `realm-access-lost`,
+  // `read-realm-archived` or `read-realm-deleted` notice, as the pause
+  // recorded them.
+  realms?: string[];
 }
 
 // The notice for each automation in `rows` that has one, as `viewer`, a direct
@@ -176,12 +196,30 @@ export async function automationNotices(
     querier,
     rows.map((row) => row.automationId),
   );
+  // A run's message can name the person the run acts as or the payer, and
+  // the viewer sees each id only under ADR 011 (`withHiddenIdentities`).
+  // Several notices can name one person, who is looked up once.
+  let show = identityShower(dbAdapter, viewer);
   for (let row of rows) {
     let notice = await noticeFor(dbAdapter, querier, row, latest, {
       viewer,
       credentialNotices,
     });
     if (notice) {
+      if (notice.run?.message) {
+        notice = {
+          ...notice,
+          run: {
+            ...notice.run,
+            message: await withHiddenIdentities(
+              dbAdapter,
+              viewer,
+              notice.run.message,
+              show,
+            ),
+          },
+        };
+      }
       notices.set(row.automationId, notice);
     }
   }
@@ -237,9 +275,20 @@ async function noticeFor(
       // Set when the payer lost direct write, or the payer's sessions were
       // revoked, or the account can't sign in: whoever still writes the realm
       // directly, the payer included, can resume it and pay.
+      // Set too when the payer no longer administers a realm the runs read,
+      // or someone archived or deleted such a realm: a direct writer who
+      // administers each of those realms can resume it and pay, once the
+      // realm is back or someone removed it from the card.
       case 'payer-lost-access':
       case 'webhook-owner-lost-access':
         return paused(reason, 'direct-writers', true);
+      case 'realm-access-lost':
+      case 'read-realm-archived':
+      case 'read-realm-deleted':
+        return {
+          ...paused(reason, 'direct-writers', true),
+          realms: pausedRealms(row),
+        };
       default:
         return paused(reason, 'payer', forPayer);
     }
@@ -312,6 +361,17 @@ function paused(
     shareId: null,
     credential: null,
   };
+}
+
+// The realms a pause about the realms the runs read recorded, each once.
+export function pausedRealms(
+  row: Pick<AutomationRow, 'pauseProblems'>,
+): string[] {
+  return [
+    ...new Set(
+      (row.pauseProblems ?? []).flatMap(({ realm }) => (realm ? [realm] : [])),
+    ),
+  ];
 }
 
 function isNoticePause(

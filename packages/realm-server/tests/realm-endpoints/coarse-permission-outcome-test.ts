@@ -32,6 +32,7 @@ const INSUFFICIENT = 'Insufficient permissions to perform this action';
 const AUTOMATION_ROUTES = [
   '/_automation-status',
   '/_automations',
+  '/_automations-reading',
   '/_automation-runs',
   '/_automation-webhooks',
 ];
@@ -554,6 +555,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
+          `GET ${SupportedMimeType.JSON} /_automations-reading`,
           `GET ${SupportedMimeType.JSON} /_automation-runs`,
           `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
           `POST ${SupportedMimeType.CardSource} /.*`,
@@ -679,6 +681,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
           `GET ${SupportedMimeType.JSON} /_automation-status`,
           `GET ${SupportedMimeType.JSON} /_automations`,
+          `GET ${SupportedMimeType.JSON} /_automations-reading`,
           `GET ${SupportedMimeType.JSON} /_automation-runs`,
           `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
           `POST ${SupportedMimeType.CardSource} /.*`,

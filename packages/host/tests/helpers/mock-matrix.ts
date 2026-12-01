@@ -81,6 +81,9 @@ export function setupMockMatrix(
       ) as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      // The boot leaves the system card loading. A test starts once it has
+      // loaded, so a card the test sets isn't replaced by the boot's.
+      await matrixService.systemCardReady();
     } else {
       console.warn(`auto starting of mock matrix is disabled`);
     }

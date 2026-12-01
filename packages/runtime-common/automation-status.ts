@@ -53,6 +53,7 @@ import {
   shareARealmGrant,
 } from './db-queries/realm-permission-queries.ts';
 import type { IndexedInstanceSource } from './index-query-engine.ts';
+import { withHiddenIdentities } from './automation-identities.ts';
 import type { AutomationKeyApprovals } from './automation-key-approval.ts';
 import {
   keyApprovalStatus,
@@ -127,9 +128,11 @@ export type AutomationStatusAttributes =
       state: AutomationState;
       pauseReason: AutomationPauseReason | null;
       // What the declaration reader found wrong with the card, when
-      // `pauseReason` is `invalid-declaration`; null otherwise. Each problem
-      // has a `path` into the card (`triggers.0.expression`) and a message
-      // for a person.
+      // `pauseReason` is `invalid-declaration`, or the realms the runs can't
+      // read, each in `realm`, when it is `realm-access-lost`,
+      // `read-realm-archived` or `read-realm-deleted`; null otherwise. Each
+      // problem has a `path` into the card (`triggers.0.expression`) and a
+      // message for a person.
       pauseProblems: AutomationProblem[] | null;
       // The payer's Matrix id, or null when the viewer may not see who pays.
       payer: string | null;
@@ -164,11 +167,11 @@ export type AutomationStatusAttributes =
       // What tells the realm's direct writers the automation stopped doing
       // its job, and what fixes it (`automation-notices.ts`), or null.
       notice: AutomationNotice | null;
-      // The automation's batches of AI requests whose follow-up run hasn't
-      // ended, earliest deadline first, at most `OPEN_AI_BATCHES_LISTED` of
-      // them, and how many there are in all. A pause holds each follow-up
-      // until a resume (`followUpHeld`), and a remove drops it, while the
-      // platform still bills the batch either way (ADR 030 §1.5).
+      // The automation's batches of AI requests whose runs wait on them,
+      // earliest deadline first, at most `OPEN_AI_BATCHES_LISTED` of them,
+      // and how many there are in all. A pause holds each such run until a
+      // resume (`held`), and a remove cancels it, while the platform still
+      // bills the batch either way (ADR 030 §1.5).
       openBatches: OpenAIBatch[];
       openBatchCount: number;
     };
@@ -309,6 +312,19 @@ export async function answerAutomationStatus({
       dbAdapterQuerier(dbAdapter),
       automationId,
     );
+    if (failures.last) {
+      failures = {
+        ...failures,
+        last: {
+          ...failures.last,
+          message: await withHiddenIdentities(
+            dbAdapter,
+            viewer,
+            failures.last.message,
+          ),
+        },
+      };
+    }
     openBatches = await readOpenAIBatches(dbAdapter, automationId);
     let entry = await readInstance(url);
     let read = entry

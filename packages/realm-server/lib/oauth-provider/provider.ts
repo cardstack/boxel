@@ -40,7 +40,7 @@ import {
   consentDetailsHandler,
   type AccountContactLookup,
 } from './consent.ts';
-import type { OAuthProviderConfig } from './config.ts';
+import { openRegistration, type OAuthProviderConfig } from './config.ts';
 import { finishHandler, resumeHandler, userExists } from './finish.ts';
 import { networkMatchOf } from './network-binding.ts';
 import {
@@ -195,7 +195,9 @@ function secondsUntil(epochSeconds: number): number {
 // resume route the library continues it on.
 export interface OAuthProviderService {
   provider: Provider;
-  handleRegistration: Koa.Middleware;
+  // Dynamic client registration, only where open registration is on
+  // (`openRegistration`): elsewhere its route isn't served.
+  handleRegistration: Koa.Middleware | undefined;
   handleAuthorization: Koa.Middleware;
   handleToken: Koa.Middleware;
   handleRevocation: Koa.Middleware;
@@ -288,17 +290,22 @@ export function startOAuthProvider({
       `the OAuth provider's issuer is the realm server's URL, which must have no path: ${serverURL.href}`,
     );
   }
-  let capWarning = unconnectedClientCapWarning(
-    unconnectedClientCap,
-    newClientLimit,
-    longestOAuthProviderCleanupGapSeconds(),
-  );
+  let open = openRegistration(config.mode);
+  let capWarning = open
+    ? unconnectedClientCapWarning(
+        unconnectedClientCap,
+        newClientLimit,
+        longestOAuthProviderCleanupGapSeconds(),
+      )
+    : undefined;
   if (capWarning) {
     log.warn(capWarning);
   }
   setNetworkPseudonymKey(realmSecretSeed);
   let issuer = oauthIssuer(serverURL);
-  let registry = buildRegistry(issuer, testOnlyResources);
+  let registry = buildRegistry(issuer, testOnlyResources, {
+    mode: config.mode,
+  });
   let hosts = boxelHosts({
     serverURL,
     secureOriginURL,
@@ -317,18 +324,23 @@ export function startOAuthProvider({
     adapter: oauthProviderAdapter(dbAdapter, {
       interactionResumeURL: (id) =>
         `${issuer}${OAUTH_AUTHORIZATION_PATH}/${id}`,
+      dynamicClients: open,
     }),
     renderError: renderLibraryError({ dbAdapter, secureOriginURL }),
     accountExists: (accountId) => userExists(dbAdapter, accountId),
     grantTerms: (grantId, accountId) =>
       readGrantTerms(dbAdapter, grantId, accountId),
-    metadataDocuments: clientMetadataDocuments({
-      hosts,
-      scopes,
-      rateLimitStore,
-      newClientLimit,
-      testOnlyDocumentOrigins,
-    }),
+    // Without it, a client ID that is a URL is unknown, as any other
+    // unregistered ID is.
+    metadataDocuments: open
+      ? clientMetadataDocuments({
+          hosts,
+          scopes,
+          rateLimitStore,
+          newClientLimit,
+          testOnlyDocumentOrigins,
+        })
+      : undefined,
   });
   provider.use(
     keepAuthorizationErrorsOnBoxelsPage({ dbAdapter, secureOriginURL, issuer }),
@@ -432,14 +444,16 @@ export function startOAuthProvider({
         handleConnectionsDisconnect: connectionsDisconnectHandler(deps),
       };
     },
-    handleRegistration: registrationHandler({
-      hosts,
-      scopes,
-      dbAdapter,
-      rateLimitStore,
-      newClientLimit,
-      unconnectedClientCap,
-    }),
+    handleRegistration: open
+      ? registrationHandler({
+          hosts,
+          scopes,
+          dbAdapter,
+          rateLimitStore,
+          newClientLimit,
+          unconnectedClientCap,
+        })
+      : undefined,
   };
 }
 
@@ -478,6 +492,11 @@ export function createOAuthProvider({
   metadataDocuments?: ClientMetadataDocuments;
 }): Provider {
   let scopes = registryScopes(registry);
+  let open = openRegistration(config.mode);
+  // A client ID metadata document is open registration too. The provider is
+  // built from the mode here as well as by its caller, so a closed mode can't
+  // download a document whatever the caller passes.
+  let documents = open ? metadataDocuments : undefined;
   let configuration: Configuration = {
     adapter,
     clients: libraryClients(preRegistered),
@@ -606,9 +625,9 @@ export function createOAuthProvider({
     // The only fetch the provider makes: every feature that would fetch
     // another URL is off, and registration drops each field that would name
     // one. Without Boxel's handling there is nothing to fetch.
-    ...(metadataDocuments
+    ...(documents
       ? {
-          fetch: metadataDocuments.fetch,
+          fetch: documents.fetch,
           fetchResponseBodyLimits: {
             'client_id metadata document': MAX_DOCUMENT_BYTES,
           },
@@ -622,7 +641,7 @@ export function createOAuthProvider({
               value: unknown,
               metadata: object,
             ) =>
-              metadataDocuments.validate(
+              documents.validate(
                 ctx,
                 key,
                 value,
@@ -683,9 +702,10 @@ export function createOAuthProvider({
         },
       },
       // Dynamic client registration, open to any caller (ADR 021 §1.4) and
-      // checked by Boxel before the library sees it (`registration.ts`).
+      // checked by Boxel before the library sees it (`registration.ts`). On
+      // only with open registration.
       registration: {
-        enabled: true,
+        enabled: open,
         // Open: a client needs no token issued ahead of time to register.
         initialAccessToken: false,
         policies: undefined,
@@ -703,12 +723,12 @@ export function createOAuthProvider({
       // A client identified by the URL of a document describing it, which
       // the library downloads through Boxel's `fetch` and keeps in memory
       // (`client-metadata-document.ts`). On only with Boxel's handling.
-      clientIdMetadataDocument: metadataDocuments
+      clientIdMetadataDocument: documents
         ? {
             enabled: true,
             ack: 'draft-02',
-            allowFetch: metadataDocuments.allowFetch,
-            allowClient: metadataDocuments.allowClient,
+            allowFetch: documents.allowFetch,
+            allowClient: documents.allowClient,
             cacheDuration: { ...DOCUMENT_CACHE_SECONDS },
           }
         : { enabled: false },
@@ -814,7 +834,13 @@ export function createOAuthProvider({
       document.token_endpoint = `${issuer}${OAUTH_TOKEN_PATH}`;
       document.revocation_endpoint = `${issuer}${OAUTH_REVOCATION_PATH}`;
       document.revocation_endpoint_auth_methods_supported = ['none'];
-      document.registration_endpoint = `${issuer}${OAUTH_REGISTRATION_PATH}`;
+      if (open) {
+        document.registration_endpoint = `${issuer}${OAUTH_REGISTRATION_PATH}`;
+      } else {
+        // The library lists it only with the feature on, which a closed mode
+        // never sets; removed all the same, so discovery can't advertise it.
+        delete document.client_id_metadata_document_supported;
+      }
       document.device_authorization_endpoint = `${issuer}${OAUTH_DEVICE_AUTHORIZATION_PATH}`;
       ctx.body = document;
     }
@@ -909,9 +935,9 @@ export function createOAuthProvider({
   });
 
   log.info(
-    `OAuth provider on: issuer ${issuer}, resources ${registry
-      .map(({ id }) => id)
-      .join(', ')}`,
+    `OAuth provider on${
+      open ? '' : ' (pre-registered clients only)'
+    }: issuer ${issuer}, resources ${registry.map(({ id }) => id).join(', ')}`,
   );
   return provider;
 }

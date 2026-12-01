@@ -702,7 +702,9 @@ export interface JobEventContent {
   // The automation card the run belongs to, as its identifier in RRI form
   // (ADR 002): the spelling the card's own id has.
   automation: string;
-  state: 'pending' | 'running' | 'complete' | 'error' | 'canceled';
+  // `waiting`: a pass ended on a batch of AI requests, and the run waits
+  // for its next pass.
+  state: 'pending' | 'running' | 'waiting' | 'complete' | 'error' | 'canceled';
   // Where the run is, or for an ended run where it got to: `admission`
   // checks the run may go ahead, `script` runs it, `commit` lands its writes.
   // Null for a run no attempt has started.

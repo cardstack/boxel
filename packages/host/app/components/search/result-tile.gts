@@ -1,9 +1,11 @@
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
+import { service } from '@ember/service';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
 import { modifier } from 'ember-modifier';
+import { trackedFunction } from 'reactiveweb/function';
 
 import { Button } from '@cardstack/boxel-ui/components';
 import { and, cn, not } from '@cardstack/boxel-ui/helpers';
@@ -13,6 +15,8 @@ import {
   baseCardRef,
   cardTypeDisplayName,
   cardTypeIcon,
+  loadCardDef,
+  rri,
   type RenderableSearchEntryLike,
   type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
@@ -20,6 +24,7 @@ import {
 import AdornLabel from '@cardstack/host/components/adorn/adorn-label';
 import AdornSelectChip from '@cardstack/host/components/adorn/adorn-select-chip';
 import { htmlComponent } from '@cardstack/host/lib/html-component';
+import type LoaderService from '@cardstack/host/services/loader-service';
 
 import {
   removeCardJsonExtension,
@@ -51,9 +56,10 @@ interface Signature {
     // A live card resolved by URL paste (`getCard`), rendered with a
     // `CardRenderer` so it matches the prerendered tiles around it.
     card?: CardDef;
-    // The "Create New <Type>" affordance for a realm the user can write to.
+    // The "Create New" affordance for a realm the user can write to.
     newCard?: NewCardArgs;
-    // The workspace a new card goes into, named on the "Create New" tile.
+    // The workspace a new card goes into, named in the "Create New" tile's
+    // accessible name.
     newCardRealmName?: string;
     isSelected: boolean;
     multiSelect?: boolean;
@@ -96,7 +102,12 @@ interface Signature {
 // matching the prerendered tiles' default native rendering.
 const defaultResultsCardRef: ResolvedCodeRef = baseCardRef;
 
+// A display name that already ends in the word "card", in any case.
+const ENDS_WITH_CARD = /\bcard$/i;
+
 export default class SearchResultTile extends Component<Signature> {
+  @service declare private loaderService: LoaderService;
+
   // The tile element, captured so the shared positionAdornLabel modifier can
   // anchor the type-label tab to the card's footprint (the same way the
   // stack-item overlay anchors to the rendered card). Tracked so the label
@@ -119,11 +130,48 @@ export default class SearchResultTile extends Component<Signature> {
     return this.args.adornPositionLabel ?? noopPositionLabel;
   }
 
-  private get createNewLabel(): string {
+  // The display name of the type a "Create New" tile makes (`Pet`, or `Card`
+  // for the base type), read from the class rather than the ref's export name
+  // so a code identifier like `CardDef` never reaches the user.
+  private newCardTypeName = trackedFunction(this, async () => {
+    let newCard = this.args.newCard;
+    if (!newCard) {
+      return undefined;
+    }
+    try {
+      let cardDef = await loadCardDef(newCard.ref, {
+        loader: this.loaderService.loader,
+        relativeTo: newCard.relativeTo ? rri(newCard.relativeTo) : undefined,
+      });
+      return cardDef.displayName;
+    } catch (error) {
+      console.warn(
+        'Could not load the card type for the Create New tile',
+        newCard.ref,
+        error,
+      );
+      return undefined;
+    }
+  });
+
+  // The "Create New" tile's accessible name: the action, the type and the
+  // workspace. It starts with the visible label so voice control can reach the
+  // tile by saying "Create New". A type reads as "<Display name> card" ("Pet
+  // card"), or as its display name alone when that already ends in "Card"
+  // ("System Card"). The base type, and a type still loading or that failed to
+  // load, reads as plain "card".
+  private get createNewDescription(): string {
+    let typeName = this.newCardTypeName.value;
+    let noun =
+      !typeName || typeName === 'Card'
+        ? 'card'
+        : ENDS_WITH_CARD.test(typeName)
+          ? typeName
+          : `${typeName} card`;
     let realmName = this.args.newCardRealmName;
     return realmName
-      ? `Create New ${this.cardRefName} in ${realmName}`
-      : `Create New ${this.cardRefName}`;
+      ? `Create new ${noun} in ${realmName}`
+      : `Create new ${noun}`;
   }
 
   private get isNewCard(): boolean {
@@ -155,11 +203,6 @@ export default class SearchResultTile extends Component<Signature> {
       return cardTypeIcon(this.args.card);
     }
     return undefined;
-  }
-
-  private get cardRefName(): string {
-    let ref = this.args.newCard?.ref as { name?: string } | undefined;
-    return ref?.name ?? 'Card';
   }
 
   private get resolvedItemId(): string | undefined {
@@ -236,6 +279,7 @@ export default class SearchResultTile extends Component<Signature> {
       {{on 'dblclick' this.handleDblClick}}
       {{on 'keydown' this.handleKeydown}}
       {{this.registerCardEl}}
+      aria-label={{if this.isNewCard this.createNewDescription}}
       data-test-item-button-create-new={{@newCard.realmURL}}
       data-test-item-button={{removeCardJsonExtension this.resolvedItemId}}
       data-test-item-button-selected={{if @isSelected 'true'}}
@@ -297,17 +341,8 @@ export default class SearchResultTile extends Component<Signature> {
           height='16'
           role='presentation'
         />
-        <span
-          class='create-new-label'
-          title={{this.createNewLabel}}
-          data-test-create-new-label
-        >
+        <span class='create-new-label' data-test-create-new-label>
           Create New
-          {{this.cardRefName}}
-          {{#if @newCardRealmName}}
-            in
-            <strong>{{@newCardRealmName}}</strong>
-          {{/if}}
         </span>
       {{else if @entry}}
         <@entry.component
@@ -374,14 +409,9 @@ export default class SearchResultTile extends Component<Signature> {
         stroke: none;
       }
       .create-new-label {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
         min-width: 0;
-        overflow: hidden;
-        overflow-wrap: anywhere;
+        overflow-wrap: break-word;
         white-space: normal;
-        text-align: start;
       }
 
       .selection-indicator {

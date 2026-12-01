@@ -10,6 +10,7 @@ scope:
   - packages/pretui/components/search-input.gts
   - packages/pretui/components/input-group.gts
   - packages/pretui/components/filter-chips.gts
+  - packages/pretui/components/command-palette.gts
   - packages/pretui/internal/field-dress.gts
 ---
 

@@ -10,11 +10,16 @@ import {
   spendCredits,
 } from '@cardstack/billing/billing-queries';
 import {
+  cancelAutomationRun,
   createAutomationRun,
   DAYS_PER_AVERAGE_MONTH,
+  dbAdapterQuerier,
   insertPermissions,
   param,
   query,
+  recordAIBatch,
+  recordAIBatchSettled,
+  recordAIBatchUnreadable,
   ri,
   rri,
   type AutomationRun,
@@ -25,9 +30,16 @@ import {
   logRunPlatformLine,
 } from '@cardstack/runtime-common/automation-run-log';
 import { callApiLogLine } from '@cardstack/runtime-common/automation-run-limits';
-import { previewFilesKeptUntil } from '@cardstack/runtime-common/automation-runs';
+import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
+import {
+  previewFilesKeptUntil,
+  returnAutomationRunToWaiting,
+  startAutomationRunAttempt,
+  waitAutomationRun,
+} from '@cardstack/runtime-common/automation-runs';
 import {
   AUTOMATION_PREVIEW_FILE_PATH,
+  AUTOMATION_RUN_LOG_PATH,
   AUTOMATION_RUN_REPORT_PATH,
   AUTOMATION_STORAGE_PATH,
 } from '@cardstack/runtime-common/automation-routes';
@@ -135,6 +147,64 @@ module(basename(import.meta.filename), function (hooks) {
     await dbAdapter.execute(`UPDATE automation_runs SET ${set} WHERE id = $1`, {
       bind: [runId],
     });
+  }
+
+  // `attempt`, the pass that owns `run`, sends the run's AI requests as the
+  // batch `batchId`: it records the batch and the journal holding the batch's
+  // unanswered request, and the run waits on the batch. A run not yet started
+  // is started by `attempt` first.
+  async function waitOn(
+    run: AutomationRun,
+    attempt: number,
+    batchId: string,
+    {
+      requestCount = 2,
+      submittedAt,
+    }: { requestCount?: number; submittedAt?: string } = {},
+  ) {
+    if (attempt === 1) {
+      await startAutomationRunAttempt(dbAdapter, run.id, attempt);
+    }
+    await recordAIBatch(dbAdapter, {
+      batchId,
+      runId: run.id,
+      actsAs: run.actsAs,
+      realm: ri(realm.url),
+      automationId: rri(automationURL()),
+      model: 'openai/gpt-4.1-mini',
+      requestCount,
+      milestone: 'Summarize',
+      estimatedUsd: 0.02,
+      runAIReservation: `reservation-${batchId}`,
+      reservedCredits: requestCount,
+      deadline: new Date('2026-11-10T20:00:00.000Z'),
+      expiresAt: null,
+      state: 'in_progress',
+      submittedAt: submittedAt ? new Date(submittedAt) : undefined,
+    });
+    await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, [
+      {
+        method: 'resolve',
+        args: JSON.stringify([{ prompt: 'Summarize the notes' }]),
+        customId: `request-${batchId}`,
+      },
+    ]);
+    let waiting = await waitAutomationRun(dbAdapter, run.id, attempt, {
+      runId: run.id,
+      scheduledAt: new Date().toISOString(),
+      dryRun: false,
+      triggerKind: 'manual',
+    });
+    if (!waiting) {
+      throw new Error(`run ${run.id} didn't wait on batch ${batchId}`);
+    }
+  }
+
+  // Starts the next pass of a waiting run as `attempt`, as the tick and its
+  // job do.
+  async function nextPass(runId: string, attempt: number) {
+    await setRun(runId, `state = 'pending'`);
+    await startAutomationRunAttempt(dbAdapter, runId, attempt);
   }
 
   function get(path: string, user: string, params: Record<string, string>) {
@@ -354,6 +424,206 @@ module(basename(import.meta.filename), function (hooks) {
       });
     });
 
+    test('a run’s report lists the batches its passes sent, how each ended and what Boxel charged', async function (assert) {
+      let owner = await ownerUser();
+      let run = await newRun(OWNER);
+      let batchId = `batch_${randomUUID()}`;
+      await waitOn(run, 1, batchId, {
+        requestCount: 4,
+        submittedAt: '2026-11-10T19:00:00.000Z',
+      });
+
+      let waiting = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: run.id,
+      });
+      assert.strictEqual(waiting.status, 200, waiting.text);
+      let waitingAttributes = waiting.body.data.attributes;
+      assert.strictEqual(waitingAttributes.state, 'waiting');
+      assert.deepEqual(
+        waitingAttributes.batches,
+        [
+          {
+            batchId,
+            runId: run.id,
+            milestone: 'Summarize',
+            requestCount: 4,
+            submittedAt: '2026-11-10T19:00:00.000Z',
+            deadline: '2026-11-10T20:00:00.000Z',
+            finalizedAt: null,
+            state: 'in_progress',
+            stateReadAt: waitingAttributes.batches[0]?.stateReadAt,
+            outcome: 'waiting',
+            hold: null,
+            cost: { kind: 'pending' },
+          },
+        ],
+        'a batch no pass has read yet waits, and the batch’s cost is pending',
+      );
+
+      // The run's next pass reads the batch's results, and the settle job
+      // charges the batch.
+      await nextPass(run.id, 2);
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'completed', finalized_at = now(), results_read_at = now() WHERE batch_id =`,
+        param(batchId),
+      ]);
+      await addToCreditsLedger(dbAdapter, {
+        userId: owner.id,
+        creditAmount: -12,
+        creditType: 'extra_credit_used',
+        subscriptionCycleId: null,
+        charge: {
+          kind: 'batched_ai',
+          realm: ri(realm.url),
+          runId: run.id,
+          batchId,
+        },
+        chargeId: randomUUID(),
+      });
+      await recordAIBatchSettled(dbAdapter, batchId, {
+        usd: 0.012,
+        estimated: false,
+      });
+
+      let completed = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: run.id,
+      });
+      let [batch] = completed.body.data.attributes.batches;
+      assert.deepEqual(
+        [batch.outcome, batch.hold, batch.cost],
+        ['completed', null, { kind: 'settled', credits: 12, estimated: false }],
+        'a batch whose results a pass read reads as completed, and shows the credits Boxel charged',
+      );
+      assert.strictEqual(
+        completed.body.data.attributes.cost.creditsByKind.batched_ai,
+        12,
+        'the run’s receipt counts the batch’s charge',
+      );
+
+      // The same pass sends a second batch, and the run waits again.
+      let secondId = `batch_${randomUUID()}`;
+      await waitOn(run, 2, secondId, {
+        requestCount: 1,
+        submittedAt: '2026-11-10T19:30:00.000Z',
+      });
+      let twice = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: run.id,
+      });
+      assert.deepEqual(
+        [
+          twice.body.data.attributes.state,
+          twice.body.data.attributes.batches.map(
+            (b: { batchId: string; outcome: string }) => [b.batchId, b.outcome],
+          ),
+        ],
+        [
+          'waiting',
+          [
+            [batchId, 'completed'],
+            [secondId, 'waiting'],
+          ],
+        ],
+        'the one run lists each batch its passes sent, oldest first',
+      );
+
+      // A batch a pass found still open at the deadline: the pass sent the
+      // requests at the normal price.
+      let late = await newRun(OWNER);
+      let lateId = `batch_${randomUUID()}`;
+      await waitOn(late, 1, lateId);
+      await nextPass(late.id, 2);
+      await query(dbAdapter, [
+        'UPDATE ai_batches SET deadline_missed_at = now() WHERE batch_id =',
+        param(lateId),
+      ]);
+      let lateReport = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: late.id,
+      });
+      assert.deepEqual(
+        lateReport.body.data.attributes.batches.map(
+          (b: { outcome: string; cost: unknown }) => [b.outcome, b.cost],
+        ),
+        [['deadline-reached', { kind: 'pending' }]],
+        'a late batch reads as deadline reached, and the batch’s cost stays pending until the settle job charges the batch',
+      );
+
+      // A batch OpenRouter ended without results before any pass found the
+      // batch unusable.
+      let failed = await newRun(OWNER);
+      let failedId = `batch_${randomUUID()}`;
+      await waitOn(failed, 1, failedId);
+      await nextPass(failed.id, 2);
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'expired', finalized_at = now() - interval '5 minutes', deadline_missed_at = now() WHERE batch_id =`,
+        param(failedId),
+      ]);
+      let failedReport = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: failed.id,
+      });
+      assert.strictEqual(
+        failedReport.body.data.attributes.batches[0]?.outcome,
+        'provider-ended',
+        'a batch the AI provider ended before the deadline reads as ended by the provider',
+      );
+    });
+
+    test('a batch reads as completed only once a pass of its run read the batch’s results, and a retry, or a run that ended first, says so', async function (assert) {
+      let run = await newRun(OWNER);
+      let batchId = `batch_${randomUUID()}`;
+      await waitOn(run, 1, batchId);
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'completed', finalized_at = now() WHERE batch_id =`,
+        param(batchId),
+      ]);
+      async function outcomeOf() {
+        let report = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+          run: run.id,
+        });
+        let [batch] = report.body.data.attributes.batches;
+        return [batch?.outcome, batch?.hold];
+      }
+
+      // The next pass started but hasn't read the batch: still waiting.
+      await nextPass(run.id, 2);
+      assert.deepEqual(
+        await outcomeOf(),
+        ['waiting', null],
+        'a completed batch no pass has read still waits',
+      );
+
+      // The pass couldn't read the batch's results, and the run waits for
+      // the retry.
+      await returnAutomationRunToWaiting(dbAdapter, run.id, 2);
+      await recordAIBatchUnreadable(dbAdapter, batchId);
+      assert.deepEqual(
+        await outcomeOf(),
+        ['waiting', 'retrying'],
+        'a retry still to come reads as a retry',
+      );
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET retry_at = now() - interval '1 minute' WHERE batch_id =`,
+        param(batchId),
+      ]);
+      assert.deepEqual(
+        await outcomeOf(),
+        ['waiting', null],
+        'a retry that is due holds nothing',
+      );
+
+      // A person cancels the waiting run before any pass read the batch.
+      let canceled = await cancelAutomationRun(dbAdapter, run.id, WRITER);
+      assert.strictEqual(
+        canceled?.state,
+        'canceled',
+        'the waiting run cancels',
+      );
+      assert.deepEqual(
+        await outcomeOf(),
+        ['run-ended', null],
+        'the batch reads as its run ending before reading it',
+      );
+    });
+
     test('a caller who is not a direct writer is refused, and a run of another realm is not found', async function (assert) {
       let run = await newRun(OWNER);
       let reader = await get(AUTOMATION_RUN_REPORT_PATH, READER, {
@@ -392,6 +662,84 @@ module(basename(import.meta.filename), function (hooks) {
         run: 'nope',
       });
       assert.strictEqual(malformed.status, 404, malformed.text);
+    });
+  });
+
+  module('a run’s log', function () {
+    test('a platform line names a person only to a viewer who shares a named realm grant with that person', async function (assert) {
+      let run = await newRun(OUTSIDER);
+      // Lines as a run's log can hold them, naming the person the run acts
+      // as and the person who canceled the run.
+      await logRunPlatformLine(dbAdapter, run.id, {
+        kind: 'admission',
+        level: 'info',
+        message: `Admitted the run as ${OUTSIDER}, with 0 declared operations checked`,
+        data: { admitted: true, actsAs: OUTSIDER, operations: 0 },
+      });
+      await logRunPlatformLine(dbAdapter, run.id, {
+        kind: 'finish',
+        level: 'warn',
+        message: `The run was canceled by ${OWNER}`,
+      });
+      await appendRunLog(dbAdapter, run.id, [
+        {
+          at: Date.now(),
+          source: 'script',
+          kind: 'console',
+          level: 'log',
+          message: `looked up ${OUTSIDER}`,
+        },
+      ]);
+
+      let response = await get(AUTOMATION_RUN_LOG_PATH, WRITER, {
+        run: run.id,
+      });
+      assert.strictEqual(response.status, 200, response.text);
+      let lines = response.body.data.attributes.lines as {
+        source: string;
+        kind: string;
+        message: string;
+        data?: Record<string, unknown>;
+      }[];
+      let admission = lines.find((line) => line.kind === 'admission');
+      assert.strictEqual(
+        admission?.message,
+        'Admitted the run as someone, with 0 declared operations checked',
+        'the message hides the id the viewer may not see',
+      );
+      assert.deepEqual(
+        admission?.data,
+        { admitted: true, actsAs: null, operations: 0 },
+        'a data value that is a hidden id reads as null',
+      );
+      assert.strictEqual(
+        lines.find((line) => line.kind === 'finish')?.message,
+        `The run was canceled by ${OWNER}`,
+        'an id the viewer may see is kept',
+      );
+      assert.strictEqual(
+        lines.find((line) => line.source === 'script')?.message,
+        `looked up ${OUTSIDER}`,
+        'a script’s own line passes as the script wrote it',
+      );
+
+      // A grant that names both of them in another realm is enough.
+      await insertPermissions(dbAdapter, new URL(OTHER_REALM), {
+        [WRITER]: ['read'],
+      });
+      let shown = await get(AUTOMATION_RUN_LOG_PATH, WRITER, { run: run.id });
+      let shownAdmission = (
+        shown.body.data.attributes.lines as {
+          kind: string;
+          message: string;
+          data?: Record<string, unknown>;
+        }[]
+      ).find((line) => line.kind === 'admission');
+      assert.strictEqual(
+        shownAdmission?.message,
+        `Admitted the run as ${OUTSIDER}, with 0 declared operations checked`,
+      );
+      assert.strictEqual(shownAdmission?.data?.actsAs, OUTSIDER);
     });
   });
 

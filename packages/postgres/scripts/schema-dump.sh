@@ -63,6 +63,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=automation_run_log \
   --exclude-table-and-children=automation_run_milestones \
   --exclude-table-and-children=automation_run_tasks \
+  --exclude-table-and-children=automation_run_journals \
   --exclude-table-and-children=automations \
   --exclude-table-and-children=ai_batches \
   --exclude-table-and-children=unrecorded_ai_batches \

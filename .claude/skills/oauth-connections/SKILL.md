@@ -126,9 +126,24 @@ records that client's id and token endpoint when the person signs in, and
 mints only through a client that still has both. A share a writer swaps
 another app into keeps serving connections only when the new key is the
 same app (a rotated secret, or the same app stored by another writer); for
-another app, the connections need an administrator and their refresh tokens
-are never sent, so a client swapped into a share can't collect the refresh
-tokens another app was issued.
+another app, the connections stop minting and their refresh tokens are never
+sent, so a client swapped into a share can't collect the refresh tokens
+another app was issued. When the new app is for the same service (its token
+endpoint on the same origin as the one the connection records), each
+connection's owner reconnects through the share, which signs in through the
+app the share holds and pins the connection to it: the reconnect lists that
+app (`GET /_oauth/clients?reconnect=`) to an owner who still reads the
+share's realm, and the key listing gives the connection the status
+`app-replaced`, which the key page draws with Reconnect. A reconnect keeps the
+connection's grants, which were approved for its service's destinations, and
+sending holds a key only to its kind, never to its client's API hosts. So a
+share holding another service's app, an app whose API hosts don't cover every
+destination the connection has a grant for (two Google apps share a token
+endpoint but not their APIs), or a key that isn't a sign-in app offers no
+reconnect, and starting one is refused 409: the owner connects a new account
+instead. A payer who no longer reads the share's realm can't reconnect
+through it either, so a run's notice goes to the realm's direct writers
+(`fix-share`) instead of the payer.
 
 **Grants of a minting key hold a marker, not a secret.** A refresh token
 rotates on every refresh and only ever goes to a token endpoint, so a grant of
@@ -153,12 +168,13 @@ A refresh (or a code exchange) the token endpoint refuses is classified once,
 and every call through the key is refused **`credential-rejected`, 424**, with
 `meta.reason`, `meta.slot` and `meta.destination`. Nothing is sent to the API.
 
-| `meta.reason` | Token endpoint said                                                                                    | What changed                                                                                                  | Who fixes it                                                                                                           |
-| ------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `rejected`    | `invalid_grant` (revoked, expired, or a refresh token spent elsewhere)                                 | `user_keys.state = 'rejected'`, `oauth_connections.rejected_at`; later calls are refused without asking       | The connection's owner: Reconnect in the secure window (signs in through the client again; same key, grants, bindings) |
-| `needs-admin` | `invalid_client` / `unauthorized_client`, or a bare 401                                                | `oauth_clients.state` (or `platform_oauth_clients.state`) = `broken`; every connection through it is affected | The client's owner replaces its secret (`PATCH /_user-keys/:id`), or an operator replaces a platform client's          |
-| `needs-admin` | — (not asked: the client is gone, its share is suspended or unshared, or its share's key was deleted)  | nothing; the connection's client reference is null, or its share isn't active                                 | A direct writer resumes the share, or swaps in a key for the same app (the same client id and token endpoint)          |
-| `unavailable` | 5xx, a timeout, a dropped connection or `temporarily_unavailable`, after the retries (0.5 s, then 2 s) | nothing                                                                                                       | Nobody: the next call tries again                                                                                      |
+| `meta.reason` | Token endpoint said                                                                                    | What changed                                                                                                  | Who fixes it                                                                                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rejected`    | `invalid_grant` (revoked, expired, or a refresh token spent elsewhere)                                 | `user_keys.state = 'rejected'`, `oauth_connections.rejected_at`; later calls are refused without asking       | The connection's owner: Reconnect in the secure window (signs in through the client again; same key, grants, bindings)                                                  |
+| `needs-admin` | `invalid_client` / `unauthorized_client`, or a bare 401                                                | `oauth_clients.state` (or `platform_oauth_clients.state`) = `broken`; every connection through it is affected | The client's owner replaces its secret (`PATCH /_user-keys/:id`), or an operator replaces a platform client's                                                           |
+| `needs-admin` | — (not asked: the client is gone, its share is suspended or unshared, or its share's key was deleted)  | nothing; the connection's client reference is null, or its share isn't active                                 | A direct writer resumes the share, or swaps in a key for the same app (the same client id and token endpoint)                                                           |
+| `needs-admin` | — (not asked: the share holds another app than the one the connection's tokens were issued to)         | nothing; the share's key is another client, or a key nobody signs in through                                  | The connection's owner reconnects through the share's app for the same service, or connects through another client when the share holds no sign-in app for that service |
+| `unavailable` | 5xx, a timeout, a dropped connection or `temporarily_unavailable`, after the retries (0.5 s, then 2 s) | nothing                                                                                                       | Nobody: the next call tries again                                                                                                                                       |
 
 GitHub answers a refused grant with **200** and an `error` in the body; that is
 classified the same way.
@@ -245,12 +261,12 @@ for a `{{userKey}}` slot: the payer's connection).
 the notices that stand, against the key, its client and its share as they
 are now (`mintingFix` in `lib/oauth.ts` names the part that is broken):
 
-| Notice          | Stands while                                                                                                                         | Who is told                             | What fixes it                                                                                                                 |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `reconnect`     | The payer's connection is rejected, or its access-only token expired                                                                 | The payer                               | Reconnect in the secure window, opened with `#reconnect=<key id>` (`reconnectFragment`)                                       |
-| `connect-again` | The client the payer's connection signed in through was deleted, so a reconnect can't help                                           | The payer                               | Connect through a client that exists, from the secure window's connect page, and approve the operation for the new connection |
-| `fix-client`    | The client it mints through is broken: the connection's own or shared client, or an `{{apiKey}}` share's `client_credentials` client | The client key's owner                  | The owner replaces the client's secret                                                                                        |
-| `fix-share`     | The share is suspended, unshared, holds no key or another app, or holds a key the vendor refused                                     | The direct writers of the share's realm | A direct writer resumes the share or swaps a working key in                                                                   |
+| Notice          | Stands while                                                                                                                                                                              | Who is told                             | What fixes it                                                                                                                 |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `reconnect`     | The payer's connection is rejected, or its access-only token expired; with `cause: 'app-replaced'`, the share it signed in through holds another working sign-in app for the same service | The payer                               | Reconnect in the secure window, opened with `#reconnect=<key id>` (`reconnectFragment`), through the app the share holds      |
+| `connect-again` | The client the payer's connection signed in through was deleted, or (`cause: 'share-holds-no-app'`) its share holds no sign-in app for the same service, so a reconnect can't help        | The payer                               | Connect through a client that exists, from the secure window's connect page, and approve the operation for the new connection |
+| `fix-client`    | The client it mints through is broken: the connection's own client, the sign-in app its share holds, or an `{{apiKey}}` share's `client_credentials` client                               | The client key's owner                  | The owner replaces the client's secret                                                                                        |
+| `fix-share`     | The share is suspended, unshared or holds no key, or holds a key the vendor refused                                                                                                       | The direct writers of the share's realm | A direct writer resumes the share or swaps a working key in                                                                   |
 
 So a notice ends once what it reports is fixed, with nothing to clear. A
 broken platform client tells no one here: an operator replaces it (see
@@ -475,7 +491,10 @@ answers as if they didn't exist. Both are installed at
   (`needs-admin`), and a broken `client_credentials` client. And unattended
   runs: a rejected connection and a broken client each end the run and tell
   the payer or the client's owner until fixed, a suspended client share is
-  recorded at admission and tells the realm's direct writers, `unavailable`
+  recorded at admission and tells the realm's direct writers, a share swapped
+  to another app tells the payer to reconnect through it (or that app's owner
+  while it is broken), a share swapped to a key nobody signs in through tells
+  the payer to connect again, `unavailable`
   is asked again and then refuses only the call, and a 401 to a minted token
   is asked once more, and only once, and only for a run.
 - `packages/realm-server/tests/system-keys-test.ts` — the platform client

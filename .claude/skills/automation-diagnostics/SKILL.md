@@ -92,6 +92,13 @@ SELECT automation_id, realm, payer, state, pause_reason, paused_by,
   an automation_ lists each reason and who can resume it.
 - **`waiting-for-credits`**: the payer's balance was under the minimum when
   the run came due. Check the payer's ledger (step 7).
+- **`paused` with `realms-changed`, `realm-access-lost`,
+  `read-realm-archived` or `read-realm-deleted`**: the card names another
+  realm for its runs to read that the payer didn't agree to, that the payer
+  no longer directly writes, or that someone archived or deleted.
+  `pause_problems` names the realm. The `automations` skill's _Other realms a
+  run reads_ says how each clears; `caps_snapshot->'readRealms'` holds the
+  realms the payer agreed to, and a deleted realm is already gone from it.
 - **`done`**: every trigger is spent (past `until`, or `count` reached).
 - **`active` with `next_run` in the future, past last night**: the schedule
   placed no run last night. Read the card's triggers (cron, time zone, `until`,
@@ -494,8 +501,8 @@ packages/observability/scripts/tail-logs.sh --env staging --service worker \
   lost (it ran out of reservations or finished without ending the run). Read
   the run's job and reservations (step 4); reservations closed `killed` or
   `interrupted` mean workers died under the run.
-- **`<step> made up <n> run(s)`**: a registered reconcile step (such as a
-  batch's follow-up whose deadline passed) made up its own runs.
+- **`<step> made up <n> run(s)`**: a registered reconcile step made up its
+  own runs.
 
 Lines saying `had no live job and ended` are runs reconcile ended rather than
 made up; they don't fire this alert, but they come from the same lost jobs.
