@@ -2180,7 +2180,9 @@ for a run row its trigger has already made with `createAutomationRun`:
 4. Reads the script file with the run's token, so the read takes the realm's
    check as the run's identity (`missing-script` when it can't), and records
    its id and the sha256 of its text with `recordAutomationRunScript`. At
-   most `MAX_AUTOMATION_SCRIPT_CHARS` (100,000) characters. Then finishes
+   most `MAX_AUTOMATION_SCRIPT_CHARS` (1,000,000) characters, ten times the
+   interactive surface's limit, since a script carries any library it uses
+   in its own text; the comment on the constant says what bounds it. Then finishes
    admission: the script parses, every declared operation passes, and the
    spending check, after which `recordAutomationRunAdmitted` sets
    `admitted_at` and the log gets its `admission` line.

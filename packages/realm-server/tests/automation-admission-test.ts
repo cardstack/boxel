@@ -49,6 +49,7 @@ import {
   readAutomationDeclaration,
 } from '@cardstack/runtime-common/automation-declaration';
 import { readRunLog } from '@cardstack/runtime-common/automation-run-log';
+import { MAX_AUTOMATION_SCRIPT_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import {
   startDueWaitingRuns,
   startResumedWaitingRuns,
@@ -179,6 +180,17 @@ const READS_ROSTER = 'automation/reads-roster';
 const ROSTER_URL = 'http://127.0.0.1:4444/admission-roster/';
 const NEEDS_APPROVAL = 'automation/needs-approval';
 const BROKEN = 'automation/broken';
+// `SCRIPT` padded with a comment to `length` characters.
+function scriptOfLength(length: number): string {
+  let padding = length - SCRIPT.length;
+  return `${SCRIPT}//${'x'.repeat(padding - 3)}\n`;
+}
+// A script the size of one that carries its own library: well over the
+// interactive surface's 100,000 characters.
+const LIBRARY_SIZED = 'automation/library-sized';
+const LIBRARY_SIZED_SCRIPT = scriptOfLength(150_000);
+// One character over the longest script a run takes.
+const TOO_LONG = 'automation/too-long';
 // Caps small enough that one run's cost ceiling (505 credits at the test
 // prices) is below the minimum balance floor (1,000 credits).
 const SPENDING_CAPS = {
@@ -230,6 +242,10 @@ module(basename(import.meta.filename), function (hooks) {
         operations: [{ targetType: INBOX, operation: 'list' }],
       }),
       ...automationCard(BROKEN, { script: 'await realm.fs.writeText(\n' }),
+      ...automationCard(LIBRARY_SIZED, { script: LIBRARY_SIZED_SCRIPT }),
+      ...automationCard(TOO_LONG, {
+        script: scriptOfLength(MAX_AUTOMATION_SCRIPT_CHARS + 1),
+      }),
       ...automationCard(SPENDING, { caps: SPENDING_CAPS }),
       ...automationCard(DAILY, {
         caps: { ...SPENDING_CAPS, dailyCredits: 600 },
@@ -1667,6 +1683,35 @@ module(basename(import.meta.filename), function (hooks) {
     await assertRefused(assert, run, result, calls, 'script-error');
     let row = await getAutomationRun(dbAdapter, run.id);
     assert.true(row?.errorMessage?.includes("doesn't parse"));
+  });
+
+  test('a script that carries its own library is admitted and reaches the tab whole', async function (assert) {
+    assert.strictEqual(LIBRARY_SIZED_SCRIPT.length, 150_000);
+    let run = await newRun(LIBRARY_SIZED);
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    assert.strictEqual(result.state, 'complete');
+    assert.strictEqual(calls.length, 1, 'the script ran');
+    let input = (calls[0].commandInput as { json: AutomationScriptInput }).json;
+    assert.strictEqual(
+      input.code,
+      LIBRARY_SIZED_SCRIPT,
+      'the tab is given the whole script',
+    );
+  });
+
+  test('a script longer than a run takes is refused before it runs', async function (assert) {
+    let run = await newRun(TOO_LONG);
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(run, { calls });
+    await assertRefused(assert, run, result, calls, 'script-error');
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.true(
+      row?.errorMessage?.endsWith(
+        `must be between 1 and ${MAX_AUTOMATION_SCRIPT_CHARS} characters`,
+      ),
+      'the run says how long a script may be',
+    );
   });
 
   test('an operation that isn’t approved for automations refuses the run', async function (assert) {
