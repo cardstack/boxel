@@ -11,6 +11,7 @@ import {
 } from '@cardstack/billing/billing-queries';
 import {
   archiveRealm,
+  dbAdapterQuerier,
   insertPermissions,
   internalKeyFor,
   param,
@@ -25,6 +26,7 @@ import {
 import {
   OPEN_AI_BATCHES_LISTED,
   recordAIBatch,
+  recordAIBatchUnreadable,
 } from '@cardstack/runtime-common/ai-batches';
 import {
   automationRef,
@@ -36,6 +38,7 @@ import type { AutomationStatusDocument } from '@cardstack/runtime-common/automat
 import type { AutomationListDocument } from '@cardstack/runtime-common/automation-list';
 import type { AutomationRunListDocument } from '@cardstack/runtime-common/automation-run-list';
 import { scriptErrorText } from '@cardstack/runtime-common/automation-run-command';
+import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
 import { tickAutomations } from '@cardstack/runtime-common/automation-tick';
 import {
   appendRunLog,
@@ -50,8 +53,10 @@ import {
   createAutomationRun,
   endAutomationRunAtCap,
   finishAutomationRun,
+  getAutomationRun,
   recordAutomationRunAdmitted,
   startAutomationRunAttempt,
+  waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
 import {
   checkAutomationCaps,
@@ -285,6 +290,69 @@ module(basename(import.meta.filename), function (hooks) {
         `::int)) WHERE automation_id =`,
         param(automationURL()),
       ]);
+    }
+
+    // A run of the automation's nightly trigger whose first pass sent its AI
+    // requests as the batch `batchId`, due back at `deadline`: the pass
+    // records the batch and the journal holding the batch's unanswered
+    // request, and the run waits on the batch.
+    async function waitingRun(
+      batchId: string,
+      deadline: string,
+      { requestCount = 2 }: { requestCount?: number } = {},
+    ) {
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: randomUUID(),
+        actsAs: PAYER,
+      });
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      await recordAIBatch(dbAdapter, {
+        batchId,
+        runId: run.id,
+        actsAs: PAYER,
+        realm: ri(testRealm.url),
+        automationId: rri(automationURL()),
+        model: 'openai/gpt-4.1-mini',
+        requestCount,
+        estimatedUsd: 0.01,
+        runAIReservation: `reservation-${batchId}`,
+        reservedCredits: 2,
+        deadline: new Date(deadline),
+        expiresAt: null,
+        state: 'in_progress',
+      });
+      await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, [
+        {
+          method: 'resolve',
+          args: JSON.stringify([{ prompt: 'Summarize the import' }]),
+          customId: 'request-0',
+        },
+      ]);
+      let waiting = await waitAutomationRun(dbAdapter, run.id, 1, {
+        runId: run.id,
+        scheduledAt: new Date(NOW * 1000).toISOString(),
+        dryRun: false,
+      });
+      if (!waiting) {
+        throw new Error(`run ${run.id} didn't wait on batch ${batchId}`);
+      }
+      return waiting;
+    }
+
+    // Starts the next pass of a waiting run, as the tick and its job do.
+    async function nextPass(runId: string, attempt = 2) {
+      await query(dbAdapter, [
+        `UPDATE automation_runs SET state = 'pending' WHERE id =`,
+        param(runId),
+      ]);
+      await startAutomationRunAttempt(dbAdapter, runId, attempt);
+    }
+
+    async function stateOf(runId: string) {
+      return (await getAutomationRun(dbAdapter, runId))?.state;
     }
 
     function statusOf(
@@ -612,68 +680,38 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('a switched-on automation reads with its open batches, and a pause holds their follow-ups', async function (assert) {
+    test('a switched-on automation reads with the batches its waiting runs wait on, and a pause holds each such run, leaving it waiting', async function (assert) {
       await writeAutomation();
       await switchOn();
-      let submitting = await createAutomationRun(dbAdapter, {
-        automationId: rri(automationURL()),
-        realm: ri(testRealm.url),
-        trigger: 'nightly',
-        slot: 'slot-submitting',
-        actsAs: PAYER,
+      let late = await waitingRun('batch_late', '2026-11-10T20:00:00.000Z', {
+        requestCount: 3,
       });
-      async function submit(
-        batchId: string,
-        deadline: string,
-        submittedAt?: string,
-      ) {
-        await recordAIBatch(dbAdapter, {
-          batchId,
-          runId: submitting.id,
-          actsAs: PAYER,
-          realm: ri(testRealm.url),
-          automationId: rri(automationURL()),
-          model: 'openai/gpt-4.1-mini',
-          requestCount: 3,
-          estimatedUsd: 0.01,
-          runAIReservation: `reservation-${batchId}`,
-          reservedCredits: 2,
-          deadline: new Date(deadline),
-          expiresAt: null,
-          state: 'in_progress',
-          submittedAt: submittedAt ? new Date(submittedAt) : undefined,
-        });
-      }
-      await submit('batch_late', '2026-11-10T20:00:00.000Z');
-      await submit('batch_soon', '2026-11-10T19:00:00.000Z');
-      // A batch whose follow-up ran to the end is no longer open.
-      await submit('batch_done', '2026-11-10T18:30:00.000Z');
-      let followUp = await createAutomationRun(dbAdapter, {
-        automationId: rri(automationURL()),
-        realm: ri(testRealm.url),
-        trigger: 'batch',
-        slot: 'batch_done',
-        actsAs: PAYER,
+      // The tick made this run pending to start its next pass, which no job
+      // has taken yet.
+      let soon = await waitingRun('batch_soon', '2026-11-10T19:00:00.000Z', {
+        requestCount: 3,
       });
       await query(dbAdapter, [
-        `UPDATE automation_runs SET state = 'complete' WHERE id =`,
-        param(followUp.id),
+        `UPDATE automation_runs SET state = 'pending' WHERE id =`,
+        param(soon.id),
       ]);
+      // A batch whose run ended is not open.
+      let ended = await waitingRun('batch_ended', '2026-11-10T18:30:00.000Z');
       await query(dbAdapter, [
-        `UPDATE ai_batches SET follow_up_run_id =`,
-        param(followUp.id),
-        `WHERE batch_id = 'batch_done'`,
+        `UPDATE automation_runs SET state = 'complete', finished_at = now() WHERE id =`,
+        param(ended.id),
       ]);
-      // A batch submitted before the automation's switch-on gets no
-      // follow-up, and neither does a batch marked dropped.
-      await submit(
-        'batch_before',
-        '2026-11-10T18:45:00.000Z',
-        '2020-01-01T00:00:00.000Z',
-      );
-      await submit('batch_dropped', '2026-11-10T18:50:00.000Z');
+      // Nor is a batch whose answers a pass of its run read, nor one a pass
+      // found past its deadline and sent at the normal price.
+      let read = await waitingRun('batch_read', '2026-11-10T18:40:00.000Z');
+      await nextPass(read.id);
       await query(dbAdapter, [
-        `UPDATE ai_batches SET follow_up_dropped_at = now() WHERE batch_id = 'batch_dropped'`,
+        `UPDATE ai_batches SET state = 'completed', finalized_at = now(), results_read_at = now() WHERE batch_id = 'batch_read'`,
+      ]);
+      let missed = await waitingRun('batch_missed', '2026-11-10T18:50:00.000Z');
+      await nextPass(missed.id);
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET deadline_missed_at = now() WHERE batch_id = 'batch_missed'`,
       ]);
 
       let active = attributesOf(
@@ -681,7 +719,13 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.deepEqual(
         active.switchedOn
-          ? [active.openBatches, active.openBatchCount]
+          ? [
+              active.openBatches.map(({ submittedAt, ...batch }) => ({
+                ...batch,
+                submittedAt: typeof submittedAt,
+              })),
+              active.openBatchCount,
+            ]
           : undefined,
         [
           [
@@ -689,18 +733,26 @@ module(basename(import.meta.filename), function (hooks) {
               batchId: 'batch_soon',
               deadline: '2026-11-10T19:00:00.000Z',
               requestCount: 3,
-              followUpHeld: false,
+              held: false,
+              runId: soon.id,
+              submittedAt: 'string',
+              state: 'in_progress',
+              cost: { kind: 'pending' },
             },
             {
               batchId: 'batch_late',
               deadline: '2026-11-10T20:00:00.000Z',
               requestCount: 3,
-              followUpHeld: false,
+              held: false,
+              runId: late.id,
+              submittedAt: 'string',
+              state: 'in_progress',
+              cost: { kind: 'pending' },
             },
           ],
           2,
         ],
-        'an active automation lists each open batch, earliest deadline first, its follow-up not held',
+        'an active automation lists each open batch, earliest deadline first, with the run that waits on it, the AI provider’s status and a pending cost, the run not held',
       );
 
       let paused = await pauseAutomation(
@@ -712,77 +764,47 @@ module(basename(import.meta.filename), function (hooks) {
       let held = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
       assert.deepEqual(
         held.switchedOn
-          ? held.openBatches.map(({ batchId, followUpHeld }) => [
-              batchId,
-              followUpHeld,
-            ])
+          ? held.openBatches.map(({ batchId, held }) => [batchId, held])
           : undefined,
         [
           ['batch_soon', true],
           ['batch_late', true],
         ],
-        'a paused automation holds the follow-up of each open batch',
+        'a paused automation holds the run of each open batch',
+      );
+      assert.deepEqual(
+        [
+          await stateOf(late.id),
+          await stateOf(soon.id),
+          await stateOf(read.id),
+        ],
+        ['waiting', 'waiting', 'running'],
+        'the pause leaves a waiting run waiting, puts a run whose next pass is pending back to waiting, and lets a pass that is going finish',
       );
     });
 
-    test("an open batch's follow-up reads as held only while it waits: a held or unstarted follow-up does, one left running doesn't, and the count goes past the batches listed", async function (assert) {
+    test('an open batch reads as held while its automation is paused or waiting for a key approval, or while its run waits to read the batch again, and the count goes past the batches listed', async function (assert) {
       await writeAutomation();
       await switchOn();
-      let submitting = await createAutomationRun(dbAdapter, {
-        automationId: rri(automationURL()),
-        realm: ri(testRealm.url),
-        trigger: 'nightly',
-        slot: 'slot-submitting-2',
-        actsAs: PAYER,
-      });
-      async function submit(batchId: string, deadline: string) {
-        await recordAIBatch(dbAdapter, {
-          batchId,
-          runId: submitting.id,
-          actsAs: PAYER,
-          realm: ri(testRealm.url),
-          automationId: rri(automationURL()),
-          model: 'openai/gpt-4.1-mini',
-          requestCount: 2,
-          estimatedUsd: 0.01,
-          runAIReservation: `reservation-${batchId}`,
-          reservedCredits: 2,
-          deadline: new Date(deadline),
-          expiresAt: null,
-          state: 'in_progress',
-        });
-      }
-      async function followUp(batchId: string, state: string) {
-        let run = await createAutomationRun(dbAdapter, {
-          automationId: rri(automationURL()),
-          realm: ri(testRealm.url),
-          trigger: 'batch',
-          slot: batchId,
-          actsAs: PAYER,
-        });
-        await query(dbAdapter, [
-          `UPDATE automation_runs SET state =`,
-          param(state),
-          `WHERE id =`,
-          param(run.id),
-        ]);
-        await query(dbAdapter, [
-          `UPDATE ai_batches SET follow_up_run_id =`,
-          param(run.id),
-          `WHERE batch_id =`,
-          param(batchId),
-        ]);
-      }
-      // A follow-up that is running stays open; one still pending too.
-      await submit('batch_running', '2026-11-10T18:10:00.000Z');
-      await followUp('batch_running', 'running');
-      await submit('batch_pending', '2026-11-10T18:20:00.000Z');
-      await followUp('batch_pending', 'pending');
-      // A batch that couldn't be read records a hold while its automation
-      // is active, and waits for its retry.
-      await submit('batch_retry', '2026-11-10T18:30:00.000Z');
+      await waitingRun('batch_waiting', '2026-11-10T18:10:00.000Z');
+      let pending = await waitingRun(
+        'batch_pending',
+        '2026-11-10T18:20:00.000Z',
+      );
       await query(dbAdapter, [
-        `UPDATE ai_batches SET follow_up_held_at = now() WHERE batch_id = 'batch_retry'`,
+        `UPDATE automation_runs SET state = 'pending' WHERE id =`,
+        param(pending.id),
+      ]);
+      // A run whose last pass couldn't read its completed batch waits for
+      // the retry; once the retry is due, nothing holds the run.
+      await waitingRun('batch_retry', '2026-11-10T18:30:00.000Z');
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'completed', finalized_at = now() WHERE batch_id = 'batch_retry'`,
+      ]);
+      await recordAIBatchUnreadable(dbAdapter, 'batch_retry');
+      await waitingRun('batch_retry_due', '2026-11-10T18:40:00.000Z');
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'completed', finalized_at = now(), follow_up_retry_at = now() - interval '1 minute' WHERE batch_id = 'batch_retry_due'`,
       ]);
 
       async function held() {
@@ -791,35 +813,40 @@ module(basename(import.meta.filename), function (hooks) {
         );
         return status.switchedOn
           ? Object.fromEntries(
-              status.openBatches.map(({ batchId, followUpHeld }) => [
-                batchId,
-                followUpHeld,
-              ]),
+              status.openBatches.map(({ batchId, held }) => [batchId, held]),
             )
           : undefined;
       }
 
       assert.deepEqual(
         await held(),
-        { batch_running: false, batch_pending: false, batch_retry: true },
-        'an active automation holds only the batch that records a hold',
+        {
+          batch_waiting: false,
+          batch_pending: false,
+          batch_retry: true,
+          batch_retry_due: false,
+        },
+        'an active automation holds only the run whose retry is still to come',
       );
 
-      // Waiting for a key approval holds pending follow-ups and leaves a
-      // running one to finish.
       await query(dbAdapter, [
         `UPDATE automations SET state = 'waiting-for-key-approval' WHERE automation_id =`,
         param(automationURL()),
       ]);
       assert.deepEqual(
         await held(),
-        { batch_running: false, batch_pending: true, batch_retry: true },
-        'a follow-up left running is not held',
+        {
+          batch_waiting: true,
+          batch_pending: true,
+          batch_retry: true,
+          batch_retry_due: true,
+        },
+        'an automation waiting for a key approval holds the run of every open batch',
       );
 
       // More open batches than the status lists: the count names them all.
       for (let i = 0; i < OPEN_AI_BATCHES_LISTED; i++) {
-        await submit(
+        await waitingRun(
           `batch_more_${String(i).padStart(2, '0')}`,
           '2026-11-11T00:00:00.000Z',
         );
@@ -831,7 +858,7 @@ module(basename(import.meta.filename), function (hooks) {
         status.switchedOn
           ? [status.openBatches.length, status.openBatchCount]
           : undefined,
-        [OPEN_AI_BATCHES_LISTED, OPEN_AI_BATCHES_LISTED + 3],
+        [OPEN_AI_BATCHES_LISTED, OPEN_AI_BATCHES_LISTED + 4],
         'the status lists the earliest batches and counts every open one',
       );
     });
@@ -1773,6 +1800,43 @@ module(basename(import.meta.filename), function (hooks) {
         }
       });
 
+      test('naming a run answers the page that lists the run, and a run the automation lacks answers the first page', async function (assert) {
+        await writeAutomation();
+        let runs = [];
+        for (let i = 0; i < 5; i++) {
+          runs.push(await made('manual', randomUUID(), 50 - i * 10));
+        }
+        let newestFirst = runs.map((run) => run.id).reverse();
+        for (let [index, page] of [
+          [0, 1],
+          [1, 1],
+          [2, 2],
+          [4, 3],
+        ] as const) {
+          let { data, meta } = await listed(ADMIN, {
+            limit: '2',
+            run: newestFirst[index],
+          });
+          assert.deepEqual(
+            [meta.page, data.some(({ id }) => id === newestFirst[index])],
+            [page, true],
+            `the run at place ${index + 1} is on page ${page}`,
+          );
+        }
+        let unknown = await listed(ADMIN, { limit: '2', run: randomUUID() });
+        assert.deepEqual(
+          [unknown.meta.page, unknown.data.map(({ id }) => id)],
+          [1, newestFirst.slice(0, 2)],
+          'a run the automation lacks answers the first page',
+        );
+        let malformed = await listed(ADMIN, { limit: '2', run: 'nope' });
+        assert.strictEqual(
+          malformed.meta.page,
+          1,
+          'a run id that is no UUID answers the first page',
+        );
+      });
+
       test("another automation's runs are never listed", async function (assert) {
         await writeAutomation();
         let own = await made('manual', randomUUID(), 10);
@@ -1830,7 +1894,12 @@ module(basename(import.meta.filename), function (hooks) {
         outcome:
           | { state: 'complete' }
           | { state: 'error'; reason: string; message: string },
-        refused?: { operation: string; module: string; name: string },
+        refused?: {
+          operation: string;
+          module: string;
+          name: string;
+          shareId?: string;
+        },
       ) {
         let run = await createAutomationRun(dbAdapter, {
           automationId: rri(automationURL()),
@@ -1852,6 +1921,7 @@ module(basename(import.meta.filename), function (hooks) {
               operation: refused.operation,
               targetModule: refused.module,
               targetName: refused.name,
+              ...(refused.shareId ? { shareId: refused.shareId } : {}),
             },
           });
         } else {
@@ -2084,6 +2154,11 @@ module(basename(import.meta.filename), function (hooks) {
           typeName: 'Weather',
         });
         assert.false((await noticeOf(ADMIN))?.forViewer);
+        assert.strictEqual(
+          notice?.shareId,
+          null,
+          'a refusal other than a suspended share names no share',
+        );
 
         await endedRun(
           {
@@ -2095,6 +2170,7 @@ module(basename(import.meta.filename), function (hooks) {
             operation: 'fetch',
             module: `${testRealm.url}weather`,
             name: 'Weather',
+            shareId: 'share-1',
           },
         );
         let suspended = await noticeOf(ADMIN);
@@ -2102,6 +2178,11 @@ module(basename(import.meta.filename), function (hooks) {
         assert.true(
           suspended?.forViewer,
           'a suspended share tells every direct writer',
+        );
+        assert.strictEqual(
+          suspended?.shareId,
+          'share-1',
+          'the notice names the suspended share, whose replace page the card opens',
         );
 
         await setState('active');
@@ -2411,6 +2492,7 @@ module(basename(import.meta.filename), function (hooks) {
           lastResult: null,
           lastFinishedAt: null,
           currentRun: null,
+          openBatches: null,
           notice: null,
         });
         assert.deepEqual(
@@ -2467,6 +2549,31 @@ module(basename(import.meta.filename), function (hooks) {
             : [],
           [500, 42],
           "the card's status reads the same cap and spend",
+        );
+      });
+
+      test('a switched-on automation lists how many open batches the automation has and the earliest deadline among them', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let [before] = await entries(PAYER);
+        assert.strictEqual(
+          before.attributes.openBatches,
+          null,
+          'an automation with no open batches lists none',
+        );
+        await waitingRun('list_batch_late', '2026-11-10T20:00:00.000Z');
+        await waitingRun('list_batch_soon', '2026-11-10T19:00:00.000Z');
+        // A person canceled this batch's run, so the batch is not open.
+        let canceled = await waitingRun(
+          'list_batch_canceled',
+          '2026-11-10T18:00:00.000Z',
+        );
+        await cancelAutomationRun(dbAdapter, canceled.id, ADMIN);
+        let [nightly] = await entries(PAYER);
+        assert.deepEqual(
+          nightly.attributes.openBatches,
+          { count: 2, nextDeadline: '2026-11-10T19:00:00.000Z' },
+          'the open batches are counted as the card’s status counts them, the batch of a canceled run left out',
         );
       });
 

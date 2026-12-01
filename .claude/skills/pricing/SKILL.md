@@ -324,7 +324,7 @@ AI      = the run's AI spending cap, already in credits, no margin
 
 **The 2× reserve for batched AI** (ADR 030 §1.4). A batch costs at most the
 normal price, and a batch that misses its deadline is paid for along with the
-same requests sent again at the normal price by its follow-up run. So
+same requests sent again at the normal price by its run's next pass. So
 wherever spending is bounded before a request is sent, each batched request
 counts at twice the most it can cost at the normal price: the run's
 `aiCredits` cap (each batch reserves twice its worst case, below), the
@@ -431,7 +431,7 @@ their other runs' checks, and in order:
    run's indexing.
 
 2. **The automation's credit caps**, for a run of the automation's own (a
-   trigger's run or a batch's follow-up; a Preview or Run now is charged to
+   trigger's run, every pass of it; a Preview or Run now is charged to
    whoever clicked and isn't held to the payer's caps). What the ledger
    charged the automation since the start of this UTC day, and of this UTC
    month, plus what its other runs in flight and its unsettled batches hold,
@@ -478,8 +478,9 @@ their other runs' checks, and in order:
    batch holds nothing then. A row with no `reserved_credits` holds
    the reservation its run's row names (`ai_reservations`), or failing that
    twice `estimated_usd` in credits (the estimate is the most the batch can
-   be billed, so this covers its own bill with headroom; a follow-up's
-   normal-price requests are held by the follow-up run). A batch stops
+   be billed, so this covers its own bill with headroom; when the run's next
+   pass sends a late batch's requests at the normal price, the batch gives
+   back half its reservation and the requests reserve on their own). A batch stops
    holding 31 days after `submitted_at` (`AI_BATCH_HOLD_SECONDS`): a `410`
    settles it at 30 days, so one still unsettled then is a `404` or a batch
    OpenRouter won't answer for, which the settle job keeps reading and the
@@ -623,8 +624,9 @@ That key is the system key whose destination covers that URL in
 nothing is charged per call. Only a run token reaches the path, from a
 running run that its token's attempt still owns, for a person whose sessions
 weren't revoked since the token was minted. A submit also needs the
-automation's caps snapshot to have `batchedAI` on; a status read doesn't, so
-a follow-up run can read a batch that is already paid for.
+automation's caps snapshot to have `batchedAI` on; a status read or a
+journal read doesn't, so a run can always read a batch that is already paid
+for.
 `_request-forward` refuses OpenRouter batch URLs, percent-encoded spellings
 included, so a batch goes out only through the batch path.
 
@@ -944,8 +946,9 @@ reported resolves on the next pass, so neither needs an operator.
 
 ## The daily storage charge
 
-An automation's payer pays, every day the automation is active, for the
-files the automation's runs created and for the files' rows in the index.
+An automation's payer pays, every day the automation is switched on, whatever
+its state, for the files the automation's runs created and for the files'
+rows in the index.
 Boxel prices each day at what existed that day:
 
 ```
@@ -984,42 +987,22 @@ and `AUTOMATION_STORAGE_CHARGE_CRON_TZ` override the schedule. The job names
 the UTC day that just ended and runs at the system tier. A backlog only
 delays it, since the day is in its arguments. Its task
 (`packages/runtime-common/automation-storage-charge.ts`) handles every
-automation switched on before that day ended, and charges only the days the
-automation was active.
+automation switched on before that day ended.
 
-**When the charge stops.** The job charges a day only when the automation was
-`active` at some point in the day. A day the automation spends wholly paused
-(for any pause reason), waiting for credits, waiting for key approval or done
-is neither measured nor charged, and the job counts the automation as
-`stopped` for that day. A day with both states counts as active: an
-automation paused at 20:00 is charged for that day, and the charge stops from
-the next day. The files stay in the realm, and readers keep the files; only
-the charge stops. Resuming, the last key approval landing, the next run
-admitted once the payer's balance covers the run (a top-up alone changes no
-state), or a new trigger on a done automation makes the automation active
-again, and the charge starts again from that day. Removing an automation deletes the
-automation's `automations` row, so the job no longer measures or charges the
-automation, and deleting a file stops that file counting.
-
-**The state history.** `automation_state_changes` holds one row each time an
-automation is switched on, and one each time the automation's `state` or
-`pause_reason` changes, with `changed_at`. A trigger on `automations` writes
-the rows, so every writer of the state is recorded alike, and removing the
-automation removes the history. The job reads the state in effect when the
-day began, and every change during the day, to decide whether the automation
-was active. The storage route (`GET /_automation-storage`) answers
-`chargeStopped` from the same history: null while the automation is active,
-otherwise the current state, the pause reason and `since`, the time the
-automation last left `active`, or the switch-on time for an automation that
-was never active (`storageChargeStopped`). The charge stops from the first day
-the automation spends wholly stopped: the day after `since` when the
-automation was active earlier that day, otherwise `since`'s own day.
+**When the charge stops.** Only removing the automation, or deleting the
+files, stops the charge. A paused automation (for any pause reason), one
+waiting for credits or key approval, and a done automation keep the files, so
+the job measures and charges them every day as it does an active one. Pausing
+an automation until just before its next run would otherwise keep its files
+for free. Removing an automation deletes the automation's `automations` row,
+so the job no longer measures or charges the automation, and deletes its
+`automation_storage_days` rows measured since its last charge, which no
+charge will cover. Deleting a file stops that file counting.
 
 **A day is measured once.** For each automation, the job first records the
 day's measurement as an `automation_storage_days` row (automation, day, file
 bytes, index bytes). The first measurement of a day stands. A day the job
-never measured, because no job ran for the day or the automation wasn't active
-that day, is not charged.
+never measured, because no job ran for the day, is not charged.
 
 **A charge covers a span of days.** A day of a few small files costs a tiny
 fraction of a credit, and credits are whole numbers. So a charge covers every
@@ -1030,9 +1013,7 @@ least one whole credit. Until then the job counts the automation as
 day (`charge_day`), so an automation is charged at most once a day, and a
 duplicate or retried job finds the day already charged and writes nothing.
 Its usage rows hold the GB-months of every day it covers. Switching an
-automation on again after removing it starts a new span on that day. A span
-can reach back across stopped days, but those days have no measurement, so the
-charge covers only the active days in the span.
+automation on again after removing it starts a new span on that day.
 
 The job logs one line per day on the worker: `automation-storage-charge
 through <day>: N charged, N not charged, N failed`. It logs each failure with
@@ -1055,13 +1036,6 @@ SELECT d.day, d.file_bytes, d.index_bytes,
 FROM automation_storage_days d
 WHERE d.automation_id = '<automation identifier>'
 ORDER BY d.day DESC;
-
--- An automation's state history, newest first: the days the automation was
--- active are the days the job charges.
-SELECT state, pause_reason, changed_at
-FROM automation_state_changes
-WHERE automation_id = '<automation identifier>'
-ORDER BY changed_at DESC, id DESC;
 ```
 
 ## Reading the ledger by kind and reference

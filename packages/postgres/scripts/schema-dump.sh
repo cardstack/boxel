@@ -58,12 +58,12 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=key_limit_notices \
   --exclude-table-and-children=key_uses \
   --exclude-table-and-children=automation_runs \
-  --exclude-table-and-children=automation_state_changes \
   --exclude-table-and-children=run_overlay_files \
   --exclude-table-and-children=automation_preview_files \
   --exclude-table-and-children=automation_run_log \
   --exclude-table-and-children=automation_run_milestones \
   --exclude-table-and-children=automation_run_tasks \
+  --exclude-table-and-children=automation_run_journals \
   --exclude-table-and-children=automations \
   --exclude-table-and-children=ai_batches \
   --exclude-table-and-children=unrecorded_ai_batches \
@@ -90,6 +90,7 @@ docker exec boxel-pg pg_dump \
   --exclude-table-and-children=session_rooms \
   --exclude-table-and-children=realm_event_rooms \
   --exclude-table-and-children=retired_realm_event_rooms \
+  --exclude-table-and-children=realm_event_watchers \
   --exclude-table-and-children=host_shell_generation \
   --no-tablespaces \
   --no-table-access-method \

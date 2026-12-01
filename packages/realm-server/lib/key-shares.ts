@@ -43,9 +43,10 @@ import type { SecureSessionClient } from './secure-session.ts';
 //   lifts a suspension a direct writer made, with a key write ticket for that
 //   share: lifting one puts a key back into use.
 // - Any direct writer of the realm swaps one of their own keys into a
-//   suspended share, which makes them its owner and resumes it. Swapping takes
-//   a key write ticket for that key and that share. Nobody swaps in another
-//   user's key.
+//   suspended share, which makes them its owner and resumes it, or into an
+//   active share whose key the service refused (`shareKeyRefusedSQL`), which
+//   makes them its owner. Swapping takes a key write ticket for that key and
+//   that share. Nobody swaps in another user's key.
 // - A share's owner sees all of their shares, in every realm. A realm's direct
 //   writers see its shares, with owner and state, and the notices recorded
 //   when one is suspended, with the owner and suspender named only while a
@@ -98,6 +99,9 @@ export interface KeyShare {
   // In a realm's listing: the operations the share is approved for there,
   // one per binding, so the realm's writers see what each share is used by.
   operations?: KeyShareOperation[];
+  // In a realm's listing: whether the service refused the key the share
+  // holds (`shareKeyRefusedSQL`), so the realm's writers can replace it.
+  keyRefused?: boolean;
 }
 
 export interface KeyShareOperation {
@@ -129,6 +133,25 @@ export interface KeyShareNotice {
 export const MAX_KEY_SHARE_NOTICES = 100;
 
 const SHARE_COLUMNS = `id, realm_url, label, owner, key_id, state, suspension_reason, suspended_by, suspended_at, created_at, updated_at, ${KEY_LIMIT_COLUMNS}`;
+
+// Whether the service refused the key a share holds: everywhere the key is
+// sent (`user_keys.state`), or at a destination one of the share's own
+// bindings sends it to (a rejected grant). Such a share stays active, since
+// nobody suspended it, yet calls through it to where the service refused it
+// are refused, so the realm's direct writers are told to fix it and may swap
+// a working key in. `share`
+// names the `key_shares` row in the surrounding query.
+export function shareKeyRefusedSQL(share: string): string {
+  return `(EXISTS (SELECT 1 FROM user_keys refused_key
+                    WHERE refused_key.id = ${share}.key_id
+                      AND refused_key.state = 'rejected')
+           OR EXISTS (SELECT 1 FROM key_bindings refused_binding
+                        JOIN user_key_grants refused_grant
+                          ON refused_grant.id = refused_binding.grant_id
+                       WHERE refused_binding.share_id = ${share}.id
+                         AND refused_grant.key_id = ${share}.key_id
+                         AND refused_grant.state = 'rejected'))`;
+}
 
 function iso(value: unknown): string | null {
   return value == null ? null : new Date(value as string).toISOString();
@@ -551,9 +574,11 @@ export async function resumeShare(
   });
 }
 
-// A direct writer puts one of their own keys into a suspended share. They
-// become its owner and it resumes; its label, and so every card that names
-// it, is unchanged. Every operation approved for the share moves to the new
+// A direct writer puts one of their own keys into a suspended share, or into
+// an active one whose key the service refused. They become its owner and it
+// serves again; its label, and so every card that names it, is unchanged. A
+// working active share takes no other key: a writer who means to take it over
+// suspends it first. Every operation approved for the share moves to the new
 // key: the swap is the new owner's approval of each, so it grants the new key
 // the destinations they send to, which takes a session signed in on the
 // secure origin (`via`) when the share has any.
@@ -608,7 +633,32 @@ export async function swapKeyIntoShare(
       throw notADirectWriter();
     }
     if (row.state !== 'suspended') {
-      throw new UserKeyError(409, 'only a suspended share takes another key');
+      // Whether the service refused the share's key is read from the key and
+      // the grants its bindings send under, so those rows are held until the
+      // swap commits: a replace of the key's value, or a probe the service
+      // accepts, that would make the share work again waits for it.
+      await txQuery([
+        `SELECT 1 FROM user_keys WHERE id = `,
+        param(row.key_id as string),
+        ` FOR SHARE`,
+      ]);
+      await txQuery([
+        `SELECT 1 FROM user_key_grants g JOIN key_bindings b ON b.grant_id = g.id WHERE b.share_id = `,
+        param(shareId),
+        ` AND g.key_id = `,
+        param(row.key_id as string),
+        ` FOR SHARE OF g`,
+      ]);
+      let [{ refused }] = await txQuery([
+        `SELECT ${shareKeyRefusedSQL('key_shares')} AS refused FROM key_shares WHERE id = `,
+        param(shareId),
+      ]);
+      if (refused !== true) {
+        throw new UserKeyError(
+          409,
+          'only a suspended share, or one whose key the service refused, takes another key',
+        );
+      }
     }
     // Swapping a key in puts it where sharing would: in a realm that lets
     // people who aren't signed in use its shared keys, they will use this
@@ -656,6 +706,19 @@ export async function swapKeyIntoShare(
       owner: user,
       via,
     });
+    // A key the service has refused too, everywhere or at a destination the
+    // share's bindings send to (a rejected grant the move reused), leaves the
+    // share refused, so the swap is refused and nothing of it is kept.
+    let [{ refused: stillRefused }] = await txQuery([
+      `SELECT ${shareKeyRefusedSQL('key_shares')} AS refused FROM key_shares WHERE id = `,
+      param(shareId),
+    ]);
+    if (stillRefused === true) {
+      throw new UserKeyError(
+        409,
+        'the service refused the chosen key as well, so the shared key would still fail; choose another key',
+      );
+    }
     return {
       share: toShare(updated, { withKey: true }),
       reapprovedBindings: moved,
@@ -832,7 +895,7 @@ export async function listRealmShares(
         txQuery,
         user,
         await txQuery([
-          `SELECT ${SHARE_COLUMNS} FROM key_shares WHERE realm_url = `,
+          `SELECT ${SHARE_COLUMNS}, state = 'active' AND ${shareKeyRefusedSQL('key_shares')} AS key_refused FROM key_shares WHERE realm_url = `,
           param(realmURL.href),
           ` ORDER BY label`,
         ]),
@@ -871,6 +934,7 @@ export async function listRealmShares(
   return rows.map((row) => ({
     ...toShare(row, { withKey: row.owner === user }),
     operations: operations.get(row.id as string) ?? [],
+    keyRefused: row.key_refused === true,
   }));
 }
 

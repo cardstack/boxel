@@ -240,6 +240,17 @@ module('Acceptance | automation view', function (hooks) {
     asked = [];
     askedKeyApprovals = [];
     holdKeyedReads = undefined;
+    // An in-browser test realm has no storage route either. A test that
+    // reads the storage mounts its own answer ahead of this one; every other
+    // test answers as the route answers a viewer it refuses, so the view
+    // stops asking and leaves the Storage section out.
+    getService('network').virtualNetwork.mount(
+      async (request: Request) =>
+        new URL(request.url).pathname.endsWith('/_automation-storage')
+          ? new Response(JSON.stringify({ errors: [] }), { status: 403 })
+          : null,
+      { prepend: true },
+    );
     getService('network').virtualNetwork.mount(
       async (request: Request) => {
         let url = new URL(request.url);
@@ -1474,6 +1485,70 @@ module('Acceptance | automation view', function (hooks) {
     assert.dom('[data-test-automation-fitted-last]').doesNotExist();
   });
 
+  test('the fitted and embedded views say the automation waits for batched AI until the earliest deadline', async function (assert) {
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        openBatches: [
+          {
+            batchId: 'batch_soon',
+            deadline: '2030-01-01T09:30:00.000Z',
+            requestCount: 3,
+            held: false,
+          },
+        ],
+        openBatchCount: 1,
+      },
+    };
+    await openFormat('embedded');
+    await waitFor('[data-test-automation-embedded-waiting-batch]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-embedded-waiting-batch]')
+      .includesText('Waiting for batched AI, due Jan 1');
+    await openFormat('fitted');
+    await waitFor('[data-test-automation-fitted-waiting-batch]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-fitted-waiting-batch]')
+      .includesText('Waiting for batched AI, due Jan 1');
+    assert
+      .dom('[data-test-automation-fitted-next]')
+      .doesNotExist('the wait for batched AI takes the next run’s place');
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        openBatches: [
+          {
+            batchId: 'batch_due',
+            deadline: '2020-01-01T09:30:00.000Z',
+            requestCount: 3,
+            held: false,
+          },
+        ],
+        openBatchCount: 1,
+      },
+    };
+    await openFormat('fitted');
+    await waitUntil(
+      () =>
+        text('[data-test-automation-fitted-waiting-batch]')?.includes(
+          'Waiting for the run to go on',
+        ),
+      { timeout: 10000, timeoutMessage: 'the past deadline never showed' },
+    );
+    assert
+      .dom('[data-test-automation-fitted-waiting-batch]')
+      .hasText(
+        'Waiting for the run to go on after batched AI',
+        'a deadline already past says the run is about to go on, not when the batch was due',
+      );
+  });
+
   test('a paused automation shows no next run in the fitted and embedded views', async function (assert) {
     answer = {
       status: 200,
@@ -1575,7 +1650,13 @@ module('Acceptance | automation view', function (hooks) {
             return null;
           }
           runsAsked.push(url);
-          let page = url.searchParams.get('page') ?? '1';
+          let named = url.searchParams.get('run');
+          let page =
+            (named &&
+              [...pages].find(([, runs]) =>
+                runs.some(({ id }) => id === named),
+              )?.[0]) ||
+            (url.searchParams.get('page') ?? '1');
           let runs = pages.get(page) ?? [];
           return new Response(
             JSON.stringify(
@@ -1687,6 +1768,7 @@ module('Acceptance | automation view', function (hooks) {
           trigger: 'kickoff',
           slot: '2030-06-10T14:00:00.000Z',
         }),
+        run('follow-up', { trigger: 'batch', slot: 'batch-1' }),
         run('done'),
       ]);
       await openRuns();
@@ -1706,6 +1788,7 @@ module('Acceptance | automation view', function (hooks) {
           ['preview', 'Complete'],
           ['by-hand', 'Complete'],
           ['kickoff', 'Complete'],
+          ['follow-up', 'Complete'],
           ['done', 'Complete'],
         ],
       );
@@ -1746,6 +1829,19 @@ module('Acceptance | automation view', function (hooks) {
       assert.ok(runText('by-hand').includes('Run now'));
       assert.ok(
         runText('kickoff').includes('The one-time trigger fired the run for'),
+      );
+      assert.ok(
+        runText('follow-up').includes('Batched AI follow-up'),
+        'a follow-up run, which the automation has no trigger for, reads as a Batched AI follow-up',
+      );
+      assert.ok(
+        runText('follow-up').includes(
+          'Boxel started the run to pick up the results of batched AI requests.',
+        ),
+      );
+      assert.notOk(
+        runText('follow-up').includes('batch-1'),
+        "a follow-up run doesn't name its batch's id",
       );
       assert
         .dom(
@@ -2357,6 +2453,7 @@ module('Acceptance | automation view', function (hooks) {
             forViewer: true,
             run: null,
             operation: null,
+            shareId: null,
             credential: null,
             ...attributes,
           };
@@ -2480,6 +2577,230 @@ module('Acceptance | automation view', function (hooks) {
             'for the automation itself, which approving ends the wait',
           );
           assert.strictEqual(fragment.get('operation'), null);
+        });
+
+        test('a suspended share notice opens the secure window’s swap page on the share it names', async function (assert) {
+          let windowOpen = stubWindowOpen(windowMock);
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              state: 'waiting-for-key-approval',
+              notice: notice({
+                reason: 'share-suspended',
+                audience: 'direct-writers',
+                run: {
+                  runId: 'refused',
+                  reason: 'share-suspended',
+                  message: 'The declared operation "fetch" was refused',
+                  finishedAt: '2030-01-01T08:31:00.000Z',
+                },
+                operation: {
+                  name: 'fetch',
+                  module: `${testRealmURL}weather`,
+                  typeName: 'Weather',
+                },
+                shareId: 'share-1',
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice-action="swap-key"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice-action="swap-key"]')
+            .hasText('Replace the key');
+          await click('[data-test-automation-notice-action="swap-key"]');
+          assert.strictEqual(
+            windowOpen.calls.length,
+            1,
+            'the secure window opens',
+          );
+          let opened = new URL(windowOpen.calls[0].url);
+          assert.true(
+            opened.pathname.endsWith('/swap-key'),
+            'on the swap page',
+          );
+          let fragment = new URLSearchParams(opened.hash.slice(1));
+          assert.strictEqual(fragment.get('share'), 'share-1', 'for the share');
+          assert.strictEqual(fragment.get('realm'), testRealmURL);
+        });
+
+        test('a notice about a run the service refused a shared key for opens the secure window’s swap page on that share', async function (assert) {
+          let windowOpen = stubWindowOpen(windowMock);
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              notice: notice({
+                reason: 'credential-rejected',
+                audience: 'direct-writers',
+                run: {
+                  runId: 'refused',
+                  reason: 'credential-rejected',
+                  message: 'The declared operation "fetch" was refused',
+                  finishedAt: '2030-01-01T08:31:00.000Z',
+                },
+                operation: {
+                  name: 'fetch',
+                  module: `${testRealmURL}weather`,
+                  typeName: 'Weather',
+                },
+                credential: { kind: 'fix-share', shareId: 'share-1' },
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice-action="swap-key"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice-action="swap-key"]')
+            .hasText('Replace the key');
+          await click('[data-test-automation-notice-action="swap-key"]');
+          assert.strictEqual(
+            windowOpen.calls.length,
+            1,
+            'the secure window opens',
+          );
+          let opened = new URL(windowOpen.calls[0].url);
+          assert.true(
+            opened.pathname.endsWith('/swap-key'),
+            'on the swap page',
+          );
+          let fragment = new URLSearchParams(opened.hash.slice(1));
+          assert.strictEqual(fragment.get('share'), 'share-1', 'for the share');
+          assert.strictEqual(fragment.get('realm'), testRealmURL);
+        });
+
+        test('a notice about a run whose shared app a realm administrator replaced with no sign-in app for the service opens the connect page for the realm', async function (assert) {
+          let windowOpen = stubWindowOpen(windowMock);
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              notice: notice({
+                reason: 'credential-rejected',
+                audience: 'payer',
+                run: {
+                  runId: 'refused',
+                  reason: 'credential-rejected',
+                  message: 'The declared operation "fetch" was refused',
+                  finishedAt: '2030-01-01T08:31:00.000Z',
+                },
+                credential: {
+                  kind: 'connect-again',
+                  keyId: 'connection-1',
+                  cause: 'share-holds-no-app',
+                },
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice-action="connect"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice="credential-rejected"]')
+            .containsText(
+              'ended because a realm administrator replaced the workspace’s shared app with a shared key that isn’t a sign-in app for the same service.',
+            );
+          assert
+            .dom('[data-test-automation-notice-fix]')
+            .hasText(
+              'The payer should connect the account again through another sign-in app for the service, and then approve the automation for the new connection.',
+            );
+          await click('[data-test-automation-notice-action="connect"]');
+          let opened = new URL(windowOpen.calls[0].url);
+          assert.true(
+            opened.pathname.endsWith('/connect'),
+            'on the connect page',
+          );
+          let fragment = new URLSearchParams(opened.hash.slice(1));
+          assert.strictEqual(fragment.get('realm'), testRealmURL);
+          assert.strictEqual(
+            fragment.get('reconnect'),
+            null,
+            'to connect a new account, not to reconnect',
+          );
+        });
+
+        test('a notice about a run whose shared app a realm administrator replaced opens the secure window’s connect page to reconnect', async function (assert) {
+          let windowOpen = stubWindowOpen(windowMock);
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              notice: notice({
+                reason: 'credential-rejected',
+                audience: 'payer',
+                run: {
+                  runId: 'refused',
+                  reason: 'credential-rejected',
+                  message: 'The declared operation "fetch" was refused',
+                  finishedAt: '2030-01-01T08:31:00.000Z',
+                },
+                credential: {
+                  kind: 'reconnect',
+                  keyId: 'connection-1',
+                  cause: 'app-replaced',
+                },
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice-action="connect"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice="credential-rejected"]')
+            .containsText(
+              'ended because a realm administrator replaced the workspace’s shared app after the payer connected the account.',
+            );
+          assert
+            .dom('[data-test-automation-notice-fix]')
+            .hasText(
+              'The payer should reconnect the account through the workspace’s shared app.',
+            );
+          await click('[data-test-automation-notice-action="connect"]');
+          assert.strictEqual(
+            windowOpen.calls.length,
+            1,
+            'the secure window opens',
+          );
+          let opened = new URL(windowOpen.calls[0].url);
+          assert.true(
+            opened.pathname.endsWith('/connect'),
+            'on the connect page',
+          );
+          let fragment = new URLSearchParams(opened.hash.slice(1));
+          assert.strictEqual(
+            fragment.get('reconnect'),
+            'connection-1',
+            'to sign the connection in again',
+          );
+        });
+
+        test('a suspended share notice that names no share offers no fix', async function (assert) {
+          answer = {
+            status: 200,
+            attributes: {
+              ...ACTIVE,
+              state: 'waiting-for-key-approval',
+              notice: notice({
+                reason: 'share-suspended',
+                audience: 'direct-writers',
+              }),
+            },
+          };
+          await openIsolated();
+          await waitFor('[data-test-automation-notice="share-suspended"]', {
+            timeout: 10000,
+          });
+          assert
+            .dom('[data-test-automation-notice-action]')
+            .doesNotExist('no share to open the swap page on');
         });
 
         test('a notice for someone else shows no notice', async function (assert) {
@@ -3109,6 +3430,456 @@ module('Acceptance | automation view', function (hooks) {
           );
         }
       });
+
+      module('batched AI', function () {
+        const BATCH = {
+          batchId: 'batch_digest',
+          runId: 'digest',
+          milestone: 'Group by label',
+          requestCount: 4,
+          submittedAt: '2030-01-01T08:30:20.000Z',
+          deadline: '2030-01-01T09:30:20.000Z',
+          finalizedAt: null,
+          state: 'in_progress',
+          stateReadAt: '2030-01-01T08:40:00.000Z',
+          outcome: 'waiting',
+          hold: null,
+          cost: { kind: 'pending' },
+        };
+        // A run whose pass sent the batch inside its second milestone, and
+        // waits on the batch.
+        const WAITING = milestones(
+          'digest',
+          'waiting',
+          [
+            { name: 'Fetch open issues', ms: 3000 },
+            { name: 'Group by label', ms: 4000, ended: false },
+          ],
+          { finishedAt: null },
+        );
+        // The same run once a later pass went on past the batch and the run
+        // completed.
+        const ENDED = milestones('digest', 'complete', [
+          { name: 'Fetch open issues', ms: 3000 },
+          { name: 'Group by label', ms: 4000 },
+          { name: 'Write digest', ms: 1000 },
+        ]);
+        const WAITING_TIMINGS = {
+          createdAt: '2030-01-01T08:30:00.000Z',
+          startedAt: '2030-01-01T08:30:05.000Z',
+          commitStartedAt: null,
+          committedAt: null,
+          finishedAt: null,
+          queuedMs: 5000,
+          runMs: null,
+          commitMs: null,
+        };
+
+        function batchText(runId: string) {
+          return (
+            text(
+              `[data-test-automation-run-timeline="${runId}"] [data-test-automation-run-batch]`,
+            ) ?? ''
+          );
+        }
+
+        function listWaiting() {
+          list([
+            run('digest', {
+              state: 'waiting',
+              step: 'script',
+              finishedAt: null,
+              milestones: WAITING,
+            }),
+          ]);
+          logs.set('digest', { state: 'waiting', lines: [] });
+        }
+
+        test('a waiting run reads on the milestone its pass sent the batch in as waiting for batched AI, with the requests, deadline, time left, the AI provider’s status and a pending cost', async function (assert) {
+          listWaiting();
+          reports.set(
+            'digest',
+            report({
+              state: 'waiting',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
+              batches: [BATCH],
+            }),
+          );
+          await openRun('digest', 'Waiting for batched AI');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch]',
+            { timeout: 10000 },
+          );
+
+          assert.deepEqual(
+            markers('digest'),
+            ['reached', 'reached', 'running', 'not-started', 'not-started'],
+            'the milestone the batch was sent in waits, and the milestone after it and the commit have not started',
+          );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText('Waiting for batched AI');
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText(
+              'In this milestone for',
+              'the waiting milestone says how long the run has been in it',
+            );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .doesNotIncludeText(
+              'Running for',
+              'a waiting run reads as waiting, not running',
+            );
+          let facts = batchText('digest');
+          for (let part of [
+            'Requests 4',
+            'AI provider status In progress',
+            'The run continues as soon as the AI provider returns the results, or at the deadline, whichever comes first.',
+            'Boxel charges for the batch once the AI provider reports what the batch cost.',
+          ]) {
+            assert.true(facts.includes(part), `the batch says “${part}”`);
+          }
+          assert
+            .dom('[data-test-automation-run-batch-cost="pending"]')
+            .hasText('Pending', 'the batch’s cost reads as pending');
+          assert
+            .dom('[data-test-automation-run-batch-left]')
+            .exists('a waiting batch says how long is left until the deadline');
+
+          // A waiting run writes no lines until its next pass, so the log is
+          // read again on a job event naming the run, not at the follow
+          // interval.
+          await waitUntil(() => logAsked.length > 0, { timeout: 10000 });
+          await settled();
+          let logReads = logAsked.length;
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+          assert.strictEqual(
+            logAsked.length,
+            logReads,
+            'the log of a waiting run is not read at the follow interval',
+          );
+          sendJobEvent('digest', 'pending');
+          await waitUntil(() => logAsked.length > logReads, {
+            timeout: 10000,
+            timeoutMessage: 'a job event naming the run never read the log',
+          });
+
+          await showTab('Cost');
+          assert
+            .dom(
+              '[data-test-automation-run-receipt] [data-test-automation-run-charge="batched_ai"]',
+            )
+            .hasText(
+              'Batched AI requests (pending)',
+              'a pending batch’s line says pending and shows no figure, rather than a settled 0',
+            )
+            .hasAttribute('data-test-automation-run-charge-pending');
+          assert
+            .dom(
+              '[data-test-automation-run-receipt] [data-test-automation-run-charge="total"]',
+            )
+            .includesText('Total charged so far');
+          assert
+            .dom('[data-test-automation-run-batch-cost-pending]')
+            .hasText(
+              'The cost of the batch of 4 batched AI requests the run submitted is pending. Boxel charges for a batch once the AI provider reports what the batch cost, and the charge then shows on the receipt.',
+            );
+        });
+
+        test('a waiting run that Boxel holds says why the run waits on more than the batch', async function (assert) {
+          listWaiting();
+          let shown = (hold: string) =>
+            reports.set(
+              'digest',
+              report({
+                state: 'waiting',
+                timings: WAITING_TIMINGS,
+                milestones: WAITING,
+                batches: [{ ...BATCH, hold }],
+              }),
+            );
+          shown('paused');
+          await openRun('digest', 'Waiting for batched AI');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch]',
+            { timeout: 10000 },
+          );
+          assert.true(
+            batchText('digest').includes(
+              'Boxel holds the run while the automation is paused. The run goes on once a realm administrator resumes the automation.',
+            ),
+          );
+
+          shown('waiting-for-key-approval');
+          sendJobEvent('digest', 'waiting');
+          await waitUntil(
+            () => batchText('digest').includes('waits for key approval'),
+            {
+              timeout: 10000,
+              timeoutMessage: 'the key approval hold never showed',
+            },
+          );
+          assert.true(
+            batchText('digest').includes(
+              'Boxel holds the run while the automation waits for key approval. The run goes on once each key owner approves the automation.',
+            ),
+          );
+
+          shown('retrying');
+          sendJobEvent('digest', 'waiting');
+          await waitUntil(
+            () => batchText('digest').includes('tries again in a few minutes'),
+            { timeout: 10000, timeoutMessage: 'the retry hold never showed' },
+          );
+          assert.true(
+            batchText('digest').includes(
+              'Boxel couldn’t read the batch’s results yet, so Boxel tries again in a few minutes.',
+            ),
+          );
+        });
+
+        test('a waiting batch whose deadline has passed shows no time left and says the run continues shortly', async function (assert) {
+          listWaiting();
+          reports.set(
+            'digest',
+            report({
+              state: 'waiting',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
+              batches: [
+                {
+                  ...BATCH,
+                  submittedAt: '2020-01-01T08:30:20.000Z',
+                  deadline: '2020-01-01T09:30:20.000Z',
+                },
+              ],
+            }),
+          );
+          await openRun('digest', 'Waiting for batched AI');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch-outcome="waiting"]',
+            { timeout: 10000 },
+          );
+          assert
+            .dom('[data-test-automation-run-batch-left]')
+            .doesNotExist('a batch past its deadline has no time left to show');
+          assert.true(
+            batchText('digest').includes(
+              'The deadline has passed, so the run continues shortly.',
+            ),
+            'the batch says the run continues shortly, not at the deadline',
+          );
+        });
+
+        test('the open row of a run whose batch cost is pending reads the batch again on any job event for the automation', async function (assert) {
+          list([
+            run('other', { trigger: 'hourly' }),
+            run('digest', { step: 'commit', milestones: ENDED }),
+          ]);
+          let ended = (cost: object) =>
+            report({
+              milestones: ENDED,
+              batches: [
+                {
+                  ...BATCH,
+                  state: 'completed',
+                  finalizedAt: '2030-01-01T09:10:00.000Z',
+                  outcome: 'completed',
+                  cost,
+                },
+              ],
+            });
+          reports.set('digest', ended({ kind: 'pending' }));
+          await openRun('digest', 'Complete');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch-cost="pending"]',
+            { timeout: 10000 },
+          );
+
+          reports.set(
+            'digest',
+            ended({ kind: 'settled', credits: 12, estimated: false }),
+          );
+          // Boxel charges for the batch with no event of its own, so the event
+          // names another run of the automation, not the open run.
+          sendJobEvent('other', 'running');
+          await waitFor('[data-test-automation-run-batch-cost="settled"]', {
+            timeout: 10000,
+            timeoutMessage:
+              'the open run never read its batch again after another run’s event',
+          });
+          assert
+            .dom('[data-test-automation-run-batch-cost="settled"]')
+            .hasText('12 credits');
+        });
+
+        test('a completed batch shows on the one run that sent the batch, with the credits Boxel charged and no link to another run', async function (assert) {
+          list([run('digest', { step: 'commit', milestones: ENDED })]);
+          reports.set(
+            'digest',
+            report({
+              milestones: ENDED,
+              batches: [
+                {
+                  ...BATCH,
+                  state: 'completed',
+                  finalizedAt: '2030-01-01T09:10:00.000Z',
+                  outcome: 'completed',
+                  cost: { kind: 'settled', credits: 12, estimated: false },
+                },
+              ],
+              cost: {
+                credits: 12,
+                creditsByKind: { batched_ai: 12 },
+                callApiCalls: 0,
+                callApiResponseBytes: 0,
+                resolveCalls: 0,
+                writes: 0,
+                aiCreditsSpent: 0,
+                aiCreditsReserved: 0,
+              },
+            }),
+          );
+          await openRun('digest', 'Complete');
+          await waitFor(
+            '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch-outcome="completed"]',
+            { timeout: 10000 },
+          );
+          assert.deepEqual(
+            markers('digest'),
+            ['reached', 'reached', 'reached', 'reached', 'reached'],
+            'the milestone the batch was sent in reads as done once the run used the results',
+          );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText('Batched AI completed');
+          assert
+            .dom('[data-test-automation-run-batch-cost="settled"]')
+            .hasText('12 credits', 'a settled batch shows what Boxel charged');
+          assert.true(
+            batchText('digest').includes(
+              'The AI provider returned the batch’s results, and the run used the results.',
+            ),
+          );
+          assert
+            .dom('[data-test-automation-run-batch] button')
+            .doesNotExist('the batch links to no other run');
+          assert
+            .dom('[data-test-automation-run]')
+            .exists(
+              { count: 1 },
+              'the run list has one row for the run, whatever passes the run took',
+            );
+        });
+
+        test('a batch past the deadline reads as deadline reached, the run sent the requests at the normal price, and an estimated charge says so', async function (assert) {
+          list([run('digest', { step: 'commit', milestones: ENDED })]);
+          reports.set(
+            'digest',
+            report({
+              milestones: ENDED,
+              batches: [
+                {
+                  ...BATCH,
+                  state: 'expired',
+                  outcome: 'deadline-reached',
+                  cost: { kind: 'settled', credits: 7, estimated: true },
+                },
+              ],
+            }),
+          );
+          await openRun('digest', 'Complete');
+          await waitFor(
+            '[data-test-automation-run-batch-outcome="deadline-reached"]',
+            { timeout: 10000 },
+          );
+          assert.deepEqual(markers('digest'), [
+            'reached',
+            'reached',
+            'reached',
+            'reached',
+            'reached',
+          ]);
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText('Deadline reached');
+          let facts = batchText('digest');
+          for (let part of [
+            'AI provider status Expired',
+            'The AI provider hadn’t returned the batch’s results by the deadline, so the run sent the requests again at the normal price.',
+            'The AI provider reported no cost for the batch, so Boxel charged the batch’s estimate.',
+          ]) {
+            assert.true(facts.includes(part), `the batch says “${part}”`);
+          }
+          assert
+            .dom('[data-test-automation-run-batch-cost="settled"]')
+            .hasText('7 credits');
+          assert
+            .dom('[data-test-automation-run-batch-left]')
+            .doesNotExist('a batch past the deadline has no time left');
+        });
+
+        test('a batch the AI provider ended reads by the provider’s status, and a run that ended before reading the batch says so', async function (assert) {
+          list([run('digest', { step: 'commit', milestones: ENDED })]);
+          let shown = (batch: Record<string, unknown>) =>
+            reports.set(
+              'digest',
+              report({
+                milestones: ENDED,
+                batches: [{ ...BATCH, ...batch }],
+              }),
+            );
+          shown({ state: 'expired', outcome: 'provider-ended' });
+          await openRun('digest', 'Complete');
+          await waitFor(
+            '[data-test-automation-run-batch-outcome="provider-ended"]',
+            {
+              timeout: 10000,
+            },
+          );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText('Batched AI expired');
+          assert.true(
+            batchText('digest').includes(
+              'The AI provider ended the batch without results, so the run sent the requests again at the normal price.',
+            ),
+          );
+
+          shown({ outcome: 'run-ended' });
+          sendJobEvent('digest', 'complete');
+          await waitFor(
+            '[data-test-automation-run-batch-outcome="run-ended"]',
+            {
+              timeout: 10000,
+            },
+          );
+          assert
+            .dom(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+            )
+            .includesText('Run ended first');
+          assert.true(
+            batchText('digest').includes(
+              'The run ended before reading the batch’s results.',
+            ),
+          );
+        });
+      });
     });
   });
 
@@ -3236,7 +4007,10 @@ module('Acceptance | automation view', function (hooks) {
         .hasValue('10', 'the monthly limit starts as the card’s own');
       assert
         .dom('[data-test-automation-switch-on-payer]')
-        .includesText('Boxel charges every scheduled run');
+        .includesText('Boxel charges every scheduled run')
+        .includesText(
+          'Pausing the automation doesn’t stop the storage charge; turning off the automation or deleting the files does.',
+        );
       assert.dom('[data-test-automation-switch-on-reconfirm]').doesNotExist();
     });
 
@@ -3609,7 +4383,7 @@ module('Acceptance | automation view', function (hooks) {
         assert
           .dom('[data-test-automation-switch-on-key-detail]')
           .hasText(
-            '@testuser:localhost resumes the share Team GitHub before anyone approves the call.',
+            'A realm administrator resumes the shared key Team GitHub, or replaces the shared key with another key, before anyone approves the call.',
           );
         assert
           .dom('[data-test-automation-switch-on-payer-approves]')
@@ -4324,13 +5098,13 @@ module('Acceptance | automation view', function (hooks) {
           batchId: 'batch_soon',
           deadline: '2030-01-01T11:00:00.000Z',
           requestCount: 3,
-          followUpHeld: false,
+          held: false,
         },
         {
           batchId: 'batch_late',
           deadline: '2030-01-01T12:00:00.000Z',
           requestCount: 1,
-          followUpHeld: false,
+          held: false,
         },
       ],
       openBatchCount: 2,
@@ -4506,18 +5280,18 @@ module('Acceptance | automation view', function (hooks) {
       });
     });
 
-    test('Pause’s confirmation says pausing holds each batch’s follow-up until a resume, and Boxel still charges for the batched AI requests sent', async function (assert) {
+    test('Pause’s confirmation says the pause holds each run waiting on a batch until a resume, and Boxel still charges for the batched AI requests sent', async function (assert) {
       await openControls({ ...ACTIVE, ...OPEN_BATCHES });
       await ask('pause');
       assert
         .dom('[data-test-automation-confirm-open-batches]')
         .includesText('The automation is waiting on batched AI requests')
         .includesText(
-          'The automation sent 2 batches of batched AI requests that haven’t come back. Pausing holds the follow-up run that picks up each batch’s results until a realm administrator resumes the automation. Boxel still charges for the batched AI requests the automation already sent.',
+          'The automation sent 2 batches of batched AI requests that haven’t come back. The pause holds each run waiting on a batch until a realm administrator resumes the automation, and Boxel still charges for the batched AI requests the automation already sent.',
         );
     });
 
-    test('Turn off’s confirmation says how turning off differs from a pause, and that turning off drops each batch’s follow-up while Boxel still charges for the batched AI requests sent; Turn off turns off', async function (assert) {
+    test('Turn off’s confirmation says how turning off differs from a pause, and that turning off cancels each run waiting on a batch while Boxel still charges for the batched AI requests sent; Turn off turns off', async function (assert) {
       await openControls({ ...ACTIVE, ...OPEN_BATCHES, openBatchCount: 1 });
       await ask('turn-off');
       assert
@@ -4529,7 +5303,7 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-confirm-open-batches]')
         .includesText('The automation is waiting on batched AI requests')
         .includesText(
-          'The automation sent 1 batch of batched AI requests that haven’t come back. Turning off drops the follow-up run of each batch, so no run picks up the batch’s results. Boxel still charges for the batched AI requests the automation already sent.',
+          'The automation sent 1 batch of batched AI requests that haven’t come back. Turning off cancels each run waiting on a batch, and Boxel still charges for the batched AI requests the automation already sent.',
         );
       await confirm('turn-off');
       assert.strictEqual(posted[0].route, '_automation-remove');
@@ -4597,34 +5371,120 @@ module('Acceptance | automation view', function (hooks) {
         );
     });
 
-    test('a paused automation lists the follow-up runs the pause holds, each with its batch’s deadline', async function (assert) {
+    test('a paused automation lists the batches whose runs the pause holds, each with the batch’s deadline', async function (assert) {
       await openControls({
         ...PAUSED,
         openBatches: OPEN_BATCHES.openBatches.map((batch) => ({
           ...batch,
-          followUpHeld: true,
+          held: true,
         })),
         openBatchCount: 2,
       });
       assert
-        .dom('[data-test-automation-held-follow-ups]')
+        .dom('[data-test-automation-held-runs]')
+        .includesText('Runs waiting on batched AI')
         .includesText(
-          'The pause holds each follow-up run until a realm administrator resumes the automation.',
+          'A run waits on each batch of batched AI requests below. The pause holds each run waiting on a batch until a realm administrator resumes the automation. Boxel still charges for the batched AI requests the automation already sent.',
         );
       assert
-        .dom('[data-test-automation-held-follow-up="batch_soon"]')
+        .dom('[data-test-automation-held-batch="batch_soon"]')
         .includesText('Batched AI: 3 requests');
       assert
-        .dom('[data-test-automation-held-follow-up="batch_soon"]')
+        .dom('[data-test-automation-held-batch="batch_soon"]')
         .includesText('Due back Jan 1');
       assert
-        .dom('[data-test-automation-held-follow-up="batch_late"]')
+        .dom('[data-test-automation-held-batch="batch_late"]')
         .includesText('Batched AI: 1 request');
     });
 
-    test('an active automation lists no held follow-ups', async function (assert) {
+    test('the card lists each open batch with the run waiting on the batch, the requests, the submission, the deadline, the AI provider’s status and the cost, and Show the run opens that run', async function (assert) {
+      listedRuns = [
+        run('submit-1', { state: 'waiting', finishedAt: null }),
+        run('submit-2', {
+          slot: '2030-01-01T07:30:00.000Z',
+          state: 'waiting',
+          finishedAt: null,
+        }),
+      ];
+      await openControls({
+        ...ACTIVE,
+        openBatches: [
+          {
+            ...OPEN_BATCHES.openBatches[0],
+            runId: 'submit-1',
+            submittedAt: '2030-01-01T08:30:20.000Z',
+            state: 'in_progress',
+            cost: { kind: 'pending' },
+          },
+          {
+            ...OPEN_BATCHES.openBatches[1],
+            runId: 'submit-2',
+            submittedAt: '2030-01-01T09:00:20.000Z',
+            state: 'completed',
+            held: true,
+            cost: { kind: 'settled', credits: 5, estimated: false },
+          },
+        ],
+        openBatchCount: 2,
+      });
+      await waitFor('[data-test-automation-open-batches-section]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-open-batches-section]')
+        .includesText('2 open batches');
+      assert
+        .dom('[data-test-automation-open-batches]')
+        .includesText(
+          'Each batch of AI requests a run waits on, earliest deadline first.',
+        );
+      assert
+        .dom('[data-test-automation-open-batch="batch_soon"]')
+        .includesText('3')
+        .includesText('In progress');
+      assert
+        .dom(
+          '[data-test-automation-open-batch="batch_soon"] [data-test-automation-open-batch-cost="pending"]',
+        )
+        .hasText('Pending');
+      assert
+        .dom(
+          '[data-test-automation-open-batch="batch_late"] [data-test-automation-open-batch-cost="settled"]',
+        )
+        .hasText('5 credits');
+      assert
+        .dom(
+          '[data-test-automation-open-batch="batch_late"] [data-test-automation-open-batch-state]',
+        )
+        .hasText(
+          'Completed · Run on hold',
+          'a batch whose run Boxel holds says so after the AI provider’s status',
+        );
+
+      assert
+        .dom('[data-test-automation-open-batch-run="submit-1"]')
+        .hasAttribute(
+          'aria-label',
+          /^Show the run waiting on the batch due /,
+          'each row’s button names the batch the row is for',
+        );
+      await click('[data-test-automation-open-batch-run="submit-2"]');
+      await waitFor('[data-test-automation-run-timeline="submit-2"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-run-timeline="submit-2"]')
+        .exists('Show the run opens the run waiting on the batch');
+    });
+
+    test('an automation with no open batches and batched AI off lists no batches', async function (assert) {
+      await openControls({ ...ACTIVE, openBatches: [], openBatchCount: 0 });
+      assert.dom('[data-test-automation-open-batches-section]').doesNotExist();
+    });
+
+    test('an active automation lists no held runs', async function (assert) {
       await openControls({ ...ACTIVE, ...OPEN_BATCHES });
-      assert.dom('[data-test-automation-held-follow-ups]').doesNotExist();
+      assert.dom('[data-test-automation-held-runs]').doesNotExist();
     });
 
     test('a refused control shows the realm server’s message and keeps the confirmation open', async function (assert) {
@@ -4703,7 +5563,7 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-confirm-canceled-runs]')
         .hasText(
-          'A run the pause stopped partway saved nothing, and Boxel doesn’t start that run again. Triggers that fired while the automation was paused don’t run either.',
+          'A run the pause canceled partway saved nothing, and Boxel doesn’t start that run again. Triggers that fired while the automation was paused don’t run either.',
         );
     });
 
@@ -4855,25 +5715,49 @@ module('Acceptance | automation view', function (hooks) {
       assert.dom('[data-test-automation-run-staged-kept]').doesNotExist();
     });
 
-    test('a paused automation holding more follow-ups than the status lists says how many more', async function (assert) {
+    test('a paused automation holding more runs than the status lists says how many more', async function (assert) {
       await openControls({
         ...PAUSED,
         openBatches: OPEN_BATCHES.openBatches.map((batch) => ({
           ...batch,
-          followUpHeld: true,
+          held: true,
         })),
         openBatchCount: 5,
       });
       assert.dom('[data-test-automation-held-more]').hasText('And 3 more.');
     });
 
-    test('Resume mentions held follow-ups only when the pause holds some', async function (assert) {
+    test('Resume mentions held runs only when the pause holds some', async function (assert) {
       await openControls(PAUSED);
       await ask('resume');
       assert.false(
-        dialogText('resume').includes('follow-up'),
-        'a pause that holds no follow-up says nothing about follow-ups',
+        dialogText('resume').includes('the pause held'),
+        'a pause that holds no run says nothing about held runs',
       );
+    });
+
+    test('Resume says it goes on with each run the pause held, and a new payer pays for the rest of each', async function (assert) {
+      await openControls({
+        ...PAUSED,
+        payer: '@writer:localhost',
+        viewerIsPayer: false,
+        openBatches: OPEN_BATCHES.openBatches.map((batch) => ({
+          ...batch,
+          held: true,
+        })),
+        openBatchCount: 2,
+      });
+      await ask('resume');
+      assert.true(
+        dialogText('resume').includes(
+          'Boxel runs the automation again each time a trigger fires, and goes on with each run the pause held.',
+        ),
+      );
+      assert
+        .dom('[data-test-automation-confirm-new-payer]')
+        .includesText(
+          'Boxel charges every later run, and each run the pause held, to your credits',
+        );
     });
 
     test('the result of a control goes away once the automation moves on', async function (assert) {
@@ -4932,7 +5816,7 @@ module('Acceptance | automation view', function (hooks) {
       assert.dom('[data-test-automation-confirm="cancel-run"]').exists();
     });
 
-    test('a waiting or running run offers Cancel run, which asks first and cancels that run', async function (assert) {
+    test('a pending or running run offers Cancel run, which asks first and cancels that run', async function (assert) {
       listedRuns = [
         run('run-running', {
           state: 'running',
@@ -4968,6 +5852,9 @@ module('Acceptance | automation view', function (hooks) {
           'Boxel stops the run and saves nothing the run wrote.',
         ),
       );
+      assert
+        .dom('[data-test-automation-confirm-cancel-waiting]')
+        .doesNotExist('a running run’s confirmation says nothing of batches');
       postAnswer = {
         status: 200,
         body: { data: { type: 'automation-run', id: 'run-running' } },
@@ -4983,6 +5870,598 @@ module('Acceptance | automation view', function (hooks) {
           ),
         { timeout: 10000 },
       );
+    });
+
+    test('a run waiting on a batch reads Waiting for batched AI and offers Cancel run, whose confirmation says Boxel still charges for the batched AI requests the run sent', async function (assert) {
+      listedRuns = [run('run-waiting', { state: 'waiting', finishedAt: null })];
+      await openControls(ACTIVE);
+      await click(
+        '[data-test-automation-runs-section] [data-test-pretui-section-toggle]',
+      );
+      await waitFor('[data-test-automation-run="run-waiting"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-run="run-waiting"]')
+        .includesText('Waiting for batched AI');
+      await click('[data-test-automation-run-cancel="run-waiting"]');
+      await waitFor('[data-test-automation-confirm="cancel-run"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-confirm-cancel-waiting]')
+        .hasText(
+          'The run is waiting for batched AI. Boxel still charges for the batched AI requests the run already sent.',
+        );
+      postAnswer = {
+        status: 200,
+        body: { data: { type: 'automation-run', id: 'run-waiting' } },
+      };
+      await confirm('cancel-run');
+      assert.strictEqual(posted[0].route, '_automation-run-cancel');
+      assert.strictEqual(posted[0].body.data.id, 'run-waiting');
+    });
+  });
+
+  module('storage', function (hooks) {
+    // What the storage route answers, and how many times the view asked.
+    let storage: Record<string, unknown> | undefined;
+    let storageAsked: number;
+
+    // The current UTC month and the one before, as YYYY-MM, since the view
+    // totals the charges of the current month.
+    let now = new Date();
+    let thisMonth = now.toISOString().slice(0, 7);
+    let lastMonth = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15),
+    )
+      .toISOString()
+      .slice(0, 7);
+
+    hooks.beforeEach(function () {
+      storage = undefined;
+      storageAsked = 0;
+      getService('network').virtualNetwork.mount(
+        async (request: Request) => {
+          let url = new URL(request.url);
+          if (!url.pathname.endsWith('/_automation-storage')) {
+            return null;
+          }
+          storageAsked++;
+          return storage
+            ? new Response(
+                JSON.stringify({
+                  data: {
+                    type: 'automation-storage',
+                    id: AUTOMATION,
+                    attributes: storage,
+                  },
+                }),
+                {
+                  status: 200,
+                  headers: { 'content-type': 'application/json' },
+                },
+              )
+            : new Response(JSON.stringify({ errors: [] }), { status: 403 });
+        },
+        { prepend: true },
+      );
+    });
+
+    function answerStorage(attributes: Record<string, unknown>) {
+      storage = {
+        switchedOn: true,
+        payer: '@testuser:localhost',
+        viewerIsPayer: true,
+        files: [],
+        fileBytes: 0,
+        indexBytes: 0,
+        dailyCredits: 0,
+        pricingVersion: 'test',
+        charges: [],
+        ...attributes,
+      };
+    }
+
+    // A YYYY-MM-DD day as the view sets it.
+    function shortDay(day: string, withYear = false) {
+      let [y, m, d] = day.split('-').map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        ...(withYear ? { year: 'numeric' } : {}),
+      });
+    }
+
+    async function openStorage() {
+      await openIsolated();
+      await waitFor('[data-test-automation-storage-lead]', { timeout: 10000 });
+    }
+
+    test('a direct writer sees each file the runs created, the totals and the daily charge', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerStorage({
+        files: [
+          {
+            path: 'digests/2030-01-01.md',
+            run: 'done',
+            createdAt: '2030-01-01T08:31:00.000Z',
+            fileBytes: 3000,
+            indexBytes: 1000,
+            runsAhead: 0,
+          },
+          {
+            path: 'digests/2029-12-31.md',
+            run: 'earlier',
+            createdAt: '2029-12-31T08:31:00.000Z',
+            fileBytes: 5000,
+            indexBytes: 1000,
+            runsAhead: 1,
+          },
+        ],
+        fileBytes: 8000,
+        indexBytes: 2000,
+        dailyCredits: 0.0042,
+      });
+      await openStorage();
+
+      assert
+        .dom('[data-test-automation-storage-file]')
+        .exists({ count: 2 }, 'one row for each file');
+      assert
+        .dom(
+          '[data-test-automation-storage-file="digests/2030-01-01.md"] [data-test-automation-storage-file-bytes]',
+        )
+        .hasText('3 kB');
+      assert
+        .dom(
+          '[data-test-automation-storage-file="digests/2030-01-01.md"] [data-test-automation-storage-index-bytes]',
+        )
+        .hasText('1 kB');
+      assert
+        .dom(
+          '[data-test-automation-storage-file="digests/2029-12-31.md"] [data-test-automation-storage-show-run="earlier"]',
+        )
+        .hasAttribute(
+          'aria-label',
+          'Show the run that created digests/2029-12-31.md',
+        );
+      let section = text('[data-test-automation-storage]') ?? '';
+      assert.ok(section.includes('Files 2'), section);
+      assert.ok(section.includes('On disk 8 kB'), section);
+      assert.ok(section.includes('In the index 2 kB'), section);
+      assert.ok(section.includes('Daily charge 0.0042 credits a day'), section);
+      assert.ok(
+        section.includes('Boxel charged this month 0 credits'),
+        section,
+      );
+      assert
+        .dom('[data-test-automation-storage-charges]')
+        .doesNotExist('no charge yet, so no charge history');
+    });
+
+    test('the charge history shows one row a month that opens to the month’s charges and the days each covers, with a total', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerStorage({
+        files: [
+          {
+            path: 'digests/2030-01-01.md',
+            run: 'done',
+            createdAt: '2030-01-01T08:31:00.000Z',
+            fileBytes: 3000,
+            indexBytes: 1000,
+          },
+        ],
+        fileBytes: 3000,
+        indexBytes: 1000,
+        dailyCredits: 0.4,
+        charges: [
+          {
+            day: `${thisMonth}-05`,
+            firstDay: `${thisMonth}-02`,
+            days: 3,
+            fileBytes: 2500000,
+            indexBytes: 40000,
+            credits: 2,
+          },
+          {
+            day: `${thisMonth}-01`,
+            firstDay: `${thisMonth}-01`,
+            days: 1,
+            fileBytes: 2900000,
+            indexBytes: 40000,
+            credits: 1,
+          },
+          {
+            day: `${lastMonth}-20`,
+            firstDay: `${lastMonth}-18`,
+            days: 3,
+            fileBytes: 1500000,
+            indexBytes: 20000,
+            credits: 1,
+          },
+        ],
+        moreCharges: false,
+      });
+      await openStorage();
+
+      let month = `[data-test-automation-storage-month="${thisMonth}"]`;
+      let total = '[data-test-automation-storage-total]';
+      // The figures a row sets: the credits are the table's only figures.
+      let figures = (selector: string) =>
+        [...document.querySelectorAll(`${selector} [data-numeric]`)].map(
+          (cell) => cell.textContent?.replace(/\s+/g, ' ').trim(),
+        );
+      assert.deepEqual(figures(month), ['3'], 'the month charged 3 credits');
+      assert
+        .dom(`${month} [data-test-automation-storage-days]`)
+        .hasText('4 days billed', 'the days billed are words, not a figure');
+      assert
+        .dom(`${month} [data-test-automation-storage-charge-bytes]`)
+        .hasText(
+          '2.6 MB on disk, 40 kB in the index',
+          'the month’s bytes a day weigh each charge by its days',
+        );
+      assert
+        .dom('[data-test-automation-storage-charge]')
+        .doesNotExist('every month starts closed');
+      assert.deepEqual(
+        figures(total),
+        ['4'],
+        'the total adds up credits alone',
+      );
+      assert.dom(total).includesText('Total charged');
+      assert
+        .dom('[data-test-automation-storage-older]')
+        .doesNotExist('nothing older is left out');
+
+      await click(`${month} button`);
+      let multiDay = `[data-test-automation-storage-charge="${thisMonth}-05"]`;
+      await waitFor(multiDay);
+      assert
+        .dom(`${multiDay} [data-test-automation-storage-days]`)
+        .hasText('3 days');
+      assert
+        .dom(`${multiDay} [data-test-automation-storage-charge-days]`)
+        .hasText(
+          `${shortDay(`${thisMonth}-02`)} – ${shortDay(`${thisMonth}-05`, true)}`,
+          'a charge that covers several days shows the span',
+        );
+      assert
+        .dom(`${multiDay} [data-test-automation-storage-charge-bytes]`)
+        .hasText('2.5 MB on disk, 40 kB in the index');
+      assert
+        .dom(
+          `[data-test-automation-storage-charge="${thisMonth}-01"] [data-test-automation-storage-charge-days]`,
+        )
+        .hasText(
+          shortDay(`${thisMonth}-01`, true),
+          'a charge for one day shows the day alone',
+        );
+      assert
+        .dom(`[data-test-automation-storage-charge="${lastMonth}-20"]`)
+        .doesNotExist('the other month stays closed');
+      assert.ok(
+        text('[data-test-automation-storage]')?.includes(
+          'Boxel charged this month 3 credits',
+        ),
+      );
+    });
+
+    test('a paused automation still shows the daily charge, since Boxel charges for storage in every state', async function (assert) {
+      answer = {
+        status: 200,
+        attributes: { ...ACTIVE, state: 'paused', pauseReason: 'requested' },
+      };
+      answerStorage({
+        files: [
+          {
+            path: 'digests/2030-01-01.md',
+            run: 'done',
+            createdAt: '2030-01-01T08:31:00.000Z',
+            fileBytes: 3000,
+            indexBytes: 1000,
+          },
+        ],
+        fileBytes: 3000,
+        indexBytes: 1000,
+        dailyCredits: 0.0042,
+      });
+      await openStorage();
+
+      assert.ok(
+        text('[data-test-automation-storage]')?.includes(
+          'Daily charge 0.0042 credits a day',
+        ),
+      );
+      assert
+        .dom('[data-test-automation-storage-lead]')
+        .includesText(
+          'Pausing the automation doesn’t stop the storage charge; turning off the automation or deleting the files does.',
+        );
+    });
+
+    test('an automation whose runs created no files says storage costs nothing yet', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerStorage({});
+      await openStorage();
+
+      assert
+        .dom('[data-test-automation-storage-empty]')
+        .includesText('Storage costs nothing yet')
+        .includesText(
+          'The automation’s runs haven’t created any files, so storage costs nothing yet.',
+        );
+      assert.dom('[data-test-automation-storage-files]').doesNotExist();
+      assert.dom('[data-test-automation-storage-charges]').doesNotExist();
+      assert
+        .dom('[data-test-automation-storage-totals]')
+        .doesNotExist('nothing to total');
+    });
+
+    test('Show the run opens the Runs section at the page that holds the run', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      let runsAsked: string[] = [];
+      getService('network').virtualNetwork.mount(
+        async (request: Request) => {
+          let url = new URL(request.url);
+          if (!url.pathname.endsWith('/_automation-runs')) {
+            return null;
+          }
+          let page = url.searchParams.get('page') ?? '1';
+          runsAsked.push(page);
+          let runs =
+            page === '2' ? [run('older'), run('oldest')] : [run('newest')];
+          return new Response(
+            JSON.stringify({
+              data: runs.map(({ id, ...attributes }) => ({
+                type: 'automation-run-item',
+                id,
+                attributes,
+              })),
+              meta: {
+                directWriter: true,
+                page: Number(page),
+                pages: 2,
+                total: 22,
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        },
+        { prepend: true },
+      );
+      answerStorage({
+        files: [
+          {
+            path: 'digests/2029-11-01.md',
+            run: 'oldest',
+            createdAt: '2029-11-01T08:31:00.000Z',
+            fileBytes: 3000,
+            indexBytes: 1000,
+            runsAhead: 21,
+          },
+          {
+            path: 'digests/gone.md',
+            run: 'gone',
+            createdAt: '2029-10-01T08:31:00.000Z',
+            fileBytes: 3000,
+            indexBytes: 1000,
+            runsAhead: null,
+          },
+        ],
+        fileBytes: 6000,
+        indexBytes: 2000,
+      });
+      await openStorage();
+
+      assert
+        .dom(
+          '[data-test-automation-storage-file="digests/gone.md"] [data-test-automation-storage-show-run]',
+        )
+        .doesNotExist('a run that no longer exists has nothing to show');
+      await click('[data-test-automation-storage-show-run="oldest"]');
+      await waitFor('[data-test-automation-run="oldest"]', { timeout: 10000 });
+      assert.strictEqual(
+        runsAsked[runsAsked.length - 1],
+        '2',
+        'the 22nd run is on the second page of 20',
+      );
+      assert
+        .dom(
+          '[data-test-automation-runs-section] [data-test-automation-run="oldest"]',
+        )
+        .exists();
+    });
+
+    test('a status read that changes neither the state nor the last run reads the storage no more', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerStorage({});
+      await openStorage();
+      await settled();
+      let readsBefore = storageAsked;
+      let statusAsked = asked.length;
+
+      let job = (state: string) =>
+        mockMatrixUtils.simulateRemoteMessage(
+          mockMatrixUtils.getRoomIdForRealmAndUser(
+            testRealmURL,
+            '@testuser:localhost',
+          ),
+          testRealmInfo.realmUserId!,
+          {
+            eventName: 'job',
+            runId: 'run-live',
+            automation: AUTOMATION,
+            state,
+            step: 'script',
+            milestone: null,
+            realmURL: testRealmURL,
+          },
+          { type: APP_BOXEL_REALM_EVENT_TYPE },
+        );
+      job('running');
+      await waitUntil(() => asked.length > statusAsked, { timeout: 10000 });
+      await settled();
+      assert.strictEqual(
+        storageAsked,
+        readsBefore,
+        'the same state and last run read nothing',
+      );
+
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          lastRun: {
+            runId: 'run-live',
+            state: 'complete',
+            startedAt: '2030-01-02T08:30:00.000Z',
+            finishedAt: '2030-01-02T08:31:00.000Z',
+            plan: [],
+            milestones: [],
+          },
+        },
+      };
+      statusAsked = asked.length;
+      job('complete');
+      await waitUntil(() => storageAsked > readsBefore, { timeout: 10000 });
+      assert.strictEqual(
+        storageAsked,
+        readsBefore + 1,
+        'a new last run reads the storage once',
+      );
+    });
+
+    test('a history that leaves older charges out says how far back the history goes', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerStorage({
+        charges: [
+          { day: `${thisMonth}-03`, credits: 1 },
+          { day: `${lastMonth}-28`, credits: 2 },
+        ],
+        moreCharges: true,
+      });
+      await openStorage();
+
+      assert
+        .dom(`[data-test-automation-storage-month="${lastMonth}"]`)
+        .exists('every month the route lists is whole');
+      assert
+        .dom('[data-test-automation-storage-older]')
+        .hasText('Boxel lists the charges of the last 12 months.');
+    });
+
+    test('a server that lists 30 charges without saying whether it left older ones out has its oldest month left out', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      let charges = [
+        ...Array.from({ length: 28 }, (_, i) => ({
+          day: `${thisMonth}-${String(28 - i).padStart(2, '0')}`,
+          credits: 1,
+        })),
+        { day: `${lastMonth}-28`, credits: 1 },
+        { day: `${lastMonth}-27`, credits: 1 },
+      ];
+      answerStorage({ charges, moreCharges: undefined });
+      await openStorage();
+
+      assert
+        .dom(`[data-test-automation-storage-month="${thisMonth}"]`)
+        .exists();
+      assert
+        .dom(`[data-test-automation-storage-month="${lastMonth}"]`)
+        .doesNotExist('that month may be missing charges');
+      assert.dom('[data-test-automation-storage-older]').exists();
+    });
+
+    test('a charge a server lists only by its day and credits reads as a charge for that day', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerStorage({
+        charges: [{ day: `${thisMonth}-03`, credits: 1 }],
+        moreCharges: undefined,
+      });
+      await openStorage();
+
+      await click(`[data-test-automation-storage-month="${thisMonth}"] button`);
+      let row = `[data-test-automation-storage-charge="${thisMonth}-03"]`;
+      await waitFor(row);
+      assert
+        .dom(`${row} [data-test-automation-storage-charge-days]`)
+        .hasText(shortDay(`${thisMonth}-03`, true));
+      assert
+        .dom(`${row} [data-test-automation-storage-charge-bytes]`)
+        .doesNotExist();
+      assert
+        .dom('[data-test-automation-storage-older]')
+        .doesNotExist('a short list from such a server is whole');
+    });
+
+    test('charges for files since deleted are still listed, with no file to show', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerStorage({
+        charges: [
+          {
+            day: `${thisMonth}-03`,
+            firstDay: `${thisMonth}-01`,
+            days: 3,
+            fileBytes: 1000,
+            indexBytes: 0,
+            credits: 1,
+          },
+        ],
+      });
+      await openStorage();
+
+      assert
+        .dom('[data-test-automation-storage-empty]')
+        .includesText('No files')
+        .includesText(
+          'No file the automation’s runs created still exists, so a day of storage costs nothing.',
+        );
+      assert.dom('[data-test-automation-storage-totals]').exists();
+      assert.dom('[data-test-automation-storage-charges]').exists();
+    });
+
+    test('a storage read the realm server fails says so, and Boxel reads again', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      let failing = true;
+      let fails = 0;
+      getService('network').virtualNetwork.mount(
+        async (request: Request) => {
+          if (
+            !failing ||
+            !new URL(request.url).pathname.endsWith('/_automation-storage')
+          ) {
+            return null;
+          }
+          fails++;
+          return new Response(JSON.stringify({ errors: [] }), { status: 500 });
+        },
+        { prepend: true },
+      );
+      answerStorage({});
+      await openIsolated();
+      await waitFor('[data-test-automation-storage-unreachable]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-storage-unreachable]')
+        .includesText('Boxel couldn’t read the storage')
+        .includesText('Boxel tries again every few seconds.');
+
+      failing = false;
+      await waitFor('[data-test-automation-storage-lead]', { timeout: 10000 });
+      assert.ok(fails >= 1);
+      assert.dom('[data-test-automation-storage-unreachable]').doesNotExist();
+    });
+
+    test("a viewer who isn't a direct writer sees no storage", async function (assert) {
+      answerStorage({});
+      await openIsolated();
+      await waitUntil(() => asked.length > 0, { timeout: 10000 });
+      await settled();
+      assert.dom('[data-test-automation-storage]').doesNotExist();
+      assert.strictEqual(storageAsked, 0, 'the view never reads the storage');
     });
   });
 });

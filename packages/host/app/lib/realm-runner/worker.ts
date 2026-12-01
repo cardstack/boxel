@@ -144,8 +144,8 @@ const BOOTSTRAP = `
         const name = prefix + key;
         if (typeof value === 'function') {
           if (allowed.has(name)) {
-            // A method may carry methods of its own (realm.resolve.batch),
-            // each kept only when its own name is on the surface.
+            // A method may carry methods of its own, each kept only when its
+            // own name is on the surface.
             const own = Object.entries(value);
             if (own.length === 0) {
               kept[key] = value;
@@ -185,11 +185,9 @@ const BOOTSTRAP = `
       return text.trim();
     };
     // A task belongs to the milestone the script is in, so the script marks
-    // one first. A batch's follow-up starts in the batch's milestone, which
-    // the run entered again before the script. realm.progress.count records
-    // nothing: a run says once in its log that tasks take its place, and the
-    // script runs on.
-    let inMilestone = automation?.batch !== undefined;
+    // one first. realm.progress.count records nothing: a run says once in
+    // its log that tasks take its place, and the script runs on.
+    let inMilestone = false;
     let countRetired = false;
     // The script's own line that made the call: the first frame of the
     // script in the stack, less the line the wrapper adds above it.
@@ -292,21 +290,7 @@ const BOOTSTRAP = `
               call('web.search', [query, options ?? {}]),
             read: (url, options) => call('web.read', [url, options ?? {}]),
           },
-          resolve: Object.assign(
-            (request) => call('resolve', [request ?? {}]),
-            {
-              batch: async (requests, options) => {
-                const submitted = await call('resolve.batch', [
-                  requests ?? null,
-                  options ?? {},
-                ]);
-                // The batch started its own milestone, so the script may
-                // report tasks inside it.
-                inMilestone = true;
-                return submitted;
-              },
-            },
-          ),
+          resolve: (request) => call('resolve', [request ?? {}]),
           transform: (input, source, options) =>
             call('transform', [input ?? null, source, options ?? {}]),
           activity: (details) => call('activity', [details ?? {}]),
@@ -399,6 +383,36 @@ class ScriptFailure extends Error {
   ) {
     super(message);
   }
+}
+
+// Moves the script's clock by `offsetMs`: `Date.now()`, `new Date()` and
+// `Date()` read the shifted time, and a Date made from a given time is
+// that time. A later pass of a run reads the time its first pass started,
+// plus the time it has spent itself (ADR 030 §1.6).
+function shiftedClock(offsetMs: number): string {
+  return `
+    (() => {
+      const RealDate = Date;
+      const offset = ${Number(offsetMs)};
+      const now = () => RealDate.now() + offset;
+      function ShiftedDate(...args) {
+        if (!new.target) {
+          return new RealDate(now()).toString();
+        }
+        return args.length === 0 ? new RealDate(now()) : new RealDate(...args);
+      }
+      ShiftedDate.prototype = RealDate.prototype;
+      ShiftedDate.now = now;
+      ShiftedDate.parse = RealDate.parse;
+      ShiftedDate.UTC = RealDate.UTC;
+      Object.defineProperty(RealDate.prototype, 'constructor', {
+        value: ShiftedDate,
+        writable: true,
+        configurable: true,
+      });
+      globalThis.Date = ShiftedDate;
+    })();
+  `;
 }
 
 // The script location of each error the script threw (see `scriptLocation`).
@@ -566,6 +580,17 @@ function settleCall(
   }
   deferred.dispose();
   drain?.();
+  reportIdle();
+}
+
+// Tells the host which calls the script is waiting on, once QuickJS has run
+// every job it can: a run whose script waits on nothing but AI requests can
+// send them as one batch (ADR 030 §1.2). Messages keep their order, so every
+// call the drain made reaches the host before this does.
+function reportIdle() {
+  if (vm && pending.size > 0) {
+    worker.postMessage({ type: 'idle', waiting: [...pending.keys()] });
+  }
 }
 
 worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
@@ -660,6 +685,11 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
       handle.dispose();
     }
     context.unwrapResult(context.evalCode(BOOTSTRAP)).dispose();
+    if (request.clockOffsetMs) {
+      context
+        .unwrapResult(context.evalCode(shiftedClock(request.clockOffsetMs)))
+        .dispose();
+    }
 
     let evaluated = context.evalCode(
       wrapRealmRunnerScript(request.code),
@@ -677,6 +707,7 @@ worker.onmessage = async (event: MessageEvent<RealmRunnerRequest>) => {
     let promise = evaluated.value;
     let resolvedPromise = context.resolvePromise(promise);
     drain();
+    reportIdle();
     let resolved = await resolvedPromise;
     promise.dispose();
     if (resolved.error) {

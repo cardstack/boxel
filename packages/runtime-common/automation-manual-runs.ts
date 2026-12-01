@@ -12,6 +12,7 @@
 // complete or error, and `readAutomationRunReport` answers where a run is:
 // its state, log, timings, cost and the files it staged or saved.
 
+import { readRunAIBatches, type RunAIBatch } from './ai-batches.ts';
 import {
   MANUAL_RUN_TRIGGER,
   type AutomationDeclaration,
@@ -383,6 +384,9 @@ export interface AutomationRunSummary {
   log: RunLogSummary;
   callApiCalls: RunCallApiCall[];
   resolveCalls: RunResolveCall[];
+  // The batches of AI requests the run's passes sent, oldest first: each a
+  // wait inside the run (ADR 030 §1.2).
+  batches: RunAIBatch[];
   // As in `AutomationRunReport`.
   stagedFiles?: StagedRunFile[];
   stagedFilesReplacedBy?: string;
@@ -418,7 +422,7 @@ export async function readAutomationRunSummary(
   ) {
     return { ok: false, reason: 'not-a-direct-writer' };
   }
-  let [creditsByKind, milestones, log, callLines] = await Promise.all([
+  let [creditsByKind, milestones, log, callLines, batches] = await Promise.all([
     runCreditsByKind(dbAdapter, run.id),
     readRunMilestones(dbAdapter, run.id),
     summarizeRunLog(dbAdapter, run.id),
@@ -427,6 +431,7 @@ export async function readAutomationRunSummary(
       param(run.id),
       "AND source = 'platform' AND kind IN ('call-api', 'resolve', 'commit') ORDER BY seq",
     ]),
+    readRunAIBatches(dbAdapter, run.id),
   ]);
   if (!milestones) {
     // The run's row was deleted between the reads.
@@ -479,6 +484,7 @@ export async function readAutomationRunSummary(
     log,
     callApiCalls,
     resolveCalls,
+    batches,
   };
   if (run.dryRun && run.state === 'complete') {
     summary.stagedFiles = await listAutomationPreviewFiles(dbAdapter, run.id);

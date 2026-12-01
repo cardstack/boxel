@@ -28,6 +28,7 @@ import {
   type AutomationNotice,
   type CredentialNotices,
 } from './automation-notices.ts';
+import { readOpenAIBatchCounts } from './ai-batches.ts';
 import { now as clockNow } from './clock.ts';
 import type { DBAdapter } from './db.ts';
 import {
@@ -104,6 +105,10 @@ export interface AutomationSummaryAttributes {
   lastFinishedAt: string | null;
   // The automation's run in progress, leaving out a Preview, or null.
   currentRun: AutomationSummaryCurrentRun | null;
+  // The automation's open batches of AI requests (`readOpenAIBatches`): how
+  // many there are and the earliest deadline among them, or null when there
+  // are none.
+  openBatches: { count: number; nextDeadline: string } | null;
   // What tells the realm's direct writers the automation stopped doing its
   // job, and what fixes it (`automation-notices.ts`), or null.
   notice: AutomationNotice | null;
@@ -212,7 +217,7 @@ export async function answerAutomationList({
   // besides a notice's own reads: the failure streak of an automation paused
   // after repeated failures, and the credential of one whose latest run ended
   // on a rejected credential.
-  let [lastRuns, currentRuns, spent, notices] = await Promise.all([
+  let [lastRuns, currentRuns, spent, notices, openBatches] = await Promise.all([
     readLastRunsOf(querier, ids),
     readCurrentRunsOf(querier, ids),
     automationCreditsSinceFor(querier, ids, utcMonthStart(now)),
@@ -220,6 +225,7 @@ export async function answerAutomationList({
       viewer,
       credentialNotices,
     }),
+    readOpenAIBatchCounts(querier, ids),
   ]);
   let payerShown = new Map<string, boolean>();
   let data: AutomationSummaryResource[] = [];
@@ -267,6 +273,7 @@ export async function answerAutomationList({
         lastResult: lastRun?.result ?? null,
         lastFinishedAt: lastRun?.finishedAt ?? null,
         currentRun: currentRuns.get(automationId) ?? null,
+        openBatches: openBatches.get(automationId) ?? null,
         notice: notices.get(automationId) ?? null,
       },
     });
