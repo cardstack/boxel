@@ -18,6 +18,10 @@
 // try. A resume makes the person who resumed each waiting run's identity
 // (`resumeAutomation`) and then starts every such run that is due at once
 // (`startResumedWaitingRuns`); the rest start as the tick finds them due.
+// OpenRouter's completion webhook records its batch's final status and
+// starts that run's next pass at once (`startAnsweredWaitingRun`); a lost
+// webhook leaves it to the tick, which reads the status of every open batch
+// a run waits on before it looks for due runs.
 // Removing the automation cancels its waiting runs.
 //
 // A pending run whose job is lost is reconcile's to enqueue again or end
@@ -51,6 +55,8 @@ export interface WaitingRunOptions {
   onProgress?: () => void;
   // Only this automation's runs.
   automationId?: RealmResourceIdentifier;
+  // Only this run.
+  runId?: string;
 }
 
 // What came of one waiting run that was due:
@@ -131,6 +137,20 @@ export async function startResumedWaitingRuns(
   return await startDueWaitingRuns(dbAdapter, { ...options, automationId });
 }
 
+// Starts the next pass of one waiting run when its latest batch has reached
+// a final status or passed its deadline, and its automation is active: what
+// the completion webhook does once it has recorded the status of the batch
+// it names. A delivery for an earlier batch of the run starts it only when
+// its latest batch is due as well. A run this misses (the call fails, or the
+// automation is paused) is the resume's or the tick's to start.
+export async function startAnsweredWaitingRun(
+  dbAdapter: DBAdapter,
+  runId: string,
+  options: Omit<WaitingRunOptions, 'runId' | 'automationId'>,
+): Promise<WaitingRunOutcome[]> {
+  return await startDueWaitingRuns(dbAdapter, { ...options, runId });
+}
+
 interface DueRun {
   runId: string;
   actsAs: string;
@@ -156,7 +176,7 @@ async function dueRuns(
   now: number,
   limit: number,
   after: { deadline: string; runId: string } | undefined,
-  { automationId }: WaitingRunOptions,
+  { automationId, runId }: WaitingRunOptions,
 ): Promise<DueRun[]> {
   let nowISO = new Date(now * 1000).toISOString();
   let rows = await query(dbAdapter, [
@@ -178,6 +198,7 @@ async function dueRuns(
     ...((automationId
       ? ['AND r.automation_id =', param(automationId)]
       : []) as Expression),
+    ...((runId ? ['AND r.id =', param(runId), '::uuid'] : []) as Expression),
     ...(after
       ? [
           'AND (b.deadline, r.id) > (',
