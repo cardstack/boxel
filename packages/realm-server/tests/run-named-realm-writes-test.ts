@@ -31,8 +31,8 @@ import { nodeStreamToBuffer } from '../stream.ts';
 // ============================================================================
 
 const ownURL = new URL('http://127.0.0.1:4444/named-writes-own/');
-const rosterURL = new URL('http://127.0.0.1:4444/named-writes-roster/');
-const calendarURL = new URL('http://127.0.0.1:4444/named-writes-calendar/');
+const rosterURL = new URL('http://127.0.0.1:4445/named-writes-roster/');
+const calendarURL = new URL('http://127.0.0.1:4446/named-writes-calendar/');
 const OWNER = '@owner:localhost';
 const SOURCE = 'application/vnd.card+source';
 const JSONAPI = 'application/vnd.api+json';
@@ -135,7 +135,13 @@ module(basename(import.meta.filename), function (hooks) {
       }),
     ))!;
     let text = await response.text();
-    return { status: response.status, json: text ? JSON.parse(text) : {} };
+    let json: any = {};
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      json = { text };
+    }
+    return { status: response.status, json };
   }
 
   async function overlayRows(runId: string) {
