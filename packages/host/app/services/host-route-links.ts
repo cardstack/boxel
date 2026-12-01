@@ -165,11 +165,9 @@ export default class HostRouteLinksService
   // last called. A click uses it only to tell a routed address whose last
   // segment looks like a file name from a file; the address itself opens
   // the card the routes resolve it to. Not tracked: nothing renders from it.
-  //
-  // When Host Mode v2 lands, store the key as the address on the host URL
-  // the page is served on. A click looks the key up by the link's URL on
-  // the page. Until then a site is served at its realm's URL, so the address
-  // `hrefTo` wrote, on the realm's URL, matches it.
+  // A click looks the key up by the link's URL on the page. That matches
+  // the address `hrefTo` wrote, because the routes give addresses on the
+  // page's own site URL (see `routesFromPageConfig`).
   private linkedCards = new Map<string, string>();
 
   // How many views that follow routed links are shown (interact mode, code
@@ -724,10 +722,13 @@ export default class HostRouteLinksService
     return routes;
   }
 
-  // When Host Mode v2 lands, give the addresses on the host URL the page is
-  // served on, and keep matching a card to its realm by the realm's URL.
-  // Until then a site is served at its realm's URL, so these routes give
-  // addresses on the realm's URL.
+  // The routes the server put in the page's config. On a page served on a
+  // host URL, the server translated the config's realm URL, the routes'
+  // card ids and type modules to that host URL (ADR 033 §1.5), as it does
+  // the ids of the cards the page loads and the modules they adopt from. So
+  // these routes give addresses on the host URL, and they still match a
+  // card to its realm and its type, because the card's id and its type's
+  // module are on the same host URL.
   private routesFromPageConfig(): HostRouteLinkRoutes | undefined {
     let config = this.hostModeService.hostDynamicRoutes;
     let pageRoutes = this.pageRoutes;
