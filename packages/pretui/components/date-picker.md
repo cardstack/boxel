@@ -8,7 +8,7 @@ A date field: a Pretui **Input** as the trigger, a **Popover** holding a single-
 @value? (ISO yyyy-mm-dd), @defaultValue?, @onValueChange?(iso), @min? / @max? (ISO), @disabled?
 ```
 
-Four args, and the shortness is the thing to notice — see the gaps below.
+Six args, and the shortness is the thing to notice — see the gaps below.
 
 ISO `yyyy-mm-dd` strings at the boundary, matching **Calendar** — which means the value a form stores is the value the component speaks, with no parsing step and no timezone in play.
 
@@ -24,7 +24,7 @@ Where Pretui sits: closer to shadcn's composition than to Spectrum's segmented f
 
 The improvement over Spectrum, such as it is: much less machinery. The cost is everything Spectrum's machinery buys — no locale support (the formatters are hard-coded `en-US`), no granularity, no unavailable-dates predicate, no time component.
 
-**It also has no date bounds and no placeholder**, which **DateRangePicker** does have: that component takes min and max dates, this one takes four args and none of them constrain the value. A single date that must fall inside a window has to be validated by the form around it.
+**It has date bounds but no placeholder arg.** `@min` / `@max` disable the days outside the window, as **DateRangePicker**'s min and max dates do, but they bound what the calendar offers, not the value: a `@value` outside the window is shown as given, so the form around it still validates.
 
 **The segmented-field question is the interesting trade.** Spectrum's approach — three spinbuttons — is more accessible for keyboard entry and much better for screen readers, because each segment announces its own value and steps independently. A single text input is simpler and lets a user paste a date. Pretui chose the input; that is defensible, and it does mean typed entry has no parsing feedback (see below).
 

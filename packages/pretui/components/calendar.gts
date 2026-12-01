@@ -5,7 +5,12 @@ import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { nowDate } from '@cardstack/runtime-common';
 import { focusWhen, rovingTabindex } from '../focus';
-import { LABEL_FMT, MONTH_FMT, fromIso, toIso } from '../internal/reading-extras';
+import {
+  LABEL_FMT,
+  MONTH_FMT,
+  fromIso,
+  toIso,
+} from '../internal/reading-extras';
 
 // ── Calendar ─────────────────────────────────────────────────────────────
 // THE Pretui date surface: one month-grid calendar shared by DatePicker and
@@ -127,9 +132,24 @@ export class Calendar extends Component<CalendarSignature> {
     }
     return out;
   }
+  // The tab stop is an allowed day in view: an out-of-range @value must not
+  // leave only a disabled day focusable.
   get rovingIso(): string {
+    let { minDate, maxDate } = this.args;
+    let ok = (iso: string) =>
+      iso >= this.firstIso &&
+      iso <= this.lastIso &&
+      (minDate === undefined || iso >= minDate) &&
+      (maxDate === undefined || iso <= maxDate);
     let f = this.focusIso;
-    return f >= this.firstIso && f <= this.lastIso ? f : this.firstIso;
+    if (ok(f)) {
+      return f;
+    }
+    let first =
+      minDate !== undefined && minDate > this.firstIso
+        ? minDate
+        : this.firstIso;
+    return ok(first) ? first : this.firstIso;
   }
   // Committed range, or the prospective span while the end is unset — the
   // probe is the hovered day, falling back to the keyboard focus target.

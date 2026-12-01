@@ -83,4 +83,11 @@ module('Pretui | components/date-picker', function (hooks) {
     assert.false((document.querySelector('[aria-label="Previous month"]') as HTMLButtonElement).disabled);
     assert.false((document.querySelector('[aria-label="Next month"]') as HTMLButtonElement).disabled);
   });
+
+  test('an out-of-range @value still leaves an allowed day as the tab stop', async function (assert) {
+    await render(<template><DatePicker @value='2026-03-01' @min='2026-03-10' @max='2026-03-20' /></template>);
+    await click(trigger());
+    assert.strictEqual(day(10).getAttribute('tabindex'), '0');
+    assert.strictEqual(day(1).getAttribute('tabindex'), '-1');
+  });
 });
