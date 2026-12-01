@@ -1,5 +1,10 @@
 # Railway host: static dist with deploy.js's cache headers (assets/** immutable, everything else revalidated),
 # CORS for the realm-served shell, SPA fallback. Reconstructed from the live responses on 2026-11-11.
+#
+# A missing file under /assets/ answers 404 and is never cached. Without this, a tab left open across a
+# deploy asked for its old build's chunks and got index.html back (the SPA fallback), which the browser
+# refuses as a JavaScript module ("'text/html' is not a valid JavaScript MIME type"). Only a path outside
+# /assets/ falls back to index.html.
 {
 	admin off
 }
@@ -10,12 +15,23 @@
 		Access-Control-Allow-Headers "Origin, X-Requested-With, Content-Type, Accept, Range, Authorization"
 		Document-Policy "js-profiling"
 	}
-	@assets path /assets/*
-	header @assets Cache-Control "max-age=63072000, public, immutable"
-	@notassets not path /assets/*
-	header @notassets Cache-Control "no-cache, max-age=0, must-revalidate"
 	@options method OPTIONS
-	respond @options 204
-	try_files {path} /index.html
-	file_server
+	handle @options {
+		respond 204
+	}
+
+	handle /assets/* {
+		@present file
+		header @present Cache-Control "max-age=63072000, public, immutable"
+		@missing not file
+		header @missing Cache-Control "no-store"
+		respond @missing "Not found" 404
+		file_server
+	}
+
+	handle {
+		header Cache-Control "no-cache, max-age=0, must-revalidate"
+		try_files {path} /index.html
+		file_server
+	}
 }
