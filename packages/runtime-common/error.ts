@@ -56,6 +56,13 @@ export interface SerializedError {
   // persistently failing visit cannot keep consuming its realm's prerender
   // affinity lane.
   consecutiveVisitFailures?: number;
+  // How many renders of a module in a row have failed to finish (a render
+  // timeout, or a 502/503/504 from the prerender path), maintained by the
+  // definition cache on the module's error row: incremented while each
+  // successive render fails that way, and gone once the row is replaced by
+  // anything else. Past `TRANSIENT_MODULE_FAILURE_LIMIT` the row is read as an
+  // ordinary module error rather than a transient one.
+  consecutiveTransientFailures?: number;
   // Set on the 404 a realm returns for an instance whose source file is on
   // disk but which the index has no row for yet. The reference is sound and
   // resolves once the indexing pass that the write kicked off lands, so a

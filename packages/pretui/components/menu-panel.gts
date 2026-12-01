@@ -18,8 +18,8 @@ export interface MenuPanelSignature {
     distance: number;
     /** key of the row holding the composite's single tab stop */
     rovingKey?: string;
-    /** true only while the keyboard is driving — a row takes REAL focus on
-     * the render where it became the tab stop, never on a pointer path */
+    /** true while the keyboard or a hover is driving — the tab-stop row takes
+     * REAL focus, and `focusWhen` runs again on each redraw while it's set */
     navigating: boolean;
     /** keys of rows whose submenu is open, for `aria-expanded` */
     openKeys: string[];
@@ -92,6 +92,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
   <template>
     <menu
       class='pretui-menu'
+      data-menu-panel
       role='menu'
       aria-label={{@level.label}}
       data-depth={{@level.depth}}
@@ -136,7 +137,10 @@ export class MenuPanel extends Component<MenuPanelSignature> {
                   aria-expanded={{this.isExpanded row}}
                   aria-keyshortcuts={{row.keyshortcuts}}
                   {{rovingTabindex (this.isRoving row)}}
-                  {{focusWhen (this.isFocusTarget row)}}
+                  {{focusWhen
+                    (this.isFocusTarget row)
+                    revealIn='[data-menu-panel]'
+                  }}
                   {{this.captureItem row.key}}
                 >
                   {{#if row.icon}}

@@ -14,7 +14,8 @@
 //     and close by keyboard, Escape closing exactly one level, and the
 //     palette's filter/scope behaviour.
 import { module, test } from 'qunit';
-import { render, click, settled, triggerKeyEvent, fillIn } from '@ember/test-helpers';
+import { render, click, settled, triggerEvent, triggerKeyEvent, fillIn } from '@ember/test-helpers';
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
@@ -312,6 +313,58 @@ function panels(): HTMLElement[] {
 function byLabel(label: string): HTMLElement {
   return items().find((el) => norm(el).startsWith(label)) as HTMLElement;
 }
+function scroller(): HTMLElement {
+  return root().querySelector('[data-test-scroller]') as HTMLElement;
+}
+
+/** A menu at the top of a short scroller, so its lower rows sit below the
+ * fold and a plain focus() on one scrolls the scroller. This harness applies
+ * no component styles, so the panel sits in flow. With them it is
+ * position: fixed, and the transform keeps the scroller in its scroll chain. */
+const MenuInShortScroller: TemplateOnlyComponent<{ Args: { items: MenuEntry[] } }> = <template>
+  {{! template-lint-disable no-inline-styles }}
+  <div style='height: 3rem; overflow: auto' data-test-scroller>
+    <div style='transform: translateZ(0)'>
+      <Menu @items={{@items}}>
+        <:trigger as |_open toggle|>
+          <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+        </:trigger>
+      </Menu>
+      <div style='height: 40rem'></div>
+    </div>
+  </div>
+</template>;
+
+/** Opens a menu whose panel scrolls its own rows. The panel's stylesheet caps
+ * its height, and this harness applies no component styles, so the cap is set
+ * here, along with any transform the panel is caught under. */
+async function openScrollingPanel(
+  state: MenuState,
+  transform = '',
+): Promise<HTMLElement> {
+  await render(
+    <template>
+      <Menu @items={{state.items}}>
+        <:trigger as |_open toggle|>
+          <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+        </:trigger>
+      </Menu>
+    </template>,
+  );
+  await click('[data-test-trigger]');
+  let panel = panels()[0];
+  panel.style.maxHeight = '3rem';
+  panel.style.overflowY = 'auto';
+  panel.style.transform = transform;
+  return panel;
+}
+/** Whether `row` lies inside `list`'s box, give or take a pixel of scroll
+ * rounding. */
+function shows(list: HTMLElement, row: HTMLElement): boolean {
+  let box = list.getBoundingClientRect();
+  let rect = row.getBoundingClientRect();
+  return rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+}
 
 module('Pretui | menu | render', function (hooks) {
   setupCardTest(hooks);
@@ -566,6 +619,92 @@ module('Pretui | menu | render', function (hooks) {
     let kbd = duplicate.querySelector('.pretui-menukbd') as HTMLElement;
     assert.strictEqual(kbd.textContent, '⌘D', 'the eye gets the glyph');
     assert.strictEqual(kbd.getAttribute('aria-hidden'), 'true', 'assistive tech does not');
+  });
+
+  test('hovering a row never scrolls the page around the menu', async function (assert) {
+    let state = new MenuState();
+    await render(<template><MenuInShortScroller @items={{state.items}} /></template>);
+    await click('[data-test-trigger]');
+    let last = byLabel('Delete');
+    await triggerEvent(last, 'pointerover');
+    assert.strictEqual(document.activeElement, last, 'hovering moved focus to the row');
+    assert.strictEqual(scroller().scrollTop, 0, 'the page around the menu did not scroll');
+  });
+
+  test('arrowing to a row never scrolls the page around the menu', async function (assert) {
+    let state = new MenuState();
+    await render(<template><MenuInShortScroller @items={{state.items}} /></template>);
+    await click('[data-test-trigger]');
+    await triggerKeyEvent(panels()[0], 'keydown', 'End');
+    assert.strictEqual(document.activeElement, byLabel('Delete'), 'End moved focus to the last row');
+    assert.strictEqual(scroller().scrollTop, 0, 'the page around the menu did not scroll');
+  });
+
+  test('a long menu keeps the focused row in view inside its own list', async function (assert) {
+    let panel = await openScrollingPanel(new MenuState());
+    await triggerKeyEvent(panel, 'keydown', 'End');
+    assert.true(panel.scrollTop > 0, 'the list scrolled');
+    assert.true(shows(panel, byLabel('Delete')), 'the focused row is in view');
+  });
+
+  for (let property of ['transform', 'scale']) {
+    test(`a menu that scales in through its ${property} property is placed for the size it settles at`, async function (assert) {
+      // A panel's stylesheet may scale it in through either property as it
+      // opens; this harness applies no component styles, so a scale-in is
+      // added here.
+      let value = property === 'transform' ? 'scale(0.5)' : '0.5';
+      let scaleIn = document.createElement('style');
+      scaleIn.textContent =
+        `[data-menu-panel] { width: 10rem; transition: ${property} 40ms; } ` +
+        `@starting-style { [data-menu-panel] { ${property}: ${value}; } }`;
+      document.head.append(scaleIn);
+      try {
+        let state = new MenuState();
+        await render(
+          <template>
+            {{! template-lint-disable no-inline-styles }}
+            <div style='padding-inline-start: 40rem'>
+              <Menu @items={{state.items}} @align='end'>
+                <:trigger as |_open toggle|>
+                  <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+                </:trigger>
+              </Menu>
+            </div>
+          </template>,
+        );
+        await click('[data-test-trigger]');
+        let panel = panels()[0];
+        let opened = panel.style.left;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        // A resize measures the panel again, now that it has settled.
+        window.dispatchEvent(new Event('resize'));
+        assert.strictEqual(panel.style.left, opened, 'measuring it again leaves it where it opened');
+      } finally {
+        scaleIn.remove();
+      }
+    });
+  }
+
+  test('a scaled menu scrolls its list far enough to show the focused row', async function (assert) {
+    // A panel scales in as it opens, so its rows measure smaller than the
+    // distance its list has to scroll.
+    let panel = await openScrollingPanel(new MenuState(), 'scale(0.5)');
+    await triggerKeyEvent(panel, 'keydown', 'End');
+    assert.true(shows(panel, byLabel('Delete')), 'the focused row is in view');
+  });
+
+  test('redrawing the rows leaves a scrolled list where it is', async function (assert) {
+    let state = new MenuState();
+    let panel = await openScrollingPanel(state);
+    await triggerKeyEvent(panel, 'keydown', 'End');
+    let row = byLabel('Delete');
+    panel.scrollTop = 0;
+    // New items redraw the rows, which runs the focused row's modifier again
+    // while it still has focus.
+    state.bold = true;
+    await settled();
+    assert.strictEqual(document.activeElement, row, 'the row kept focus');
+    assert.strictEqual(panel.scrollTop, 0, 'the list stayed where it was scrolled');
   });
 });
 

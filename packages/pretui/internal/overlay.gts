@@ -226,20 +226,21 @@ export const anchorTo = modifier(
       // paints at 160px and slides off its anchor. `transform` leaves the
       // used position alone, and getBoundingClientRect reports post-transform
       // boxes, so the flip/shift maths below measures the box the reader
-      // actually sees. Clamped 0.4–2.5 (the fork's range).
+      // sees once the panel settles. Clamped 0.4–2.5 (the fork's range).
+      let settledScale = 1;
       if (scale !== undefined && scale !== 1) {
-        let s = Math.min(2.5, Math.max(0.4, scale));
+        settledScale = Math.min(2.5, Math.max(0.4, scale));
         el.style.transformOrigin = 'top left';
-        el.style.transform = `scale(${s})`;
+        el.style.transform = `scale(${settledScale})`;
       }
       if (matchWidth) {
         el.style.minWidth = `${anchor.getBoundingClientRect().width}px`;
       }
-      let r = el.getBoundingClientRect();
+      let { width, height } = settledSize(el, settledScale);
       let p = positionPopup(
         anchor.getBoundingClientRect(),
-        r.width,
-        r.height,
+        width,
+        height,
         placement,
         distance,
       );
@@ -252,9 +253,47 @@ export const anchorTo = modifier(
     return () => {
       window.removeEventListener('scroll', apply, true);
       window.removeEventListener('resize', apply);
+      // A run that still scales sets the transform again, so a scale that
+      // returns to 1 leaves none behind to misplace the panel.
+      if (scale !== undefined && scale !== 1) {
+        el.style.removeProperty('transform');
+        el.style.removeProperty('transform-origin');
+      }
     };
   },
 );
+
+// The panel's box at the scale it settles at. A panel measured mid-way
+// through an opening transition reads smaller than it will be, and stays
+// placed for that size until something measures it again, so its own
+// current scale is divided out: its `transform` and its individual `scale`
+// property, which `transform` doesn't include. An ancestor's transform
+// stays in.
+function settledSize(el: HTMLElement, settledScale: number) {
+  let r = el.getBoundingClientRect();
+  let style = getComputedStyle(el);
+  let m =
+    style.transform === 'none'
+      ? undefined
+      : new DOMMatrixReadOnly(style.transform);
+  let [scaleX, scaleY] = individualScale(style.scale);
+  let sx = (m ? Math.hypot(m.a, m.b) : 1) * scaleX;
+  let sy = (m ? Math.hypot(m.c, m.d) : 1) * scaleY;
+  return {
+    width: sx ? (r.width / sx) * settledScale : r.width,
+    height: sy ? (r.height / sy) * settledScale : r.height,
+  };
+}
+
+// The computed `scale` property is `none`, or one to three numbers. One
+// number scales both axes. A mirroring scale doesn't change the box's size.
+function individualScale(value: string): [number, number] {
+  if (!value || value === 'none') {
+    return [1, 1];
+  }
+  let [x, y = x] = value.split(/\s+/).map(parseFloat);
+  return [Math.abs(x), Math.abs(y)];
+}
 
 // Provided by a surface whose rules a wormholed popup would break: a modal
 // <dialog> makes everything outside it inert, and an editor that commits on
