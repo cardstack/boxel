@@ -146,7 +146,9 @@ type QueryFieldPlanCache = Map<string, Promise<QueryFieldPlanEntry[]>>;
 // type. Without the memo a page of N cards with Q query-backed fields asks it
 // N x Q times. It holds the in-flight promise so the concurrent roots of one
 // layer share one check, and it lives only as long as the pass, so there is
-// nothing to invalidate.
+// nothing to invalidate. Its key leaves out the `Options` the checks read
+// (which index table, among others), so one map serves one `opts`: share it
+// only across calls that pass the same one, as a pass does.
 type FileMetaTargetCache = Map<string, Promise<boolean>>;
 
 type Options = {
@@ -884,11 +886,18 @@ export class RealmIndexQueryEngine {
     if (!cached) {
       cached = this.refsTargetFileMeta(refs, opts);
       answers.set(key, cached);
-      // A failed check is not an answer: forget it so the next row asks
-      // again rather than every remaining row failing with it.
+      // A failed check is not an answer: forget it so a row that asks later
+      // starts a new one.
       cached.catch(() => answers.delete(key));
     }
-    return await cached;
+    try {
+      return await cached;
+    } catch {
+      // The concurrent roots of a layer all wait on one check, so a failure
+      // would fail each of them. Each asks again on its own instead, which
+      // fails only the rows whose own check fails.
+      return await this.refsTargetFileMeta(refs, opts);
+    }
   }
 
   private async refsTargetFileMeta(
