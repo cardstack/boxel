@@ -25014,7 +25014,12 @@ export class Realm {
             ? levelDefinitionLookup(this.#definitionLookup, definitions)
             : this.#definitionLookup,
           this.#virtualNetwork,
-        ).searchCards(new URL(this.url), query, timings ? { timings } : {});
+        ).searchCards(new URL(this.url), query, {
+          // A derived field reads the cards' data, which a failed render
+          // leaves intact, so a card whose render failed is still counted.
+          indexErrorsOnly: true,
+          ...(timings ? { timings } : {}),
+        });
         if (timings) {
           let busy = timings.busy();
           profileAdd('searchMs', performance.now() - started);

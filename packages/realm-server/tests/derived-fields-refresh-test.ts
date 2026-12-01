@@ -816,6 +816,66 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual((await compare(stack, runner)).wrong, []);
     });
 
+    test("a card whose render failed is still counted: its data is intact, so the owner's query reads it", async function (assert) {
+      // A format render that fails, a host asset gone in a redeploy say,
+      // lands on the render channel beside the last good row. The index
+      // visit read the card's data, so a rule reading that data counts it.
+      let errored = `${stack.realmURL}Player/8.json`;
+      let [{ generation }] = (await stack.dbAdapter.execute(
+        `SELECT generation FROM boxel_index
+          WHERE url = $1 AND realm_url = $2 AND type = 'instance'`,
+        { bind: [errored, stack.realmURL] },
+      )) as unknown as { generation: number }[];
+      await stack.dbAdapter.execute(
+        `INSERT INTO prerendered_html
+           (url, file_alias, realm_url, type, generation, error_doc)
+         VALUES ($1, $2, $3, 'instance', $4, $5)
+         ON CONFLICT (url, realm_url, type)
+           DO UPDATE SET generation = $4, error_doc = $5`,
+        {
+          bind: [
+            errored,
+            errored.replace(/\.json$/, ''),
+            stack.realmURL,
+            generation,
+            JSON.stringify({
+              message: 'Failed to fetch dynamically imported module',
+              status: 500,
+            }),
+          ],
+        },
+      );
+      try {
+        assert.strictEqual(await value('Team/b', 'players'), 6);
+        // Moving a player in makes Team/b due, and its query runs again.
+        // The index pass is held so it doesn't render Player/8 again.
+        shut(stack);
+        await player(14, { team: 'b' });
+        await settle(stack);
+        assert.strictEqual(
+          await value('Team/b', 'players'),
+          7,
+          'the player whose render failed is counted with the one moved in',
+        );
+        assert.strictEqual(
+          ((await value('Team/b', 'summary')) as { count: number }).count,
+          7,
+          'and handed to a transform',
+        );
+      } finally {
+        await stack.dbAdapter.execute(
+          `UPDATE prerendered_html SET error_doc = NULL
+            WHERE url = $1 AND realm_url = $2 AND type = 'instance'`,
+          { bind: [errored, stack.realmURL] },
+        );
+        await open(stack);
+        await player(14, { team: 'c' }, { waitForIndex: true });
+        await settle(stack);
+      }
+      assert.strictEqual(await value('Team/b', 'players'), 6);
+      assert.deepEqual((await compare(stack, runner)).wrong, []);
+    });
+
     test('interest: a card that fails the filter before and after marks nothing', async function (assert) {
       let counters = stack.realm.derivedFields.refresher!.counters;
       let asleep = counters.byInterest;
