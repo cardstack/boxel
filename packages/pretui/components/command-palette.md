@@ -42,7 +42,7 @@ Where it is thinner: no fuzzy score tuning (`@match` picks fuzzy, words or prefi
 
 The palette takes the kit's overlay, input and menu tokens; the shortcut faces take **Kbd**'s.
 
-The `@triggerLabel` trigger is dressed as a field: the `--field` face, an `--input` edge, Button's corner and a 1.75rem height (`--boxel-form-control-height-sm`). Per-instance knobs: `--pretui-row-h` (the height a LayoutControl's `@controlHeight` sets) sets its height first, then `--pretui-palette-trigger-h`; `--pretui-palette-trigger-width` sets its width (`auto` by default, never wider than its container). The trigger has one form, so in a narrow row it folds into ⋯ rather than stepping down.
+The `@triggerLabel` trigger is dressed as a field: the `--field` face, an `--input` edge, Button's corner and a 1.75rem height (`--boxel-form-control-height-sm`). Per-instance knobs: `--pretui-row-h` (the height a LayoutControl's `@controlHeight` sets) sets its height first, then `--pretui-palette-trigger-h`; `--pretui-palette-trigger-width` sets its width (`auto` by default, never wider than its container). The trigger has one form, so it never steps down: in a narrow row it folds into ⋯ only when its slot is unpinned and its `@forms` end in `menu`, and a pinned slot stays in the row.
 
 Sharing the menu tokens is what makes a command look the same in the palette as it does in the menubar — which is the visible half of the shared-tree design.
 

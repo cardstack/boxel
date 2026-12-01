@@ -6,15 +6,27 @@ import { Button } from './button';
 import { CommandPalette } from './command-palette';
 import { IconButton } from './icon-button';
 import { LayoutControl } from './layout-control';
-import type { LayoutControlForm } from './layout-control';
+import type { LayoutControlChoice, LayoutControlForm } from './layout-control';
 import { Kbd } from './kbd';
 import { MenuState } from '../demo-menu';
 import CartIcon from '@cardstack/boxel-icons/shopping-cart';
 
 // rem; one form each, so the row only sizes its controls
 const SEARCH_FORMS: LayoutControlForm[] = [{ name: 'field', minWidth: 9 }];
-const ACCOUNT_FORMS: LayoutControlForm[] = [{ name: 'label', minWidth: 7 }];
-const CART_FORMS: LayoutControlForm[] = [{ name: 'icon', minWidth: 2.5 }];
+// the account and cart controls give way to ⋯ when the row runs out of room;
+// the search trigger has one form, so it stays pinned
+const ACCOUNT_FORMS: LayoutControlForm[] = [
+  { name: 'label', minWidth: 7 },
+  { name: 'menu', minWidth: 0 },
+];
+const CART_FORMS: LayoutControlForm[] = [
+  { name: 'icon', minWidth: 2.5 },
+  { name: 'menu', minWidth: 0 },
+];
+const ACCOUNT_ITEMS: LayoutControlChoice[] = [
+  { label: 'My account', value: 'account' },
+];
+const CART_ITEMS: LayoutControlChoice[] = [{ label: 'Cart', value: 'cart' }];
 
 const SOURCE =
   '<CommandPalette @items={{this.items}} @open={{this.paletteOpen}} @onOpen={{this.openPalette}} @onClose={{this.closePalette}} @hotkey="Mod+K" />';
@@ -72,10 +84,20 @@ class CommandPaletteUsage extends MenuState {
               @match='words'
             />
           </lc.Slot>
-          <lc.Slot @id='account' @forms={{ACCOUNT_FORMS}} @pinned={{true}}>
+          <lc.Slot
+            @id='account'
+            @forms={{ACCOUNT_FORMS}}
+            @label='Account'
+            @menuItems={{ACCOUNT_ITEMS}}
+          >
             <Button @tone='neutral' @appearance='outlined'>My account</Button>
           </lc.Slot>
-          <lc.Slot @id='cart' @forms={{CART_FORMS}} @pinned={{true}}>
+          <lc.Slot
+            @id='cart'
+            @forms={{CART_FORMS}}
+            @label='Cart'
+            @menuItems={{CART_ITEMS}}
+          >
             <IconButton @label='Cart' @icon={{CartIcon}} />
           </lc.Slot>
         </LayoutControl>
