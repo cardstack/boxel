@@ -494,8 +494,8 @@ packages/observability/scripts/tail-logs.sh --env staging --service worker \
   lost (it ran out of reservations or finished without ending the run). Read
   the run's job and reservations (step 4); reservations closed `killed` or
   `interrupted` mean workers died under the run.
-- **`<step> made up <n> run(s)`**: a registered reconcile step (such as a
-  batch's follow-up whose deadline passed) made up its own runs.
+- **`<step> made up <n> run(s)`**: a registered reconcile step made up its
+  own runs.
 
 Lines saying `had no live job and ended` are runs reconcile ended rather than
 made up; they don't fire this alert, but they come from the same lost jobs.

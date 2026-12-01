@@ -927,9 +927,9 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
   }
 
   // The open batches of an active automation with no run in progress, when
-  // the earliest deadline comes before the next run: the automation waits on
-  // batched AI until then. Past the deadline, the automation waits for the
-  // batch's follow-up run to start.
+  // the earliest deadline comes before the next run: the automation's run
+  // waits on batched AI until then. Past the deadline, the run waits for the
+  // tick to start its next pass.
   private get waitingBatches() {
     let { attributes } = this.args.automation;
     let batches =
@@ -974,7 +974,7 @@ class AutomationGlance extends GlimmerComponent<AutomationGlanceSignature> {
                 @timeStyle='short'
               />
             {{else}}
-              Waiting for the batched AI follow-up run to start
+              Waiting for the run to go on after batched AI
             {{/if}}
           </span>
         {{else if this.nextRun}}
