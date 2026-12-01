@@ -63,6 +63,22 @@ class RecordingStoreService extends StoreService {
     }
     return await super.add(doc, opts);
   }
+
+  async search(query: any, realms: any): Promise<any> {
+    if (query?.filter?.on?.name === 'SubmissionWorkflowCard') {
+      query = {
+        ...query,
+        filter: {
+          ...query.filter,
+          on: {
+            module: rri(`${testRealmURL}submission-workflow-card`),
+            name: 'SubmissionWorkflowCard',
+          },
+        },
+      };
+    }
+    return await super.search(query, realms);
+  }
 }
 
 module('Integration | tools | create-submission-workflow', function (hooks) {
@@ -132,5 +148,42 @@ module('Integration | tools | create-submission-workflow', function (hooks) {
         name: 'SubmissionWorkflowCard',
       },
     ]);
+  });
+
+  test("submitting a listing again sends it to the submitter's earlier submission", async function (assert) {
+    let toolService = getService('tool-service');
+    let input = {
+      realm: testRealmURL,
+      listingId: `${testRealmURL}Listing/test-listing`,
+    };
+    await new CreateSubmissionWorkflowTool(toolService.toolContext).execute(
+      input,
+    );
+    await new CreateSubmissionWorkflowTool(toolService.toolContext).execute(
+      input,
+    );
+
+    assert.strictEqual(
+      requestedAdoptsFrom.length,
+      1,
+      'only the first submission makes a workflow card',
+    );
+    let triggers = mockMatrixUtils.getRoomIds().flatMap((roomId) =>
+      mockMatrixUtils
+        .getRoomEvents(roomId)
+        .filter((e) => e.type === 'app.boxel.bot-trigger')
+        .map((e) => ({ roomId, content: e.content as any })),
+    );
+    assert.deepEqual(
+      triggers.map((t) => t.content.type),
+      ['pr-listing-create', 'pr-listing-retry'],
+    );
+    let [create, retry] = triggers;
+    assert.strictEqual(retry.roomId, create.roomId, 'reuses the room');
+    assert.strictEqual(
+      retry.content.input.workflowCardUrl,
+      create.content.input.workflowCardUrl,
+      'retries the earlier workflow card',
+    );
   });
 });
