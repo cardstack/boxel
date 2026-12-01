@@ -37,6 +37,7 @@ import { DEFAULT_PROBE_INTERVAL_MS } from './key-grant-rejection.ts';
 import { matrixServerNameFromEnv } from '../utils/matrix-server-name.ts';
 import { apiHostList, apiHostsOfKeySql, sendableKeySql } from './oauth.ts';
 import { keyOfferedForSlot, type SlotSend } from './slot-fill.ts';
+import { shareKeyRefusedSQL } from './key-shares.ts';
 
 // Automation approvals (ADR 039 §1.2): a key owner's approval for one
 // automation, named by its card, to use one of their bindings, as the
@@ -413,7 +414,9 @@ async function slotKeyApproval(
   let sent: Pick<SlotKeyApproval, 'share' | 'key'> = {};
   if (binding.share_id) {
     let [share] = await query(dbAdapter, [
-      'SELECT id, label, state, suspension_reason, suspended_by FROM key_shares WHERE id = ',
+      `SELECT s.id, s.label, s.state, s.suspension_reason, s.suspended_by,
+              ${shareKeyRefusedSQL('s')} AS key_refused
+         FROM key_shares s WHERE s.id = `,
       param(binding.share_id),
     ]);
     if (share) {
@@ -427,6 +430,7 @@ async function slotKeyApproval(
         ...(share.suspended_by
           ? { suspendedBy: String(share.suspended_by) }
           : {}),
+        ...(share.key_refused === true ? { keyRefused: true } : {}),
       };
     }
   } else if (binding.key_id) {
