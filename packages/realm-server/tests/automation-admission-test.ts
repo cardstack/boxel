@@ -21,6 +21,8 @@ import {
   dbAdapterQuerier,
   holdAutomationRunCredits,
   getAutomationRun,
+  finishAutomationRun,
+  startAutomationRunAttempt,
   logger,
   param,
   query,
@@ -59,7 +61,10 @@ import {
   saveRunJournal,
   type RunJournalEntry,
 } from '@cardstack/runtime-common/automation-run-journal';
-import { stageRunOverlayFile } from '@cardstack/runtime-common/run-overlay';
+import {
+  decideRunCommit,
+  stageRunOverlayFile,
+} from '@cardstack/runtime-common/run-overlay';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
 import { versionKeyOf } from '@cardstack/runtime-common/automation-key-approval';
 import { automationCreditsSince } from '@cardstack/runtime-common/automation-spend';
@@ -949,6 +954,55 @@ module(basename(import.meta.filename), function (hooks) {
     );
     assert.ok(line, 'the log says which realm would refuse');
     assert.true((line?.message ?? '').includes('Boxel saved nothing'));
+  });
+
+  test('a run doesn’t start while an earlier run of the automation is still saving', async function (assert) {
+    await insertPermissions(dbAdapter, new URL(ROSTER_URL), {
+      [OWNER]: ['read', 'write'],
+    });
+    await registerRealm(ROSTER_URL);
+    await switchOn(WRITES_ROSTER);
+    // An earlier run decided its commit, and the roster realm, which isn't
+    // served here, never took its part.
+    let first = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let started = await startAutomationRunAttempt(dbAdapter, first.id, 1);
+    assert.strictEqual(started.kind, 'run');
+    await stageRunOverlayFile(
+      dbAdapter,
+      { runId: first.id, attempt: 1, grantedRealm: ROSTER_URL },
+      'people.txt',
+      new TextEncoder().encode('Ada\n'),
+      10,
+    );
+    assert.strictEqual(
+      await decideRunCommit(dbAdapter, { runId: first.id, attempt: 1 }, [
+        ROSTER_URL,
+        realmURL.href,
+      ]),
+      'decided',
+    );
+    assert.ok(
+      await finishAutomationRun(dbAdapter, first.id, 1, {
+        state: 'error',
+        reason: 'commit-pending',
+      }),
+    );
+
+    let next = await newRun(WRITES_ROSTER, { trigger: 'nightly' });
+    let calls: RunCommandArgs[] = [];
+    let result = await attempt(next, { calls });
+    assert.strictEqual(result.state, 'error');
+    assert.strictEqual(
+      (result as { reason?: string }).reason,
+      'earlier-commit-pending',
+    );
+    assert.deepEqual(calls, [], 'the later run’s script never ran');
+    let pending = (await dbAdapter.execute(
+      `SELECT realm_url FROM automation_run_realm_commits
+         WHERE run_id = $1 AND committed_at IS NULL ORDER BY realm_url`,
+      { bind: [first.id] },
+    )) as { realm_url: string }[];
+    assert.strictEqual(pending.length, 2, 'the earlier commit still waits');
   });
 
   test('a run that acts as the payer writes only the realms the payer agreed it may write, whatever the card gives', async function (assert) {

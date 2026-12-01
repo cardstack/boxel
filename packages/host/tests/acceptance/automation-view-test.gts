@@ -3429,7 +3429,7 @@ module('Acceptance | automation view', function (hooks) {
             },
           }),
         );
-        await openRun('pending', 'Failed');
+        await openRun('pending', 'Saving');
         await showTab('Writes');
         assert
           .dom('[data-test-automation-run-writes-sentence]')

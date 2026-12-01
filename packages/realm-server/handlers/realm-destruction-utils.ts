@@ -13,6 +13,7 @@ import {
   separatedByCommas,
 } from '@cardstack/runtime-common';
 import { forgetDeletedReadRealm } from '@cardstack/runtime-common/automations';
+import { forgetDeletedRealmCommits } from '@cardstack/runtime-common/run-overlay';
 import { indexingConcurrencyGroup } from '@cardstack/runtime-common/jobs/indexing';
 import { prerenderHtmlConcurrencyGroup } from '@cardstack/runtime-common/jobs/prerender-html';
 import { laneFamilyPredicate } from '@cardstack/runtime-common/jobs/lane-family';
@@ -167,6 +168,10 @@ export async function removeRealmDatabaseArtifacts(args: {
     `DELETE FROM automation_storage_days WHERE realm =`,
     param(realmURL),
   ]);
+  // And the realm from every decided commit of a run in another realm that
+  // hasn't written it yet, so the commit's other realms can land, and a
+  // realm later made at the same URL gets none of the runs' writes.
+  await forgetDeletedRealmCommits(q, realmURL);
   // And the realm from the snapshots of the automations in other realms whose
   // runs read it, so a realm later made at the same URL isn't read by an
   // automation whose payer agreed to reading this one.

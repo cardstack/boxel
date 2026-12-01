@@ -19,7 +19,8 @@
 //   every realm together, in one transaction: each realm's row then carries
 //   `decided_at` and the `attempt` whose overlay holds the realm's files, and
 //   `applying_at` while a request is writing the realm's batch, so two never
-//   write it at once. The run's own `commit_started_at` is when its commit was
+//   write it at once, and `last_tried_at` when a request last failed to land
+//   it, so later passes back off a realm that keeps refusing. The run's own `commit_started_at` is when its commit was
 //   claimed or decided, and its `committed_at` when every realm's batch had
 //   landed. Deleting the run row deletes its rows. The table is server-only,
 //   and excluded from the SQLite schema dump.
@@ -50,6 +51,7 @@ exports.up = (pgm) => {
       attempt bigint,
       decided_at timestamptz,
       applying_at timestamptz,
+      last_tried_at timestamptz,
       PRIMARY KEY (run_id, realm_url)
     )
   `);

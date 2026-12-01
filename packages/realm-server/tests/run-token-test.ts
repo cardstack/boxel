@@ -28,7 +28,11 @@ import {
   setupPermissionedRealmCached,
 } from './helpers/index.ts';
 import type { SuperTest, Test } from 'supertest';
-import { mintRunToken, verifyRunToken } from '../lib/run-token.ts';
+import {
+  mintRunCommitApplyToken,
+  mintRunToken,
+  verifyRunToken,
+} from '../lib/run-token.ts';
 import type { Readable } from 'stream';
 import { nodeStreamToBuffer } from '../stream.ts';
 
@@ -131,6 +135,19 @@ module(basename(import.meta.filename), function (hooks) {
       timeLimitSeconds: 600,
     });
   }
+
+  test('a token that only finishes a decided commit verifies as nothing on the realm server’s own routes', async function (assert) {
+    let { run } = await createAutomationRunToken(dbAdapter, realm, OWNER);
+    let apply = mintRunCommitApplyToken({
+      realmSecretSeed,
+      run,
+      realmURL: realm.url,
+      attempt: 1,
+      writeRealms: [],
+      realmServerURL: realm.realmServerURL,
+    });
+    assert.strictEqual(verifyRunToken(apply, realmSecretSeed), undefined);
+  });
 
   test('a run reads and writes its own realm', async function (assert) {
     let { token } = await createAutomationRunToken(dbAdapter, realm, OWNER);

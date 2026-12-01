@@ -285,6 +285,9 @@ export type RunOverlayCommitClaim =
   | { kind: 'overlay-changed' }
   // Another request is writing this realm's batch of a decided commit.
   | { kind: 'applying' }
+  // Another realm the run writes, asked to commit with no commit decided
+  // for every realm together.
+  | { kind: 'not-decided' }
   // Another realm's batch hasn't landed: one that claimed and didn't land,
   // which stops every later realm, or, for the automation's own realm, which
   // commits last, any other realm the attempt staged files for. Nothing is
@@ -361,6 +364,22 @@ export async function claimRunOverlayCommit(
           claimedByThisAttempt: true,
         } as const;
       }
+      // The automation's own realm lands last (ADR 026 §1.6), whoever asks.
+      if (key.grantedRealm === '') {
+        let waiting = await txQuery([
+          'SELECT realm_url FROM automation_run_realm_commits WHERE run_id =',
+          param(key.runId),
+          'AND realm_url <>',
+          param(realmURL),
+          'AND committed_at IS NULL ORDER BY realm_url',
+        ]);
+        if (waiting.length > 0) {
+          return {
+            kind: 'earlier-commit-unfinished',
+            realms: waiting.map((row) => String(row.realm_url)),
+          } as const;
+        }
+      }
       let [taken] = await txQuery([
         'UPDATE automation_run_realm_commits SET applying_at = now() WHERE run_id =',
         param(key.runId),
@@ -371,6 +390,11 @@ export async function claimRunOverlayCommit(
       return taken
         ? ({ kind: 'claimed', decided: true } as const)
         : ({ kind: 'applying' } as const);
+    }
+    // Another realm a run writes commits only as part of a commit decided
+    // for every realm together, never on its own.
+    if (key.grantedRealm !== '') {
+      return { kind: 'not-decided' } as const;
     }
     if (
       !run ||
@@ -507,7 +531,7 @@ export async function releaseRunRealmApplying(
   realmURL: string,
 ): Promise<void> {
   await query(dbAdapter, [
-    'UPDATE automation_run_realm_commits SET applying_at = NULL WHERE run_id =',
+    'UPDATE automation_run_realm_commits SET applying_at = NULL, last_tried_at = now() WHERE run_id =',
     param(runId),
     'AND realm_url =',
     param(realmURL),
@@ -525,7 +549,7 @@ export async function decideRunCommit(
   dbAdapter: DBAdapter,
   key: Pick<RunOverlayKey, 'runId' | 'attempt'>,
   realmURLs: string[],
-): Promise<boolean> {
+): Promise<'decided' | 'not-running' | 'overlay-changed'> {
   return await dbAdapter.withTransaction(async (txQuery) => {
     let [run] = await txQuery([
       'SELECT state, attempt, commit_started_at FROM automation_runs WHERE id =',
@@ -538,7 +562,19 @@ export async function decideRunCommit(
       Number(run.attempt) !== key.attempt ||
       run.commit_started_at != null
     ) {
-      return false;
+      return 'not-running';
+    }
+    // Read under the run's row lock, which staging takes too: a write that
+    // landed in a realm after the caller read which realms to commit would
+    // otherwise get no decided row, and be discarded.
+    let staged = await txQuery([
+      "SELECT DISTINCT granted_realm FROM run_overlay_files WHERE granted_realm <> '' AND run_id =",
+      param(key.runId),
+      'AND attempt =',
+      param(key.attempt),
+    ]);
+    if (staged.some((row) => !realmURLs.includes(String(row.granted_realm)))) {
+      return 'overlay-changed';
     }
     for (let realmURL of realmURLs) {
       await txQuery([
@@ -555,7 +591,7 @@ export async function decideRunCommit(
       'UPDATE automation_runs SET commit_started_at = now() WHERE id =',
       param(key.runId),
     ]);
-    return true;
+    return 'decided';
   });
 }
 
@@ -567,34 +603,87 @@ export interface PendingRunCommit {
   realmURLs: string[];
 }
 
-// The decided commits whose realms haven't all landed, of runs that ended
-// or whose commit was decided more than `olderThanSeconds` ago, so a pass
-// finishing them doesn't race the attempt still writing them.
+// The decided commits whose realms haven't all landed, each with every realm
+// it still has to write, chosen by run so a run's realms are never split.
+// Without `automationId` or `runId` these are the commits a reconcile pass
+// finishes: of runs that ended, or whose commit was decided more than
+// `olderThanSeconds` ago, so a pass doesn't race the attempt still writing
+// them, and with a realm that hasn't failed to land in the last
+// `backoffSeconds`, so a realm that keeps refusing doesn't hold every pass.
+// With `automationId`, every such commit of that automation's runs, which
+// its next attempt finishes before running its script; with `runId`, that
+// run's.
 export async function pendingDecidedRunCommits(
   dbAdapter: DBAdapter,
-  { olderThanSeconds, limit }: { olderThanSeconds: number; limit: number },
+  {
+    olderThanSeconds = 0,
+    backoffSeconds = 0,
+    limit,
+    automationId,
+    runId,
+  }: {
+    olderThanSeconds?: number;
+    backoffSeconds?: number;
+    limit: number;
+    automationId?: string;
+    runId?: string;
+  },
 ): Promise<PendingRunCommit[]> {
-  let rows = await query(dbAdapter, [
-    'SELECT c.run_id, c.attempt, c.realm_url FROM automation_run_realm_commits c JOIN automation_runs r ON r.id = c.run_id',
+  let runs = await query(dbAdapter, [
+    'SELECT c.run_id, MIN(c.decided_at) AS decided FROM automation_run_realm_commits c JOIN automation_runs r ON r.id = c.run_id',
     "WHERE c.decided_at IS NOT NULL AND c.committed_at IS NULL AND r.committed_at IS NULL AND r.state IN ('running', 'error')",
-    "AND (r.state = 'error' OR c.decided_at < now() - make_interval(secs =>",
-    param(olderThanSeconds),
-    '))',
-    'ORDER BY c.decided_at, c.run_id, c.realm_url LIMIT',
+    ...(automationId ? ['AND r.automation_id =', param(automationId)] : []),
+    ...(runId ? ['AND r.id =', param(runId)] : []),
+    ...(automationId || runId
+      ? []
+      : [
+          "AND (r.state = 'error' OR c.decided_at < now() - make_interval(secs =>",
+          param(olderThanSeconds),
+          '))',
+          'AND (c.last_tried_at IS NULL OR c.last_tried_at < now() - make_interval(secs =>',
+          param(backoffSeconds),
+          '))',
+        ]),
+    'GROUP BY c.run_id ORDER BY decided, c.run_id LIMIT',
     param(limit),
   ]);
-  let byRun = new Map<string, PendingRunCommit>();
-  for (let row of rows) {
-    let runId = String(row.run_id);
-    let pending = byRun.get(runId) ?? {
-      runId,
-      attempt: Number(row.attempt),
-      realmURLs: [],
-    };
-    pending.realmURLs.push(String(row.realm_url));
-    byRun.set(runId, pending);
+  let commits: PendingRunCommit[] = [];
+  for (let { run_id } of runs) {
+    let rows = await query(dbAdapter, [
+      'SELECT attempt, realm_url FROM automation_run_realm_commits WHERE run_id =',
+      param(String(run_id)),
+      'AND decided_at IS NOT NULL AND committed_at IS NULL ORDER BY realm_url',
+    ]);
+    if (rows.length > 0) {
+      commits.push({
+        runId: String(run_id),
+        attempt: Number(rows[0].attempt),
+        realmURLs: rows.map((row) => String(row.realm_url)),
+      });
+    }
   }
-  return [...byRun.values()];
+  return commits;
+}
+
+// Takes a deleted realm out of every decided commit that hasn't written it,
+// in the transaction that deletes the realm: its decided row and the files
+// the runs staged for it go, so the commit's other realms can land, and a
+// realm later made at the same URL gets nothing a run staged for the one
+// deleted (ADR 026 §1.6). Returns the runs whose commits it changed.
+export async function forgetDeletedRealmCommits(
+  querier: Querier,
+  realmURL: string,
+): Promise<string[]> {
+  let rows = await querier([
+    'DELETE FROM automation_run_realm_commits WHERE realm_url =',
+    param(realmURL),
+    'AND committed_at IS NULL RETURNING run_id',
+  ]);
+  await querier([
+    'DELETE FROM run_overlay_files WHERE granted_realm =',
+    param(realmURL),
+  ]);
+  return rows.map((row) => String(row.run_id));
 }
 
 // Whether the run has a decided commit whose realms haven't all landed, so

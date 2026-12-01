@@ -4461,7 +4461,9 @@ export default class RunRealmCodeTool extends HostBaseTool<
     "(a complete Preview's [{ path, size, realm? }], realm naming another " +
     "workspace the file was staged in), committedPaths? (a Run now's saved " +
     'paths in its own workspace), committedRealms? ([{ realm, paths }] ' +
-    'saved in other workspaces), logLines: [{ level, message, scriptLine? ' +
+    'saved in other workspaces), pendingRealms? (workspaces a run still ' +
+    'saving, errorReason commit-pending, has yet to reach: read the run ' +
+    'again later, and never rerun it for that), logLines: [{ level, message, scriptLine? ' +
     '}], logLinesMore }, and realm.automations.readPreviewFile(run, path, ' +
     'realm?) answers { path, bytes, text?, truncated? } for one file a ' +
     'Preview staged, passing the realm stagedFiles names for a file in ' +

@@ -16855,6 +16855,14 @@ export class Realm {
           `The run's writes to ${claim.realms.join(', ')} haven't been saved, and those workspaces commit before this one; nothing was saved`,
         );
       }
+      if (claim.kind === 'not-decided') {
+        throw refusal(
+          409,
+          'commit-not-decided',
+          'Conflict',
+          "This workspace commits a run's writes only as part of a commit decided for every workspace the run writes; nothing was saved",
+        );
+      }
       if (claim.kind === 'applying') {
         throw refusal(
           409,

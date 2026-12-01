@@ -14,8 +14,10 @@ import {
   RUN_COMMIT_CHECK_PATH,
   RUN_COMMIT_PATH,
   decideRunCommit,
+  forgetDeletedRealmCommits,
   stageRunOverlayFile,
 } from '@cardstack/runtime-common/run-overlay';
+import { dbAdapterQuerier } from '@cardstack/runtime-common/expression';
 import { finishDecidedRunCommits } from '@cardstack/runtime-common/tasks/run-automation';
 import {
   buildMintRunToken,
@@ -254,66 +256,47 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual((await overlayRows(run.id)).length, 2);
   });
 
-  test('each realm commits its own files, the run’s own realm last', async function (assert) {
+  test('a realm the card gives write commits only as part of a decided commit', async function (assert) {
     let { token, run } = await startRun();
-    await stage(own, token, 'synced.txt', 'synced at noon');
     await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
-
-    let early = await commit(own, token);
-    assert.strictEqual(early.status, 409, 'the own realm waits for the roster');
-    assert.strictEqual(early.json.errors[0].code, 'earlier-commit-unfinished');
-
-    let rosterCommit = await commit(roster, token);
-    assert.strictEqual(
-      rosterCommit.status,
-      200,
-      JSON.stringify(rosterCommit.json),
-    );
-    assert.deepEqual(rosterCommit.json.data.attributes.files, ['people.txt']);
+    let refused = await commit(roster, token);
+    assert.strictEqual(refused.status, 409, JSON.stringify(refused.json));
+    assert.strictEqual(refused.json.errors[0].code, 'commit-not-decided');
     assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
       status: 200,
-      text: 'Ada\nGrace\n',
+      text: 'Ada\n',
     });
-    let afterRoster = await getAutomationRun(dbAdapter, run.id);
-    assert.ok(afterRoster?.commitStartedAt, 'the run’s commit is claimed');
-    assert.notOk(afterRoster?.committedAt, 'the run hasn’t committed yet');
-    assert.strictEqual(
-      (await stage(own, token, 'late.txt', 'late')).status,
-      401,
-      'nothing stages once the commit is claimed',
-    );
-
-    let again = await commit(roster, token);
-    assert.strictEqual(again.status, 200, 'a repeat answers the same success');
-
-    let ownCommit = await commit(own, token);
-    assert.strictEqual(ownCommit.status, 200, JSON.stringify(ownCommit.json));
-    assert.deepEqual(ownCommit.json.data.attributes.files, ['synced.txt']);
-    let done = await getAutomationRun(dbAdapter, run.id);
-    assert.ok(done?.committedAt, 'the run committed');
-    assert.strictEqual(done?.writes, 2, 'the run counts both realms’ files');
-    assert.deepEqual(await overlayRows(run.id), [], 'the overlay is gone');
+    let row = await getAutomationRun(dbAdapter, run.id);
+    assert.strictEqual(row?.commitStartedAt, null, 'nothing is claimed');
   });
 
-  test('the run report lists the files each other realm saved, even when the own realm’s commit failed', async function (assert) {
+  test('the run report lists the realms a decided commit saved and the realms still to save', async function (assert) {
     let { token, run } = await startRun();
     await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
     await stage(own, token, 'synced.txt', 'synced');
+    assert.strictEqual(
+      await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+        roster.url,
+        own.url,
+      ]),
+      'decided',
+    );
     assert.strictEqual((await commit(roster, token)).status, 200);
     assert.ok(
       await finishAutomationRun(dbAdapter, run.id, 1, {
         state: 'error',
-        reason: 'commit-failed',
-        message: 'the own realm’s commit failed',
+        reason: 'commit-pending',
+        message: 'the own realm is still to land',
       }),
     );
+    let options = {
+      matrixServerName: 'localhost',
+      virtualNetwork: createVirtualNetwork(),
+    };
     let reported = await readAutomationRunReport(
       dbAdapter,
       { runId: run.id, user: OWNER },
-      {
-        matrixServerName: 'localhost',
-        virtualNetwork: createVirtualNetwork(),
-      },
+      options,
     );
     if (!reported.ok) {
       throw new Error(`expected a report, got ${reported.reason}`);
@@ -321,6 +304,12 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(reported.report.committedRealms, [
       { realm: roster.url, paths: ['people.txt'] },
     ]);
+    assert.deepEqual(reported.report.pendingRealms, [own.url]);
+    assert.strictEqual(
+      reported.report.committedPaths,
+      undefined,
+      'the own realm saved nothing yet',
+    );
     // A log that dropped the realm's commit line at its cap still names the
     // realm, from the realm's claim.
     await dbAdapter.execute(
@@ -332,10 +321,7 @@ module(basename(import.meta.filename), function (hooks) {
     let capped = await readAutomationRunReport(
       dbAdapter,
       { runId: run.id, user: OWNER },
-      {
-        matrixServerName: 'localhost',
-        virtualNetwork: createVirtualNetwork(),
-      },
+      options,
     );
     if (!capped.ok) {
       throw new Error(`expected a report, got ${capped.reason}`);
@@ -343,11 +329,28 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(capped.report.committedRealms, [
       { realm: roster.url, paths: [] },
     ]);
+  });
+
+  test('a realm deleted after the decision drops out, so the rest of the commit lands', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    await stage(own, token, 'synced.txt', 'synced');
+    await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
+      roster.url,
+      own.url,
+    ]);
     assert.strictEqual(
-      reported.report.committedPaths,
-      undefined,
-      'the own realm saved nothing',
+      (await commit(own, token)).status,
+      409,
+      'the own realm waits for the roster realm',
     );
+    await forgetDeletedRealmCommits(dbAdapterQuerier(dbAdapter), roster.url);
+    assert.deepEqual(await overlayRows(run.id), [
+      { granted_realm: '', path: 'synced.txt' },
+    ]);
+    let landed = await commit(own, token);
+    assert.strictEqual(landed.status, 200, JSON.stringify(landed.json));
+    assert.ok((await getAutomationRun(dbAdapter, run.id))?.committedAt);
   });
 
   test('a Preview keeps each realm’s staged files apart', async function (assert) {
@@ -467,23 +470,32 @@ module(basename(import.meta.filename), function (hooks) {
     let { token, run } = await startRun();
     await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
     await stage(own, token, 'reports/synced.txt', 'synced');
-    assert.true(
+    assert.strictEqual(
       await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
         roster.url,
         own.url,
       ]),
+      'decided',
     );
-    assert.false(
+    assert.strictEqual(
       await decideRunCommit(dbAdapter, { runId: run.id, attempt: 1 }, [
         roster.url,
         own.url,
       ]),
+      'not-running',
       'a commit is decided once',
     );
     assert.strictEqual(
       (await stage(own, token, 'late.txt', 'late')).status,
       401,
       'nothing stages once the commit is decided',
+    );
+
+    let ownFirst = await commit(own, token);
+    assert.strictEqual(ownFirst.status, 409, 'the own realm lands last');
+    assert.strictEqual(
+      ownFirst.json.errors[0].code,
+      'earlier-commit-unfinished',
     );
 
     // A file in the way of the automation's own realm, which its batch

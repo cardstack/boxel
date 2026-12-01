@@ -636,6 +636,11 @@ export async function automationRunReport(
         ...(writes.committedRealms
           ? { committedRealms: writes.committedRealms }
           : {}),
+        // The workspaces a commit Boxel decided to save in every workspace
+        // hasn't reached yet; Boxel keeps saving them.
+        ...(writes.pendingRealms
+          ? { pendingRealms: writes.pendingRealms }
+          : {}),
         logLines: lines.map(
           (line: {
             level?: string;

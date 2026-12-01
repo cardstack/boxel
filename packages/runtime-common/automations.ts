@@ -228,6 +228,8 @@ export const PLATFORM_FAILURE_REASONS = [
   // A commit decided for every realm together that hasn't landed in every
   // realm yet; it lands later, and the run becomes complete.
   'commit-pending',
+  // An earlier run's decided commit hadn't landed, so the run didn't start.
+  'earlier-commit-pending',
   'job-lost',
   'dry-run-mismatch',
 ] as const;

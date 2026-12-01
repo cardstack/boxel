@@ -179,7 +179,12 @@ has landed. A realm whose identity is no longer a direct writer MUST hold
 its batch until a later pass finds the identity a direct writer again. The
 automation's realm MUST land last. The run MUST become complete only once
 every realm's batch has landed, and its log MUST say which realms are still
-to land.
+to land. A named realm MUST commit a run's writes only as part of a decided
+commit. While a run's decided commit hasn't landed in every realm, a later
+run of the automation MUST NOT run its script: the later run's attempt first
+finishes the earlier commit, and leaves its slot when it can't. A named realm
+deleted after the decision MUST drop out of the commit, with the writes the
+run staged for it, so the commit's other realms can land.
 
 Archiving a named realm MUST pause every automation whose snapshot names it.
 Deleting a named realm MUST take it out of every snapshot in the transaction

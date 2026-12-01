@@ -164,7 +164,9 @@ export function mintRunCommitApplyToken({
 // What a run token says, when it verifies under the run-token key, within
 // its expiry, and is well formed; otherwise undefined. The signature says only
 // that the realm server minted it, so the caller checks the run's row with
-// `automationRunForCall` before acting on it.
+// `automationRunForCall` before acting on it. A token that only finishes a
+// decided commit (`applyOnly`) verifies as nothing here: it reaches only a
+// realm's `/_run-commit`, which admits it on its own.
 export function verifyRunToken(
   token: string,
   realmSecretSeed: string,
@@ -178,7 +180,8 @@ export function verifyRunToken(
   if (typeof claims !== 'object') {
     return undefined;
   }
-  return runTokenContext(claims);
+  let context = runTokenContext(claims);
+  return context?.applyOnly ? undefined : context;
 }
 
 // The worker's `MintRunToken`: `mintRunToken` under the process's secret seed.

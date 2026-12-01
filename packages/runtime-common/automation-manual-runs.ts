@@ -274,8 +274,11 @@ export interface AutomationRunReport {
   // them. Absent when there are none.
   committedRealms?: CommittedRealm[];
   // The realms of a commit decided for every realm together whose batch
-  // hasn't landed yet, which Boxel keeps writing (ADR 026 §1.6). Absent when
-  // there are none.
+  // hasn't landed yet, which Boxel keeps writing (ADR 026 §1.6), each by
+  // the URL it is served at. Unlike `committedRealms`, which leaves the
+  // automation's own realm to `committedPaths`, this list names the
+  // automation's own realm too while that realm is still to land, since a
+  // pending realm has no paths to report. Absent when there are none.
   pendingRealms?: string[];
 }
 
@@ -710,11 +713,6 @@ function committedPathsOf(lines: CommitLine[]): string[] | undefined {
   return line?.data?.paths as string[] | undefined;
 }
 
-// The other realms whose batch the run's commit saved, in the order they
-// committed. Each realm's claim row (`automation_run_realm_commits`) says
-// that its batch landed, whatever the run's log kept; the paths come from the
-// realm's commit line, and are empty when the log dropped that line at its
-// cap.
 // The realms of the run's decided commit whose batch hasn't landed.
 async function pendingRealmsOf(
   dbAdapter: DBAdapter,
@@ -728,6 +726,11 @@ async function pendingRealmsOf(
   return rows.map((row) => String(row.realm_url));
 }
 
+// The other realms whose batch the run's commit saved, in the order they
+// committed. Each realm's claim row (`automation_run_realm_commits`) says
+// that its batch landed, whatever the run's log kept; the paths come from the
+// realm's commit line, and are empty when the log dropped that line at its
+// cap.
 async function committedRealmsOf(
   dbAdapter: DBAdapter,
   run: AutomationRun,

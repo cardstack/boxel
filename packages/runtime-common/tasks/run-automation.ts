@@ -298,6 +298,32 @@ async function attemptRun(
     case 'committed':
       return await finish(ctx, tag, runId, attempt, { state: 'complete' });
     case 'commit-interrupted':
+      // A commit decided for every realm together is finished, never
+      // abandoned: the attempt that takes the run over writes the realms
+      // still to land.
+      if (
+        (await pendingDecidedRunCommits(dbAdapter, { runId, limit: 1 }))
+          .length > 0
+      ) {
+        if (ctx.mintRunToken) {
+          await finishDecidedRunCommits({
+            dbAdapter,
+            virtualNetwork: ctx.virtualNetwork,
+            mintRunToken: ctx.mintRunToken,
+            log,
+            scope: { runId },
+          });
+        }
+        let after = await getAutomationRun(dbAdapter, runId);
+        return after?.committedAt
+          ? await finish(ctx, tag, runId, attempt, { state: 'complete' })
+          : await finish(ctx, tag, runId, attempt, {
+              state: 'error',
+              reason: COMMIT_PENDING_REASON,
+              message:
+                "Boxel decided to save the run's writes in every realm, and hasn't saved them in every realm yet; Boxel keeps trying",
+            });
+      }
       return await finish(ctx, tag, runId, attempt, {
         state: 'error',
         reason: 'commit-interrupted',
@@ -313,6 +339,38 @@ async function attemptRun(
   let run = start.run;
   let fail = (reason: string, message: string) =>
     finish(ctx, tag, runId, attempt, { state: 'error', reason, message });
+  // An earlier run's commit decided for every realm together lands before
+  // this run reads anything, so this run never works from realms missing
+  // those writes, and its own writes never land under the older ones.
+  let earlier = async () =>
+    (
+      await pendingDecidedRunCommits(dbAdapter, {
+        automationId: run.automationId,
+        limit: 20,
+      })
+    ).filter((pending) => pending.runId !== runId);
+  if ((await earlier()).length > 0) {
+    if (ctx.mintRunToken) {
+      await finishDecidedRunCommits({
+        dbAdapter,
+        virtualNetwork: ctx.virtualNetwork,
+        mintRunToken: ctx.mintRunToken,
+        log,
+        scope: { automationId: run.automationId },
+      });
+    }
+    let still = await earlier();
+    if (still.length > 0) {
+      return await fail(
+        EARLIER_COMMIT_PENDING_REASON,
+        `An earlier run of the automation is still saving its writes in ${[
+          ...new Set(still.flatMap(({ realmURLs }) => realmURLs)),
+        ].join(
+          ', ',
+        )}, so Boxel didn't start this run; the next run starts once every realm has the earlier run's writes`,
+      );
+    }
+  }
   let admitted = (reason?: string) =>
     emitAutomationRunEvent({
       kind: 'admitted',
@@ -901,14 +959,19 @@ async function commit(
       return await finish(ctx, tag, run.id, attempt, checked.outcome);
     }
   }
-  if (
-    !(await decideRunCommit(ctx.dbAdapter, { runId: run.id, attempt }, order))
-  ) {
+  let decision = await decideRunCommit(
+    ctx.dbAdapter,
+    { runId: run.id, attempt },
+    order,
+  );
+  if (decision !== 'decided') {
     return await finishAfterCommit(ctx, tag, run.id, attempt, {
       state: 'error',
-      reason: 'not-running',
+      reason: decision === 'not-running' ? 'not-running' : 'commit-failed',
       message:
-        'The run stopped running before its commit was decided, so Boxel saved nothing',
+        decision === 'not-running'
+          ? 'The run stopped running before its commit was decided, so Boxel saved nothing'
+          : 'The run staged writes in another realm while its commit was being decided, so Boxel saved nothing',
     });
   }
   await logRunPlatformLine(ctx.dbAdapter, run.id, {
@@ -957,6 +1020,10 @@ async function commit(
 // landed yet. A later pass writes the rest, and the run becomes complete
 // once every realm has landed.
 export const COMMIT_PENDING_REASON = 'commit-pending';
+
+// Why a run ended without running its script: an earlier run of the
+// automation has a decided commit that hasn't landed in every realm yet.
+export const EARLIER_COMMIT_PENDING_REASON = 'earlier-commit-pending';
 
 // Writes each realm of a decided commit that hasn't landed, in `order`,
 // each tried a few times, the automation's own realm only once every other
@@ -1013,6 +1080,10 @@ async function applyDecidedRealms(
 const MAX_APPLY_ROUNDS = 3;
 const APPLY_RETRY_MS = 1000;
 
+// How long a reconcile pass leaves a decided realm that failed to land
+// before writing it again.
+const COMMIT_RETRY_BACKOFF_SECONDS = 5 * 60;
+
 // Finishes decided commits whose realms haven't all landed: a run whose
 // attempt ran out of tries, or whose attempt stopped while it wrote. Each
 // realm still to write is written again with a commit token, and a run whose
@@ -1024,13 +1095,21 @@ export async function finishDecidedRunCommits(ctx: {
   mintRunToken: MintRunToken;
   log: Log;
   // Seconds after its decision a commit of a run that hasn't ended is left
-  // to its own attempt.
-  graceSeconds: number;
+  // to its own attempt; a reconcile pass's.
+  graceSeconds?: number;
+  // Only the commits of one automation's runs, or of one run, whatever their
+  // age; an attempt's, before it runs its script or when it takes over a
+  // decided run.
+  scope?: { automationId: string } | { runId: string };
 }): Promise<number> {
   let landed = 0;
   let commits = await pendingDecidedRunCommits(ctx.dbAdapter, {
-    olderThanSeconds: ctx.graceSeconds,
-    limit: 100,
+    olderThanSeconds: ctx.graceSeconds ?? 0,
+    // A realm that failed to land is left alone for a while by reconcile
+    // passes, so a realm that keeps refusing doesn't hold every pass.
+    backoffSeconds: COMMIT_RETRY_BACKOFF_SECONDS,
+    limit: ctx.scope ? 20 : 25,
+    ...(ctx.scope ?? {}),
   });
   for (let { runId, attempt, realmURLs } of commits) {
     let run = await getAutomationRun(ctx.dbAdapter, runId);
@@ -1091,7 +1170,7 @@ type RealmCommitAnswer =
 // (it runs a revision that predates the route), and its commit makes the
 // same checks, so it counts as willing.
 async function checkRealmCommit(
-  ctx: AutomationAttemptContext,
+  ctx: Pick<AutomationAttemptContext, 'dbAdapter' | 'virtualNetwork'>,
   realmURL: string,
   token: string,
   own: boolean,
@@ -1122,9 +1201,25 @@ async function checkRealmCommit(
         },
       };
     }
-    if (response.ok || response.status === 404) {
+    // A 404 also comes from a realm that's gone, so it counts as willing
+    // only from a realm this server still serves, unarchived.
+    if (
+      response.ok ||
+      (response.status === 404 && (await servesUnarchived(ctx, realmURL)))
+    ) {
       await response.body?.cancel();
       return { ok: true };
+    }
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return {
+        ok: false,
+        outcome: {
+          state: 'error',
+          reason: 'commit-failed',
+          message: `Boxel serves no workspace at ${realmURL}, so Boxel saved nothing in any realm`,
+        },
+      };
     }
     let { code, detail } = await refusalOf(response);
     return {
@@ -1137,6 +1232,20 @@ async function checkRealmCommit(
       },
     };
   }
+}
+
+// Whether this realm server serves the realm at `realmURL` and the realm
+// isn't archived.
+async function servesUnarchived(
+  ctx: Pick<AutomationAttemptContext, 'dbAdapter'>,
+  realmURL: string,
+): Promise<boolean> {
+  let [row] = await query(ctx.dbAdapter, [
+    'SELECT 1 FROM realm_registry r WHERE r.url =',
+    param(realmURL),
+    'AND NOT EXISTS (SELECT 1 FROM realm_metadata m WHERE m.url = r.url AND m.archived_at IS NOT NULL)',
+  ]);
+  return Boolean(row);
 }
 
 // Sends one realm's commit, again while whether it landed is unknown or the
