@@ -5875,6 +5875,49 @@ module('Acceptance | automation view', function (hooks) {
           );
       });
 
+      test('with batched AI on, a Preview says a Preview sends each Batched AI request right away, at the normal price', async function (assert) {
+        await realm.write(
+          'automations/nightly.json',
+          JSON.stringify({
+            ...automationJSON,
+            data: {
+              ...automationJSON.data,
+              attributes: {
+                ...automationJSON.data.attributes,
+                caps: {
+                  ...automationJSON.data.attributes.caps,
+                  resolveCalls: 10,
+                  aiCredits: 5,
+                },
+                batchedAI: true,
+              },
+            },
+          }),
+        );
+        listedRuns = [preview('run-preview')];
+        reports.set(
+          'run-preview',
+          manualReport({ writes: { count: 0, staged: [] } }),
+        );
+        await openRunsSection();
+        await openWrites('run-preview');
+        assert
+          .dom(
+            `${detail('run-preview')} [data-test-automation-preview-batched-ai]`,
+          )
+          .hasText(
+            'A Preview sends each Batched AI request right away, at the normal price.',
+          );
+        await ask('preview');
+        assert
+          .dom(
+            '[data-test-automation-confirm="preview"] [data-test-automation-preview-batched-ai]',
+          )
+          .hasText(
+            'A Preview sends each Batched AI request right away, at the normal price.',
+          );
+      });
+
       test('Preview’s confirmation says a Preview still calls outside services and costs credits', async function (assert) {
         await openControls(ACTIVE);
         await ask('preview');
@@ -5886,6 +5929,11 @@ module('Acceptance | automation view', function (hooks) {
             'A Preview still calls outside services and costs credits',
           )
           .includesText('charges you for the calls and the AI requests.');
+        assert
+          .dom(
+            '[data-test-automation-confirm="preview"] [data-test-automation-preview-batched-ai]',
+          )
+          .doesNotExist('a card without batched AI gets no batched AI note');
         await click(
           '[data-test-automation-confirm="preview"] [data-test-pretui-alertdialog-cancel]',
         );
