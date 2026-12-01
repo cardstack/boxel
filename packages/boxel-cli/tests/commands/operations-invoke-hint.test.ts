@@ -19,12 +19,15 @@ function refusing(errors: unknown[], status = 404): ProfileManager {
 
 describe('boxel operations invoke: a refusal for a type with no definition', () => {
   it('points a type target-not-found at boxel lint for its module', async () => {
-    let result = await invokeOperation(`${REALM}snow#Snow`, 'forecast', {
+    let result = await invokeOperation(`${REALM}snow.gts#Snow`, 'forecast', {
       profileManager: refusing([
         { code: 'target-not-found', detail: 'no definition for …' },
       ]),
     });
     expect(result.status).toBe(404);
+    expect(result.hint).toMatch(
+      /^If https:\/\/\S+snow\.gts#Snow and forecast are spelled right, the card type may have no definition/,
+    );
     expect(result.hint).toContain(`boxel lint snow.gts --realm ${REALM}`);
   });
 
@@ -34,7 +37,7 @@ describe('boxel operations invoke: a refusal for a type with no definition', () 
         { code: 'unknown-operation', detail: 'there is no operation …' },
       ]),
     });
-    expect(result.hint).toContain(`boxel lint <module file> --realm ${REALM}`);
+    expect(result.hint).toContain(`\`boxel lint --realm ${REALM}\``);
   });
 
   it('adds nothing to any other refusal', async () => {

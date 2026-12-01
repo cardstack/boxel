@@ -3,23 +3,21 @@ import {
   lintCommandFor,
   missingDefinitionHint,
 } from '../../src/lib/missing-definition.ts';
+import { shellWord } from '../../src/lib/shell-word.ts';
 
 describe('the hint for a card type with no definition', () => {
   const realm = 'https://realms.example.test/user/workspace/';
 
-  it("names a module in the realm by its file's path there", () => {
-    expect(lintCommandFor(`${realm}services/snow`, realm)).toBe(
+  it("lints a module named with its extension alone, by its file's path in the realm", () => {
+    expect(lintCommandFor(`${realm}services/snow.gts`, realm)).toBe(
       `boxel lint services/snow.gts --realm ${realm}`,
     );
     expect(lintCommandFor(`${realm}snow.ts`, realm)).toBe(
       `boxel lint snow.ts --realm ${realm}`,
     );
-  });
-
-  it('matches a realm named without its trailing slash', () => {
     expect(
       lintCommandFor(
-        `${realm}snow`,
+        `${realm}snow.gts`,
         'https://realms.example.test/user/workspace',
       ),
     ).toBe(
@@ -27,18 +25,35 @@ describe('the hint for a card type with no definition', () => {
     );
   });
 
-  it("leaves a placeholder for a module outside the realm, or one it doesn't know", () => {
-    expect(lintCommandFor('https://elsewhere.test/snow', realm)).toBe(
-      `boxel lint <module file> --realm ${realm}`,
+  it("lints the whole realm for a module named without its extension, outside the realm, or that isn't known", () => {
+    expect(lintCommandFor(`${realm}snow`, realm)).toBe(
+      `boxel lint --realm ${realm}`,
+    );
+    expect(lintCommandFor('https://elsewhere.test/snow.gts', realm)).toBe(
+      `boxel lint --realm ${realm}`,
     );
     expect(lintCommandFor(undefined, realm)).toBe(
-      `boxel lint <module file> --realm ${realm}`,
+      `boxel lint --realm ${realm}`,
     );
   });
 
   it('says a refused declaration makes the module fail, and how to see it', () => {
-    let hint = missingDefinitionHint(`${realm}snow`, realm);
+    let hint = missingDefinitionHint(`${realm}snow.gts`, realm);
     expect(hint).toContain('label over 80 characters');
     expect(hint).toContain(`\`boxel lint snow.gts --realm ${realm}\``);
+  });
+});
+
+describe('a value suggested as one word of a shell command', () => {
+  it('is left as it is when a shell reads nothing in it specially', () => {
+    expect(shellWord('snow-model')).toBe('snow-model');
+    expect(shellWord('@user/realm')).toBe('@user/realm');
+  });
+
+  it('is double-quoted, with what a shell reads inside quotes escaped, otherwise', () => {
+    expect(shellWord('my key')).toBe('"my key"');
+    expect(shellWord('a "b" $c `d` \\e')).toBe(
+      '"a \\"b\\" \\$c \\`d\\` \\\\e"',
+    );
   });
 });

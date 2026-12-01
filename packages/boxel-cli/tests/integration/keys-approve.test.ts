@@ -709,6 +709,16 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
     );
 
     await keysShare('my key', { ...deps, realm, as: 'Snow model' });
+    // With a share in the realm, an operation with nothing to approve says
+    // nothing about sharing.
+    let keyless = await keysApprove('my key', {
+      ...deps,
+      operation: 'service#Service.ping',
+      realm,
+      yes: true,
+    }).catch((e: Error) => e);
+    expect((keyless as Error).message).toContain('has nothing to approve');
+    expect((keyless as Error).message).not.toContain('boxel keys share');
     let byKeyName = await keysApprove('my key', {
       ...deps,
       operation: 'shared-service#SharedService',
@@ -732,7 +742,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
       yes: true,
     }).catch((e: Error) => e);
     expect((unshared as Error).message).toMatch(
-      /^unshared key is one of your keys, but the slot apiKey:snow of forecast takes a share .* unshared key has no share there: `boxel keys share unshared key --realm .* --as <label>` makes one, and approve then names that label$/,
+      /^unshared key is one of your keys, but the slot apiKey:snow of forecast takes a share .* unshared key has no share there: `boxel keys share "unshared key" --realm .* --as <label>` makes one, and approve then names that label$/,
     );
   });
 
@@ -746,6 +756,20 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
     expect(refused).toBeInstanceOf(SecureSessionRequestError);
     expect((refused as SecureSessionRequestError).status).toBe(404);
     expect((refused as SecureSessionRequestError).reason).toContain(
+      `If the realm and the module are right, the card type may have no definition`,
+    );
+    expect((refused as SecureSessionRequestError).reason).toContain(
+      `\`boxel lint --realm ${realm}\` shows why`,
+    );
+
+    // Named with its extension, the module's file is linted alone.
+    let withExtension = await keysApprove('my key', {
+      ...deps,
+      operation: 'long-label.gts#LongLabel',
+      realm,
+      yes: true,
+    }).catch((e: unknown) => e);
+    expect((withExtension as SecureSessionRequestError).reason).toContain(
       `\`boxel lint long-label.gts --realm ${realm}\` shows why`,
     );
 
@@ -755,12 +779,12 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
       { profileManager: pm },
     );
     expect(JSON.stringify(onType.errors)).toContain('target-not-found');
-    expect(onType.hint).toContain(`boxel lint long-label.gts --realm ${realm}`);
+    expect(onType.hint).toContain(`boxel lint --realm ${realm}`);
 
     let onCard = await invokeOperation(`${realm}the-long-label`, 'forecast', {
       profileManager: pm,
     });
     expect(JSON.stringify(onCard.errors)).toContain('unknown-operation');
-    expect(onCard.hint).toContain(`boxel lint <module file> --realm ${realm}`);
+    expect(onCard.hint).toContain(`boxel lint --realm ${realm}`);
   });
 });

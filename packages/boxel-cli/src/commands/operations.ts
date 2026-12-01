@@ -114,7 +114,7 @@ export async function invokeOperation(
       ? json.errors
       : [text.slice(0, 300)];
     let hint = missingDefinitionRefusal(errors, Boolean(adoptsFrom))
-      ? missingDefinitionHint(adoptsFrom?.module, realm)
+      ? `If ${target} and ${name} are spelled right, ${missingDefinitionHint(adoptsFrom?.module, realm)}`
       : undefined;
     return {
       status: response.status,

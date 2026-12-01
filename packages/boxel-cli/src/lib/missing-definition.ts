@@ -12,26 +12,29 @@ import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 const HAS_EXTENSION = /\.[a-z]+$/i;
 
 // The `boxel lint` command that checks `module` in `realm`. `boxel lint`
-// takes the file's path in the realm, so a module in the realm is named by
-// that path, as a `.gts` file where the module is named without its
-// extension; one elsewhere is a placeholder for its file.
+// takes the file's path in the realm, extension included, so a module named
+// with its extension is linted alone. One named without it, or not in the
+// realm, is linted with the rest of the realm, which names each file it
+// reports.
 export function lintCommandFor(
   module: string | undefined,
   realm: string,
 ): string {
   let base = ensureTrailingSlash(realm);
-  let file = '<module file>';
-  if (module?.startsWith(base) && module.length > base.length) {
+  if (module?.startsWith(base)) {
     let path = module.slice(base.length);
-    file = HAS_EXTENSION.test(path) ? path : `${path}.gts`;
+    if (HAS_EXTENSION.test(path)) {
+      return `boxel lint ${path} --realm ${realm}`;
+    }
   }
-  return `boxel lint ${file} --realm ${realm}`;
+  return `boxel lint --realm ${realm}`;
 }
 
-// What to say beside a refusal that reads as "no such type or operation".
+// What to say beside a refusal that reads as "no such type or operation",
+// after the caller's condition ("If … are right, ").
 export function missingDefinitionHint(
   module: string | undefined,
   realm: string,
 ): string {
-  return `A card type whose module fails to load has no definition in its realm, so none of its operations exist there; a declaration its \`@operation\` decorator refuses, such as a label over 80 characters, makes the module fail. \`${lintCommandFor(module, realm)}\` shows why`;
+  return `the card type may have no definition: a module that fails to load has none, and every operation on its types reads as missing. A declaration the \`@operation\` decorator refuses, such as a label over 80 characters, makes the module fail. \`${lintCommandFor(module, realm)}\` shows why`;
 }
