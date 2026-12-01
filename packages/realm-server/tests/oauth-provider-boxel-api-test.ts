@@ -360,6 +360,29 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(refused.status, 403, refused.text);
     });
 
+    test('reaches the derived-field routes as its user', async function (assert) {
+      let { token } = await oauthToken(READER, { scope: 'boxel:read' });
+      // The realm has no derived fields, so the status answers 404 and an
+      // unknown write answer 404: the token got past the gate, as its user.
+      for (let path of [
+        '/_derived-field-status',
+        '/_derived-write-result?request=unknown',
+      ]) {
+        let response = await request()
+          .get(path)
+          .set('Accept', SupportedMimeType.JSONAPI)
+          .set('Authorization', `Bearer ${token}`);
+        assert.strictEqual(response.status, 404, `${path}: ${response.text}`);
+      }
+
+      let stranger = await oauthToken(STRANGER, { scope: 'boxel:read' });
+      let refused = await request()
+        .get('/_derived-field-status')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', `Bearer ${stranger.token}`);
+      assert.strictEqual(refused.status, 403, refused.text);
+    });
+
     test('writes to a realm with boxel:write, as a user who may write', async function (assert) {
       let { token } = await oauthToken(OWNER);
       let response = await patchCard(token);
