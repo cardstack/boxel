@@ -156,7 +156,7 @@ export interface PostedSecureSession {
 //   POSTing how it ended. It carries no session and no result to act on: the
 //   CLI reads what changed from the realm server.
 // - the realm server's OAuth provider redirecting the browser back with an
-//   authorization code (`boxel profile add --oauth`), only on a listener
+//   authorization code (`boxel profile add`'s OAuth sign-in), only on a listener
 //   started with `oauthRedirect`. Its `state` is this listener's nonce, and
 //   `iss` names the provider that sent it. A refusal (`?error=`) fails the
 //   wait instead.
@@ -500,7 +500,7 @@ export async function startLoopbackCallback(opts?: {
                   `Timed out after ${describeDuration(timeoutMs)} waiting for ` +
                     'the browser sign-in to complete. ' +
                     (oauthRedirect
-                      ? 'Run `boxel profile add --oauth` again to start over, ' +
+                      ? 'Run `boxel profile add` again to start over, ' +
                         'or add --no-browser to sign in with a code on any device.'
                       : 'Re-run with --no-browser to sign in with a username ' +
                         'and password instead.'),

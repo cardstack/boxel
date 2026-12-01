@@ -95,7 +95,7 @@ export class OAuthNotOfferedError extends Error {
   constructor(realmServerUrl: string, why: string) {
     super(
       `${realmServerUrl} doesn't offer OAuth sign-in for boxel-cli yet (${why}). ` +
-        'Run `boxel profile add` without --oauth to sign in as usual.',
+        'Run `boxel profile add` without --oauth to sign in with Matrix there.',
     );
     this.name = 'OAuthNotOfferedError';
   }

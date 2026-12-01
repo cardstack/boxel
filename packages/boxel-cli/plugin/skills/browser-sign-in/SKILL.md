@@ -7,7 +7,7 @@ description: Sign a browser into the Boxel app as a boxel-cli profile with `boxe
 Wraps `boxel browse`. What it does depends on how the profile signed in (`boxel profile list` shows it):
 
 - **Matrix:** it mints a Matrix login token from the profile and builds a host-app URL that redeems it on load. The browser comes up signed in as that profile, optionally deep-linked to a card. It never touches the sign-in page.
-- **OAuth** (`boxel profile add --oauth`): the profile has no Matrix token, and its OAuth token never becomes a browser's sign-in. `browse` opens the app with `?signInAs=<the profile's account>`. A browser already signed in as that account opens straight away. Otherwise the app sends it to Boxel's sign-in page, which signs in only that account, so a person signs in there once per browser. The URL holds no credential. See "On a profile signed in with OAuth" below.
+- **OAuth** (what `boxel profile add` makes where the realm server offers it): the profile has no Matrix token, and its OAuth token never becomes a browser's sign-in. `browse` opens the app with `?signInAs=<the profile's account>`. A browser already signed in as that account opens straight away. Otherwise the app sends it to Boxel's sign-in page, which signs in only that account, so a person signs in there once per browser. The URL holds no credential. See "On a profile signed in with OAuth" below.
 
 ## When to use it
 

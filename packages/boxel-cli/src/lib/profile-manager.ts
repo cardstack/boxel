@@ -133,7 +133,8 @@ function aliasedRealmName(realmUrl: string): string | undefined {
 
 // A profile signs in one of two ways. A Matrix profile holds the user's
 // Matrix access token, and the realm-server and per-realm tokens minted from
-// it. An OAuth profile (`boxel profile add --oauth`) holds only the tokens of
+// it. An OAuth profile (what `boxel profile add` makes where the realm server
+// offers OAuth sign-in) holds only the tokens of
 // its OAuth connection to the realm server's Boxel API, and no Matrix token.
 // Both keep the user's Matrix ID, which names the profile.
 export interface Profile {
@@ -173,6 +174,16 @@ export interface OAuthSessionRecord {
 }
 
 export type SignInKind = 'matrix' | 'oauth';
+
+// The command that signs an OAuth profile in again as it is: one whose
+// connection may spend AI credits asks for that again.
+export function signInAgainCommand(
+  oauth: Pick<OAuthSessionRecord, 'scope'> | undefined,
+): string {
+  return grantsSpendCredit(oauth?.scope) === true
+    ? 'boxel profile add --allow-ai-credits'
+    : 'boxel profile add';
+}
 
 export function signInKind(profile: Profile): SignInKind {
   return profile.oauth ? 'oauth' : 'matrix';
@@ -960,7 +971,7 @@ export class ProfileManager implements RealmAuthenticator {
       if (!profile || !current) {
         throw new OAuthConnectionEndedError(
           `Profile "${profileId}" no longer has an OAuth connection: another boxel command signed it out or replaced it. ` +
-            `Run \`boxel profile add --oauth\` to sign in again.`,
+            `Run \`boxel profile add\` to sign in again.`,
         );
       }
       if (current.accessToken !== stale && !this.isOAuthNearExpiry(current)) {
@@ -973,13 +984,13 @@ export class ProfileManager implements RealmAuthenticator {
       if (!current.refreshToken) {
         throw new OAuthConnectionEndedError(
           `The OAuth connection for ${profileId} didn't renew, so it ended with its access token at ${current.accessExpiresAt}. ` +
-            `Run \`boxel profile add --oauth\` to sign in again, and allow it to renew to keep it for 30 days.`,
+            `Run \`${signInAgainCommand(current)}\` to sign in again, and allow it to renew to keep it for 30 days.`,
         );
       }
       if (Date.parse(current.connectionEndsAt) <= this.now()) {
         throw new OAuthConnectionEndedError(
           `The OAuth connection for ${profileId} ended at ${current.connectionEndsAt}, 30 days after it was signed in. ` +
-            `Run \`boxel profile add --oauth\` to sign in again.`,
+            `Run \`${signInAgainCommand(current)}\` to sign in again.`,
         );
       }
       let renewed;
@@ -995,8 +1006,10 @@ export class ProfileManager implements RealmAuthenticator {
       } catch (e) {
         if (e instanceof OAuthConnectionEndedError) {
           throw new OAuthConnectionEndedError(
-            `The OAuth connection for ${profileId} has ended: it was disconnected, or its 30 days ran out. ` +
-              `Run \`boxel profile add --oauth\` to sign in again.`,
+            `The OAuth connection for ${profileId} has ended: it was disconnected, its 30 days ran out, ` +
+              `or a copy of this profile elsewhere (another computer, a container, a CI secret) renewed it first, ` +
+              `which ends the connection for every copy. Run \`${signInAgainCommand(current)}\` to sign in again, ` +
+              `separately on each computer that needs it.`,
           );
         }
         throw e;
