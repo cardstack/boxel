@@ -6,7 +6,8 @@ import {
   type ProfileManager,
 } from '../lib/profile-manager.ts';
 import { cliLog } from '../lib/cli-log.ts';
-import { FG_RED, RESET } from '../lib/colors.ts';
+import { DIM, FG_RED, RESET } from '../lib/colors.ts';
+import { missingDefinitionHint } from '../lib/missing-definition.ts';
 
 // `boxel operations invoke`: one operation, invoked on a card or on a card
 // type, through the realm's `_operations` endpoint, as a card in the browser
@@ -28,6 +29,9 @@ export interface InvokeResult {
   result?: unknown;
   // The realm's refusal, as it sent it.
   errors?: unknown[];
+  // What the refusal may mean, where it reads as "no such type or
+  // operation" and the type's module failing to load would explain it.
+  hint?: string;
 }
 
 // A card is named by its URL; a card type by `<module>#<Class>`.
@@ -106,12 +110,27 @@ export async function invokeOperation(
     json = undefined;
   }
   if (!response.ok) {
+    let errors = Array.isArray(json?.errors)
+      ? json.errors
+      : [text.slice(0, 300)];
+    let hint = missingDefinitionRefusal(errors, Boolean(adoptsFrom))
+      ? `If ${target} and ${name} are spelled right, ${missingDefinitionHint(adoptsFrom?.module, realm)}`
+      : undefined;
     return {
       status: response.status,
-      errors: Array.isArray(json?.errors) ? json.errors : [text.slice(0, 300)],
+      errors,
+      ...(hint ? { hint } : {}),
     };
   }
   return { status: response.status, result: json?.['atomic:results']?.[0] };
+}
+
+// A type's module that fails to load leaves the realm with no definition for
+// it: invoked on the type, that is `target-not-found`; on one of its cards,
+// whose type the realm then knows nothing of, `unknown-operation`.
+function missingDefinitionRefusal(errors: unknown[], onType: boolean): boolean {
+  let code = onType ? 'target-not-found' : 'unknown-operation';
+  return errors.some((error: any) => error?.code === code);
 }
 
 function describeErrors(errors: unknown[]): string {
@@ -167,6 +186,9 @@ export function registerOperationsCommand(program: Command): void {
           console.error(
             `${FG_RED}Refused (HTTP ${result.status}):${RESET} ${describeErrors(result.errors)}`,
           );
+          if (result.hint) {
+            console.error(`${DIM}${result.hint}${RESET}`);
+          }
         } else {
           cliLog.output(JSON.stringify(result.result, null, 2));
         }

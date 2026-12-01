@@ -315,7 +315,7 @@ export function registerKeysCommand(program: Command): void {
       )
       .argument(
         '<name>',
-        'Your key, or the label of your share in the realm, that fills the slots',
+        "What fills the slots: for a {{userKey}} slot, your key's name; for an {{apiKey}} or {{apiKey:name}} slot, the label of your share in the realm (the --as of `boxel keys share`), not the shared key's name",
       ),
   )
     .option(

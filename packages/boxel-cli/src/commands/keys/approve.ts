@@ -18,7 +18,14 @@ import {
   realmArgument,
 } from '../../lib/key-bindings.ts';
 import { openBrowser } from '../../lib/open-browser.ts';
-import { fetchSecureOriginUrl } from '../../lib/secure-session.ts';
+import { RealmPaths } from '@cardstack/runtime-common/paths';
+import type { RealmIdentifier } from '@cardstack/runtime-common/realm-identifiers';
+import { missingDefinitionHint } from '../../lib/missing-definition.ts';
+import { shellWord } from '../../lib/shell-word.ts';
+import {
+  fetchSecureOriginUrl,
+  SecureSessionRequestError,
+} from '../../lib/secure-session.ts';
 import {
   SsoTimeoutError,
   secureOriginPageUrl,
@@ -29,6 +36,7 @@ import {
   anonymousCapsClause,
   findUserKey,
   listOwnShares,
+  listUserKeys,
   type UserKeyGrant,
 } from '../../lib/user-keys.ts';
 import {
@@ -76,6 +84,9 @@ const EXECUTABLE_EXTENSION = /\.(gts|gjs|ts|js)$/;
 // exports, and optionally one of its operations. The module is a URL, a
 // prefix-form id (`@cardstack/…`), or a path relative to the realm.
 export interface OperationArgument {
+  // The module as named, resolved against the realm with its extension kept,
+  // for naming its file.
+  source: string;
   module: string;
   name: string;
   operation?: string;
@@ -109,6 +120,7 @@ export function parseOperationArgument(
         ? `${base}${def.replace(/^\.?\//, '')}`
         : new URL(def, base).href;
   return {
+    source: module,
     module: module.replace(EXECUTABLE_EXTENSION, ''),
     name,
     ...(operation ? { operation } : {}),
@@ -552,6 +564,72 @@ export async function finishInSecureWindow(
   }
 }
 
+// A batch the realm server refuses 404 names a realm, card or operation it
+// doesn't have. Where the realm and module are right, that is a card type
+// with no definition, so the refusal says how to find out why.
+function withMissingDefinitionHint(
+  e: unknown,
+  {
+    module,
+    name,
+    realm,
+    instance,
+  }: { module: string; name: string; realm: string; instance?: string },
+): unknown {
+  if (!(e instanceof SecureSessionRequestError) || e.status !== 404) {
+    return e;
+  }
+  let named = instance
+    ? `the realm, the module, the class ${name} and the card ${instance}`
+    : `the realm, the module and the class ${name}`;
+  let reason = `${e.reason || e.message}. If ${named} are right, ${missingDefinitionHint(module, realm)}`;
+  return new SecureSessionRequestError(e.message, e.status, {
+    errors: e.errors,
+    reason,
+  });
+}
+
+// Whether every slot left to fill among `pending`'s operations, narrowed to
+// `slot` when one is named, is an `{{apiKey}}` slot, which takes a share.
+function shareSlotsOnly(
+  pending: { operation: BatchOperation }[],
+  slot: string | undefined,
+): boolean {
+  let slots = pending
+    .flatMap(({ operation }) => operation.slots)
+    .filter((s) => slot === undefined || s.slot === slot);
+  return slots.length > 0 && slots.every((s) => s.key === 'apiKey');
+}
+
+// An `{{apiKey}}` slot, named or not, is filled by a share in the realm,
+// which `approve` names by the share's label (the `--as` of `boxel keys
+// share`), never by the name of the key it shares. `name` is one of the
+// user's keys, so this says which of its shares in the realm to name, or how
+// to make one.
+export function keyNamedForShareSlot(
+  batch: ApprovalBatch,
+  name: string,
+  { operation, slot }: { operation?: string; slot?: string },
+): string {
+  let tokens = [
+    ...new Set(
+      chosenOperations(batch, operation)
+        .flatMap(({ operation: op }) => op.slots)
+        .filter((s) => s.key === 'apiKey')
+        .filter((s) => slot === undefined || s.slot === slot)
+        .map((s) => s.slot),
+    ),
+  ];
+  let labels = batch.shares
+    .filter((s) => s.keyName === name)
+    .map((s) => `"${s.label}"`);
+  let next =
+    labels.length > 0
+      ? `Your ${labels.length === 1 ? 'share' : 'shares'} of ${name} there ${labels.length === 1 ? 'is' : 'are'} labelled ${labels.join(', ')}: name ${labels.length === 1 ? 'it' : 'one of those'} instead`
+      : `${name} has no share there: \`boxel keys share ${shellWord(name)} --realm ${batch.realm.url} --as <label>\` makes one, and approve then names that label`;
+  return `${name} is one of your keys, but ${tokens.length === 1 ? 'the slot' : 'the slots'} ${tokens.join(', ')} of ${operation ?? batch.card.name} ${tokens.length === 1 ? 'takes' : 'take'} a share in ${batch.realm.url}, which approve names by the share's label (the --as of \`boxel keys share\`), not by the key's name. ${next}`;
+}
+
 export interface ApproveResult {
   approved: (KeyBinding | ApprovedBinding)[];
   via: 'cli' | 'window';
@@ -585,6 +663,13 @@ export async function keysApprove(
     target,
     interactive: Boolean(options.interactive),
     ...(parsed.operation ? { operations: [parsed.operation] } : {}),
+  }).catch((e) => {
+    throw withMissingDefinitionHint(e, {
+      module: parsed.source,
+      name: parsed.name,
+      realm: options.realm,
+      instance: options.instance,
+    });
   });
   // A card is named by its own URL, so the type --operation names is checked
   // against the one the card adopts from. Both are asked of the realm server,
@@ -597,6 +682,13 @@ export async function keysApprove(
         name: parsed.name,
         realm: options.realm,
       },
+    }).catch((e) => {
+      throw withMissingDefinitionHint(e, {
+        module: parsed.source,
+        name: parsed.name,
+        realm: options.realm,
+        instance: options.instance,
+      });
     });
     if (
       named.card.module !== batch.card.module ||
@@ -615,10 +707,40 @@ export async function keysApprove(
   if (planned.length === 0) {
     let pending = chosenOperations(batch, parsed.operation);
     if (pending.length === 0) {
+      // The realm server lists an `{{apiKey}}` slot only to someone with an
+      // active share in the realm (and not where another member's share
+      // fills it already), so with none of theirs, a card whose operations
+      // send a share has nothing listed. A batch names the user's shares only
+      // where a slot is listed, so they are asked for here.
+      let realmId = (realm: string) =>
+        new RealmPaths(realm as RealmIdentifier).realmId;
+      let hasShare = (await listOwnShares(ctx.realmServerUrl, token)).some(
+        (s) =>
+          s.state === 'active' && realmId(s.realm) === realmId(batch.realm.url),
+      );
+      let noShare = !hasShare
+        ? `. An operation that sends a share of a key ({{apiKey}}) is listed only once you have a share in ${batch.realm.url}: \`boxel keys share <key> --realm ${batch.realm.url} --as <label>\` makes one, and approve then names that label`
+        : '';
       throw new Error(
         parsed.operation
-          ? `${batch.card.name}'s ${parsed.operation} has nothing to approve in ${batch.realm.url}: it is approved already, sends no key, or isn't one of its operations. \`boxel keys pending\` lists what needs approving again`
-          : `${batch.card.name} has nothing to approve in ${batch.realm.url}`,
+          ? `${batch.card.name}'s ${parsed.operation} has nothing to approve in ${batch.realm.url}: it is approved already, sends no key, or isn't one of its operations. \`boxel keys pending\` lists what needs approving again${noShare}`
+          : `${batch.card.name} has nothing to approve in ${batch.realm.url}${noShare}`,
+      );
+    }
+    // A batch lists the user's keys only where a slot takes one, so a key
+    // with no share in the realm is looked up among all of theirs.
+    let isOwnKey = async () =>
+      batch.keys.some((k) => k.name === name) ||
+      batch.shares.some((s) => s.keyName === name) ||
+      (await listUserKeys(ctx.realmServerUrl, token)).some(
+        (k) => k.name === name,
+      );
+    if (shareSlotsOnly(pending, options.slot) && (await isOwnKey())) {
+      throw new Error(
+        keyNamedForShareSlot(batch, name, {
+          operation: parsed.operation,
+          slot: options.slot,
+        }),
       );
     }
     throw new Error(

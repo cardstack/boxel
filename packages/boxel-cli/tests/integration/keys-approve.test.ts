@@ -37,6 +37,7 @@ import {
 import { ProfileManager } from '../../src/lib/profile-manager.ts';
 import {
   keysAdd,
+  keysShare,
   keysShow,
   type KeysCommandDeps,
 } from '../../src/commands/keys/manage.ts';
@@ -122,6 +123,42 @@ function serviceSource(
         label: 'Read from the other host',
         url: '${elsewhereURL}/echo',
         headers: { authorization: '${edited ? 'Token' : 'Bearer'} {{userKey}}' },
+      };
+    }
+  `;
+}
+
+// A card whose operation sends the workspace's share of a key, which an
+// approval names by the share's label.
+function sharedServiceSource(vendorURL: string) {
+  return `
+    import { CardDef } from "@cardstack/base/card-api";
+    import { operation } from "@cardstack/base/operations";
+
+    export class SharedService extends CardDef {
+      @operation static forecast = {
+        base: 'callApi',
+        label: 'Read the forecast',
+        url: '${vendorURL}/echo',
+        headers: { authorization: 'Bearer {{apiKey:snow}}' },
+      };
+    }
+  `;
+}
+
+// A label over 80 characters, which the `@operation` decorator refuses, so
+// the module fails to load and the realm has no definition for its type.
+function longLabelSource(vendorURL: string) {
+  return `
+    import { CardDef } from "@cardstack/base/card-api";
+    import { operation } from "@cardstack/base/operations";
+
+    export class LongLabel extends CardDef {
+      @operation static forecast = {
+        base: 'callApi',
+        label: '${'Read the forecast for every resort in the region, '.repeat(2).trim()}',
+        url: '${vendorURL}/echo',
+        headers: { authorization: 'Bearer {{userKey}}' },
       };
     }
   `;
@@ -319,6 +356,20 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
         'service.gts': serviceSource(vendor.url, {
           elsewhereURL: vendor.alternateUrl,
         }),
+        'shared-service.gts': sharedServiceSource(vendor.url),
+        'long-label.gts': longLabelSource(vendor.url),
+        'the-long-label.json': {
+          data: {
+            type: 'card',
+            attributes: {},
+            meta: {
+              adoptsFrom: {
+                module: rri(`${realm}long-label`),
+                name: 'LongLabel',
+              },
+            },
+          },
+        },
         'the-service.json': {
           data: {
             type: 'card',
@@ -642,5 +693,98 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
     expect(again.approved.map((b) => [b.operation, b.interactive])).toEqual([
       ['other', true],
     ]);
+  });
+
+  it("says an approval names a share by its label when it names the shared key's own name", async () => {
+    // With no share of the caller's in the realm, the batch lists no
+    // `{{apiKey}}` slot at all, so approve says what would list one.
+    let noShares = await keysApprove('my key', {
+      ...deps,
+      operation: 'shared-service#SharedService',
+      realm,
+      yes: true,
+    }).catch((e: Error) => e);
+    expect((noShares as Error).message).toContain(
+      `is listed only once you have a share in ${realm}: \`boxel keys share <key> --realm ${realm} --as <label>\` makes one`,
+    );
+
+    await keysShare('my key', { ...deps, realm, as: 'Snow model' });
+    // With a share in the realm, an operation with nothing to approve says
+    // nothing about sharing.
+    let keyless = await keysApprove('my key', {
+      ...deps,
+      operation: 'service#Service.ping',
+      realm,
+      yes: true,
+    }).catch((e: Error) => e);
+    expect((keyless as Error).message).toContain('has nothing to approve');
+    expect((keyless as Error).message).not.toContain('boxel keys share');
+    let byKeyName = await keysApprove('my key', {
+      ...deps,
+      operation: 'shared-service#SharedService',
+      realm,
+      yes: true,
+    }).catch((e: Error) => e);
+    expect((byKeyName as Error).message).toBe(
+      `my key is one of your keys, but the slot apiKey:snow of Card takes a share in ${realm}, which approve names by the share's label (the --as of \`boxel keys share\`), not by the key's name. Your share of my key there is labelled "Snow model": name it instead`,
+    );
+
+    // A key with no share in the realm, beside one that has one.
+    await keysAdd('unshared key', {
+      ...deps,
+      stdin: true,
+      input: stdinWith(`${KEY_VALUE}\n`),
+    });
+    let unshared = await keysApprove('unshared key', {
+      ...deps,
+      operation: 'shared-service#SharedService.forecast',
+      realm,
+      yes: true,
+    }).catch((e: Error) => e);
+    expect((unshared as Error).message).toMatch(
+      /^unshared key is one of your keys, but the slot apiKey:snow of forecast takes a share .* unshared key has no share there: `boxel keys share 'unshared key' --realm .* --as <label>` makes one, and approve then names that label$/,
+    );
+  });
+
+  it('points at boxel lint when a card type has no definition because its module fails to load', async () => {
+    let refused = await keysApprove('my key', {
+      ...deps,
+      operation: 'long-label#LongLabel',
+      realm,
+      yes: true,
+    }).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(SecureSessionRequestError);
+    expect((refused as SecureSessionRequestError).status).toBe(404);
+    expect((refused as SecureSessionRequestError).reason).toContain(
+      `If the realm, the module and the class LongLabel are right, the card type may have no definition`,
+    );
+    expect((refused as SecureSessionRequestError).reason).toContain(
+      `\`boxel lint --realm ${realm}\` shows why`,
+    );
+
+    // Named with its extension, the module's file is linted alone.
+    let withExtension = await keysApprove('my key', {
+      ...deps,
+      operation: 'long-label.gts#LongLabel',
+      realm,
+      yes: true,
+    }).catch((e: unknown) => e);
+    expect((withExtension as SecureSessionRequestError).reason).toContain(
+      `\`boxel lint long-label.gts --realm ${realm}\` shows why`,
+    );
+
+    let onType = await invokeOperation(
+      `${realm}long-label#LongLabel`,
+      'forecast',
+      { profileManager: pm },
+    );
+    expect(JSON.stringify(onType.errors)).toContain('target-not-found');
+    expect(onType.hint).toContain(`boxel lint --realm ${realm}`);
+
+    let onCard = await invokeOperation(`${realm}the-long-label`, 'forecast', {
+      profileManager: pm,
+    });
+    expect(JSON.stringify(onCard.errors)).toContain('unknown-operation');
+    expect(onCard.hint).toContain(`boxel lint --realm ${realm}`);
   });
 });
