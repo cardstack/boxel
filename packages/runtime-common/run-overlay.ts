@@ -11,6 +11,14 @@
 // realm's limit for its kind, so a run's overlay holds at most that many
 // files of that size, and the overlay is gone when the run ends.
 //
+// A run that may write another realm its card names (ADR 026 §1.6) stages
+// those writes in the same overlay, each row naming the realm it is for
+// (`granted_realm`, '' for the automation's own realm). Each realm reads and
+// commits only its own rows, as one batch in that realm, but the `writes` cap
+// and the byte bound count every row the attempt staged, in every realm. Each
+// realm's commit is claimed apart (`automation_run_realm_commits`), the
+// automation's own realm last.
+//
 // An overlay is per attempt. A retry that takes the run over starts from an
 // empty overlay, so writes the replaced attempt staged never reach the
 // newer attempt's commit, and the run row's start drops them. Every way a run
@@ -25,15 +33,24 @@ import type { DBAdapter } from './db.ts';
 import { param, query } from './expression.ts';
 
 // The realm route a run commits its overlay at: a `POST` carrying the run's
-// token, with no body. It answers the files it saved, or a refusal that says
-// why nothing was saved.
+// token, with no body, to the automation's own realm or to another realm the
+// run may write. Each commits the files the run staged for it. It answers the
+// files it saved, or a refusal that says why nothing was saved.
 export const RUN_COMMIT_PATH = '/_run-commit';
 
-// The attempt of a run whose overlay is read or written: the token's run and
-// attempt.
+// The attempt of a run whose overlay is read or written, and the realm whose
+// files are meant: the token's run and attempt, and `grantedRealm`, the URL
+// another realm the run writes is served at, or '' for the automation's own
+// realm.
 export interface RunOverlayKey {
   runId: string;
   attempt: number;
+  grantedRealm: string;
+}
+
+// The overlay key of the automation's own realm, for a run's attempt.
+export function ownRealmOverlay(runId: string, attempt: number): RunOverlayKey {
+  return { runId, attempt, grantedRealm: '' };
 }
 
 export type RunOverlayStageResult =
@@ -99,11 +116,13 @@ export type RunOverlayStageFilesResult =
   | { kind: 'staged'; created: string[] }
   | Exclude<RunOverlayStageResult, { kind: 'staged' }>;
 
-// Stages every one of `files` in the attempt's overlay, or none of them: one
-// transaction holds the run's row lock for the checks and every insert. The
-// checks are `stageRunOverlayFile`'s, applied to the overlay as these files
-// leave it: the files it holds, these included, stay within `writesCap`, and
-// their bytes within `maxBytes`. A path named twice stages its last content.
+// Stages every one of `files` in the attempt's overlay for the key's realm,
+// or none of them: one transaction holds the run's row lock for the checks
+// and every insert. The checks are `stageRunOverlayFile`'s, applied to the
+// overlay as these files leave it: the files it holds in every realm, these
+// included, stay within `writesCap`, and their bytes within `maxBytes`. A
+// path named twice stages its last content. A path clashes only with a path
+// staged for the same realm.
 export async function stageRunOverlayFiles(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
@@ -128,12 +147,15 @@ export async function stageRunOverlayFiles(
     ) {
       return { kind: 'not-running' } as const;
     }
-    let rows = (await txQuery([
-      'SELECT path, size FROM run_overlay_files WHERE run_id =',
+    let allRows = (await txQuery([
+      'SELECT granted_realm, path, size FROM run_overlay_files WHERE run_id =',
       param(key.runId),
       'AND attempt =',
       param(key.attempt),
-    ])) as { path: string; size: number | string }[];
+    ])) as { granted_realm: string; path: string; size: number | string }[];
+    let rows = allRows.filter(
+      (row) => String(row.granted_realm) === key.grantedRealm,
+    );
     let stagedBefore = new Set(rows.map((row) => String(row.path)));
     // Checked under the run's row lock, so two requests racing to stage a
     // path and a path under it can't both pass.
@@ -147,11 +169,15 @@ export async function stageRunOverlayFiles(
       }
     }
     let created = [...byPath.keys()].filter((path) => !stagedBefore.has(path));
-    if (created.length > 0 && stagedBefore.size + created.length > writesCap) {
+    if (created.length > 0 && allRows.length + created.length > writesCap) {
       return { kind: 'over-cap', cap: writesCap } as const;
     }
-    let bytes = rows
-      .filter((row) => !byPath.has(String(row.path)))
+    let bytes = allRows
+      .filter(
+        (row) =>
+          String(row.granted_realm) !== key.grantedRealm ||
+          !byPath.has(String(row.path)),
+      )
       .reduce((sum, row) => sum + Number(row.size), 0);
     for (let content of byPath.values()) {
       bytes += content.byteLength;
@@ -161,25 +187,27 @@ export async function stageRunOverlayFiles(
     }
     for (let [path, content] of byPath) {
       await txQuery([
-        'INSERT INTO run_overlay_files (run_id, attempt, path, content, size) VALUES (',
+        'INSERT INTO run_overlay_files (run_id, attempt, granted_realm, path, content, size) VALUES (',
         param(key.runId),
         ',',
         param(key.attempt),
+        ',',
+        param(key.grantedRealm),
         ',',
         param(path),
         ', decode(',
         param(toBase64(content)),
         ", 'base64'),",
         param(content.byteLength),
-        ') ON CONFLICT (run_id, attempt, path) DO UPDATE SET content = EXCLUDED.content, size = EXCLUDED.size, updated_at = now()',
+        ') ON CONFLICT (run_id, attempt, granted_realm, path) DO UPDATE SET content = EXCLUDED.content, size = EXCLUDED.size, updated_at = now()',
       ]);
     }
     return { kind: 'staged', created } as const;
   });
 }
 
-// The bytes the attempt staged at `path`, or undefined when it staged
-// nothing there.
+// The bytes the attempt staged at `path` for the key's realm, or undefined
+// when it staged nothing there.
 export async function readRunOverlayFile(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
@@ -190,15 +218,17 @@ export async function readRunOverlayFile(
     param(key.runId),
     'AND attempt =',
     param(key.attempt),
+    'AND granted_realm =',
+    param(key.grantedRealm),
     'AND path =',
     param(path),
   ]);
   return row ? fromBase64(String(row.content)) : undefined;
 }
 
-// The realm-local paths the attempt staged under the directory `dir` (a
-// realm-local path with no leading or trailing slash; '' for the realm
-// root), at any depth, in path order.
+// The realm-local paths the attempt staged for the key's realm under the
+// directory `dir` (a realm-local path with no leading or trailing slash; ''
+// for the realm root), at any depth, in path order.
 export async function runOverlayPathsUnder(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
@@ -209,13 +239,15 @@ export async function runOverlayPathsUnder(
     param(key.runId),
     'AND attempt =',
     param(key.attempt),
+    'AND granted_realm =',
+    param(key.grantedRealm),
     ...(dir ? ['AND starts_with(path,', param(`${dir}/`), ')'] : []),
     'ORDER BY path',
   ]);
   return rows.map((row) => String(row.path));
 }
 
-// Every file the attempt staged, in path order.
+// Every file the attempt staged for the key's realm, in path order.
 export async function runOverlayFiles(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
@@ -225,6 +257,8 @@ export async function runOverlayFiles(
     param(key.runId),
     'AND attempt =',
     param(key.attempt),
+    'AND granted_realm =',
+    param(key.grantedRealm),
     'ORDER BY path',
   ]);
   return rows.map((row) => ({
@@ -235,23 +269,48 @@ export async function runOverlayFiles(
 }
 
 export type RunOverlayCommitClaim =
-  // The commit is claimed, and the overlay holds exactly the files read.
+  // The realm's commit is claimed, and the overlay holds exactly the files
+  // read for it.
   | { kind: 'claimed' }
   // The overlay changed since the files were read. Nothing is claimed.
   | { kind: 'overlay-changed' }
-  // The run isn't running under this attempt, or its commit was claimed
-  // before. `committed` says whether that earlier claim's batch landed.
+  // Another realm's batch was claimed and hasn't landed, so no later realm
+  // commits. Nothing is claimed.
+  | { kind: 'earlier-commit-unfinished'; realm: string }
+  // The run isn't running under this attempt, or this realm's commit was
+  // claimed before. `committed` says whether that earlier claim's batch
+  // landed.
   | { kind: 'refused'; committed: boolean; claimedByThisAttempt: boolean };
 
-// Claims the attempt's one commit (`commit_started_at`), only while the run
-// is running, owned by `key.attempt` and has never claimed one, and only when
-// the attempt's overlay still holds exactly `files`, compared by path and
-// content hash. The run's row is locked for both checks and the claim, and
-// staging refuses a run whose commit is claimed, so the files read are the
-// files the batch sends.
+// The number of files the attempt staged, in every realm. The run's `writes`
+// cap holds them all together.
+export async function countRunOverlayFiles(
+  dbAdapter: DBAdapter,
+  key: Pick<RunOverlayKey, 'runId' | 'attempt'>,
+): Promise<number> {
+  let [row] = await query(dbAdapter, [
+    'SELECT COUNT(*) AS files FROM run_overlay_files WHERE run_id =',
+    param(key.runId),
+    'AND attempt =',
+    param(key.attempt),
+  ]);
+  return Number(row?.files ?? 0);
+}
+
+// Claims the commit of one realm's files (a row in
+// `automation_run_realm_commits` for `realmURL`, the URL the realm is served
+// at), only while the run is running, owned by `key.attempt`, hasn't
+// committed, and the realm has never claimed its commit before; only while
+// every realm that claimed before it has landed; and only when the attempt's
+// overlay still holds exactly `files` for the key's realm, compared by path
+// and content hash. The first realm to claim also claims the run's commit
+// (`commit_started_at`), which stops the run staging anything else and stops
+// a retry taking the run over. The run's row is locked for the checks and
+// the claim, so the files read are the files the batch sends.
 export async function claimRunOverlayCommit(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
+  realmURL: string,
   files: { path: string; md5: string }[],
 ): Promise<RunOverlayCommitClaim> {
   return await dbAdapter.withTransaction(async (txQuery) => {
@@ -264,7 +323,7 @@ export async function claimRunOverlayCommit(
       !run ||
       run.state !== 'running' ||
       Number(run.attempt) !== key.attempt ||
-      run.commit_started_at != null
+      run.committed_at != null
     ) {
       return {
         kind: 'refused',
@@ -274,11 +333,34 @@ export async function claimRunOverlayCommit(
           Number(run?.attempt) === key.attempt,
       } as const;
     }
+    let claims = (await txQuery([
+      'SELECT realm_url, committed_at FROM automation_run_realm_commits WHERE run_id =',
+      param(key.runId),
+    ])) as { realm_url: string; committed_at: string | null }[];
+    let mine = claims.find((claim) => String(claim.realm_url) === realmURL);
+    // A run whose commit was claimed with no realm's claim recorded was
+    // claimed whole, and may have landed in part.
+    if (mine || (run.commit_started_at != null && claims.length === 0)) {
+      return {
+        kind: 'refused',
+        committed: mine?.committed_at != null,
+        claimedByThisAttempt: true,
+      } as const;
+    }
+    let unfinished = claims.find((claim) => claim.committed_at == null);
+    if (unfinished) {
+      return {
+        kind: 'earlier-commit-unfinished',
+        realm: String(unfinished.realm_url),
+      } as const;
+    }
     let rows = await txQuery([
       'SELECT path, md5(content) AS md5 FROM run_overlay_files WHERE run_id =',
       param(key.runId),
       'AND attempt =',
       param(key.attempt),
+      'AND granted_realm =',
+      param(key.grantedRealm),
     ]);
     // Compared as maps of path to hash, so no ordering (the database's
     // collation or the script's) can make one set of files read as two.
@@ -290,28 +372,124 @@ export async function claimRunOverlayCommit(
       return { kind: 'overlay-changed' } as const;
     }
     await txQuery([
-      'UPDATE automation_runs SET commit_started_at = now() WHERE id =',
+      'INSERT INTO automation_run_realm_commits (run_id, realm_url) VALUES (',
+      param(key.runId),
+      ',',
+      param(realmURL),
+      ')',
+    ]);
+    await txQuery([
+      'UPDATE automation_runs SET commit_started_at = COALESCE(commit_started_at, now()) WHERE id =',
       param(key.runId),
     ]);
     return { kind: 'claimed' } as const;
   });
 }
 
-// Releases a commit claim whose batch is known to have written nothing: the
-// batch refused an entry before writing any file. The run can then claim
-// again, and a retry doesn't read the claim as an interrupted commit. A claim
+// The other realms the attempt staged files for: the URL each is served at.
+export async function stagedRunOverlayRealms(
+  dbAdapter: DBAdapter,
+  key: Pick<RunOverlayKey, 'runId' | 'attempt'>,
+): Promise<string[]> {
+  let rows = await query(dbAdapter, [
+    "SELECT DISTINCT granted_realm FROM run_overlay_files WHERE granted_realm <> '' AND run_id =",
+    param(key.runId),
+    'AND attempt =',
+    param(key.attempt),
+  ]);
+  return rows.map((row) => String(row.granted_realm));
+}
+
+// The other realms the attempt staged files for, in realm order, whose
+// batch hasn't landed. The automation's own realm commits only once there
+// are none, so it is last.
+export async function uncommittedRunOverlayRealms(
+  dbAdapter: DBAdapter,
+  key: Pick<RunOverlayKey, 'runId' | 'attempt'>,
+): Promise<string[]> {
+  let rows = await query(dbAdapter, [
+    "SELECT DISTINCT granted_realm FROM run_overlay_files WHERE granted_realm <> '' AND run_id =",
+    param(key.runId),
+    'AND attempt =',
+    param(key.attempt),
+    'AND granted_realm NOT IN (SELECT realm_url FROM automation_run_realm_commits WHERE committed_at IS NOT NULL AND run_id =',
+    param(key.runId),
+    ') ORDER BY granted_realm',
+  ]);
+  return rows.map((row) => String(row.granted_realm));
+}
+
+// Records that the batch of the realm served at `realmURL` landed. True when
+// this call recorded it.
+export async function recordRunRealmCommitted(
+  dbAdapter: DBAdapter,
+  runId: string,
+  realmURL: string,
+): Promise<boolean> {
+  let rows = await query(dbAdapter, [
+    'UPDATE automation_run_realm_commits SET committed_at = now() WHERE run_id =',
+    param(runId),
+    'AND realm_url =',
+    param(realmURL),
+    'AND committed_at IS NULL RETURNING run_id',
+  ]);
+  return rows.length > 0;
+}
+
+// Whether the batch of the realm served at `realmURL` landed for the run.
+export async function runRealmCommitted(
+  dbAdapter: DBAdapter,
+  runId: string,
+  realmURL: string,
+): Promise<boolean> {
+  let [row] = await query(dbAdapter, [
+    'SELECT committed_at FROM automation_run_realm_commits WHERE run_id =',
+    param(runId),
+    'AND realm_url =',
+    param(realmURL),
+  ]);
+  return row?.committed_at != null;
+}
+
+// Releases a realm's commit claim whose batch is known to have written
+// nothing: the batch refused an entry before writing any file. The realm can
+// then claim again, and a retry doesn't read the claim as an interrupted
+// commit. The run's own claim goes too when no other realm claimed. A claim
 // whose batch landed, or may have landed in part, is never released.
 export async function releaseRunOverlayCommitClaim(
   dbAdapter: DBAdapter,
   key: RunOverlayKey,
+  realmURL: string,
 ): Promise<void> {
-  await query(dbAdapter, [
-    'UPDATE automation_runs SET commit_started_at = NULL WHERE id =',
-    param(key.runId),
-    "AND state = 'running' AND attempt =",
-    param(key.attempt),
-    'AND committed_at IS NULL',
-  ]);
+  await dbAdapter.withTransaction(async (txQuery) => {
+    let [run] = await txQuery([
+      'SELECT state, attempt, committed_at FROM automation_runs WHERE id =',
+      param(key.runId),
+      'FOR UPDATE',
+    ]);
+    if (
+      !run ||
+      run.state !== 'running' ||
+      Number(run.attempt) !== key.attempt ||
+      run.committed_at != null
+    ) {
+      return;
+    }
+    await txQuery([
+      'DELETE FROM automation_run_realm_commits WHERE run_id =',
+      param(key.runId),
+      'AND realm_url =',
+      param(realmURL),
+      'AND committed_at IS NULL',
+    ]);
+    await txQuery([
+      'UPDATE automation_runs SET commit_started_at = NULL WHERE id =',
+      param(key.runId),
+      'AND NOT EXISTS (SELECT 1 FROM automation_run_realm_commits WHERE run_id =',
+      param(key.runId),
+      ')',
+    ]);
+  });
 }
 
 // Discards every file any attempt of the run staged. Returns how many were

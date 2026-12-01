@@ -64,7 +64,7 @@ import {
   type RunCommandResponse,
 } from '../index.ts';
 import { renderTabMs } from '../run-indexing.ts';
-import { RUN_COMMIT_PATH } from '../run-overlay.ts';
+import { RUN_COMMIT_PATH, stagedRunOverlayRealms } from '../run-overlay.ts';
 import { SupportedMimeType } from '../supported-mime-type.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import type { JobInfo } from '../worker.ts';
@@ -77,8 +77,10 @@ export type MintRunToken = (args: {
   // The URL the automation's realm is served at.
   realmURL: string;
   readRealms: string[];
-  // The other realms the automation's card names for its runs to read.
+  // The other realms the automation's card names for its runs to reach.
   grantedRealms?: string[];
+  // Those of them the card gives `write`.
+  writeRealms?: string[];
   writesCap: number;
   timeLimitSeconds: number;
 }) => string;
@@ -512,24 +514,36 @@ async function attemptRun(
       'This worker has no way to mint a run token, so it runs no automation',
     );
   }
-  // The realms the token lets the run read besides its own: the card's, held
+  // The realms the token lets the run reach besides its own: the card's, held
   // to the ones the payer agreed to for a run that acts as the payer, so a
   // card edit the index hook hasn't paused the automation for yet reaches no
-  // realm the payer didn't agree to. A run someone started by hand acts as
-  // them, and admission checked that they administer each realm the card
-  // names.
-  let agreedRealms =
+  // realm the payer didn't agree to. The same holds for writing: the token
+  // lets the run write a realm only where both the card and the snapshot
+  // give `write`. A run someone started by hand acts as them, and admission
+  // checked that they administer each realm the card names. The list keeps
+  // the card's order, which is the order the realms commit in.
+  let agreed =
     kind !== 'manual' && identity.ok && identity.automation
-      ? new Set(identity.automation.capsSnapshot.readRealms)
+      ? identity.automation.capsSnapshot
       : undefined;
-  let grantedRealms = declaration.declaration.realms
-    .map(({ realm }) => realm as string)
-    .filter((realm) => !agreedRealms || agreedRealms.has(realm));
+  let agreedRealms = agreed ? new Set(agreed.readRealms) : undefined;
+  let agreedWrites = agreed ? new Set(agreed.writeRealms) : undefined;
+  let granted = declaration.declaration.realms.filter(
+    ({ realm }) => !agreedRealms || agreedRealms.has(realm),
+  );
+  let grantedRealms = granted.map(({ realm }) => realm as string);
+  let writeRealms = granted
+    .filter(
+      ({ realm, access }) =>
+        access === 'write' && (!agreedWrites || agreedWrites.has(realm)),
+    )
+    .map(({ realm }) => realm as string);
   let token = ctx.mintRunToken({
     run,
     realmURL,
     readRealms: RUN_READ_REALMS,
     grantedRealms,
+    writeRealms,
     writesCap: caps.writes,
     timeLimitSeconds,
   });
@@ -619,12 +633,13 @@ async function attemptRun(
       grantedRealms.length > 0
         ? `, reading ${grantedRealms.join(', ')} besides its own realm`
         : ''
-    }`,
+    }${writeRealms.length > 0 ? `, and writing ${writeRealms.join(', ')}` : ''}`,
     data: {
       admitted: true,
       actsAs: run.actsAs,
       operations: operationsAdmitted.operations,
       ...(grantedRealms.length > 0 ? { readRealms: grantedRealms } : {}),
+      ...(writeRealms.length > 0 ? { writeRealms } : {}),
     },
   });
   let codeHash = await scriptHash(code);
@@ -792,7 +807,16 @@ async function attemptRun(
     // reaches the realm.
     return await finish(ctx, tag, runId, attempt, { state: 'complete' });
   }
-  return await commit(ctx, tag, ids, run, attempt, realmURL, token);
+  return await commit(
+    ctx,
+    tag,
+    ids,
+    run,
+    attempt,
+    realmURL,
+    token,
+    writeRealms,
+  );
 }
 
 // Records the tab time the script took on the run's row, where the run's
@@ -814,6 +838,11 @@ async function addTabTime(
   }
 }
 
+// Commits what the run staged: each other realm the token lets it write and
+// it staged files for, in the order its card names them, then the
+// automation's own realm (ADR 026 §1.6). Each realm's batch lands whole or
+// not at all; a realm whose batch doesn't land stops every realm after it,
+// and the run's log says which realms committed.
 async function commit(
   ctx: AutomationAttemptContext,
   tag: string,
@@ -822,8 +851,55 @@ async function commit(
   attempt: number,
   realmURL: string,
   token: string,
+  writeRealms: string[],
 ): Promise<AutomationAttemptResult> {
+  let staged = new Set(
+    await stagedRunOverlayRealms(ctx.dbAdapter, { runId: run.id, attempt }),
+  );
+  let others = writeRealms
+    .map((realm) => ensureTrailingSlash(ctx.virtualNetwork.toURLHref(realm)))
+    .filter((url) => staged.has(url));
+  let committed: string[] = [];
+  for (let [index, realm] of [...others, realmURL].entries()) {
+    let own = realm === realmURL;
+    let answer = await commitRealm(ctx, ids, realm, token, own);
+    if (answer.ok) {
+      committed.push(realm);
+      continue;
+    }
+    if (others.length > 0) {
+      let notCommitted = [...others, realmURL].slice(index);
+      await logRunPlatformLine(ctx.dbAdapter, run.id, {
+        kind: 'commit',
+        level: 'error',
+        message: `${
+          committed.length > 0
+            ? `The run saved its writes in ${committed.join(', ')}. `
+            : ''
+        }The commit in ${realm} didn't land, so the run's writes in ${notCommitted.join(', ')} were not saved`,
+        data: { committedRealms: committed, notCommittedRealms: notCommitted },
+      });
+    }
+    return await finishAfterCommit(ctx, tag, run.id, attempt, answer.outcome);
+  }
+  return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+}
+
+type RealmCommitAnswer =
+  | { ok: true }
+  | { ok: false; outcome: AutomationRunOutcome };
+
+// Sends one realm's commit, again while whether it landed is unknown or the
+// run's overlay changed under it, and answers whether it landed.
+async function commitRealm(
+  ctx: AutomationAttemptContext,
+  ids: AutomationRunIds,
+  realmURL: string,
+  token: string,
+  own: boolean,
+): Promise<RealmCommitAnswer> {
   let commitURL = new URL(RUN_COMMIT_PATH.replace(/^\//, ''), realmURL).href;
+  let where = own ? '' : ` in ${realmURL}`;
   let sentAt = Date.now();
   let answered = (
     tries: number,
@@ -834,6 +910,7 @@ async function commit(
     emitAutomationRunEvent({
       kind: 'commit',
       ...ids,
+      ...(own ? {} : { realm: realmURL }),
       outcome,
       ...(details.code ? { code: details.code } : {}),
       ...(details.status !== undefined ? { status: details.status } : {}),
@@ -857,20 +934,23 @@ async function commit(
       // Whether the batch landed is unknown. The realm answers this
       // attempt's commit again with the same success once it has landed, so
       // it is sent again; when every try fails, the run's row says whether
-      // it landed.
+      // its own realm's batch landed.
       if (tries < MAX_COMMIT_ATTEMPTS) {
         continue;
       }
       answered(tries, 'failed');
-      return await finishAfterCommit(ctx, tag, run.id, attempt, {
-        state: 'error',
-        reason: 'commit-failed',
-        message: `The commit could not be sent: ${e?.message ?? e}`,
-      });
+      return {
+        ok: false,
+        outcome: {
+          state: 'error',
+          reason: 'commit-failed',
+          message: `The commit${where} could not be sent: ${e?.message ?? e}`,
+        },
+      };
     }
     if (response.ok) {
       answered(tries, 'committed', { status: response.status });
-      return await finish(ctx, tag, run.id, attempt, { state: 'complete' });
+      return { ok: true };
     }
     let { code, detail } = await refusalOf(response);
     if (code === 'overlay-changed' && tries < MAX_COMMIT_ATTEMPTS) {
@@ -878,14 +958,17 @@ async function commit(
     }
     answered(tries, 'refused', { code, status: response.status });
     // A 401 means the run stopped running (a cancel, a cap, a newer
-    // attempt) or its time ran out; the finish below is refused unless this
+    // attempt) or its time ran out; the finish is refused unless this
     // attempt still owns a running run.
-    return await finishAfterCommit(ctx, tag, run.id, attempt, {
-      state: 'error',
-      reason:
-        code ?? (response.status === 401 ? 'not-running' : 'commit-failed'),
-      message: `The commit was refused (${response.status}): ${detail}`,
-    });
+    return {
+      ok: false,
+      outcome: {
+        state: 'error',
+        reason:
+          code ?? (response.status === 401 ? 'not-running' : 'commit-failed'),
+        message: `The commit${where} was refused (${response.status}): ${detail}`,
+      },
+    };
   }
 }
 

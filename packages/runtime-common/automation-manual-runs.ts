@@ -203,9 +203,19 @@ async function startManualRun(
 // A file a Preview staged, as its report lists it. Its bytes come from
 // `readAutomationPreviewFile`.
 export interface StagedRunFile {
-  // Realm-local.
+  // Local to the file's realm.
   path: string;
   size: number;
+  // The URL another realm the run writes is served at, when the file was
+  // staged there (ADR 026 §1.6); absent for the automation's own realm.
+  realm?: string;
+}
+
+// The files a run's commit saved in another realm it writes, as the realm's
+// commit line records them.
+export interface CommittedRealm {
+  realm: string;
+  paths: string[];
 }
 
 export interface AutomationRunTimings {
@@ -259,6 +269,10 @@ export interface AutomationRunReport {
   // its commit line records them. Absent when the run's log dropped that
   // line at its cap; the row's `writes` still counts them.
   committedPaths?: string[];
+  // The other realms the run's commit saved files in, in the order they
+  // committed, whether or not the automation's own realm committed after
+  // them. Absent when there are none.
+  committedRealms?: CommittedRealm[];
 }
 
 export type AutomationRunReportRead =
@@ -329,6 +343,10 @@ export async function readAutomationRunReport(
       report.committedPaths = paths;
     }
   }
+  let realms = committedRealmsOf(runLog.lines);
+  if (realms.length > 0) {
+    report.committedRealms = realms;
+  }
   return { ok: true, report };
 }
 
@@ -393,6 +411,7 @@ export interface AutomationRunSummary {
   stagedFilesDropped?: { at: string; reason: PreviewFilesDropReason };
   stagedFilesKeptUntil?: string;
   committedPaths?: string[];
+  committedRealms?: CommittedRealm[];
 }
 
 export type AutomationRunSummaryRead =
@@ -496,6 +515,10 @@ export async function readAutomationRunSummary(
       summary.committedPaths = paths;
     }
   }
+  let realms = committedRealmsOf(commitLines);
+  if (realms.length > 0) {
+    summary.committedRealms = realms;
+  }
   return { ok: true, summary };
 }
 
@@ -569,13 +592,14 @@ async function listAutomationPreviewFiles(
   runId: string,
 ): Promise<StagedRunFile[]> {
   let rows = await query(dbAdapter, [
-    'SELECT path, size FROM automation_preview_files WHERE run_id =',
+    'SELECT granted_realm, path, size FROM automation_preview_files WHERE run_id =',
     param(runId),
-    'ORDER BY path',
+    'ORDER BY granted_realm, path',
   ]);
   return rows.map((row) => ({
     path: String(row.path),
     size: Number(row.size),
+    ...(row.granted_realm ? { realm: String(row.granted_realm) } : {}),
   }));
 }
 
@@ -584,12 +608,18 @@ export type AutomationPreviewFileRead =
   | { ok: false; reason: 'missing' | 'not-a-direct-writer' };
 
 // The bytes of one file a complete Preview kept, for a direct writer of the
-// run's realm. `missing` when there's no such run, or the Preview kept no
-// file at `path` (it staged none there, or a later Preview replaced its
-// batch).
+// run's realm: at `path` in the automation's own realm, or in `stagedRealm`,
+// another realm the Preview wrote (the URL it is served at). `missing` when
+// there's no such run, or the Preview kept no file there (it staged none
+// there, or a later Preview replaced its batch).
 export async function readAutomationPreviewFile(
   dbAdapter: DBAdapter,
-  { runId, path, user }: { runId: string; path: string; user: string },
+  {
+    runId,
+    path,
+    user,
+    stagedRealm,
+  }: { runId: string; path: string; user: string; stagedRealm?: string },
   options: Pick<AutomationActorOptions, 'matrixServerName' | 'virtualNetwork'>,
 ): Promise<AutomationPreviewFileRead> {
   let run = await getAutomationRun(dbAdapter, runId);
@@ -609,6 +639,8 @@ export async function readAutomationPreviewFile(
   let [row] = await query(dbAdapter, [
     "SELECT encode(content, 'base64') AS content FROM automation_preview_files WHERE run_id =",
     param(runId),
+    'AND granted_realm =',
+    param(stagedRealm ?? ''),
     'AND path =',
     param(path),
   ]);
@@ -659,7 +691,25 @@ function committedPathsOf(lines: CommitLine[]): string[] | undefined {
     (l) =>
       l.source === 'platform' &&
       l.kind === 'commit' &&
+      l.data?.realm === undefined &&
       Array.isArray(l.data?.paths),
   );
   return line?.data?.paths as string[] | undefined;
+}
+
+// The other realms whose batch the run's commit saved, from each realm's
+// successful commit line, in log order, which is the order they committed.
+function committedRealmsOf(lines: CommitLine[]): CommittedRealm[] {
+  return lines
+    .filter(
+      (l) =>
+        l.source === 'platform' &&
+        l.kind === 'commit' &&
+        typeof l.data?.realm === 'string' &&
+        Array.isArray(l.data?.paths),
+    )
+    .map((l) => ({
+      realm: l.data!.realm as string,
+      paths: l.data!.paths as string[],
+    }));
 }

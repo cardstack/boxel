@@ -26,6 +26,7 @@ import { startWebhookAutomationRuns } from '@cardstack/runtime-common/automation
 import {
   cancelAutomationRunFor,
   capsRaisedAbove,
+  forgetDeletedReadRealm,
   checkAutomationCaps,
   checkAutomationPayer,
   getAutomation,
@@ -585,7 +586,7 @@ module(basename(import.meta.filename), function () {
         await startAutomationRunAttempt(dbAdapter, run.id, 1);
         await stageRunOverlayFile(
           dbAdapter,
-          { runId: run.id, attempt: 1 },
+          { runId: run.id, attempt: 1, grantedRealm: '' },
           'staged.json',
           new TextEncoder().encode('{}'),
           10,
@@ -898,6 +899,7 @@ module(basename(import.meta.filename), function () {
           batchedAI: false,
           webhookPaths: [],
           readRealms: [],
+          writeRealms: [],
         });
         assert.deepEqual(
           runCounts(automation),
@@ -1114,7 +1116,7 @@ module(basename(import.meta.filename), function () {
         await startAutomationRunAttempt(dbAdapter, running.id, 1);
         await stageRunOverlayFile(
           dbAdapter,
-          { runId: running.id, attempt: 1 },
+          { runId: running.id, attempt: 1, grantedRealm: '' },
           'staged.json',
           new TextEncoder().encode('{}'),
           10,
@@ -1285,6 +1287,7 @@ module(basename(import.meta.filename), function () {
           batchedAI: true,
           webhookPaths: [],
           readRealms: [],
+          writeRealms: [],
         });
         assert.strictEqual(
           automation.scheduledSince,
@@ -1687,6 +1690,7 @@ module(basename(import.meta.filename), function () {
           batchedAI: false,
           webhookPaths: [],
           readRealms: [],
+          writeRealms: [],
         };
         assert.strictEqual(
           capsRaisedAbove(snapshot, {
@@ -1775,7 +1779,8 @@ module(basename(import.meta.filename), function () {
           caps?: AutomationCaps;
           batchedAI?: boolean;
           types?: string[];
-          realms?: string[];
+          // A realm the runs read, or `{ realm, access }`.
+          realms?: (string | { realm: string; access?: string })[];
         } = {},
       ): AutomationIndexEntry {
         return {
@@ -1790,7 +1795,9 @@ module(basename(import.meta.filename), function () {
               operations: [],
               caps: overrides.caps ?? CAPS,
               params: [],
-              realms: (overrides.realms ?? []).map((realm) => ({ realm })),
+              realms: (overrides.realms ?? []).map((realm) =>
+                typeof realm === 'string' ? { realm } : realm,
+              ),
               batchedAI: overrides.batchedAI ?? false,
               batchDeadlineMinutes: null,
             },
@@ -2464,7 +2471,27 @@ module(basename(import.meta.filename), function () {
 
         function reading(...realms: string[]) {
           return declaration({
-            realms: realms.map((realm) => ({ realm: ri(realm) })),
+            realms: realms.map((realm) => ({
+              realm: ri(realm),
+              access: 'read' as const,
+            })),
+          });
+        }
+
+        // A declaration naming `read` realms and `write` realms, in that
+        // order.
+        function writing(read: string[], write: string[]) {
+          return declaration({
+            realms: [
+              ...read.map((realm) => ({
+                realm: ri(realm),
+                access: 'read' as const,
+              })),
+              ...write.map((realm) => ({
+                realm: ri(realm),
+                access: 'write' as const,
+              })),
+            ],
           });
         }
 
@@ -2839,6 +2866,95 @@ module(basename(import.meta.filename), function () {
             [{ title: 'Nightly roster sync', viewerCanRead: false }],
             'a realm administrator here who can’t read the automation’s realm sees the title but can’t open the card',
           );
+        });
+
+        test('switch-on snapshots the realms the runs may write apart from those they read', async function (assert) {
+          let automation = await switchOn(
+            OWNER,
+            writing([CALENDAR_URL], [ROSTER_URL]),
+          );
+          assert.deepEqual(automation.capsSnapshot.readRealms, [
+            CALENDAR_URL,
+            ROSTER_URL,
+          ]);
+          assert.deepEqual(automation.capsSnapshot.writeRealms, [ROSTER_URL]);
+          let access = async (realm: string) =>
+            (
+              await answerAutomationReaderList({
+                dbAdapter,
+                realmURL: new URL(realm),
+                matrixServerName: 'localhost',
+                virtualNetwork: options.virtualNetwork,
+                viewer: OWNER,
+              })
+            ).document.data.map(({ attributes }) => attributes.access);
+          assert.deepEqual(await access(ROSTER_URL), ['write']);
+          assert.deepEqual(await access(CALENDAR_URL), ['read']);
+        });
+
+        test('giving a read realm write pauses a switched-on automation, and lowering it to read narrows the snapshot', async function (assert) {
+          await switchOn(OWNER, writing([CALENDAR_URL], [ROSTER_URL]));
+          let lowered = await sync(
+            indexed({
+              realms: [
+                { realm: CALENDAR_URL, access: 'read' },
+                { realm: ROSTER_URL, access: 'read' },
+              ],
+            }),
+          );
+          assert.notStrictEqual(
+            lowered?.kind,
+            'paused',
+            'lowering a realm to read asks the payer for nothing',
+          );
+          let row = await getAutomation(dbAdapter, AUTOMATION);
+          assert.deepEqual(row?.capsSnapshot.readRealms, [
+            CALENDAR_URL,
+            ROSTER_URL,
+          ]);
+          assert.deepEqual(
+            row?.capsSnapshot.writeRealms,
+            [],
+            'the snapshot stops agreeing to the runs writing the realm',
+          );
+
+          let raised = await sync(
+            indexed({
+              realms: [
+                { realm: CALENDAR_URL, access: 'read' },
+                { realm: ROSTER_URL, access: 'write' },
+              ],
+            }),
+          );
+          assert.strictEqual(raised?.kind, 'paused');
+          assert.strictEqual(raised?.automation.pauseReason, 'realms-changed');
+
+          let resumed = await resumeAutomation(
+            dbAdapter,
+            {
+              automationId: AUTOMATION,
+              user: OWNER,
+              declaration: writing([CALENDAR_URL], [ROSTER_URL]),
+              admit: admitAnyPayer,
+            },
+            options,
+          );
+          assert.true(resumed.ok);
+          assert.deepEqual(
+            (resumed as { automation: AutomationRow }).automation.capsSnapshot
+              .writeRealms,
+            [ROSTER_URL],
+          );
+        });
+
+        test('deleting a realm the runs write takes it out of both lists', async function (assert) {
+          await switchOn(OWNER, writing([CALENDAR_URL], [ROSTER_URL]));
+          await dbAdapter.withTransaction(async (txQuery) => {
+            await forgetDeletedReadRealm(txQuery, ri(ROSTER_URL));
+          });
+          let row = await getAutomation(dbAdapter, AUTOMATION);
+          assert.deepEqual(row?.capsSnapshot.readRealms, [CALENDAR_URL]);
+          assert.deepEqual(row?.capsSnapshot.writeRealms, []);
         });
 
         test('a snapshot from before the card named any realm agrees to none', async function (assert) {

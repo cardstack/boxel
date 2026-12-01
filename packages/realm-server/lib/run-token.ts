@@ -38,6 +38,9 @@ export interface MintRunTokenOptions {
   // token lets the run read while its identity is a direct writer of each
   // (ADR 026 §1.6).
   grantedRealms?: string[];
+  // Those of `grantedRealms` the card gives `write`, which the token lets the
+  // run write, staged in its overlay (ADR 026 §1.6).
+  writeRealms?: string[];
   // The automation's `writes` cap, which the run's staged writes are held to.
   writesCap: number;
   realmServerURL: string;
@@ -55,6 +58,7 @@ export function mintRunToken({
   realmURL,
   readRealms,
   grantedRealms = [],
+  writeRealms = [],
   writesCap,
   realmServerURL,
   timeLimitSeconds,
@@ -90,6 +94,7 @@ export function mintRunToken({
       attempt: run.attempt,
       readRealms,
       grantedRealms,
+      writeRealms,
       writesCap,
     },
     // The deadline itself, not a lifetime counted from the signing clock.
@@ -129,6 +134,7 @@ export function buildMintRunToken(realmSecretSeed: string): MintRunToken {
     realmURL,
     readRealms,
     grantedRealms,
+    writeRealms,
     writesCap,
     timeLimitSeconds,
   }) =>
@@ -138,6 +144,7 @@ export function buildMintRunToken(realmSecretSeed: string): MintRunToken {
       realmURL,
       readRealms,
       grantedRealms,
+      writeRealms,
       writesCap,
       timeLimitSeconds,
       realmServerURL: `${new URL(realmURL).origin}/`,

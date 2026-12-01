@@ -684,7 +684,11 @@ module(basename(import.meta.filename), function (hooks) {
     let refused = await runOf();
     let overlaid = await stageRunOverlayFile(
       dbAdapter,
-      { runId: refused.run.id, attempt: refused.run.attempt! },
+      {
+        runId: refused.run.id,
+        attempt: refused.run.attempt!,
+        grantedRealm: '',
+      },
       'notes.txt/inner.txt',
       new TextEncoder().encode('inner'),
       100,

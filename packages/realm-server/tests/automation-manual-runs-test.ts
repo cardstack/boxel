@@ -427,7 +427,7 @@ module(basename(import.meta.filename), function (hooks) {
       await startAutomationRunAttempt(dbAdapter, run.id, attempt);
       await stageRunOverlayFile(
         dbAdapter,
-        { runId: run.id, attempt },
+        { runId: run.id, attempt, grantedRealm: '' },
         `out/${run.id}.txt`,
         new TextEncoder().encode('staged'),
         10,
@@ -465,7 +465,7 @@ module(basename(import.meta.filename), function (hooks) {
       await startAutomationRunAttempt(dbAdapter, run.id, 1);
       await stageRunOverlayFile(
         dbAdapter,
-        { runId: run.id, attempt: 1 },
+        { runId: run.id, attempt: 1, grantedRealm: '' },
         `out/${run.id}.txt`,
         new TextEncoder().encode('staged'),
         10,
@@ -581,7 +581,7 @@ module(basename(import.meta.filename), function (hooks) {
     await startAutomationRunAttempt(dbAdapter, run.id, 1);
     await stageRunOverlayFile(
       dbAdapter,
-      { runId: run.id, attempt: 1 },
+      { runId: run.id, attempt: 1, grantedRealm: '' },
       `out/${run.id}.txt`,
       new TextEncoder().encode('staged'),
       10,

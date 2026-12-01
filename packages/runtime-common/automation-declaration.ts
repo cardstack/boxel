@@ -74,11 +74,22 @@ export interface AutomationOperationDeclaration {
   operation: string;
 }
 
-// Another realm the automation's runs may read, as the card names it (a URL
-// or a prefix such as `@cardstack/catalog/`), ending in a slash. The payer
-// must be a direct writer of it (ADR 026 §1.6).
+// What a run may do in another realm its card names: read it, or read it and
+// stage writes there that commit with the run (ADR 026 §1.6). A card entry
+// without an access reads.
+export type AutomationRealmAccess = 'read' | 'write';
+export const AUTOMATION_REALM_ACCESS: readonly AutomationRealmAccess[] = [
+  'read',
+  'write',
+];
+
+// Another realm the automation's runs may reach, as the card names it (a URL
+// or a prefix such as `@cardstack/catalog/`), ending in a slash, and what the
+// runs may do there. The payer must be a direct writer of it whatever the
+// access (ADR 026 §1.6).
 export interface AutomationRealmDeclaration {
   realm: RealmIdentifier;
+  access: AutomationRealmAccess;
 }
 
 // The realms every run reads, whatever its card declares: the base and
@@ -178,6 +189,7 @@ export type AutomationProblemCode =
   | 'invalid-param'
   | 'invalid-batch-deadline'
   | 'invalid-realm'
+  | 'invalid-realm-access'
   | 'own-realm'
   | 'always-readable-realm'
   | 'duplicate-realm'
@@ -650,7 +662,17 @@ function readRealms(
       continue;
     }
     seen.add(key);
-    realms.push({ realm });
+    let rawAccess = asRecord(item).access;
+    let access = text(rawAccess) ?? 'read';
+    if (!AUTOMATION_REALM_ACCESS.includes(access as AutomationRealmAccess)) {
+      report(
+        'invalid-realm-access',
+        `realms.${index}.access`,
+        `"${access}" is not an access to ${realm}; give read or write`,
+      );
+      continue;
+    }
+    realms.push({ realm, access: access as AutomationRealmAccess });
   }
   return realms;
 }

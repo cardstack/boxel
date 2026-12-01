@@ -464,13 +464,13 @@ export async function startAutomationRunAttempt(
       ]);
       if (base !== null && base !== attempt) {
         await txQuery([
-          'INSERT INTO run_overlay_files (run_id, attempt, path, content, size) SELECT run_id,',
+          'INSERT INTO run_overlay_files (run_id, attempt, granted_realm, path, content, size) SELECT run_id,',
           param(attempt),
-          ', path, content, size FROM run_overlay_files WHERE run_id =',
+          ', granted_realm, path, content, size FROM run_overlay_files WHERE run_id =',
           param(id),
           'AND attempt =',
           param(base),
-          'ON CONFLICT (run_id, attempt, path) DO NOTHING',
+          'ON CONFLICT (run_id, attempt, granted_realm, path) DO NOTHING',
         ]);
       }
       if (owner?.attempt != null && Number(owner.attempt) !== attempt) {
@@ -1661,7 +1661,7 @@ async function keepPreviewBatch(
     ')',
   ]);
   await txQuery([
-    'INSERT INTO automation_preview_files (run_id, path, content, size) SELECT run_id, path, content, size FROM run_overlay_files WHERE run_id =',
+    'INSERT INTO automation_preview_files (run_id, granted_realm, path, content, size) SELECT run_id, granted_realm, path, content, size FROM run_overlay_files WHERE run_id =',
     param(runId),
     'AND attempt =',
     param(Number(row.attempt)),

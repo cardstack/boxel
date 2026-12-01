@@ -538,6 +538,122 @@ module('Integration | tools | run-automation-script', function (hooks) {
     );
   });
 
+  test('a script writes a realm the card gives write, by URL, each write carrying the run token to that realm', async function (assert) {
+    let seen: { method: string; url: string; auth: string | null }[] = [];
+    let staged = new Map<string, string>();
+    let kiwi = JSON.stringify(
+      {
+        data: {
+          type: 'card',
+          attributes: { name: 'Kiwi' },
+          meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+        },
+      },
+      null,
+      2,
+    );
+    let network = getService('network');
+    let handler = async (request: Request) => {
+      if (!request.url.startsWith(otherRealmURL)) {
+        return null;
+      }
+      seen.push({
+        method: request.method,
+        url: request.url,
+        auth: request.headers.get('Authorization'),
+      });
+      if (request.method === 'GET') {
+        let content = staged.get(request.url);
+        if (content === undefined && request.url.endsWith('Pet/kiwi.json')) {
+          content = kiwi;
+        }
+        return content === undefined
+          ? new Response('not found', { status: 404 })
+          : new Response(content, {
+              status: 200,
+              headers: { 'content-type': 'text/plain' },
+            });
+      }
+      if (request.url === `${otherRealmURL}_atomic`) {
+        return new Response(JSON.stringify({ 'atomic:results': [{}] }), {
+          status: 201,
+          headers: { 'content-type': 'application/vnd.api+json' },
+        });
+      }
+      staged.set(request.url, await request.text());
+      return new Response(null, { status: 204 });
+    };
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+      let { done } = run(
+        `
+          const other = ${JSON.stringify(otherRealmURL)};
+          const written = await realm.fs.writeText(other + 'notes/new.md', '# New\n');
+          const updated = await realm.cards.update(other + 'Pet/kiwi', { name: 'Kiwi II' });
+          return {
+            written: written.path,
+            updated: updated.path,
+            readBack: await realm.fs.readText(other + 'notes/new.md'),
+          };
+        `,
+        {
+          io: tool.automationRealmIO(testRealmURL, {
+            runToken: 'the-run-token',
+            otherRealms: [otherRealmURL],
+            writeRealms: [otherRealmURL],
+          }),
+        },
+      );
+      let result = JSON.parse((await done).scriptResult);
+      assert.deepEqual(result, {
+        written: `${otherRealmURL}notes/new.md`,
+        updated: `${otherRealmURL}Pet/kiwi.json`,
+        readBack: '# New\n',
+      });
+    } finally {
+      network.virtualNetwork.unmount(handler);
+    }
+    let writes = seen.filter(({ method }) => method === 'POST');
+    assert.deepEqual(
+      writes.map(({ url }) => url),
+      [`${otherRealmURL}notes/new.md`, `${otherRealmURL}_atomic`],
+      'the file is written where it is, and the card update goes to that realm’s own atomic write',
+    );
+    assert.true(
+      seen.every(({ auth }) => auth === 'the-run-token'),
+      'every call to the realm carries the run token',
+    );
+  });
+
+  test('a script that writes one other realm is refused a write to another it only reads', async function (assert) {
+    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+    let elsewhere = 'http://test-realm/elsewhere/';
+    let { done } = run(
+      `
+        try {
+          await realm.fs.writeText(${JSON.stringify(`${otherRealmURL}notes/new.md`)}, 'nope');
+          return 'written';
+        } catch (error) {
+          return error.message;
+        }
+      `,
+      {
+        io: tool.automationRealmIO(testRealmURL, {
+          otherRealms: [otherRealmURL, elsewhere],
+          writeRealms: [elsewhere],
+        }),
+      },
+    );
+    let message = JSON.parse((await done).scriptResult);
+    assert.true(
+      message.includes(
+        `writes only its own realm, ${testRealmURL}, and ${elsewhere}`,
+      ),
+      `the refusal names the realms the run writes: ${message}`,
+    );
+  });
+
   test('a run that reads no other realm still searches only its own', async function (assert) {
     let { done } = run(`
       try {

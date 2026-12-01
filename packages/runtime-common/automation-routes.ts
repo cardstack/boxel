@@ -28,8 +28,10 @@ export const AUTOMATION_RUN_LOG_PATH = '/_automation-run-log';
 //   count of its log's lines, its `callApi` and `resolve` calls, the files
 //   it staged or saved, and its cost by kind. The log's lines themselves are
 //   read from `/_automation-run-log`.
-// - `/_automation-preview-file?realm=&run=&path=`: the bytes of one file a
-//   complete Preview staged, by its realm-local path.
+// - `/_automation-preview-file?realm=&run=&path=&stagedRealm=`: the bytes of
+//   one file a complete Preview staged, by its path local to the realm it was
+//   staged in: the automation's own, or `stagedRealm`, another realm the
+//   Preview wrote.
 // - `/_automation-storage?realm=&automation=`: every file the automation's
 //   runs created that still exists, its size on disk and in the index, what
 //   a day of that storage costs, and the storage charges written so far.
@@ -55,6 +57,7 @@ export const AUTOMATION_ROUTE_REALM_PARAM = 'realm';
 export const AUTOMATION_ROUTE_AUTOMATION_PARAM = 'automation';
 export const AUTOMATION_ROUTE_RUN_PARAM = 'run';
 export const AUTOMATION_ROUTE_PATH_PARAM = 'path';
+export const AUTOMATION_ROUTE_STAGED_REALM_PARAM = 'stagedRealm';
 
 export const AUTOMATION_RESOURCE_TYPE = 'automation';
 export const AUTOMATION_RUN_RESOURCE_TYPE = 'automation-run';

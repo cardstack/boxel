@@ -1,0 +1,379 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import type { Readable } from 'stream';
+import type { PgAdapter } from '@cardstack/postgres';
+import { getAutomationRun } from '@cardstack/runtime-common';
+import type { Realm } from '@cardstack/runtime-common';
+import {
+  readAutomationRunReport,
+  readAutomationPreviewFile,
+} from '@cardstack/runtime-common/automation-manual-runs';
+import { finishAutomationRun } from '@cardstack/runtime-common';
+import { RUN_COMMIT_PATH } from '@cardstack/runtime-common/run-overlay';
+import {
+  createAutomationRunToken,
+  createJWT,
+  createVirtualNetwork,
+  setupPermissionedRealmsCached,
+} from './helpers/index.ts';
+import { nodeStreamToBuffer } from '../stream.ts';
+
+// ============================================================================
+// Writes in another realm an automation's card gives `write` (ADR 026 §1.6).
+// The realm stages a run's writes there in the run's overlay, under that
+// realm, with the same refusals as the automation's own realm, and the run
+// reads what it staged. The `writes` cap counts every realm's files
+// together. Each realm commits its own files as one batch, the automation's
+// own realm last: it refuses to commit while another realm's staged files
+// haven't landed, and a realm commits only once every realm that claimed
+// before it has landed.
+// ============================================================================
+
+const ownURL = new URL('http://127.0.0.1:4444/named-writes-own/');
+const rosterURL = new URL('http://127.0.0.1:4444/named-writes-roster/');
+const calendarURL = new URL('http://127.0.0.1:4444/named-writes-calendar/');
+const OWNER = '@owner:localhost';
+const SOURCE = 'application/vnd.card+source';
+const JSONAPI = 'application/vnd.api+json';
+
+module(basename(import.meta.filename), function (hooks) {
+  let own: Realm;
+  let roster: Realm;
+  let calendar: Realm;
+  let dbAdapter: PgAdapter;
+
+  setupPermissionedRealmsCached(hooks, {
+    realms: [
+      {
+        realmURL: ownURL.href,
+        permissions: {
+          [OWNER]: ['read', 'write'],
+          '@node-test_realm:localhost': ['read', 'realm-owner'],
+        },
+        fileSystem: { 'notes.txt': 'own notes' },
+      },
+      {
+        realmURL: rosterURL.href,
+        permissions: {
+          [OWNER]: ['read', 'write'],
+          '@node-test_realm:localhost': ['read', 'realm-owner'],
+        },
+        fileSystem: { 'people.txt': 'Ada\n' },
+      },
+      {
+        realmURL: calendarURL.href,
+        permissions: {
+          [OWNER]: ['read', 'write'],
+          '@node-test_realm:localhost': ['read', 'realm-owner'],
+        },
+        fileSystem: { 'closures.txt': '2026-12-25\n' },
+      },
+    ],
+    onRealmSetup(args) {
+      [own, roster, calendar] = args.realms.map(({ realm }) => realm);
+      dbAdapter = args.dbAdapter;
+    },
+  });
+
+  // A run of an automation in the own realm whose card names the roster
+  // realm with `write` and the calendar realm with `read`.
+  async function startRun(writesCap = 100) {
+    return await createAutomationRunToken(dbAdapter, own, OWNER, {
+      grantedRealms: [rosterURL.href, calendarURL.href],
+      writeRealms: [rosterURL.href],
+      writesCap,
+    });
+  }
+
+  async function body(response: Response & { nodeStream?: Readable }) {
+    return response.nodeStream
+      ? (await nodeStreamToBuffer(response.nodeStream)).toString()
+      : await response.text();
+  }
+
+  async function read(realm: Realm, token: string, path: string) {
+    let response = (await realm.handle(
+      new Request(`${realm.url}${path}`, {
+        headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+      }),
+    ))!;
+    return {
+      status: response.status,
+      text: response.status === 200 ? await body(response) : undefined,
+    };
+  }
+
+  async function stage(
+    realm: Realm,
+    token: string,
+    path: string,
+    content: string,
+  ) {
+    let response = (await realm.handle(
+      new Request(`${realm.url}${path}`, {
+        method: 'POST',
+        headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+        body: content,
+      }),
+    ))!;
+    let text = await response.text();
+    let code: string | undefined;
+    try {
+      code = text ? JSON.parse(text).errors?.[0]?.code : undefined;
+    } catch {
+      code = undefined;
+    }
+    return { status: response.status, code };
+  }
+
+  async function commit(realm: Realm, token: string) {
+    let response = (await realm.handle(
+      new Request(`${realm.url}${RUN_COMMIT_PATH.slice(1)}`, {
+        method: 'POST',
+        headers: { Accept: JSONAPI, Authorization: `Bearer ${token}` },
+      }),
+    ))!;
+    let text = await response.text();
+    return { status: response.status, json: text ? JSON.parse(text) : {} };
+  }
+
+  async function overlayRows(runId: string) {
+    return (await dbAdapter.execute(
+      `SELECT granted_realm, path FROM run_overlay_files
+         WHERE run_id = $1 ORDER BY granted_realm, path`,
+      { bind: [runId] },
+    )) as { granted_realm: string; path: string }[];
+  }
+
+  function session(realm: Realm) {
+    return createJWT(realm, OWNER, ['read', 'write']);
+  }
+
+  test('a run stages a write in a realm the card gives write, reads it back, and nobody else sees it', async function (assert) {
+    let { token, run } = await startRun();
+    let staged = await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    assert.strictEqual(staged.status, 204);
+    assert.deepEqual(await read(roster, token, 'people.txt'), {
+      status: 200,
+      text: 'Ada\nGrace\n',
+    });
+    assert.deepEqual(
+      await read(roster, session(roster), 'people.txt'),
+      { status: 200, text: 'Ada\n' },
+      'the realm still holds its own file',
+    );
+    assert.deepEqual(await overlayRows(run.id), [
+      { granted_realm: roster.url, path: 'people.txt' },
+    ]);
+  });
+
+  test('a realm the card gives only read refuses the run’s write', async function (assert) {
+    let { token } = await startRun();
+    let refused = await stage(calendar, token, 'closures.txt', 'none\n');
+    assert.strictEqual(refused.status, 403);
+  });
+
+  test('a realm the card gives write refuses what the run’s own realm refuses', async function (assert) {
+    let { token } = await startRun();
+    for (let path of ['realm.json', 'thing.gts']) {
+      let refused = await stage(roster, token, path, '{}');
+      assert.strictEqual(refused.status, 403, `${path} is refused`);
+    }
+    let removal = (await roster.handle(
+      new Request(`${roster.url}people.txt`, {
+        method: 'DELETE',
+        headers: { Accept: SOURCE, Authorization: `Bearer ${token}` },
+      }),
+    ))!;
+    assert.true(
+      removal.status >= 400,
+      `a delete is refused (${removal.status})`,
+    );
+    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
+      status: 200,
+      text: 'Ada\n',
+    });
+  });
+
+  test('the writes cap counts the files staged in every realm together', async function (assert) {
+    let { token } = await startRun(2);
+    assert.strictEqual((await stage(own, token, 'one.txt', '1')).status, 204);
+    assert.strictEqual(
+      (await stage(roster, token, 'two.txt', '2')).status,
+      204,
+    );
+    let over = await stage(roster, token, 'three.txt', '3');
+    assert.strictEqual(over.status, 403, 'a third file passes the cap');
+    assert.strictEqual(
+      (await stage(roster, token, 'two.txt', '2 again')).status,
+      204,
+      'rewriting a staged file isn’t another file',
+    );
+  });
+
+  test('the same path stages apart in each realm', async function (assert) {
+    let { token, run } = await startRun();
+    assert.strictEqual(
+      (await stage(own, token, 'shared.txt', 'own')).status,
+      204,
+    );
+    assert.strictEqual(
+      (await stage(roster, token, 'shared.txt', 'roster')).status,
+      204,
+    );
+    assert.deepEqual(await read(own, token, 'shared.txt'), {
+      status: 200,
+      text: 'own',
+    });
+    assert.deepEqual(await read(roster, token, 'shared.txt'), {
+      status: 200,
+      text: 'roster',
+    });
+    assert.strictEqual((await overlayRows(run.id)).length, 2);
+  });
+
+  test('each realm commits its own files, the run’s own realm last', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(own, token, 'synced.txt', 'synced at noon');
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+
+    let early = await commit(own, token);
+    assert.strictEqual(early.status, 409, 'the own realm waits for the roster');
+    assert.strictEqual(early.json.errors[0].code, 'earlier-commit-unfinished');
+
+    let rosterCommit = await commit(roster, token);
+    assert.strictEqual(
+      rosterCommit.status,
+      200,
+      JSON.stringify(rosterCommit.json),
+    );
+    assert.deepEqual(rosterCommit.json.data.attributes.files, ['people.txt']);
+    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
+      status: 200,
+      text: 'Ada\nGrace\n',
+    });
+    let afterRoster = await getAutomationRun(dbAdapter, run.id);
+    assert.ok(afterRoster?.commitStartedAt, 'the run’s commit is claimed');
+    assert.notOk(afterRoster?.committedAt, 'the run hasn’t committed yet');
+    assert.strictEqual(
+      (await stage(own, token, 'late.txt', 'late')).status,
+      401,
+      'nothing stages once the commit is claimed',
+    );
+
+    let again = await commit(roster, token);
+    assert.strictEqual(again.status, 200, 'a repeat answers the same success');
+
+    let ownCommit = await commit(own, token);
+    assert.strictEqual(ownCommit.status, 200, JSON.stringify(ownCommit.json));
+    assert.deepEqual(ownCommit.json.data.attributes.files, ['synced.txt']);
+    let done = await getAutomationRun(dbAdapter, run.id);
+    assert.ok(done?.committedAt, 'the run committed');
+    assert.strictEqual(done?.writes, 2, 'the run counts both realms’ files');
+    assert.deepEqual(await overlayRows(run.id), [], 'the overlay is gone');
+  });
+
+  test('the run report lists the files each other realm saved, even when the own realm’s commit failed', async function (assert) {
+    let { token, run } = await startRun();
+    await stage(roster, token, 'people.txt', 'Ada\nGrace\n');
+    await stage(own, token, 'synced.txt', 'synced');
+    assert.strictEqual((await commit(roster, token)).status, 200);
+    assert.ok(
+      await finishAutomationRun(dbAdapter, run.id, 1, {
+        state: 'error',
+        reason: 'commit-failed',
+        message: 'the own realm’s commit failed',
+      }),
+    );
+    let reported = await readAutomationRunReport(
+      dbAdapter,
+      { runId: run.id, user: OWNER },
+      {
+        matrixServerName: 'localhost',
+        virtualNetwork: createVirtualNetwork(),
+      },
+    );
+    if (!reported.ok) {
+      throw new Error(`expected a report, got ${reported.reason}`);
+    }
+    assert.deepEqual(reported.report.committedRealms, [
+      { realm: roster.url, paths: ['people.txt'] },
+    ]);
+    assert.strictEqual(
+      reported.report.committedPaths,
+      undefined,
+      'the own realm saved nothing',
+    );
+  });
+
+  test('a Preview keeps each realm’s staged files apart', async function (assert) {
+    let { token, run } = await startRun();
+    await dbAdapter.execute(
+      `UPDATE automation_runs SET dry_run = true WHERE id = $1`,
+      { bind: [run.id] },
+    );
+    await stage(own, token, 'shared.txt', 'own');
+    await stage(roster, token, 'shared.txt', 'roster');
+    assert.ok(
+      await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' }),
+    );
+    let options = {
+      matrixServerName: 'localhost',
+      virtualNetwork: createVirtualNetwork(),
+    };
+    let reported = await readAutomationRunReport(
+      dbAdapter,
+      { runId: run.id, user: OWNER },
+      options,
+    );
+    if (!reported.ok) {
+      throw new Error(`expected a report, got ${reported.reason}`);
+    }
+    assert.deepEqual(
+      reported.report.stagedFiles?.map(({ path, realm }) => [path, realm]),
+      [
+        ['shared.txt', undefined],
+        ['shared.txt', roster.url],
+      ],
+      'the own realm’s files come first',
+    );
+    let decode = (r: Awaited<ReturnType<typeof readAutomationPreviewFile>>) =>
+      r.ok ? new TextDecoder().decode(r.content) : r.reason;
+    assert.strictEqual(
+      decode(
+        await readAutomationPreviewFile(
+          dbAdapter,
+          { runId: run.id, path: 'shared.txt', user: OWNER },
+          options,
+        ),
+      ),
+      'own',
+    );
+    assert.strictEqual(
+      decode(
+        await readAutomationPreviewFile(
+          dbAdapter,
+          {
+            runId: run.id,
+            path: 'shared.txt',
+            user: OWNER,
+            stagedRealm: roster.url,
+          },
+          options,
+        ),
+      ),
+      'roster',
+    );
+    assert.deepEqual(await read(roster, session(roster), 'people.txt'), {
+      status: 200,
+      text: 'Ada\n',
+    });
+  });
+
+  test('a realm the token doesn’t let the run write commits nothing', async function (assert) {
+    let { token } = await startRun();
+    let refused = await commit(calendar, token);
+    assert.strictEqual(refused.status, 403);
+  });
+});

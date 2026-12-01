@@ -269,8 +269,11 @@ const BOOTSTRAP = `
             runNow: (path) => call('automations.runNow', [path]),
             switchOn: (path) => call('automations.switchOn', [path]),
             readRun: (run) => call('automations.readRun', [run]),
-            readPreviewFile: (run, path) =>
-              call('automations.readPreviewFile', [run, path]),
+            readPreviewFile: (run, path, realm) =>
+              call(
+                'automations.readPreviewFile',
+                realm === undefined ? [run, path] : [run, path, realm],
+              ),
           },
           ui: {
             switchSubmode: (submode) => call('ui.switchSubmode', [submode]),

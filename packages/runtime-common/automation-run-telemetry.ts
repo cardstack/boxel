@@ -132,6 +132,9 @@ export interface AutomationRunScriptEvent extends AutomationRunIds {
 
 export interface AutomationRunCommitEvent extends AutomationRunIds {
   kind: 'commit';
+  // Another realm the run writes (ADR 026 §1.6), whose batch this commit
+  // sent; absent for the automation's own realm.
+  realm?: string;
   outcome: 'committed' | 'refused' | 'failed';
   code?: string;
   status?: number;

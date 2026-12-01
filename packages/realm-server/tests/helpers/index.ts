@@ -4146,6 +4146,8 @@ export async function createAutomationRunToken(
   {
     attempt = 1,
     readRealms = [],
+    grantedRealms = [],
+    writeRealms = [],
     writesCap = 100,
     timeLimitSeconds = 600,
     automation,
@@ -4154,6 +4156,10 @@ export async function createAutomationRunToken(
   }: {
     attempt?: number;
     readRealms?: string[];
+    // Other realms the automation's card names, and those of them it gives
+    // `write` (ADR 026 §1.6).
+    grantedRealms?: string[];
+    writeRealms?: string[];
     writesCap?: number;
     timeLimitSeconds?: number;
     automation?: string;
@@ -4183,6 +4189,8 @@ export async function createAutomationRunToken(
     run: start.run,
     realmURL: realm.url,
     readRealms,
+    grantedRealms,
+    writeRealms,
     writesCap,
     realmServerURL: realm.realmServerURL,
     timeLimitSeconds,

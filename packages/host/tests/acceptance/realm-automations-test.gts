@@ -465,6 +465,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
             realm: roster,
             title: 'Attendance cross-check',
             viewerCanRead: true,
+            access: 'write',
             state: 'active',
             pauseReason: null,
             pausedRealms: [],
@@ -481,6 +482,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
             realm: roster,
             title: null,
             viewerCanRead: false,
+            access: 'read',
             state: 'paused',
             pauseReason: 'realm-access-lost',
             pausedRealms: [calendar],
@@ -497,6 +499,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
             realm: roster,
             title: 'Term report',
             viewerCanRead: true,
+            access: 'read',
             state: 'paused',
             pauseReason: 'realm-archived',
             pausedRealms: [],
@@ -517,13 +520,18 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert
         .dom('[data-test-realm-automation-readers-hint]')
         .containsText(
-          'To stop an automation from reading this workspace, remove the payer as a realm administrator of this workspace.',
+          'To stop an automation from reaching this workspace, remove the payer as a realm administrator of this workspace.',
         );
       let check = `[data-test-realm-automation-reader="${roster}Automation/attendance-cross-check"]`;
       assert.dom(check).containsText('Attendance cross-check');
       assert
         .dom(`${check} [data-test-realm-automation-reader-realm]`)
         .hasText(`Lives in ${roster}`);
+      assert
+        .dom(
+          `${check} [data-test-realm-automation-reader-access="Reads and writes"]`,
+        )
+        .containsText('Reads and writes');
       assert
         .dom(`${check} [data-test-realm-automation-reader-payer]`)
         .containsText('@ana:localhost pays for the runs');
@@ -552,6 +560,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .doesNotExist('a card the viewer can’t read has nothing to open');
 
       let report = `[data-test-realm-automation-reader="${roster}Automation/term-report"]`;
+      assert
+        .dom(`${report} [data-test-realm-automation-reader-access="Reads"]`)
+        .exists();
       assert
         .dom(`${report} [data-test-realm-automation-reader-paused]`)
         .containsText(

@@ -50,8 +50,9 @@ description: >-
   how to inspect a run's staged files; and the commit (`/_run-commit`), its
   checks and its failure modes.
   Also covers the other realms an automation's card names for its runs to
-  read (`automation-read-realms.ts`): the `realms` field, the payer's direct
-  write in each, the `readRealms` snapshot and the `realms-changed`,
+  read or write (`automation-read-realms.ts`): the `realms` field and its
+  `access`, the payer's direct write in each, the `readRealms` and
+  `writeRealms` snapshot, the per-realm overlay and commits, and the `realms-changed`,
   `realm-access-lost`, `read-realm-archived` and `read-realm-deleted` pauses, the token's `run.grantedRealms`, how a run's tab
   reads those realms as data, and the `_automations-reading` route that lists,
   in a realm, the automations elsewhere that read it. Also covers how an automation run
@@ -222,7 +223,7 @@ The server reads the card from the index as data and never runs its module, so e
 | `params`               | `containsMany(AutomationParam)`     | `name` / `value` strings handed to the script at the start of each run, which reads them as `realm.current.automation.params`                                                                                                                                                                                                                   |
 | `batchedAI`            | `BooleanField`                      | off unless `true`                                                                                                                                                                                                                                                                                                                               |
 | `batchDeadlineMinutes` | `NumberField`                       | with `batchedAI` on, minutes a batch may take before its requests go again at the normal price; 1–1440, 60 when unset                                                                                                                                                                                                                           |
-| `realms`               | `containsMany(AutomationRealm)`     | `realm` (a URL or prefix): another realm the runs read. See _Other realms a run reads_, below                                                                                                                                                                                                                                                   |
+| `realms`               | `containsMany(AutomationRealm)`     | `realm` (a URL or prefix): another realm the runs reach; `access`: `read` (also when absent) or `write`. See _Other realms a run reads_, below                                                                                                                                                                                                  |
 
 A trigger's fields by kind: `cron` reads `expression`, `timeZone`, optional `count`, and optional `untilDate` with optional `untilTime` (absent: 23:59, the end of that day) in `timeZone`; `once` reads `date`, `time` and `timeZone`; `webhook` reads `webhookPath`, one of the incoming webhooks the realm can use (_Which webhooks a realm can use_, below). Dates are `DateField` (`yyyy-MM-dd`); times are `StringField`s holding a wall-clock `HH:MM`.
 
@@ -365,7 +366,7 @@ Every switched-on automation has one row in `automations`, keyed by the card's c
 | `webhook-owner-lost-access` | `takeWebhookDelivery`: a delivery came to a webhook a trigger names, and the webhook's owner is no longer a direct writer of the realm. The delivery starts no run                                                                                                                       |
 | `batched-ai-enabled`        | `checkAutomationCaps`: the card turned on `batchedAI` and the snapshot had it off                                                                                                                                                                                                        |
 | `payer-lost-access`         | `checkAutomationPayer`: the payer is no longer a direct writer of the realm; or a run's admission (`pauseForPayerLostAccess`): the payer's sessions were revoked, or their account can't sign in                                                                                         |
-| `realms-changed`            | The index hook, and `checkAutomationCaps` when handed the card's realms (`readRealmsWidenedFrom`): the card names a realm for its runs to read that the snapshot's `readRealms` lacks                                                                                                    |
+| `realms-changed`            | The index hook, and `checkAutomationCaps` when handed the card's realms (`readRealmsWidenedFrom`): the card names a realm that the snapshot's `readRealms` lacks, or gives `write` to one the snapshot's `writeRealms` lacks                                                             |
 | `realm-access-lost`         | A run's admission (`pauseForUnreadableRealm`): the payer is no longer a direct writer of a realm the card names for its runs to read. `pauseProblems` names the realm                                                                                                                    |
 | `read-realm-archived`       | Archiving a realm the runs read (`pauseReadersOfRealm` in `handle-archive-realm.ts`), or a trigger run's admission that finds it archived. `pauseProblems` names the realm                                                                                                               |
 | `read-realm-deleted`        | Deleting a realm the runs read (`forgetDeletedReadRealm` in the delete's transaction, then `pauseReadersOfRealm`), or a trigger run's admission that finds no registry row for it. `pauseProblems` names the realm                                                                       |
@@ -382,20 +383,22 @@ Every switched-on automation has one row in `automations`, keyed by the card's c
 
 ### Other realms a run reads
 
-An automation's card may name other realms in `realms`, and its runs read them (ADR 026 §1.6). A run never writes them. The rules live in `packages/runtime-common/automation-read-realms.ts`:
+An automation's card may name other realms in `realms`, each with an `access` of `read` or `write`, and its runs read them, and write those it gives `write` (ADR 026 §1.6). The rules live in `packages/runtime-common/automation-read-realms.ts`:
 
-- **The declaration.** `readAutomationDeclaration` reads each entry's `realm` into `declaration.realms`, ending in a slash and, with a `virtualNetwork`, as the realm's canonical identifier (ADR 002 §1.3), so a realm's URL and its prefix are one realm. It refuses a value that is no URL or prefix (`invalid-realm`), the automation's own realm (`own-realm`), the base or catalog realm, which every run reads (`always-readable-realm`), and a realm named twice (`duplicate-realm`), each at `realms.N.realm`.
+- **The declaration.** `readAutomationDeclaration` reads each entry's `realm` into `declaration.realms`, ending in a slash and, with a `virtualNetwork`, as the realm's canonical identifier (ADR 002 §1.3), so a realm's URL and its prefix are one realm, and its `access` (`read` when absent). It refuses a value that is no URL or prefix (`invalid-realm`), the automation's own realm (`own-realm`), the base or catalog realm, which every run reads (`always-readable-realm`), and a realm named twice (`duplicate-realm`), each at `realms.N.realm`, and an access other than `read` or `write` (`invalid-realm-access`, at `realms.N.access`).
 - **The payer administers each named realm.** `switchOnAutomation` and `resumeAutomation` ask `unadministeredRealmProblems` for the caller, with each permission row locked before the automation's row, and refuse with `unadministered-realm` and a problem per realm: `unknown-realm` for one this realm server doesn't serve (no `realm_registry` row names it; permission rows alone don't count), `archived-realm` for an archived one, `realm-not-administered` for one the caller doesn't directly write. Each named realm's readers lock (`lockRealmReaders`) is held shared first, so an archive that pauses the realm's readers waits for the switch-on to commit; the routes answer 422 with the messages, as for `unusable-webhook`. A reader of the realm can't be the payer.
-- **The snapshot.** `caps_snapshot->'readRealms'` holds the realms the payer agreed to (`declaredReadRealms`: each once, sorted). A card edit that names a realm the snapshot lacks pauses the automation with `realms-changed` (`readRealmsWidenedFrom`, through `agreementExceededBy`); dropping one asks for nothing, and the index hook drops that realm from the snapshot too, so naming it again pauses again and the realm stops listing the automation. A snapshot without `readRealms` agreed to none. A resume through the switch-on screen agrees again.
+- **The snapshot.** `caps_snapshot->'readRealms'` holds every realm the payer agreed to, whatever its access (`declaredReadRealms`: each once, sorted), and `caps_snapshot->'writeRealms'` those of them the payer agreed the runs may write (`declaredWriteRealms`). A card edit that names a realm the snapshot lacks, or gives `write` to one `writeRealms` lacks, pauses the automation with `realms-changed` (`readRealmsWidenedFrom`, through `agreementExceededBy`); dropping a realm or lowering it to `read` asks for nothing, and the index hook drops it from the snapshot too, so asking again pauses again and the realm stops listing the automation (or lists it as reading only). A snapshot without `readRealms` or `writeRealms` agreed to none. A resume through the switch-on screen agrees again.
 - **Admission.** `admitRunIdentity` asks `unreadableRealms` for the run's identity after the direct-write check. A realm with no registry row refuses the run with `read-realm-deleted`, an archived one with `read-realm-archived`, and one the identity doesn't directly write with `realm-not-administered`. For a trigger's run, the first two pause the automation with the same reason, and the third pauses it with `realm-access-lost` when the run acts as the payer. A Run now never pauses it. The pause records the realms in `pause_problems`, and a notice names them to the realm's direct writers.
 - **Archive and delete.** Archiving a realm pauses, beside its own automations, every automation whose snapshot names it (`pauseReadersOfRealm`, exclusive on the realm's readers lock), before and after the archive, as `pauseRealmAutomations` does. Deleting a realm takes it out of every snapshot inside the delete's transaction (`forgetDeletedReadRealm`, called from `removeRealmDatabaseArtifacts`), so a realm later made at the URL is one no payer agreed to, and the handler pauses those automations once the delete commits. A pause that fails there is logged, and the next trigger run's admission pauses the automation.
-- **The token.** The worker mints the run token with the card's realms in `run.grantedRealms`, held, for a run that acts as the payer, to the realms the snapshot names, so an edit the index hook hasn't paused the automation for yet reaches nothing the payer didn't agree to. A Preview or Run now carries the card's realms, which admission checked the clicker administers. They sit beside `run.readRealms` (base and catalog). `Realm.handleAutomation` on a named realm admits a read only while the run's identity directly writes that realm (`runActsAsDirectWriter`, asked with the other per-call reads), and refuses the call with 403 otherwise; the run goes on in its own realm, and the next admission pauses the automation. A write to a named realm is refused as for any realm the run may only read.
-- **The tab.** The tab holds one session, the run token for the automation's realm. `automationRealmIO` sends a read of another realm with the run token in its own `Authorization` header (`otherRealmReads` in `run-realm-code.ts`), taking the realms from the token's own claims (`run-automation.ts`). `fs.readText`, `fs.exists` and `fs.list` take a URL in a named realm; `cards.get` reads the card as the realm serves its card+json document, computed fields included, so none of that realm's modules load into the tab (ADR 026 §1.2); `cards.search({ realm })` searches one named realm, and `entries.search({}, { realms })` merges the realms it names. A path in another realm comes back as its full URL. The base and catalog realms are read the same way, with the same header, since the token's `run.readRealms` admits them. Each file the run reads in another realm counts toward the surface's file limit once.
-- **The admission log line** names the realms the run reads in `data.readRealms`.
+- **The token.** The worker mints the run token with the card's realms in `run.grantedRealms`, in the card's order, held, for a run that acts as the payer, to the realms the snapshot names, so an edit the index hook hasn't paused the automation for yet reaches nothing the payer didn't agree to; `run.writeRealms` holds those of them both the card and the snapshot give `write`. A Preview or Run now carries the card's realms and accesses, which admission checked the clicker administers. They sit beside `run.readRealms` (base and catalog). `Realm.handleAutomation` on a named realm admits a call only while the run's identity directly writes that realm (`runActsAsDirectWriter`, asked with the other per-call reads), and refuses the call with 403 otherwise; the run goes on in its own realm, and the next admission pauses the automation. In a realm in `run.writeRealms` the call's `automationRun` has `readOnly` false and `ownRealm` false, and its writes stage in the run's overlay under that realm (_Writes in another realm_, below); in any other named realm a write is refused as for any realm the run may only read. The run's log, admission and run-state routes answer only in the run's own realm (`ownRealm`).
+- **The tab.** The tab holds one session, the run token for the automation's realm. `automationRealmIO` sends a read of another realm with the run token in its own `Authorization` header (`otherRealmReads` in `run-realm-code.ts`), taking the realms from the token's own claims (`run-automation.ts`). It sends a write to a realm in `run.writeRealms` the same way (`otherRealmWrites`): a card+source `POST`, an octet-stream `POST`, or, for `cards.update`, one `_atomic` per realm, each after the same conflict check the run's own realm gets, reading through the overlay. `fs.readText`, `fs.exists` and `fs.list` take a URL in a named realm; `cards.get` reads the card as the realm serves its card+json document, computed fields included, so none of that realm's modules load into the tab (ADR 026 §1.2); `cards.search({ realm })` searches one named realm, and `entries.search({}, { realms })` merges the realms it names. A path in another realm comes back as its full URL. The base and catalog realms are read the same way, with the same header, since the token's `run.readRealms` admits them. Each file the run reads in another realm counts toward the surface's file limit once.
+- **The admission log line** names the realms the run reads in `data.readRealms`, and those it writes in `data.writeRealms`.
+
+**Writes in another realm.** On the automation surface `realm.fs.writeText`, `writeBytes`, `replace`, `copy` and `realm.cards.update` take a URL in a realm in `run.writeRealms`, and answer its full URL as `path`; `fs.delete` and every other write there are refused, and a URL in a realm the card gives only `read` is refused with a message naming the realms the run writes. The realm stages each write in the run's overlay under itself (`granted_realm` is the URL it is served at; '' is the automation's own realm), with the same refusals as the automation's own realm (`#runFileRefusal`: reserved paths, `realm.json`, the policy card, RealmPolicy and automation cards, modules) and no deletes, and the run's reads of that realm read what it staged. The `writes` cap and `RUN_OVERLAY_MAX_BYTES` count every realm's rows together; a path clashes only with paths staged for the same realm. After the script, the worker's `commit` sends `/_run-commit` to each realm in `run.writeRealms` that the run staged files for (`stagedRunOverlayRealms`), in the card's order, then to the automation's own realm, and stops at the first realm whose commit doesn't land; it then logs which realms committed and which weren't (`data.committedRealms`, `data.notCommittedRealms`) and finishes the run as an error. Each realm's commit is _Committing the overlay_ below, for that realm's rows.
 
 **Who sees it.** `GET <realm>/_automations-reading` (`answerAutomationReaderList` in `automation-reader-list.ts`) lists, to the realm's direct writers, every switched-on automation in another realm whose snapshot names the realm: its card URL, the card's title as switch-on or the last resume recorded it (the row's `title`), its realm, whether the viewer can read that realm (`viewerCanRead`; only then does the row offer Open), state, pause reason and paused realms, payer (named under ADR 011: the payer directly writes this realm too) and last result. It reads nothing from the automation's card, which the viewer may not be able to read. Anyone else gets `{ data: [], meta: { directWriter: false } }` with 200, as `_automations` answers. The realm config's Automations section shows it under _Automations in other workspaces that read this workspace_.
 
-Tracing a refused read of a named realm: the named realm's log has `run-token call <method> <url> refused: <user>, whom run <id> acts as, is not a direct writer of <realm>, which the automation reads`. To find what reads a realm:
+Tracing a refused call to a named realm: the named realm's log has `run-token call <method> <url> refused: <user>, whom run <id> acts as, is not a direct writer of <realm>, which the automation reads` (or `writes`). Each listed automation's `access` says whether the snapshot lets its runs write the realm; the section shows it as _Reads_ or _Reads and writes_. To find what reads a realm:
 
 ```sql
 SELECT automation_id, realm, payer, state, pause_reason
@@ -820,9 +823,10 @@ attempt has started the run. It names the run (`run.id`) and the attempt
 (`run.attempt`), acts as the run's `acts_as` (`user`), and expires at the run's
 time limit. It carries the automation's `writes` cap (`run.writesCap`),
 which bounds the files the run stages. It admits read and write in the
-automation's realm (`realm`) and
+automation's realm (`realm`),
 read in `run.readRealms`, the base and catalog realms its cards' modules load
-from. It carries no permissions; every call is checked as `acts_as`. It is
+from, read in `run.grantedRealms`, and write in `run.writeRealms` (_Other
+realms a run reads_). It carries no permissions; every call is checked as `acts_as`. It is
 signed under `runTokenSecret(seed)`, so no ordinary session verifier accepts it
 (the `realm-auth` skill).
 
@@ -831,8 +835,8 @@ which refuses it unless:
 
 - the token verifies and hasn't expired (`Token expired` once the time limit
   passes);
-- this realm is the token's `realm`, or one of `run.readRealms` for a read
-  (a write there is 403);
+- this realm is the token's `realm`, one of `run.writeRealms`, or one of
+  `run.readRealms` or `run.grantedRealms` for a read (a write there is 403);
 - `acts_as`'s sessions weren't revoked after the token was minted;
 - `automationRunForCall` finds the run `running`, owned by the token's attempt,
   in the token's realm and acting as the token's user. A cancel, a pause that
@@ -854,14 +858,14 @@ so there the check adds a round trip.
 
 An admitted call takes the ACL check as `acts_as` and sets
 `requestContext.automationRun` (`{ runId, attempt, automationId, actsAs,
-readOnly }`). A `callApi` in it is an automation call: a binding approved for
+readOnly, ownRealm, writesCap }`). A `callApi` in it is an automation call: a binding approved for
 automations fills it, and its `key_uses` row carries `mode = 'automation'` and
 the run's id in `run_id`. `handleAutomation` refuses a request without a run
 token, so only a run token reaches automation mode.
 
 A realm-server route that serves run tokens verifies one with
 `verifyRunToken(token, seed)`, which answers `{ runId, attempt, actsAs, realm,
-readRealms, writesCap, iat, exp }` or nothing, and then checks the run's row with
+readRealms, grantedRealms, writeRealms, writesCap, iat, exp }` or nothing, and then checks the run's row with
 `automationRunForCall` itself.
 
 Tracing a run-token call: every refusal logs on the realm's log as
@@ -888,7 +892,10 @@ as `run-token call <method> <url> refused: … wrote through a route that
 doesn't stage its writes`. So `fs.delete` and the card+json writes are refused
 for a run (see `docs/adr/remediation/027.md`). Each staged write lands in the
 run's **overlay**, `run_overlay_files` in Postgres, one row per file keyed by
-run, attempt and realm-local path, with the bytes inline. The functions are in
+run, attempt, realm (`granted_realm`: '' for the automation's own realm, or
+the URL of another realm the run writes) and realm-local path, with the bytes
+inline. `RunOverlayKey` carries the realm, so each realm reads and commits
+only its own rows. The functions are in
 `packages/runtime-common/run-overlay.ts`. Every realm-server instance reads
 the same overlay, so a run's calls can land on any of them.
 
@@ -1036,8 +1043,9 @@ refused rather than staged.
 Inspecting what a run has staged:
 
 ```sql
-SELECT attempt, path, size, updated_at
-  FROM run_overlay_files WHERE run_id = '<run id>' ORDER BY attempt, path;
+SELECT attempt, granted_realm, path, size, updated_at
+  FROM run_overlay_files WHERE run_id = '<run id>'
+ ORDER BY attempt, granted_realm, path;
 ```
 
 A finished run has no rows. Rows from more than one attempt would mean a
@@ -1047,29 +1055,39 @@ AND path = …`.
 
 ### Committing the overlay
 
-When the script finishes, the run commits its overlay with a `POST` to the
-realm's `/_run-commit` (`RUN_COMMIT_PATH` in `run-overlay.ts`), carrying the
-run's token and no body (ADR 027 §1.4). `Realm.commitRunOverlay` refuses
-anything but the run's own call in its own realm (403 `not-a-run`); the call
-was admitted as the run's identity under their current permissions. It reads
-the attempt's staged files and sends them as one `commitBatch` of `rawSource`
-updates, one per file. Inside the batch's write lock, before anything is
+When the script finishes, the run commits its overlay with a `POST` to
+`/_run-commit` (`RUN_COMMIT_PATH` in `run-overlay.ts`) in each realm it
+staged files for, carrying the run's token and no body (ADR 027 §1.4): each
+other realm it writes, in the card's order, then its own realm, last
+(_Writes in another realm_). `Realm.commitRunOverlay` refuses anything but
+the run's own call in its own realm or a realm in `run.writeRealms` (403
+`not-a-run`); the call was admitted as the run's identity under their
+current permissions. It reads the attempt's files staged for that realm and
+sends them as one `commitBatch` of `rawSource` updates, one per file. The
+automation's own realm refuses while another realm still holds staged files
+whose batch hasn't landed (409 `earlier-commit-unfinished`), so it commits
+last. Inside the batch's write lock, before anything is
 staged, its precondition:
 
 1. re-confirms that the identity is a **direct writer** of the realm
    (`isDirectWriter`), so a person who lost direct write but keeps a policy
    or wildcard grant can't write through it (403 `not-a-direct-writer`);
-2. checks the files again: no more than `run.writesCap` (403 `writes-cap`);
+2. checks the files again: no more than `run.writesCap` staged in every
+   realm together (403 `writes-cap`);
    none at a reserved path, `realm.json`, the policy card, a RealmPolicy card
    or an automation card (403 `forbidden-path`); none where the realm holds a
    directory, or under a path it holds as a file (409 `path-clash`). Paths
    are realm-local, so every file is in the run's realm, and the batch has no
    `callApi` entry;
-3. claims the commit with `claimRunOverlayCommit`, which locks the run row,
-   checks the run is running under this attempt and has never claimed one,
-   and checks the overlay still holds exactly the files read (409
-   `overlay-changed` when a write was staged in between). Staging refuses a
-   run whose commit is claimed.
+3. claims the realm's commit with `claimRunOverlayCommit`, which locks the
+   run row, checks the run is running under this attempt and hasn't
+   committed, that this realm never claimed (a row in
+   `automation_run_realm_commits`), that every realm that claimed before it
+   landed (409 `earlier-commit-unfinished`), and that the overlay still holds
+   exactly the files read for the realm (409 `overlay-changed` when a write
+   was staged in between). The first realm's claim also sets the run's
+   `commit_started_at`, which stops staging everywhere and stops a retry
+   taking the run over.
 
 The batch then writes every file or none for any entry it refuses, under one
 index pass the commit doesn't wait for. A file whose text matches the stored
@@ -1080,9 +1098,16 @@ automation's, in the same transaction as its `realm_file_meta` row (after
 its bytes are on disk, so a write that fails partway still records the files
 that landed); a file the run only changes gets no row. Those rows are what the daily storage charge counts
 (see the `pricing` skill). Once it lands, the commit
-records it (`recordAutomationRunCommitted`), adds the files committed to the
-run's `writes` count (an unchanged file included), discards the overlay, and
-answers `200` with `data.attributes.files`.
+records the realm's batch (`recordRunRealmCommitted`) and, in the automation's
+own realm, the run's (`recordAutomationRunCommitted`), adds the files
+committed to the run's `writes` count (an unchanged file included), and
+answers `200` with `data.attributes.files`. The automation's own realm, last,
+discards the whole overlay; another realm leaves its rows for the later
+realms' `writes` check. Each realm's commit line in the run's log carries
+`data.realm` for a realm other than the automation's own; the run report
+reads them into `committedRealms` (`{ realm, paths }` each), beside
+`committedPaths` for the automation's own realm, whether or not the run's own
+realm committed after them.
 
 Failure modes, and what the caller does:
 
@@ -1098,8 +1123,8 @@ Failure modes, and what the caller does:
 | 200 again                                                 | recorded                     | the commit landed earlier (a repeat after a lost answer)                         | finish complete                                                                                  |
 
 A Preview never commits: it finishes complete, and the finish copies its
-attempt's staged files out as the batch it shows (_Preview and Run now_)
-and discards its overlay. A run with nothing staged commits an empty batch, which claims and
+attempt's staged files out as the batch it shows (_Preview and Run now_),
+every realm's, and discards its overlay. A run with nothing staged commits an empty batch, which claims and
 records the commit and writes nothing.
 
 ### The AI spending cap
@@ -2471,7 +2496,7 @@ run instead, `{ "data": { "type": "automation-run", "id": "<run id>",
 | `POST /_automation-remove`                                           | —                | 200 `automation`, the row as it was; the row is gone                                                                                                                                                                                                                                                 |
 | `POST /_automation-run-cancel`                                       | —                | 200 `automation-run`, canceled by the caller                                                                                                                                                                                                                                                         |
 | `GET /_automation-run-report?realm=&run=`                            | —                | 200 `automation-run-report` (_The console's reads_, below)                                                                                                                                                                                                                                           |
-| `GET /_automation-preview-file?realm=&run=&path=`                    | —                | 200, the staged file's bytes as `application/octet-stream`                                                                                                                                                                                                                                           |
+| `GET /_automation-preview-file?realm=&run=&path=&stagedRealm=`       | —                | 200, the staged file's bytes as `application/octet-stream`                                                                                                                                                                                                                                           |
 | `GET /_automation-storage?realm=&automation=`                        | —                | 200 `automation-storage` (_The console's reads_, below)                                                                                                                                                                                                                                              |
 
 **The monthly cap.** Switch-on and resume make the caller the payer of the
@@ -2670,12 +2695,15 @@ returning the lines. The attributes:
   transforms;
 - `batches`: the batches of AI requests the run's passes sent, oldest first (`readRunAIBatches` in `ai-batches.ts`). Each is a `RunAIBatch`: `batchId`, `runId`, `milestone` (the one the pass was in), `requestCount`, `submittedAt`, `deadline`, `finalizedAt`, `state` and `stateReadAt` (OpenRouter's status as last read), `outcome`, `hold` (for a batch the run still waits on while no pass of it is going, why it waits on more than the batch, counted as the status route counts `held`: `paused` or `waiting-for-key-approval` while the automation is, `retrying` while the batch's `follow_up_retry_at` is ahead; else null), and `cost` (`pending`, or `settled` with the credits of the batch's `batched_ai` charge and whether the settle job billed the estimate). _Reading a batch in the console_ says how the card shows them;
 - `writes`: `count` (the row's `writes`), plus `staged` and
-  `stagedReplacedBy` for a complete Preview and `committed` for a run whose
-  commit landed, as `stagedFiles`, `stagedFilesReplacedBy` and
-  `committedPaths` in _The run's report_.
+  `stagedReplacedBy` for a complete Preview, `committed` for a run whose
+  commit landed, and `committedRealms` for the other realms a run's commit
+  saved files in, as `stagedFiles`, `stagedFilesReplacedBy`,
+  `committedPaths` and `committedRealms` in _The run's report_.
 
 **`/_automation-preview-file`** serves `readAutomationPreviewFile`: 404 when
-the Preview kept no file at `path`, 400 without a `path`. The script chose
+the Preview kept no file at `path`, 400 without a `path`. A file staged in
+another realm the Preview wrote is named by that realm in `stagedRealm`, as
+the report's `staged[].realm` gives it. The script chose
 the bytes, so the route always answers `application/octet-stream` with
 `X-Content-Type-Options: nosniff`, and the console picks how to show the file
 from its path.
@@ -2807,7 +2835,8 @@ with a Run now_) and check the script against that section.
 ### The batch a Preview keeps
 
 A Preview that finishes complete copies the files its attempt staged into
-`automation_preview_files` (run, realm-local path, bytes and size), in the
+`automation_preview_files` (run, realm as `granted_realm`, realm-local path,
+bytes and size), in the
 transaction that finishes it, and then discards its overlay like every run
 (ADR 027 §1.4). The copy is the batch the Preview shows, and nothing writes
 to it afterwards. A Preview that errors or is canceled keeps nothing.
@@ -2855,14 +2884,20 @@ SELECT path, size, convert_from(content, 'UTF8') AS text
   caps (`callApiCalls`, `callApiResponseBytes`, `resolveCalls`, `writes`,
   `aiCreditsSpent`, `aiCreditsReserved`);
 - `log`: the run's log (`readRunLog`);
-- `stagedFiles`: for a complete Preview, `{ path, size }` per staged file,
-  in path order. Empty when the script staged nothing, or when
+- `stagedFiles`: for a complete Preview, `{ path, size, realm? }` per
+  staged file, the automation's own realm's first and then each other realm
+  the Preview wrote (`realm`, the URL it is served at), each in path order.
+  Empty when the script staged nothing, or when
   `stagedFilesReplacedBy` names the later Preview whose batch replaced
   this one's;
 - `committedPaths`: for a run whose commit landed, the realm-local paths
   its commit line records (`data.paths` on the `commit` platform line).
   Absent when the log dropped that line at its cap (_The cap_); `cost.writes`
-  still counts the files.
+  still counts the files;
+- `committedRealms`: the other realms the run's commit saved files in, in
+  commit order, `{ realm, paths }` each, from their commit lines
+  (`data.realm`). Present whenever one landed, including on a run whose own
+  realm's commit failed after it.
 
 The report carries no file bytes, since a Preview's batch can reach
 `RUN_OVERLAY_MAX_BYTES`. `readAutomationPreviewFile(dbAdapter, { runId,

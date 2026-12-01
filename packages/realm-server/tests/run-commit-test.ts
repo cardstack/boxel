@@ -253,7 +253,7 @@ module(basename(import.meta.filename), function (hooks) {
     // a realm that changed since staging would leave it.
     await stageRunOverlayFile(
       dbAdapter,
-      { runId: run.id, attempt: 1 },
+      { runId: run.id, attempt: 1, grantedRealm: '' },
       'notes.txt/inside.txt',
       new TextEncoder().encode('under a file'),
       10,
@@ -366,7 +366,7 @@ module(basename(import.meta.filename), function (hooks) {
     // batch's own entry checks refuse it before writing anything.
     await stageRunOverlayFile(
       dbAdapter,
-      { runId: run.id, attempt: 1 },
+      { runId: run.id, attempt: 1, grantedRealm: '' },
       'data/huge.bin',
       new Uint8Array(5 * 1024 * 1024 + 1),
       10,
@@ -389,12 +389,12 @@ module(basename(import.meta.filename), function (hooks) {
       realm,
       OWNER,
     );
-    let key = { runId: run.id, attempt: 1 };
+    let key = { runId: run.id, attempt: 1, grantedRealm: '' };
     assert.strictEqual(await stage(token, 'a.txt', 'a'), 204);
     let read1 = await runOverlayFiles(dbAdapter, key);
     assert.strictEqual(await stage(token, 'b.txt', 'b'), 204);
     assert.deepEqual(
-      await claimRunOverlayCommit(dbAdapter, key, read1),
+      await claimRunOverlayCommit(dbAdapter, key, realm.url, read1),
       { kind: 'overlay-changed' },
       'files staged after the read refuse the claim',
     );
@@ -402,6 +402,7 @@ module(basename(import.meta.filename), function (hooks) {
       await claimRunOverlayCommit(
         dbAdapter,
         key,
+        realm.url,
         await runOverlayFiles(dbAdapter, key),
       ),
       { kind: 'claimed' },
@@ -425,7 +426,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(await stage(token, 'one.txt', '1'), 204);
     await stageRunOverlayFile(
       dbAdapter,
-      { runId: run.id, attempt: 1 },
+      { runId: run.id, attempt: 1, grantedRealm: '' },
       'two.txt',
       new TextEncoder().encode('2'),
       10,

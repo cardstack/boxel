@@ -349,7 +349,7 @@ module(basename(import.meta.filename), function (hooks) {
     });
     await stageRunOverlayFile(
       dbAdapter,
-      { runId: run.id, attempt: 1 },
+      { runId: run.id, attempt: 1, grantedRealm: '' },
       'staged.txt',
       new TextEncoder().encode('staged by the run'),
       100,

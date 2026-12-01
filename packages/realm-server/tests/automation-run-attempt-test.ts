@@ -611,6 +611,7 @@ module(basename(import.meta.filename), function (hooks) {
       await runOverlayFiles(dbAdapter, {
         runId: preview.id,
         attempt: after!.attempt!,
+        grantedRealm: '',
       }),
       [],
       'and its overlay is discarded, as for every run',
