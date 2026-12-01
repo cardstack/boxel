@@ -32,6 +32,9 @@ export interface MenuPanelSignature {
     parentItem?: HTMLElement;
     /** receives the panel's near edge on placement and on resize */
     onEdge?: (edge: SafeEdge | undefined) => void;
+    /** runs when the browser hides the panel because a list moved it; the
+     * owner closes the menu */
+    onHidden: () => void;
   };
   Element: HTMLElement;
 }
@@ -96,7 +99,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
       role='menu'
       aria-label={{@level.label}}
       data-depth={{@level.depth}}
-      {{inTopLayer}}
+      {{inTopLayer @onHidden}}
       {{anchorTo @anchor @placement @distance false}}
       {{this.registerEdge @parentItem}}
       data-test-pretui-menu-panel={{@level.depth}}

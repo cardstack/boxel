@@ -14,7 +14,7 @@
 //     and close by keyboard, Escape closing exactly one level, and the
 //     palette's filter/scope behaviour.
 import { module, test } from 'qunit';
-import { render, click, settled, triggerEvent, triggerKeyEvent, fillIn } from '@ember/test-helpers';
+import { render, click, settled, triggerEvent, triggerKeyEvent, fillIn, waitUntil } from '@ember/test-helpers';
 import type { TemplateOnlyComponent } from '@ember/component/template-only';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
@@ -31,6 +31,7 @@ import { CommandPalette, fuzzyMatch, matchSegments, matchText } from './componen
 import { Menu } from './components/menu';
 import { ariaKeyShortcuts, formatShortcut, parseShortcut } from './internal/menu';
 import type { MenuEntry } from './internal/menu';
+import { visibilityReported } from './test-support/visibility-reported';
 
 // ── 1. The safe triangle ─────────────────────────────────────────────────
 //
@@ -300,6 +301,11 @@ function norm(el: Element | null | undefined): string {
 /** Rows a keyed list draws in this order; a new order moves their elements. */
 class Rows {
   @tracked order = ['first', 'second', 'third'];
+}
+/** A controlled menu's open state, starting open. */
+class Opened {
+  @tracked open = true;
+  set = (open: boolean) => (this.open = open);
 }
 
 function root(): HTMLElement {
@@ -650,7 +656,59 @@ module('Pretui | menu | render', function (hooks) {
     assert.true(item.contains(topmostAtCenter(item)), 'the open panel draws over the cover');
   });
 
-  test('an open panel stays shown when a keyed list moves its row', async function (assert) {
+  test('an open menu closes when its trigger scrolls out of view, and focus goes back to the trigger without scrolling to it', async function (assert) {
+    let state = new MenuState();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        {{! Tall enough to hold the open panel, so focus moving into it scrolls nothing. }}
+        <div style='height: 20rem; overflow: auto' data-test-scroller>
+          <Menu @items={{state.items}}>
+            <:trigger as |_open toggle|>
+              <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+            </:trigger>
+          </Menu>
+          <div style='height: 80rem'></div>
+        </div>
+      </template>,
+    );
+    let scroller = root().querySelector('[data-test-scroller]') as HTMLElement;
+    let trigger = root().querySelector('[data-test-trigger]') as HTMLElement;
+    await click(trigger);
+    assert.strictEqual(panels().length, 1, 'the menu is open');
+    // The menu counts its trigger as in view once that's been reported.
+    await visibilityReported(trigger);
+
+    scroller.scrollTop = 640;
+    await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
+
+    assert.strictEqual(document.activeElement, trigger, 'focus went back to the trigger');
+    assert.strictEqual(scroller.scrollTop, 640, 'without scrolling the trigger back into view');
+  });
+
+  test('a menu whose trigger is already out of view when it opens stays open', async function (assert) {
+    let state = new MenuState();
+    let menu = new Opened();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        <div style='height: 6rem; overflow: auto'>
+          <div style='height: 40rem'></div>
+          <Menu @items={{state.items}} @open={{menu.open}} @onOpenChange={{menu.set}}>
+            <:trigger as |_open toggle|>
+              <button type='button' {{on 'click' toggle}} data-test-trigger>Open</button>
+            </:trigger>
+          </Menu>
+        </div>
+      </template>,
+    );
+    await visibilityReported(root().querySelector('[data-test-trigger]') as HTMLElement);
+
+    assert.true(menu.open, 'the menu did not ask to close');
+    assert.strictEqual(panels().length, 1, 'the menu is open');
+  });
+
+  test('an open menu closes when a keyed list moves its row, and focus goes back to its trigger', async function (assert) {
     let state = new MenuState();
     let rows = new Rows();
     await render(
@@ -666,18 +724,16 @@ module('Pretui | menu | render', function (hooks) {
         {{/each}}
       </template>,
     );
-    await click('[data-test-trigger="third"]');
-    rows.order = ['third', 'first', 'second'];
-    await settled();
-    // The browser hides a moved popover with no event. A ResizeObserver
-    // reports that in a frame's rendering step, and the panel is shown again
-    // on the frame after, so it's back by the third.
-    for (let frame = 0; frame < 3; frame++) {
-      await new Promise((r) => requestAnimationFrame(r));
-    }
+    let trigger = root().querySelector('[data-test-trigger="third"]') as HTMLElement;
+    await click(trigger);
+    assert.strictEqual(panels().length, 1, 'the menu is open');
 
-    assert.true(panels()[0].matches(':popover-open'), 'the panel is still shown');
-    assert.true(byLabel('Duplicate').getBoundingClientRect().height > 0, 'its rows still take up space');
+    // The browser hides a moved popover with no event, and drops the focus
+    // inside it.
+    rows.order = ['third', 'first', 'second'];
+    await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
+
+    assert.strictEqual(document.activeElement, trigger, 'focus went back to the trigger');
   });
 
   test('shortcuts are hidden from the name and mirrored into aria-keyshortcuts', async function (assert) {

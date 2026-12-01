@@ -12,7 +12,7 @@
 // Run with `boxel test` from this directory; deployment leaves `*.test.gts`
 // off the realm.
 import { module, test } from 'qunit';
-import { render, click, triggerEvent, triggerKeyEvent } from '@ember/test-helpers';
+import { render, click, triggerEvent, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { ContextMenu, isContextMenuKey, keyboardPoint } from './components/context-menu';
@@ -85,6 +85,11 @@ class Board {
       },
     ];
   }
+}
+
+/** Boards a keyed list draws in this order; a new order moves their elements. */
+class Boards {
+  @tracked order = ['first', 'second', 'third'];
 }
 
 async function rightClick(el: Element, x = 200, y = 200) {
@@ -333,6 +338,37 @@ module('Pretui | ContextMenu | render', function (hooks) {
       region,
       'focus went back to the thing the menu was about, not onto the body',
     );
+  });
+
+  test('an open menu closes when a keyed list moves it, and focus goes back to the region', async function (assert) {
+    let board = new Board();
+    let boards = new Boards();
+
+    await render(<template>
+      {{#each boards.order key='@identity' as |name|}}
+        <div data-test-row={{name}}>
+          <ContextMenu @items={{board.items}}>
+            <:default><div>{{name}}</div></:default>
+          </ContextMenu>
+        </div>
+      {{/each}}
+    </template>);
+
+    let region = document.querySelector(
+      '[data-test-row="third"] [data-test-pretui-contextmenu-region]',
+    ) as HTMLElement;
+    region.focus();
+    await triggerKeyEvent(region, 'keydown', 'F10', { shiftKey: true });
+    assert.strictEqual(document.querySelectorAll('[data-test-pretui-menu-panel]').length, 1, 'the menu is open');
+
+    // The browser hides a moved popover with no event, and drops the focus
+    // inside it.
+    boards.order = ['third', 'first', 'second'];
+    await waitUntil(() => document.querySelectorAll('[data-test-pretui-menu-panel]').length === 0, {
+      timeoutMessage: 'the menu stayed open',
+    });
+
+    assert.strictEqual(document.activeElement, region, 'focus went back to the region');
   });
 
   test('clicking an item runs it, closes the menu and reports through onSelect', async function (assert) {

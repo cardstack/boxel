@@ -1128,6 +1128,10 @@ export default class Workspace extends Component<Signature> {
         z-index: 3;
         box-shadow: inset 0 0 0 2px var(--boxel-highlight);
       }
+      /* So is a row whose site menu is open: it's the row being acted on. */
+      .workspace.is-row.is-open {
+        z-index: 3;
+      }
       /* A long list of wallpapers is noise at scan distance: the row shows
          the realm's mark, and its wallpaper only while hovered. */
       .row-thumb {

@@ -306,31 +306,59 @@ function individualScale(value: string): [number, number] {
 // the panel's first render must find the panel already displayed.
 //
 // Moving it in the document, as a keyed list does when it reorders, hides it
-// too, with no event. Its size then drops to nothing, so it's shown again
-// where it landed, on the next frame: showing it from the observer's own
-// callback would resize what the observer watches, and the browser reports
-// that as a loop error.
-export const inTopLayer = modifier((el: HTMLElement) => {
-  el.popover = 'manual';
-  el.showPopover();
-  let hidden = () => el.isConnected && !el.matches(':popover-open');
-  let frame = 0;
-  let reshow = new ResizeObserver(() => {
-    if (hidden()) {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (hidden()) {
-          el.showPopover();
-        }
-      });
+// too, with no event, and drops the focus inside it. Its size then drops to
+// nothing, and `onHidden` runs so its owner closes it: shown again, it would
+// sit where its anchor was, beside whatever took that place.
+export const inTopLayer = modifier(
+  (el: HTMLElement, [onHidden]: [() => void]) => {
+    el.popover = 'manual';
+    el.showPopover();
+    let watch = new ResizeObserver(() => {
+      if (el.isConnected && !el.matches(':popover-open')) {
+        onHidden();
+      }
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  },
+);
+
+// Runs `onOut` once `target` goes out of view: scrolled off the page, or out
+// of a scroll container that clips it. An overlay in the top layer escapes
+// every clip, so its owner closes it then, rather than leave it beside
+// nothing. Only a move out of view counts, so a target that starts out of
+// view doesn't close its overlay as it opens.
+export const whenOutOfView = modifier(
+  (
+    _el: HTMLElement,
+    [target, onOut]: [HTMLElement | undefined, () => void],
+  ) => {
+    if (!target) {
+      return;
     }
-  });
-  reshow.observe(el);
-  return () => {
-    reshow.disconnect();
-    cancelAnimationFrame(frame);
-  };
-});
+    let seen = false;
+    let watch = new IntersectionObserver((entries) => {
+      for (let entry of entries) {
+        if (entry.isIntersecting) {
+          seen = true;
+        } else if (seen) {
+          onOut();
+          return;
+        }
+      }
+    });
+    watch.observe(target);
+    return () => watch.disconnect();
+  },
+);
+
+// True when focus is inside `el`, or has dropped to the body, as it does when
+// the focused element is removed or moved. An overlay that closes on its own
+// gives focus back only then, never taking it from something else.
+export function holdsFocus(el: HTMLElement | undefined): boolean {
+  let active = document.activeElement;
+  return !active || active === document.body || !!el?.contains(active);
+}
 
 // Provided by a surface whose rules a wormholed popup would break: a modal
 // <dialog> makes everything outside it inert, and an editor that commits on

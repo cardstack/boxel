@@ -17,12 +17,13 @@
 // Run with `boxel test` from this directory; deployment leaves `*.test.gts`
 // off the realm.
 import { module, test } from 'qunit';
-import { render, click, triggerEvent, triggerKeyEvent } from '@ember/test-helpers';
+import { render, click, triggerEvent, triggerKeyEvent, waitUntil } from '@ember/test-helpers';
 import { setupCardTest } from '@cardstack/host/tests/helpers';
 import { tracked } from '@glimmer/tracking';
 import { Menubar, barCarry, menubarKey } from './components/menubar';
 import type { BarContext, BarState } from './components/menubar';
 import type { MenuEntry } from './internal/menu';
+import { visibilityReported } from './test-support/visibility-reported';
 
 // ── 1. The state machine ─────────────────────────────────────────────────
 //
@@ -299,6 +300,11 @@ class BarFixture {
   }
 }
 
+/** Bars a keyed list draws in this order; a new order moves their elements. */
+class Bars {
+  @tracked order = ['first', 'second', 'third'];
+}
+
 function root(): HTMLElement {
   return document.querySelector('#ember-testing') as HTMLElement;
 }
@@ -431,6 +437,56 @@ module('Pretui | menubar | render', function (hooks) {
     await triggerKeyEvent(document.activeElement as HTMLElement, 'keydown', 'Escape');
     assert.strictEqual(panels().length, 0, 'the menu closed');
     assert.strictEqual(document.activeElement, titles()[1], 'focus is back on Edit');
+  });
+
+  test('an open menu closes when its title scrolls out of view, and focus goes back to the title without scrolling to it', async function (assert) {
+    let state = new BarFixture();
+    await render(
+      <template>
+        {{! template-lint-disable no-inline-styles }}
+        {{! Tall enough to hold the open panel, so focus moving into it scrolls nothing. }}
+        <div style='height: 20rem; overflow: auto' data-test-scroller>
+          <Menubar @items={{state.items}} />
+          <div style='height: 80rem'></div>
+        </div>
+      </template>,
+    );
+    let scroller = root().querySelector('[data-test-scroller]') as HTMLElement;
+    await focusTitle(1);
+    await triggerKeyEvent(titles()[1], 'keydown', 'ArrowDown');
+    assert.strictEqual(panels().length, 1, "Edit's menu is down");
+    // The bar counts its title as in view once that's been reported.
+    await visibilityReported(titles()[1]);
+
+    scroller.scrollTop = 640;
+    await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
+
+    assert.strictEqual(document.activeElement, titles()[1], 'focus went back to Edit');
+    assert.strictEqual(scroller.scrollTop, 640, 'without scrolling the bar back into view');
+  });
+
+  test('an open menu closes when a keyed list moves its bar, and focus goes back to its title', async function (assert) {
+    let state = new BarFixture();
+    let bars = new Bars();
+    await render(
+      <template>
+        {{#each bars.order key='@identity' as |bar|}}
+          <div data-test-bar={{bar}}>
+            <Menubar @items={{state.items}} />
+          </div>
+        {{/each}}
+      </template>,
+    );
+    let file = root().querySelector('[data-test-bar="third"] [data-test-pretui-menubar-title]') as HTMLElement;
+    await triggerKeyEvent(file, 'keydown', 'ArrowDown');
+    assert.strictEqual(panels().length, 1, "File's menu is down");
+
+    // The browser hides a moved popover with no event, and drops the focus
+    // inside it.
+    bars.order = ['third', 'first', 'second'];
+    await waitUntil(() => panels().length === 0, { timeoutMessage: 'the menu stayed open' });
+
+    assert.strictEqual(document.activeElement, file, 'focus went back to File');
   });
 
   test('a nested submenu opens with Right and closes one level with Left', async function (assert) {
