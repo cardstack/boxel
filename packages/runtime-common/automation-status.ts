@@ -53,6 +53,7 @@ import {
   shareARealmGrant,
 } from './db-queries/realm-permission-queries.ts';
 import type { IndexedInstanceSource } from './index-query-engine.ts';
+import { withHiddenIdentities } from './automation-identities.ts';
 import type { AutomationKeyApprovals } from './automation-key-approval.ts';
 import {
   keyApprovalStatus,
@@ -309,6 +310,19 @@ export async function answerAutomationStatus({
       dbAdapterQuerier(dbAdapter),
       automationId,
     );
+    if (failures.last) {
+      failures = {
+        ...failures,
+        last: {
+          ...failures.last,
+          message: await withHiddenIdentities(
+            dbAdapter,
+            viewer,
+            failures.last.message,
+          ),
+        },
+      };
+    }
     openBatches = await readOpenAIBatches(dbAdapter, automationId);
     let entry = await readInstance(url);
     let read = entry
