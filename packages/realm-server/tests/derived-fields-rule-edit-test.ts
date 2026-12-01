@@ -13,6 +13,7 @@ import {
 import {
   bounded,
   field,
+  row,
   save,
   setupStack,
   type DerivedDeclarations,
@@ -452,5 +453,61 @@ module(basename(import.meta.filename), function (hooks) {
       (await ids()).includes('cards/List.biggest'),
       'and forgotten once its declaration is gone',
     );
+  });
+
+  test('a value kept by the build before is due in the next process, and no read calls it current until it is refreshed', async function (assert) {
+    // As a deploy leaves it: the build before this one kept List/a's count
+    // under an engine that read the index differently (one that left out a
+    // card whose render failed, say), so the kept value is not what this
+    // build computes, though no card and no declaration moved. That build
+    // stamped the watch with its own fingerprint, which has no engine
+    // version in it.
+    let owner = `${realmURL}List/a.json`;
+    await stack.dbAdapter.execute(
+      `UPDATE invalidation_watches
+          SET value = '1'::jsonb,
+              fingerprint = regexp_replace(fingerprint, ':engine-[0-9]+$', '')
+        WHERE realm_url = $1 AND owner_url = $2 AND field = 'count'`,
+      { bind: [realmURL, owner] },
+    );
+    await stack.dbAdapter.execute(
+      `UPDATE boxel_index
+          SET search_doc = jsonb_set(search_doc, '{count}', '1'::jsonb),
+              pristine_doc = jsonb_set(pristine_doc, '{attributes,count}', '1'::jsonb)
+        WHERE url = $1 AND type = 'instance'`,
+      { bind: [owner] },
+    );
+    stack.realm.clearRealmIndexCaches();
+    // The next process, before its refresher has looked at anything.
+    stack.realm.stopDerivedFields();
+    let readCount = async () => {
+      let response = await bounded(
+        stack.realm.handle(
+          new Request(`${realmURL}List/a`, {
+            headers: { Accept: SupportedMimeType.CardJson },
+          }),
+        ),
+        'the read of List/a',
+      );
+      let { data } = await response!.json();
+      return {
+        value: data.attributes.count,
+        state: data.meta?.annotations?.fields?.count?.derived,
+      };
+    };
+    let early = await readCount();
+    assert.strictEqual(early.value, 1, 'the read answers the kept value');
+    assert.true(early.state?.pending, 'and says the field is due, not current');
+    await bounded(stack.realm.derivedFields.reconcile(), 'the reconcile');
+    await settle();
+    assert.strictEqual(
+      await value('List/a', 'count'),
+      2,
+      'the next process refreshes it',
+    );
+    assert.strictEqual((await row(stack, 'List/a')).search_doc.count, 2);
+    let late = await readCount();
+    assert.strictEqual(late.value, 2);
+    assert.false(late.state?.pending, 'and then it is current');
   });
 });

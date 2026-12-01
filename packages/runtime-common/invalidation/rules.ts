@@ -547,7 +547,8 @@ export function lowerRealmRules(
 // query or the transform reads, which changes the form its rows are read in.
 // Either one makes every value of the rule due again, as an edit of the
 // declaration does; an edit that changes neither leaves the rule's values
-// alone.
+// alone. The version of the engine that computes the values is folded in
+// too (see `DERIVED_FIELDS_ENGINE`).
 function withInputs(rule: LoweredRule, types: Map<string, RuleType>): string {
   let defs = (type: string | undefined, paths: string[]) => {
     let definition = type === undefined ? undefined : types.get(type);
@@ -576,8 +577,24 @@ function withInputs(rule: LoweredRule, types: Map<string, RuleType>): string {
       ...(rule.sort ? [rule.sort.by] : []),
     ]),
   };
-  return `${rule.fingerprint}:${digest(stableJSON(inputs))}`;
+  return `${rule.fingerprint}:${digest(stableJSON(inputs))}:engine-${DERIVED_FIELDS_ENGINE}`;
 }
+
+// The version of how a refresh computes a value from the index. A value is
+// kept beside the index across deploys, and the fingerprint its watch was
+// stamped with is how the next process tells whether it was computed the way
+// this one computes it. A change to the engine that makes a rule compute
+// something else from the same cards under the same declaration, such as
+// which rows its search admits or how it reads a row's fields, bumps this. Every
+// rule's fingerprint moves with it, so the first reconcile of the next process
+// makes every kept value due, and a read before that reconcile says so (see
+// `fieldStates`), instead of calling a value current that this build would
+// not compute.
+//
+// 1: a card whose render failed is counted (the search reads the index
+//    channel alone, `indexErrorsOnly`). Values kept before then left such a
+//    card out.
+export const DERIVED_FIELDS_ENGINE = 1;
 
 export function stableJSON(value: unknown): string {
   return JSON.stringify(value, (_key, inner) =>

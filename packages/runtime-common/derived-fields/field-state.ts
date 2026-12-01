@@ -150,7 +150,14 @@ export function fieldStates(
       continue;
     }
     let message = (status.lastError as { message?: unknown } | null)?.message;
-    let due = status.pendingSince !== null && !status.overridden;
+    // A value computed under another version of the rule, or of the engine,
+    // is due whether or not a reconcile has marked it yet: right after a
+    // deploy the first reads can come before it does.
+    let otherVersion =
+      status.fingerprint !== undefined &&
+      status.fingerprint !== rule.fingerprint;
+    let due =
+      (status.pendingSince !== null || otherVersion) && !status.overridden;
     let owed = due && refreshedByItself(refreshing, rule.id, status.computed);
     let behind = !status.overridden && (status.behind || (due && !owed));
     states[status.field] = {

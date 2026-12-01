@@ -1238,6 +1238,10 @@ export interface FieldStatus {
   overridden: boolean;
   // A field this one reads, at some depth, is due and waits for a read.
   behind: boolean;
+  // The fingerprint of the rule the kept value was computed under. One that
+  // is not the running rule's names a value computed under another version
+  // of the rule or of the engine, which the next reconcile makes due.
+  fingerprint?: string;
 }
 
 // What is kept for each of an owner's fields.
@@ -1267,7 +1271,8 @@ export async function ownersStatus(
               AS pending_since,
             (EXTRACT(EPOCH FROM w.last_run_at) * 1000)::float8 AS last_run_at,
             w.last_error, w.overridden,
-            w.behind_since IS NOT NULL AS behind, w.owner_url
+            w.behind_since IS NOT NULL AS behind, w.fingerprint,
+            w.owner_url
        FROM invalidation_watches w
       WHERE w.realm_url =`,
     param(realmURL),
@@ -1298,6 +1303,9 @@ function fieldStatus(row: Record<string, unknown>): FieldStatus {
       : null,
     overridden: Boolean(row.overridden),
     behind: Boolean(row.behind),
+    ...(typeof row.fingerprint === 'string'
+      ? { fingerprint: row.fingerprint }
+      : {}),
   };
 }
 
