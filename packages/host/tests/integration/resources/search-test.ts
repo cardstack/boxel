@@ -496,6 +496,110 @@ module(`Integration | search resource`, function (hooks) {
     }
   });
 
+  // What a realm answers a search whose type definition it could not read
+  // just now: a `definition-not-ready` 503, with `Retry-After` unless
+  // `retryAfter` is null.
+  function definitionNotReadyResponse(retryAfter: string | null) {
+    return new Response(
+      JSON.stringify({
+        errors: [
+          {
+            status: '503',
+            title: 'Definition not ready',
+            code: 'definition-not-ready',
+            message: 'the definition could not be read just now',
+          },
+        ],
+      }),
+      {
+        status: 503,
+        headers: {
+          'content-type': 'application/vnd.card+json',
+          ...(retryAfter !== null ? { 'retry-after': retryAfter } : {}),
+        },
+      },
+    );
+  }
+
+  function bookQuery(): Query {
+    return {
+      filter: {
+        on: {
+          module: testRRI('book'),
+          name: 'Book',
+        },
+        eq: {
+          'author.lastName': 'Jones',
+        },
+      },
+    };
+  }
+
+  test(`a search the realm turns away with 503 and Retry-After is retried`, async function (assert) {
+    let realmServer = getService('realm-server') as RealmServerService;
+    let fetchCalls = 0;
+    let originalMaybeAuthedFetchForRealms =
+      realmServer.maybeAuthedFetchForRealms.bind(realmServer);
+    realmServer.maybeAuthedFetchForRealms = (async (...args) => {
+      fetchCalls++;
+      if (fetchCalls === 1) {
+        return definitionNotReadyResponse('0');
+      }
+      return await originalMaybeAuthedFetchForRealms(...args);
+    }) as RealmServerService['maybeAuthedFetchForRealms'];
+
+    try {
+      let search = getSearchResourceForTest(loaderService, () => ({
+        named: {
+          query: bookQuery(),
+          realms: [testRealmURL],
+          isLive: false,
+          isAutoSaved: false,
+          storeService,
+          owner: this.owner,
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(fetchCalls, 2, 'the search was sent again');
+      assert.strictEqual(
+        search.instances[0].id,
+        `${testRealmURL}card-2`,
+        'and the retry produced the result',
+      );
+    } finally {
+      realmServer.maybeAuthedFetchForRealms = originalMaybeAuthedFetchForRealms;
+    }
+  });
+
+  test(`a search the realm answers with a 503 that names no Retry-After is not retried`, async function (assert) {
+    let realmServer = getService('realm-server') as RealmServerService;
+    let fetchCalls = 0;
+    let originalMaybeAuthedFetchForRealms =
+      realmServer.maybeAuthedFetchForRealms.bind(realmServer);
+    realmServer.maybeAuthedFetchForRealms = (async () => {
+      fetchCalls++;
+      return definitionNotReadyResponse(null);
+    }) as RealmServerService['maybeAuthedFetchForRealms'];
+
+    try {
+      let search = getSearchResourceForTest(loaderService, () => ({
+        named: {
+          query: bookQuery(),
+          realms: [testRealmURL],
+          isLive: false,
+          isAutoSaved: false,
+          storeService,
+          owner: this.owner,
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(fetchCalls, 1, 'the search was sent once');
+      assert.strictEqual(search.errors?.length, 1, 'the refusal surfaces');
+    } finally {
+      realmServer.maybeAuthedFetchForRealms = originalMaybeAuthedFetchForRealms;
+    }
+  });
+
   test(`a search the realm server answers with 401 is reauthenticated and replayed once`, async function (assert) {
     let realmServer = getService('realm-server') as RealmServerService;
     let network = getService('network') as NetworkService;
