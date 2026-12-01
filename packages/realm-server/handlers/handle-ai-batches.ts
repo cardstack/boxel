@@ -43,6 +43,7 @@ import {
 } from '../middleware/index.ts';
 import { outboundLogContext } from '../lib/proxy-forward.ts';
 import { currentPricing } from '../lib/pricing.ts';
+import { checkAutomationModel } from '../lib/automation-models.ts';
 import {
   BATCHED_AI_RESERVE_FACTOR,
   settleAutomationRunAIRequest,
@@ -241,6 +242,16 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
     );
     if (!estimated.ok) {
       await sendResponseForUnprocessableEntity(ctxt, estimated.message);
+      return;
+    }
+    let allowed = await checkAutomationModel(dbAdapter, virtualNetwork, model);
+    if (!allowed.ok) {
+      await sendResponseForError(
+        ctxt,
+        allowed.status,
+        allowed.status === 503 ? 'Service Unavailable' : 'Unprocessable Entity',
+        allowed.message,
+      );
       return;
     }
 

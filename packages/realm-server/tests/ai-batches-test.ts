@@ -47,6 +47,7 @@ import {
   createVirtualNetwork,
   fixtureDir,
   insertPlan,
+  insertAutomationModels,
   insertProxyEndpoints,
   insertUser,
   realmSecretSeed,
@@ -245,6 +246,7 @@ module(basename(import.meta.filename), function () {
           BATCH_PROMPT_USD,
           BATCH_COMPLETION_USD,
         );
+        await insertAutomationModels(dbAdapter, [MODEL]);
 
         sent = [];
         statusQueue = [];
@@ -605,6 +607,27 @@ module(basename(import.meta.filename), function () {
         Math.abs(batch!.estimatedUsd - expected) < 1e-12,
         `priced at the model's own listing (${batch!.estimatedUsd} vs ${expected})`,
       );
+    });
+
+    test('a batch to a model the AI assistant does not offer is refused before anything is sent', async function (assert) {
+      let notOffered = 'anthropic/claude-not-offered';
+      await insertModelListing(notOffered, PROMPT_USD, COMPLETION_USD);
+      await switchOn();
+      let { token, run } = await runningRun();
+
+      let response = await submit(token, {
+        model: notOffered,
+        deadlineSeconds: 3600,
+        requests: [{ customId: 'one', body: chatBody('Hello') }],
+      });
+      assert.strictEqual(response.status, 422, JSON.stringify(response.body));
+      let refusal: string = response.body.errors[0];
+      assert.true(refusal.includes(notOffered), refusal);
+      assert.true(refusal.includes(MODEL), 'it lists the models offered');
+      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+      let row = (await getAutomationRun(dbAdapter, run.id))!;
+      assert.strictEqual(row.resolveCalls, 0, 'nothing is counted');
+      assert.strictEqual(row.aiCreditsReserved, 0, 'nothing is reserved');
     });
 
     test('a batch whose cost has no bound is refused before anything is sent', async function (assert) {

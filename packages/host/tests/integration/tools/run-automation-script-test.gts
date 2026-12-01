@@ -1530,6 +1530,165 @@ return 'done';`);
     );
   });
 
+  // A request that names its model, asks it to reason, shares a long system
+  // text and writes a schema too large for strict output into the prompt.
+  const ANALYSE = {
+    model: 'anthropic/claude-haiku-5.5',
+    reasoning: { effort: 'high' },
+    system: 'You read ski tickets for a groomer.',
+    instruction: 'Classify the ticket',
+    outputSchema: {
+      type: 'object',
+      properties: { label: { type: 'string' } },
+      required: ['label'],
+    },
+    schemaInPrompt: true,
+    maxTokens: 64_000,
+  };
+  const ANALYSE_SCRIPT = LABELS_SCRIPT.replace(
+    JSON.stringify(CLASSIFY),
+    JSON.stringify(ANALYSE),
+  );
+
+  function analyseBodyFor(ticket: string) {
+    return resolveChatBody(
+      resolveRequest({ ...ANALYSE, input: { ticket } }, { modelOptions: true }),
+    );
+  }
+
+  test('a script that names a model, its reasoning, a system text and a schema in the prompt runs unchanged with batched AI on, against a batch to that model, and off, at the normal price', async function (assert) {
+    assert.notStrictEqual(ANALYSE_SCRIPT, LABELS_SCRIPT);
+
+    // Batched AI on: one batch to the named model, of the bodies
+    // realm.resolve sends; the next pass reads each answer out of the
+    // fenced JSON the model wrote.
+    let first = batchingPass(ANALYSE_SCRIPT);
+    assert.strictEqual((await first.done).waitingOn, 'batch_1');
+    let [batch] = first.submitted;
+    assert.strictEqual(
+      batch.model,
+      ANALYSE.model,
+      'the batch goes to the model',
+    );
+    assert.deepEqual(batch.requests, [
+      { customId: '0', body: analyseBodyFor('one') },
+      { customId: '1', body: analyseBodyFor('two') },
+    ]);
+    let body = batch.requests[0].body as Record<string, any>;
+    assert.deepEqual(body.reasoning, { effort: 'high', exclude: true });
+    assert.strictEqual(body.temperature, undefined);
+    assert.strictEqual(body.response_format, undefined, 'no strict schema');
+    assert.deepEqual(body.messages[0].content[0].cache_control, {
+      type: 'ephemeral',
+    });
+    assert.true(
+      body.messages[0].content[0].text.endsWith(ANALYSE.system),
+      'the system text follows the policy, as one cacheable prefix',
+    );
+    assert.deepEqual(
+      JSON.parse(body.messages[1].content).outputSchema,
+      ANALYSE.outputSchema,
+      'the schema is in the prompt',
+    );
+
+    let next = batchingPass(ANALYSE_SCRIPT, {
+      replayFrom: '2026-11-13T11:30:00.000Z',
+      read: async () => ({
+        entries: batch.journal,
+        batch: {
+          id: 'batch_1',
+          late: false,
+          state: 'completed',
+          requests: batch.requests.map(({ customId, body }) => ({
+            customId,
+            body,
+            answer: chatAnswer(
+              '```json\n' +
+                JSON.stringify({ label: `label-${ticketOf(body)}` }) +
+                '\n```',
+            ),
+          })),
+        },
+      }),
+    });
+    let onResult = await next.done;
+
+    // Batched AI off: the same script sends each request at the normal
+    // price, with the same options.
+    let off = batchingPass(ANALYSE_SCRIPT, {
+      batching: false,
+      resolve: async (request) => {
+        assert.strictEqual(request.model, ANALYSE.model);
+        assert.deepEqual(request.reasoning, { effort: 'high' });
+        assert.strictEqual(request.system, ANALYSE.system);
+        assert.true(request.schemaInPrompt);
+        assert.strictEqual(request.maxTokens, ANALYSE.maxTokens);
+        return {
+          output: {
+            label: `label-${(request.input as { ticket: string }).ticket}`,
+          },
+          model: ANALYSE.model,
+        };
+      },
+    });
+    let offResult = await off.done;
+    assert.strictEqual(off.submitted.length, 0);
+
+    assert.deepEqual(JSON.parse(onResult.scriptResult), [
+      'label-one',
+      'label-two',
+    ]);
+    assert.deepEqual(
+      JSON.parse(offResult.scriptResult),
+      JSON.parse(onResult.scriptResult),
+      'the script returns the same either way',
+    );
+  });
+
+  test('requests waiting together that name different models go at the normal price, and batched AI goes on for the run', async function (assert) {
+    let script = `
+      const [one, two] = await Promise.all([
+        realm.resolve({ ...${JSON.stringify(CLASSIFY)}, input: { ticket: 'one' } }),
+        realm.resolve({ ...${JSON.stringify(ANALYSE)}, input: { ticket: 'two' } }),
+      ]);
+      const three = await realm.resolve({ ...${JSON.stringify(ANALYSE)}, input: { ticket: 'three' } });
+      return [one.output.label, two.output.label];
+    `;
+    let { submitted, sentNow, events, done } = batchingPass(script, {
+      resolve: async (request) => ({
+        output: {
+          label: `label-${(request.input as { ticket: string }).ticket}`,
+        },
+        model: request.model,
+      }),
+    });
+    let result = await done;
+
+    assert.deepEqual(
+      sentNow,
+      [{ ticket: 'one' }, { ticket: 'two' }],
+      'the two models go at the normal price',
+    );
+    assert.strictEqual(submitted.length, 1, 'the next request is batched');
+    assert.strictEqual(submitted[0].model, ANALYSE.model);
+    assert.strictEqual(result.waitingOn, 'batch_1');
+    assert.true(
+      milestoneEvents(events).some((line) =>
+        /ask 2 models .*a batch goes to one model, so they go at the normal price$/.test(
+          line,
+        ),
+      ),
+      milestoneEvents(events).join('\n'),
+    );
+  });
+
+  test('a script outside an automation run cannot name a model', async function (assert) {
+    assert.throws(
+      () => resolveRequest({ ...ANALYSE, input: { ticket: 'one' } }),
+      /takes the option model only in an automation run/,
+    );
+  });
+
   test('a later pass that batches again names the milestone its script entered before the point where the last pass stopped', async function (assert) {
     let script = `
       realm.progress.milestone('classify tickets');

@@ -21,6 +21,7 @@ import {
   settleAutomationRunAIRequest,
 } from './automation-ai-spending.ts';
 import { openRouterModelsRealmURL } from './ai-batch-estimate.ts';
+import { checkAutomationModel } from './automation-models.ts';
 import { openRouterModelPrice } from './openrouter-model-price.ts';
 import { verifyRunToken } from './run-token.ts';
 
@@ -38,6 +39,8 @@ export const OPENROUTER_CHAT_COMPLETIONS_URL =
 //   minted, and the run is running and owned by the token's attempt;
 // - the request is a chat completion to OpenRouter, not streamed: the only
 //   request a run forwards is a `resolve` call;
+// - its model has a listed price, and is the default `realm.resolve` model or
+//   one the AI assistant offers (`checkAutomationModel`);
 // - its worst case is priced at the model's listed price and reserved against
 //   the run's `aiCredits` cap for the token's attempt
 //   (`admitAutomationRunAIRequest`).
@@ -212,6 +215,18 @@ export async function admitRunForward(
       model
         ? `Boxel has no listed price for the model ${model}, so an automation run can't send a request to it`
         : 'The request names no model',
+    );
+  }
+  let allowed = await checkAutomationModel(
+    dbAdapter,
+    virtualNetwork,
+    price.modelId,
+  );
+  if (!allowed.ok) {
+    return refuse(
+      allowed.status,
+      allowed.message,
+      `run ${run.runId}: ${allowed.message}`,
     );
   }
   let admission = await admitAutomationRunAIRequest(dbAdapter, {
