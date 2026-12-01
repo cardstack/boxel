@@ -329,10 +329,14 @@ function readValue(ctx: Context, source: KeyValueSource): Promise<string> {
 }
 
 function describeShare(share: KeyShare, keyNames: Map<string, string>): string {
+  // A realm's listing says when the service refused an active share's key;
+  // `boxel keys swap` replaces it as it does a suspended share's.
   let state =
-    share.state === 'active'
-      ? `${FG_GREEN}active${RESET}`
-      : `${FG_RED}suspended${RESET} (${share.suspensionReason})`;
+    share.state !== 'active'
+      ? `${FG_RED}suspended${RESET} (${share.suspensionReason})`
+      : share.keyRefused
+        ? `${FG_YELLOW}active, key refused by the service${RESET}`
+        : `${FG_GREEN}active${RESET}`;
   let key =
     share.keyId === undefined
       ? ''
@@ -1086,7 +1090,13 @@ export async function keysSwap(
     ),
   ];
   let share: KeyShare;
-  if (listed && listed.state === 'suspended' && uncovered.length > 0) {
+  // A share that stopped working, suspended or holding a key the service
+  // refused, takes the key through the window when the key has no grant for
+  // where the share's operations send.
+  let replaceable =
+    listed !== undefined &&
+    (listed.state === 'suspended' || listed.keyRefused === true);
+  if (listed && replaceable && uncovered.length > 0) {
     let hosts = uncovered.map((d) => new URL(d).host).join(', ');
     say(
       ctx,

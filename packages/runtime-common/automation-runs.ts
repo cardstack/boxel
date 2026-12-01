@@ -309,6 +309,29 @@ export async function listAutomationRuns(
   };
 }
 
+// The page of `listAutomationRuns`, `limit` runs a page, that lists the
+// automation's run `runId`, counting from 1; undefined when the automation
+// has no such run.
+export async function pageOfAutomationRun(
+  querier: Querier,
+  automationId: RealmResourceIdentifier,
+  runId: string,
+  limit: number,
+): Promise<number | undefined> {
+  if (!isAutomationRunId(runId)) {
+    return undefined;
+  }
+  let [row] = (await querier([
+    'SELECT (SELECT count(*) FROM automation_runs n WHERE n.automation_id = r.automation_id',
+    'AND (n.created_at, n.id) > (r.created_at, r.id)) AS newer',
+    'FROM automation_runs r WHERE r.id =',
+    param(runId),
+    'AND r.automation_id =',
+    param(automationId),
+  ] as Expression)) as { newer: PgPrimitive }[];
+  return row ? Math.floor(Number(row.newer) / limit) + 1 : undefined;
+}
+
 // An automation's runs waiting for their first attempt or running, oldest
 // first by when they were made: the runs the automation's queue holds, which
 // it runs one at a time.

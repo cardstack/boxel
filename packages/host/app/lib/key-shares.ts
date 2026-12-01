@@ -40,6 +40,8 @@ export interface RealmKeyShare {
   suspendedBy: string | null;
   suspendedAt: string | null;
   operations: RealmKeyShareOperation[];
+  // Whether the service refused the key an active share holds.
+  keyRefused: boolean;
 }
 
 // The realm server refused a change or a listing, with its status and its own
@@ -102,6 +104,7 @@ export async function listRealmKeyShares(
     suspendedBy: attributes.suspendedBy ?? null,
     suspendedAt: attributes.suspendedAt ?? null,
     operations: attributes.operations ?? [],
+    keyRefused: attributes.keyRefused === true,
   }));
 }
 
