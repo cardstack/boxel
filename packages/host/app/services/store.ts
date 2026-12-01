@@ -4316,6 +4316,33 @@ export default class StoreService extends Service implements StoreInterface {
             }
           }
 
+          let answerAwaited = reloadFile
+            ? this.#operationAnswerAwaited(event)
+            : undefined;
+          if (answerAwaited) {
+            // This tab's own operation, ahead of the realm's answer to it.
+            // See `#operationsAwaitingAnswer`.
+            realmEventsLogger.debug(
+              `deciding on ${invalidation} once request ${clientRequestId} is answered`,
+            );
+            let token = waiter.beginAsync(
+              undefined,
+              `decide on ${invalidation} after its operation is answered`,
+            );
+            let decide = () => {
+              try {
+                if (!isDestroying(this) && !isDestroyed(this)) {
+                  this.#reloadInvalidatedInstances(event, [invalidation]);
+                }
+              } finally {
+                waiter.endAsync(token);
+              }
+            };
+            answerAwaited.then(decide, decide);
+            reloadsTriggered++;
+            continue;
+          }
+
           if (reloadFile) {
             // Record what this reload will bring before starting it, so a
             // duplicate arriving while it is in flight has something to
@@ -6486,6 +6513,47 @@ export default class StoreService extends Service implements StoreInterface {
     this.#recordWrittenVersion(instance, {
       data: { meta: { version } },
     } as SingleCardDocument);
+  }
+
+  // An operation this tab applied locally and has sent, by its request id,
+  // until the realm's answer to it has been taken in. The realm indexes the
+  // write before it answers, so the write's own index event can arrive first,
+  // while the card holds the operation's effect but not yet the version the
+  // answer reports. Judged then, the echo looks like a stranger's and the card
+  // is read again for a state it already holds. Its reloads wait for the
+  // answer instead and are decided against what the answer recorded: a
+  // confirmed base leaves the version rule to skip them, and an unconfirmed
+  // one has already been read again by the ledger.
+  #operationsAwaitingAnswer = new Map<string, Promise<unknown>>();
+
+  awaitOperationAnswer(clientRequestId: string, answered: Promise<unknown>) {
+    this.#operationsAwaitingAnswer.set(clientRequestId, answered);
+    let forget = () => {
+      if (this.#operationsAwaitingAnswer.get(clientRequestId) === answered) {
+        this.#operationsAwaitingAnswer.delete(clientRequestId);
+      }
+    };
+    answered.then(forget, forget);
+  }
+
+  // The answer an event's own write is still waiting for, when it is an
+  // operation of this tab's in flight. See `#operationsAwaitingAnswer`.
+  #operationAnswerAwaited(
+    event: IncrementalIndexEventContent | RealmWideIncrementalIndexEventContent,
+  ): Promise<unknown> | undefined {
+    if (this.#operationsAwaitingAnswer.size === 0) {
+      return undefined;
+    }
+    for (let id of [
+      event.clientRequestId,
+      ...(event.coalescedWrites ?? []).map((write) => write.clientRequestId),
+    ]) {
+      let answered = id ? this.#operationsAwaitingAnswer.get(id) : undefined;
+      if (answered) {
+        return answered;
+      }
+    }
+    return undefined;
   }
 
   // Put a source document an operation produced onto a held instance.
