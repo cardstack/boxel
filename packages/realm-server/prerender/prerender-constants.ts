@@ -172,6 +172,14 @@ function parseTimeoutMs(raw: string | undefined, fallback: number): number {
   return Math.max(MIN_TIMEOUT_MS, parsed);
 }
 
+// How long Puppeteer waits for Chrome to answer any one DevTools protocol call
+// before failing it. This is Puppeteer's own default, passed explicitly
+// because a wait in a tab is bounded by it too: `waitForFunction` holds a
+// single protocol call open until its predicate passes, so one wait can never
+// outlast this, whatever `timeout` it is given. A wait that may run longer
+// goes through `waitForFunctionUntil` (utils.ts).
+export const BROWSER_PROTOCOL_TIMEOUT_MS = 180_000;
+
 // Primary knob for prerender timeout behavior across layers.
 export const prerenderRenderTimeoutMs = parseTimeoutMs(
   process.env.RENDER_TIMEOUT_MS,

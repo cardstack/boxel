@@ -116,8 +116,14 @@ function resetDispatcher() {
   previous?.close().catch(() => undefined);
 }
 
+// The total timeout bounds the whole exchange, so undici's own header and
+// body timeouts are off: left at their defaults they would end, after five
+// minutes, a call the total timeout still allows — a model call that sends
+// nothing until its whole answer is ready, among them.
 function guardedDispatcher(): Agent {
   return (dispatcher ??= new Agent({
+    headersTimeout: 0,
+    bodyTimeout: 0,
     connect: {
       timeout: settings.connectTimeoutMs,
       lookup: guardedLookup({
