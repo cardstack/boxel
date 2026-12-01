@@ -124,6 +124,7 @@ export default class Workspace extends Component<Signature> {
           workspace-background-image-url=this.workspace.backgroundImageURL
         }}
         data-workspace-tile
+        data-nav-frame
         {{this.workspace.captureTile}}
         data-test-workspace={{this.workspace.name}}
         data-test-workspace-variant={{@variant}}
@@ -621,6 +622,8 @@ export default class Workspace extends Component<Signature> {
         display: flex;
         flex-direction: column;
         min-width: 0;
+        /* Keeps a gap around it when the keyboard scrolls it into view. */
+        scroll-margin-block: var(--boxel-sp);
         color: var(--boxel-light);
       }
       .workspace.is-loading {

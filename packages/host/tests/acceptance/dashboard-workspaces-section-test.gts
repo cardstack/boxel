@@ -767,6 +767,37 @@ module('Acceptance | dashboard workspaces section', function (hooks) {
           .isFocused();
       });
 
+      test('the first arrow key brings New Workspace below the band with its ring showing', async function (assert) {
+        await visitDashboard(assert, 2);
+        let scroller = find('[data-test-dashboard-scroller]') as HTMLElement;
+        let tile = find('[data-test-add-workspace]') as HTMLElement;
+        scroller.scrollTop = scroller.scrollHeight;
+        await settled();
+        // Items scrolled into view land below the frosted band at the top.
+        let band = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+        // The runner may draw the app scaled down; the band is in CSS pixels.
+        let scale =
+          scroller.getBoundingClientRect().height / scroller.offsetHeight || 1;
+        let bandBottom = () =>
+          scroller.getBoundingClientRect().top + band * scale;
+        assert.ok(
+          tile.getBoundingClientRect().top < bandBottom(),
+          'New Workspace starts scrolled up out of view',
+        );
+        tile.focus({ preventScroll: true });
+
+        await pressKey('ArrowRight');
+
+        assert.strictEqual(ringName(), 'New Workspace');
+        // The cursor's ring (`--dashboard-ring`) stands 2px outside the tile.
+        let ring = 2;
+        let { top } = tile.getBoundingClientRect();
+        assert.ok(
+          top - ring * scale >= bandBottom() - 0.5,
+          `its ring clears the band (tile ${top}, band ${bandBottom()})`,
+        );
+      });
+
       test('the first arrow key shows the ring without moving the cursor, and a pointer press hides it', async function (assert) {
         await visitDashboard(assert, 2);
         let tileName = workspaceNames(RECENT_TILES)[2]!;
