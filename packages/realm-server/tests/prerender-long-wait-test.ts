@@ -3,10 +3,6 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import puppeteer, { type Browser } from 'puppeteer';
 import {
-  CHROME_NO_SANDBOX_ARGS,
-  chromeSandboxEnabled,
-} from '@cardstack/runtime-common/chrome-sandbox';
-import {
   describeWaitFailure,
   waitForFunctionUntil,
 } from '../prerender/utils.ts';
@@ -14,10 +10,15 @@ import {
   BROWSER_PROTOCOL_TIMEOUT_MS,
   MAX_COMMAND_TIMEOUT_MS,
 } from '../prerender/prerender-constants.ts';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import { Agent } from 'undici';
 import {
   dispatcherForRequestTimeout,
   FETCH_DEFAULT_HEADERS_TIMEOUT_MS,
+  LONG_REQUEST_AGENT_OPTIONS,
 } from '../prerender/command-request-dispatcher.ts';
+import { GUARDED_AGENT_TIMEOUTS } from '../lib/outbound/client.ts';
 
 // A command's tab is waited on for as long as its caller allows: for an
 // automation run, its time limit. These run against a browser whose protocol
@@ -33,9 +34,6 @@ module(basename(import.meta.filename), function () {
       browser = await puppeteer.launch({
         headless: true,
         protocolTimeout: PROTOCOL_TIMEOUT_MS,
-        ...(chromeSandboxEnabled()
-          ? {}
-          : { args: [...CHROME_NO_SANDBOX_ARGS] }),
       });
     });
 
@@ -113,6 +111,58 @@ module(basename(import.meta.filename), function () {
         await page.close();
       }
     });
+
+    test('waitForFunctionUntil ends at an abort that landed before it started', async function (assert) {
+      let page = await pageAnsweringAfter(PROTOCOL_TIMEOUT_MS * 10);
+      let controller = new AbortController();
+      controller.abort('caller went away');
+      let started = Date.now();
+      try {
+        await waitForFunctionUntil(
+          page,
+          () => (globalThis as any).answered === 'yes',
+          {
+            timeoutMs: PROTOCOL_TIMEOUT_MS * 3,
+            sliceMs: PROTOCOL_TIMEOUT_MS / 2,
+            signal: controller.signal,
+          },
+        );
+        assert.ok(false, 'the wait should have ended at the abort');
+      } catch (err) {
+        assert.strictEqual(err, 'caller went away', "the signal's reason");
+        assert.true(
+          Date.now() - started < PROTOCOL_TIMEOUT_MS / 2,
+          'without waiting a slice',
+        );
+      } finally {
+        await page.close();
+      }
+    });
+
+    test('waitForFunctionUntil ends at an abort whose reason is a TimeoutError', async function (assert) {
+      let page = await pageAnsweringAfter(PROTOCOL_TIMEOUT_MS * 10);
+      let started = Date.now();
+      try {
+        await waitForFunctionUntil(
+          page,
+          () => (globalThis as any).answered === 'yes',
+          {
+            timeoutMs: PROTOCOL_TIMEOUT_MS * 3,
+            sliceMs: PROTOCOL_TIMEOUT_MS / 2,
+            signal: AbortSignal.timeout(PROTOCOL_TIMEOUT_MS / 4),
+          },
+        );
+        assert.ok(false, 'the wait should have ended at the abort');
+      } catch (err: any) {
+        assert.strictEqual(err?.name, 'TimeoutError');
+        assert.true(
+          Date.now() - started < PROTOCOL_TIMEOUT_MS,
+          `at the abort, not its own timeout (${Date.now() - started} ms)`,
+        );
+      } finally {
+        await page.close();
+      }
+    });
   });
 
   test('a failed wait names what failed it', function (assert) {
@@ -138,7 +188,7 @@ module(basename(import.meta.filename), function () {
     );
   });
 
-  test('only a request that can outlast fetch’s default timeouts gets the long-request dispatcher', function (assert) {
+  test('only a request that can outlast fetch’s default header timeout gets the long-request dispatcher', function (assert) {
     assert.strictEqual(
       dispatcherForRequestTimeout(FETCH_DEFAULT_HEADERS_TIMEOUT_MS),
       undefined,
@@ -150,6 +200,51 @@ module(basename(import.meta.filename), function () {
       dispatcherForRequestTimeout(FETCH_DEFAULT_HEADERS_TIMEOUT_MS + 1),
       dispatcher,
       'every such request shares it',
+    );
+    assert.deepEqual(
+      { ...LONG_REQUEST_AGENT_OPTIONS },
+      { headersTimeout: 0 },
+      'its header timeout is off, and its body keeps the default timeout',
+    );
+  });
+
+  test('a long-request agent still fails a body that stalls after its headers', async function (assert) {
+    // The agent's options with the body timeout shrunk, so a stall shows in
+    // a second rather than five minutes.
+    let agent = new Agent({ ...LONG_REQUEST_AGENT_OPTIONS, bodyTimeout: 500 });
+    let server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"partial":');
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      let { port } = server.address() as AddressInfo;
+      let response = await fetch(`http://127.0.0.1:${port}/`, {
+        dispatcher: agent,
+      } as RequestInit);
+      try {
+        await response.text();
+        assert.ok(false, 'the stalled body should have failed');
+      } catch (err: any) {
+        let code = err?.cause?.code ?? err?.code;
+        assert.strictEqual(code, 'UND_ERR_BODY_TIMEOUT');
+      }
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      await agent.close();
+    }
+  });
+
+  test("the outbound client's agent leaves the exchange to its total timeout", function (assert) {
+    assert.deepEqual(
+      { ...GUARDED_AGENT_TIMEOUTS },
+      {
+        headersTimeout: 0,
+        bodyTimeout: 0,
+      },
     );
   });
 });

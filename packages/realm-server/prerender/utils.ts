@@ -3252,18 +3252,29 @@ export async function waitForFunctionUntil<
 ) {
   let sliceMs = options.sliceMs ?? WAIT_SLICE_MS;
   let deadline = Date.now() + options.timeoutMs;
+  let signal = options.signal;
   for (;;) {
+    // Puppeteer hears only an abort that lands while a wait is running, so a
+    // signal that aborted before this slice, or between two slices, is
+    // checked here. An abort ends the wait with the signal's reason, as
+    // Puppeteer's own does, whatever that reason is named.
+    if (signal?.aborted) {
+      throw signal.reason;
+    }
     let remainingMs = Math.max(1, deadline - Date.now());
     try {
       return await page.waitForFunction(
         pageFunction,
         {
           timeout: Math.min(remainingMs, sliceMs),
-          ...(options.signal ? { signal: options.signal } : {}),
+          ...(signal ? { signal } : {}),
         },
         ...args,
       );
     } catch (err) {
+      if (signal?.aborted) {
+        throw signal.reason;
+      }
       if (isPuppeteerTimeoutError(err) && Date.now() < deadline) {
         continue;
       }
