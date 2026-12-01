@@ -108,6 +108,8 @@ module('Integration | tools | create-submission-workflow', function (hooks) {
       @field catalogRealmUrl = contains(StringField);
       @field roomId = contains(StringField);
       @field branchName = contains(StringField);
+      @field prCreationError = contains(StringField);
+      @field failedStep = contains(StringField);
       @field listing = linksTo(Listing);
       @field prCard = linksTo(CardDef);
     }
@@ -150,39 +152,53 @@ module('Integration | tools | create-submission-workflow', function (hooks) {
     ]);
   });
 
-  test("submitting a listing again sends it to the submitter's earlier submission", async function (assert) {
+  test("submitting a listing again sends it to the submitter's earlier submission once its run has finished", async function (assert) {
     let toolService = getService('tool-service');
     let input = {
       realm: testRealmURL,
       listingId: `${testRealmURL}Listing/test-listing`,
     };
-    await new CreateSubmissionWorkflowTool(toolService.toolContext).execute(
-      input,
+    let submit = () =>
+      new CreateSubmissionWorkflowTool(toolService.toolContext).execute(input);
+    let triggers = () =>
+      mockMatrixUtils.getRoomIds().flatMap((roomId) =>
+        mockMatrixUtils
+          .getRoomEvents(roomId)
+          .filter((e) => e.type === 'app.boxel.bot-trigger')
+          .map((e) => ({ roomId, content: e.content as any })),
+      );
+
+    await submit();
+    let [create] = triggers();
+    let workflowCardId = create.content.input.workflowCardUrl;
+
+    await submit();
+    assert.deepEqual(
+      triggers().map((t) => t.content.type),
+      ['pr-listing-create'],
+      'a submission whose run has not finished is not run again',
     );
-    await new CreateSubmissionWorkflowTool(toolService.toolContext).execute(
-      input,
-    );
+
+    let store = getService('store') as StoreService;
+    await store.patch(workflowCardId, {
+      attributes: { prCreationError: 'PR creation failed: boom' },
+    });
+    await submit();
 
     assert.strictEqual(
       requestedAdoptsFrom.length,
       1,
       'only the first submission makes a workflow card',
     );
-    let triggers = mockMatrixUtils.getRoomIds().flatMap((roomId) =>
-      mockMatrixUtils
-        .getRoomEvents(roomId)
-        .filter((e) => e.type === 'app.boxel.bot-trigger')
-        .map((e) => ({ roomId, content: e.content as any })),
-    );
+    let all = triggers();
     assert.deepEqual(
-      triggers.map((t) => t.content.type),
+      all.map((t) => t.content.type),
       ['pr-listing-create', 'pr-listing-retry'],
     );
-    let [create, retry] = triggers;
-    assert.strictEqual(retry.roomId, create.roomId, 'reuses the room');
+    assert.strictEqual(all[1].roomId, create.roomId, 'reuses the room');
     assert.strictEqual(
-      retry.content.input.workflowCardUrl,
-      create.content.input.workflowCardUrl,
+      all[1].content.input.workflowCardUrl,
+      workflowCardId,
       'retries the earlier workflow card',
     );
   });

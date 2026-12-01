@@ -36,6 +36,26 @@ const SUBMISSION_WORKFLOW_CARD_REF: ResolvedCodeRef = {
   name: 'SubmissionWorkflowCard',
 };
 
+// Local view of the catalog's SubmissionWorkflowCard, whose definition this
+// repo doesn't build against.
+interface WorkflowCardView {
+  id?: string;
+  roomId?: string;
+  branchName?: string;
+  prCreationError?: string | null;
+  failedStep?: string | null;
+  prCard?: unknown;
+}
+
+function hasPrCard(card: WorkflowCardView): boolean {
+  try {
+    return !!card.prCard;
+  } catch {
+    // A link whose card isn't loaded yet still names a PrCard.
+    return true;
+  }
+}
+
 export default class CreateSubmissionWorkflowTool extends HostBaseTool<
   typeof BaseToolModule.CreateListingPRRequestInput
 > {
@@ -84,16 +104,19 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
     // Submitting a listing again sends its changes to the submitter's earlier
     // submission, whose pull request takes them as a new commit, instead of
     // opening another pull request for the same listing.
-    let earlierWorkflowCardId = submittedBy
+    let earlier = submittedBy
       ? await this.findEarlierSubmission(listingId, submittedBy, workflowRealm)
       : undefined;
-    if (earlierWorkflowCardId) {
+    if (earlier) {
       await new OpenInInteractModeTool(this.toolContext).execute({
-        cardId: earlierWorkflowCardId,
+        cardId: earlier.id,
       });
-      await new RetrySubmissionWorkflowTool(this.toolContext).execute({
-        workflowCardId: earlierWorkflowCardId,
-      });
+      // A run that hasn't finished takes no second run on the same branch.
+      if (!earlier.inProgress) {
+        await new RetrySubmissionWorkflowTool(this.toolContext).execute({
+          workflowCardId: earlier.id,
+        });
+      }
       return;
     }
 
@@ -199,7 +222,7 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
     listingId: string,
     submittedBy: string,
     workflowRealm: string,
-  ): Promise<string | undefined> {
+  ): Promise<{ id: string; inProgress: boolean } | undefined> {
     let query: Query = {
       filter: {
         on: SUBMISSION_WORKFLOW_CARD_REF,
@@ -207,12 +230,19 @@ export default class CreateSubmissionWorkflowTool extends HostBaseTool<
       },
       sort: [{ by: 'createdAt', direction: 'desc' }],
     };
-    let [latest] = (await this.store.search(query, [workflowRealm])) as {
-      id?: string;
-      roomId?: string;
-    }[];
-    // A submission from before cards kept their room cannot be sent again.
-    return latest?.roomId ? latest.id : undefined;
+    let [latest] = (await this.store.search(query, [workflowRealm])) as
+      | WorkflowCardView[]
+      | undefined[];
+    // A submission from before cards kept their room or branch cannot be sent
+    // again to the same pull request.
+    if (!latest?.id || !latest.roomId || !latest.branchName) {
+      return undefined;
+    }
+    return {
+      id: latest.id,
+      inProgress:
+        !latest.prCreationError && !latest.failedStep && !hasPrCard(latest),
+    };
   }
 
   private get catalogRealm(): string | undefined {

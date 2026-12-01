@@ -1122,7 +1122,7 @@ module('command runner', () => {
           createdBranches.push(params);
           return { ref: 'refs/heads/test', sha: 'abc123' };
         },
-        findPullRequest: async () => null,
+        findPullRequest: async () => ({ number: 1, open: true }),
         writeFileToBranch: async () => ({ commitSha: 'def456' }),
         writeFilesToBranch: async (params) => {
           branchWrites.push(params);
