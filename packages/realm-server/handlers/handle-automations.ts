@@ -1359,6 +1359,8 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
           log: summary.log,
           callApiCalls: summary.callApiCalls,
           resolveCalls: summary.resolveCalls,
+          batches: summary.batches,
+          followUpOf: summary.followUpOf,
           writes: {
             count: run.writes,
             ...(summary.stagedFiles ? { staged: summary.stagedFiles } : {}),

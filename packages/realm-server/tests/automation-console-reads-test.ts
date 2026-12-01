@@ -15,6 +15,8 @@ import {
   insertPermissions,
   param,
   query,
+  recordAIBatch,
+  recordAIBatchSettled,
   ri,
   rri,
   type AutomationRun,
@@ -352,6 +354,245 @@ module(basename(import.meta.filename), function (hooks) {
         staged: [],
         stagedReplacedBy: later.id,
       });
+    });
+
+    test('a run’s report lists the batches the run submitted, how each ended and what Boxel charged, and a follow-up’s report names the batch the follow-up picks up', async function (assert) {
+      let owner = await ownerUser();
+      let submitting = await newRun(OWNER);
+      async function submit(run: AutomationRun, batchId: string) {
+        await recordAIBatch(dbAdapter, {
+          batchId,
+          runId: run.id,
+          actsAs: OWNER,
+          realm: ri(realm.url),
+          automationId: rri(automationURL()),
+          model: 'openai/gpt-4.1-mini',
+          requestCount: 4,
+          milestone: 'Summarize',
+          estimatedUsd: 0.02,
+          runAIReservation: `reservation-${batchId}`,
+          reservedCredits: 4,
+          deadline: new Date('2026-11-10T20:00:00.000Z'),
+          expiresAt: null,
+          state: 'in_progress',
+          submittedAt: new Date('2026-11-10T19:00:00.000Z'),
+        });
+      }
+      let batchId = `batch_${randomUUID()}`;
+      await submit(submitting, batchId);
+
+      let waiting = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: submitting.id,
+      });
+      assert.strictEqual(waiting.status, 200, waiting.text);
+      assert.deepEqual(
+        waiting.body.data.attributes.batches,
+        [
+          {
+            batchId,
+            runId: submitting.id,
+            milestone: 'Summarize',
+            requestCount: 4,
+            submittedAt: '2026-11-10T19:00:00.000Z',
+            deadline: '2026-11-10T20:00:00.000Z',
+            finalizedAt: null,
+            state: 'in_progress',
+            stateReadAt: waiting.body.data.attributes.batches[0]?.stateReadAt,
+            outcome: 'waiting',
+            followUp: null,
+            followUpHold: null,
+            cost: { kind: 'pending' },
+          },
+        ],
+        'a batch whose follow-up hasn’t started waits, and the batch’s cost is pending',
+      );
+      assert.strictEqual(
+        waiting.body.data.attributes.followUpOf,
+        null,
+        'a run that follows up no batch names none',
+      );
+
+      // The follow-up starts with the batch's results, and the settle job
+      // charges the batch.
+      let followUp = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(realm.url),
+        trigger: 'batch',
+        slot: batchId,
+        actsAs: OWNER,
+      });
+      await setRun(followUp.id, `state = 'running'`);
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'completed', finalized_at = now(), follow_up_results_read_at = now(), follow_up_run_id =`,
+        param(followUp.id),
+        'WHERE batch_id =',
+        param(batchId),
+      ]);
+      await addToCreditsLedger(dbAdapter, {
+        userId: owner.id,
+        creditAmount: -12,
+        creditType: 'extra_credit_used',
+        subscriptionCycleId: null,
+        charge: {
+          kind: 'batched_ai',
+          realm: ri(realm.url),
+          runId: submitting.id,
+          batchId,
+        },
+        chargeId: randomUUID(),
+      });
+      await recordAIBatchSettled(dbAdapter, batchId, {
+        usd: 0.012,
+        estimated: false,
+      });
+
+      let completed = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: submitting.id,
+      });
+      let [batch] = completed.body.data.attributes.batches;
+      assert.deepEqual(
+        [batch.outcome, batch.followUp, batch.cost],
+        [
+          'completed',
+          { runId: followUp.id, state: 'running' },
+          { kind: 'settled', credits: 12, estimated: false },
+        ],
+        'a batch the follow-up started with reads as completed, links the follow-up, and shows the credits Boxel charged',
+      );
+      assert.strictEqual(
+        completed.body.data.attributes.cost.creditsByKind.batched_ai,
+        12,
+        'the run’s receipt counts the batch’s charge',
+      );
+
+      let followedUp = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: followUp.id,
+      });
+      assert.deepEqual(
+        followedUp.body.data.attributes.batches,
+        [],
+        'the follow-up submitted no batch of its own',
+      );
+      assert.deepEqual(
+        [
+          followedUp.body.data.attributes.followUpOf?.batchId,
+          followedUp.body.data.attributes.followUpOf?.runId,
+        ],
+        [batchId, submitting.id],
+        'the follow-up names the batch the follow-up picks up and the run that submitted the batch',
+      );
+
+      // A batch a run found still open at the deadline: the follow-up sent
+      // the requests at the normal price.
+      let late = await newRun(OWNER);
+      let lateId = `batch_${randomUUID()}`;
+      await submit(late, lateId);
+      await query(dbAdapter, [
+        'UPDATE ai_batches SET deadline_missed_at = now() WHERE batch_id =',
+        param(lateId),
+      ]);
+      let lateReport = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: late.id,
+      });
+      assert.deepEqual(
+        lateReport.body.data.attributes.batches.map(
+          (b: { outcome: string; cost: unknown }) => [b.outcome, b.cost],
+        ),
+        [['deadline-reached', { kind: 'pending' }]],
+        'a late batch reads as deadline reached, and the batch’s cost stays pending until the settle job charges the batch',
+      );
+
+      // A batch OpenRouter ended without results before any run found the
+      // batch unusable.
+      let failed = await newRun(OWNER);
+      let failedId = `batch_${randomUUID()}`;
+      await submit(failed, failedId);
+      await query(dbAdapter, [
+        `UPDATE ai_batches SET state = 'expired', finalized_at = now() - interval '5 minutes', deadline_missed_at = now() WHERE batch_id =`,
+        param(failedId),
+      ]);
+      let failedReport = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: failed.id,
+      });
+      assert.strictEqual(
+        failedReport.body.data.attributes.batches[0]?.outcome,
+        'provider-ended',
+        'a batch the AI provider ended before the deadline reads as ended by the provider',
+      );
+    });
+
+    test('a batch reads as completed only once the follow-up read the batch’s results, and a follow-up that ended first, or a hold, says so', async function (assert) {
+      let submitting = await newRun(OWNER);
+      let batchId = `batch_${randomUUID()}`;
+      await recordAIBatch(dbAdapter, {
+        batchId,
+        runId: submitting.id,
+        actsAs: OWNER,
+        realm: ri(realm.url),
+        automationId: rri(automationURL()),
+        model: 'openai/gpt-4.1-mini',
+        requestCount: 2,
+        milestone: 'Summarize',
+        estimatedUsd: 0.02,
+        runAIReservation: `reservation-${batchId}`,
+        reservedCredits: 2,
+        deadline: new Date('2026-11-10T20:00:00.000Z'),
+        expiresAt: null,
+        state: 'completed',
+      });
+      async function outcomeOf(runId: string, key: 'batches' | 'followUpOf') {
+        let report = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+          run: runId,
+        });
+        let attributes = report.body.data.attributes;
+        let batch =
+          key === 'batches' ? attributes.batches[0] : attributes.followUpOf;
+        return [batch?.outcome, batch?.followUpHold];
+      }
+
+      // The follow-up started but hasn't read the batch: still waiting.
+      let followUp = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(realm.url),
+        trigger: 'batch',
+        slot: batchId,
+        actsAs: OWNER,
+      });
+      await setRun(followUp.id, `state = 'running'`);
+      await query(dbAdapter, [
+        'UPDATE ai_batches SET follow_up_run_id =',
+        param(followUp.id),
+        'WHERE batch_id =',
+        param(batchId),
+      ]);
+      assert.deepEqual(
+        await outcomeOf(submitting.id, 'batches'),
+        ['waiting', null],
+        'a completed batch whose follow-up hasn’t read the batch still waits',
+      );
+
+      // A retry hold recorded on the batch.
+      await query(dbAdapter, [
+        'UPDATE ai_batches SET follow_up_held_at = now() WHERE batch_id =',
+        param(batchId),
+      ]);
+      assert.deepEqual(
+        await outcomeOf(submitting.id, 'batches'),
+        ['waiting', 'retrying'],
+        'a hold the batch records reads as a retry',
+      );
+
+      // The hold replaced the follow-up: the replaced run's slot carries the
+      // hold's mark, and the replaced run still names the batch.
+      await setRun(
+        followUp.id,
+        `state = 'canceled', slot = slot || ':held:' || id::text`,
+      );
+      assert.deepEqual(
+        (await outcomeOf(followUp.id, 'followUpOf'))[0],
+        'follow-up-ended',
+        'a follow-up a hold replaced still names the batch, and the batch reads as the follow-up ending before reading the batch',
+      );
     });
 
     test('a caller who is not a direct writer is refused, and a run of another realm is not found', async function (assert) {

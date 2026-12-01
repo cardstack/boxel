@@ -681,7 +681,13 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.deepEqual(
         active.switchedOn
-          ? [active.openBatches, active.openBatchCount]
+          ? [
+              active.openBatches.map(({ submittedAt, ...batch }) => ({
+                ...batch,
+                submittedAt: typeof submittedAt,
+              })),
+              active.openBatchCount,
+            ]
           : undefined,
         [
           [
@@ -690,17 +696,25 @@ module(basename(import.meta.filename), function (hooks) {
               deadline: '2026-11-10T19:00:00.000Z',
               requestCount: 3,
               followUpHeld: false,
+              runId: submitting.id,
+              submittedAt: 'string',
+              state: 'in_progress',
+              cost: { kind: 'pending' },
             },
             {
               batchId: 'batch_late',
               deadline: '2026-11-10T20:00:00.000Z',
               requestCount: 3,
               followUpHeld: false,
+              runId: submitting.id,
+              submittedAt: 'string',
+              state: 'in_progress',
+              cost: { kind: 'pending' },
             },
           ],
           2,
         ],
-        'an active automation lists each open batch, earliest deadline first, its follow-up not held',
+        'an active automation lists each open batch, earliest deadline first, with the run that submitted the batch, the AI provider’s status and a pending cost, its follow-up not held',
       );
 
       let paused = await pauseAutomation(
@@ -1773,6 +1787,43 @@ module(basename(import.meta.filename), function (hooks) {
         }
       });
 
+      test('naming a run answers the page that lists the run, and a run the automation lacks answers the first page', async function (assert) {
+        await writeAutomation();
+        let runs = [];
+        for (let i = 0; i < 5; i++) {
+          runs.push(await made('manual', randomUUID(), 50 - i * 10));
+        }
+        let newestFirst = runs.map((run) => run.id).reverse();
+        for (let [index, page] of [
+          [0, 1],
+          [1, 1],
+          [2, 2],
+          [4, 3],
+        ] as const) {
+          let { data, meta } = await listed(ADMIN, {
+            limit: '2',
+            run: newestFirst[index],
+          });
+          assert.deepEqual(
+            [meta.page, data.some(({ id }) => id === newestFirst[index])],
+            [page, true],
+            `the run at place ${index + 1} is on page ${page}`,
+          );
+        }
+        let unknown = await listed(ADMIN, { limit: '2', run: randomUUID() });
+        assert.deepEqual(
+          [unknown.meta.page, unknown.data.map(({ id }) => id)],
+          [1, newestFirst.slice(0, 2)],
+          'a run the automation lacks answers the first page',
+        );
+        let malformed = await listed(ADMIN, { limit: '2', run: 'nope' });
+        assert.strictEqual(
+          malformed.meta.page,
+          1,
+          'a run id that is no UUID answers the first page',
+        );
+      });
+
       test("another automation's runs are never listed", async function (assert) {
         await writeAutomation();
         let own = await made('manual', randomUUID(), 10);
@@ -2382,6 +2433,7 @@ module(basename(import.meta.filename), function (hooks) {
           lastResult: null,
           lastFinishedAt: null,
           currentRun: null,
+          openBatches: null,
           notice: null,
         });
         assert.deepEqual(
@@ -2438,6 +2490,54 @@ module(basename(import.meta.filename), function (hooks) {
             : [],
           [500, 42],
           "the card's status reads the same cap and spend",
+        );
+      });
+
+      test('a switched-on automation lists how many open batches the automation has and the earliest deadline among them', async function (assert) {
+        await writeAutomation();
+        await switchOn();
+        let [before] = await entries(PAYER);
+        assert.strictEqual(
+          before.attributes.openBatches,
+          null,
+          'an automation with no open batches lists none',
+        );
+        let submitting = await createAutomationRun(dbAdapter, {
+          automationId: rri(automationURL()),
+          realm: ri(testRealm.url),
+          trigger: 'nightly',
+          slot: randomUUID(),
+          actsAs: PAYER,
+        });
+        for (let [batchId, deadline] of [
+          ['list_batch_late', '2026-11-10T20:00:00.000Z'],
+          ['list_batch_soon', '2026-11-10T19:00:00.000Z'],
+          ['list_batch_dropped', '2026-11-10T18:00:00.000Z'],
+        ]) {
+          await recordAIBatch(dbAdapter, {
+            batchId,
+            runId: submitting.id,
+            actsAs: PAYER,
+            realm: ri(testRealm.url),
+            automationId: rri(automationURL()),
+            model: 'openai/gpt-4.1-mini',
+            requestCount: 2,
+            estimatedUsd: 0.01,
+            runAIReservation: `reservation-${batchId}`,
+            reservedCredits: 2,
+            deadline: new Date(deadline),
+            expiresAt: null,
+            state: 'in_progress',
+          });
+        }
+        await query(dbAdapter, [
+          `UPDATE ai_batches SET follow_up_dropped_at = now() WHERE batch_id = 'list_batch_dropped'`,
+        ]);
+        let [nightly] = await entries(PAYER);
+        assert.deepEqual(
+          nightly.attributes.openBatches,
+          { count: 2, nextDeadline: '2026-11-10T19:00:00.000Z' },
+          'the open batches are counted as the card’s status counts them, a dropped batch left out',
         );
       });
 
