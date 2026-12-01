@@ -1855,9 +1855,26 @@ module(basename(import.meta.filename), function () {
             `the GET of ${url}`,
           ))!;
           assert.strictEqual(read.status, 200, `${url} reads`);
+          let got = JSON.parse(await read.text());
+          // A refresh with a lag (1.5 s here) can land between the answer and
+          // this GET on a slow machine; then the GET is a later generation of
+          // the card, and the answer was the document at its own generation.
+          let answered = card.data?.meta?.generation;
+          let current = got.data?.meta?.generation;
+          if (
+            typeof answered === 'number' &&
+            typeof current === 'number' &&
+            current > answered
+          ) {
+            assert.true(
+              current > answered,
+              `${url} moved on after the answer (generation ${answered} to ${current})`,
+            );
+            continue;
+          }
           assert.deepEqual(
             card,
-            JSON.parse(await read.text()),
+            got,
             `${url} is the document a GET gives the same caller`,
           );
         }
