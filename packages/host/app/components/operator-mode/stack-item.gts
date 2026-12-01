@@ -28,6 +28,7 @@ import {
   MenuDivider,
   MenuItem,
   getContrastColor,
+  type MenuItemOptions,
 } from '@cardstack/boxel-ui/helpers';
 import { cn, cssVar, optional, not } from '@cardstack/boxel-ui/helpers';
 
@@ -598,29 +599,29 @@ export default class OperatorModeStackItem extends Component<Signature> {
       return undefined;
     }
     let cardId = this.cardIdentifier;
-    let items = [
-      new MenuItem({
+    let items: MenuItemOptions[] = [
+      {
         label: 'Copy Card URL',
         action: () =>
           cardId &&
           copyOpenableURLToClipboard(cardId, this.network.virtualNetwork),
         icon: IconLink,
         disabled: !cardId,
-      }),
+      },
     ];
     // A card that failed to load is deleted on the same check as any other.
     if (cardId && this.operatorModeStateService.canDeleteCard(cardId)) {
-      items.push(
-        new MenuItem({
-          label: 'Delete Card',
-          action: () => this.cardCrudFunctions.deleteCard?.(cardId),
-          icon: IconTrash,
-          dangerous: true,
-          disabled: !this.cardCrudFunctions.deleteCard,
-        }),
-      );
+      items.push({
+        label: 'Delete Card',
+        action: () => this.cardCrudFunctions.deleteCard?.(cardId),
+        icon: IconTrash,
+        dangerous: true,
+        disabled: !this.cardCrudFunctions.deleteCard,
+      });
     }
-    return items;
+    return this.actionFailures.menuItems(items, {
+      subject: this.cardError?.meta?.cardTitle ?? undefined,
+    });
   }
 
   private get moreOptionsMenuItems() {
