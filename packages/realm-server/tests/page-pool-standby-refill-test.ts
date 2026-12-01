@@ -597,18 +597,125 @@ module(basename(import.meta.filename), function (hooks) {
   // when it closes, here because the close abandoned the creation that was
   // topping it up, lets a refill kicked during the close land a standby in
   // that window, and clearing `#standbys` alone would drop it while its
-  // context stays open on the browser being replaced.
-  test('a standby that lands while closeAll closes shared contexts is closed, not dropped', async function (assert) {
+  // context stays open on the browser being replaced. The close does not
+  // wait for that stray to close: a wait after its last generation bump
+  // would let another refill land a standby on the replaced browser.
+  test('a standby that lands while closeAll closes shared contexts is closed, not dropped, and the close does not wait for it', async function (assert) {
     let gate = makeManualGate();
     let created = 0;
     let closed = 0;
     let sharedContext: unknown;
     let releaseSharedClose!: () => void;
     let sharedCloseParked = false;
+    // Contexts the creations parked across the close make once released.
+    // Their closes park until the end, so the close can only resolve
+    // without waiting on them.
+    let lateContexts = new Set<unknown>();
+    let trackLateContexts = false;
+    let lateCloseReleases: Array<() => void> = [];
+    let browserManager = makeBrowserStub({
+      gate: gate.gate,
+      onContextCreated: (context) => {
+        created++;
+        if (trackLateContexts) {
+          lateContexts.add(context);
+        }
+      },
+      onContextClosed: () => closed++,
+      closeGate: (context) => {
+        if (lateContexts.has(context)) {
+          return new Promise<void>((resolve) => {
+            lateCloseReleases.push(resolve);
+          });
+        }
+        if (context !== sharedContext) {
+          return Promise.resolve();
+        }
+        sharedCloseParked = true;
+        return new Promise<void>((resolve) => {
+          releaseSharedClose = resolve;
+        });
+      },
+    });
+    let pool = makePool({ maxPages: 2, browserManager });
+
+    await pool.warmStandbys();
+    let pageA = await pool.getPage('A');
+    sharedContext = pageA.page.browserContext();
+    pageA.release();
+    // B takes the last standby, and the refill that replaces it parks.
+    gate.block();
+    let pageB = await pool.getPage('B');
+    pageB.release();
+    await waitUntil(
+      () => gate.waiterCount() === 1,
+      'the refill replacing the standby B took to park mid-creation',
+    );
+
+    let closing = pool.closeAll();
+    await waitUntil(
+      () => sharedCloseParked,
+      'the close to reach the shared-context close',
+    );
+    let lateRefill = pool.warmStandbys();
+    await waitUntil(
+      () => gate.waiterCount() === 2,
+      'the refill kicked during the close to park mid-creation',
+    );
+    trackLateContexts = true;
+    gate.unblockAll();
+    await waitUntil(
+      () => pool.__test_contextBudget().standbys > 0,
+      'the late standby to land in the closing pool',
+    );
+
+    let closeResolved = false;
+    void closing.then(() => (closeResolved = true));
+    releaseSharedClose();
+    await waitUntil(
+      () => closeResolved,
+      "the close to resolve while the stray standby's close is still parked",
+    );
+    await lateRefill;
+
+    let budget = pool.__test_contextBudget();
+    assert.strictEqual(budget.standbys, 0, 'no standby survives the close');
+    assert.strictEqual(budget.creating, 0, 'no creation is counted in flight');
+
+    for (let release of lateCloseReleases.splice(0)) {
+      release();
+    }
+    await waitUntil(
+      () => closed === created,
+      'every context created across the close to be closed',
+    );
+    assert.strictEqual(
+      closed,
+      created,
+      'every context created across the close was closed',
+    );
+  });
+
+  // A `getPage` during the close can take a standby that landed after the
+  // close read `#standbys`, which makes a tab and a shared context the
+  // close's loops never saw. Clearing the maps alone would leave that
+  // context open on the browser being replaced. The close does not wait for
+  // a render still holding that tab; the tab closes once it is released.
+  test('a tab made from a standby that landed during closeAll is closed with its context', async function (assert) {
+    let gate = makeManualGate();
+    let created = 0;
+    let closedContexts = new Set<unknown>();
+    let closeCalls = 0;
+    let sharedContext: unknown;
+    let releaseSharedClose!: () => void;
+    let sharedCloseParked = false;
     let browserManager = makeBrowserStub({
       gate: gate.gate,
       onContextCreated: () => created++,
-      onContextClosed: () => closed++,
+      onContextClosed: (context) => {
+        closeCalls++;
+        closedContexts.add(context);
+      },
       closeGate: (context) => {
         if (context !== sharedContext) {
           return Promise.resolve();
@@ -649,19 +756,33 @@ module(basename(import.meta.filename), function (hooks) {
       () => pool.__test_contextBudget().standbys > 0,
       'the late standby to land in the closing pool',
     );
+    // Held across the end of the close, the way a render would hold it.
+    let pageC = await pool.getPage('C');
+    let contextC = pageC.page.browserContext();
 
     releaseSharedClose();
     await closing;
     await lateRefill;
+    assert.false(
+      closedContexts.has(contextC),
+      "the held tab's context stays open while its render holds it",
+    );
 
-    let budget = pool.__test_contextBudget();
-    assert.strictEqual(budget.standbys, 0, 'no standby survives the close');
-    assert.strictEqual(budget.creating, 0, 'no creation is counted in flight');
+    pageC.release();
+    await waitUntil(
+      () => closedContexts.has(contextC),
+      "the tab's context to close once it is released",
+    );
+    await waitUntil(
+      () => closedContexts.size === created,
+      'every context created across the close to be closed',
+    );
     assert.strictEqual(
-      closed,
+      closedContexts.size,
       created,
       'every context created across the close was closed',
     );
+    assert.strictEqual(closeCalls, created, 'each context was closed once');
   });
 
   // Without a deadline, a CDP call inside a standby creation that never

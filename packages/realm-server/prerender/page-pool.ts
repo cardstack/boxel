@@ -1674,9 +1674,14 @@ export class PagePool {
     // it creates on the browser being replaced. Bumping again, in the same
     // synchronous step as the clears below, makes that refill stale too: it
     // stops at its next check, the creation it has in flight is abandoned
-    // like the one at the top, and a standby it already added after the
-    // standby loop above is closed here rather than dropped with
-    // `#standbys` while its context stays open.
+    // like the one at the top. What joined the pool after the loops above
+    // read it is closed rather than dropped with the clears while its context
+    // stays open: a standby that refill added, and a tab and shared context a
+    // `getPage` made from it. Nothing after this bump is awaited: a wait here
+    // would reopen the window it closes, letting a refill kicked under the
+    // new generation add a standby on the browser being replaced before the
+    // close resolves. So those strays close in the background; their browser
+    // is going away regardless.
     //
     // `#creatingStandbys` is deliberately not reset. Every creation balances
     // its own increment in a `finally`, so a reset to zero would send the
@@ -1688,7 +1693,11 @@ export class PagePool {
     for (let abandon of [...this.#abandonCreations]) {
       abandon();
     }
-    let strayStandbys = [...this.#standbys];
+    let strayEntries: Entry[] = [...this.#standbys];
+    for (let entries of this.#affinityPages.values()) {
+      strayEntries.push(...entries);
+    }
+    let straySharedContexts = new Map(this.#sharedContexts);
     this.#affinityPages.clear();
     this.#standbys.clear();
     this.#sharedContexts.clear();
@@ -1702,8 +1711,31 @@ export class PagePool {
     this.#wakeTabWaiters();
     clearInterval(this.#tabWaiterRecheck);
     this.#tabWaiterRecheck = undefined;
-    for (let entry of strayStandbys) {
-      await this.#closeEntry(entry);
+    void this.#closeStrays(strayEntries, straySharedContexts);
+  }
+
+  // Closes what `closeAll` cleared from the pool without closing, from the
+  // snapshot it took as it cleared. Tabs close against the snapshot's shared
+  // contexts, since the pool's own map is already empty: a tab in a shared
+  // context closes only its page, and each shared context closes once,
+  // after its tabs. Entries the close already closed are skipped.
+  async #closeStrays(
+    entries: Entry[],
+    sharedContexts: Map<string, SharedContext>,
+  ): Promise<void> {
+    await Promise.all(
+      entries.map((entry) => this.#closeEntry(entry, false, sharedContexts)),
+    );
+    for (let shared of sharedContexts.values()) {
+      if (shared.closing) {
+        continue;
+      }
+      shared.closing = true;
+      try {
+        await shared.context.close();
+      } catch (e) {
+        log.warn(`Error closing shared context for ${shared.affinityKey}:`, e);
+      }
     }
   }
 
@@ -2120,7 +2152,10 @@ export class PagePool {
   // Resolves undefined when the pool was closed after the page booted but
   // before this creation added it, so the abandon came too late to win the
   // race: the page lives on the browser that close is replacing, so it is
-  // closed here rather than added to `#standbys`.
+  // closed rather than added to `#standbys`. That close runs in the
+  // background, as it does for an abandoned creation: `closeAll` waits for
+  // this refill to return, and awaiting `context.close()` on a browser that
+  // has stopped answering would hold the close with no deadline.
   async #createStandby(
     refillGeneration: number,
   ): Promise<StandbyEntry | undefined> {
@@ -2149,7 +2184,7 @@ export class PagePool {
     try {
       let entry = await Promise.race([creation, outcome]);
       if (this.#closeGeneration !== refillGeneration) {
-        await this.#closeEntry(entry);
+        void this.#closeEntry(entry);
         return undefined;
       }
       this.#standbys.add(entry);
@@ -3903,7 +3938,13 @@ export class PagePool {
     }
   }
 
-  async #closeEntry(entry: Entry, retainConsoleErrors = false): Promise<void> {
+  // `sharedContexts` is where the entry's affinity context is looked up; the
+  // pool's own map unless the pool has already been cleared around it.
+  async #closeEntry(
+    entry: Entry,
+    retainConsoleErrors = false,
+    sharedContexts = this.#sharedContexts,
+  ): Promise<void> {
     // Idempotent. `closing` marks an in-flight close, so it can't stand in
     // for "already closed" — the flag is set the moment a close begins and
     // stays set while it parks on the tab lease. A second close of the same
@@ -3936,9 +3977,7 @@ export class PagePool {
         // the shared-context bookkeeping only ever tears down the
         // single tracked context. Detect the mismatch up front and
         // close the entry's own context directly.
-        let shared = affinityKey
-          ? this.#sharedContexts.get(affinityKey)
-          : undefined;
+        let shared = affinityKey ? sharedContexts.get(affinityKey) : undefined;
         let entryOwnsContext = !shared || shared.context !== entry.context;
         if (entryOwnsContext) {
           await entry.context.close();
