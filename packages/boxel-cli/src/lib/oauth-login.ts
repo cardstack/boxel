@@ -104,9 +104,14 @@ export class OAuthNotOfferedError extends Error {
     why: string,
     { notServed = false }: { notServed?: boolean } = {},
   ) {
+    // Only a server that serves no Boxel API gets a Matrix sign-in from a
+    // plain `boxel profile add`; any other needs one asked for by name.
     super(
-      `${realmServerUrl} doesn't offer OAuth sign-in for boxel-cli yet (${why}). ` +
-        'Run `boxel profile add` without --oauth to sign in with Matrix there.',
+      notServed
+        ? `${realmServerUrl} doesn't offer OAuth sign-in for boxel-cli yet (${why}). ` +
+            'Run `boxel profile add` without --oauth to sign in with Matrix there.'
+        : `${realmServerUrl} didn't offer OAuth sign-in for boxel-cli (${why}). ` +
+            'Try again later. To sign in with Matrix instead, run `BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`.',
     );
     this.name = 'OAuthNotOfferedError';
     this.notServed = notServed;

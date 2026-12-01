@@ -399,6 +399,7 @@ describe('boxel profile add --oauth', () => {
         throw new OAuthNotOfferedError(
           environment.realmServerUrl,
           'its resource metadata answered 404',
+          { notServed: true },
         );
       },
     });
@@ -646,7 +647,13 @@ describe('boxel profile add, signing in with OAuth by default', () => {
     expect(process.exitCode).toBe(1);
     expect(d.browserLogin).not.toHaveBeenCalled();
     expect(manager.listProfiles()).toEqual([]);
-    expect(logged.join('\n')).toContain('answered 503');
+    let text = logged.join('\n');
+    expect(text).toContain('answered 503');
+    // A plain `boxel profile add` would fail the same way, so the error names
+    // the sign-in that does choose Matrix.
+    expect(text).toContain('Try again later.');
+    expect(text).toContain('boxel profile add -u <your Matrix ID>');
+    expect(text).not.toContain('without --oauth');
   });
 
   it("doesn't sign in with Matrix when the server offers OAuth but no sign-in with a code", async () => {
