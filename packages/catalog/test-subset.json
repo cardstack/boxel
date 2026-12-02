@@ -1,6 +1,6 @@
 {
   "repository": "cardstack/boxel-catalog",
-  "revision": "2b3275e1f1359c51509798e156907fd0d0566ed5",
+  "revision": "97a3cb6dde1d874d1f2cd1ec10346ee41f77ae14",
   "files": [
     {
       "path": "realm-policy/realm-policy.gts",
