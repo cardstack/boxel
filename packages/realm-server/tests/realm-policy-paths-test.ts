@@ -129,6 +129,7 @@ const IN_BLOG_OLD = `${EDUCATION}blog-old/Post/2`;
 const BLOG_JSON = `${EDUCATION}blog`;
 const IN_DRAFTS = `${EDUCATION}drafts/Post/3`;
 const WITH_SPACE = `${EDUCATION}with%20space/Post/5`;
+const IN_NEWS = `${EDUCATION}news/Post/6`;
 const NOTE_FILE = `${EDUCATION}notes/readme.txt`;
 const OTHER_FILE = `${EDUCATION}misc/other.txt`;
 
@@ -168,6 +169,7 @@ module(basename(import.meta.filename), function (hooks) {
             'drafts/Post/3.json': post('A draft'),
             'ignored/Post/4.json': post('Ignored'),
             'with space/Post/5.json': post('In a directory with a space'),
+            'news/Post/6.json': post('In the news'),
             'notes/readme.txt': 'Read me',
             'misc/other.txt': 'Something else',
             'styles/site.css': 'body { margin: 0; }',
@@ -1215,7 +1217,12 @@ module(basename(import.meta.filename), function (hooks) {
       assertNotPermitted(
         assert,
         await patchCard(IN_BLOG, AUTH.reader(), 'Edited'),
-        'it admits nothing, under blog/ or news/',
+        'it admits nothing under blog/, which its own paths leave out',
+      );
+      assertNotPermitted(
+        assert,
+        await patchCard(IN_NEWS, AUTH.reader(), 'Edited'),
+        'nor under news/, which its rule’s paths leave out',
       );
     });
 
