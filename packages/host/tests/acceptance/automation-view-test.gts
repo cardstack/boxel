@@ -960,6 +960,128 @@ module('Acceptance | automation view', function (hooks) {
     }
   });
 
+  test("a running milestone's time counts up on the clock between the run's reports, and reads as the run reports once the milestone ends", async function (assert) {
+    let clock = globalThis as { __boxelNow?: number };
+    let pinned = clock.__boxelNow!;
+    function liveRun(
+      state: 'running' | 'complete',
+      writing: { endedAt: string | null; ms: number },
+    ) {
+      return {
+        runId: 'run-live',
+        state,
+        current: state === 'running' ? 'Write the digest' : null,
+        startedAt: '2030-01-01T08:59:00.000Z',
+        finishedAt: state === 'running' ? null : '2030-01-01T09:01:12.000Z',
+        plan: ['Fetch issues', 'Write the digest'],
+        milestones: [
+          {
+            name: 'Fetch issues',
+            planned: true,
+            startedAt: '2030-01-01T08:59:00.000Z',
+            endedAt: '2030-01-01T08:59:04.000Z',
+            ms: 4_000,
+          },
+          {
+            name: 'Write the digest',
+            planned: true,
+            startedAt: '2030-01-01T08:59:04.000Z',
+            ...writing,
+          },
+        ],
+        ahead: [],
+        failedIn: null,
+        dropped: 0,
+      };
+    }
+    function milestonesText() {
+      return text('[data-test-automation-milestones]') ?? '';
+    }
+    try {
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          lastRun: null,
+          currentRun: liveRun('running', { endedAt: null, ms: 1_000 }),
+        },
+      };
+      await openIsolated();
+      await waitForStatus();
+      assert.true(
+        milestonesText().includes('Running for 1 s'),
+        'the running milestone starts at the time the run reported',
+      );
+
+      // No new answer from the server: the clock alone moves the time on.
+      clock.__boxelNow = pinned + 1_000;
+      await waitUntil(() => milestonesText().includes('Running for 2 s'), {
+        timeout: 5000,
+        timeoutMessage: 'the running milestone counts up a second',
+      });
+      clock.__boxelNow = pinned + 65_000;
+      await waitUntil(
+        () => milestonesText().includes('Running for 1 min 6 s'),
+        {
+          timeout: 5000,
+          timeoutMessage: 'the running milestone counts on into minutes',
+        },
+      );
+      assert.true(
+        milestonesText().includes('Took 4 s'),
+        'a milestone the run finished keeps its time',
+      );
+
+      // The run reports the milestone done: its time reads as the run's
+      // figure, and stays there as the clock moves on.
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          currentRun: null,
+          lastRun: liveRun('complete', {
+            endedAt: '2030-01-01T09:01:12.000Z',
+            ms: 128_000,
+          }),
+        },
+      };
+      mockMatrixUtils.simulateRemoteMessage(
+        mockMatrixUtils.getRoomIdForRealmAndUser(
+          testRealmURL,
+          '@testuser:localhost',
+        ),
+        testRealmInfo.realmUserId!,
+        {
+          eventName: 'job',
+          runId: 'run-live',
+          automation: AUTOMATION,
+          state: 'complete',
+          step: 'commit',
+          milestone: null,
+          realmURL: testRealmURL,
+        },
+        { type: APP_BOXEL_REALM_EVENT_TYPE },
+      );
+      await waitUntil(() => milestonesText().includes('Took 2 min 8 s'), {
+        timeout: 5000,
+        timeoutMessage: "the ended milestone reads as the run's figure",
+      });
+      clock.__boxelNow = pinned + 300_000;
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await settled();
+      assert.true(
+        milestonesText().includes('Took 2 min 8 s'),
+        "an ended milestone's time doesn't move with the clock",
+      );
+      assert.false(
+        milestonesText().includes('Running for'),
+        'no milestone reads as running once the run ends',
+      );
+    } finally {
+      clock.__boxelNow = pinned;
+    }
+  });
+
   test('the milestone a stopped run was in reads as stopped, and the ones after it as not started', async function (assert) {
     let milestone = (name: string, ms: number) => ({
       name,
