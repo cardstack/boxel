@@ -180,10 +180,10 @@ interface ApproveArgs {
 // What kind of key a slot's section is for.
 function slotLabel(choice: SlotChoice): string {
   let forCard = choice.card ? ` for ${choice.card}` : '';
-  if (choice.kind === 'userKey') {
-    return `Your own key${forCard}`;
-  }
   let [, name] = choice.slot.split(':');
+  if (choice.kind === 'userKey') {
+    return name ? `Your own key: ${name}${forCard}` : `Your own key${forCard}`;
+  }
   return name ? `Shared key: ${name}${forCard}` : `Shared key${forCard}`;
 }
 

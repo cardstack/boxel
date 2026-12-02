@@ -49,6 +49,12 @@ import {
 import { CredentialScrubber } from './scrubber.ts';
 import { tokenEndpointAt } from './token-endpoints.ts';
 import { scrubError } from './scrub-error.ts';
+import {
+  CdpAuthError,
+  isCdpAllowedDestination,
+  mintCdpApiJwt,
+  mintCdpWalletAuthJwt,
+} from './cdp-auth.ts';
 
 const log = logger('call-api');
 
@@ -310,6 +316,76 @@ export async function sendCallApiRequest(
       scrubber.register(raw);
     }
   }
+  let slotByToken = new Map(request.slots.map((slot) => [slot.token, slot]));
+  let hasCdpJwtTransform = credentials.some((cred) => {
+    let t = slotByToken.get(cred.token)?.transform;
+    return t === 'cdpJwt' || t === 'cdpWalletAuth';
+  });
+
+  // Resolve any non-CDP-JWT static substitutions inside a copy of the body so
+  // `X-Wallet-Auth`'s `reqHash` matches the exact wire body (for example, when
+  // `paymasterUrl` inside the JSON body carries a `{{apiKey:cdpRpc}}` slot).
+  let effectiveBodyForHash = request.body;
+  if (hasCdpJwtTransform && effectiveBodyForHash !== undefined) {
+    for (let cred of credentials) {
+      let t = slotByToken.get(cred.token)?.transform;
+      if (t !== 'cdpJwt' && t !== 'cdpWalletAuth') {
+        let escaped = JSON.stringify(cred.value).slice(1, -1);
+        effectiveBodyForHash = effectiveBodyForHash.replaceAll(
+          cred.token,
+          escaped,
+        );
+      }
+    }
+  }
+
+  let resolvedSubstitutions: { token: string; value: string }[] = [];
+  try {
+    for (let cred of credentials) {
+      let transform = slotByToken.get(cred.token)?.transform;
+      if (transform === 'cdpJwt' || transform === 'cdpWalletAuth') {
+        if (!isCdpAllowedDestination(request.url)) {
+          throw new OperationFailure({
+            status: 502,
+            code: 'guard-refused',
+            title: 'Destination refused',
+            detail: `the \`|${transform}\` credential transform is only permitted for Coinbase CDP destinations`,
+            meta: { reason: 'destination' },
+          });
+        }
+        let minted =
+          transform === 'cdpJwt'
+            ? mintCdpApiJwt(cred.value, {
+                method: request.method,
+                url: request.url,
+              })
+            : mintCdpWalletAuthJwt(cred.value, {
+                method: request.method,
+                url: request.url,
+                body: effectiveBodyForHash,
+              });
+        scrubber.register(minted);
+        resolvedSubstitutions.push({ token: cred.token, value: minted });
+      } else {
+        resolvedSubstitutions.push({ token: cred.token, value: cred.value });
+      }
+    }
+  } catch (error) {
+    if (error instanceof OperationFailure) {
+      throw error;
+    }
+    scrubError(error, scrubber);
+    if (error instanceof CdpAuthError) {
+      throw new OperationFailure({
+        status: 422,
+        code: 'invalid-operation',
+        title: 'Invalid CDP credential',
+        detail: error.message,
+      });
+    }
+    throw error;
+  }
+
   let context = sendContext(undefined, request.url);
   try {
     let response = await outboundFetch({
@@ -330,13 +406,8 @@ export async function sendCallApiRequest(
         : {}),
       destinationSetBy: 'user',
       scrubber,
-      ...(credentials.length > 0
-        ? {
-            substitutions: credentials.map(({ token, value }) => ({
-              token,
-              value,
-            })),
-          }
+      ...(resolvedSubstitutions.length > 0
+        ? { substitutions: resolvedSubstitutions }
         : {}),
     });
     let text = await readCounted(response, (bytes, budgetReached) =>
