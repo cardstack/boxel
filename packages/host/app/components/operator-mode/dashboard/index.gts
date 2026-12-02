@@ -1063,26 +1063,26 @@ export default class Dashboard extends Component<Signature> {
         /* Pret UI selection reads this undefined token and falls back to a
            light gray; remove once it reads --selected. */
         --pretui-selected: var(--selected);
-        --dashboard-top-bar-clearance: calc(
+        --_dashboard-top-bar-clearance: calc(
           var(--operator-mode-top-bar-item-height) + 2 *
             var(--operator-mode-spacing)
         );
-        --dashboard-page-padding-top: calc(
-          var(--dashboard-top-bar-clearance) + var(--boxel-sp-xl)
+        --_dashboard-page-padding-top: calc(
+          var(--_dashboard-top-bar-clearance) + var(--boxel-sp-xl)
         );
-        --dashboard-band-height: calc(
-          var(--dashboard-top-bar-clearance) + var(--boxel-sp-sm)
+        --_dashboard-band-height: calc(
+          var(--_dashboard-top-bar-clearance) + var(--boxel-sp-sm)
         );
-        --dashboard-page-max-width: 90rem;
-        --dashboard-notice-max-width: 40rem;
-        --dashboard-grid-dot-size: 0.075rem;
-        --dashboard-grid-size: 2rem;
-        --dashboard-desk-min-width: 27.5rem;
-        --dashboard-desk-gap: var(--boxel-sp-3xl);
+        --_dashboard-page-max-width: 90rem;
+        --_dashboard-notice-max-width: 40rem;
+        --_dashboard-grid-dot-size: 0.075rem;
+        --_dashboard-grid-size: 2rem;
+        --_dashboard-desk-min-width: 27.5rem;
+        --_dashboard-desk-gap: var(--boxel-sp-3xl);
         --dashboard-tile-min-width: 12rem;
         --dashboard-tile-height: 8rem;
         --dashboard-tile-radius: var(--boxel-border-radius-xl);
-        --dashboard-row-min-width: 15.5rem;
+        --_dashboard-row-min-width: 15.5rem;
         --dashboard-row-height: 3.75rem;
         /* A row's and its thumbnail's tints, shared by workspace and
            archived rows. */
@@ -1098,10 +1098,10 @@ export default class Dashboard extends Component<Signature> {
         );
         /* The keyboard cursor's ring, on New Workspace and the desks. */
         --dashboard-ring: 0 0 0 2px var(--boxel-highlight);
-        --dashboard-scrim-height: 7rem;
-        --dashboard-toggle-height: 2.75rem;
-        --dashboard-greeting-font-size: var(--boxel-font-size-xl);
-        --dashboard-greeting-font-weight: 500;
+        --_dashboard-scrim-height: 7rem;
+        --_dashboard-toggle-height: 2.75rem;
+        --_dashboard-greeting-font-size: var(--boxel-font-size-xl);
+        --_dashboard-greeting-font-weight: 500;
         --dashboard-section-title-font-size: var(--boxel-font-size-lg);
         --dashboard-section-hint-font-size: var(--boxel-font-size-xs);
 
@@ -1111,10 +1111,10 @@ export default class Dashboard extends Component<Signature> {
         color: var(--foreground);
         /* A faint dot grid gives the page a surface to sit on. */
         background-image: radial-gradient(
-          var(--boxel-light-10) var(--dashboard-grid-dot-size),
-          transparent var(--dashboard-grid-dot-size)
+          var(--boxel-light-10) var(--_dashboard-grid-dot-size),
+          transparent var(--_dashboard-grid-dot-size)
         );
-        background-size: var(--dashboard-grid-size) var(--dashboard-grid-size);
+        background-size: var(--_dashboard-grid-size) var(--_dashboard-grid-size);
       }
       /* Frosted band under the top bar: the page blurs out as it scrolls up
          toward the wordmark. Sticky inside the scroller, so it spans the
@@ -1124,10 +1124,10 @@ export default class Dashboard extends Component<Signature> {
       .frosted-band {
         position: sticky;
         top: 0;
-        height: var(--dashboard-band-height);
-        margin: 0 calc(-1 * var(--dashboard-gutter))
-          calc(-1 * var(--dashboard-band-height))
-          calc(-1 * var(--dashboard-gutter-start));
+        height: var(--_dashboard-band-height);
+        margin: 0 calc(-1 * var(--_dashboard-gutter))
+          calc(-1 * var(--_dashboard-band-height))
+          calc(-1 * var(--_dashboard-gutter-start));
         background-color: color-mix(
           in oklch,
           var(--host-dashboard-background) 55%,
@@ -1141,12 +1141,12 @@ export default class Dashboard extends Component<Signature> {
       /* The gutter and tile widths live here, not on .dashboard, so the
          container queries below can change them. */
       .dashboard-scroller {
-        --dashboard-gutter: 5rem;
+        --_dashboard-gutter: 5rem;
         /* The section rail stands as an icon column in the wordmark's
            column, so the page starts past it. Its labels slide out over the
            page, so they need no room of their own. */
-        --dashboard-gutter-start: max(
-          var(--dashboard-gutter),
+        --_dashboard-gutter-start: max(
+          var(--_dashboard-gutter),
           calc(
             var(--container-button-size) + 2 * var(--operator-mode-spacing) +
               var(--boxel-sp-xl)
@@ -1160,17 +1160,17 @@ export default class Dashboard extends Component<Signature> {
         height: 100%;
         overflow: auto;
         /* Tiles scrolled into view by the keyboard land below the frosted band. */
-        scroll-padding-top: var(--dashboard-band-height);
+        scroll-padding-top: var(--_dashboard-band-height);
         /* The bottom clears the floating AI assistant button. */
-        padding: 0 var(--dashboard-gutter)
+        padding: 0 var(--_dashboard-gutter)
           max(
-            var(--dashboard-gutter),
+            var(--_dashboard-gutter),
             calc(
               var(--container-button-size) + var(--operator-mode-spacing) +
                 var(--boxel-sp)
             )
           )
-          var(--dashboard-gutter-start);
+          var(--_dashboard-gutter-start);
         /* Only the contents fade in; the dark background paints at once, so
            the operator-mode canvas never flashes after sign-in. The transparent
            start lives only in the keyframes, so where the animation doesn't run
@@ -1181,9 +1181,9 @@ export default class Dashboard extends Component<Signature> {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-4xl);
-        max-width: var(--dashboard-page-max-width);
+        max-width: var(--_dashboard-page-max-width);
         margin-inline: auto;
-        padding-top: var(--dashboard-page-padding-top);
+        padding-top: var(--_dashboard-page-padding-top);
         /* One layer, so the frosted band sits over every tile. */
         isolation: isolate;
       }
@@ -1192,7 +1192,7 @@ export default class Dashboard extends Component<Signature> {
          section. Nothing inside a section outranks its heading. */
       .page-head {
         /* Get started and the filter share one height. */
-        --dashboard-head-control-height: 1.75rem;
+        --_dashboard-head-control-height: 1.75rem;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -1210,7 +1210,7 @@ export default class Dashboard extends Component<Signature> {
         min-width: 0;
       }
       .get-started-button {
-        --pretui-button-h: var(--dashboard-head-control-height);
+        --pretui-button-h: var(--_dashboard-head-control-height);
       }
       .get-started-button.is-open {
         --pretui-button-fg: var(--boxel-highlight);
@@ -1219,15 +1219,15 @@ export default class Dashboard extends Component<Signature> {
         min-width: 0;
         margin: 0;
         overflow-wrap: break-word;
-        font-size: var(--dashboard-greeting-font-size);
-        font-weight: var(--dashboard-greeting-font-weight);
+        font-size: var(--_dashboard-greeting-font-size);
+        font-weight: var(--_dashboard-greeting-font-weight);
         letter-spacing: -0.02em;
       }
       /* The rail matches the page, and the selected pill is white on black.
          SegmentedControl has no tone arg, so this sets the tokens it reads. */
       .scope-filter {
         /* Both knobs set, so a touch screen keeps this size too. */
-        --pretui-seg-h: var(--dashboard-head-control-height);
+        --pretui-seg-h: var(--_dashboard-head-control-height);
         --pretui-seg-px: var(--boxel-sp-sm);
         --inset: var(--host-dashboard-background);
         --border: var(--boxel-light-10);
@@ -1304,9 +1304,9 @@ export default class Dashboard extends Component<Signature> {
         display: grid;
         grid-template-columns: repeat(
           auto-fill,
-          minmax(min(var(--dashboard-desk-min-width), 100%), 1fr)
+          minmax(min(var(--_dashboard-desk-min-width), 100%), 1fr)
         );
-        gap: var(--dashboard-desk-gap);
+        gap: var(--_dashboard-desk-gap);
         margin: 0;
         padding: var(--boxel-sp-xs) 0;
         list-style: none;
@@ -1331,7 +1331,7 @@ export default class Dashboard extends Component<Signature> {
         display: grid;
         grid-template-columns: repeat(
           auto-fill,
-          minmax(min(var(--dashboard-row-min-width), 100%), 1fr)
+          minmax(min(var(--_dashboard-row-min-width), 100%), 1fr)
         );
         gap: var(--boxel-sp-sm);
         margin: 0;
@@ -1357,7 +1357,7 @@ export default class Dashboard extends Component<Signature> {
         bottom: 0;
         left: 0;
         z-index: 2;
-        height: var(--dashboard-scrim-height);
+        height: var(--_dashboard-scrim-height);
         background-image: linear-gradient(
           to bottom,
           transparent,
@@ -1366,7 +1366,7 @@ export default class Dashboard extends Component<Signature> {
         pointer-events: none;
       }
       .list-toggle {
-        --pretui-button-h: var(--dashboard-toggle-height);
+        --pretui-button-h: var(--_dashboard-toggle-height);
         --pretui-button-px: var(--boxel-sp-lg);
         --pretui-button-bg: var(--boxel-700);
         --pretui-button-fg: var(--boxel-light);
@@ -1383,7 +1383,7 @@ export default class Dashboard extends Component<Signature> {
       /* Collapsed, it sits on the scrim over the last row shown. */
       .list-toggle.is-collapsed {
         margin-top: calc(
-          -1 * (var(--dashboard-toggle-height) + var(--boxel-sp-sm))
+          -1 * (var(--_dashboard-toggle-height) + var(--boxel-sp-sm))
         );
       }
 
@@ -1395,7 +1395,7 @@ export default class Dashboard extends Component<Signature> {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-2xs);
-        max-width: var(--dashboard-notice-max-width);
+        max-width: var(--_dashboard-notice-max-width);
         padding: var(--boxel-sp-xs) var(--boxel-sp-sm);
         border-radius: var(--boxel-border-radius);
         background-color: var(--muted);
@@ -1411,7 +1411,7 @@ export default class Dashboard extends Component<Signature> {
          its width on the tiles. */
       @container dashboard (max-width: 64rem) {
         .dashboard-scroller {
-          --dashboard-gutter: 2.5rem;
+          --_dashboard-gutter: 2.5rem;
         }
         /* Tablet and phone: less room between the page's parts. */
         .dashboard-page {
@@ -1420,7 +1420,7 @@ export default class Dashboard extends Component<Signature> {
       }
       @container dashboard (max-width: 48rem) {
         .dashboard-scroller {
-          --dashboard-gutter: 1.5rem;
+          --_dashboard-gutter: 1.5rem;
         }
         /* The greeting takes its own line, with Get started, then the
            filter, under it, at opposite ends. Once the filter wraps it
@@ -1438,7 +1438,7 @@ export default class Dashboard extends Component<Signature> {
       }
       @container dashboard (max-width: 40rem) {
         .dashboard-scroller {
-          --dashboard-gutter: 1rem;
+          --_dashboard-gutter: 1rem;
         }
       }
       /* Compact, where the section rail stays as icons, the page tightens
@@ -1446,17 +1446,17 @@ export default class Dashboard extends Component<Signature> {
       /* The frosted band shrinks with the page's top, so it never covers the
          greeting. */
       .dashboard.is-compact {
-        --dashboard-page-padding-top: calc(
-          var(--dashboard-top-bar-clearance) + var(--boxel-sp-xs)
+        --_dashboard-page-padding-top: calc(
+          var(--_dashboard-top-bar-clearance) + var(--boxel-sp-xs)
         );
-        --dashboard-band-height: var(--dashboard-page-padding-top);
+        --_dashboard-band-height: var(--_dashboard-page-padding-top);
       }
       .is-compact .page-head {
         gap: var(--boxel-sp-xs);
       }
       .is-compact .greeting {
-        --dashboard-greeting-font-size: var(--boxel-font-size-lg);
-        --dashboard-greeting-font-weight: 400;
+        --_dashboard-greeting-font-size: var(--boxel-font-size-lg);
+        --_dashboard-greeting-font-weight: 400;
       }
       @media (prefers-reduced-motion: reduce) {
         .dashboard-scroller {

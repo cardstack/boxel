@@ -121,7 +121,7 @@ export default class Workspace extends Component<Signature> {
           is-selected=this.showSelectionRing
         }}
         style={{cssVar
-          workspace-background-image-url=this.workspace.backgroundImageURL
+          _workspace-background-image-url=this.workspace.backgroundImageURL
         }}
         data-workspace-tile
         data-nav-frame
@@ -663,7 +663,7 @@ export default class Workspace extends Component<Signature> {
         position: absolute;
         inset: 0;
         background-color: var(--boxel-500);
-        background-image: var(--workspace-background-image-url);
+        background-image: var(--_workspace-background-image-url);
         background-position: center;
         background-size: cover;
         background-repeat: no-repeat;
@@ -785,7 +785,7 @@ export default class Workspace extends Component<Signature> {
         overflow: hidden;
         border-radius: var(--_workspace-desk-radius);
         background-color: var(--boxel-500);
-        background-image: var(--workspace-background-image-url);
+        background-image: var(--_workspace-background-image-url);
         background-position: center;
         background-size: cover;
         box-shadow:
