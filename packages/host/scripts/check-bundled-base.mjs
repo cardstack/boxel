@@ -1,5 +1,9 @@
-// Enforces the two rules `BUNDLED_BASE_MODULES` rests on. Nothing else in the
-// build can see either, and neither fails loudly when broken.
+// Enforces the three rules `BUNDLED_BASE_MODULES` rests on. Nothing else in
+// the build can see them, and none fails loudly when broken.
+//
+// The set is every module in packages/base. A module missing from the table
+// is fetched from the realm instead, which still works, so nothing else
+// notices one left out, including a new module nothing bundled imports.
 //
 // The set is closed under imports. The bundler resolves a bundled module's
 // imports inside its chunk and the loader is never asked for them, so a module
@@ -152,11 +156,12 @@ const RUNTIME_IMPORT =
 
 // Constructs the loader's transform rewrites only in modules it serves. A
 // preceding `.` or identifier character means a method or another name
-// (`loader.fetch(`, `prefetch(`), which the transform leaves alone too.
+// (`loader.fetch(`, `prefetch(`), which the transform leaves alone too. The
+// patterns run over the whole source, so a call split across lines matches.
 const LOADER_ONLY = {
-  'bare fetch': /(^|[^.\w$])fetch\s*\(/,
-  'dynamic import': /(^|[^.\w$])import\s*\(/,
-  'import.meta.url': /import\.meta[^;\n]{0,24}\.url\b/,
+  'bare fetch': /(^|[^.\w$])fetch\s*\(/g,
+  'dynamic import': /(^|[^.\w$])import\s*\(/g,
+  'import.meta.url': /import\.meta[^;\n]{0,24}\.url\b/g,
 };
 
 // Uses of a loader-only construct a bundled module keeps, each with the
@@ -241,6 +246,7 @@ function importOrigins(code, file) {
 
 function main() {
   let table = readTable();
+  let missing = baseModules().filter((name) => !table.has(name));
   let closureViolations = [];
   let loaderOnlyViolations = [];
 
@@ -265,25 +271,37 @@ function main() {
       if (LOADER_ONLY_ALLOWED[name]?.[construct]) {
         continue;
       }
-      lines.forEach((line, index) => {
-        if (pattern.test(line)) {
-          loaderOnlyViolations.push(
-            `${name}:${index + 1} uses ${construct}: ${line.trim()}`,
-          );
-        }
-      });
+      for (let match of code.matchAll(pattern)) {
+        let offset = match.index + (match[1]?.length ?? 0);
+        let line = code.slice(0, offset).split('\n').length;
+        loaderOnlyViolations.push(
+          `${name}:${line} uses ${construct}: ${lines[line - 1].trim()}`,
+        );
+      }
     }
   }
 
   let closure = [...new Set(closureViolations)].sort();
   let loaderOnly = loaderOnlyViolations.sort();
 
-  if (closure.length === 0 && loaderOnly.length === 0) {
+  if (missing.length === 0 && closure.length === 0 && loaderOnly.length === 0) {
     console.log(
-      `ok: ${table.size} bundled base modules are closed under imports ` +
+      `ok: all ${table.size} base modules are bundled, closed under imports, ` +
         `and use nothing only the loader provides`,
     );
     return;
+  }
+
+  if (missing.length > 0) {
+    console.error(
+      `\n${missing.length} base module(s) missing from the table.\n` +
+        `A module left out is fetched from the realm instead of served from ` +
+        `the bundle.\n` +
+        `Add it to BUNDLED_BASE_MODULES.\n`,
+    );
+    for (let name of missing) {
+      console.error(`  ${name}`);
+    }
   }
 
   if (closure.length > 0) {
