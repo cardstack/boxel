@@ -1859,7 +1859,9 @@ export class RealmIndexQueryEngine {
             error.meta = {
               ...error.meta,
               retryAfterSeconds:
-                retryAfter > 0 ? retryAfter : DEFINITION_RETRY_AFTER_SECONDS,
+                Number.isFinite(retryAfter) && retryAfter > 0
+                  ? retryAfter
+                  : DEFINITION_RETRY_AFTER_SECONDS,
             };
           }
           throw error;

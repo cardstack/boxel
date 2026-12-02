@@ -154,6 +154,31 @@ module(basename(import.meta.filename), function () {
       }
     });
 
+    test('the refusal names the type whose lookup failed', async function (assert) {
+      let failedRef = {
+        module: 'http://example.com/test/field',
+        name: 'Field',
+      } as ResolvedCodeRef;
+      let { lookup } = lookupAnswering(async () => {
+        throw new FilterRefersToNonexistentTypeError(failedRef, {
+          transient: true,
+        });
+      });
+      let requests = requestDefinitionLookup(lookup);
+      try {
+        await requests.lookupDefinition(CODE_REF);
+        assert.ok(false, 'expected the lookup to be refused');
+      } catch (err: unknown) {
+        assert.true(isOperationFailure(err), 'an operation refusal');
+        if (isOperationFailure(err)) {
+          assert.true(
+            err.error.detail?.includes(JSON.stringify(failedRef)),
+            `the detail names the failed type: ${err.error.detail}`,
+          );
+        }
+      }
+    });
+
     test('a type that does not exist still reaches the caller as it was', async function (assert) {
       let { lookup } = lookupAnswering(async () => {
         throw new FilterRefersToNonexistentTypeError(CODE_REF);

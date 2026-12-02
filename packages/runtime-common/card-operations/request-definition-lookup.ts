@@ -101,7 +101,7 @@ async function withinDeadline<T>(
     return await Promise.race([pending, expired]);
   } catch (err: unknown) {
     if (isTransientDefinitionLookupError(err)) {
-      throw transientDefinitionRefusal(codeRef);
+      throw transientDefinitionRefusal(err.codeRef);
     }
     throw err;
   } finally {
