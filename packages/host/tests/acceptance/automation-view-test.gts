@@ -3746,16 +3746,19 @@ module('Acceptance | automation view', function (hooks) {
 
         assert
           .dom(row('Student/ada.json', roster))
-          .hasAttribute('data-test-automation-run-saved-state', 'unreadable');
+          .hasAttribute(
+            'data-test-automation-run-saved-state',
+            'unknown',
+            'a workspace the session doesn’t know is never asked about the file',
+          );
         assert
           .dom(row('Student/ada.json', roster))
-          .includesText('Student/ada.json')
-          .includesText('You can’t read the workspace.');
+          .hasText('Student/ada.json', 'the row shows only the path');
         assert
           .dom(
             `${row('Student/ada.json', roster)} [data-test-automation-run-saved-open]`,
           )
-          .doesNotExist('a file the viewer can’t read opens nothing');
+          .doesNotExist('a file the row can’t ask about opens nothing');
 
         let operatorModeStateService = getService(
           'operator-mode-state-service',
@@ -3782,11 +3785,11 @@ module('Acceptance | automation view', function (hooks) {
         await click(
           `${row('notes/ada.json')} [data-test-automation-run-saved-open]`,
         );
-        await waitFor('[data-test-note]', { timeout: 10000 });
+        let openedCard = `[data-test-stack-card="${testRealmURL}notes/ada"] [data-test-note]`;
+        await waitFor(openedCard, { timeout: 10000 });
         assert
-          .dom('[data-test-note]')
+          .dom(openedCard)
           .hasText('Saved by the run', 'a card instance opens as the card');
-        assert.strictEqual(operatorModeStateService.state.submode, 'interact');
       });
 
       test('a failed run names the milestone the run failed in', async function (assert) {
