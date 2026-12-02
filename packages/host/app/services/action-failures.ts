@@ -9,9 +9,6 @@ import { toMenuItems, type MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
 import type SessionService from './session';
 
-// A card title longer than this is cut, so a long title can't fill the toast.
-const MAX_SUBJECT_LENGTH = 40;
-
 // The HTTP status of a failure, from the error or from what caused it.
 function statusOf(error: unknown): number | undefined {
   for (let current = error, depth = 0; current && depth < 5; depth++) {
@@ -25,7 +22,8 @@ function statusOf(error: unknown): number | undefined {
 }
 
 // What the toast tells the user. The error itself can carry a server's stack
-// trace and file paths, so it is only logged.
+// trace and file paths, so the toast leaves it out: it goes only to the console
+// and to Copy details.
 function messageFor(error: unknown): string {
   let status = statusOf(error);
   if (status === 403) {
@@ -34,15 +32,35 @@ function messageFor(error: unknown): string {
   return 'Something went wrong. Try again.';
 }
 
-// Cut by code point, so an emoji is never split.
-function shorten(text: string): string {
-  let chars = Array.from(text);
-  return chars.length > MAX_SUBJECT_LENGTH
-    ? `${chars
-        .slice(0, MAX_SUBJECT_LENGTH - 1)
-        .join('')
-        .trimEnd()}…`
-    : text;
+function messageText(error: unknown): string {
+  if (error == null) {
+    return '';
+  }
+  let message = (error as { message?: unknown }).message;
+  if (typeof message === 'string') {
+    return message;
+  }
+  try {
+    return typeof error === 'object' ? JSON.stringify(error) : String(error);
+  } catch {
+    return '';
+  }
+}
+
+// What Copy details puts on the clipboard, for pasting into a bug report: what
+// failed, the HTTP status when known, and the error's message, which can carry
+// the server's response. The error's own stack is left out.
+function detailsOf(title: string, error: unknown): string {
+  let lines = [title];
+  let status = statusOf(error);
+  if (status !== undefined) {
+    lines.push(`Status: ${status}`);
+  }
+  let message = messageText(error);
+  if (message) {
+    lines.push(`Error: ${message}`);
+  }
+  return lines.join('\n');
 }
 
 // Shows the user a toast when an action they started fails where nothing else
@@ -57,7 +75,12 @@ export default class ActionFailuresService extends Service {
     this.session.register(this);
   }
 
+  // Counts resets, so a copy refused after one doesn't bring back a toast
+  // from before it.
+  private resets = 0;
+
   resetState() {
+    this.resets++;
     this.toasts.clear();
   }
 
@@ -66,9 +89,13 @@ export default class ActionFailuresService extends Service {
   // retry: the user tries again from the menu, against the card as it is now.
   report(actionLabel: string, error: unknown, opts: { subject?: string } = {}) {
     let title = opts.subject
-      ? `${actionLabel} failed for ${shorten(opts.subject)}`
+      ? `${actionLabel} failed for ${opts.subject}`
       : `${actionLabel} failed`;
     console.error(title, error);
+    this.showFailure(title, error);
+  }
+
+  private showFailure(title: string, error: unknown) {
     this.toasts.show({
       // A repeat of the same failure replaces the toast already showing.
       id: title,
@@ -78,7 +105,30 @@ export default class ActionFailuresService extends Service {
       icon: true,
       // An error stays until it is dismissed.
       duration: 0,
+      actionLabel: 'Copy details',
+      onAction: () => void this.copyDetails(title, error),
     });
+  }
+
+  private async copyDetails(title: string, error: unknown) {
+    let resets = this.resets;
+    try {
+      // Called at once, so the copy stays inside the click.
+      await navigator.clipboard.writeText(detailsOf(title, error));
+    } catch (copyError) {
+      console.warn('copying the failure details failed', copyError);
+      // The Toaster closes the toast once its action returns, even when the
+      // copy threw at once (no clipboard API), so the toast is brought back a
+      // tick later: unless a reset cleared the toasts, or a newer toast with
+      // the same title is already showing.
+      await Promise.resolve();
+      if (
+        resets === this.resets &&
+        !this.toasts.items.some((item) => item.id === title)
+      ) {
+        this.showFailure(title, error);
+      }
+    }
   }
 
   // The menu calls an item's action without awaiting it, so a failure here

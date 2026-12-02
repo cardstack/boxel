@@ -400,6 +400,27 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
 
   const FAILURE_TOAST =
     '[data-test-action-failure-toaster] [data-test-pretui-toast-item]';
+  const COPY_DETAILS = `${FAILURE_TOAST} [data-test-pretui-toast-action]`;
+
+  // Records what is copied instead of writing the clipboard, until restored.
+  // With `fail` set, a copy is refused, as a browser does without permission.
+  function stubClipboard() {
+    let clipboard = navigator.clipboard;
+    let stub = {
+      copied: [] as string[],
+      fail: false,
+      restore() {
+        delete (clipboard as { writeText?: unknown }).writeText;
+      },
+    };
+    clipboard.writeText = async (text: string) => {
+      if (stub.fail) {
+        throw new Error('clipboard refused');
+      }
+      stub.copied.push(text);
+    };
+    return stub;
+  }
 
   // Fails every save of the Workspace card until the returned function runs.
   function failWorkspaceSaves(status = 500) {
@@ -617,11 +638,53 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       assert.dom(FAILURE_TOAST).doesNotContainText('HTTP 500');
       assert.dom(FAILURE_TOAST).doesNotContainText("couldn't be saved");
       // Trying again from the toast could repeat an action that isn't safe to
-      // repeat, or undo a choice made since.
+      // repeat, or undo a choice made since, so its one action copies.
+      assert.dom(COPY_DETAILS).exists({ count: 1 });
       assert
-        .dom(`${FAILURE_TOAST} [data-test-pretui-toast-action]`)
-        .doesNotExist('the toast offers no Try again');
+        .dom(COPY_DETAILS)
+        .hasText('Copy details', "the toast's one action is Copy details");
     } finally {
+      restoreSaves();
+    }
+  });
+
+  test("a failed action's toast copies the action, card, status and error message", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}notes`, format: 'isolated' }]],
+    });
+    let restoreSaves = failWorkspaceSaves();
+    let clipboard = stubClipboard();
+    try {
+      await openCardMenu(`${realmURL}notes`);
+      await waitFor(PIN);
+      await click(PIN);
+      await waitFor(COPY_DETAILS);
+
+      // A copy the browser refuses leaves the toast showing.
+      clipboard.fail = true;
+      await click(COPY_DETAILS);
+      assert
+        .dom(FAILURE_TOAST)
+        .exists({ count: 1 }, 'the toast is still showing');
+      assert.deepEqual(clipboard.copied, [], 'nothing was copied');
+
+      clipboard.fail = false;
+      await click(COPY_DETAILS);
+      await waitUntil(() => clipboard.copied.length > 0);
+      let [title, status, error, ...rest] = clipboard.copied[0]!.split('\n');
+      assert.strictEqual(title, 'Pin to Workspace failed for Notes');
+      assert.strictEqual(status, 'Status: 500');
+      assert.ok(
+        error!.startsWith(
+          `Error: The pins of ${realmURL} couldn't be saved: Received HTTP 500`,
+        ),
+        `the error's message is copied (${error})`,
+      );
+      assert.deepEqual(rest, [], 'nothing follows the error message');
+    } finally {
+      clipboard.restore();
       restoreSaves();
     }
   });
@@ -649,7 +712,7 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     }
   });
 
-  test("a failed action's toast is dark, fits the window, and keeps its buttons inside it", async function (assert) {
+  test("a failed action's toast is dark, shows a long title in full, fits the window, and keeps its buttons inside it", async function (assert) {
     let longTitle =
       'Quarterly planning notes for the platform and design teams, with every open question';
     await mainRealm.write('notes.json', JSON.stringify(cardJSON(longTitle)));
@@ -667,6 +730,9 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       assert
         .dom('[data-test-action-failure-toaster]')
         .hasAttribute('data-theme', 'dark');
+      assert
+        .dom(`${FAILURE_TOAST} [data-test-pretui-toast-title]`)
+        .hasText(`Pin to Workspace failed for ${longTitle}`);
       let toast = document
         .querySelector(FAILURE_TOAST)!
         .getBoundingClientRect();
@@ -678,25 +744,29 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
         toast.width <= window.innerWidth,
         'the toast is no wider than the window',
       );
-      let dismiss = document
-        .querySelector(`${FAILURE_TOAST} [data-test-pretui-toast-dismiss]`)!
-        .getBoundingClientRect();
-      assert.ok(
-        dismiss.left >= toast.left,
-        'the dismiss control starts inside the toast',
-      );
-      assert.ok(
-        dismiss.right <= toast.right,
-        'the dismiss control ends inside the toast',
-      );
-      assert.ok(
-        dismiss.top >= toast.top,
-        "the dismiss control's top is inside the toast",
-      );
-      assert.ok(
-        dismiss.bottom <= toast.bottom,
-        "the dismiss control's bottom is inside the toast",
-      );
+      for (let control of ['action', 'dismiss']) {
+        let rect = document
+          .querySelector(
+            `${FAILURE_TOAST} [data-test-pretui-toast-${control}]`,
+          )!
+          .getBoundingClientRect();
+        assert.ok(
+          rect.left >= toast.left,
+          `the ${control} control starts inside the toast`,
+        );
+        assert.ok(
+          rect.right <= toast.right,
+          `the ${control} control ends inside the toast`,
+        );
+        assert.ok(
+          rect.top >= toast.top,
+          `the ${control} control's top is inside the toast`,
+        );
+        assert.ok(
+          rect.bottom <= toast.bottom,
+          `the ${control} control's bottom is inside the toast`,
+        );
+      }
     } finally {
       restoreSaves();
     }
