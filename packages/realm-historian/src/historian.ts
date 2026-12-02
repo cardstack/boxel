@@ -138,6 +138,10 @@ export class Historian {
   // The horizon taken before the realms were last loaded: every event below
   // it had committed when they were read.
   #loadedBelow = 0n;
+  // The ids of the realms the last load found keeping history with no
+  // explanation, joined, so a load that finds the same ones doesn't log them
+  // again.
+  #unexplained = '';
   #realmsStale = true;
   #consumer: Consumer | undefined;
   #stopped = false;
@@ -483,7 +487,8 @@ export class Historian {
   // or before the realm's shard moved here from a task that had read past
   // the event. A realm whose registry row is gone with no such event keeps
   // its history, since nothing says it was deleted, and is logged for an
-  // operator to look into.
+  // operator to look into. A realm's first event loads the realms again, so
+  // the list is logged only when it differs from the one last logged.
   async #removeDeletedHistories(held: Set<number>): Promise<void> {
     let { db, lease, heartbeat } = this.#options;
     let unexplained: string[] = [];
@@ -500,11 +505,13 @@ export class Historian {
       heartbeat.beat();
     }
     heartbeat.beat();
-    if (unexplained.length > 0) {
+    let ids = unexplained.join(', ');
+    if (unexplained.length > 0 && ids !== this.#unexplained) {
       log.error(
-        `${unexplained.length} realm(s) have history but neither a realm_registry row nor a delete-realm event, so their history is kept: ${unexplained.join(', ')}`,
+        `${unexplained.length} realm(s) have history but neither a realm_registry row nor a delete-realm event, so their history is kept: ${ids}`,
       );
     }
+    this.#unexplained = ids;
   }
 
   #mayBeUnloaded(event: ChangeEvent): boolean {

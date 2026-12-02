@@ -187,7 +187,8 @@ A realm whose registry row is gone without that event keeps its history,
 because a migration, a test harness or a registry rebuilt with new ids removes
 rows without deleting realms. Kept history can still be removed later; removed
 history can't be brought back. A deleted realm whose event failed to append
-keeps its history the same way. Each load logs these realms' ids, in an error that starts `<n>
+keeps its history the same way. Each task logs these realms' ids when it
+starts, and again whenever the list changes, in an error that starts `<n>
 realm(s) have history but neither a realm_registry row nor a delete-realm
 event`. Once the realm is confirmed gone, remove its history by hand, the repo
 first:

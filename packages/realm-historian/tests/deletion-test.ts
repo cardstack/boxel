@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   computeContentHash,
+  logger,
   param,
   type ChangeEvent,
 } from '@cardstack/runtime-common';
@@ -312,6 +313,64 @@ module('deletion', (hooks) => {
 
     assert.deepEqual(await history(orphan), { repo: true, state: 1, paths: 1 });
     assert.deepEqual(failures, []);
+  });
+
+  test('the realms whose history is kept are logged again only when they change', async (assert) => {
+    let errors: string[] = [];
+    let historianLog = logger('realm-historian');
+    let original = historianLog.error;
+    historianLog.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(' '));
+    };
+    try {
+      let kept = () =>
+        errors.filter((line) =>
+          line.includes(
+            'neither a realm_registry row nor a delete-realm event',
+          ),
+        );
+      let orphan = await realm('orphan');
+      await giveHistory(orphan);
+      await deleteRealm(orphan, { event: false });
+      let recorded: ChangeEvent[] = [];
+      // An event reaches its recorder only once the load it started is done.
+      let loadedFor = (target: TestRealm, seq: ChangeEvent['seq']) =>
+        waitUntil(
+          () =>
+            recorded.some(
+              (event) => event.realmId === target.id && event.seq === seq,
+            ),
+          { what: `${target.url}'s event to be read` },
+        );
+      start({ recorderFor: keepEvents(recorded) });
+      await waitUntil(() => kept().length === 1, {
+        what: 'the kept history to be logged',
+      });
+
+      // A realm's first event loads the realms again, which finds the same
+      // kept history.
+      let created = await realm('created');
+      await loadedFor(created, (await write(created, '{}')).seq);
+      assert.strictEqual(kept().length, 1, 'the same list is not logged again');
+
+      let another = await realm('another-orphan');
+      await giveHistory(another);
+      await deleteRealm(another, { event: false });
+      let next = await realm('next');
+      await loadedFor(next, (await write(next, '{}')).seq);
+      assert.strictEqual(kept().length, 2, 'a changed list is logged');
+      assert.true(
+        kept()[1].includes(orphan.id),
+        'the log names the realm logged before',
+      );
+      assert.true(
+        kept()[1].includes(another.id),
+        'the log names the realm added since',
+      );
+      assert.deepEqual(failures, []);
+    } finally {
+      historianLog.error = original;
+    }
   });
 
   test('a delete-realm event whose realm is still registered removes nothing', async (assert) => {
