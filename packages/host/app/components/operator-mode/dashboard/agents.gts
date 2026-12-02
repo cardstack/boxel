@@ -324,7 +324,11 @@ export default class Agents extends Component<Signature> {
 
   @action private async describeIt() {
     await this.aiAssistantPanelService.openNewSessionWithPrompt(
-      aiStarterPrompt(this.realm, this.operatorModeStateService),
+      aiStarterPrompt(
+        this.realm,
+        this.realmServer,
+        this.operatorModeStateService,
+      ),
     );
   }
 

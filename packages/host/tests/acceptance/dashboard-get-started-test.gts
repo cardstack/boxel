@@ -26,7 +26,11 @@ import {
   markPublishable,
   nameFromTip,
   operatorModeState,
+  overrideRealmInfo,
+  ownedRealmURL,
   setupDashboardTest,
+  setupMoreWorkspaces,
+  sharedRealmURL,
 } from '../helpers/dashboard';
 import { setRecentCards } from '../helpers/recent-files-cards';
 
@@ -569,6 +573,50 @@ module('Acceptance | dashboard get started', function (hooks) {
       .hasValue(
         'In Workspace A, build me a card to track my reading list, with a title, author, status and rating for each book.',
       );
+  });
+
+  module('with workspaces that could share a name', function (hooks) {
+    setupMoreWorkspaces(hooks, mockMatrixUtils);
+
+    async function promptFromWorkspaceA(alsoNamedWorkspaceA?: string) {
+      await visitOperatorMode({
+        stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
+        workspaceChooserOpened: true,
+      });
+      await mockMatrixUtils.setDashboardStateFromAnotherDevice({});
+      if (alsoNamedWorkspaceA) {
+        overrideRealmInfo(alsoNamedWorkspaceA, { name: 'Workspace A' });
+      }
+      await settled();
+      await reopenDashboard();
+      await openSteps();
+
+      let roomId = await openBoxelAiSession();
+      return (
+        find(`[data-test-message-field="${roomId}"]`) as HTMLTextAreaElement
+      ).value;
+    }
+
+    test('the prompt names a workspace no other shares a name with by its name alone', async function (assert) {
+      assert.strictEqual(
+        await promptFromWorkspaceA(),
+        'In Workspace A, build me a card to track my reading list, with a title, author, status and rating for each book.',
+      );
+    });
+
+    test('the prompt adds the address of a workspace that shares its name with another the user can edit', async function (assert) {
+      assert.strictEqual(
+        await promptFromWorkspaceA(ownedRealmURL),
+        `In Workspace A (${realmURL}), build me a card to track my reading list, with a title, author, status and rating for each book.`,
+      );
+    });
+
+    test('the prompt adds the address of a workspace that shares its name with one the user can only read', async function (assert) {
+      assert.strictEqual(
+        await promptFromWorkspaceA(sharedRealmURL),
+        `In Workspace A (${realmURL}), build me a card to track my reading list, with a title, author, status and rating for each book.`,
+      );
+    });
   });
 
   test('asking again keeps what the user typed in the empty session, and focuses it', async function (assert) {
