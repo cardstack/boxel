@@ -14,12 +14,20 @@ import {
   type Query,
   type Saved,
   type SearchEntryScope,
+  type SearchEntryWireQuery,
 } from '@cardstack/runtime-common';
 
+import {
+  recordCatalogSearch,
+  type CatalogSearch,
+} from '../lib/catalog-search-telemetry';
 import HostBaseTool from '../lib/host-base-tool';
 import { pruneEmptyQueryParts } from '../utils/search/prune-empty-query';
 import { hasNarrowingPositiveTypeRef } from '../utils/search/query-builder';
 
+import type ClientTelemetryService from '../services/client-telemetry';
+import type NetworkService from '../services/network';
+import type RealmServerService from '../services/realm-server';
 import type StoreService from '../services/store';
 import type * as BaseToolModule from '@cardstack/base/command';
 
@@ -32,7 +40,7 @@ const SCOPES: SearchEntryScope[] = ['cards', 'files', 'all'];
 // judge a candidate rides the row itself (including the full readMe), so no
 // per-hit follow-up read is required; the fieldset stays internal so a caller
 // can never request full serializations that blow up the result size.
-const PROJECTION_FIELDS = [
+export const SEARCH_ENTRY_PROJECTION_FIELDS = [
   'item.cardTitle',
   'item.cardDescription',
   'item.specType',
@@ -44,7 +52,7 @@ const PROJECTION_FIELDS = [
   'item.name',
 ];
 
-interface EntrySummary {
+export interface EntrySummary {
   url: string;
   kind: 'card' | 'file';
   ref?: unknown;
@@ -56,7 +64,9 @@ interface EntrySummary {
   matchRelevance?: number;
 }
 
-function resolveScope(scope: string | undefined): SearchEntryScope {
+export function resolveSearchEntryScope(
+  scope: string | undefined,
+): SearchEntryScope {
   if (scope == null || scope === '') {
     return 'all';
   }
@@ -104,7 +114,7 @@ export function composeSearchEntriesQuery(
   };
 }
 
-function summarizeEntries(doc: EntryCollectionDocument): EntrySummary[] {
+export function summarizeEntries(doc: EntryCollectionDocument): EntrySummary[] {
   let itemsByIdentity = new Map<
     string,
     CardResource<Saved> | FileMetaResource
@@ -143,13 +153,88 @@ function summarizeEntries(doc: EntryCollectionDocument): EntrySummary[] {
   return summaries;
 }
 
+// Runs one entry search across `realms`, or across every realm the user can
+// read when `realms` is undefined.
+export type SearchEntriesFn = (
+  query: SearchEntryWireQuery,
+  realms: string[] | undefined,
+) => Promise<EntryCollectionDocument>;
+
+// Searches for entries and answers with at most `limit` summaries, best match
+// first unless the query names its own sort. `query` is a checked query; the
+// caller keeps its own limits and the shape of its answer.
+export async function searchEntrySummaries(
+  searchEntries: SearchEntriesFn,
+  requestQuery: Query,
+  {
+    scope,
+    limit,
+    realms,
+  }: { scope: string | undefined; limit: number; realms?: string[] },
+): Promise<{
+  rows: EntrySummary[];
+  total: number;
+  incomplete: boolean;
+  realmTotals: Record<string, number> | undefined;
+}> {
+  let resolvedScope = resolveSearchEntryScope(scope);
+  let { query, addedRelevanceSort } = composeSearchEntriesQuery(
+    requestQuery,
+    resolvedScope,
+  );
+  let wireQuery = searchEntryWireQueryFromQuery(query, {
+    fields: SEARCH_ENTRY_PROJECTION_FIELDS,
+    scope: resolvedScope,
+  });
+  wireQuery.page = { ...wireQuery.page, size: limit };
+
+  let doc = await searchEntries(
+    wireQuery,
+    realms?.length ? [...realms] : undefined,
+  );
+
+  let rows = summarizeEntries(doc);
+  if (addedRelevanceSort) {
+    // The federated merge concatenates per-realm results without re-ranking
+    // across realms; relevance rides each entry so the merged page can be.
+    // Only the default ordering added here is re-imposed — a caller's
+    // explicit sort (which may itself include `_matchRelevance`) stands.
+    rows = [...rows].sort(
+      (a, b) => (b.matchRelevance ?? -1) - (a.matchRelevance ?? -1),
+    );
+  }
+  // `page.size` bounds each realm's own search, and the federated merge
+  // concatenates those pages without truncating — so N realms answering a
+  // `limit` of 10 hand back up to 10N summaries, each carrying a full
+  // `readMe`. The caller was promised a maximum, so impose it here. `total`
+  // still reports the real summed match count, which is what tells a caller
+  // the page is partial.
+  rows = rows.slice(0, limit);
+  return {
+    rows,
+    total: doc.meta.page.total,
+    // A realm that fails (or never resolves) during the federated fan-out is
+    // reported through this flag rather than a thrown error — the realms
+    // that answered still return; the flag keeps their partiality visible.
+    incomplete: doc.meta.incomplete === true,
+    // The match count of each realm that answered, keyed by realm URL.
+    realmTotals: doc.meta.realmTotals,
+  };
+}
+
 export default class SearchEntriesTool extends HostBaseTool<
   typeof BaseToolModule.SearchEntriesInput,
   typeof BaseToolModule.SearchEntriesResult
 > {
   @service declare private store: StoreService;
+  @service declare private clientTelemetry: ClientTelemetryService;
+  @service declare private network: NetworkService;
+  @service declare private realmServer: RealmServerService;
 
   static actionVerb = 'Search';
+  // The tool service sets `roomId` to the room an assistant's call came from,
+  // which tells a search the assistant made from one a card made.
+  static bindsToInvokingRoom = true;
 
   description =
     'Search across realms for existing cards, specs, listings, themes, and files — ' +
@@ -158,7 +243,8 @@ export default class SearchEntriesTool extends HostBaseTool<
     '`range`/`any`/`every`/`not` and full-text `matches` — whose bare words are ' +
     'ANDed, with `OR` supported between alternatives — plus optional `sort`). ' +
     'Also optional ' +
-    '`realms` (realm URLs; defaults to every realm you can read), optional `scope` ' +
+    '`realms` (realm URLs or identifiers such as `@cardstack/catalog/`; defaults to ' +
+    'every realm you can read), optional `scope` ' +
     "('cards' | 'files' | 'all', default 'all'), and optional `limit` (default " +
     `${DEFAULT_LIMIT}, max ${MAX_LIMIT}) — a cap on the returned rows, while ` +
     '`total` reports the full match count across realms. Relevance-ranked ' +
@@ -183,54 +269,60 @@ export default class SearchEntriesTool extends HostBaseTool<
   ): Promise<BaseToolModule.SearchEntriesResult> {
     let requestQuery = pruneEmptyQueryParts(input.query);
     assertQuery(requestQuery);
-    let scope = resolveScope(input.scope);
     let limit = Math.min(
       Math.max(Math.floor(input.limit ?? DEFAULT_LIMIT), 1),
       MAX_LIMIT,
     );
 
-    let { query, addedRelevanceSort } = composeSearchEntriesQuery(
-      requestQuery,
-      scope,
-    );
-    let wireQuery = searchEntryWireQueryFromQuery(query, {
-      fields: PROJECTION_FIELDS,
-      scope,
-    });
-    wireQuery.page = { ...wireQuery.page, size: limit };
-
-    let realms = input.realms?.length ? [...input.realms] : undefined;
-    let doc = await this.store.searchEntries(wireQuery, realms);
-
-    let rows = summarizeEntries(doc);
-    if (addedRelevanceSort) {
-      // The federated merge concatenates per-realm results without re-ranking
-      // across realms; relevance rides each entry so the merged page can be.
-      // Only the tool's own default ordering is re-imposed here — a caller's
-      // explicit sort (which may itself include `_matchRelevance`) stands.
-      rows = [...rows].sort(
-        (a, b) => (b.matchRelevance ?? -1) - (a.matchRelevance ?? -1),
+    // Refused here rather than in the search, so a call refused before
+    // anything is sent is not reported as a failed search.
+    resolveSearchEntryScope(input.scope);
+    let realms = this.store.searchRealmsFor(input.realms);
+    let found;
+    try {
+      found = await searchEntrySummaries(
+        (wireQuery, searchRealms) =>
+          this.store.searchEntries(wireQuery, searchRealms),
+        requestQuery,
+        { scope: input.scope, limit, realms },
       );
+    } catch (error) {
+      this.recordSearch(input, { query: requestQuery, realms, error });
+      throw error;
     }
-    // `page.size` bounds each realm's own search, and the federated merge
-    // concatenates those pages without truncating — so N realms answering a
-    // `limit` of 10 hand back up to 10N summaries, each carrying a full
-    // `readMe`. That is the response size the fixed projection exists to
-    // bound, and the caller was promised a maximum, so impose it here.
-    // `total` still reports the real summed match count, which is what tells
-    // a caller the page is partial.
-    rows = rows.slice(0, limit);
+    let { rows, total, incomplete, realmTotals } = found;
+    this.recordSearch(input, {
+      query: requestQuery,
+      realms,
+      found: { total, realmTotals, rowURLs: rows.map((row) => row.url) },
+    });
 
     let commandModule = await this.loadToolModule();
     let { SearchEntriesResult, SearchEntrySummaryField } = commandModule;
     return new SearchEntriesResult({
       results: rows.map((row) => new SearchEntrySummaryField(row)),
-      total: doc.meta.page.total,
-      // A realm that fails (or never resolves) during the federated fan-out is
-      // reported through this flag rather than a thrown error — the realms
-      // that answered still return; the flag keeps their partiality visible.
-      incomplete: doc.meta.incomplete === true,
+      total,
+      incomplete,
       cardDescription: `Query: ${JSON.stringify(requestQuery.filter ?? {})}`,
     });
+  }
+
+  // Only a search the assistant made is recorded: the tool service gives its
+  // call the room it came from, and a card's call has none.
+  private recordSearch(
+    input: BaseToolModule.SearchEntriesInput,
+    search: Pick<CatalogSearch, 'query' | 'realms' | 'found' | 'error'>,
+  ): void {
+    if (!input.roomId) {
+      return;
+    }
+    recordCatalogSearch(
+      {
+        clientTelemetry: this.clientTelemetry,
+        network: this.network,
+        realmServer: this.realmServer,
+      },
+      { ...search, tool: 'search-entries', realm: null },
+    );
   }
 }

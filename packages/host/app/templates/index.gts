@@ -30,6 +30,7 @@ import {
 import HostModeContent from '@cardstack/host/components/host-mode/content';
 import OperatorModeContainer from '@cardstack/host/components/operator-mode/container';
 import CardContextSearchResults from '@cardstack/host/components/search/card-context-search-results';
+import SecureWindowFallback from '@cardstack/host/components/secure-window-fallback';
 
 import config from '@cardstack/host/config/environment';
 
@@ -39,6 +40,7 @@ import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
 import type CapabilitiesService from '@cardstack/host/services/capabilities';
+import type HostLinkNavigationService from '@cardstack/host/services/host-link-navigation';
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type StoreService from '@cardstack/host/services/store';
@@ -64,6 +66,8 @@ export interface IndexComponentComponentSignature {
 export class IndexComponent extends Component<IndexComponentComponentSignature> {
   @service declare private capabilities: CapabilitiesService;
   @service declare private toolService: ToolService;
+  @service('host-link-navigation')
+  declare private hostLinkNavigation: HostLinkNavigationService;
   @service declare private hostModeService: HostModeService;
   @service declare private hostModeStateService: HostModeStateService;
   @service declare private matrixService: MatrixService;
@@ -180,6 +184,7 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
       getCards: this.getCards,
       getCardCollection: this.getCardCollection,
       canInvoke: this.capabilities.canInvoke,
+      keyReadiness: this.capabilities.keyReadiness,
       store: this.cardStore,
       toolContext: this.toolContext,
       commandContext: this.toolContext,
@@ -242,6 +247,10 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
     };
   });
 
+  // While a page served on a host URL shows, clicks on its links to other
+  // pages of the site navigate inside the app.
+  followSiteLinks = modifier(() => this.hostLinkNavigation.install());
+
   // TODO: remove in CS-9977, with rehydration
   removeIsolatedMarkup = modifier(() => {
     if (typeof document === 'undefined') {
@@ -300,7 +309,9 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
         @stackItemCardIds={{this.hostModeStateService.stackItems}}
         @removeCardFromStack={{this.removeCardFromStack}}
         @viewCard={{this.viewCard}}
+        @forceWidePrimaryCard={{true}}
         {{this.removeIsolatedMarkup}}
+        {{this.followSiteLinks}}
       />
     {{else}}
       {{pageTitle this.operatorModeStateService.title}}
@@ -309,6 +320,9 @@ export class IndexComponent extends Component<IndexComponentComponentSignature> 
         {{this.removeIsolatedMarkup}}
       />
     {{/if}}
+    {{! Both modes give cards the tool that opens the secure window, so both
+        offer its button when the browser blocks the popup. }}
+    <SecureWindowFallback />
   </template>
 }
 

@@ -1,6 +1,7 @@
 import { registerDestructor } from '@ember/destroyable';
 import { getOwner } from '@ember/owner';
 import { service } from '@ember/service';
+import { buildWaiter } from '@ember/test-waiters';
 import { isTesting } from '@embroider/macros';
 import { tracked, cached } from '@glimmer/tracking';
 
@@ -18,9 +19,13 @@ import {
   type LooseSingleCardDocument,
 } from '@cardstack/runtime-common';
 
+import { approvalReaction } from '@cardstack/runtime-common/ai/approval-reaction';
+import {
+  readStopState,
+  type StopState,
+} from '@cardstack/runtime-common/ai/stop';
 import type { ToolRequest } from '@cardstack/runtime-common/commands';
 import {
-  APP_BOXEL_ACTIVE_LLM,
   APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
   LEGACY_APP_BOXEL_COMMAND_RESULT_EVENT_TYPE,
   getToolRequests,
@@ -43,8 +48,9 @@ import {
 } from '../lib/matrix-classes/member';
 
 import MessageBuilder from '../lib/matrix-classes/message-builder';
-
 import { decodeWireData } from '../lib/matrix-classes/room';
+import { usedLLMsFromEvents } from '../lib/pickable-models';
+
 import {
   getSkillSourceTools,
   isMarkdownSkillId,
@@ -75,11 +81,50 @@ import type {
   MessageEvent,
   ToolResultEvent,
   RealmServerEvent,
-  ActiveLLMEvent,
 } from '@cardstack/base/matrix-event';
 import type { Skill } from '@cardstack/base/skill';
 import type { TaskInstance } from 'ember-concurrency';
 import type { IRoomEvent } from 'matrix-js-sdk';
+
+// Statuses of an event this client is still sending. Until the server's copy
+// arrives, its origin_server_ts is this client's clock, not the server's. A
+// send that failed ('not_sent', 'cancelled') keeps the time it was made.
+const IN_FLIGHT_EVENT_STATUSES: ReadonlySet<string> = new Set([
+  'encrypting',
+  'queued',
+  'sending',
+  'sent',
+]);
+
+// Statuses of a message the transcript shows as still sending. 'sent' is not
+// one: the server has the message, and the UI shows it as delivered.
+const PENDING_MESSAGE_STATUSES: ReadonlySet<string> = new Set([
+  'queued',
+  'sending',
+]);
+
+export function isPendingMessage(message: Pick<Message, 'status'>): boolean {
+  return message.status != null && PENDING_MESSAGE_STATUSES.has(message.status);
+}
+
+// Sorts items still being sent after every confirmed item, in the order they
+// were sent, and confirmed items by time.
+function inFlightLast<T>(
+  isInFlight: (item: T) => boolean,
+  time: (item: T) => number,
+): (a: T, b: T) => number {
+  return (a, b) => {
+    let aInFlight = isInFlight(a);
+    let bInFlight = isInFlight(b);
+    if (aInFlight !== bInFlight) {
+      return aInFlight ? 1 : -1;
+    }
+    if (aInFlight) {
+      return 0;
+    }
+    return time(a) - time(b);
+  };
+}
 
 interface CompactionEvent {
   type: typeof APP_BOXEL_COMPACTION_EVENT_TYPE;
@@ -99,6 +144,12 @@ export type RoomSkill = {
 };
 
 const responseStreamLog = logger('matrix:response-stream');
+
+// ember-concurrency carries no test-waiter integration, so a room's processing
+// pass (loading its skills and folding its events into messages and tool
+// results) would be invisible to `settled()`. Each pass holds this waiter and
+// releases it in a `finally`, which also runs when a newer pass restarts it.
+const roomProcessingWaiter = buildWaiter('room-resource:processing');
 
 interface Args {
   named: {
@@ -215,6 +266,7 @@ export class RoomResource extends Resource<Args> {
   private processRoomTask = restartableTask(async (roomId: string) => {
     this.notePerformForRestartTrace(roomId);
     this.processingLastStartedAt = Date.now();
+    let waiterToken = roomProcessingWaiter.beginAsync();
     try {
       this.matrixRoom = roomId
         ? await this.matrixService.getRoomData(roomId)
@@ -236,11 +288,15 @@ export class RoomResource extends Resource<Args> {
       let index = this._messageCache.size;
       // This is brought up to this level so if the
       // load task is rerun we can stop processing
-      for (let event of this.sortedEvents) {
+      for (let event of this.events) {
         // Not a member of the matrix-event union, so handled before the
         // switch narrows on it.
         if ((event.type as string) === APP_BOXEL_COMPACTION_EVENT_TYPE) {
           this.updateMessageCompaction(event as unknown as CompactionEvent);
+          continue;
+        }
+        if ((event.type as string) === 'm.reaction') {
+          this.updateMessageApproval(roomId, event);
           continue;
         }
         switch (event.type) {
@@ -276,6 +332,8 @@ export class RoomResource extends Resource<Args> {
       }
     } catch (e) {
       throw new Error(`Error loading room ${e}`);
+    } finally {
+      roomProcessingWaiter.endAsync(waiterToken);
     }
   });
 
@@ -289,10 +347,15 @@ export class RoomResource extends Resource<Args> {
     if (this.roomId == undefined) {
       return [];
     }
+    // A message this client is still sending comes after every message the
+    // server has confirmed, as in `events`: until its server copy arrives its
+    // time is provisional, and a confirmed message can arrive with a later one.
     return [...this._messageCache.values()]
       .filter((m) => m.roomId === this.roomId)
       .filter((m) => !m.continuationOf)
-      .sort((a, b) => a.created.getTime() - b.created.getTime());
+      .sort(
+        inFlightLast<Message>(isPendingMessage, (m) => m.created.getTime()),
+      );
   }
 
   /**
@@ -320,6 +383,37 @@ export class RoomResource extends Resource<Args> {
       message = parent;
     }
     return message;
+  }
+
+  /**
+   * Whether the user has stopped the assistant's loop, and which answers that
+   * stop hit (see `readStopState`). Read from the room's events rather than
+   * kept per tab, so every client and every reload agrees. The rule reads
+   * `events`, which puts a stop still being sent after every confirmed event:
+   * a stop's local echo carries this client's clock, which can disagree with
+   * the server's.
+   */
+  @cached
+  get stopState(): StopState<DiscreteMatrixEvent> {
+    return readStopState(this.events, this.matrixService.aiBotUserId);
+  }
+
+  /**
+   * Whether the answer carrying this event is stopped now: Stop is not
+   * offered for it, and its results start no new turn. A click that asks for
+   * one of its calls to go ahead lifts this.
+   */
+  isStopped(eventId: string): boolean {
+    return this.stopState.stoppedMessageIds.has(eventId);
+  }
+
+  /**
+   * Whether a stop ever hit the answer carrying this event. Its tools that
+   * never got a result must not start on their own, however the loop was
+   * resumed since.
+   */
+  wasEverStopped(eventId: string): boolean {
+    return this.stopState.everStoppedMessageIds.has(eventId);
   }
 
   @cached
@@ -364,17 +458,29 @@ export class RoomResource extends Resource<Args> {
     return -1;
   }
 
-  get events() {
+  // The room's events as the Matrix room holds them: the order they arrived
+  // in, which puts events loaded from history after newer ones.
+  private get rawEvents() {
     return this.matrixRoom?.events ?? [];
+  }
+
+  // The room's events in timeline order: by origin_server_ts, except that an
+  // event this client is still sending comes after every event the server has
+  // confirmed. It is newer than all of them, whatever this client's clock
+  // says. A copy, so the room's own list keeps its order.
+  @cached
+  get events(): DiscreteMatrixEvent[] {
+    return [...this.rawEvents].sort(
+      inFlightLast(
+        (event) =>
+          event.status != null && IN_FLIGHT_EVENT_STATUSES.has(event.status),
+        (event) => event.origin_server_ts,
+      ),
+    );
   }
 
   async waitForNextEvent() {
     return this.matrixRoom?.waitForNextEvent();
-  }
-
-  @cached
-  private get sortedEvents() {
-    return this.events.sort((a, b) => a.origin_server_ts - b.origin_server_ts);
   }
 
   private get allSkillFileDefs(): SerializedFile[] {
@@ -510,23 +616,15 @@ export class RoomResource extends Resource<Args> {
 
   @cached
   get usedLLMs(): string[] {
-    let usedLLMs = new Set<string>();
-    for (let event of this.events) {
-      if (event.type === APP_BOXEL_ACTIVE_LLM) {
-        let activeLLMEvent = event as ActiveLLMEvent;
-        if (activeLLMEvent.content.model) {
-          usedLLMs.add(activeLLMEvent.content.model);
-        }
-      }
-    }
-    return Array.from(usedLLMs);
-  }
-
-  get isActivatingLLM() {
-    return this.activateLLMTask.isRunning;
+    return usedLLMsFromEvents(this.events);
   }
 
   activateLLMTask = restartableTask(async (key: string) => {
+    // The key is one of the picker's options, which come from the card that is
+    // active now. The key and the model's configuration both resolve against
+    // this card: a card that loads while this runs may not have the key, or
+    // may configure the same model differently.
+    let systemCard = this.matrixService.systemCard;
     await this.processing;
     if (this.activeLLM === key) {
       return;
@@ -547,7 +645,6 @@ export class RoomResource extends Resource<Args> {
           }
         | undefined;
 
-      let systemCard = this.matrixService.systemCard;
       if (systemCard?.modelConfigurations) {
         let modelConfig = systemCard.modelConfigurations.find(
           (c) => c.id === key,
@@ -566,6 +663,7 @@ export class RoomResource extends Resource<Args> {
         this.matrixRoom.roomId,
         modelId,
         config,
+        { systemCard },
       );
       let remainingRetries = 20;
       while (this.matrixRoom.activeLLM !== modelId && remainingRetries > 0) {
@@ -597,7 +695,7 @@ export class RoomResource extends Resource<Args> {
    * Matrix `origin_server_ts` has millisecond resolution, so a message and a
    * mode transition can share a timestamp; a bare timestamp comparison cannot
    * tell whether such a transition happened just before or just after the
-   * message. `sortedEvents` is a stable sort on `origin_server_ts`, so for
+   * message. `events` is a stable sort on `origin_server_ts`, so for
    * equal timestamps it preserves room (insertion) order. Walking it up to the
    * message and tracking the last mode transition seen yields the mode in
    * effect when the message arrived, regardless of same-millisecond ties.
@@ -605,7 +703,7 @@ export class RoomResource extends Resource<Args> {
   getActiveLLMModeForMessage(messageEventId: string): LLMMode {
     let activeMode: LLMMode = 'ask';
     let foundMessage = false;
-    for (let event of this.sortedEvents) {
+    for (let event of this.events) {
       if (event.event_id === messageEventId) {
         foundMessage = true;
         break;
@@ -660,7 +758,7 @@ export class RoomResource extends Resource<Args> {
       userId,
       displayName: event.content.displayname,
       membership: event.content.membership,
-      membershipDateTime: new Date(event.origin_server_ts) || Date.now(),
+      membershipDateTime: new Date(event.origin_server_ts ?? Date.now()),
       membershipInitiator: event.sender,
     };
     this.upsertRoomMember({
@@ -958,6 +1056,39 @@ export class RoomResource extends Resource<Args> {
       },
     );
     messageBuilder.updateMessageCommandResult(message);
+  }
+
+  // A person's 👍 or 👎 on a bot message holding calls for approval answers
+  // them (see runtime-common/ai/approval-reaction.ts). The first answer on a
+  // message decides, and the bot never answers its own. A call that already
+  // has a result keeps it: the host answers each call with its own result,
+  // and its 👍 or 👎 follows the last one, so it speaks only for calls still
+  // waiting.
+  private updateMessageApproval(roomId: string, event: { sender?: string }) {
+    let reaction = approvalReaction(
+      event as Parameters<typeof approvalReaction>[0],
+    );
+    if (!reaction || reaction.sender === this.matrixService.aiBotUserId) {
+      return;
+    }
+    let message = this._messageCache.get(reaction.targetEventId);
+    let tools = (message?.tools ?? []).filter(
+      (tool) => tool.toolRequest.approvalRequired === true,
+    );
+    if (tools.some((tool) => tool.approvalAnswer)) {
+      return;
+    }
+    let held = tools.filter((tool) => tool.toolCallStatus === 'applying');
+    if (!held.length) {
+      return;
+    }
+    let member = this.upsertRoomMember({ roomId, userId: reaction.sender });
+    for (let tool of held) {
+      tool.approvalAnswer = {
+        verdict: reaction.verdict,
+        name: member.name ?? reaction.sender,
+      };
+    }
   }
 
   // ai-bot posts a compaction's progress as events that name the answer the

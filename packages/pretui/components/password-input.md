@@ -13,7 +13,7 @@ A password field with a reveal toggle. Use it for any credential entry. The reve
 
 **`@autocomplete` defaults to `'current-password'`, and this is the arg you must think about.** A sign-in field is `current-password`; a registration or change-password field is `new-password` — and getting that wrong means password managers offer the saved password where they should generate a new one, or vice versa. It is also the only member of the typed-input family that exposes `autocomplete` as a first-class arg, which is a good decision that the rest of the family should copy.
 
-**`@revealable={{false}}` removes the toggle**, and the component swaps its inline metrics accordingly (`PASSWORD_METRICS` reserves room for the button; `TYPED_FONT` does not) so a non-revealable field has no dead space on its right.
+**`@revealable={{false}}` removes the toggle**, and the component swaps the metrics it writes on the input accordingly (`PASSWORD_METRICS` reserves room for the button; `TYPED_PROPERTIES` does not) so a non-revealable field has no dead space on its right.
 
 The reveal is implemented by swapping `type` between `'password'` and `'text'` — the standard approach, and worth knowing because it means the value is briefly a plain text input, visible to anything reading the DOM.
 
@@ -21,7 +21,7 @@ The reveal is implemented by swapping `type` between `'password'` and `'text'` �
 
 **Web Awesome** folds this into `wa-input`: `password-toggle`, `password-visible`, and `show-password-icon`/`hide-password-icon` slots, with the toggle at **`tabindex="-1"`** and a localized `aria-label`. **React Spectrum** has no password field at all. **shadcn** has none; the reveal is a docs recipe.
 
-So the comparison is really against `wa-input`, and Pretui matches it on the essentials while making it a distinct component rather than a mode of the text input. That is arguably the better factoring — a password field has a different `autocomplete` contract, a different validation story and a different security posture from a text field, and modelling it as `type="password"` on a general input invites people to forget all three.
+So the comparison is really against `wa-input`, and Pretui matches it on the essentials while making it a distinct component rather than a mode of the text input. That is arguably the better factoring — a password field has a different `autocomplete` contract, a different validation story and a different security posture from a text field, and modeling it as `type="password"` on a general input invites people to forget all three.
 
 Where Pretui is ahead: **`@autocomplete` as an explicit arg with a considered default.** Web Awesome inherits `autocomplete` from the generic input and does not default it, so every call site must remember.
 
@@ -49,10 +49,10 @@ Gaps, and the toggle is where most of them live:
 
 ## Theming
 
-Consumed: `--field`, `--input`, `--primary` (focus ring via `--ring`), `--ink-3` (placeholder), `--control-h`, `--radius`, `--text-ui-md`, `--text-ui-sm`, `--text-ui-xs`, `--track-ui`, plus **IconButton**'s tokens for the toggle.
+Input's field style: a `--field` face with `--foreground` text, an `--input` edge, a `--muted-foreground` placeholder, Button's corner (`calc(var(--radius) - 0.125rem)`), a 1.75rem height (`--boxel-form-control-height-sm`) and `--boxel-font-size-xs` text. On touch screens (`pointer: coarse`) the text and placeholder are at least 16px (`--boxel-form-control-touch-font-size`), so iOS doesn't zoom into the field on focus.
 
-Forwarded into boxel-ui through the `--boxel-*` channel, matching **Input**'s metrics.
+It wears Input's field dress (`internal/field-dress`), so its hover, invalid, disabled, read-only and focus states are Input's too; see **Input**'s Theming.
 
-`data-revealed` is reflected on the wrapper, so a season can dress the revealed state — a tinted hairline, a changed toggle colour — beyond the icon swap. Given that the revealed state has real privacy consequences and is currently signalled only by the glyph, using that hook is worth doing. Note the inline metrics differ between revealable and non-revealable modes, so a season cannot change the toggle's reserved width through a token.
+`data-revealed` is reflected on the wrapper, so a stylesheet can dress the revealed state — a tinted hairline, a changed toggle color — beyond the icon swap. Given that the revealed state has real privacy consequences and is currently signaled only by the glyph, using that hook is worth doing. Note the inline metrics differ between revealable and non-revealable modes, so a theme cannot change the toggle's reserved width through a token.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

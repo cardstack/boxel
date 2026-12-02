@@ -48,27 +48,27 @@ What this component does, and the tests assert:
 - **Arrow keys walk the rows, Home and End jump, Right opens a submenu onto its first item, Left closes it back to the parent, Enter activates.** Type-ahead comes from the shared buffer.
 - **Escape closes one level at a time**, and the last one returns focus to the region. Activating an item closes everything and returns focus the same way.
 - **A disabled row is present and skipped**, not removed.
-- **Outside pointer and a right-click elsewhere close it**; a right-click inside the region while open re-anchors rather than stacking.
+- **Outside pointer, a right-click elsewhere, and the region scrolling out of view close it.** So does a list that moves it, since the browser hides a moved popover; a caller that drives `@open` and keeps it open gets the panel shown again, at the point where it opened. A right-click inside the region while open re-anchors rather than stacking.
 - **The root panel is named** by `@label`; each submenu panel is named by its parent row.
 
 The caller's part: keep the region a thing, not the page. The tab stop and the accessible name are for a reader who lands on it and presses Shift+F10, so the region should be recognisable as the object of the commands. If the region already has focusable rows, turn `@focusable` off and let the menu hang off those. And put the destructive command last, behind a separator, with `destructive: true`; the flag is what makes it visually distinct, not its position.
 
 ## Theming
 
-The region reads `--radius-surface` for its focus outline shape and `--ring` for the outline itself. Everything else — panel surface, border, shadow, rows, shortcut faces, the destructive tone, check and submenu indicators — is `MenuPanel`'s and follows **Menu**'s theming exactly. Nothing here has a knob of its own; a season that retunes Menu retunes this with it, which is the point of sharing the engine.
+The region reads `--radius-surface` for its focus outline shape and `--ring` for the outline itself. Everything else — panel surface, border, shadow, rows, shortcut faces, the destructive tone, check and submenu indicators — is `MenuPanel`'s and follows **Menu**'s theming exactly. Nothing here has a knob of its own; a theme that retunes Menu retunes this with it, which is the point of sharing the engine.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
 ## React ecosystem
 
-| Agent types | Give them |
-| --- | --- |
-| `ContextMenuTrigger` | the `<:default>` block — the region |
-| `ContextMenuContent` / `Item` / `Sub` / `Separator` | the `@items` tree |
-| `CheckboxItem` / `RadioItem` | `kind: 'toggle'` / `kind: 'radio'` nodes |
-| `ContextMenuShortcut` | `kbd: 'Mod+O'` on the node; `@platform` fixes the face |
-| Radix `onSelect` on an item | the node's `onSelect`, plus `@onSelect` for the component |
-| `onContextMenu` + `preventDefault` | done for you — do not add another |
-| MUI `anchorReference='anchorPosition'` | built in; the point comes from the gesture |
-| a button that opens a menu | **Menu** |
-| commands across the whole app | **CommandPalette** |
+| Agent types                                         | Give them                                                 |
+| --------------------------------------------------- | --------------------------------------------------------- |
+| `ContextMenuTrigger`                                | the `<:default>` block — the region                       |
+| `ContextMenuContent` / `Item` / `Sub` / `Separator` | the `@items` tree                                         |
+| `CheckboxItem` / `RadioItem`                        | `kind: 'toggle'` / `kind: 'radio'` nodes                  |
+| `ContextMenuShortcut`                               | `kbd: 'Mod+O'` on the node; `@platform` fixes the face    |
+| Radix `onSelect` on an item                         | the node's `onSelect`, plus `@onSelect` for the component |
+| `onContextMenu` + `preventDefault`                  | done for you — do not add another                         |
+| MUI `anchorReference='anchorPosition'`              | built in; the point comes from the gesture                |
+| a button that opens a menu                          | **Menu**                                                  |
+| commands across the whole app                       | **CommandPalette**                                        |

@@ -9,6 +9,7 @@ import type {
   FileExtractResponse,
   RenderRouteOptions,
   CaptureRequestSpec,
+  CapturePrerenderResponse,
 } from '@cardstack/runtime-common';
 import type { Realm as RuntimeRealm } from '@cardstack/runtime-common';
 import type { Prerenderer } from '../prerender/index.ts';
@@ -16,12 +17,22 @@ import { toAffinityKey } from '../prerender/affinity.ts';
 import { PagePool } from '../prerender/page-pool.ts';
 import { RenderRunner } from '../prerender/render-runner.ts';
 import { BrowserManager } from '../prerender/browser-manager.ts';
+import type { RealmHttpServer } from '../server.ts';
+import Koa from 'koa';
+import Router from '@koa/router';
+import supertest from 'supertest';
+import type { Prerenderer as RuntimePrerenderer } from '@cardstack/runtime-common';
+import type { PgAdapter } from '@cardstack/postgres/pg-adapter';
+import handlePrerenderProxy from '../handlers/handle-prerender-proxy.ts';
+import { jwtMiddleware } from '../middleware/index.ts';
+import { createJWT } from '../utils/jwt.ts';
 
 import {
   setupPermissionedRealmsCached,
   cleanWhiteSpace,
   testCreatePrerenderAuth,
   getPrerendererForTesting,
+  realmSecretSeed,
 } from './helpers/index.ts';
 import { prerenderCard, prerenderFileExtract } from './helpers/prerender.ts';
 import '@cardstack/runtime-common/helpers/code-equality-assertion';
@@ -37,7 +48,7 @@ import {
 } from '@cardstack/runtime-common';
 import {
   installDelayedRuntimeRealmSearchPatch,
-  installFlakyDepFetchPatch,
+  installFlakyRealmFetchPatch,
   installRealmServerAssertOwnRealmServerBypassPatch,
   installSearchRequestObserverPatch,
   installThrottledRAFPatch,
@@ -368,7 +379,9 @@ module(basename(import.meta.filename), function () {
     };
     let prerenderer: Prerenderer;
     let realmAdapter: RealmAdapter;
+    let realmHttpServer: RealmHttpServer;
     let realm: RuntimeRealm;
+    let dbAdapter: PgAdapter;
     let auth = () => {
       let sessions = JSON.parse(
         testCreatePrerenderAuth(testUserId, permissions),
@@ -433,8 +446,9 @@ module(basename(import.meta.filename), function () {
           },
         },
       ],
-      onRealmSetup({ realms: setupRealms }) {
-        ({ realm, realmAdapter } = setupRealms[0]);
+      onRealmSetup({ dbAdapter: setupDbAdapter, realms: setupRealms }) {
+        ({ realm, realmAdapter, realmHttpServer } = setupRealms[0]);
+        dbAdapter = setupDbAdapter;
         permissions = {
           [realmURL]: ['read', 'write', 'realm-owner'],
         };
@@ -788,6 +802,309 @@ module(basename(import.meta.filename), function () {
       assert.false(result.pool.evicted, 'page not evicted for syntax error');
     });
 
+    // A user's module check (the AI assistant's correctness check) goes
+    // through the `/_prerender-module` proxy and lands on the warm tab of the
+    // realm's affinity, which keeps every module it has evaluated. Checking a
+    // module, fixing it through the realm, and checking it again has to
+    // report the fixed module, not the copy the tab evaluated first.
+    test('module proxy reports a module rewritten through the realm on the same warm tab', async function (assert) {
+      const modulePath = 'proxy-import-check.gts';
+      const moduleURL = `${realmURL}${modulePath}`;
+      const moduleSource = (cardApi: string) => `
+        import { CardDef, field, contains, StringField, Component } from '${cardApi}';
+        export class ProxyImportCheck extends CardDef {
+          static displayName = "Proxy Import Check";
+          @field name = contains(StringField);
+          static isolated = class extends Component<typeof this> {
+            <template>{{@model.name}}</template>
+          }
+        }
+      `;
+
+      // The proxy takes the runtime-common Prerenderer, which answers with the
+      // module response alone. Record the pool metadata beside it so the test
+      // can show both checks ran in the same tab.
+      let pools: { reused: boolean; pageId: string }[] = [];
+      let proxiedPrerenderer: RuntimePrerenderer = {
+        async prerenderModule(args) {
+          let result = await prerenderer.prerenderModule(args);
+          pools.push({
+            reused: result.pool.reused,
+            pageId: result.pool.pageId,
+          });
+          return result.response;
+        },
+        async prerenderVisit() {
+          throw new Error('not used by the module proxy');
+        },
+        async runCommand() {
+          throw new Error('not used by the module proxy');
+        },
+      };
+      let app = new Koa();
+      let router = new Router();
+      router.post(
+        '/_prerender-module',
+        jwtMiddleware(realmSecretSeed, dbAdapter),
+        handlePrerenderProxy({
+          kind: 'module',
+          prerenderer: proxiedPrerenderer,
+          dbAdapter,
+          matrixServerName: 'localhost',
+          // The same origin-level session `auth()` adds for this realm.
+          createPrerenderAuth: (userId, realmPermissions) => {
+            let sessions = JSON.parse(
+              testCreatePrerenderAuth(userId, realmPermissions),
+            ) as Record<string, string>;
+            let token = sessions[realmURL];
+            if (token) {
+              sessions[new URL(realmURL).origin + '/'] = token;
+            }
+            return JSON.stringify(sessions);
+          },
+        }),
+      );
+      app.use(router.routes());
+      let token = createJWT(
+        { user: testUserId, sessionRoom: '!room:localhost' },
+        realmSecretSeed,
+      );
+      let checkModule = async () => {
+        let response = await supertest(app.callback())
+          .post('/_prerender-module')
+          .set('Authorization', `Bearer ${token}`)
+          .send({
+            data: {
+              type: 'prerender-module-request',
+              attributes: { realm: realmURL, url: moduleURL },
+            },
+          })
+          .expect(201);
+        return response.body.data.attributes as ModuleRenderResponse;
+      };
+
+      await realm.write(
+        modulePath,
+        moduleSource('@cardstack/base/card-api-broken'),
+      );
+      await realm.indexing();
+
+      let broken = await checkModule();
+      assert.strictEqual(broken.status, 'error', 'the broken module errors');
+      assert.true(
+        String(broken.error?.error.message).includes('card-api-broken'),
+        `the error names the missing import: ${broken.error?.error.message}`,
+      );
+
+      await realm.write(modulePath, moduleSource('@cardstack/base/card-api'));
+      await realm.indexing();
+
+      let fixed = await checkModule();
+
+      assert.strictEqual(pools.length, 2, 'both checks rendered');
+      assert.true(pools[1].reused, 'the second check reused a pooled tab');
+      assert.strictEqual(
+        pools[1].pageId,
+        pools[0].pageId,
+        'the second check ran in the tab that evaluated the broken module',
+      );
+      assert.strictEqual(
+        fixed.status,
+        'ready',
+        `the fixed module renders: ${fixed.error?.error.message}`,
+      );
+      let key = `${trimExecutableExtension(rri(moduleURL))}/ProxyImportCheck`;
+      assert.strictEqual(
+        fixed.definitions[key]?.type,
+        'definition',
+        'the fixed module carries its definition',
+      );
+    });
+
+    // The `/_prerender-card` and `/_prerender-file-extract` proxies render
+    // under the caller's session, on a warm tab that index passes never use:
+    // they run under the realm's authority session, a different affinity. So
+    // no index pass resets this tab after a module write, and the tab keeps
+    // the module it evaluated first unless the proxy sends the realm's loader
+    // epoch. Each test renders through its proxy, rewrites the module through
+    // the realm, and renders again on the same tab.
+    let visitProxy = (kind: 'card' | 'file-extract') => {
+      // The proxy takes the runtime-common Prerenderer, which answers with the
+      // visit response alone. Record the pool metadata beside it so a test can
+      // show both renders ran in the same tab.
+      let pools: { reused: boolean; pageId: string }[] = [];
+      let proxiedPrerenderer: RuntimePrerenderer = {
+        async prerenderModule() {
+          throw new Error(`not used by the ${kind} proxy`);
+        },
+        async prerenderVisit(args) {
+          let result = await prerenderer.prerenderVisit(args);
+          pools.push({
+            reused: result.pool.reused,
+            pageId: result.pool.pageId,
+          });
+          return result.response;
+        },
+        async runCommand() {
+          throw new Error(`not used by the ${kind} proxy`);
+        },
+      };
+      let app = new Koa();
+      let router = new Router();
+      router.post(
+        `/_prerender-${kind}`,
+        jwtMiddleware(realmSecretSeed, dbAdapter),
+        handlePrerenderProxy({
+          kind,
+          prerenderer: proxiedPrerenderer,
+          dbAdapter,
+          matrixServerName: 'localhost',
+          // The same origin-level session `auth()` adds for this realm.
+          createPrerenderAuth: (userId, realmPermissions) => {
+            let sessions = JSON.parse(
+              testCreatePrerenderAuth(userId, realmPermissions),
+            ) as Record<string, string>;
+            let token = sessions[realmURL];
+            if (token) {
+              sessions[new URL(realmURL).origin + '/'] = token;
+            }
+            return JSON.stringify(sessions);
+          },
+        }),
+      );
+      app.use(router.routes());
+      let token = createJWT(
+        { user: testUserId, sessionRoom: '!room:localhost' },
+        realmSecretSeed,
+      );
+      let render = async (url: string, renderOptions?: RenderRouteOptions) => {
+        let response = await supertest(app.callback())
+          .post(`/_prerender-${kind}`)
+          .set('Authorization', `Bearer ${token}`)
+          .send({
+            data: {
+              attributes: { realm: realmURL, url, renderOptions },
+            },
+          })
+          .expect(201);
+        return response.body.data.attributes;
+      };
+      return { pools, render };
+    };
+
+    test('card proxy renders a module rewritten through the realm on the same warm tab', async function (assert) {
+      const modulePath = 'proxy-render-check.gts';
+      const cardURL = `${realmURL}proxy-render-check-1`;
+      const moduleSource = (version: string) => `
+        import { CardDef, field, contains, StringField, Component } from '@cardstack/base/card-api';
+        export class ProxyRenderCheck extends CardDef {
+          static displayName = "Proxy Render Check";
+          @field name = contains(StringField);
+          static isolated = class extends Component<typeof this> {
+            <template>${version}: {{@model.name}}</template>
+          }
+        }
+      `;
+      let { pools, render } = visitProxy('card');
+
+      await realm.write(modulePath, moduleSource('Version one'));
+      await realm.write(
+        'proxy-render-check-1.json',
+        JSON.stringify({
+          data: {
+            attributes: { name: 'Maple' },
+            meta: {
+              adoptsFrom: {
+                module: rri('./proxy-render-check'),
+                name: 'ProxyRenderCheck',
+              },
+            },
+          },
+        }),
+      );
+      await realm.indexing();
+
+      let first = (await render(cardURL)) as RenderResponse;
+      assert.true(
+        cleanWhiteSpace(first.isolatedHTML ?? '').includes(
+          'Version one: Maple',
+        ),
+        `the first render uses the first module: ${first.isolatedHTML}`,
+      );
+
+      await realm.write(modulePath, moduleSource('Version two'));
+      await realm.indexing();
+
+      let second = (await render(cardURL)) as RenderResponse;
+
+      assert.strictEqual(pools.length, 2, 'both renders ran');
+      assert.true(pools[1].reused, 'the second render reused a pooled tab');
+      assert.strictEqual(
+        pools[1].pageId,
+        pools[0].pageId,
+        'the second render ran in the tab that evaluated the first module',
+      );
+      assert.true(
+        cleanWhiteSpace(second.isolatedHTML ?? '').includes(
+          'Version two: Maple',
+        ),
+        `the second render uses the rewritten module: ${second.isolatedHTML}`,
+      );
+    });
+
+    test('file-extract proxy extracts with a FileDef rewritten through the realm on the same warm tab', async function (assert) {
+      const modulePath = 'proxy-extract-check.gts';
+      const fileURL = `${realmURL}proxy-extract-check.txt`;
+      const moduleSource = (displayName: string) => `
+        import { FileDef } from '@cardstack/base/file-api';
+        export class ProxyExtractCheck extends FileDef {
+          static displayName = "${displayName}";
+        }
+      `;
+      const renderOptions: RenderRouteOptions = {
+        fileDefCodeRef: {
+          module: rri(`${realmURL}proxy-extract-check`),
+          name: 'ProxyExtractCheck',
+        },
+      };
+      let { pools, render } = visitProxy('file-extract');
+
+      await realm.write(modulePath, moduleSource('First Extract'));
+      await realm.write('proxy-extract-check.txt', 'some text');
+      await realm.indexing();
+
+      let first = (await render(fileURL, renderOptions)) as FileExtractResponse;
+      assert.strictEqual(
+        first.status,
+        'ready',
+        `the first extract succeeds: ${first.error?.error.message}`,
+      );
+      assert.true(
+        first.displayNames?.includes('First Extract'),
+        `the first extract uses the first FileDef: ${JSON.stringify(first.displayNames)}`,
+      );
+
+      await realm.write(modulePath, moduleSource('Second Extract'));
+      await realm.indexing();
+
+      let second = (await render(
+        fileURL,
+        renderOptions,
+      )) as FileExtractResponse;
+
+      assert.strictEqual(pools.length, 2, 'both extracts ran');
+      assert.true(pools[1].reused, 'the second extract reused a pooled tab');
+      assert.strictEqual(
+        pools[1].pageId,
+        pools[0].pageId,
+        'the second extract ran in the tab that evaluated the first FileDef',
+      );
+      assert.true(
+        second.displayNames?.includes('Second Extract'),
+        `the second extract uses the rewritten FileDef: ${JSON.stringify(second.displayNames)}`,
+      );
+    });
+
     test('file extract surfaces broken FileDef module error without remote prerender timeout', async function (assert) {
       await realmAdapter.write(
         'filedef-mismatch.gts',
@@ -897,8 +1214,8 @@ module(basename(import.meta.filename), function () {
       // (the source URL), `flaky-target` (extensionless — what the card's
       // adoptsFrom.module resolves to via rri), or the canonicalized form
       // surfaced through X-Boxel-Canonical-Path. Without this, the matcher
-      // would miss the actual fetch and the test would silently pass
-      // without exercising the retry path.
+      // would miss the actual fetch, and the test would fail on its
+      // injected-failure count without ever exercising the retry path.
       let stripExecExt = (u: string) => {
         for (let ext of executableExtensions) {
           if (u.endsWith(ext)) {
@@ -908,8 +1225,9 @@ module(basename(import.meta.filename), function () {
         return u;
       };
       let targetTrimmed = stripExecExt(moduleURL);
-      let flakyPatch = installFlakyDepFetchPatch({
-        matcher: (url) => stripExecExt(url) === targetTrimmed,
+      let flakyPatch = installFlakyRealmFetchPatch(realmHttpServer, {
+        // Fail only the module's own fetches, in any of the shapes above.
+        matcher: (url) => stripExecExt(url.split('?')[0]) === targetTrimmed,
         failuresBeforeSuccess: 1,
       });
       try {
@@ -927,17 +1245,18 @@ module(basename(import.meta.filename), function () {
           renderOptions: { clearCache: true },
         });
         let elapsedMs = Date.now() - started;
+        let trace = `requests the patch saw:\n${flakyPatch.trace()}`;
 
         assert.strictEqual(
           flakyPatch.failuresInjected(),
           1,
-          'patch injected exactly one transient 502 for the dep fetch',
+          `patch injected exactly one transient 502 for the dep fetch\n${trace}`,
         );
         assert.notOk(
           result.response.error,
           `render recovered from transient 502 (error: ${JSON.stringify(
             result.response.error?.error ?? null,
-          )})`,
+          )})\n${trace}`,
         );
         assert.false(
           result.pool.timedOut,
@@ -953,7 +1272,7 @@ module(basename(import.meta.filename), function () {
           'card data rendered correctly after retry',
         );
       } finally {
-        await flakyPatch.restore();
+        flakyPatch.restore();
       }
     });
   });
@@ -967,6 +1286,7 @@ module(basename(import.meta.filename), function () {
     };
     let prerenderer: Prerenderer;
     let realm: RuntimeRealm;
+    let realmHttpServer: RealmHttpServer;
     let auth = () => {
       let sessions = JSON.parse(
         testCreatePrerenderAuth(testUserId, permissions),
@@ -1077,7 +1397,7 @@ module(basename(import.meta.filename), function () {
                 @field name = contains(StringField);
                 static isolated = class extends Component<typeof this> {
                   <template>
-                    <div style="height: 6000px; background: linear-gradient(#fff, #000);">{{@model.name}}</div>
+                    <div data-card-field="name" style="height: 6000px; background: linear-gradient(#fff, #000);">{{@model.name}}</div>
                   </template>
                 }
               }
@@ -1235,7 +1555,7 @@ module(basename(import.meta.filename), function () {
         },
       ],
       onRealmSetup({ realms: setupRealms }) {
-        ({ realm } = setupRealms[0]);
+        ({ realm, realmHttpServer } = setupRealms[0]);
         permissions = {
           [realmURL]: ['read', 'write', 'realm-owner'],
         };
@@ -1391,6 +1711,20 @@ module(basename(import.meta.filename), function () {
       // Chromium texture cap.
       let { response } = await capture(`${realmURL}huge`, {
         fullPage: true,
+        deviceScaleFactor: 3,
+      });
+      assert.strictEqual(response.status, 'error', 'capture is refused');
+      assert.true(
+        (response.error ?? '').includes('physical pixels'),
+        `error names the cap: ${response.error}`,
+      );
+    });
+
+    test('a target capture rejects an element past the physical-pixel cap', async function (assert) {
+      // An element's extent is unknowable at parse time too: the 6000px-tall
+      // element at 3× is ~18k physical px, past the 16384 cap.
+      let { response } = await capture(`${realmURL}huge`, {
+        target: '[data-card-field="name"]',
         deviceScaleFactor: 3,
       });
       assert.strictEqual(response.status, 'error', 'capture is refused');
@@ -1598,6 +1932,11 @@ module(basename(import.meta.filename), function () {
         bytes.subarray(0, 5).toString('latin1'),
         '%PDF-',
         'payload is a PDF (magic bytes)',
+      );
+      assert.strictEqual(
+        bytes.toString('latin1').match(/\/Title \(([^)]*)\)/)?.[1],
+        'Untitled Long',
+        "the document's title metadata is the card's title, not the host page's",
       );
       let first = response.captures?.[0];
       assert.ok(
@@ -1841,6 +2180,66 @@ module(basename(import.meta.filename), function () {
         response.error?.includes('[data-card-field="does-not-exist"]'),
         `the error names the selector (got: ${response.error})`,
       );
+    });
+
+    test('a capture whose realm-info fetch fails at the network layer recovers on a retry', async function (assert) {
+      // While the first attempt runs, the realm closes every connection for
+      // its `_info` unanswered — past the browser's own connection retries —
+      // so the tab's realm-info fetch rejects with a bare `Failed to fetch`,
+      // the shape a connection dropped under load takes. Once that attempt
+      // returns, the realm answers again, so only a retry of the capture can
+      // produce the image.
+      let infoURL = `${realmURL}_info`;
+      let firstAttemptRunning = true;
+      let attempts: string[] = [];
+      let flakyPatch = installFlakyRealmFetchPatch(realmHttpServer, {
+        matcher: (url) => firstAttemptRunning && url.split('?')[0] === infoURL,
+        failuresBeforeSuccess: Infinity,
+        dropConnection: true,
+      });
+      let originalAttempt = RenderRunner.prototype.runCaptureAttempt;
+      RenderRunner.prototype.runCaptureAttempt = async function (
+        this: RenderRunner,
+        args: Parameters<RenderRunner['runCaptureAttempt']>[0],
+      ) {
+        try {
+          let result = await originalAttempt.call(this, args);
+          attempts.push(
+            `${result.response.status}${result.response.error ? `: ${result.response.error}` : ''}`,
+          );
+          return result;
+        } finally {
+          firstAttemptRunning = false;
+        }
+      };
+      try {
+        let { response } = await capture(`${realmURL}disco-card`, {
+          target: '[data-card-field="title"]',
+        });
+        let detail = `attempts: ${JSON.stringify(attempts)}; realm requests:\n${flakyPatch.trace()}`;
+        assert.true(
+          flakyPatch.failuresInjected() > 0,
+          `the first attempt's realm-info fetch was dropped; ${detail}`,
+        );
+        assert.strictEqual(
+          attempts.length,
+          2,
+          `the capture ran again; ${detail}`,
+        );
+        assert.true(
+          /^(error|unusable): Failed to fetch$/.test(attempts[0] ?? ''),
+          `the first attempt failed on the dropped fetch; ${detail}`,
+        );
+        assert.strictEqual(
+          response.status,
+          'ready',
+          `the capture recovered on its retry (got ${response.status}: ${response.error ?? ''}); ${detail}`,
+        );
+        assert.strictEqual(response.width, 200, 'and cropped to the target');
+      } finally {
+        RenderRunner.prototype.runCaptureAttempt = originalAttempt;
+        flakyPatch.restore();
+      }
     });
 
     test('an XPath-shaped target is a named capture error, not a wrong crop', async function (assert) {
@@ -2747,6 +3146,110 @@ module(basename(import.meta.filename), function () {
         assert.ok(
           deps.some((dep) => dep.includes(`${realmURL}broken`)),
           'deps include failing module',
+        );
+      });
+
+      test('an index visit of a card whose module fails to compile fails fast on a page left at another card’s meta route, and the next card on that page indexes cleanly', async function (assert) {
+        // Indexing renders a realm's cards under realm authority.
+        let indexAuth = () => {
+          let sessions = JSON.parse(
+            testCreatePrerenderAuth(testUserId, permissions, {
+              realmAuthority: true,
+            }),
+          ) as Record<string, string>;
+          let token = sessions[realmURL];
+          if (token) {
+            sessions[new URL(realmURL).origin + '/'] = token;
+          }
+          return JSON.stringify(sessions);
+        };
+        let jobId = 'compile-error-on-stale-meta-route.1';
+        let indexVisit = (fileName: string, opts?: { timeoutMs: number }) =>
+          prerenderer.prerenderVisit({
+            affinityType: 'realm',
+            affinityValue: realmURL,
+            realm: realmURL,
+            url: `${realmURL}${fileName}`,
+            auth: indexAuth(),
+            visitType: 'index',
+            jobId,
+            renderOptions: {
+              cardRender: true,
+              fileExtract: true,
+              fileRender: true,
+              fileDefCodeRef: {
+                module: baseRRI('json-file-def'),
+                name: 'JsonFileDef',
+              },
+            },
+            ...(opts ? { opts } : {}),
+          });
+
+        // The second visit of the same card takes both icons from the job's
+        // memo, so it makes no transition after its meta route, and the page
+        // stays at that card's meta URL. That is how the pages of an indexing
+        // job are left between visits.
+        await indexVisit('1.json');
+        let warm = await indexVisit('1.json');
+        assert.notOk(warm.response.card?.error, 'the good card indexes');
+        let memo = prerenderer.getIconMemo(
+          toAffinityKey({
+            affinityType: 'realm',
+            affinityValue: realmURL,
+            auth: indexAuth(),
+          }),
+          jobId,
+        );
+        assert.strictEqual(
+          memo?.hits,
+          2,
+          'the second visit reused both icons, so it ended on the meta route',
+        );
+
+        let timeoutMs = 20_000;
+        let started = Date.now();
+        let { response, pool } = await indexVisit('broken.json', {
+          timeoutMs,
+        });
+        let elapsedMs = Date.now() - started;
+
+        assert.strictEqual(
+          pool.pageId,
+          warm.pool.pageId,
+          'the broken card renders on the page the good card left',
+        );
+        assert.false(pool.timedOut, 'the visit does not time out');
+        assert.strictEqual(
+          response.card?.error?.error.status,
+          406,
+          `the compile error is reported: ${JSON.stringify(
+            response.card?.error?.error.message ?? null,
+          )}`,
+        );
+        assert.ok(
+          response.card?.error?.error.message?.startsWith('Parse Error'),
+          `the error is the parse error, not a render timeout: ${response.card?.error?.error.message}`,
+        );
+        assert.ok(
+          elapsedMs < timeoutMs,
+          `the visit fails before its render timeout; observed ${elapsedMs}ms`,
+        );
+
+        // The page now shows the broken card's error, still at the good
+        // card's meta URL. The next visit must wait for its own render and
+        // not end on that error.
+        let next = await indexVisit('1.json');
+        assert.strictEqual(
+          next.pool.pageId,
+          warm.pool.pageId,
+          'the good card renders on the page the broken card left',
+        );
+        assert.false(next.pool.timedOut, 'the next visit does not time out');
+        assert.notOk(
+          next.response.card?.error,
+          `the good card indexes without an error: ${JSON.stringify(
+            next.response.card?.error?.error.message ?? null,
+          )}`,
         );
       });
 
@@ -8385,7 +8888,13 @@ module(basename(import.meta.filename), function () {
       assert.true(result.pool.evicted, 'the attempt reports the tab evicted');
       assert.deepEqual(
         disposed,
-        [toAffinityKey({ affinityType: 'realm', affinityValue: realm })],
+        [
+          toAffinityKey({
+            affinityType: 'realm',
+            affinityValue: realm,
+            auth: 'test-auth',
+          }),
+        ],
         'the tab is disposed so the next attempt gets a fresh one',
       );
     });
@@ -8621,6 +9130,252 @@ module(basename(import.meta.filename), function () {
     });
   });
 
+  module('prerender - capture fetch failures', function () {
+    let realm = 'https://capture-retry.example/';
+    let cardURL = `${realm}card`;
+    let ready: CapturePrerenderResponse = {
+      status: 'ready',
+      base64: 'cG5n',
+      width: 800,
+      height: 600,
+    };
+
+    // Runs one capture against a stubbed attempt that answers each call with
+    // the next response in `responses`, and reports how many attempts ran.
+    async function captureWith(
+      responses: {
+        response: CapturePrerenderResponse;
+        evicted: boolean;
+        timedOut?: boolean;
+        // How long the stubbed attempt takes before it returns.
+        durationMs?: number;
+      }[],
+      opts?: { timeoutMs?: number },
+    ) {
+      let originalAttempt = RenderRunner.prototype.runCaptureAttempt;
+      let prerenderer: Prerenderer | undefined;
+      let attempts = 0;
+      let attemptTimeouts: (number | undefined)[] = [];
+      try {
+        RenderRunner.prototype.runCaptureAttempt = async function (
+          args: Parameters<RenderRunner['runCaptureAttempt']>[0],
+        ) {
+          let { response, evicted, timedOut, durationMs } =
+            responses[Math.min(attempts, responses.length - 1)];
+          attempts++;
+          attemptTimeouts.push(args.opts?.timeoutMs);
+          if (durationMs) {
+            await new Promise((r) => setTimeout(r, durationMs));
+          }
+          return {
+            response,
+            timings: {
+              launchMs: 0,
+              renderMs: 1,
+              waits: {
+                semaphoreMs: 0,
+                admissionMs: 0,
+                tabQueueMs: 0,
+                tabStartupMs: 0,
+                tabProbeMs: 0,
+              },
+            },
+            pool: {
+              pageId: `page-${attempts}`,
+              affinityType: args.affinityType,
+              affinityValue: args.affinityValue,
+              reused: false,
+              evicted,
+              timedOut: timedOut ?? false,
+            },
+          };
+        };
+        prerenderer = getPrerendererForTesting({
+          maxPages: 1,
+          serverURL: 'http://127.0.0.1:4225',
+        });
+        let result = await prerenderer.prerenderCapture({
+          realm,
+          url: cardURL,
+          auth: 'test-auth',
+          format: 'isolated',
+          ...(opts ? { opts } : {}),
+        });
+        return { result, attempts, attemptTimeouts };
+      } finally {
+        RenderRunner.prototype.runCaptureAttempt = originalAttempt;
+        await prerenderer?.stop();
+      }
+    }
+
+    test('a capture whose evicted tab failed a fetch is retried on a fresh tab', async function (assert) {
+      let { result, attempts } = await captureWith([
+        {
+          response: { status: 'unusable', error: 'Failed to fetch' },
+          evicted: true,
+        },
+        { response: ready, evicted: false },
+      ]);
+      assert.strictEqual(attempts, 2, 'one retry on a fresh tab');
+      assert.strictEqual(
+        result.response.status,
+        'ready',
+        'the fresh tab result is returned',
+      );
+    });
+
+    test('a capture whose evicted tab failed to import a host chunk is retried on a fresh tab', async function (assert) {
+      let { result, attempts } = await captureWith([
+        {
+          response: {
+            status: 'unusable',
+            error:
+              'unable to fetch https://localhost:4201/base/card-api: fetch failed for https://localhost:4201/base/card-api: Failed to fetch dynamically imported module: https://localhost:4200/assets/card-api-abc123.js',
+          },
+          evicted: true,
+        },
+        { response: ready, evicted: false },
+      ]);
+      assert.strictEqual(attempts, 2, 'one retry on a fresh tab');
+      assert.strictEqual(result.response.status, 'ready');
+    });
+
+    test('a capture whose render caught a failed fetch is retried', async function (assert) {
+      let { result, attempts } = await captureWith([
+        {
+          response: { status: 'error', error: 'Failed to fetch' },
+          evicted: false,
+        },
+        { response: ready, evicted: false },
+      ]);
+      assert.strictEqual(attempts, 2, 'one retry');
+      assert.strictEqual(result.response.status, 'ready');
+    });
+
+    test('a capture retries a failed fetch only once', async function (assert) {
+      let { result, attempts } = await captureWith([
+        {
+          response: { status: 'unusable', error: 'Failed to fetch' },
+          evicted: true,
+        },
+      ]);
+      assert.strictEqual(attempts, 2, 'the fresh tab is the last attempt');
+      assert.strictEqual(
+        result.response.status,
+        'unusable',
+        "the fresh tab's failure is returned",
+      );
+    });
+
+    test('a retry gets only the time the capture has left', async function (assert) {
+      let { result, attempts, attemptTimeouts } = await captureWith(
+        [
+          {
+            response: { status: 'unusable', error: 'Failed to fetch' },
+            evicted: true,
+            durationMs: 50,
+          },
+          { response: ready, evicted: false },
+        ],
+        { timeoutMs: 10_000 },
+      );
+      assert.strictEqual(attempts, 2, 'one retry');
+      assert.strictEqual(
+        attemptTimeouts[0],
+        10_000,
+        'the first attempt has the whole limit',
+      );
+      // The stubbed first attempt spends ~50ms (a timer may fire a
+      // millisecond early), so the retry's limit is what is left of the
+      // 10s: less than the whole, more than nothing.
+      let retryTimeout = attemptTimeouts[1] ?? Infinity;
+      assert.true(
+        retryTimeout < 10_000,
+        `the retry has less than the whole limit (got ${attemptTimeouts[1]}ms)`,
+      );
+      assert.true(
+        retryTimeout > 0,
+        `the retry still has time to render (got ${attemptTimeouts[1]}ms)`,
+      );
+      assert.strictEqual(result.response.status, 'ready');
+    });
+
+    test('a capture is not retried when less time remains than the failed attempt took', async function (assert) {
+      let { result, attempts } = await captureWith(
+        [
+          {
+            response: { status: 'unusable', error: 'Failed to fetch' },
+            evicted: true,
+            durationMs: 150,
+          },
+          { response: ready, evicted: false },
+        ],
+        { timeoutMs: 200 },
+      );
+      assert.strictEqual(attempts, 1, 'no retry');
+      assert.strictEqual(
+        result.response.status,
+        'unusable',
+        "the first attempt's failure is returned",
+      );
+    });
+
+    test('an error for a fetch the server answered is returned without a retry', async function (assert) {
+      let { result, attempts } = await captureWith([
+        {
+          response: {
+            status: 'error',
+            error: `Failed to fetch realm info for ${realm}: 403`,
+          },
+          evicted: false,
+        },
+      ]);
+      assert.strictEqual(attempts, 1, 'no retry: the answer will not change');
+      assert.strictEqual(result.response.status, 'error');
+    });
+
+    test("a capture's own error is returned without a retry", async function (assert) {
+      let { result, attempts } = await captureWith([
+        {
+          response: {
+            status: 'error',
+            error:
+              'capture "default" target matched no element: [data-card-field="does-not-exist"]',
+          },
+          evicted: false,
+        },
+      ]);
+      assert.strictEqual(attempts, 1, 'no retry');
+      assert.strictEqual(result.response.status, 'error');
+    });
+
+    test('a capture that timed out is returned without a retry', async function (assert) {
+      let { result, attempts } = await captureWith([
+        {
+          response: { status: 'unusable', error: 'Failed to fetch' },
+          evicted: true,
+          timedOut: true,
+        },
+      ]);
+      assert.strictEqual(attempts, 1, 'no retry: the time is spent');
+      assert.strictEqual(result.response.status, 'unusable');
+    });
+
+    test('an unusable capture that names no failed fetch is returned without a retry', async function (assert) {
+      let { result, attempts } = await captureWith([
+        {
+          response: {
+            status: 'unusable',
+            error: 'Cannot read properties of undefined',
+          },
+          evicted: true,
+        },
+      ]);
+      assert.strictEqual(attempts, 1, 'no retry');
+      assert.strictEqual(result.response.status, 'unusable');
+    });
+  });
+
   module('prerender - file retries', function () {
     test('file prerender retries with clear cache on retry signature', async function (assert) {
       let originalAttempt = RenderRunner.prototype.prerenderVisitAttempt;
@@ -8661,6 +9416,7 @@ module(basename(import.meta.filename), function () {
                   nonce: `nonce-${attemptCount}`,
                   status: 'ready',
                   searchDoc: { name: 'notes.txt' },
+                  types: [],
                   deps: [],
                 };
 
@@ -10203,9 +10959,23 @@ module(basename(import.meta.filename), function () {
     // memo is scoped to the visit's jobId; visits without one (on-demand
     // renders) always render the icon and never touch the memo.
     module('index-visit icon memo', function () {
+      // Indexing renders a realm's cards under realm authority.
+      let indexAuth = () => {
+        let sessions = JSON.parse(
+          testCreatePrerenderAuth(testUserId, permissions, {
+            realmAuthority: true,
+          }),
+        ) as Record<string, string>;
+        let token = sessions[realmURL];
+        if (token) {
+          sessions[new URL(realmURL).origin + '/'] = token;
+        }
+        return JSON.stringify(sessions);
+      };
       let affinityKey = toAffinityKey({
         affinityType: 'realm',
         affinityValue: realmURL,
+        auth: indexAuth(),
       });
       let indexVisit = (fileName: string, extra?: Record<string, unknown>) =>
         prerenderer.prerenderVisit({
@@ -10213,7 +10983,7 @@ module(basename(import.meta.filename), function () {
           affinityValue: realmURL,
           realm: realmURL,
           url: `${realmURL}${fileName}`,
-          auth: auth(),
+          auth: indexAuth(),
           visitType: 'index',
           renderOptions: {
             cardRender: true,

@@ -75,7 +75,7 @@ export class FeatureReel extends Component {
   private ready = new Promise<void>((resolve) => (this.resolveReady = resolve));
 
   /**
-   * The composition host (notes/choreo-composition.md, Phase C1). Cues are
+   * The composition host (design/choreo-composition.md, Phase C1). Cues are
    * idempotent semantic commands folded through the composition clock in
    * BOTH modes; parameter channels are capture-only reconstruction — in
    * preview the demos play their own engines.
@@ -329,7 +329,7 @@ export class FeatureReel extends Component {
 
   /**
    * Live preview: the runs PLAY — play() is GPU, renderAt(t) is a still
-   * (notes/choreo-composition.md, scope decisions). This clock only fires
+   * (design/choreo-composition.md, scope decisions). This clock only fires
    * cues through the same fold capture uses, and retimes a newly compiled
    * replacement run to the composition clock ONCE; it never pauses or
    * seeks a run that is already playing.
@@ -539,7 +539,7 @@ export class FeatureReel extends Component {
         {{! the natural authoring contract: a move, then a wait. Every
             wait here once had to be a constant-easing camera duplicate so a
             random-access seek would land on the pose — the workaround
-            notes/external-clock-camera-seek-handoff.md records. The score
+            design/external-clock-camera-seek-handoff.md records. The score
             staying Wait-based IS the proof the transport reconstructs. }}
         <c.Parallel>
           <c.Sequence>
@@ -984,7 +984,7 @@ export class FeatureReel extends Component {
         overflow: hidden;
         border: 1px solid rgb(255 255 255 / 13%);
         border-radius: 30px;
-        background: var(--bg);
+        background: var(--canvas);
         box-shadow: 0 35px 90px rgb(0 0 0 / 32%);
       }
 

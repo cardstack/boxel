@@ -4,16 +4,10 @@ import {
   field,
   linksToMany,
 } from '@cardstack/base/card-api';
-import { tracked } from '@glimmer/tracking';
-import { setMotionSpeed } from 'glimmer-motion';
 
 import { GalleryDemo, GROUPS } from './demo';
-import { Crossing } from './lib/crossing';
-import type { GalleryNavigation } from './lib/navigation';
-import { Theater } from './lib/theater';
 import { ChoreoRoot } from './shell/choreo-root';
-import { DemoPage } from './shell/demo-page';
-import { GalleryGrid } from './shell/gallery-grid';
+import { GalleryGrid, type GalleryTile } from './shell/gallery-grid';
 import { SiteFrame } from './shell/site-frame';
 
 /**
@@ -25,97 +19,35 @@ function loadedDemos(demos: unknown[] | undefined): GalleryDemo[] {
 }
 
 /**
- * The whole gallery site, as one card.
+ * The gallery site's front page: the hero and a grid of every demo.
  *
- * Gallery ⇄ demo is state inside this card rather than a navigation, so the
- * site frame's Choreo region sees each swap as one render pass and can fly
- * the tile into the page. Moving never touches the host's URL or title.
+ * Each tile is the demo card itself, rendered by the host in its fitted
+ * format, so the host owns the move to a demo: a click opens the demo card in
+ * the stack, or as the next page of a published site, with the URL and Back
+ * the host gives every card.
  */
 class Isolated extends Component<typeof ChoreoGallery> {
-  /** null is the gallery; a slug is that demo's page */
-  @tracked private slug: string | null = null;
-  readonly crossing = new Crossing();
-  readonly theater = new Theater();
-
-  willDestroy() {
-    super.willDestroy();
-    this.crossing.reset();
+  /** each loaded demo, with the host's component for its card */
+  get tiles(): GalleryTile[] {
+    let cards = this.args.fields.demos;
+    return (this.args.model.demos ?? []).flatMap((demo, index) => {
+      let Card = cards[index];
+      return demo && Card ? [{ demo: demo as GalleryDemo, Card }] : [];
+    });
   }
 
-  get demos(): GalleryDemo[] {
-    return loadedDemos(this.args.model.demos);
-  }
-
-  get current(): GalleryDemo | undefined {
-    return this.slug === null
-      ? undefined
-      : this.demos.find((demo) => demo.slug === this.slug);
-  }
-
-  get near() {
-    let index = this.demos.findIndex((demo) => demo.slug === this.slug);
-    return { next: this.demos[index + 1], prev: this.demos[index - 1] };
-  }
-
-  get homeHref() {
-    return this.args.model.id ?? '';
-  }
-
-  hrefFor = (slug: string | null) =>
-    slug === null
-      ? this.homeHref
-      : (this.demos.find((demo) => demo.slug === slug)?.id ?? this.homeHref);
-
-  go = (slug: string | null) => {
-    if (slug === this.slug) {
-      if (slug === null) {
-        this.crossing.scrollToTop();
-      }
-      return;
-    }
-    this.crossing.begin(this.slug, slug);
-    this.slug = slug;
-    // theater belongs to the page it was entered on
-    this.theater.enter(false);
-    // the clock is global, so it goes back to normal with every page — a
-    // stage with no speed control must never be left mysteriously slow
-    setMotionSpeed(1);
-  };
-
-  goHome = () => this.go(null);
-
-  openInTheater = (slug: string) => {
-    this.go(slug);
-    this.theater.enter(true);
-  };
-
-  nav: GalleryNavigation = {
-    go: this.go,
-    hrefFor: this.hrefFor,
-    openInTheater: this.openInTheater,
+  /**
+   * Opens a demo card through the host. In interact mode the host's overlay
+   * takes a click on a tile before it gets here; a published site has no
+   * overlay, and this is the click's way in.
+   */
+  open = (demo: GalleryDemo) => {
+    this.args.viewCard?.(demo, 'isolated');
   };
 
   <template>
-    <SiteFrame
-      @crossing={{this.crossing}}
-      @homeHref={{this.homeHref}}
-      @goHome={{this.goHome}}
-      @theater={{this.theater}}
-    >
-      {{#if this.current}}
-        <DemoPage
-          @demo={{this.current}}
-          @nav={{this.nav}}
-          @near={{this.near}}
-          @theater={{this.theater}}
-        />
-      {{else}}
-        <GalleryGrid
-          @crossing={{this.crossing}}
-          @demos={{this.demos}}
-          @nav={{this.nav}}
-        />
-      {{/if}}
+    <SiteFrame>
+      <GalleryGrid @tiles={{this.tiles}} @onOpen={{this.open}} />
     </SiteFrame>
   </template>
 }
@@ -150,15 +82,17 @@ class Summary extends Component<typeof ChoreoGallery> {
       .summary-kicker,
       .summary-count {
         margin: 0;
-        font-family: var(--font-mono);
-        font-size: 10px;
-        letter-spacing: 0.16em;
+        font-family: var(--boxel-eyebrow-font-family);
+        font-weight: var(--boxel-eyebrow-font-weight);
+        font-size: calc(var(--boxel-eyebrow-font-size) * 10 / 11);
+        line-height: var(--boxel-eyebrow-line-height);
+        letter-spacing: calc(var(--boxel-eyebrow-letter-spacing) * 16 / 18);
         text-transform: uppercase;
-        color: var(--ember-hot);
+        color: var(--primary-ink);
       }
 
       .summary-count {
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
       }
 
       .summary-title {
@@ -172,7 +106,7 @@ class Summary extends Component<typeof ChoreoGallery> {
 
       .summary-title em {
         font-style: normal;
-        color: var(--copper);
+        color: var(--copper-ink);
       }
 
       .summary-groups {
@@ -186,13 +120,13 @@ class Summary extends Component<typeof ChoreoGallery> {
 
       .summary-groups li {
         padding: 2px 8px;
-        border: 1px solid var(--line);
+        border: 1px solid var(--border);
         border-radius: 999px;
         font-family: var(--font-mono);
         font-size: 9px;
         letter-spacing: 0.08em;
         text-transform: uppercase;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
       }
     </style>
   </template>

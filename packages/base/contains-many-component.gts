@@ -20,7 +20,6 @@ import {
   PermissionsConsumer,
 } from './field-component';
 import { Button, IconButton } from '@cardstack/boxel-ui/components';
-import { loaderForModule, type Loader } from '@cardstack/runtime-common';
 import {
   getPlural,
   fields,
@@ -249,7 +248,8 @@ class ContainsManyEditor extends GlimmerComponent<ContainsManyEditorSignature> {
       primitive in this.args.field.card ? null : new this.args.field.card();
     if (this.args.typeConstraint) {
       let subclassField = await loadCardDef(this.args.typeConstraint, {
-        loader: myLoader(),
+        // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+        loader: import.meta.loader,
       });
       newValue = new subclassField();
     }
@@ -315,20 +315,19 @@ export function getContainsManyComponent({
   if (stable) {
     return stable.component;
   }
+  let componentFor = (child: Box<FieldDef>) =>
+    getBoxComponent(
+      cardTypeFor(field, child, () =>
+        isCardInstance(model.value as CardDef)
+          ? overridesCache.get(model.value as CardDef)
+          : undefined,
+      ),
+      child,
+      field,
+    );
   // Wrap the the components in a function so that the template is reactive
   // to changes in the model (this is essentially a helper)
-  let getComponents = () =>
-    arrayField.children.map((child) =>
-      getBoxComponent(
-        cardTypeFor(field, child, () =>
-          isCardInstance(model.value as CardDef)
-            ? overridesCache.get(model.value as CardDef)
-            : undefined,
-        ),
-        child,
-        field,
-      ),
-    );
+  let getComponents = () => arrayField.children.map(componentFor);
   let isComputed = !!field.computeVia;
   function shouldRenderEditor(
     format: Format | undefined,
@@ -427,16 +426,23 @@ export function getContainsManyComponent({
     get(target, property, received) {
       // proxying the bare minimum of an Array in order to render within a
       // template. add more getters as necessary...
-      let components = getComponents();
-
+      //
+      // Each read builds only what it returns, from the field's current rows.
+      // An iterator walks one snapshot of the component list, so a whole
+      // `{{#each @fields.x}}` builds the list once, not once per row: the
+      // iterator reads `length` and every index through its `this`, and an
+      // array iterator bound to this proxy would rebuild the list on each of
+      // those reads. Building a row's component reads that row's value, which
+      // re-evaluates the field when it is computed.
       if (property === Symbol.iterator) {
-        return components[Symbol.iterator];
+        return () => getComponents()[Symbol.iterator]();
       }
       if (property === 'length') {
-        return components.length;
+        return arrayField.children.length;
       }
-      if (typeof property === 'string' && property.match(/\d+/)) {
-        return components[parseInt(property)];
+      if (typeof property === 'string' && /^\d+$/.test(property)) {
+        let child = arrayField.children[parseInt(property)];
+        return child ? componentFor(child) : undefined;
       }
       return Reflect.get(target, property, received);
     },
@@ -454,11 +460,4 @@ export function getContainsManyComponent({
 
   componentCache.set(arrayField, stable);
   return stable.component;
-}
-
-function myLoader(): Loader {
-  // tsc checks this file as CommonJS output when it checks realm-server, and
-  // so rejects the `import.meta` read; the read is all that is suppressed.
-  // @ts-ignore
-  return loaderForModule(import.meta);
 }

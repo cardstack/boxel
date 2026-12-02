@@ -50,6 +50,12 @@ interface ListCliOptions {
  * Default mode shows only non-hidden, non-archived realms;
  * `--all-accessible` shows everything accessible; `--hidden` shows only
  * hidden non-archived ones.
+ *
+ * A profile signed in with OAuth can't call `_realm-auth`, so it lists the
+ * realms on its workspace list that the realm server says it can still open
+ * (`reachableRealms` in `GET /_user-realms`), with the archived ones among
+ * them under `--include-archived`. It refuses `--all-accessible` and
+ * `--hidden`.
  */
 export async function listRealms(
   options: ListRealmsOptions = {},
@@ -65,44 +71,46 @@ export async function listRealms(
   }
 
   let realmServerUrl = active.profile.realmServerUrl.replace(/\/$/, '');
-  let response = await pm.authedRealmServerFetch(
-    `${realmServerUrl}/_realm-auth`,
-    {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-    },
-  );
-  if (!response.ok) {
-    let text = await response.text();
-    return {
-      realms: [],
-      error: `Realm auth lookup failed: ${response.status} ${text}`,
-    };
+  let summaries: RealmSummary[];
+  // The workspace list: a realm outside it is hidden.
+  let userRealmsSet: Set<string>;
+  let archivedUrls: string[] | undefined;
+  if (pm.serverKeepsWorkspaceList()) {
+    // An OAuth profile sees only its workspace list: the realms it can reach
+    // beyond that come from minting a token for each, which an OAuth token
+    // can't do.
+    if (options.allAccessible || options.hidden) {
+      return { realms: [], error: OAUTH_LISTS_WORKSPACES_ONLY };
+    }
+    // The realm server leaves out the realms on the list the profile can no
+    // longer open, and marks the archived ones, which archiving leaves on
+    // the list.
+    let reachable: { url: string; archived: boolean }[];
+    try {
+      reachable = await pm.getReachableUserRealms();
+    } catch (err) {
+      return {
+        realms: [],
+        error: `Failed to load UI realm list: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      };
+    }
+    userRealmsSet = new Set(reachable.map(({ url }) => url));
+    archivedUrls = reachable
+      .filter(({ archived }) => archived)
+      .map(({ url }) => url);
+    summaries = reachable
+      .filter(({ archived }) => !archived)
+      .map(({ url }) => ({ url, hidden: false, archived: false }));
+  } else {
+    let accessible = await listAccessibleRealms(pm, realmServerUrl);
+    if ('error' in accessible) {
+      return { realms: [], error: accessible.error };
+    }
+    summaries = accessible.summaries;
+    userRealmsSet = accessible.userRealmsSet;
   }
-  let tokens = (await response.json()) as Record<string, string>;
-  let accessibleUrls = Object.keys(tokens).map(ensureTrailingSlash);
-
-  let userRealms: string[];
-  try {
-    userRealms = await pm.getUserRealms();
-  } catch (err) {
-    return {
-      realms: [],
-      error: `Failed to load UI realm list: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    };
-  }
-  let userRealmsSet = new Set(userRealms.map(ensureTrailingSlash));
-
-  let summaries: RealmSummary[] = accessibleUrls.map((url) => ({
-    url,
-    hidden: !userRealmsSet.has(url),
-    archived: false,
-  }));
 
   if (options.allAccessible) {
     // no filter
@@ -113,26 +121,13 @@ export async function listRealms(
   }
 
   if (options.includeArchived) {
-    let archivedResponse = await pm.authedRealmServerFetch(
-      `${realmServerUrl}/_archived-realms`,
-      {
-        method: 'GET',
-        headers: { Accept: 'application/vnd.api+json' },
-      },
-    );
-    if (!archivedResponse.ok) {
-      let text = await archivedResponse.text();
-      return {
-        realms: [],
-        error: `Archived realms lookup failed: ${archivedResponse.status} ${text}`,
-      };
+    if (!archivedUrls) {
+      let archived = await fetchArchivedRealms(pm, realmServerUrl);
+      if ('error' in archived) {
+        return { realms: [], error: archived.error };
+      }
+      archivedUrls = archived.urls;
     }
-    let archivedBody = (await archivedResponse.json()) as {
-      data?: Array<{ id?: string }>;
-    };
-    let archivedUrls = (archivedBody.data ?? [])
-      .map((entry) => (entry?.id ? ensureTrailingSlash(entry.id) : null))
-      .filter((u): u is string => u !== null);
 
     let alreadyListed = new Set(summaries.map((r) => r.url));
     for (let url of archivedUrls) {
@@ -203,4 +198,82 @@ export function registerListCommand(realm: Command): void {
         console.log(`  ${FG_CYAN}${r.url}${RESET}${tag}`);
       }
     });
+}
+
+// The realms the profile has archived (`GET /_archived-realms`).
+async function fetchArchivedRealms(
+  pm: ProfileManager,
+  realmServerUrl: string,
+): Promise<{ urls: string[] } | { error: string }> {
+  let response = await pm.authedRealmServerFetch(
+    `${realmServerUrl}/_archived-realms`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.api+json' },
+    },
+  );
+  if (!response.ok) {
+    let text = await response.text();
+    return {
+      error: `Archived realms lookup failed: ${response.status} ${text}`,
+    };
+  }
+  let body = (await response.json()) as { data?: Array<{ id?: string }> };
+  return {
+    urls: (body.data ?? [])
+      .map((entry) => (entry?.id ? ensureTrailingSlash(entry.id) : null))
+      .filter((u): u is string => u !== null),
+  };
+}
+
+const OAUTH_LISTS_WORKSPACES_ONLY =
+  'This profile is signed in with OAuth, so it lists only your workspaces: --hidden and --all-accessible need a profile signed in with Matrix (`BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`).';
+
+// Every realm the profile can reach, from the tokens `_realm-auth` mints for
+// them, marked hidden where the workspace list doesn't name it.
+async function listAccessibleRealms(
+  pm: ProfileManager,
+  realmServerUrl: string,
+): Promise<
+  { summaries: RealmSummary[]; userRealmsSet: Set<string> } | { error: string }
+> {
+  let response = await pm.authedRealmServerFetch(
+    `${realmServerUrl}/_realm-auth?include-public=true`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+    },
+  );
+  if (!response.ok) {
+    let text = await response.text();
+    return {
+      error: `Realm auth lookup failed: ${response.status} ${text}`,
+    };
+  }
+  let tokens = (await response.json()) as Record<string, string>;
+  let accessibleUrls = Object.keys(tokens).map(ensureTrailingSlash);
+
+  let userRealms: string[];
+  try {
+    userRealms = await pm.getUserRealms();
+  } catch (err) {
+    return {
+      error: `Failed to load UI realm list: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    };
+  }
+  let userRealmsSet = new Set(userRealms.map(ensureTrailingSlash));
+
+  return {
+    summaries: accessibleUrls.map((url) => ({
+      url,
+      hidden: !userRealmsSet.has(url),
+      archived: false,
+    })),
+    userRealmsSet,
+  };
 }

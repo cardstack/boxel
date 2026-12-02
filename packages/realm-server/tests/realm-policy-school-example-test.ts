@@ -1,13 +1,16 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
-import sinon from 'sinon';
 import supertest from 'supertest';
 import type { Test, SuperTest, Response } from 'supertest';
 import { readdirSync, readFileSync } from 'fs';
 import { basename, join, relative } from 'path';
 import { dirSync } from 'tmp';
-import { SupportedMimeType } from '@cardstack/runtime-common';
-import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
+import {
+  getOrCreateUser,
+  param,
+  query,
+  SupportedMimeType,
+} from '@cardstack/runtime-common';
 import type {
   PolicyExplanation,
   QueuePublisher,
@@ -628,32 +631,48 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test('the definitions every staff member renders with are in the Code realm, which every signed-in user reads', async function (assert) {
-      // The `users` row admits a caller the homeserver has a profile for. The
-      // staff ids here name no test homeserver, so the lookup answers as a
-      // homeserver that knows them would.
-      let profile = sinon
-        .stub(MatrixClient.prototype, 'getProfile')
-        .resolves({ displayname: 'Alice Rivera' });
-      try {
-        let response = await request
-          .get(path(`${CODE}classroom.gts`))
-          .set('Accept', SupportedMimeType.CardSource)
-          .set('Authorization', `Bearer ${createJWT(code, ALICE, ['read'])}`);
-        assert.strictEqual(response.status, 200);
-        profile.resolves(undefined);
-        let unknown = await request
-          .get(path(`${CODE}classroom.gts`))
-          .set('Accept', SupportedMimeType.CardSource)
-          .set('Authorization', `Bearer ${createJWT(code, ALICE, ['read'])}`);
-        assert.notStrictEqual(
-          unknown.status,
-          200,
-          'and refuses a caller the homeserver does not know',
+    test('the definitions every staff member renders with are in the Code realm, which every signed-in user of the paired homeserver reads', async function (assert) {
+      // The `users` row admits a caller of the paired homeserver who holds a
+      // Boxel account: a row in the realm server's `users` table, which a
+      // person gets on their first sign-in (ADR 004 §1.4). The staff here
+      // never signed in, so the substitute is given one; so is Alice, whose
+      // homeserver is not the paired one.
+      const SUBSTITUTE = '@substitute:localhost';
+      await getOrCreateUser(db, SUBSTITUTE);
+      await getOrCreateUser(db, ALICE);
+      let response = await request
+        .get(path(`${CODE}classroom.gts`))
+        .set('Accept', SupportedMimeType.CardSource)
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(code, SUBSTITUTE, ['read'])}`,
         );
-      } finally {
-        profile.restore();
-      }
+      assert.strictEqual(response.status, 200);
+      let elsewhere = await request
+        .get(path(`${CODE}classroom.gts`))
+        .set('Accept', SupportedMimeType.CardSource)
+        .set('Authorization', `Bearer ${createJWT(code, ALICE, ['read'])}`);
+      assert.notStrictEqual(
+        elsewhere.status,
+        200,
+        'a user of another homeserver is not admitted by the users row, account or not',
+      );
+      await query(db, [
+        'DELETE FROM users WHERE matrix_user_id =',
+        param(SUBSTITUTE),
+      ]);
+      let unknown = await request
+        .get(path(`${CODE}classroom.gts`))
+        .set('Accept', SupportedMimeType.CardSource)
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(code, SUBSTITUTE, ['read'])}`,
+        );
+      assert.notStrictEqual(
+        unknown.status,
+        200,
+        'and a caller with no Boxel account is refused',
+      );
     });
   });
 

@@ -1,6 +1,7 @@
-// Read/write helpers for the owner-controlled realm archive flag stored
-// on realm_metadata.archived_at (NULL = active, non-null = archived at
-// that timestamp).
+// Read/write helpers for realm_metadata flags: the owner-controlled archive
+// flag stored on realm_metadata.archived_at (NULL = active, non-null =
+// archived at that timestamp), and the publishable flag for realms the
+// server mounts.
 import type { DBAdapter } from '../db.ts';
 import {
   dbExpression,
@@ -43,6 +44,22 @@ export async function unarchiveRealm(dbAdapter: DBAdapter, realmURL: URL) {
   ]);
 }
 
+// Mark a realm publishable, leaving its other flags alone. The realm server
+// calls this at startup for each mount it's told is publishable, since a
+// realm it mounts never goes through create-realm, which is what seeds the
+// flag for realms made in the app.
+export async function markRealmPublishable(
+  dbAdapter: DBAdapter,
+  realmURL: URL,
+) {
+  await query(dbAdapter, [
+    `INSERT INTO realm_metadata (url, publishable) VALUES (`,
+    param(realmURL.href),
+    `, true) ON CONFLICT (url) DO UPDATE SET publishable = true, updated_at =`,
+    now,
+  ]);
+}
+
 export async function isRealmArchived(
   dbAdapter: DBAdapter,
   realmURL: URL,
@@ -76,13 +93,12 @@ export interface ArchivedRealm {
   archivedAt: string;
 }
 
-// List the archived realms owned by a user, most-recently-archived first.
-// Joins archived realm_metadata rows to realm_user_permissions where the
-// user holds the realm-owner permission. Published snapshots are excluded:
-// publishing grants the owner realm-owner on the published URL too, so
-// without this filter an archived snapshot would surface as one of the
-// user's workspaces.
-export async function fetchArchivedRealmsForOwner(
+// List the archived realms a user administers, most-recently-archived first.
+// Joins archived realm_metadata rows to the user's own realm_user_permissions
+// row where it grants write. Published snapshots are left out by their
+// registry kind rather than by their permission rows: a workspace is a source
+// realm, whatever rows a published URL carries.
+export async function fetchArchivedRealmsForAdministrator(
   dbAdapter: DBAdapter,
   username: string,
 ): Promise<ArchivedRealm[]> {
@@ -91,7 +107,7 @@ export async function fetchArchivedRealmsForOwner(
      FROM realm_metadata rm
      INNER JOIN realm_user_permissions rup ON rup.realm_url = rm.url
      WHERE rm.archived_at IS NOT NULL
-       AND rup.realm_owner = true
+       AND rup.write = true
        AND rm.url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')
        AND rup.username =`,
     param(username),

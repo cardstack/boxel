@@ -15,6 +15,8 @@ import {
   CssResourceType,
   HtmlResourceType,
   EntryResourceType,
+  resetSearchBoundsForTests,
+  setSearchBoundsForTests,
   type EntrySingleDocument,
   type Loader,
   type Realm,
@@ -1291,9 +1293,10 @@ module('Integration | search-entries resource', function (hooks) {
     });
 
     test('an item-only fieldset takes the coarse re-run — render errors can flip its membership', async function (assert) {
-      // Without the html branch the search runs the live-search projection,
-      // which excludes rows with an effective error — and a render error
-      // lands on the prerendered_html channel. So a prerender_html event can
+      // Without the html branch the search runs the data-only projection,
+      // which excludes file rows with an effective error and whose full-text
+      // `matches` reads the render channel — and a render error lands on the
+      // prerendered_html channel. So a prerender_html event can
       // change this query's membership and a per-member refresh would miss
       // that. The doc content is irrelevant to the routing decision under
       // test.
@@ -2016,6 +2019,146 @@ module('Integration | search-entries resource', function (hooks) {
       );
     } finally {
       storeService.searchEntries = originalSearchEntries;
+    }
+  });
+
+  module('a query naming no page that the server pages', function (hooks) {
+    let fetchedRealms: string[][];
+    let originalSearchEntries: StoreService['searchEntries'];
+
+    hooks.beforeEach(function () {
+      fetchedRealms = [];
+      originalSearchEntries = storeService.searchEntries.bind(storeService);
+      storeService.searchEntries = async (query, realms) => {
+        fetchedRealms.push(realms ?? []);
+        return await originalSearchEntries(query, realms);
+      };
+    });
+
+    hooks.afterEach(function () {
+      storeService.searchEntries = originalSearchEntries;
+      resetSearchBoundsForTests();
+    });
+
+    test('rows short of the total take a full re-run, keeping the server total', async function (assert) {
+      // A default page of one: realm 1 answers one of its two books.
+      setSearchBoundsForTests({ serverMaxPageSize: 1 });
+      let search = getResourceForTest(storeService, () => ({
+        named: {
+          query: {
+            filter: { 'item.on': bookRef },
+            realms: [testRealmURL, testRealm2URL],
+          },
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(search.entries.length, 2, 'one row per realm');
+      assert.strictEqual(search.meta.page.total, 3, 'the server total');
+
+      await realm.write('books/3.json', bookDoc('Paper'));
+      await waitUntil(() => search.meta.page.total === 4, { timeout: 10_000 });
+
+      assert.deepEqual(
+        fetchedRealms[fetchedRealms.length - 1],
+        [testRealmURL, testRealm2URL],
+        'the refresh re-fetches every realm — no realm-scoped splice',
+      );
+      assert.strictEqual(
+        search.entries.length,
+        2,
+        'each realm still answers one page',
+      );
+    });
+
+    test('a realm-scoped refresh that comes back short re-runs over every realm', async function (assert) {
+      // A default page of two holds every row (two books in realm 1, one in
+      // realm 2) until a third book lands in realm 1.
+      setSearchBoundsForTests({ serverMaxPageSize: 2 });
+      let search = getResourceForTest(storeService, () => ({
+        named: {
+          query: {
+            filter: { 'item.on': bookRef },
+            realms: [testRealmURL, testRealm2URL],
+          },
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(search.entries.length, 3, 'every row is held');
+      assert.strictEqual(search.meta.page.total, 3);
+
+      await realm.write('books/3.json', bookDoc('Paper'));
+      await waitUntil(() => search.meta.page.total === 4, { timeout: 10_000 });
+
+      assert.deepEqual(
+        fetchedRealms.slice(-2),
+        [[testRealmURL], [testRealmURL, testRealm2URL]],
+        'the realm-scoped fetch came back short, so every realm is re-fetched',
+      );
+      assert.strictEqual(
+        search.entries.length,
+        3,
+        "realm 1's rows stay one page; realm 2's row is kept",
+      );
+      assert.strictEqual(
+        search.meta.page.total,
+        4,
+        'the total stays server-accurate',
+      );
+    });
+  });
+
+  test('a realm named by a registered prefix is searched, tagged and refreshed by the spelling the caller used', async function (assert) {
+    let { virtualNetwork } = getService('network');
+    virtualNetwork.addRealmMapping('@test/mapped/', testRealm2URL);
+    let fetchedRealms: string[][] = [];
+    let originalSearchEntries = storeService.searchEntries.bind(storeService);
+    storeService.searchEntries = async (query, realms) => {
+      fetchedRealms.push(realms ?? []);
+      return await originalSearchEntries(query, realms);
+    };
+
+    try {
+      let search = getResourceForTest(storeService, () => ({
+        named: {
+          query: {
+            filter: { 'item.on': bookRef },
+            realms: [testRealmURL, '@test/mapped/'],
+          },
+        },
+      }));
+      await search.loaded;
+
+      assert.strictEqual(search.entries.length, 3, 'both realms answer');
+      let realm1EntriesBefore = search.entries.filter(
+        (entry) => entry.realmUrl === testRealmURL,
+      );
+      assert.strictEqual(realm1EntriesBefore.length, 2);
+      assert.deepEqual(
+        search.entries
+          .filter((entry) => entry.realmUrl === '@test/mapped/')
+          .map((entry) => entry.id),
+        [`${testRealm2URL}books/other`],
+        "the prefixed realm's row carries the realm as the caller named it",
+      );
+
+      await realm2.write('books/another.json', bookDoc('Hassan'));
+      await waitUntil(() => search.entries.length === 4, { timeout: 10_000 });
+
+      assert.deepEqual(
+        fetchedRealms[fetchedRealms.length - 1],
+        ['@test/mapped/'],
+        'the event on the backing realm refreshes that realm alone',
+      );
+      for (let entryBefore of realm1EntriesBefore) {
+        assert.strictEqual(
+          search.entries.find((entry) => entry.id === entryBefore.id),
+          entryBefore,
+          `the other realm's row ${entryBefore.id} keeps its identity`,
+        );
+      }
+    } finally {
+      storeService.searchEntries = originalSearchEntries;
+      virtualNetwork.removeRealmMapping('@test/mapped/');
     }
   });
 

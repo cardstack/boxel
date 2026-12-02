@@ -108,7 +108,7 @@ const authorCard = `import { contains, field, CardDef, Component } from "@cardst
       </article>
       <style scoped>
         article {
-          margin-inline: 20px;
+          margin-inline: var(--boxel-sp-lg);
         }
       </style>
     </template>
@@ -155,7 +155,7 @@ const blogPostCard = `import { contains, field, linksTo, linksToMany, CardDef, C
       </article>
       <style scoped>
         article {
-          margin-inline: 20px;
+          margin-inline: var(--boxel-sp-lg);
         }
       </style>
     </template>
@@ -245,9 +245,9 @@ async function waitForHeadPreviewText(
     });
   } catch (error) {
     let actual = readSelectorText(selector);
-    let googleTitle = readSelectorText('.google-title');
-    let googleDescription = readSelectorText('.google-description');
-    let googleSiteName = readSelectorText('.google-site-name');
+    let googleTitle = readSelectorText('[data-test-google-title]');
+    let googleDescription = readSelectorText('[data-test-google-description]');
+    let googleSiteName = readSelectorText('[data-test-google-site-name]');
     let previewPanel = safeQuerySelector('[data-test-playground-panel]');
 
     console.info(
@@ -677,23 +677,64 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       });
       await selectFormat('head');
       await waitForHeadPreviewText(
-        '.google-title',
+        '[data-test-google-title]',
         'Definition Title',
         'initial head preview render in card playground',
       );
 
-      assert.dom('.google-title').hasText('Definition Title');
-      assert.dom('.google-description').hasText('Definition description');
-      assert.dom('.google-site-name').hasText('example.com');
+      assert.dom('[data-test-google-title]').hasText('Definition Title');
+      assert
+        .dom('[data-test-google-description]')
+        .hasText('Definition description');
+      assert.dom('[data-test-google-site-name]').hasText('example.com');
 
       setMonacoContent(headPreviewCard.replace('</title>', '!!</title>'));
       await waitForHeadPreviewText(
-        '.google-title',
+        '[data-test-google-title]',
         'Definition Title!!',
         'updated head preview render in card playground',
       );
 
-      assert.dom('.google-title').hasText('Definition Title!!');
+      assert.dom('[data-test-google-title]').hasText('Definition Title!!');
+    });
+
+    test('a card previewed in the playground appears in Recents', async function (assert) {
+      removePlaygroundSelections();
+      removeRecentCards();
+      let ts = Date.now();
+      setRecentFiles([
+        [testRealmURL, 'Category/home-gym.json', null, ts],
+        [testRealmURL, 'Category/future-tech.json', null, ts - 1],
+      ]);
+
+      await openFileInPlayground('blog-post.gts', testRealmURL, {
+        declaration: 'Category',
+      });
+      assert.strictEqual(
+        getService('recent-cards-service').recentCardIds[0],
+        `${testRealmURL}Category/home-gym`,
+        'the pre-selected card is recorded',
+      );
+
+      await click('[data-test-instance-chooser]');
+      await click('[data-test-playground-panel] [data-option-index="1"]');
+      assert.dom('[data-test-selected-item]').containsText('Future Tech');
+      assert.strictEqual(
+        getService('recent-cards-service').recentCardIds[0],
+        `${testRealmURL}Category/future-tech`,
+        'the chosen card is recorded',
+      );
+
+      getService('recent-cards-service').add(
+        `${testRealmURL}Category/home-gym`,
+      );
+      await selectFormat('edit');
+      assert.dom('[data-test-format-chooser="edit"]').hasClass('active');
+      assert.strictEqual(
+        getService('recent-cards-service').recentCardIds[0],
+        `${testRealmURL}Category/home-gym`,
+        'changing the format does not move the previewed card',
+      );
     });
 
     test('can populate instance chooser options from recent-files and recent-cards, ordered by last viewed timestamp', async function (assert) {
@@ -909,7 +950,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.dom('[data-test-format-chooser="fitted"]').hasClass('active');
       assert
         .dom('[data-test-playground-panel] [data-test-card-format="fitted"]')
-        .exists({ count: 16 });
+        .exists({ count: 18 });
 
       await selectFormat('markdown');
       assert.dom('[data-test-format-chooser="fitted"]').hasNoClass('active');
@@ -1027,7 +1068,17 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       });
       await chooseAnotherInstance();
       assert.dom('[data-test-card-chooser-modal]').exists();
-      assert.dom('[data-test-item-button]').exists({ count: 3 });
+      assert
+        .dom('[data-test-recent-card-result]')
+        .exists({ count: 1 }, 'the previewed card is under Recents');
+      assert
+        .dom(
+          `[data-test-recent-card-result="${testRealmURL}BlogPost/mad-hatter"]`,
+        )
+        .exists();
+      assert
+        .dom('[data-test-item-button]:not([data-test-recent-card-result])')
+        .exists({ count: 3 });
       assert
         .dom(`[data-test-item-button="${testRealmURL}BlogPost/mad-hatter"]`)
         .exists();
@@ -1097,8 +1148,9 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
 
       assert
         .dom('[data-option-index]')
-        .exists({ count: 1 }, 'dropdown instance count is correct');
-      assert.dom('[data-option-index]').containsText('Blog Post');
+        .exists({ count: 2 }, 'dropdown instance count is correct');
+      assert.dom('[data-option-index="0"]').containsText('Blog Post');
+      assert.dom('[data-option-index="1"]').containsText('Mad As a Hatter');
     });
 
     test<TestContextWithSave>('can create new instance with CodeRef field', async function (assert) {
@@ -1182,7 +1234,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
           </article>
           <style scoped>
             article {
-              margin-inline: 20px;
+              margin-inline: var(--boxel-sp-lg);
             }
           </style>
         </template>
@@ -1253,7 +1305,7 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
             </article>
             <style scoped>
               article {
-                margin-inline: 20px;
+                margin-inline: var(--boxel-sp-lg);
               }
             </style>
           </template>
@@ -1382,7 +1434,6 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         {
           cardId: authorId,
           format: 'atom',
-          url: `${testRealmURL}author.gts`,
         },
         'local storage is updated',
       );
@@ -1403,7 +1454,6 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         {
           cardId: categoryId2,
           format: 'embedded',
-          url: `${testRealmURL}blog-post.gts`,
         },
         'local storage is updated',
       );
@@ -1415,7 +1465,6 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.deepEqual(getPlaygroundSelections()?.[blogPostModuleId], {
         cardId: blogPostId1,
         format: 'fitted',
-        url: `${testRealmURL}blog-post.gts`,
       });
       await click('[data-test-instance-chooser]');
       await click('[data-option-index="1"]'); // change selected instance
@@ -1423,7 +1472,6 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.deepEqual(getPlaygroundSelections()?.[blogPostModuleId], {
         cardId: blogPostId2,
         format: 'fitted',
-        url: `${testRealmURL}blog-post.gts`,
       });
 
       assert.strictEqual(
@@ -1432,17 +1480,14 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
           [`${authorModuleId}`]: {
             cardId: authorId,
             format: 'atom',
-            url: `${testRealmURL}author.gts`,
           },
           [`${categoryModuleId}`]: {
             cardId: categoryId2,
             format: 'embedded',
-            url: `${testRealmURL}blog-post.gts`,
           },
           [`${blogPostModuleId}`]: {
             cardId: blogPostId2,
             format: 'fitted',
-            url: `${testRealmURL}blog-post.gts`,
           },
         }),
       );
@@ -1499,7 +1544,9 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
       assert.dom('[data-test-autoattached-card]').doesNotExist();
 
       await click('[data-test-instance-chooser]');
-      await click('[data-option-index="0"]');
+      await click(
+        `[data-option-index] [data-test-card="${testRealmURL}Category/city-design"]`,
+      );
       assert
         .dom(`[data-test-card="${testRealmURL}Category/city-design"]`)
         .exists();
@@ -1578,6 +1625,11 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         `${testRealmURL}${recentFiles?.[0][1]}`,
       );
       assertCardExists(assert, newCardId, 'isolated');
+      assert.strictEqual(
+        getService('recent-cards-service').recentCardIds[0],
+        newCardId,
+        'a card the playground creates on its own is recorded in Recents',
+      );
 
       await click('[data-test-instance-chooser]');
       assert
@@ -1624,6 +1676,11 @@ module('Acceptance | code-submode | card playground', function (_hooks) {
         .doesNotContainText('Untitled Pet');
       assert.dom('[data-test-selected-item]').containsText('Mango');
       assertCardExists(assert, cardId, 'isolated');
+      assert.strictEqual(
+        getService('recent-cards-service').recentCardIds[0],
+        cardId,
+        'a card the playground selects on its own is recorded in Recents',
+      );
 
       await click('[data-test-instance-chooser]');
       assert.dom('[data-option-index]').exists({ count: 1 });

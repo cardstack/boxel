@@ -79,7 +79,7 @@ module(
               ...(relationships ? { relationships } : {}),
               meta: {
                 adoptsFrom: {
-                  module: 'https://cardstack.com/base/realm-config',
+                  module: '@cardstack/base/realm-config',
                   name: 'RealmConfig',
                 },
               },
@@ -126,7 +126,7 @@ module(
       // `aria-disabled="true"` — this is the reliable signal for
       // "the realm picker is locked". A custom dynamic data-test
       // attribute bound through Picker's `...attributes` does not
-      // round-trip its reactivity through the BoxelMultiSelectBasic →
+      // round-trip its reactivity through the BoxelMultiSelect →
       // PowerSelect → ember-basic-dropdown chain.
       assert
         .dom('[data-test-card-chooser-modal] [data-test-realm-picker]')
@@ -245,8 +245,10 @@ module(
         .dom('[data-test-card-chooser-modal] [data-test-search-label]')
         .containsText('0 results', 'the summary does not count the card');
       assert
-        .dom('[data-test-card-chooser-modal] [data-test-item-button]')
-        .doesNotExist('there is no tile to select');
+        .dom(
+          '[data-test-card-chooser-modal] [data-test-item-button]:not([data-test-recent-card-result])',
+        )
+        .doesNotExist('there is no tile to select besides Recents');
       assert
         .dom('[data-test-card-chooser-go-button]')
         .isDisabled('a cross-realm card cannot be returned by the chooser');
@@ -369,7 +371,7 @@ module(
               attributes: { hostRoutingRules: [{ path: '/docs' }] },
               meta: {
                 adoptsFrom: {
-                  module: 'https://cardstack.com/base/realm-config',
+                  module: '@cardstack/base/realm-config',
                   name: 'RealmConfig',
                 },
               },

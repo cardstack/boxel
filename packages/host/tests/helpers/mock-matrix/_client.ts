@@ -1,5 +1,7 @@
 import type Owner from '@ember/owner';
 
+import { waitForPromise } from '@ember/test-waiters';
+
 import { getService } from '@universal-ember/test-support';
 
 import { MatrixEvent } from 'matrix-js-sdk';
@@ -22,8 +24,11 @@ import {
   APP_BOXEL_ROOM_SKILLS_EVENT_TYPE,
   APP_BOXEL_REALM_EVENT_TYPE,
   APP_BOXEL_LLM_MODE,
+  APP_BOXEL_STOP_GENERATING_EVENT_TYPE,
   APP_BOXEL_SYSTEM_CARD_EVENT_TYPE,
   APP_BOXEL_WORKSPACE_FAVORITES_EVENT_TYPE,
+  APP_BOXEL_CATALOG_REALMS_EVENT_TYPE,
+  APP_BOXEL_DASHBOARD_EVENT_TYPE,
 } from '@cardstack/runtime-common/matrix-constants';
 
 import ENV from '@cardstack/host/config/environment';
@@ -33,9 +38,9 @@ import type { ExtendedClient } from '@cardstack/host/services/matrix-sdk-loader'
 
 import { assertNever } from '@cardstack/host/utils/assert-never';
 
+import type { Config } from '../mock-matrix';
 import type { MockSDK } from './_sdk';
 import type { ServerState } from './_server-state';
-import type { Config } from '../mock-matrix';
 import type { CardDef } from '@cardstack/base/card-api';
 import type { SerializedFile } from '@cardstack/base/file-api';
 import type { FileDef } from '@cardstack/base/file-api';
@@ -107,6 +112,15 @@ export class MockClient implements ExtendedClient {
       return {
         favorites: this.sdkOpts.workspaceFavorites ?? [],
       } as unknown as K;
+    } else if (_eventType === APP_BOXEL_CATALOG_REALMS_EVENT_TYPE) {
+      return {
+        realms: this.sdkOpts.catalogRealms ?? [],
+      } as unknown as K;
+    } else if (_eventType === APP_BOXEL_DASHBOARD_EVENT_TYPE) {
+      if (this.sdkOpts.dashboardStateReadError) {
+        throw this.sdkOpts.dashboardStateReadError;
+      }
+      return (this.sdkOpts.dashboardState ?? null) as unknown as K;
     }
     return null;
   }
@@ -257,6 +271,10 @@ export class MockClient implements ExtendedClient {
       this.sdkOpts.systemCardAccountData = data as any;
     } else if (type === APP_BOXEL_WORKSPACE_FAVORITES_EVENT_TYPE) {
       this.sdkOpts.workspaceFavorites = (data as any).favorites;
+    } else if (type === APP_BOXEL_CATALOG_REALMS_EVENT_TYPE) {
+      this.sdkOpts.catalogRealms = (data as any).realms;
+    } else if (type === APP_BOXEL_DASHBOARD_EVENT_TYPE) {
+      this.sdkOpts.dashboardState = data as any;
     } else {
       throw new Error(
         'Support for updating this event type in account data is not yet implemented in this mock.',
@@ -271,11 +289,51 @@ export class MockClient implements ExtendedClient {
     return Promise.resolve({});
   }
 
-  getAccountData<T>(_type: string): Promise<T> {
-    throw new Error('Method not implemented.');
+  fetchAccountData(type: string): Promise<unknown> {
+    return this.getAccountDataFromServer(type as any);
   }
 
-  addThreePidOnly(_data: MatrixSDK.IAddThreePidOnlyBody): Promise<{}> {
+  // Resolves once the server has the write, before it syncs back, as in the
+  // SDK. The echo is waited on so settled() covers it.
+  setAccountDataRaw<K extends keyof MatrixSDK.AccountDataEvents>(
+    type: K,
+    data: MatrixSDK.AccountDataEvents[K] | Record<string, never>,
+  ): Promise<{}> {
+    if (type !== APP_BOXEL_DASHBOARD_EVENT_TYPE) {
+      throw new Error(
+        'Support for raw writes of this event type is not yet implemented in this mock.',
+      );
+    }
+    if (this.sdkOpts.dashboardStateWriteError) {
+      // Waited on, so settled() waits at least for the rejection.
+      let failed = Promise.reject(this.sdkOpts.dashboardStateWriteError);
+      waitForPromise(failed.catch(() => undefined));
+      return failed;
+    }
+    this.sdkOpts.dashboardState = data as any;
+    let echo = () =>
+      this.emitEvent(
+        new MatrixEvent({
+          type: type as string,
+          content: data as unknown as Record<string, unknown>,
+        }),
+      );
+    if (this.sdkOpts.heldDashboardEchoes) {
+      this.sdkOpts.heldDashboardEchoes.push(echo);
+    } else {
+      waitForPromise(
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            echo();
+            resolve();
+          }),
+        ),
+      );
+    }
+    return Promise.resolve({});
+  }
+
+  getAccountData<T>(_type: string): Promise<T> {
     throw new Error('Method not implemented.');
   }
 
@@ -307,27 +365,7 @@ export class MockClient implements ExtendedClient {
     throw new Error('Method not implemented.');
   }
 
-  isUsernameAvailable(_username: string): Promise<boolean> {
-    throw new Error('Method not implemented.');
-  }
-
   leave(_roomId: string): Promise<{}> {
-    throw new Error('Method not implemented.');
-  }
-
-  registerRequest(
-    _data: MatrixSDK.RegisterRequest,
-    _kind?: string | undefined,
-  ): Promise<MatrixSDK.RegisterResponse> {
-    throw new Error('Method not implemented.');
-  }
-
-  requestPasswordEmailToken(
-    _email: string,
-    _clientSecret: string,
-    _sendAttempt: number,
-    _nextLink?: string | undefined,
-  ): Promise<MatrixSDK.IRequestTokenResponse> {
     throw new Error('Method not implemented.');
   }
 
@@ -361,14 +399,6 @@ export class MockClient implements ExtendedClient {
     );
 
     return Promise.resolve({});
-  }
-
-  setPassword(
-    _authDict: MatrixSDK.AuthDict,
-    _newPassword: string,
-    _logoutDevices?: boolean | undefined,
-  ): Promise<{}> {
-    throw new Error('Method not implemented.');
   }
 
   setRoomName(
@@ -434,40 +464,23 @@ export class MockClient implements ExtendedClient {
     } as unknown as MatrixSDK.Room);
   }
 
-  // Mirrors what `loggedInAs` bootstraps at setup, so a test can drive the
-  // real login form. Any password is accepted.
-  loginWithPassword(
-    user: string,
-    _password: string,
-  ): Promise<MatrixSDK.LoginResponse> {
-    let userId = user.startsWith('@') ? user : `@${user}:localhost`;
-    this.clientOpts.userId = userId;
-    return Promise.resolve({
-      access_token: 'mock-access-token',
-      device_id: 'mock-device-id',
-      user_id: userId,
-    } as MatrixSDK.LoginResponse);
-  }
-
-  loginFlows(): Promise<{ flows: MatrixSDK.LoginFlow[] }> {
-    return Promise.resolve(
-      this.sdkOpts.loginFlowsResponse ?? {
-        flows: [{ type: 'm.login.password' }],
-      },
-    );
-  }
-
-  getSsoLoginUrl(
-    _redirectUrl: string,
-    _loginType?: string,
-    _idpId?: string,
-  ): string {
-    return this.sdkOpts.ssoLoginUrl ?? 'http://example.invalid/sso';
-  }
-
   loginWithToken(token: string): Promise<MatrixSDK.LoginResponse> {
     if (this.sdkOpts.loginWithTokenInterceptor) {
       return this.sdkOpts.loginWithTokenInterceptor(token);
+    }
+    throw new Error('Method not implemented.');
+  }
+
+  login(
+    loginType: string,
+    data: { token?: string; device_id?: string },
+  ): Promise<MatrixSDK.LoginResponse> {
+    if (
+      loginType === 'm.login.token' &&
+      data.token &&
+      this.sdkOpts.loginWithTokenInterceptor
+    ) {
+      return this.sdkOpts.loginWithTokenInterceptor(data.token, data.device_id);
     }
     throw new Error('Method not implemented.');
   }
@@ -490,18 +503,10 @@ export class MockClient implements ExtendedClient {
   }
 
   requestEmailToken(
-    _type: 'registration' | 'threepid',
     _email: string,
     _clientSecret: string,
     _sendAttempt: number,
   ): Promise<MatrixSDK.IRequestTokenResponse> {
-    throw new Error('Method not implemented.');
-  }
-
-  loginWithEmail(
-    _email: string,
-    _password: string,
-  ): Promise<MatrixSDK.LoginResponse> {
     throw new Error('Method not implemented.');
   }
 
@@ -551,7 +556,7 @@ export class MockClient implements ExtendedClient {
     localEvent.setStatus('sending' as MatrixSDK.EventStatus.SENDING);
     this.emitEvent(localEvent);
     if (this.sdkOpts.sendEventInterceptor) {
-      await this.sdkOpts.sendEventInterceptor();
+      await this.sdkOpts.sendEventInterceptor({ type: eventType, content });
     }
     if (content.body?.match(/SENDING_DELAY_THEN_/)) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -687,6 +692,8 @@ export class MockClient implements ExtendedClient {
       case APP_BOXEL_REALM_SERVERS_EVENT_TYPE:
       case APP_BOXEL_SYSTEM_CARD_EVENT_TYPE:
       case APP_BOXEL_WORKSPACE_FAVORITES_EVENT_TYPE:
+      case APP_BOXEL_CATALOG_REALMS_EVENT_TYPE:
+      case APP_BOXEL_DASHBOARD_EVENT_TYPE:
       case 'm.direct':
         return this.sdk.ClientEvent.AccountData;
       case APP_BOXEL_ROOM_SKILLS_EVENT_TYPE:
@@ -698,9 +705,11 @@ export class MockClient implements ExtendedClient {
       case BOT_TRIGGER_EVENT_TYPE:
       case 'm.room.create':
       case 'm.room.message':
+      case 'm.reaction':
       case 'm.room.name':
       case 'm.room.member':
       case APP_BOXEL_LLM_MODE:
+      case APP_BOXEL_STOP_GENERATING_EVENT_TYPE:
         return this.sdk.RoomEvent.Timeline;
       case 'm.receipt':
         return this.sdk.RoomEvent.Receipt;
@@ -1053,13 +1062,25 @@ export class MockClient implements ExtendedClient {
     for (const [listKey, list] of Object.entries(req.lists || {})) {
       for (let i = 0; i < list.ranges.length; i++) {
         let [start, end] = list.ranges[i];
-        //currently we only filter rooms using is_dm
+        // Filters on is_dm, room_types and not_room_types, the filters the
+        // host's lists use.
         let dmRooms = (await this.getAccountDataFromServer('m.direct')) ?? {};
+        // getRoomState answers with the state event's content.
+        let roomType = (roomId: string): string =>
+          this.serverState.getRoomState(roomId, 'm.room.create', '')?.type;
         let roomsInRange = this.serverState.rooms
           .filter((r) =>
             list.filters?.is_dm
               ? dmRooms[this.loggedInAs!]?.includes(r.id)
               : !dmRooms[this.loggedInAs!]?.includes(r.id),
+          )
+          .filter(
+            (r) =>
+              !list.filters?.room_types ||
+              list.filters.room_types.includes(roomType(r.id)),
+          )
+          .filter(
+            (r) => !list.filters?.not_room_types?.includes(roomType(r.id)),
           )
           .slice(start, end + 1);
 

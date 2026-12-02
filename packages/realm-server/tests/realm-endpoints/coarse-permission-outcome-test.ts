@@ -26,6 +26,16 @@ import {
 
 const MISSING_AUTH = 'Missing Authorization header';
 const INSUFFICIENT = 'Insufficient permissions to perform this action';
+// The automation routes an Automation card's view, its editor and the realm
+// config read. Each tells a caller who isn't a direct writer so, rather than
+// refusing them.
+const AUTOMATION_ROUTES = [
+  '/_automation-status',
+  '/_automations',
+  '/_automations-reading',
+  '/_automation-runs',
+  '/_automation-webhooks',
+];
 
 // Each route by the family and method that selects it, with a body that would
 // be answered as a 4xx of the route's own if the route were reached — so a
@@ -82,15 +92,15 @@ const readProbes: Probe[] = [
     send: (r) =>
       r.get('/person-1.json').set('Accept', SupportedMimeType.CardJson),
   },
+  // The card+source read and the raw file serve consume it for any path that
+  // names a file: module source, a data file's or a card's document's bytes
+  // are what a grant can reach.
   {
     label: 'GET card+source',
-    consumes: false,
+    consumes: true,
     send: (r) =>
       r.get('/person.gts').set('Accept', SupportedMimeType.CardSource),
   },
-  // The card+source read and the raw file serve consume it for any path but
-  // module source: a data file's or a card's document's bytes are what a grant
-  // can reach, and a name with no extension is read exactly as named.
   {
     label: 'GET card+source of a data file',
     consumes: true,
@@ -157,15 +167,17 @@ const writeProbes: Probe[] = [
         .set('Accept', SupportedMimeType.JSON)
         .send('not json'),
   },
+  // Routes that consume it. The verbatim writes judge each write as the
+  // operation it amounts to on its path.
   {
     label: 'POST /_atomic',
-    consumes: false,
+    consumes: true,
     send: (r) =>
       r.post('/_atomic').set('Accept', SupportedMimeType.JSONAPI).send('{}'),
   },
   {
     label: 'POST into the reserved _capture/ subtree',
-    consumes: false,
+    consumes: true,
     send: (r) =>
       r
         .post('/_capture/foo.gts')
@@ -174,7 +186,7 @@ const writeProbes: Probe[] = [
   },
   {
     label: 'POST card+source',
-    consumes: false,
+    consumes: true,
     send: (r) =>
       r
         .post('/new-file.gts')
@@ -183,7 +195,7 @@ const writeProbes: Probe[] = [
   },
   {
     label: 'POST octet-stream',
-    consumes: false,
+    consumes: true,
     send: (r) =>
       r
         .post('/new-file.bin')
@@ -192,11 +204,10 @@ const writeProbes: Probe[] = [
   },
   {
     label: 'DELETE card+source',
-    consumes: false,
+    consumes: true,
     send: (r) =>
       r.delete('/person.gts').set('Accept', SupportedMimeType.CardSource),
   },
-  // Routes that consume it.
   {
     label: 'POST card+json',
     consumes: true,
@@ -247,7 +258,59 @@ function operationsBatch(realmURL: string, name: string) {
   });
 }
 
+// A verbatim write of a stored card's document, as the card+source routes
+// and `/_atomic` send one.
+function personDocument(realmURL: string) {
+  return JSON.stringify({
+    data: {
+      type: 'card',
+      attributes: { firstName: 'Mango' },
+      meta: { adoptsFrom: { module: `${realmURL}person`, name: 'Person' } },
+    },
+  });
+}
+
 const gatedProbes: GatedProbe[] = [
+  {
+    route: `POST ${SupportedMimeType.CardSource}`,
+    send: (r, realmURL) =>
+      r
+        .post('/person-1.json')
+        .set('Accept', SupportedMimeType.CardSource)
+        .send(personDocument(realmURL)),
+  },
+  {
+    route: `POST ${SupportedMimeType.OctetStream}`,
+    send: (r) =>
+      r
+        .post('/sample.md')
+        .set('Accept', SupportedMimeType.OctetStream)
+        .set('Content-Type', SupportedMimeType.OctetStream)
+        .send(Buffer.from('# Changed')),
+  },
+  {
+    route: `DELETE ${SupportedMimeType.CardSource}`,
+    send: (r) =>
+      r.delete('/person-1.json').set('Accept', SupportedMimeType.CardSource),
+  },
+  {
+    route: `POST ${SupportedMimeType.JSONAPI}`,
+    send: (r, realmURL) =>
+      r
+        .post('/_atomic')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .send(
+          JSON.stringify({
+            'atomic:operations': [
+              {
+                op: 'update',
+                href: './person-1.json',
+                data: JSON.parse(personDocument(realmURL)).data,
+              },
+            ],
+          }),
+        ),
+  },
   {
     route: `GET ${SupportedMimeType.CardJson}`,
     send: (r) => r.get('/person-1').set('Accept', SupportedMimeType.CardJson),
@@ -400,7 +463,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
       }
     });
 
-    test('a reader is refused with 403 on the realm-owner permissions route', async function (assert) {
+    test("a reader is refused with 403 on the administrators' permissions route", async function (assert) {
       assertRefusal(
         assert,
         await request
@@ -490,9 +553,18 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSON} /_automation-status`,
+          `GET ${SupportedMimeType.JSON} /_automations`,
+          `GET ${SupportedMimeType.JSON} /_automations-reading`,
+          `GET ${SupportedMimeType.JSON} /_automation-runs`,
+          `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
+          `POST ${SupportedMimeType.CardSource} /.*`,
+          `POST ${SupportedMimeType.OctetStream} /.*`,
+          `DELETE ${SupportedMimeType.CardSource} /.+`,
+          `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the consumer set is the card+json read and writes, the search, the operations envelope, the capability check, the realm info and the hashed stylesheet serve',
+        'the consumer set is the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info, the automation routes and the hashed stylesheet serve',
       );
       let nonConsumers = testRealm
         .routeDescriptions()
@@ -534,12 +606,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `GET ${SupportedMimeType.CardDependencies} /_card-dependencies`,
           `GET ${SupportedMimeType.JSONAPI} /_publishability`,
           `GET ${SupportedMimeType.JSONAPI} /_indexing-errors`,
+          `GET ${SupportedMimeType.JSON} /_host-routes`,
           `QUERY ${SupportedMimeType.JSON} /_lint`,
           `QUERY ${SupportedMimeType.JSON} /_sign-capture-urls`,
-          `POST ${SupportedMimeType.CardSource} /.*`,
-          `POST ${SupportedMimeType.OctetStream} /.*`,
-          `DELETE ${SupportedMimeType.CardSource} /.+`,
-          `POST ${SupportedMimeType.JSONAPI} /_atomic`,
+          `POST ${SupportedMimeType.JSONAPI} /_run-commit`,
+          `POST ${SupportedMimeType.JSONAPI} /_run-commit-check`,
+          `POST ${SupportedMimeType.JSONAPI} /_run-log`,
+          `GET ${SupportedMimeType.JSONAPI} /_run-admission`,
+          `GET ${SupportedMimeType.JSONAPI} /_run-state`,
+          `POST ${SupportedMimeType.JSONAPI} /_follow-automation-key-approvals`,
           `GET ${SupportedMimeType.Permissions} /_permissions`,
           `PATCH ${SupportedMimeType.Permissions} /_permissions`,
           `POST ${SupportedMimeType.JSON} /_cancel-indexing-job`,
@@ -547,7 +622,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `POST ${SupportedMimeType.JSON} /_full-reindex`,
           `POST ${SupportedMimeType.JSONAPI} /_invalidate`,
         ].sort(),
-        'the index-backed reads, the verbatim writes, and the administration routes',
+        "the index-backed reads, an automation run's commit and its commit check, its log, its state check and its admission, the worker's request to check a realm's automations' key approvals, and the administration routes",
       );
       assert.deepEqual(
         testRealm
@@ -602,9 +677,18 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           `QUERY ${SupportedMimeType.JSONAPI} /_operations`,
           `GET ${SupportedMimeType.RealmInfo} /_info`,
           `QUERY ${SupportedMimeType.RealmInfo} /_info`,
+          `GET ${SupportedMimeType.JSON} /_automation-status`,
+          `GET ${SupportedMimeType.JSON} /_automations`,
+          `GET ${SupportedMimeType.JSON} /_automations-reading`,
+          `GET ${SupportedMimeType.JSON} /_automation-runs`,
+          `GET ${SupportedMimeType.JSON} /_automation-webhooks`,
+          `POST ${SupportedMimeType.CardSource} /.*`,
+          `POST ${SupportedMimeType.OctetStream} /.*`,
+          `DELETE ${SupportedMimeType.CardSource} /.+`,
+          `POST ${SupportedMimeType.JSONAPI} /_atomic`,
           'GET * /_scoped-css/*',
         ].sort(),
-        'the card+json read and writes, the search, the operations envelope, the capability check, the realm info, which applies it by never sealing, and the hashed stylesheet serve',
+        'the card+json read and writes, the verbatim writes, the search, the operations envelope, the capability check, the realm info and the automation routes, which apply it by never sealing, and the hashed stylesheet serve',
       );
       assert.deepEqual(
         testRealm
@@ -612,6 +696,31 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
           .filter(
             (route) =>
               route.appliesArchivedSeal && !route.consumesCoarseOutcome,
+          ),
+        [],
+        'each of them consumes the ACL’s outcome',
+      );
+    });
+
+    test('exactly the search routes admit a verified user the ACL refuses in a realm with no policy', async function (assert) {
+      assert.deepEqual(
+        testRealm
+          .routeDescriptions()
+          .filter((route) => route.admitsVerifiedNonReaders)
+          .map((route) => `${route.method} ${route.mimeType} ${route.path}`)
+          .sort(),
+        [
+          `GET ${SupportedMimeType.CardJson} /_search`,
+          `QUERY ${SupportedMimeType.CardJson} /_search`,
+        ].sort(),
+        'the search, which answers such a user with no rows as a federated search does',
+      );
+      assert.deepEqual(
+        testRealm
+          .routeDescriptions()
+          .filter(
+            (route) =>
+              route.admitsVerifiedNonReaders && !route.consumesCoarseOutcome,
           ),
         [],
         'each of them consumes the ACL’s outcome',
@@ -669,6 +778,17 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
               .set('Accept', SupportedMimeType.CardSource),
           ],
           ['the file serve of a data file', request.get('/sample.md')],
+          [
+            'card+source of module source',
+            request
+              .get('/person.gts')
+              .set('Accept', SupportedMimeType.CardSource),
+          ],
+          ['the module serve of module source', request.get('/person.gts')],
+          [
+            'the module serve of the name a module is imported by',
+            request.get('/person'),
+          ],
         ];
         for (let [label, read] of reads) {
           let before = testRealm.__testOnlyPolicyGateStats().policyLoads;
@@ -680,20 +800,16 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             `admitting: ${label}: the refusal is the gate’s`,
           );
         }
-        // A name with no extension reaches the route too, which reads it
-        // exactly as named. Nothing is stored under these names, so there is
-        // nothing for the gate to judge, and no module or card the name would
-        // resolve to for a reader is reached.
+        // The card+source read reads a name with no extension exactly as
+        // named. Nothing is stored under this one, so there is nothing for the
+        // gate to judge, and the card it would redirect a reader to is not
+        // reached.
         for (let [label, read] of [
           [
             'card+source of a name with no extension',
             request
               .get('/person-1')
               .set('Accept', SupportedMimeType.CardSource),
-          ],
-          [
-            'the file serve of a name with no extension',
-            request.get('/person'),
           ],
         ] as [string, Test][]) {
           assert.strictEqual(
@@ -704,12 +820,6 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
         }
         let before = testRealm.__testOnlyPolicyGateStats().policyLoads;
         for (let [label, read] of [
-          [
-            'module source',
-            request
-              .get('/person.gts')
-              .set('Accept', SupportedMimeType.CardSource),
-          ],
           [
             'a directory listing',
             request.get('/').set('Accept', SupportedMimeType.DirectoryListing),
@@ -762,6 +872,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
 
     test('the sign-in and the readiness check answer an anonymous caller', async function (assert) {
       let matrixClient = new MatrixClient({
+        serverName: 'localhost',
         matrixURL: realmServerTestMatrix.url,
         username: realmServerTestMatrix.username,
         seed: realmSecretSeed,
@@ -878,13 +989,15 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
     });
 
     test('every consuming route hands an admitted caller to the policy gate', async function (assert) {
-      // Four consumers answer an admitted caller with something other than a
+      // Some consumers answer an admitted caller with something other than a
       // refusal, and each is pinned on its own. The search hands them to the
       // policy's query lane, which answers with rows (below). The capability
       // check answers a decision per pair, a 200 with denials in it (its own
       // module). The realm info resolves no operation, and answers them with
-      // the info (below). The hashed stylesheet serve hands them nothing to
-      // judge and serves the stylesheet (the capture-authority module).
+      // the info (below). The automation routes resolve none either, and tell
+      // them they aren't a direct writer (below). The hashed stylesheet serve
+      // hands them nothing to judge and serves the stylesheet (the
+      // capture-authority module).
       let consumers = testRealm
         .routeDescriptions()
         .filter((route) => route.consumesCoarseOutcome)
@@ -893,6 +1006,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             route.path !== '/_search' &&
             route.path !== '/_capabilities' &&
             route.path !== '/_info' &&
+            !AUTOMATION_ROUTES.includes(route.path) &&
             route.path !== '/_scoped-css/*',
         )
         .map((route) => `${route.method} ${route.mimeType}`)
@@ -954,6 +1068,31 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function () {
             testRealm.__testOnlyPolicyGateStats().policyLoads,
             before,
             'admitting: and nothing asked the gate',
+          );
+        }
+      } finally {
+        testRealm.__testOnlySetCoarseAdmission(undefined);
+      }
+    });
+
+    test("the automation routes tell an admitted caller they aren't a direct writer without asking the policy gate", async function (assert) {
+      testRealm.__testOnlySetCoarseAdmission(() => true);
+      try {
+        for (let path of AUTOMATION_ROUTES) {
+          let before = testRealm.__testOnlyPolicyGateStats().policyLoads;
+          let response = await request
+            .get(path)
+            .set('Accept', SupportedMimeType.JSON);
+          assert.strictEqual(response.status, 200, `${path}: answered`);
+          assert.deepEqual(
+            response.body.meta,
+            { directWriter: false },
+            `${path}: as a caller who isn't a direct writer`,
+          );
+          assert.strictEqual(
+            testRealm.__testOnlyPolicyGateStats().policyLoads,
+            before,
+            `${path}: and nothing asked the gate`,
           );
         }
       } finally {

@@ -1,4 +1,6 @@
 import {
+  applyFederatedRowBudget,
+  applyServerSearchPageBound,
   buildSearchErrorResponse,
   baseRealm,
   DURING_PRERENDER_HEADER,
@@ -8,7 +10,6 @@ import {
   parseRealmsFromPayload,
   parseSearchEntryQueryFromPayload,
   parseSearchRequestPayload,
-  policyScopedQuery,
   policyScopedRealms,
   SearchRequestError,
   sanitizeLoggingCorrelationId,
@@ -19,16 +20,16 @@ import {
   type EntryCollectionDocument,
   type PrerenderedHtmlFormat,
   type SearchEntryQuery,
+  type VirtualNetwork,
 } from '@cardstack/runtime-common';
 
 import {
+  admitsNothing,
   errorsDocument,
   isNamedQueryPayload,
   isOperationFailure,
   namedQueryRendering,
-  policyQueryScope,
   resolveNamedQuery,
-  searchInvocation,
   searchPrincipal,
 } from '@cardstack/runtime-common/card-operations';
 import { makeCardTypeSummaryDoc } from '@cardstack/runtime-common/document-types';
@@ -98,6 +99,26 @@ export function registerDefaultRoutes() {
   registerAuthRoutes();
   registerArchiveRoutes();
   registerPublishRoutes();
+  registerOAuthProviderRoutes();
+}
+
+// The OAuth provider's discovery document, which the app reads to learn
+// whether the provider is on (`services/oauth-provider.ts`): the profile menu
+// asks when it opens, until the realm server has given a definite answer. The realm server answers 404 while the provider is
+// off, as it is here. A test that turns it on stands in its own route for the
+// test's duration and puts this one back.
+export const OAUTH_DISCOVERY_PATH = '/.well-known/oauth-authorization-server';
+
+function registerOAuthProviderRoutes() {
+  registerRealmServerRoute({
+    path: OAUTH_DISCOVERY_PATH,
+    handler: async (req) => {
+      if (req.method !== 'GET') {
+        return null;
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
 }
 
 // The test environment points `ENV.realmServerURL` at the fake `http://test-realm`
@@ -174,6 +195,25 @@ function unlistedSlugFor(sourceRealmURL: string): string {
   return `unlisted-${slug || 'realm'}`;
 }
 
+// The realms a federated request names, with a registered prefix resolved to
+// the URL it maps onto. The host sends a realm as its caller spelled it, which
+// may be a prefix (`@cardstack/catalog/`, a test's `@test/mapped/`); the mock
+// looks realms up by URL. Only a prefix is resolved: the host's network also
+// maps the env-mode live test realm onto `https://localhost:4202/test/`, which
+// a general URL rewrite would turn back into a URL no test realm serves.
+function realmsFromPayload(payload: unknown, mountedVirtualNetwork: unknown) {
+  let virtualNetwork = mountedVirtualNetwork as VirtualNetwork | undefined;
+  return parseRealmsFromPayload(
+    payload,
+    virtualNetwork
+      ? (realm) =>
+          virtualNetwork.isRegisteredPrefix(realm)
+            ? virtualNetwork.toURL(realm).href
+            : realm
+      : undefined,
+  );
+}
+
 function registerSearchRoutes() {
   registerRealmServerRoute({
     path: '/_federated-search',
@@ -182,7 +222,7 @@ function registerSearchRoutes() {
       let payload: unknown;
       try {
         payload = await parseSearchRequestPayload(req);
-        realmList = parseRealmsFromPayload(payload);
+        realmList = realmsFromPayload(payload, state.mountedVirtualNetwork);
       } catch (e) {
         if (e instanceof SearchRequestError) {
           return buildSearchErrorResponse(e.message);
@@ -203,10 +243,13 @@ function registerSearchRoutes() {
         (req.headers.get(DURING_PRERENDER_HEADER) ?? '').length > 0;
       let links: LinkStrategy = 'full';
       let unshareableFormats: PrerenderedHtmlFormat[] = [];
-      let invocation = searchInvocation(payload);
+      // What a realm that checks permissions is asked, which is what the
+      // request asked: a named query is resolved by that realm itself.
+      let wirePayload = payload;
       let resolvedByServer = isNamedQueryPayload(payload);
       let requested = realmList;
       let unresolved = false;
+      let admittingNothing = false;
       if (isNamedQueryPayload(payload)) {
         let resolvingRealm = realmList
           .map(
@@ -236,12 +279,20 @@ function registerSearchRoutes() {
                 realms: realmList,
               },
             );
-            payload = resolved.query;
-            realmList = resolved.query.realms!;
-            links = duringRender ? 'full' : resolved.links;
-            unshareableFormats = duringRender
-              ? []
-              : resolved.unshareableFormats;
+            if (admitsNothing(resolved)) {
+              // As there, a caller who may not read the type's module is
+              // answered as a declared query that admits nothing answers
+              // them, by every realm the request names.
+              admittingNothing = true;
+              payload = { ...namedQueryRendering(payload), realms: realmList };
+            } else {
+              payload = resolved.query;
+              realmList = resolved.query.realms!;
+              links = duringRender ? 'full' : resolved.links;
+              unshareableFormats = duringRender
+                ? []
+                : resolved.unshareableFormats;
+            }
           } catch (e) {
             if (isOperationFailure(e)) {
               return new Response(JSON.stringify(errorsDocument(e.error)), {
@@ -264,6 +315,20 @@ function registerSearchRoutes() {
         throw e;
       }
 
+      // Mirror the realm-server's `handle-search` page bounds: a search with
+      // no page is clamped to the default page, and an explicit page above the
+      // absolute maximum is clamped to it — on either leg, and during a render
+      // too, as it is there.
+      parsed.itemQuery = applyServerSearchPageBound(parsed.itemQuery);
+      // The realms then share the absolute maximum, as there. The server
+      // counts the realms that contribute rows; whether a permission-checking
+      // realm contributes is known here only once it answers, so this counts
+      // every realm the request names.
+      parsed.itemQuery = applyFederatedRowBudget(
+        parsed.itemQuery,
+        new Set(realmList).size,
+      );
+
       // Mirror the realm-server's `handle-search`: read the client's
       // correlation id off the request and thread it into searchEntryRealms,
       // so the real `realm:search-timing` line is emitted (and observable by
@@ -272,71 +337,73 @@ function registerSearchRoutes() {
         req.headers.get(X_BOXEL_LOGGING_CORRELATION_ID_HEADER),
       );
 
-      // Mirror the realm-server's `handle-search` for a realm the caller does
-      // not read: its policy's grants for the invoked query, a named one or
-      // `query` on the types an ad-hoc filter targets, are composed into the
-      // query it runs, it contributes no rows where nothing grants the
-      // caller that query, and it answers as a realm that did not answer where
-      // its policy cannot be judged. A render's search reads every realm, as
-      // it runs under realm authority there. The result marks the realms whose
-      // rows were decided by more than the caller's query.
+      // A realm that checks permissions is asked through its own `_search`,
+      // on the session the caller holds there, so its ACL and its policy
+      // decide what it contributes, as they do on the realm server: rows the
+      // caller reads, rows their grants admit, or none. Its answer carries
+      // its own policy-scoped mark. One that fails to answer carries none, so
+      // it is marked here where the session the realm hands the caller does
+      // not read it, as the server marks every realm the caller does not
+      // read. A render's search is the exception, as it runs under realm
+      // authority there and reads every realm.
+      //
+      // Every other realm is read from the permissions this mock holds for
+      // it: a realm the caller does not read contributes no rows, and is
+      // marked policy-scoped as one the server consults a policy for.
       let user = authenticatedUser(req);
+      let asksRealm = (realmURL: string) =>
+        !duringRender &&
+        getTestRealmRegistry().get(ensureTrailingSlash(realmURL))
+          ?.sessionPermissionsFor !== undefined;
+      let unanswered: UnansweredRealms = { unread: new Set() };
       let readable = (realmURL: string) =>
-        duringRender || callerReads(state, realmURL);
-      let scopedQueries = new Map<object, SearchEntryQuery>();
-      let realms = await Promise.all(
-        realmList.map(async (realmURL) => {
-          // A realm the caller reads is one the declaration would have
-          // searched, so it counts as one that did not answer. Every other
-          // realm answers with no rows below: none is in process, so none has
-          // a policy to ask.
-          if (unresolved && readable(realmURL)) {
-            return undefined;
-          }
-          let realm = getSearchEntrySearchableRealmForURL(realmURL, payload);
-          if (readable(realmURL)) {
-            return realm;
-          }
-          let inProcess = getTestRealmRegistry().get(
-            ensureTrailingSlash(realmURL),
-          )?.realm;
-          if (inProcess && invocation && user) {
-            try {
-              let scope = await policyQueryScope(inProcess.operationCore, {
-                ...invocation,
-                principal: { kind: 'user', user },
-              });
-              if (scope.kind === 'scoped') {
-                scopedQueries.set(
-                  inProcess,
-                  policyScopedQuery(parsed, scope.filters),
-                );
-                return inProcess;
-              }
-            } catch {
-              return undefined;
-            }
-          }
+        duringRender ||
+        (asksRealm(realmURL)
+          ? !unanswered.unread.has(ensureTrailingSlash(realmURL))
+          : callerReads(state, realmURL));
+      let realms = realmList.map((realmURL) => {
+        if (admittingNothing) {
           return {
             url: realmURL,
             searchEntries: async (query: SearchEntryQuery) =>
               emptySearchEntryDocument(query),
           };
-        }),
-      );
+        }
+        if (asksRealm(realmURL)) {
+          return permissionCheckingRealm(
+            realmURL,
+            wirePayload,
+            user,
+            loggingCorrelationId,
+            state,
+            unanswered,
+          );
+        }
+        // A realm the caller reads is one the declaration would have
+        // searched, so it counts as one that did not answer. Every other
+        // realm answers with no rows below.
+        if (unresolved && readable(realmURL)) {
+          return undefined;
+        }
+        if (readable(realmURL)) {
+          return getSearchEntrySearchableRealmForURL(realmURL, payload);
+        }
+        return {
+          url: realmURL,
+          searchEntries: async (query: SearchEntryQuery) =>
+            emptySearchEntryDocument(query),
+        };
+      });
+      let searched = await searchEntryRealms(realms, parsed, {
+        ...(loggingCorrelationId ? { loggingCorrelationId } : {}),
+        ...(links !== 'full' ? { links } : {}),
+        ...(unshareableFormats.length > 0 ? { unshareableFormats } : {}),
+      });
+      if (unanswered.anonymousRefusal) {
+        return new Response(unanswered.anonymousRefusal, { status: 401 });
+      }
       let combined = markPolicyScoped(
-        await searchEntryRealms(
-          realms,
-          parsed,
-          {
-            ...(loggingCorrelationId ? { loggingCorrelationId } : {}),
-            ...(links !== 'full' ? { links } : {}),
-            ...(unshareableFormats.length > 0 ? { unshareableFormats } : {}),
-          },
-          scopedQueries.size === 0
-            ? undefined
-            : (realm) => scopedQueries.get(realm) ?? parsed,
-        ),
+        searched,
         policyScopedRealms({ realms: requested, readable, resolvedByServer }),
       );
 
@@ -364,7 +431,7 @@ function registerInfoRoutes() {
 
       let realmList: string[];
       try {
-        realmList = parseRealmsFromPayload(payload);
+        realmList = realmsFromPayload(payload, state.mountedVirtualNetwork);
       } catch (e) {
         if (e instanceof SearchRequestError) {
           return buildSearchErrorResponse(e.message);
@@ -543,6 +610,22 @@ function registerCatalogRoutes() {
 
 function registerAuthRoutes() {
   registerRealmServerRoute({
+    path: '/_public-realms',
+    handler: async (_req, _url, state: RealmServerMockState) => {
+      let data = [...state.publicReadableRealms].map(
+        ([realmURL, { name }]) => ({
+          type: 'public-realm',
+          id: realmURL,
+          attributes: { name, iconURL: null, backgroundURL: null },
+        }),
+      );
+      return new Response(JSON.stringify({ data }), {
+        status: 200,
+        headers: { 'content-type': SupportedMimeType.JSONAPI },
+      });
+    },
+  });
+  registerRealmServerRoute({
     path: '/_realm-auth',
     handler: async (_req, _url, state: RealmServerMockState) => {
       if (state.failRealmAuth) {
@@ -550,7 +633,15 @@ function registerAuthRoutes() {
       }
       let realmServerURL = ensureTrailingSlash(_url.origin);
       const authTokens: Record<string, string> = {};
-      for (let [realmURL, permissions] of state.realmPermissions.entries()) {
+      let accessibleRealms = [...state.realmPermissions.entries()];
+      if (_url.searchParams.get('include-public') !== 'false') {
+        for (let realmURL of state.publicReadableRealms.keys()) {
+          if (!state.realmPermissions.has(realmURL)) {
+            accessibleRealms.push([realmURL, ['read']]);
+          }
+        }
+      }
+      for (let [realmURL, permissions] of accessibleRealms) {
         // Archived realms are omitted from enumeration, matching the real
         // `_realm-auth` so the active workspace list excludes them.
         if (state.archivedRealms.has(realmURL)) {
@@ -572,6 +663,24 @@ function registerAuthRoutes() {
         );
       }
       return new Response(JSON.stringify(authTokens), { status: 200 });
+    },
+  });
+
+  registerRealmServerRoute({
+    path: '/_realm-event-rooms',
+    handler: async (req, _url, state: RealmServerMockState) => {
+      let { realms } = (await req.json()) as { realms: string[] };
+      let rooms: Record<string, string> = {};
+      for (let realm of realms) {
+        let roomId = state.realmEventRooms.get(ensureTrailingSlash(realm));
+        if (roomId) {
+          rooms[realm] = roomId;
+        }
+      }
+      return new Response(JSON.stringify({ rooms }), {
+        status: 200,
+        headers: { 'content-type': SupportedMimeType.JSON },
+      });
     },
   });
 
@@ -603,6 +712,69 @@ function registerAuthRoutes() {
     },
   });
 
+  // Signing out of the app signs the user's secure windows out. The mock
+  // keeps no secure sessions, so there is never anything to end.
+  registerRealmServerRoute({
+    path: '/_secure-sessions',
+    handler: async (req) =>
+      req.method === 'DELETE' ? new Response(null, { status: 204 }) : null,
+  });
+
+  // The app asks how many key notices the user hasn't seen when a session
+  // starts, from every listing. The mock keeps none, so the badge stays
+  // hidden unless a test stands in its own listing.
+  for (let path of [
+    '/_key-policy-notices',
+    '/_key-limit-notices',
+    '/_key-approval-notices',
+  ]) {
+    registerRealmServerRoute({
+      path,
+      handler: async (req) =>
+        req.method === 'GET'
+          ? new Response(JSON.stringify({ data: [], meta: { unread: 0 } }), {
+              status: 200,
+              headers: { 'content-type': 'application/vnd.api+json' },
+            })
+          : null,
+    });
+  }
+
+  // The app reads the user's automation notices when a session starts, for
+  // the dashboard's badges. The mock keeps none, so nothing is badged unless
+  // a test stands in its own listing.
+  registerRealmServerRoute({
+    path: '/_automation-notices',
+    handler: async (req) =>
+      req.method === 'GET'
+        ? new Response(JSON.stringify({ data: [], meta: { total: 0 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/vnd.api+json' },
+          })
+        : null,
+  });
+
+  // The realm server edits a user's workspace list only when its Synapse
+  // keeps an account for them. The mock keeps none, so it answers as the
+  // server does for a user of another homeserver, and the app writes the list
+  // to its mock Matrix itself. A test that wants the server to make the edit
+  // stands in its own route.
+  registerRealmServerRoute({
+    path: '/_user-realms',
+    handler: async (req) =>
+      req.method === 'PATCH'
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: '404', title: 'Not Found' }],
+            }),
+            {
+              status: 404,
+              headers: { 'content-type': SupportedMimeType.JSONAPI },
+            },
+          )
+        : null,
+  });
+
   registerRealmServerRoute({
     path: '/_delete-realm',
     handler: async (req, _url, state: RealmServerMockState) => {
@@ -622,27 +794,11 @@ function registerAuthRoutes() {
 
       let normalizedRealmURL = ensureTrailingSlash(realmURL);
       let permissions = state.realmPermissions.get(normalizedRealmURL);
-      if (!permissions?.includes('realm-owner')) {
+      if (!permissions?.includes('write')) {
         return new Response(JSON.stringify({ errors: ['Forbidden'] }), {
           status: 403,
           headers: { 'content-type': SupportedMimeType.JSONAPI },
         });
-      }
-
-      let namespace = new URL(normalizedRealmURL).pathname
-        .split('/')
-        .filter(Boolean)
-        .at(-2);
-      if (namespace !== 'testuser') {
-        return new Response(
-          JSON.stringify({
-            errors: ['You can only delete realms that you created'],
-          }),
-          {
-            status: 403,
-            headers: { 'content-type': SupportedMimeType.JSONAPI },
-          },
-        );
       }
 
       state.realmPermissions.delete(normalizedRealmURL);
@@ -679,10 +835,10 @@ function registerArchiveRoutes() {
         };
       }[] = [];
       for (let [realmURL, { archivedAt }] of state.archivedRealms.entries()) {
-        // The endpoint is owner-scoped server-side; mirror that by surfacing
-        // only realms the caller owns.
+        // The endpoint is scoped server-side to the realms the caller
+        // administers; mirror that by surfacing only realms it can write.
         let permissions = state.realmPermissions.get(realmURL);
-        if (!permissions?.includes('realm-owner')) {
+        if (!permissions?.includes('write')) {
           continue;
         }
         let info = await getRealmInfoForURL(realmURL);
@@ -698,7 +854,7 @@ function registerArchiveRoutes() {
         });
       }
       // Order most-recently-archived first, breaking ties by url, matching
-      // fetchArchivedRealmsForOwner's `archived_at DESC, url ASC`.
+      // fetchArchivedRealmsForAdministrator's `archived_at DESC, url ASC`.
       data.sort((a, b) => {
         if (a.attributes.archivedAt !== b.attributes.archivedAt) {
           return a.attributes.archivedAt < b.attributes.archivedAt ? 1 : -1;
@@ -729,7 +885,7 @@ async function handleArchiveToggle(
 
   let normalizedRealmURL = ensureTrailingSlash(realmURL);
   let permissions = state.realmPermissions.get(normalizedRealmURL);
-  if (!permissions?.includes('realm-owner')) {
+  if (!permissions?.includes('write')) {
     return new Response(JSON.stringify({ errors: ['Forbidden'] }), {
       status: 403,
       headers: { 'content-type': SupportedMimeType.JSONAPI },
@@ -762,6 +918,81 @@ async function handleArchiveToggle(
 function callerReads(state: RealmServerMockState, realmURL: string): boolean {
   let permissions = state.realmPermissions.get(ensureTrailingSlash(realmURL));
   return permissions === undefined || permissions.includes('read');
+}
+
+// What the permission-checking realms of one search that did not answer it
+// leave the search to decide. `unread` holds those whose session for the
+// caller does not read them, which the search marks policy-scoped.
+// `anonymousRefusal` is set when one refused a caller who authenticated
+// nobody: the realm server refuses the whole request with a 401 then, rather
+// than answering for the realms that would admit them.
+type UnansweredRealms = { unread: Set<string>; anonymousRefusal?: string };
+
+// A realm that checks permissions, searched through its own `_search` route
+// on the session `user` holds there, minted as the realm server mints it,
+// with the permissions the realm computes for them. A request that
+// authenticated nobody is sent without one. The request goes out over the
+// virtual network the realm is mounted on, so the realm judges it exactly as
+// it judges a search the host sends it directly. A refusal or a failure is
+// thrown, which the fan-out counts as a realm that did not answer, and is
+// recorded in `unanswered` for the search to answer as the server does.
+function permissionCheckingRealm(
+  realmURL: string,
+  wirePayload: unknown,
+  user: string | undefined,
+  loggingCorrelationId: string | null,
+  state: RealmServerMockState,
+  unanswered: UnansweredRealms,
+) {
+  let url = ensureTrailingSlash(realmURL);
+  let { sessionPermissionsFor } = getTestRealmRegistry().get(url)!;
+  return {
+    url,
+    async searchEntries(_searchEntryQuery: SearchEntryQuery) {
+      let { realms: _realms, ...wireQuery } = wirePayload as Record<
+        string,
+        unknown
+      >;
+      let headers: Record<string, string> = {
+        Accept: SupportedMimeType.CardJson,
+        'Content-Type': 'application/json',
+      };
+      if (user) {
+        headers.Authorization = `Bearer ${createJWT(
+          {
+            user,
+            sessionRoom: getRoomIdForRealmAndUser(url, user),
+            permissions: await sessionPermissionsFor!(user),
+            realm: url,
+            realmServerURL: ensureTrailingSlash(ENV.realmServerURL),
+          },
+          '1d',
+          testRealmSecretSeed,
+        )}`;
+      }
+      if (loggingCorrelationId) {
+        headers[X_BOXEL_LOGGING_CORRELATION_ID_HEADER] = loggingCorrelationId;
+      }
+      let response = await (
+        state.mountedVirtualNetwork as VirtualNetwork
+      ).fetch(new URL('_search', url).href, {
+        method: 'QUERY',
+        headers,
+        body: JSON.stringify(wireQuery),
+      });
+      if (!response.ok) {
+        let refusal = `${url} answered its search with ${response.status}: ${await response.text()}`;
+        if (!user && response.status === 401) {
+          unanswered.anonymousRefusal = refusal;
+        }
+        if (!user || !(await sessionPermissionsFor!(user)).includes('read')) {
+          unanswered.unread.add(url);
+        }
+        throw new Error(refusal);
+      }
+      return (await response.json()) as EntryCollectionDocument;
+    },
+  };
 }
 
 // The user a request's realm-server token names. The mock issues its tokens

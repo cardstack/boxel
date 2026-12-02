@@ -378,6 +378,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           // A binary document for the embed-negotiation tests — the realm
           // serves it verbatim with its extension's content type.
           'report.pdf': '%PDF-1.4 fake-pdf-bytes',
+          'spring-guide.md':
+            '# Spring Guide\n\nSprings settle toward their target.\n',
+          // A JSON file that is not a card document.
+          'plain-data.json': JSON.stringify({ note: 'not a card' }),
           'person.gts': `import {
                             contains,
                             field,
@@ -753,6 +757,125 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         );
       });
 
+      test('serves head, isolated HTML and scoped CSS for a Markdown file URL', async function (assert) {
+        let response = await request
+          .get('/test/spring-guide.md')
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(response.status, 200, 'serves HTML response');
+        assert.ok(
+          /<title[^>]*>Spring Guide<\/title>/.test(response.text),
+          'head HTML titles the page from the Markdown file',
+        );
+        assert.notOk(
+          response.text.includes('<title>Boxel</title>'),
+          'the generic title is not used',
+        );
+        assert.ok(
+          response.text.includes('Springs settle toward their target.'),
+          'isolated HTML renders the Markdown content',
+        );
+        assert.ok(
+          response.text.includes('data-boxel-scoped-css'),
+          'scoped CSS for the Markdown render is injected',
+        );
+      });
+
+      test('a card URL serves its instance markup, not its .json source file', async function (assert) {
+        let fileRows = await dbAdapter.execute(
+          `SELECT url FROM boxel_index WHERE type = 'file' AND url = '${testRealmURL.href}isolated-test.json'`,
+        );
+        assert.strictEqual(
+          fileRows.length,
+          1,
+          'the card source also has a file row the page could match',
+        );
+
+        let response = await request
+          .get('/test/isolated-test')
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(response.status, 200, 'serves HTML response');
+        assert.ok(
+          response.text.includes('data-test-isolated-html'),
+          "the card's isolated HTML is injected",
+        );
+
+        let headRows = (await dbAdapter.execute(
+          `SELECT type, head_html FROM prerendered_html WHERE url = '${testRealmURL.href}isolated-test.json'`,
+        )) as { type: string; head_html: string | null }[];
+        let titleOf = (html: string | null | undefined) =>
+          html?.match(/<title[^>]*>([^<]*)<\/title>/)?.[1];
+        let instanceTitle = titleOf(
+          headRows.find((row) => row.type === 'instance')?.head_html,
+        );
+        let fileTitle = titleOf(
+          headRows.find((row) => row.type === 'file')?.head_html,
+        );
+        assert.ok(instanceTitle, 'the instance row has a head title');
+        assert.ok(fileTitle, 'the file row has a head title');
+        assert.notStrictEqual(
+          instanceTitle,
+          fileTitle,
+          'the two rows title the page differently',
+        );
+        assert.strictEqual(
+          titleOf(response.text),
+          instanceTitle,
+          "the card's head HTML titles the page",
+        );
+      });
+
+      test("a card whose render left no markup does not serve its .json source file's markup", async function (assert) {
+        await dbAdapter.execute(
+          `UPDATE prerendered_html SET head_html = NULL, isolated_html = NULL, deps = NULL, last_known_good_deps = NULL
+           WHERE url = '${testRealmURL.href}isolated-test.json' AND type = 'instance'`,
+        );
+
+        let response = await request
+          .get('/test/isolated-test')
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(response.status, 200, 'serves HTML response');
+        assert.ok(
+          response.text.includes('<title>Boxel</title>'),
+          'the generic title is used',
+        );
+        assert.notOk(
+          response.text.includes('isolated-test.json'),
+          "the source file's markup is not injected",
+        );
+        assert.notOk(
+          response.text.includes('data-boxel-scoped-css'),
+          "the source file's scoped CSS is not injected",
+        );
+      });
+
+      test("an extensionless URL does not serve a plain .json file's markup", async function (assert) {
+        let fileRows = await dbAdapter.execute(
+          `SELECT url FROM boxel_index WHERE type = 'file' AND url = '${testRealmURL.href}plain-data.json'`,
+        );
+        assert.strictEqual(
+          fileRows.length,
+          1,
+          'the JSON file has a file row the page could match',
+        );
+
+        let response = await request
+          .get('/test/plain-data')
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(response.status, 200, 'serves HTML response');
+        assert.ok(
+          response.text.includes('<title>Boxel</title>'),
+          'the generic title is used',
+        );
+        assert.notOk(
+          response.text.includes('plain-data.json'),
+          "the JSON file's markup is not injected",
+        );
+      });
+
       test('does not inject head or isolated HTML when realm is not public', async function (assert) {
         await dbAdapter.execute(
           `DELETE FROM realm_user_permissions WHERE realm_url = '${testRealmURL.href}' AND username = '*'`,
@@ -947,6 +1070,40 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.notOk(
           scopedCSSResponse.text.includes('data-test-scoped-css'),
           'deleted isolated HTML is not injected for scoped CSS card',
+        );
+      });
+
+      test('the only description meta tag is the one the card head supplies', async function (assert) {
+        let descriptionTags = (html: string) =>
+          html.match(/<meta[^>]*\bname="description"[^>]*>/g) ?? [];
+
+        let withDescription = await request
+          .get('/test/unsafe-head-test')
+          .set('Accept', 'text/html');
+        assert.strictEqual(withDescription.status, 200, 'serves HTML response');
+        let tags = descriptionTags(withDescription.text);
+        assert.strictEqual(
+          tags.length,
+          1,
+          'a card whose head has a description gets exactly one description tag',
+        );
+        assert.ok(
+          tags[0]?.includes('content="safe description"'),
+          "that tag carries the card's description",
+        );
+
+        let withoutDescription = await request
+          .get('/test/isolated-test')
+          .set('Accept', 'text/html');
+        assert.strictEqual(
+          withoutDescription.status,
+          200,
+          'serves HTML response',
+        );
+        assert.deepEqual(
+          descriptionTags(withoutDescription.text),
+          [],
+          'a card whose head has no description gets no description tag',
         );
       });
 
@@ -2213,6 +2370,35 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.true(
           response.text.includes('redirectTo'),
           'the injected hostRoutingMap carries the redirect rules',
+        );
+      });
+
+      test('a realm with only fixed routes gets its route tree in the host config', async function (assert) {
+        let response = await request
+          .get(`${publishedRealmPath}pricing`)
+          .set('Host', publishedRealmHost)
+          .set('Accept', 'text/html');
+
+        assert.strictEqual(response.status, 200);
+        let match = response.text.match(
+          /<meta name="@cardstack\/host\/config\/environment" content="([^"]+)"/,
+        );
+        assert.ok(match, 'the config meta tag is there');
+        let config = JSON.parse(decodeURIComponent(match![1]));
+        assert.deepEqual(
+          config.hostDynamicRoutes?.routes.map(
+            (route: { kind: string; fullPath: string }) => [
+              route.kind,
+              route.fullPath,
+            ],
+          ),
+          [
+            ['fixed-card', '/'],
+            ['fixed-card', '/pricing'],
+            ['redirect', '/tos'],
+            ['redirect', '/external'],
+          ],
+          "the page's links get their routed addresses from the tree",
         );
       });
 

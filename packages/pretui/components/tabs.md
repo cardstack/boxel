@@ -1,16 +1,20 @@
 ## What it is
 
-A horizontal strip of labels that switches which panel of content is showing. Use it when the sections are peers, all belong to the same object, and only one is relevant at a time. If the choice is a _value_ rather than a view — a filter, a unit, a mode you are setting — use **SegmentedControl**; if the sections should all be readable at once, use **Accordion**; if there are more than about six, use a **Select** or a side nav, because a tab strip that scrolls has lost its one advantage.
+A horizontal strip of labels that switches which panel of content is showing. Use it when the sections are peers, all belong to the same object, and only one is relevant at a time. If the choice is a _value_ rather than a view — a filter, a unit, a mode you are setting — use **SegmentedControl**; if the sections should all be readable at once, use **Accordion**; if there are more than about six, use a **Select** or a side nav, because a tab strip that scrolls has lost its one advantage; `@overflow='scroll'` is for a strip that can't be shortened.
 
 ## The contract
 
 ```
 @options: { value, label }[]   (required)
 @value?, @defaultValue?, @onValueChange?(value: string)
+@label?: string                (the tab list's accessible name)
+@overflow?: 'scroll'           (scroll sideways instead of overflowing)
 <:default as |value|>          (optional — the panel)
 ```
 
 Hybrid controlled/uncontrolled, the kit-wide idiom: `@value ?? @internal`, defaulting to `@defaultValue ?? options[0].value`. The block is optional — you can use Tabs purely as a control and render panels elsewhere.
+
+**Overflow.** With `@overflow='scroll'` a list that doesn't fit scrolls sideways. Touch screens get no scrollbar; where a mouse is present a thin one stays, because a plain vertical wheel can't scroll the strip sideways. Each edge that hides tabs fades out (`data-fade-left` / `data-fade-right`, set from the scroll position, so a list at rest shows its first tab crisp), and the selected tab is scrolled into view whenever the value changes or the list or a tab resizes. Unset, the tabs shrink to fit and long labels wrap.
 
 **Only one panel exists.** The block is yielded the active value and renders once; there is no per-tab panel, no `forceMount`, no keep-alive. This is why panel state resets on switch, and it is the right default for a card kit — but it means an expensive panel re-renders on every switch.
 
@@ -26,23 +30,27 @@ Genuinely better: the underline is a _shared measured primitive_, not a per-tab 
 
 ## Accessibility
 
-Governing pattern: APG **Tabs**. This is where the component is weakest, and the gaps are structural rather than cosmetic:
+Governing pattern: APG **Tabs**, with automatic activation.
 
-- Present: `role="tablist"` on the strip, `role="tab"` and `aria-selected` (explicitly `'true'`/`'false'`, which is correct — APG requires `false` on the unselected ones) on each trigger, `role="tabpanel"` on the panel.
-- **Missing `aria-controls` on the tabs and `id`/`aria-labelledby` on the panel.** Nothing connects a tab to its panel, so a screen-reader user is told "tab, 2 of 4, selected" and then has to find the panel by reading order.
-- **Missing roving tabindex.** Every tab is a native `<button>` and therefore its own tab stop. APG is explicit that a tab list is _one_ tab stop, with Tab moving from the active tab into the panel.
-- **Missing arrow-key navigation.** Left/Right (with wrapping) is mandatory in the pattern; there is no `keydown` handler at all. Home/End likewise absent.
-- **Missing `tabindex="0"` on the panel** when its content holds nothing focusable — APG's rule, and the one React Aria implements exactly via `useHasTabbableChild`. A panel of plain text here cannot receive focus and cannot be scrolled by keyboard.
-- **No `aria-orientation`**, and no vertical mode, so the horizontal default is at least honest.
-- **Activation is implicitly automatic** (click selects). That matches APG's recommendation for preloaded panels, which is the case here — but with no arrow keys there is no focus-versus-activation distinction to get wrong yet.
+- `role="tablist"` on the strip, `role="tab"` on each trigger with `aria-selected` set explicitly to `'true'` or `'false'`, and `role="tabpanel"` on the panel.
+- **One tab stop.** The active tab is in the tab sequence and the rest are `tabindex="-1"` (the kit's `rovingTabindex`), so Tab moves from the active tab into the panel. When `@value` matches no option, the first tab holds the stop.
+- **Arrow keys, Home and End.** Left and Right move to the previous and next tab, wrapping at the ends, and swap under `dir="rtl"`; Home and End jump to the first and last. Moving selects as well as focuses, which APG recommends when panels render without a fetch, as the single yielded panel does here. A key held with Alt, Ctrl, Meta or Shift is left alone, so Alt+Left still goes Back. When a controlled `@value` refuses the change, focus stays on the selected tab. Enter and Space select through the native `<button>`, as does a plain DOM `click()`.
+- **Tab-to-panel wiring.** When there is a panel, every tab has `aria-controls` pointing at it, and the panel is `aria-labelledby` the active tab. With no block there is no panel, so the tabs carry no `aria-controls`.
+- **The panel is always focusable** (`tabindex="0"`, as Radix sets it), so a panel of plain text can be reached and scrolled from the keyboard. A panel that starts with its own control costs one extra Tab stop; APG drops the panel's stop in that case, and React Aria tracks it with `useHasTabbableChild`.
+- **Visible focus.** A focused tab shows a 2px `--ring` outline inset by 2px, so it neither shifts the layout nor gets clipped by a scrolling list (WCAG 2.4.7). Its color is `--ring`, or the host's `--boxel-header-text-color` where that is set, so its contrast against the surface is the theme's choice (WCAG 1.4.11). The focused tab sits under the sliding underline, so the selection stays visible through the ring. Inside the host app, the unlayered button focus rule reads the offset from `--host-outline-offset`, which the tab sets to the same −2px.
+- **Hover only where it exists.** The hover ink sits inside `@media (hover: hover)`, so a tap on a touch screen doesn't leave a tab looking hovered.
+- **`@label`** becomes the tablist's `aria-label`; give one when the page has more than one tab list.
+- **No `aria-orientation`** and no vertical mode; the strip is horizontal only.
 
-Practically: it is clickable and Tab-reachable, and it is not a conformant tab list. Closing this is the highest-value accessibility work in the controls territory, and it would also fix **SegmentedControl** and **FilterChips**, which share the shape.
+SegmentedControl and FilterChips share the strip's shape but are not tablists: they pick a value rather than swap a panel, so each is a `role="radiogroup"` of native radios (FilterChips with `@multiple` is a `role="group"` of checkboxes), and the browser supplies the keyboard model.
 
 ## Theming
 
-`--muted-foreground` (rest ink), `--foreground` (hover and active ink), `--border` (the 1px rail), `--text-ui-md`, `--pretui-ease-snap`, `--space-4` (panel top padding), plus whatever **SlidingHighlight** consumes for the 2px accent bar. Tab height (34px) and the 22px gap are fixed.
+`--muted-foreground` (rest ink), `--foreground` (hover and active ink), `--border` (the 1px rail, an inset shadow on the list), `--ring` (the focus outline), `--pretui-tabs-fade` (knob: the edge-fade width in scroll mode, default `1.5rem`), `--text-ui-md`, `--pretui-ease-snap`, `--space-4` (panel top padding), `--boxel-sp-xs` (tab inline padding and gap), plus whatever **SlidingHighlight** consumes for the 2px accent bar. Tab height (34px) is fixed.
 
-A season must keep `--muted-foreground` and `--foreground` separable, since inactive-versus-active is carried entirely by ink weight plus the underline — there is no background change to fall back on.
+Each tab has `--boxel-sp-xs` of inline padding and the tabs sit `--boxel-sp-xs` apart, so the first label is inset from the strip's edge by that padding and the underline overhangs each label by the same amount.
+
+A theme must keep `--muted-foreground` and `--foreground` separable, since inactive-versus-active is carried entirely by ink weight plus the underline — there is no background change to fall back on.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

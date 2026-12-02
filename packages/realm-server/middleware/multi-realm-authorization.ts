@@ -6,19 +6,23 @@ import type {
   VirtualNetwork,
 } from '@cardstack/runtime-common';
 import {
+  acceptedDiagnosticClaim,
   archivedRealmURLs,
+  DIAGNOSTIC_SESSION_LOG_CHANNEL,
   ensureTrailingSlash,
-  fetchRealmPermissions,
   fetchUserPermissions,
   isSessionRevoked,
   logger,
   MAX_REALMS_PER_SEARCH_REQUEST,
   param,
   parseRealmsFromPayload,
+  registeredRealmURL,
   parseSearchRequestPayload,
+  presentsAsDiagnosticSession,
   query,
   SearchRequestError,
   separatedByCommas,
+  userExists,
   type Expression,
 } from '@cardstack/runtime-common';
 import {
@@ -32,11 +36,26 @@ import {
   type SearchPrincipal,
 } from '@cardstack/runtime-common/card-operations';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
-import RealmPermissionChecker from '@cardstack/runtime-common/realm-permission-checker';
+import { isUserOfMatrixServer } from '@cardstack/runtime-common/matrix-server-name';
 import type { RealmRegistryReconciler } from '../lib/realm-registry-reconciler.ts';
 import { mayNameRealmPolicy } from '../lib/realm-policy-pointer.ts';
 import { resolveRealmsForFederatedRequest } from '../lib/realm-routing.ts';
 import {
+  admitOAuthCaller,
+  presentedCredential,
+  refuseOAuthToken,
+  refusePresentation,
+  type BoxelApi,
+} from '../lib/oauth-provider/boxel-api.ts';
+import {
+  resolveOAuthAccessToken,
+  resolveOAuthGrant,
+  type OAuthCaller,
+} from '../lib/oauth-provider/lookup.ts';
+import { verifyOAuthTabToken } from '../lib/oauth-tab-token.ts';
+import { oauthTabTokenOf } from '@cardstack/runtime-common/oauth-tab-token';
+import {
+  retrieveDiagnosticSessionClaim,
   retrieveTokenClaim,
   type RealmServerTokenClaim,
 } from '../utils/jwt.ts';
@@ -70,19 +89,24 @@ export type MultiRealmAuthorizationState = {
   grantCandidates: string[];
   // Who the request's token was verified for: the user it names, or a
   // realm-authority principal — a session a realm renders its own cards
-  // under. For a request that carried no token, an anonymous principal where
-  // a realm it names admitted it through its policy (see `anonymousCallers`),
-  // and absent where every realm it names is publicly readable.
+  // under. Absent for a request that carried no token, which each realm it
+  // reaches only through its policy judges by its own admission of the caller
+  // (see `anonymousCallers`).
   principal?: SearchPrincipal;
   // For a request that carried no token, the caller each realm it may search
   // only through its policy admitted (see `Realm.admitAnonymousSearch`). Each
   // counts the search against that caller's budget. These are the request's
   // only grant candidates.
   anonymousCallers?: Map<string, AnonymousCaller>;
+  // Set when the request was judged as an OAuth caller, by an access token or
+  // a tab token. Such a request is never a render's, whatever headers it
+  // carries.
+  oauthCaller?: true;
 };
 
 const MULTI_REALM_AUTH_STATE = 'multiRealmAuthorization';
 const log = logger('realm-server:multi-realm-authorization');
+const diagnosticLog = logger(DIAGNOSTIC_SESSION_LOG_CHANNEL);
 const SEARCH_REQUEST_PAYLOAD_STATE = 'searchRequestPayload';
 
 export function multiRealmAuthorization(
@@ -94,7 +118,12 @@ export function multiRealmAuthorization(
     reconciler,
     realmsRootPath,
     virtualNetwork,
+    boxelApi,
   }: {
+    // The Boxel API, whose OAuth tokens this admits on a route a scope maps
+    // (ADR 021 §1.5). Without it (the OAuth provider is off), an OAuth token
+    // is refused as an invalid JWT.
+    boxelApi?: BoxelApi;
     dbAdapter: DBAdapter;
     matrixClient: MatrixClient;
     realmSecretSeed: string;
@@ -119,7 +148,12 @@ export function multiRealmAuthorization(
     let realmList: string[];
     try {
       let payload = await parseSearchRequestPayload(request);
-      realmList = parseRealmsFromPayload(payload);
+      // A realm may be named by its registered prefix or by the URL it is
+      // served from; every check below, and every handler after it, asks in
+      // the URL the realm is registered under.
+      realmList = parseRealmsFromPayload(payload, (realm) =>
+        registeredRealmURL(virtualNetwork, realm),
+      );
       (ctxt.state as Record<string, unknown>)[SEARCH_REQUEST_PAYLOAD_STATE] =
         payload;
     } catch (e: any) {
@@ -174,9 +208,71 @@ export function multiRealmAuthorization(
     if (unknownRealms.length > 0) {
       await sendResponseForNotFound(
         ctxt,
-        `Realms not found: ${unknownRealms.join(', ')}`,
+        `Realms not found: ${unknownRealms.join(', ')}. Each entry in realms must be the URL of a realm on this server, or an identifier registered for one such as @cardstack/catalog/`,
       );
       return;
+    }
+
+    // An OAuth access token for the Boxel API is looked up here, once, and
+    // judged before anything else about the request: the caller it yields is
+    // a user like any session's, read with that user's permissions, and is
+    // never a delegated session, a diagnostic session or a realm-authority
+    // principal. The body was read above, so only the query string is looked
+    // through for a token sent outside the header.
+    let oauthCaller: OAuthCaller | undefined;
+    if (boxelApi) {
+      let presented = await presentedCredential(ctxt, { readFormBody: false });
+      if (
+        presented.kind === 'elsewhere' ||
+        presented.kind === 'body-too-large'
+      ) {
+        refusePresentation(ctxt, presented.kind);
+        return;
+      }
+      if (presented.kind === 'oauth') {
+        let result = await resolveOAuthAccessToken(
+          boxelApi.dbAdapter,
+          presented.token,
+          boxelApi.resource.id,
+        );
+        if (!result.ok) {
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+          return;
+        }
+        oauthCaller = result.caller;
+      }
+      // A tab token arrives as a session does, and is judged as the OAuth
+      // caller whose grant it names, after the same grant checks. Without the
+      // Boxel API it fails as a session on its signature.
+      let tabToken =
+        presented.kind === 'session'
+          ? oauthTabTokenOf(ctxt.get('Authorization'))
+          : undefined;
+      if (tabToken) {
+        let verified = verifyOAuthTabToken(tabToken, realmSecretSeed);
+        if (!verified.ok) {
+          log.info(`tab token refused: ${verified.reason}, Boxel API`);
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        let { grantId, user, scopes } = verified.context;
+        let result = await resolveOAuthGrant(
+          boxelApi.dbAdapter,
+          { grantId, user, scopes },
+          boxelApi.resource.id,
+        );
+        if (!result.ok) {
+          refuseOAuthToken(ctxt, boxelApi);
+          return;
+        }
+        if (!admitOAuthCaller(ctxt, boxelApi, result.caller)) {
+          return;
+        }
+        oauthCaller = result.caller;
+      }
     }
 
     let publishedRealmURLs = await getPublishedRealmURLs(dbAdapter, realmList);
@@ -185,7 +281,7 @@ export function multiRealmAuthorization(
     let principal: SearchPrincipal | undefined;
     let anonymousCallers: Map<string, AnonymousCaller> | undefined;
     let authorization = ctxt.req.headers['authorization'];
-    if (!authorization) {
+    if (!authorization && !oauthCaller) {
       let publicPermissions = await fetchUserPermissions(dbAdapter, {
         userId: '*',
         onlyOwnRealms: false,
@@ -228,16 +324,30 @@ export function multiRealmAuthorization(
           );
           return;
         }
-        principal = { kind: 'anonymous' };
       }
     } else {
-      let token: RealmServerTokenClaim & { iat: number; exp: number };
+      let token: Pick<
+        RealmServerTokenClaim,
+        'user' | 'delegated' | 'realm' | 'diagnostic' | 'realmAuthority'
+      >;
       try {
-        token = retrieveTokenClaim(authorization, realmSecretSeed);
-        if (await isSessionRevoked(dbAdapter, token.user, token.iat)) {
-          throw new AuthenticationError(
-            AuthenticationErrorMessages.SessionRevoked,
-          );
+        // An OAuth caller's user is the one its grant is for. Its grant's
+        // revocation was checked by the lookup, against the user's OAuth
+        // cutoff, never `isSessionRevoked` (ADR 021 §1.9).
+        if (oauthCaller) {
+          token = { user: oauthCaller.user };
+        } else {
+          let session = presentsAsDiagnosticSession(
+            authorization!.replace('Bearer ', ''),
+          )
+            ? retrieveDiagnosticSessionClaim(authorization!, realmSecretSeed)
+            : retrieveTokenClaim(authorization!, realmSecretSeed);
+          if (await isSessionRevoked(dbAdapter, session.user, session.iat)) {
+            throw new AuthenticationError(
+              AuthenticationErrorMessages.SessionRevoked,
+            );
+          }
+          token = session;
         }
       } catch (e) {
         if (e instanceof AuthenticationError) {
@@ -265,6 +375,26 @@ export function multiRealmAuthorization(
         }
       }
 
+      // A diagnostic session scoped to its card's realm authenticates here only
+      // for a request that names that realm alone. One scoped to the owner's
+      // read set authenticates as the owner, and the realms the owner can't
+      // read are judged below as they are for any of the owner's sessions.
+      // Each use is logged on the diagnostic channel with the mint it came
+      // from.
+      if (token.diagnostic) {
+        let claim = acceptedDiagnosticClaim(token, realmList);
+        if (!claim) {
+          await sendResponseForUnauthorizedRequest(
+            ctxt,
+            AuthenticationErrorMessages.TokenInvalid,
+          );
+          return;
+        }
+        diagnosticLog.info(
+          `diagnostic session ${claim.id} read ${ctxt.method} ${ctxt.path} for realms ${realmList.join(', ')} as ${token.user}; minted for card ${claim.card}, operator note: ${JSON.stringify(claim.note)}`,
+        );
+      }
+
       // Only the session's own claim makes a request a realm-authority
       // principal. A render tab marks every request it sends, but what it
       // renders is not always the realm's: a capture a user asks for, or a
@@ -274,40 +404,43 @@ export function multiRealmAuthorization(
       let permissionsForAllRealms = await fetchUserPermissions(dbAdapter, {
         userId: token.user,
         onlyOwnRealms: false,
+        includePublicRealms: true,
       });
       readableRealms = buildReadableRealms(
         permissionsForAllRealms,
         publishedRealmURLs,
       );
 
+      // The readability above is built from the caller's own rows and, for a
+      // realm they have no row of their own on, its `*` grant. A realm judges a
+      // caller by the union of their row, its `*` grant, and its `users` grant
+      // for any caller of the paired homeserver with a Boxel account, so each
+      // realm still unreadable is judged here by the grants it shares with
+      // callers, as the realm judges it.
       let unauthorizedRealms = realmList.filter(
+        (realmURL) => !readableRealms.has(realmURL),
+      );
+      for (let realmURL of await realmsReadableThroughSharedGrants(
+        dbAdapter,
+        matrixClient,
+        unauthorizedRealms,
+        principal,
+      )) {
+        readableRealms.add(realmURL);
+      }
+      unauthorizedRealms = unauthorizedRealms.filter(
         (realmURL) => !readableRealms.has(realmURL),
       );
       // A delegated session is never a policy's to admit. Its user reads the
       // realm it is bound to outright, or the session is refused, as the realm
       // refuses a delegated session whose user no longer reads it, so no realm
-      // is ever carried as a grant candidate for it. Whether the user reads it
-      // is the realm's own judgment, the one `/_delegate-session` made when it
-      // minted the session: it counts the realm's `users` grant, which the
-      // readability above leaves out.
+      // is ever carried as a grant candidate for it.
       if (token.delegated && unauthorizedRealms.length > 0) {
-        let [boundRealm] = unauthorizedRealms;
-        if (
-          !(await realmReadsFor(
-            dbAdapter,
-            matrixClient,
-            boundRealm,
-            token.user,
-          ))
-        ) {
-          await sendResponseForUnauthorizedRequest(
-            ctxt,
-            AuthenticationErrorMessages.PermissionMismatch,
-          );
-          return;
-        }
-        readableRealms.add(boundRealm);
-        unauthorizedRealms = [];
+        await sendResponseForUnauthorizedRequest(
+          ctxt,
+          AuthenticationErrorMessages.PermissionMismatch,
+        );
+        return;
       }
       if (unreadableRealms === 'refuse' && unauthorizedRealms.length > 0) {
         await sendResponseForForbiddenRequest(
@@ -355,6 +488,7 @@ export function multiRealmAuthorization(
       grantCandidates,
       ...(principal === undefined ? {} : { principal }),
       ...(anonymousCallers ? { anonymousCallers } : {}),
+      ...(oauthCaller ? { oauthCaller: true as const } : {}),
     } satisfies MultiRealmAuthorizationState;
 
     await next();
@@ -432,23 +566,59 @@ async function admitAnonymousSearch(
   return admitted;
 }
 
-// Whether a realm lets a user read it, judged as the realm judges a session
-// that carries only `read`. An archived realm is sealed, and lets no one read
-// it.
-async function realmReadsFor(
+// The realms among `urls` that let `principal` read them through a grant they
+// share with callers rather than through a row of the caller's own: their `*`
+// grant, which lets anyone read, or their `users` grant, which lets any caller
+// of the paired homeserver with a Boxel account read, judged as
+// `effectiveRealmPermissions` judges it (ADR 004 §1.4).
+//
+// The `users` grant is a user's alone. A realm-authority principal is a render,
+// and what it renders is served to every viewer, signed in or not, so it reads
+// only what the realm's ACL grants it by name or grants everyone.
+//
+// The user's account is looked up in the realm server's `users` table (see
+// `accountCheck`), and only when one of the realms carries a `users` grant,
+// once however many do, so a search naming none costs no query. A session
+// alone is not taken as proof of an account: a token signed with the realm
+// secret seed can name any user, and the realm judges the same token by the
+// same table. An archived realm is sealed, and lets no one read it.
+async function realmsReadableThroughSharedGrants(
   dbAdapter: DBAdapter,
   matrixClient: MatrixClient,
-  realmURL: string,
-  user: string,
-): Promise<boolean> {
-  if ((await archivedRealmURLs(dbAdapter, [realmURL])).has(realmURL)) {
-    return false;
+  urls: string[],
+  principal: SearchPrincipal | undefined,
+): Promise<string[]> {
+  if (urls.length === 0) {
+    return [];
   }
-  let checker = new RealmPermissionChecker(
-    await fetchRealmPermissions(dbAdapter, new URL(realmURL)),
-    matrixClient,
+  let rows = (await query(dbAdapter, [
+    `SELECT realm_url, username FROM realm_user_permissions
+     WHERE username IN ('*', 'users') AND read = true
+     AND realm_url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)
+     AND realm_url IN (`,
+    ...separatedByCommas(urls.map((url) => [param(url)])),
+    ')',
+  ] as Expression)) as { realm_url: string; username: string }[];
+  let readable = new Set(
+    rows
+      .filter(({ username }) => username === '*')
+      .map(({ realm_url }) => ensureTrailingSlash(realm_url)),
   );
-  return await checker.can(user, 'read');
+  let readableToUsers = rows
+    .filter(({ username }) => username === 'users')
+    .map(({ realm_url }) => ensureTrailingSlash(realm_url))
+    .filter((realmURL) => !readable.has(realmURL));
+  if (
+    readableToUsers.length > 0 &&
+    principal?.kind === 'user' &&
+    isUserOfMatrixServer(principal.user, matrixClient.serverName) &&
+    (await userExists(dbAdapter, principal.user))
+  ) {
+    for (let realmURL of readableToUsers) {
+      readable.add(realmURL);
+    }
+  }
+  return [...readable];
 }
 
 export function getMultiRealmAuthorization(

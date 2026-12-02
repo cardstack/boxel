@@ -4,6 +4,7 @@ import {
   contains,
   containsMany,
   field,
+  FieldDef,
   linksTo,
   linksToMany,
 } from '@cardstack/base/card-api';
@@ -16,7 +17,7 @@ import MarkdownField from '@cardstack/base/markdown';
 import NumberField from '@cardstack/base/number';
 import StringField from '@cardstack/base/string';
 import TextAreaField from '@cardstack/base/text-area';
-import { gt } from '@cardstack/boxel-ui/helpers';
+import { eq, gt } from '@cardstack/boxel-ui/helpers';
 import ClipboardCheck from '@cardstack/boxel-icons/clipboard-check';
 import ChartBar from '@cardstack/boxel-icons/chart-bar';
 import FlaskConical from '@cardstack/boxel-icons/flask-conical';
@@ -61,8 +62,20 @@ function seconds(value: number | undefined | null) {
   return value == null ? '–' : `${Math.round(value)} s`;
 }
 
-const TIERS = ['pending', 'failed', 'rough', 'good', 'great'] as const;
+const TIERS = [
+  'pending',
+  'unscored',
+  'failed',
+  'rough',
+  'good',
+  'great',
+] as const;
 export type EffectivenessTier = (typeof TIERS)[number];
+
+// Verdicts where the host, ai-bot or runner broke first: the run says nothing
+// about the model. Such a result is left unscored rather than counted as a
+// zero, and the report's mean leaves it out.
+const UNSCORED_VERDICTS = ['host-failure', 'bot-failure', 'runner-failure'];
 
 // The one place the score-to-tier thresholds live: the result card computes
 // its own tier with it, and the report tints its headline number with it.
@@ -80,6 +93,81 @@ function tierForScore(score: number | undefined | null): EffectivenessTier {
     return 'good';
   }
   return 'great';
+}
+
+// Whose key fills an approved slot: the eval user's own key (`{{userKey}}`),
+// or a key another user shares into the test workspace (`{{apiKey}}`).
+const KEY_FROM = ['own-key', 'share'] as const;
+
+// An approval a key's owner gave before the conversation starts: one
+// operation of a seeded card's type, approved to send the key from the
+// realm's automations only, with use from an opened card, the AI
+// assistant and the CLI left off. An operation the assistant invokes is then
+// refused "Interactive use not approved".
+export class AutomationApprovalField extends FieldDef {
+  static displayName = 'Automation approval';
+
+  // One of the evaluation's `initialCards`; its card type is what is
+  // approved.
+  @field card = linksTo(CardDef);
+  @field operation = contains(StringField);
+  // `own-key`: the eval user approves with a key of their own. `share`: a
+  // second eval user shares a key of theirs into the test workspace and
+  // approves with that share, so the eval user has nothing to approve.
+  @field keyFrom = contains(enumField(StringField, { options: [...KEY_FROM] }));
+
+  static embedded = class Embedded extends Component<typeof this> {
+    <template>
+      <span class='approval'>
+        <code>{{@model.operation}}</code>
+        on
+        <@fields.card @format='atom' />, with
+        {{if
+          (eq @model.keyFrom 'share')
+          "another user's share"
+          "the user's own key"
+        }}
+      </span>
+    </template>
+  };
+}
+
+// The skill files that cover one prompt, any one of which counts as read
+// (packages/ai-assistant-evals/routing.ts). Paths are relative to the skills
+// realm; one ending in `/` stands for every file under it. None means the
+// answer needs no read.
+export class PromptReads extends FieldDef {
+  static displayName = 'Prompt Reads';
+
+  @field files = containsMany(StringField);
+
+  static embedded = class Embedded extends Component<typeof this> {
+    <template>
+      {{#if (gt @model.files.length 0)}}
+        {{#each @model.files as |file index|}}
+          {{#if (gt index 0)}} or {{/if}}<code>{{file}}</code>
+        {{/each}}
+      {{else}}
+        <span class='none'>No read needed</span>
+      {{/if}}
+      <style scoped>
+        .none {
+          color: var(--muted-foreground);
+        }
+      </style>
+    </template>
+  };
+}
+
+// How one prompt's expected reads went in a run.
+export class PromptRouting extends FieldDef {
+  static displayName = 'Prompt Routing';
+
+  @field prompt = contains(TextAreaField);
+  @field expected = containsMany(StringField);
+  @field opened = containsMany(StringField);
+  // opened, already-read, missed, not-needed, read-anyway or unchecked.
+  @field outcome = contains(StringField);
 }
 
 export class EvaluationCard extends CardDef {
@@ -101,6 +189,52 @@ export class EvaluationCard extends CardDef {
   // cards in the stack so they are part of the message context.
   @field initialCards = linksToMany(CardDef);
   @field initialFiles = linksToMany(FileDef);
+  // The seed script, by name, whose cards are copied in too: cards built in
+  // code by the runner (packages/ai-assistant-evals/eval-seeds/) instead of
+  // committed here, for a set too large to keep as fixtures. The script also
+  // names which of its cards are initial, prompt and expected changed cards.
+  @field seedScript = contains(StringField);
+  // Seeded cards the prompt asks the assistant to change, each one also in
+  // `initialCards` or a card `.json` in `initialFiles`. When set, the runner's
+  // "a card rendered" check needs every one of these to differ from its seed
+  // and one of them to be shown in the stack or the preview panel, so a run
+  // can't clear the check with a card that was already on screen or that only
+  // renders inside another one.
+  @field expectedChangedCards = linksToMany(CardDef);
+  // The card each prompt is about, by position: the runner brings the first
+  // one to the top of the stack before the first prompt, the second before
+  // the first follow-up, and so on, the way a person opens the card they are
+  // talking about. Only the top card of a stack goes into the message
+  // context, so an evaluation that opens several cards needs this. Each one
+  // is also in `initialCards`; a prompt with no entry leaves the stack as is.
+  @field promptCards = linksToMany(CardDef);
+  // Skill features the evaluation needs switched on (`boxel-debug:feature:
+  // enable:<name>` in the room before the first prompt). A skill section
+  // between `<!-- feature:<name> -->` markers is left out of the prompt
+  // otherwise, so an evaluation of that section must name it here.
+  @field skillFeatures = containsMany(StringField);
+  // The GOOD grade's time budget per prompt, in seconds, for an evaluation
+  // whose task is bigger than the hello-world the default of 200 was set on.
+  // Empty means the default.
+  @field secondsPerPrompt = contains(NumberField);
+  // Approvals made before the first prompt, each for automations
+  // only, for an evaluation of what the assistant does when an operation is
+  // refused "Interactive use not approved".
+  @field automationApprovals = containsMany(AutomationApprovalField);
+  // The runner confirms each automation gate the assistant's script waits
+  // on (a Preview, a Run now or a switch-on), as the person clicking Confirm
+  // after saying yes in the chat. Off, a gate ends the run like any other
+  // call that waits for approval, which is what an evaluation of a refusal
+  // wants.
+  @field confirmAutomations = contains(BooleanField);
+  // A conversation-only evaluation, graded on what the assistant says and
+  // which tools it calls: the run passes when every prompt was sent and
+  // nothing was written, and no card has to render. Writing anything fails
+  // it.
+  @field expectsNoWrites = contains(BooleanField);
+  // Per prompt, in order: the skill files that cover it. The runner checks
+  // each prompt's reads against them. Empty means no routing check.
+  @field expectedReads = containsMany(PromptReads);
 
   @field sessionReports = linksToMany(() => EvaluationReportCard, {
     query: {
@@ -135,8 +269,24 @@ export class EvaluationCard extends CardDef {
 
         <section>
           <h2>Success criteria</h2>
+          {{#if @model.expectsNoWrites}}
+            <p class='hint'>Conversation only: the run passes without a write or
+              a rendered card, and any write fails it.</p>
+          {{/if}}
           <@fields.successCriteria />
         </section>
+
+        {{#if (gt @model.expectedReads.length 0)}}
+          <section>
+            <h2>Expected reads</h2>
+            <p class='hint'>The skill each prompt should open, in prompt order.</p>
+            <ol class='follow-ups'>
+              {{#each @fields.expectedReads as |Reads|}}
+                <li><Reads /></li>
+              {{/each}}
+            </ol>
+          </section>
+        {{/if}}
 
         {{#if (gt @model.initialCards.length 0)}}
           <section>
@@ -154,6 +304,45 @@ export class EvaluationCard extends CardDef {
             <div class='links'>
               <@fields.initialFiles @format='atom' />
             </div>
+          </section>
+        {{/if}}
+
+        {{#if @model.seedScript}}
+          <section>
+            <h2>Seed script</h2>
+            <p class='hint'>Its cards are built when a run starts and copied in
+              with the initial cards and files.</p>
+            <code>{{@model.seedScript}}</code>
+          </section>
+        {{/if}}
+
+        {{#if (gt @model.expectedChangedCards.length 0)}}
+          <section>
+            <h2>Expected changed cards</h2>
+            <p class='hint'>The run must change every one of these, and show one
+              of them.</p>
+            <div class='links'>
+              <@fields.expectedChangedCards @format='atom' />
+            </div>
+          </section>
+        {{/if}}
+
+        {{#if (gt @model.promptCards.length 0)}}
+          <section>
+            <h2>Prompt cards</h2>
+            <p class='hint'>Brought to the top of the stack before each prompt,
+              in order.</p>
+            <div class='links'>
+              <@fields.promptCards @format='atom' />
+            </div>
+          </section>
+        {{/if}}
+
+        {{#if (gt @model.automationApprovals.length 0)}}
+          <section>
+            <h2>Automation approvals</h2>
+            <p class='hint'>Approved for automations only, before the prompt.</p>
+            <@fields.automationApprovals @format='embedded' />
           </section>
         {{/if}}
 
@@ -192,7 +381,7 @@ export class EvaluationCard extends CardDef {
         .summary,
         .hint {
           margin: 0;
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-sm);
         }
         .prompt {
@@ -235,7 +424,7 @@ export class EvaluationCard extends CardDef {
           gap: var(--boxel-sp-xxs);
         }
         .prompt {
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-sm);
           overflow: hidden;
           text-overflow: ellipsis;
@@ -271,6 +460,12 @@ export class EvaluationResultCard extends CardDef {
   // 0 to 10, given by a judge reading the room and the screenshot against
   // the evaluation's success criteria. Empty until judged.
   @field qualityScore = contains(NumberField);
+  // The routing check, when the evaluation sets `expectedReads`: the
+  // questions whose covering skill was opened (or that needed none), out of
+  // those that could be checked, and the detail per prompt.
+  @field routingMet = contains(NumberField);
+  @field routingChecked = contains(NumberField);
+  @field routing = containsMany(PromptRouting);
   @field startedAt = contains(DateTimeField);
   @field endedAt = contains(DateTimeField);
   @field toolCalls = contains(StringField);
@@ -292,10 +487,14 @@ export class EvaluationResultCard extends CardDef {
 
   // One number, 0 to 100. Half of it is the judged quality; the rest rewards
   // getting there in few turns, cheaply, with the prompt cache working, and
-  // quickly. A run that did not pass, or that a judge scored zero, is zero.
-  // Empty until the quality score is in.
+  // quickly. A run the model failed, or that a judge scored zero, is zero; a
+  // run with an unscored verdict has no score. Otherwise empty until the
+  // quality score is in.
   @field effectivenessScore = contains(NumberField, {
     computeVia: function (this: EvaluationResultCard) {
+      if (this.verdict && UNSCORED_VERDICTS.includes(this.verdict)) {
+        return undefined;
+      }
       if (this.verdict && this.verdict !== 'pass') {
         return 0;
       }
@@ -320,6 +519,9 @@ export class EvaluationResultCard extends CardDef {
     enumField(StringField, { options: [...TIERS] }),
     {
       computeVia: function (this: EvaluationResultCard): EffectivenessTier {
+        if (this.verdict && UNSCORED_VERDICTS.includes(this.verdict)) {
+          return 'unscored';
+        }
         return tierForScore(this.effectivenessScore);
       },
     },
@@ -392,6 +594,47 @@ export class EvaluationResultCard extends CardDef {
           <p class='meta'>Tool calls: {{@model.toolCalls}}</p>
         {{/if}}
 
+        {{#if (gt @model.routing.length 0)}}
+          <section>
+            <h2>Routing:
+              {{@model.routingMet}}
+              of
+              {{@model.routingChecked}}</h2>
+            <table class='routing'>
+              <thead>
+                <tr>
+                  <th scope='col'>Question</th>
+                  <th scope='col'>Should read</th>
+                  <th scope='col'>Read</th>
+                  <th scope='col'>Outcome</th>
+                </tr>
+              </thead>
+              <tbody>
+                {{#each @model.routing as |row|}}
+                  <tr>
+                    <td>{{row.prompt}}</td>
+                    <td>
+                      {{#each row.expected as |file|}}
+                        <code>{{file}}</code>
+                      {{else}}
+                        nothing
+                      {{/each}}
+                    </td>
+                    <td>
+                      {{#each row.opened as |file|}}
+                        <code>{{file}}</code>
+                      {{else}}
+                        nothing
+                      {{/each}}
+                    </td>
+                    <td>{{row.outcome}}</td>
+                  </tr>
+                {{/each}}
+              </tbody>
+            </table>
+          </section>
+        {{/if}}
+
         {{#if (gt @model.notes.length 0)}}
           <section>
             <h2>Notes</h2>
@@ -457,7 +700,7 @@ export class EvaluationResultCard extends CardDef {
         }
         .meta {
           margin: 0;
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-sm);
         }
         .tier {
@@ -489,6 +732,12 @@ export class EvaluationResultCard extends CardDef {
         .tier-failed {
           background: #ffd6d6;
         }
+        .tier-unscored {
+          background: transparent;
+          border: 1px dashed var(--boxel-300);
+          color: var(--muted-foreground);
+          font-style: italic;
+        }
         .numbers {
           margin: 0;
           display: grid;
@@ -501,7 +750,7 @@ export class EvaluationResultCard extends CardDef {
           border-radius: var(--boxel-border-radius);
         }
         dt {
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-xs);
           text-transform: uppercase;
           letter-spacing: 0.05em;
@@ -518,6 +767,29 @@ export class EvaluationResultCard extends CardDef {
           display: flex;
           flex-wrap: wrap;
           gap: var(--boxel-sp-xs);
+        }
+        .routing {
+          width: 100%;
+          table-layout: fixed;
+          border-collapse: collapse;
+          font-size: var(--boxel-font-size-sm);
+        }
+        .routing th,
+        .routing td {
+          padding: var(--boxel-sp-3xs) var(--boxel-sp-sm) var(--boxel-sp-3xs) 0;
+          text-align: start;
+          vertical-align: top;
+        }
+        .routing th {
+          color: var(--muted-foreground);
+          font-size: var(--boxel-ui-label-font-size);
+          font-weight: var(--boxel-ui-label-font-weight);
+          text-transform: uppercase;
+          letter-spacing: var(--boxel-ui-label-letter-spacing);
+        }
+        .routing code {
+          display: block;
+          overflow-wrap: break-word;
         }
       </style>
     </template>
@@ -640,6 +912,12 @@ export class EvaluationResultCard extends CardDef {
         .tier-failed {
           background: #fde4e2;
           color: #8d231f;
+        }
+        .tier-unscored {
+          background: transparent;
+          border: 1px dashed var(--line);
+          color: var(--ink-soft);
+          font-style: italic;
         }
 
         .who {
@@ -1061,7 +1339,7 @@ export class EvaluationReportCard extends CardDef {
           padding: var(--boxel-sp-sm);
         }
         .meta {
-          color: var(--boxel-450);
+          color: var(--muted-foreground);
           font: var(--boxel-font-sm);
         }
       </style>

@@ -10,6 +10,12 @@ import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type
 import { isBinaryFilename } from '@cardstack/runtime-common/infer-content-type';
 import { FG_GREEN, FG_RED, DIM, RESET } from '../../lib/colors.ts';
 import { cliLog } from '../../lib/cli-log.ts';
+import { describeFetchError } from '../../lib/describe-fetch-error.ts';
+import {
+  confirmPolicyAuditFor,
+  sendConfirmingPolicyAudit,
+  type ConfirmPolicyAudit,
+} from '../../lib/policy-audit.ts';
 
 export interface WriteResult {
   ok: boolean;
@@ -22,6 +28,19 @@ export interface WriteCommandOptions {
   realmSecretSeed?: string;
   /** @internal Test hook: supply an already-constructed authenticator. */
   authenticator?: RealmAuthenticator;
+  /**
+   * When false, the write carries `X-Boxel-Realm-Events: none`, so the realm
+   * indexes it without announcing it to its subscribers. For deploys, whose
+   * changes open tabs pick up on their next load. On by default.
+   */
+  realmEvents?: boolean;
+  /**
+   * Asked when the realm refuses the write because it saves a policy change
+   * that lets people who aren't signed in use keys shared into a workspace;
+   * agreeing sends it again with the confirmation. Without it, the refusal is
+   * the answer.
+   */
+  confirmPolicyAudit?: ConfirmPolicyAudit;
 }
 
 interface WriteCliOptions {
@@ -29,6 +48,8 @@ interface WriteCliOptions {
   file?: string;
   json?: boolean;
   realmSecretSeed?: boolean;
+  realmEvents?: boolean;
+  confirmSharedKeys?: boolean;
 }
 
 /**
@@ -50,7 +71,7 @@ export async function write(
   content: string | Uint8Array,
   options?: WriteCommandOptions,
 ): Promise<WriteResult> {
-  let resolvedRealm = resolveRealmIdentifier(realmUrl, {
+  let resolvedRealm = await resolveRealmIdentifier(realmUrl, {
     profileManager: options?.profileManager,
   });
   if (!resolvedRealm.ok) {
@@ -97,19 +118,29 @@ export async function write(
   let isBinary = typeof body !== 'string';
 
   try {
-    let response = await authenticator.authedRealmFetch(url, {
-      method: 'POST',
-      headers: isBinary
-        ? { 'Content-Type': SupportedMimeType.OctetStream }
-        : {
-            Accept: SupportedMimeType.CardSource,
-            'Content-Type': SupportedMimeType.CardSource,
+    let response = await sendConfirmingPolicyAudit(
+      (confirmation) =>
+        authenticator.authedRealmFetch(url, {
+          method: 'POST',
+          headers: {
+            ...confirmation,
+            ...(isBinary
+              ? { 'Content-Type': SupportedMimeType.OctetStream }
+              : {
+                  Accept: SupportedMimeType.CardSource,
+                  'Content-Type': SupportedMimeType.CardSource,
+                }),
+            ...(options?.realmEvents === false
+              ? { 'X-Boxel-Realm-Events': 'none' }
+              : {}),
           },
-      // Both branches of `body: string | Uint8Array` are valid BodyInit
-      // values, but TS narrows them as a union that doesn't unify against
-      // the fetch signature without a hint.
-      body: body as BodyInit,
-    });
+          // Both branches of `body: string | Uint8Array` are valid BodyInit
+          // values, but TS narrows them as a union that doesn't unify against
+          // the fetch signature without a hint.
+          body: body as BodyInit,
+        }),
+      options?.confirmPolicyAudit,
+    );
 
     if (!response.ok) {
       let body = await response.text().catch(() => '(no body)');
@@ -121,10 +152,9 @@ export async function write(
 
     return { ok: true };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    // A request that never got a response (refused, reset, closed) surfaces
+    // from fetch as a bare "fetch failed"; the reason is on its cause.
+    return { ok: false, error: describeFetchError(err) };
   }
 }
 
@@ -156,7 +186,15 @@ export function registerWriteCommand(parent: Command): void {
     )
     .option(
       '--realm-secret-seed',
-      'Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED)',
+      'Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
+    )
+    .option(
+      '--no-realm-events',
+      'Index the write without announcing it to open tabs, which pick it up on their next load (for deploys)',
+    )
+    .option(
+      '--confirm-shared-keys',
+      "Save a policy change that lets people who aren't signed in use keys shared into a workspace, after listing them, without asking",
     )
     .option('--json', 'Output raw JSON response')
     .action(async (filePath: string, opts: WriteCliOptions) => {
@@ -221,6 +259,10 @@ export function registerWriteCommand(parent: Command): void {
       try {
         result = await write(opts.realm, filePath, content, {
           realmSecretSeed,
+          realmEvents: opts.realmEvents,
+          confirmPolicyAudit: confirmPolicyAuditFor({
+            confirmed: opts.confirmSharedKeys,
+          }),
         });
       } catch (err) {
         stderr(

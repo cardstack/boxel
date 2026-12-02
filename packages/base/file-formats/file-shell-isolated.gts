@@ -15,10 +15,14 @@ import { isSampledContentHash } from '@cardstack/runtime-common';
 
 import {
   boundedVideoFrameAspectRatio,
+  downloadLabelFor,
   downloadNameFor,
+  downloadStateAttr,
+  downloadViaFetch,
   fileIconFor,
   humanSize,
   shortDate,
+  type DownloadState,
 } from './file-presentation';
 import {
   FilePreviewStage,
@@ -47,6 +51,11 @@ export class FileIsolatedShell extends GlimmerComponent<FileIsolatedShellSignatu
   // Successful clipboard feedback belongs to the control that was pressed.
   @tracked copied = false;
   copyFeedbackTimer?: ReturnType<typeof setTimeout>;
+  @tracked downloadState: DownloadState = 'idle';
+
+  setDownloadState = (state: DownloadState) => {
+    this.downloadState = state;
+  };
 
   get icon() {
     return fileIconFor(this.args.model);
@@ -58,7 +67,9 @@ export class FileIsolatedShell extends GlimmerComponent<FileIsolatedShellSignatu
     if (!fileLink) {
       return;
     }
-    await copyCardURLToClipboard(fileLink);
+    if (!(await copyCardURLToClipboard(fileLink))) {
+      return;
+    }
     if (this.copyFeedbackTimer) {
       clearTimeout(this.copyFeedbackTimer);
     }
@@ -359,9 +370,12 @@ export class FileIsolatedShell extends GlimmerComponent<FileIsolatedShellSignatu
               class='act primary'
               href={{@model.url}}
               download={{downloadNameFor @model}}
+              data-download-state={{downloadStateAttr this.downloadState}}
+              aria-live='polite'
+              {{downloadViaFetch onStateChange=this.setDownloadState}}
               data-test-file-download
-            >Download</a>
-            {{! The pressed control announces its own success without extra
+            >{{downloadLabelFor this.downloadState}}</a>
+            {{! Each pressed control announces its own outcome without extra
             wrapper DOM. }}
             <button
               type='button'
@@ -435,13 +449,14 @@ export class FileIsolatedShell extends GlimmerComponent<FileIsolatedShellSignatu
             {{#if this.created}}
               <div class='insp-row'>
                 <dt>Created</dt>
-                {{! Reads realm_file_meta.created_at — written as `Date.now()`
-                the first time a path is indexed, and pinned by nothing, so two
-                runs on different days disagree and Percy reports a diff.
-                Hidden rather than normalised: it is a database column rather
-                than a file attribute, and a capture is the wrong place to
-                verify a timestamp. The label stays visible, so the row and the
-                layout around it are still compared.
+                {{! Reads realm_file_meta.created_at, stamped through the clock
+                seam the first time a path is indexed. The host suite pins
+                that clock, but the realm server does not, and it indexed the
+                realms the suite serves from the index cache. There the value
+                is the real time of the index build, so two builds disagree
+                and Percy reports a diff (ADR 023 §1.5). The label stays
+                visible, so the row and the layout around it are still
+                compared.
 
                 Modified is hidden too, for a different reason. CI does
                 normalise its mtime to a function of file content, which makes
@@ -646,6 +661,15 @@ export class FileIsolatedShell extends GlimmerComponent<FileIsolatedShellSignatu
         background: var(--fd-slate, var(--foreground));
         border-color: var(--fd-slate, var(--foreground));
         color: var(--fd-paper, var(--card, #f7f7f5));
+      }
+      .act[data-download-state='pending'] {
+        cursor: progress;
+        opacity: 0.6;
+      }
+      .act[data-download-state='failed'] {
+        background-color: transparent;
+        border-color: var(--destructive-ink);
+        color: var(--destructive-ink);
       }
       .iso-cols {
         display: grid;

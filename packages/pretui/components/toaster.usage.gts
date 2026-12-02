@@ -55,6 +55,7 @@ class ToasterState extends GlimmerComponent {
   @tracked limit = 3;
   @tracked seconds = 6;
   @tracked pauseOnHover = true;
+  @tracked icon = true;
   @tracked nth = 0;
   @tracked undone = '—';
 
@@ -62,6 +63,17 @@ class ToasterState extends GlimmerComponent {
   setLimit = (value: number | null) => (this.limit = value ?? 3);
   setSeconds = (value: number | null) => (this.seconds = value ?? 6);
   setPauseOnHover = (value: boolean) => (this.pauseOnHover = value);
+  setIcon = (value: boolean) => (this.icon = value);
+
+  get usage() {
+    let bits = ['@store={{this.toasts}}'];
+    if (this.placement !== 'bottom-end')
+      bits.push(`@placement='${this.placement}'`);
+    if (this.limit !== 4) bits.push(`@limit={{${this.limit}}}`);
+    if (this.seconds !== 5) bits.push(`@duration={{${this.seconds}}}`);
+    if (!this.pauseOnHover) bits.push('@pauseOnHover={{false}}');
+    return `<Toaster ${bits.join(' ')} />`;
+  }
 
   get placementValue() {
     return this.placement as ToastPlacement;
@@ -82,6 +94,7 @@ class ToasterState extends GlimmerComponent {
       title: receipt.title,
       message: receipt.message,
       tone: receipt.tone,
+      icon: this.icon,
       duration: this.seconds,
     });
   };
@@ -91,6 +104,7 @@ class ToasterState extends GlimmerComponent {
       title: 'Reindexing the realm',
       message: 'This one has no clock — it waits to be dismissed.',
       tone: 'info',
+      icon: this.icon,
       duration: 0,
     });
   };
@@ -112,6 +126,7 @@ class ToasterState extends GlimmerComponent {
         title: receipt.title,
         message: receipt.message,
         tone: receipt.tone,
+        icon: this.icon,
         duration: this.seconds,
       });
     }
@@ -124,7 +139,8 @@ class ToasterUsage extends ToasterState {
   <template>
     <FreestyleUsage
       @name='Toaster'
-      @description='The host Toast never had: a positioned region that stacks, ages and dismisses toasts. The auto-dismiss clock is a CSS animation rather than a timer, so pause-on-hover and pause-on-focus are animation-play-state and no elapsed time is ever measured or re-armed — which is what makes it legal in a realm and what stops it hanging a test suite. Severity picks the live-region politeness (role=alert for warning and danger, role=status otherwise), the cap is a real queue whose clocks have not started, F6 moves focus into the region and back out, and dismissing a focused toast hands focus to its neighbour rather than dropping it on the body.'
+      @description='The host Toast never had: a positioned region that stacks, ages and dismisses toasts. Each toast has a header row with the tone glyph, the title and the dismiss control, the message below, and the action as an outline pill. The auto-dismiss clock is a countdown in state, advanced by an owned timer and drawn by the life bar, so a toast leaves on time whether or not anything animates; pause-on-hover and pause-on-focus simply hold the countdown, and no elapsed time is ever measured against a wall clock or re-armed. Severity picks the live-region politeness (role=alert for warning and danger, role=status otherwise), the cap is a real queue whose clocks have not started, F6 moves focus into the region and back out, and dismissing a focused toast hands focus to its neighbor rather than dropping it on the body.'
+      @source={{this.usage}}
     >
       <:example>
         <div class='tst-row'>
@@ -165,7 +181,7 @@ class ToasterUsage extends ToasterState {
       <:api as |Args|>
         <Args.Base
           @name='store'
-          @description='A ToastStore instance — the imperative half. store.show({title, message, tone, duration, actionLabel, onAction}) returns an id; store.dismiss(id) and store.clear() do what they say. Showing with an id that already exists replaces that toast in place, which is how a Saving… becomes a Saved without the stack jumping. It is a class you instantiate rather than a module singleton, because module-scope mutable state in a realm is evaluated by the indexer, shared by every card that imports it, and impossible to reset between tests.'
+          @description='A ToastStore instance — the imperative half. store.show({title, message, tone, icon, duration, actionLabel, onAction}) returns an id; store.dismiss(id) and store.clear() do what they say. Showing with an id that already exists replaces that toast in place, which is how a Saving… becomes a Saved without the stack jumping. It is a class you instantiate rather than a module singleton, because module-scope mutable state in a realm is evaluated by the indexer, shared by every card that imports it, and impossible to reset between tests.'
           @hideControls={{true}}
         />
         <Args.Base
@@ -206,6 +222,13 @@ class ToasterUsage extends ToasterState {
           @defaultValue={{true}}
           @onInput={{this.setPauseOnHover}}
         />
+        <Args.Bool
+          @name='icon (per toast)'
+          @description='A field on each toast, not a Toaster argument: a toned toast shows its tone glyph before the title, and icon: false leaves it out. Neutral toasts have none.'
+          @value={{this.icon}}
+          @defaultValue={{true}}
+          @onInput={{this.setIcon}}
+        />
         <Args.Base
           @name='label / dismissLabel / hotkey'
           @description='The region name announced to assistive tech, the dismiss control name, and whether F6 cycles focus into the region. F6 is the platform key for moving between panes and it is the only way a keyboard reader reaches a toast at all before it ages out.'
@@ -213,7 +236,7 @@ class ToasterUsage extends ToasterState {
         />
         <Args.Yield
           @name='toast'
-          @description='Render the toast body yourself. The chrome stays ours — region, roles, live-region politeness, the clock, the dismiss control and the focus handling are the parts that are easy to get wrong.'
+          @description='Replaces the glyph, title and message with your own markup, beside the dismiss control. The chrome stays ours — region, roles, live-region politeness, the clock, the dismiss control, the action and the focus handling are the parts that are easy to get wrong.'
           @hideControls={{true}}
         />
       </:api>
@@ -223,13 +246,13 @@ class ToasterUsage extends ToasterState {
       .tst-row {
         display: flex;
         align-items: center;
-        gap: var(--space-3, 8px);
+        gap: var(--boxel-sp-xs);
         flex-wrap: wrap;
       }
       .tst-hint {
-        margin: var(--space-4, 11px) 0 0;
+        margin: var(--boxel-sp-sm) 0 0;
         max-width: 62ch;
-        font-size: var(--text-ui-sm, 11.5px);
+        font-size: var(--boxel-font-size-xs);
         line-height: 1.6;
         color: var(--muted-foreground);
       }
@@ -239,8 +262,8 @@ class ToasterUsage extends ToasterState {
         color: var(--foreground);
       }
       .tst-log {
-        margin: var(--space-3, 8px) 0 0;
-        font-size: var(--text-ui-sm, 11.5px);
+        margin: var(--boxel-sp-xs) 0 0;
+        font-size: var(--boxel-font-size-xs);
         color: var(--muted-foreground);
       }
       .tst-log strong {

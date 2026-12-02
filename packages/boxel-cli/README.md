@@ -75,6 +75,57 @@ boxel --help
 boxel --version
 ```
 
+### Signing in with `boxel profile add`
+
+`boxel profile add` signs in with OAuth. Your browser opens on the realm server's secure origin (`secure.stack.cards` for staging), where you sign in with a password or Google and allow Boxel CLI; the terminal prints a confirmation code the page should show too. The profile keeps a token limited to the Boxel API, which ends within 30 days and shows on the Connected apps page, where you can end it. With `--no-browser`, over SSH, or when no browser opens, it signs in with a code you type on a page on any device instead. Add `--allow-ai-credits` to let it spend your AI credits, as the software factory needs.
+
+A realm server that doesn't offer OAuth sign-in fails it. These sign in with Matrix instead, and the profile then keeps your Matrix token, which never expires and can't be ended from Connected apps (the CLI says so):
+
+- `-u` with `BOXEL_PASSWORD` (or `-p`) signs in without asking anything, for CI.
+- `--host-url` opens the host app's own `/cli-auth` page at that origin; with `--no-browser` it asks for a username and password in the terminal.
+- `boxel profile migrate` builds a profile from `MATRIX_URL`, `MATRIX_USERNAME`, `MATRIX_PASSWORD` and `REALM_SERVER_URL`.
+
+`--oauth` is accepted and does nothing. Profiles you already have keep working. `boxel profile` suggests signing a Matrix profile in again with OAuth where its realm server offers it; signing in again as the same account signs the Matrix token out.
+
+### Acting as another profile with `--profile`
+
+The active profile is one setting for the whole machine: `boxel profile switch` changes who every terminal and agent session acts as. To run one command as another saved profile, pass `--profile` with its exact ID instead. That command acts as the profile and saves any token it refreshes to it, and the active profile stays as it was:
+
+```bash
+boxel realm create my-realm "My Realm" --profile @sarah:stack.cards
+```
+
+`BOXEL_PROFILE=<profile-id>` in the environment does the same for every command that runs with it, and `--profile` wins over it. Every command except `boxel profile` accepts either. An ID that isn't saved stops the command and lists the saved profiles.
+
+### Managing your keys with `boxel keys`
+
+Your keys belong to you, not to a realm, so the key commands name no realm; only the share commands do.
+
+```bash
+boxel keys list
+boxel keys show    <name>                            # the key and the shares it's in
+boxel keys add     <name> [--stdin | --key-file <path>]
+boxel keys replace <name> [--stdin | --key-file <path>]
+boxel keys delete  <name> [--yes]                    # lists the shares it suspends, then asks
+boxel keys share   <name> --realm <url> [--as <label>]
+boxel keys unshare <label> --realm <url>
+boxel keys swap    <label> --realm <url> --key <your-key>
+boxel keys shares  --realm <url>
+
+# OAuth
+boxel keys add     <name> --kind oauth-client --client-id <id> --authorize-url <url> --token-url <url> [--scopes <scope>...] [--api-host <url>]
+boxel keys clients [--realm <url>]                    # the clients you can connect through
+boxel keys connect <name> --client <platform:<name> | share-label | your-client> [--realm <url>]
+```
+
+A key's value is never a command-line argument. `add` and `replace` ask for it at a masked prompt that shows a `*` for each character and, once you press Enter, the last few characters (at most 4, never more than a quarter of it, and none of a value of 8 characters or fewer), so you can tell it's the one you meant. Without a terminal, pass `--stdin` or `--key-file`; otherwise the command refuses rather than wait. No command prints a value.
+
+Adding, replacing, deleting, sharing and swapping need you signed in on the secure origin, which `boxel profile add` or `boxel keys sign-in` does. If you aren't, the command opens the sign-in in your browser first. `boxel keys status` says whether you are, and `boxel keys sign-out` ends it. A key you add here can't be sent anywhere yet: where it may go is granted when you approve an operation that uses it.
+
+Some services sign you in with OAuth instead of handing you a key. An **OAuth client** is an app registered with the service: `add --kind oauth-client` stores one, with its client secret entered at the masked prompt like any key's value and its client id, sign-in page, token endpoint and scopes as options (`--grant-type client_credentials` for one that mints tokens with no person, which takes no `--authorize-url`). Share a client into a realm and everyone there can connect their own account through it, without seeing its secret. `clients` lists what you can connect through: Boxel's own (`platform:github`, Boxel's read-only GitHub App), yours, and with `--realm` the ones shared into that realm. `connect` opens the service's sign-in in your browser; once you approve there, the service sends the browser back through the realm server to a page on the secure origin, which hands the sign-in back to the CLI when you press **Continue in the terminal**. The CLI finishes it with its own sign-in, so the browser doesn't need to be signed in to Boxel, and keeps the result as one of your keys, an OAuth connection. No token passes through the CLI or is printed. Name a shared client by its label with `--realm`, one of yours by its key name, and one of Boxel's as `platform:<name>`.
+
+`swap` puts one of your keys into a share in a realm you write to that is suspended, or whose key the service refused; the share serves again with you as its owner. Every command takes `--json`. A refusal prints the server's status and reason, and under `--json` it prints `{ "error": { "status", "reason", "errors" } }` with the server's `errors` unchanged.
+
 ### Choosing an environment for `boxel profile add`
 
 `boxel profile add` targets **production**. Whichever environment it lands on is resolved the same way for the interactive and non-interactive paths, in this order:

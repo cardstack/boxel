@@ -13,6 +13,7 @@
     "eval:users": "node ensure-users.ts",
     "eval": "node run-eval.ts",
     "eval:judge": "node judge-result.ts",
+    "test": "node --test routing.test.ts eval-cards.test.ts",
     "lint": "concurrently \"pnpm:lint:*(!fix)\" --names \"lint:\"",
     "lint:fix": "concurrently \"pnpm:lint:*:fix\" --names \"fix:\"",
     "lint:hbs": "ember-template-lint .",
@@ -24,11 +25,15 @@
   "devDependencies": {
     "@cardstack/boxel-icons": "workspace:*",
     "@cardstack/boxel-ui": "workspace:*",
+    "@cardstack/runtime-common": "workspace:*",
     "@glint/ember-tsc": "catalog:",
     "@playwright/test": "catalog:",
+    "@types/jsonwebtoken": "catalog:",
     "@types/node": "catalog:",
     "concurrently": "catalog:",
     "ember-template-lint": "catalog:",
+    "eslint": "catalog:",
+    "jsonwebtoken": "catalog:",
     "typescript": "catalog:"
   },
   "volta": {

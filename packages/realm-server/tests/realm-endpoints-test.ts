@@ -310,8 +310,8 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(response.status, 200, 'HTTP 200 status');
       assert.strictEqual(
         response.headers['vary'],
-        'Accept',
-        'module serving negotiates on Accept and says so',
+        'Accept, Accept-Encoding',
+        'module serving negotiates on Accept and says so, and on the coding it may compress with',
       );
     });
 
@@ -1612,30 +1612,6 @@ module(basename(import.meta.filename), function () {
                   kind: 'file',
                 },
               },
-              'multiple-default-exports-card.gts': {
-                links: {
-                  related: `${testRealmHref}multiple-default-exports-card.gts`,
-                },
-                meta: {
-                  kind: 'file',
-                },
-              },
-              'multiple-default-exports-card.json': {
-                links: {
-                  related: `${testRealmHref}multiple-default-exports-card.json`,
-                },
-                meta: {
-                  kind: 'file',
-                },
-              },
-              'multiple-default-exports.gts': {
-                links: {
-                  related: `${testRealmHref}multiple-default-exports.gts`,
-                },
-                meta: {
-                  kind: 'file',
-                },
-              },
               'nested/': {
                 links: {
                   related: `${testRealmHref}nested/`,
@@ -1855,6 +1831,7 @@ module(basename(import.meta.filename), function () {
         virtualNetwork.mount(testRealm.handle);
 
         let matrixClient = new MatrixClient({
+          serverName: 'localhost',
           matrixURL: realmServerTestMatrix.url,
           username: realmServerTestMatrix.username,
           seed: realmSecretSeed,

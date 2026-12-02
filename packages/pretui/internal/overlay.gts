@@ -151,7 +151,7 @@ const OPPOSITE: Record<Side, Side> = {
   right: 'left',
 };
 
-function positionPopup(
+export function positionPopup(
   a: DOMRect,
   w: number,
   h: number,
@@ -194,8 +194,14 @@ function positionPopup(
           : a.top + a.height / 2 - h / 2;
     top = Math.min(Math.max(top, GUTTER), Math.max(vh - h - GUTTER, GUTTER));
   }
-  return { top, left };
+  // `side` is the one it placed on: the opposite of the placement's when
+  // that side had no room.
+  return { top, left, side };
 }
+
+// Sent by `inTopLayer` (`top-layer.gts`) on a panel it shows again, so
+// `anchorTo` places it before the browser paints it.
+export const SHOWN_AGAIN = 'pretui-shown-again';
 
 // Positions the popup against its anchor and keeps it placed across scroll/
 // resize (listeners live only while the popup is rendered — the modifier's
@@ -224,20 +230,26 @@ export const anchorTo = modifier(
       // paints at 160px and slides off its anchor. `transform` leaves the
       // used position alone, and getBoundingClientRect reports post-transform
       // boxes, so the flip/shift maths below measures the box the reader
-      // actually sees. Clamped 0.4–2.5 (the fork's range).
+      // sees once the panel settles. Clamped 0.4–2.5 (the fork's range).
+      let settledScale = 1;
       if (scale !== undefined && scale !== 1) {
-        let s = Math.min(2.5, Math.max(0.4, scale));
+        settledScale = Math.min(2.5, Math.max(0.4, scale));
         el.style.transformOrigin = 'top left';
-        el.style.transform = `scale(${s})`;
+        el.style.transform = `scale(${settledScale})`;
       }
       if (matchWidth) {
         el.style.minWidth = `${anchor.getBoundingClientRect().width}px`;
       }
-      let r = el.getBoundingClientRect();
+      // A popover the browser hid has no box to measure. It's placed again
+      // when `inTopLayer` shows it again.
+      if (el.popover && !el.matches(':popover-open')) {
+        return;
+      }
+      let { width, height } = settledSize(el, settledScale);
       let p = positionPopup(
         anchor.getBoundingClientRect(),
-        r.width,
-        r.height,
+        width,
+        height,
         placement,
         distance,
       );
@@ -247,12 +259,59 @@ export const anchorTo = modifier(
     apply();
     window.addEventListener('scroll', apply, { capture: true, passive: true });
     window.addEventListener('resize', apply);
+    el.addEventListener(SHOWN_AGAIN, apply);
     return () => {
       window.removeEventListener('scroll', apply, true);
       window.removeEventListener('resize', apply);
+      el.removeEventListener(SHOWN_AGAIN, apply);
+      // A run that still scales sets the transform again, so a scale that
+      // returns to 1 leaves none behind to misplace the panel.
+      if (scale !== undefined && scale !== 1) {
+        el.style.removeProperty('transform');
+        el.style.removeProperty('transform-origin');
+      }
     };
   },
 );
+
+// The panel's box at the scale it settles at. A panel measured mid-way
+// through an opening transition reads smaller than it will be, and stays
+// placed for that size until something measures it again, so its own
+// current scale is divided out: its `transform` and its individual `scale`
+// property, which `transform` doesn't include. An ancestor's transform
+// stays in.
+function settledSize(el: HTMLElement, settledScale: number) {
+  let r = el.getBoundingClientRect();
+  let style = getComputedStyle(el);
+  let m =
+    style.transform === 'none'
+      ? undefined
+      : new DOMMatrixReadOnly(style.transform);
+  let [scaleX, scaleY] = individualScale(style.scale);
+  let sx = (m ? Math.hypot(m.a, m.b) : 1) * scaleX;
+  let sy = (m ? Math.hypot(m.c, m.d) : 1) * scaleY;
+  return {
+    width: sx ? (r.width / sx) * settledScale : r.width,
+    height: sy ? (r.height / sy) * settledScale : r.height,
+  };
+}
+
+// The computed `scale` property is `none`, or one to three numbers. One
+// number scales both axes. A mirroring scale doesn't change the box's size.
+function individualScale(value: string): [number, number] {
+  if (!value || value === 'none') {
+    return [1, 1];
+  }
+  let [x, y = x] = value.split(/\s+/).map(parseFloat);
+  return [Math.abs(x), Math.abs(y)];
+}
+
+// Provided by a surface whose rules a wormholed popup would break: a modal
+// <dialog> makes everything outside it inert, and an editor that commits on
+// blur reads focus moving into the wormhole as leaving. Select renders its
+// list in place under it. Consumed at creation, which is the only time
+// ember-basic-dropdown reads @renderInPlace.
+export const POPUPS_IN_PLACE = 'pretui-popups-in-place';
 
 // Keeps the native <dialog>'s modal state in sync with the controlled @open
 // arg, and owns its 'cancel' (Escape) and 'click' (backdrop) listeners —

@@ -28,6 +28,7 @@
 // re-run counts as the host's behaviour.
 
 import { writeFileSync } from 'node:fs';
+import { prefixRealmNetworkFor } from '@cardstack/runtime-common/prefix-realm-network';
 
 import { authenticate, realmAuthHeader, type Session } from './lib/auth.ts';
 import {
@@ -51,6 +52,7 @@ import {
   eventCannotMatch,
   initialSyncToken,
   joinInvitedRooms,
+  joinRealmEventRooms,
   streamRealmEvents,
   type RealmEvent,
 } from './lib/realm-events.ts';
@@ -309,7 +311,9 @@ let stats = {
 // bytes crossing the network, and that distinction decides whether a slow
 // number is the platform's problem or the observer's. Run from a laptop against
 // a remote region, the body leg dominates and a single end-to-end figure says
-// almost nothing about the server.
+// almost nothing about the server. `bytes` is the decoded document's size:
+// `fetch` asks for a compressed response and decodes it, so the network carries
+// a fraction of it.
 function record(
   label: string,
   headersMs: number,
@@ -580,10 +584,9 @@ async function modelCall(session: Session): Promise<void> {
   }
 }
 
-// One Matrix long-poll per session, fanned out to that session's reader. The
-// realm broadcasts into each user's own DM session room, so every simulated
-// user needs its own stream — which is also what makes the event volume here
-// comparable to the cohort's.
+// One Matrix long-poll per session, fanned out to that session's reader. Every
+// simulated user reads its own stream, as each browser does, whether the realm
+// broadcasts into each user's DM session room or into one room they all share.
 let subscriptions = new Map<string, ((event: RealmEvent) => void)[]>();
 let subscribeAbort = new AbortController();
 
@@ -610,10 +613,19 @@ function subscribeSession(
           matrixUrl: args.matrixUrl,
           accessToken: session.accessToken,
         });
+        // A private realm's events go to a room of its own instead, which the
+        // host joins when it first subscribes to the realm.
+        joined += await joinRealmEventRooms({
+          realmServerUrl: args.realmServerUrl,
+          serverToken: session.serverToken,
+          matrixUrl: args.matrixUrl,
+          accessToken: session.accessToken,
+          realms: [realmUrl],
+        });
         if (joined === 0) {
           stats.sessionsWithoutRooms++;
           console.error(
-            `  ${session.username} has no realm session room, so it will receive\n` +
+            `  ${session.username} is in no room realm events go to, so it will receive\n` +
               `  no events — a low re-run count would mean nothing.`,
           );
         }
@@ -884,6 +896,7 @@ if (args.deriveWorkload) {
   });
   let raw = workloadFromCardTypeSummary(entries, {
     realmUrl,
+    network: await prefixRealmNetworkFor(args.realmServerUrl),
     top: args.deriveTop,
     pageSize: args.derivePageSize,
   });

@@ -1,4 +1,5 @@
 import { executableExtensions } from './index.ts';
+import { isAbsoluteIdentifier } from './realm-identifiers.ts';
 
 export type RuntimeDependencyNodeKind = 'module' | 'instance' | 'file';
 export type RuntimeDependencyContextMode = 'query' | 'non-query';
@@ -50,12 +51,7 @@ interface ContextStackEntry {
 // on. Everything else (bare specifiers, relative references, `data:`/`blob:`
 // URLs) has no stable identity for a dependency edge and is dropped.
 function canonicalURL(url: string): string | undefined {
-  if (
-    !url ||
-    (!url.startsWith('http://') &&
-      !url.startsWith('https://') &&
-      !url.startsWith('@'))
-  ) {
+  if (!url || !isAbsoluteIdentifier(url)) {
     return undefined;
   }
   // Strip query string and hash using string ops instead of new URL()
@@ -218,6 +214,14 @@ export class RuntimeDependencyTracker {
     }
     this.#isActive = true;
     this.#setRoot(rootURL, rootKind);
+  }
+
+  // The key of the session recording right now, or undefined between
+  // sessions. Tracked nodes outlive stopSession() until a session with another
+  // key begins, so a caller reading a snapshot on behalf of one render checks
+  // this first to know the nodes are that render's.
+  get activeSessionKey(): string | undefined {
+    return this.#isActive ? this.#sessionKey : undefined;
   }
 
   stopSession(): void {
@@ -565,6 +569,12 @@ export function beginRuntimeDependencyTrackingSession(
 
 export function endRuntimeDependencyTrackingSession(): void {
   getTracker().stopSession();
+}
+
+export function activeRuntimeDependencyTrackingSessionKey():
+  | string
+  | undefined {
+  return getTracker().activeSessionKey;
 }
 
 export function resetRuntimeDependencyTracker(): void {

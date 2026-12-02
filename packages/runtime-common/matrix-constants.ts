@@ -2,6 +2,16 @@ export const APP_BOXEL_STOP_GENERATING_EVENT_TYPE = 'app.boxel.stopGenerating';
 export const APP_BOXEL_MESSAGE_MSGTYPE = 'app.boxel.message';
 export const APP_BOXEL_CARD_FORMAT = 'app.boxel.card';
 
+// Leads the source URL of a file attached to a message that is not in any
+// workspace: one the user attached from their computer, or an image a tool
+// captured. Its content is uploaded from the bytes the host holds, never
+// fetched from its source URL.
+export const LOCAL_SOURCE_URL_PREFIX = 'boxel-local://';
+// Leads the source URL of an image a tool captured for the model, such as one
+// `realm.capture` took in a run-realm-code script. The capture is a picture of
+// a render, not a file in a workspace.
+export const CAPTURE_SOURCE_URL_PREFIX = `${LOCAL_SOURCE_URL_PREFIX}capture/`;
+
 // ─── Tool wire keys (command → tool rename) ───
 //
 // New events are written ONLY with the tool-named keys. The LEGACY_* spellings
@@ -97,6 +107,20 @@ export function getToolRequests<T = unknown>(
   );
 }
 
+// An event's latest content. Room history fetched without edits keeps a
+// streamed bot message's placeholder content; the server carries the latest
+// edit, whose content holds the final body and tool requests, under
+// `unsigned['m.relations']['m.replace']`. ai-bot's edits carry their full
+// content at the top level, which is what this reads.
+export function latestEventContent(event: {
+  content?: Record<string, any>;
+  unsigned?: Record<string, any>;
+}): Record<string, any> | undefined {
+  return (
+    event.unsigned?.['m.relations']?.['m.replace']?.content ?? event.content
+  );
+}
+
 // Reads the room-skills state event's tool definitions under either key.
 // Pre-rename rooms carry `commandDefinitions` until the host next rewrites the
 // state event (which emits only `toolDefinitions`).
@@ -105,6 +129,14 @@ export function getToolDefinitions<T = unknown>(
 ): T[] | undefined {
   return content?.toolDefinitions ?? content?.commandDefinitions;
 }
+// The most JSON-encoded content a Matrix event should carry. Synapse refuses
+// an event over 65,536 bytes (M_TOO_LARGE), and that limit counts the whole
+// event, so the content budget leaves room for the envelope.
+export const MAX_MATRIX_EVENT_CONTENT_BYTES = 56 * 1024;
+// Lists the fields an event carries in Matrix media because its content would
+// pass MAX_MATRIX_EVENT_CONTENT_BYTES, by field name, each with its mxc:// URL.
+// See ai/external-fields.ts.
+export const APP_BOXEL_EXTERNAL_FIELDS_KEY = 'app.boxel.externalFields';
 export const APP_BOXEL_CODE_PATCH_CORRECTNESS_MSGTYPE =
   'app.boxel.codePatchCorrectness';
 export const APP_BOXEL_CODE_PATCH_CORRECTNESS_REL_TYPE =
@@ -123,6 +155,10 @@ export const APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE =
 // list. Deliberately a bare signal — the host re-fetches authoritatively rather
 // than trusting any payload.
 export const REALMS_LIST_UPDATED_EVENT_TYPE = 'realms-list-updated';
+// The same kind of signal, sent to a key's owner when a notice about their
+// keys is recorded for them, so the app can show that they have one waiting.
+// It carries nothing; the app asks the realm server how many are unread.
+export const KEY_NOTICES_UPDATED_EVENT_TYPE = 'key-notices-updated';
 export const APP_BOXEL_ROOM_SKILLS_EVENT_TYPE = 'app.boxel.room.skills';
 export const APP_BOXEL_REALMS_EVENT_TYPE = 'app.boxel.realms';
 export const APP_BOXEL_REALM_SERVERS_EVENT_TYPE = 'app.boxel.realm-servers';
@@ -132,8 +168,18 @@ export interface AppBoxelRealmServersContent {
 }
 export const APP_BOXEL_WORKSPACE_FAVORITES_EVENT_TYPE =
   'app.boxel.workspace-favorites';
+// The public realms a user has added to the Catalogs section of their
+// dashboard, alongside the operator-chosen catalogs every user sees.
+export const APP_BOXEL_CATALOG_REALMS_EVENT_TYPE = 'app.boxel.catalog-realms';
+// The user's own dashboard state: onboarding and agent setup progress. Its
+// shape is in dashboard-state.ts.
+export const APP_BOXEL_DASHBOARD_EVENT_TYPE = 'app.boxel.dashboard';
 export const APP_BOXEL_SYSTEM_CARD_EVENT_TYPE = 'app.boxel.system-card';
 export const APP_BOXEL_REALM_EVENT_TYPE = 'app.boxel.realm-event';
+// The room type of the room a private realm sends its realm events into. Its
+// members are the users the realm's grants name, so one copy of each event
+// reaches all of them, in place of a copy in each one's session room.
+export const APP_BOXEL_REALM_EVENT_ROOM_TYPE = 'app.boxel.realm-events';
 export const APP_BOXEL_ACTIVE_LLM = 'app.boxel.active-llm';
 export const BOT_TRIGGER_EVENT_TYPE = 'app.boxel.bot-trigger';
 export const APP_BOXEL_REASONING_CONTENT_KEY = 'app.boxel.reasoning';
@@ -207,6 +253,18 @@ export const DEFAULT_FALLBACK_MODELS: readonly FallbackModelConfig[] = [
     inputModalities: ['text', 'image', 'file'],
   },
   {
+    modelId: 'anthropic/claude-sonnet-5.5',
+    displayName: 'Anthropic: Claude Sonnet 5.5',
+    toolsSupported: true,
+    inputModalities: ['text', 'image', 'file'],
+  },
+  {
+    modelId: 'anthropic/claude-haiku-5.5',
+    displayName: 'Anthropic: Claude Haiku 5.5',
+    toolsSupported: true,
+    inputModalities: ['text', 'image', 'file'],
+  },
+  {
     modelId: 'anthropic/claude-sonnet-4.6',
     displayName: 'Anthropic: Claude Sonnet 4.6',
     toolsSupported: true,
@@ -226,10 +284,11 @@ export const DEFAULT_FALLBACK_MODELS: readonly FallbackModelConfig[] = [
   },
 ] as const;
 
-export const DEFAULT_FALLBACK_MODEL_ID = 'openai/gpt-6-luna';
+export const DEFAULT_FALLBACK_MODEL_ID = 'anthropic/claude-haiku-5.5';
 
 export const SLIDING_SYNC_AI_ROOM_LIST_NAME = 'ai-room';
 export const SLIDING_SYNC_AUTH_ROOM_LIST_NAME = 'auth-room';
+export const SLIDING_SYNC_REALM_EVENT_ROOM_LIST_NAME = 'realm-event-room';
 export const SLIDING_SYNC_LIST_RANGE_END = 9;
 // Sliding-sync per-room timeline_limit is sized differently per list, and the
 // AI-room list also uses a two-stage value: small during the very first sync
@@ -260,7 +319,9 @@ export const SLIDING_SYNC_LIST_RANGE_END = 9;
 // initiation → update → incremental, plus an extra initiation per file in
 // multi-file batches). The `update` event sits in the middle of that burst and
 // is what DirectoryResource subscribes to for live file-tree refresh; without
-// the higher limit it gets silently dropped from the live Room.timeline.
+// the higher limit it gets silently dropped from the live Room.timeline. The
+// rooms of private realms (realm-event-room list) receive the same bursts, so
+// they use the same limit.
 export const INITIAL_SLIDING_SYNC_LIST_TIMELINE_LIMIT = 1;
 // The ai-bot's room list window. Sliding sync reports changes only for rooms
 // inside the requested range, and matrix-js-sdk does not backfill a `limited`
@@ -273,4 +334,11 @@ export const INITIAL_SLIDING_SYNC_LIST_TIMELINE_LIMIT = 1;
 export const SLIDING_SYNC_AI_BOT_ROOM_LIST_RANGE: [number, number] = [0, 99];
 export const SLIDING_SYNC_AI_ROOM_TIMELINE_LIMIT = 20;
 export const SLIDING_SYNC_AUTH_ROOM_TIMELINE_LIMIT = 20;
+// Sliding sync orders a list by recent activity and reports changes only for
+// rooms inside its range. A host is in the event room of every private realm
+// it has opened that still names it, which can be more rooms than this
+// window, but a room moves back into the window as soon as it gets an event.
+export const SLIDING_SYNC_REALM_EVENT_ROOM_LIST_RANGE: [number, number] = [
+  0, 99,
+];
 export const SLIDING_SYNC_TIMEOUT = 30000;

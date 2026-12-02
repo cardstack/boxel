@@ -112,6 +112,9 @@ function makeDefinitionLookup(): DefinitionLookup {
     async lookupCachedDefinition() {
       return undefined;
     },
+    async lookupCachedDefinitionEntry() {
+      return { status: 'not-cached' as const };
+    },
     async invalidate() {
       return [];
     },
@@ -183,6 +186,7 @@ function wrappedSearch(engine: IndexQueryEngine, sort: unknown) {
         opts: Record<string, never>,
         selectClauseExpression: string[],
         entryType: 'instance',
+        instanceErrorState: 'effective',
         conditionalLiveDoc: boolean,
       ): Promise<{ results: { url?: unknown }[] }>;
     }
@@ -192,6 +196,7 @@ function wrappedSearch(engine: IndexQueryEngine, sort: unknown) {
     {},
     [WRAPPED_PROJECTION],
     'instance',
+    'effective',
     true,
   );
 }

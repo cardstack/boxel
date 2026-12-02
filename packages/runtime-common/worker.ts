@@ -27,8 +27,13 @@ import {
 } from './index.ts';
 import { MatrixClient } from './matrix-client.ts';
 import type { MediaCacheAdapter } from './media-cache.ts';
+import type { MeteredCharges } from './metered-charges.ts';
+import type { OAuthProviderCleanup } from './tasks/oauth-provider-cleanup.ts';
+import type { AIBatchSettlement } from './ai-batches.ts';
 import * as Tasks from './tasks/index.ts';
-import type { WorkerArgs, TaskArgs } from './tasks/index.ts';
+import type { WorkerArgs, TaskArgs, MintRunToken } from './tasks/index.ts';
+import type { CreateOAuthTabAuth } from './oauth-tab-token.ts';
+import type { AutomationAdmissionChecks } from './automation-admission.ts';
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import { heartbeatJob } from './queue.ts';
 
@@ -123,8 +128,19 @@ export interface StreamFileRef {
   isShimmed?: true;
 }
 
+export interface ReadFileOptions {
+  // Called when the realm's response serves no file at the URL, with that
+  // response's status: 404 when the realm finds no file there, and another
+  // status when it answers otherwise, such as an archived realm's 403 or a
+  // redirect to another path.
+  onNoFile?: (status: number) => void;
+}
+
 export interface Reader {
-  readFile: (url: URL) => Promise<TextFileRef | undefined>;
+  readFile: (
+    url: URL,
+    opts?: ReadFileOptions,
+  ) => Promise<TextFileRef | undefined>;
   readStream: (url: URL) => Promise<StreamFileRef | undefined>;
   mtimes: () => Promise<{ [url: string]: number }>;
 }
@@ -206,6 +222,7 @@ export class Worker {
   #queuePublisher: QueuePublisher;
   #virtualNetwork: VirtualNetwork;
   #matrixURL: URL;
+  #matrixServerName: string;
   #matrixClientCache: Map<string, MatrixClient> = new Map();
   #realmAuthCache: Map<string, RealmAuthDataSource> = new Map();
   #secretSeed: string;
@@ -217,6 +234,12 @@ export class Worker {
   #skipPrerenderHtmlRealms: string[];
   #mediaCacheAdapter: MediaCacheAdapter | undefined;
   #createPrerenderAuth: CreatePrerenderAuth;
+  #createOAuthTabAuth: CreateOAuthTabAuth | undefined;
+  #mintRunToken: MintRunToken | undefined;
+  #automationAdmissionChecks: AutomationAdmissionChecks | undefined;
+  #meteredCharges: MeteredCharges | undefined;
+  #oauthProviderCleanup: OAuthProviderCleanup | undefined;
+  #aiBatchSettlement: AIBatchSettlement | undefined;
 
   constructor({
     indexWriter,
@@ -225,6 +248,7 @@ export class Worker {
     queuePublisher,
     virtualNetwork,
     matrixURL,
+    matrixServerName,
     realmServerMatrixUsername,
     secretSeed,
     reportStatus,
@@ -232,9 +256,15 @@ export class Worker {
     reportRealmEvent,
     prerenderer,
     createPrerenderAuth,
+    createOAuthTabAuth,
+    mintRunToken,
+    automationAdmissionChecks,
     indexJobsOnly,
     skipPrerenderHtmlRealms,
     mediaCacheAdapter,
+    meteredCharges,
+    oauthProviderCleanup,
+    aiBatchSettlement,
   }: {
     indexWriter: IndexWriter;
     queue: QueueRunner;
@@ -242,6 +272,9 @@ export class Worker {
     queuePublisher: QueuePublisher;
     virtualNetwork: VirtualNetwork;
     matrixURL: URL;
+    // The name of the Matrix server the homeserver at `matrixURL` serves
+    // (ADR 004 §1.2).
+    matrixServerName: string;
     realmServerMatrixUsername: string;
     secretSeed: string;
     prerenderer: Prerenderer;
@@ -256,11 +289,24 @@ export class Worker {
     // configured (media-cache tasks then no-op).
     mediaCacheAdapter?: MediaCacheAdapter;
     createPrerenderAuth: CreatePrerenderAuth;
+    // See `TaskArgs.createOAuthTabAuth`.
+    createOAuthTabAuth?: CreateOAuthTabAuth;
+    // See `TaskArgs.mintRunToken`.
+    mintRunToken?: MintRunToken;
+    // See `TaskArgs.automationAdmissionChecks`.
+    automationAdmissionChecks?: AutomationAdmissionChecks;
+    // See `TaskArgs.meteredCharges`.
+    meteredCharges?: MeteredCharges;
+    // See `TaskArgs.oauthProviderCleanup`.
+    oauthProviderCleanup?: OAuthProviderCleanup;
+    // See `TaskArgs.aiBatchSettlement`.
+    aiBatchSettlement?: AIBatchSettlement;
   }) {
     this.#queue = queue;
     this.#indexWriter = indexWriter;
     this.#virtualNetwork = virtualNetwork;
     this.#matrixURL = matrixURL;
+    this.#matrixServerName = matrixServerName;
     this.#secretSeed = secretSeed;
     this.#reportStatus = reportStatus;
     this.#reportProgress = reportProgress;
@@ -270,9 +316,15 @@ export class Worker {
     this.#queuePublisher = queuePublisher;
     this.#prerenderer = prerenderer;
     this.#createPrerenderAuth = createPrerenderAuth;
+    this.#createOAuthTabAuth = createOAuthTabAuth;
+    this.#mintRunToken = mintRunToken;
+    this.#automationAdmissionChecks = automationAdmissionChecks;
     this.#indexJobsOnly = indexJobsOnly ?? false;
     this.#skipPrerenderHtmlRealms = skipPrerenderHtmlRealms ?? [];
     this.#mediaCacheAdapter = mediaCacheAdapter;
+    this.#meteredCharges = meteredCharges;
+    this.#oauthProviderCleanup = oauthProviderCleanup;
+    this.#aiBatchSettlement = aiBatchSettlement;
   }
 
   async run() {
@@ -286,6 +338,7 @@ export class Worker {
       getReader,
       log: this.#log,
       matrixURL: this.#matrixURL.href,
+      matrixServerName: this.#matrixServerName,
       dbAdapter: this.#dbAdapter,
       indexWriter: this.#indexWriter,
       prerenderer: this.#prerenderer,
@@ -297,8 +350,14 @@ export class Worker {
       reportProgress: this.reportProgress.bind(this),
       reportRealmEvent: this.reportRealmEvent.bind(this),
       createPrerenderAuth: this.#createPrerenderAuth,
+      createOAuthTabAuth: this.#createOAuthTabAuth,
+      mintRunToken: this.#mintRunToken,
+      automationAdmissionChecks: this.#automationAdmissionChecks,
       mediaCacheAdapter: this.#mediaCacheAdapter,
       skipPrerenderHtmlRealms: this.#skipPrerenderHtmlRealms,
+      meteredCharges: this.#meteredCharges,
+      oauthProviderCleanup: this.#oauthProviderCleanup,
+      aiBatchSettlement: this.#aiBatchSettlement,
     };
 
     let registrations: Record<string, () => Promise<unknown> | unknown> = {
@@ -326,6 +385,11 @@ export class Worker {
         this.#queue.register(`media-cache-gc`, Tasks['mediaCacheGc'](taskArgs)),
       'scoped-css-gc': () =>
         this.#queue.register(`scoped-css-gc`, Tasks['scopedCssGc'](taskArgs)),
+      'oauth-provider-cleanup': () =>
+        this.#queue.register(
+          `oauth-provider-cleanup`,
+          Tasks['oauthProviderCleanup'](taskArgs),
+        ),
       'lint-source': () =>
         this.#queue.register(`lint-source`, Tasks['lintSource'](taskArgs)),
       'full-reindex': () =>
@@ -335,10 +399,33 @@ export class Worker {
           `daily-credit-grant`,
           Tasks['dailyCreditGrant'](taskArgs),
         ),
+      'automation-storage-charge': () =>
+        this.#queue.register(
+          `automation-storage-charge`,
+          Tasks['automationStorageCharge'](taskArgs),
+        ),
+      'automation-tick': () =>
+        this.#queue.register(
+          `automation-tick`,
+          Tasks['automationTick'](taskArgs),
+        ),
+      'automation-reconcile': () =>
+        this.#queue.register(
+          `automation-reconcile`,
+          Tasks['automationReconcile'](taskArgs),
+        ),
+      'ai-batch-settle': () =>
+        this.#queue.register(
+          `ai-batch-settle`,
+          Tasks['aiBatchSettle'](taskArgs),
+        ),
       'run-command': () =>
         this.#queue.register(`run-command`, Tasks['runCommand'](taskArgs)),
       capture: () =>
         this.#queue.register(`capture`, Tasks['capture'](taskArgs)),
+      // An OAuth app's capture, which the same task renders with tab tokens.
+      'capture-oauth': () =>
+        this.#queue.register(`capture-oauth`, Tasks['capture'](taskArgs)),
       // The job type's former names. Workers roll before realm servers, and a
       // realm server still on a previous revision publishes captures under
       // them; the args are wire-identical, so the same task claims them.
@@ -374,6 +461,7 @@ export class Worker {
     } else {
       matrixClient = new MatrixClient({
         matrixURL: new URL(this.#matrixURL),
+        serverName: this.#matrixServerName,
         username: this.#realmServerMatrixUsername,
         seed: this.#secretSeed,
       });
@@ -395,7 +483,7 @@ export class Worker {
     }
     let realmUserId = userIdFromUsername(
       args.realmUsername,
-      this.#matrixURL.href,
+      this.#matrixServerName,
     );
     _fetch = fetcher(
       this.#virtualNetwork.fetch,
@@ -561,22 +649,43 @@ export function getReader(
   }: { stallTimeoutMs?: number } = {},
 ): Reader {
   let readerLog = logger('worker');
-  let parseResponseMetadata = (
+  // The realm's own record of every file's modification time, fetched at most
+  // once per reader and only when a response does not date its content.
+  let realmMtimes: Promise<{ [url: string]: number }> | undefined;
+  let parseResponseMetadata = async (
     response: Response,
     url: URL,
-  ): { lastModified: number; created: number; path: string } => {
+  ): Promise<{ lastModified: number; created: number; path: string }> => {
     let lastModifiedRfc7321 = response.headers.get('last-modified');
-    if (!lastModifiedRfc7321) {
-      throw new Error(`Response for ${url.href} has no 'last-modified' header`);
+    let lastModified: number;
+    if (lastModifiedRfc7321) {
+      // This is RFC-7321 format which is the last modified date format used in HTTP headers
+      lastModified = unixTime(
+        parse(
+          lastModifiedRfc7321.replace(/ GMT$/, 'Z'),
+          'EEE, dd MMM yyyy HH:mm:ssX',
+          new Date(),
+        ).getTime(),
+      );
+    } else {
+      // The body is the file's content whether or not the response dates it,
+      // so a missing date costs only precision, never the read. The date is
+      // taken from the realm's own modification times instead: that is the
+      // value a from-scratch index compares the indexed row against, so a
+      // file read this way is not invalidated again while it is unchanged. A
+      // file the realm does not list is dated by when it was read, which is
+      // no earlier than its content.
+      realmMtimes ??= reader.mtimes().catch(() => ({}));
+      let mtime = (await realmMtimes)[url.href];
+      readerLog.warn(
+        `Response for ${url.href} has no 'last-modified' header; using ${
+          mtime != null
+            ? "the realm's modification time"
+            : 'the time it was read'
+        }`,
+      );
+      lastModified = mtime ?? unixTime(Date.now());
     }
-    // This is RFC-7321 format which is the last modified date format used in HTTP headers
-    let lastModified = unixTime(
-      parse(
-        lastModifiedRfc7321.replace(/ GMT$/, 'Z'),
-        'EEE, dd MMM yyyy HH:mm:ssX',
-        new Date(),
-      ).getTime(),
-    );
 
     let createdRfc7321 = response.headers.get('x-created');
     let created: number;
@@ -692,11 +801,12 @@ export function getReader(
     await response.body?.cancel().catch(() => undefined);
   };
 
-  return {
-    readFile: (url: URL) =>
+  let reader: Reader = {
+    readFile: (url: URL, opts?: ReadFileOptions) =>
       withRetries('readFile', url, async (watchdog, progress) => {
         let response = await fetchSource(url, watchdog, progress);
         if (!servesFileAt(url, response)) {
+          opts?.onNoFile?.(response.status);
           await releaseBody(response);
           return undefined;
         }
@@ -742,7 +852,7 @@ export function getReader(
           }
           throw err;
         }
-        let { lastModified, created, path } = parseResponseMetadata(
+        let { lastModified, created, path } = await parseResponseMetadata(
           response,
           url,
         );
@@ -792,7 +902,7 @@ export function getReader(
           stream = new Uint8Array();
         }
 
-        let { lastModified, created, path } = parseResponseMetadata(
+        let { lastModified, created, path } = await parseResponseMetadata(
           response,
           url,
         );
@@ -872,4 +982,5 @@ export function getReader(
       return mtimes;
     },
   };
+  return reader;
 }

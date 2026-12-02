@@ -4,11 +4,20 @@ import {
   type PrerenderQueue,
   uuidv4,
 } from '@cardstack/runtime-common';
-import type { ConsoleMessage, HTTPRequest, Page } from 'puppeteer';
+import type { CDPSession, ConsoleMessage, HTTPRequest, Page } from 'puppeteer';
 import type { BrowserContext } from 'puppeteer';
+import {
+  isOAuthTabAffinityKey,
+  isRunAffinityKey,
+  realmAffinityKeyOf,
+} from './affinity.ts';
+import { raceNodeTimeout } from './node-race.ts';
 import { fetchFromManager, resolvePrerenderManagerURL } from './config.ts';
 import { prerenderRenderTimeoutMs } from './prerender-constants.ts';
-import type { BrowserManager } from './browser-manager.ts';
+import {
+  BROWSER_LAUNCH_TIMEOUT_MS,
+  type BrowserManager,
+} from './browser-manager.ts';
 import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
 import { AsyncSemaphore } from './async-semaphore.ts';
 import { attachRuntimeExceptionCapture } from './runtime-exception-capture.ts';
@@ -225,12 +234,63 @@ export type ConsoleErrorEntry = {
   revoked?: boolean;
 };
 
+// A caller's wait for a fresh tab, carried across the re-selections it parks
+// between; see `#selectEntryForAffinityOnce`.
+type FreshTabWait = {
+  // When the caller first found no tab ready for it. Its steal deadline,
+  // `#standbyRefillWaitMs`, counts from here.
+  since: number;
+  // `#closeGeneration` at that time. A pool close in between starts the wait
+  // over, against the refill of whatever browser comes next.
+  generation: number;
+  // `#refillFailures` at that time. Once it moves, the refill has failed to
+  // make a standby since the caller started waiting.
+  failures: number;
+};
+
 const log = logger('prerenderer');
 const chromeLog = logger('prerenderer-chrome');
 const STANDBY_CREATION_RETRIES = 3;
 const STANDBY_BACKOFF_MS = 500;
 const STANDBY_BACKOFF_CAP_MS = 4000;
 const CONSOLE_ERROR_LIMIT = 50;
+// How long a console-store discard waits for console messages still being
+// formatted on the tab. Formatting a message is a few CDP round trips; this
+// only bounds a renderer that has stopped answering them.
+const CONSOLE_FORMAT_DRAIN_BUDGET_MS = 2000;
+// How long an awaited `disposeAffinity` waits for its tabs to close before
+// returning. A tab closes only once the render holding it lets go (closing a
+// page under a live render surfaces as a raw protocol error, which the
+// Prerenderer answers by restarting the whole browser), and a render in an
+// unresponsive tab can hold on for minutes. Past this budget the close stays
+// queued behind that render and lands when it releases; the caller moves on.
+const DEFAULT_AFFINITY_TEARDOWN_WAIT_MS = 10_000;
+// How long a caller that needs a fresh tab parks waiting for the standby
+// refill to make one before it may take a tab from another affinity instead.
+// A healthy refill makes a standby in about a second, so this covers one
+// creation plus a retry's backoff and a healthy pool hands out fresh
+// standbys rather than taking warm tabs from other realms. A refill stalled
+// on a hung `createBrowserContext` / `newPage` makes nothing for any caller,
+// and without the deadline each new affinity on the server would wait on it
+// while other affinities' tabs sit idle.
+const DEFAULT_STANDBY_REFILL_WAIT_MS = 5000;
+// A standby creation that runs normally takes at most two
+// `standbyTimeoutMs` waits: the navigation to the standby page, then the
+// wait for its readiness marker. The first creation after a boot or a
+// browser restart also launches Chrome, which `BROWSER_LAUNCH_TIMEOUT_MS`
+// bounds. The other steps (creating the context, opening the page,
+// attaching observability) are CDP calls with no timeout of their own. A
+// creation still running after the launch, both waits and this margin is
+// held by one of those calls, on a browser that no longer answers.
+const STANDBY_CREATION_MARGIN_MS = 15_000;
+
+// How many visits of a realm must finish in time, one after another, before
+// a file-admission cap that its timeouts lowered goes up by one. See
+// `recordVisitOutcome`.
+const ADMISSION_RECOVERY_VISITS = 3;
+// How often callers parked on a spent pool budget re-select even without an
+// event waking them; see `#armTabWaiterRecheck`.
+const TAB_WAITER_RECHECK_MS = 1_000;
 // Budget for the responsiveness probe that gates handing a warm tab back
 // out for reuse (`PRERENDER_TAB_HEALTH_PROBE_MS`; `0` disables the gate).
 //
@@ -253,6 +313,14 @@ const DEFAULT_TAB_HEALTH_PROBE_MS = 3000;
 const MIN_TAB_HEALTH_PROBE_MS = 250;
 
 export class StandbyTargetNotReadyError extends Error {}
+
+// A standby creation passed its deadline. The browser stopped answering a
+// call partway through, so the refill gives up instead of retrying.
+export class StandbyCreationTimeoutError extends Error {}
+
+// `closeAll` abandoned a standby creation in flight. The pool is closing, so
+// the refill ends instead of retrying.
+export class StandbyCreationAbandonedError extends Error {}
 
 // Chrome reconfigures its certificate-verifier service shortly after the
 // browser launches. Asset fetches that are in flight during that window are
@@ -336,6 +404,25 @@ function isExpectedStandbyTargetNotReadyError(error: unknown): boolean {
     /ERR_CONNECTION_REFUSED|returned HTTP 50[23]/.test(error.message) ||
     CERT_VERIFIER_CHANGED.test(error.message)
   );
+}
+
+// Resolves `true` once `promise` settles, or `false` if `ms` elapses first.
+// The promise keeps running either way, so callers hand in one that cannot
+// reject unhandled.
+async function settlesWithin(
+  promise: Promise<unknown>,
+  ms: number,
+): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  let deadline = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([promise.then(() => true as const), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isExpectedStandbyConsoleError(args: {
@@ -432,8 +519,37 @@ export class PagePool {
   // browser restart closes the pool and then keeps using it, so there is no
   // single point at which a flag could be cleared.
   #closeGeneration = 0;
+  // Set when `#ensureStandbyPool` is called while a refill is already
+  // running; the running refill makes one more pass before it settles.
+  #refillRequestedDuringRefill = false;
+  // Bumped each time the refill gives up on a standby after its creation
+  // retries run out, with no close in between. A caller waiting for a fresh
+  // tab records it when it starts waiting (`FreshTabWait.failures`) and stops
+  // waiting once it moves. Failure has to be reported rather than inferred
+  // from pool state: waiting callers' kicks keep a failing refill running
+  // pass after pass, so "no refill running" may never be observed.
+  #refillFailures = 0;
   #creatingStandbys = 0;
+  // One entry per standby creation in flight. `closeAll` calls each to
+  // abandon its creation; see `#createStandby`.
+  #abandonCreations = new Set<() => void>();
+  // Tabs an awaited `disposeAffinity` has detached from `#affinityPages`
+  // whose close hasn't landed yet. Chrome still holds them, so they stay in
+  // the context budget until it lets go.
+  #detachedClosingCount = 0;
+  // Callers that need a fresh tab while the context budget is spent, parked
+  // until a tab is released or the refill settles. See `#waitForFreedTab`.
+  #tabWaiters = new Set<() => void>();
+  // See `#armTabWaiterRecheck`.
+  #tabWaiterRecheck: NodeJS.Timeout | undefined;
   #consoleErrorsByPageId = new Map<string, Map<string, ConsoleErrorEntry>>();
+  // The `Runtime`-enabled CDP session the exception capture holds on each
+  // tab, reused to clear the tab's console store between renders.
+  #runtimeSessionByPageId = new Map<string, CDPSession>();
+  // Console messages whose arguments are still being read on each tab. A
+  // discard of the console store releases those arguments' handles too, so
+  // it waits for these first.
+  #consoleFormatsByPageId = new Map<string, Set<Promise<unknown>>>();
   // Per-pageId map of CDP exceptionId -> bucket key, owned alongside
   // the bucket so it's cleared in lockstep on resetConsoleErrors /
   // takeConsoleErrors / page disposal. Lets the runtime-exception
@@ -464,7 +580,28 @@ export class PagePool {
   // calls bypass this semaphore entirely. Lazily created on first file
   // call per affinity; lifecycle is tied to the affinity itself,
   // cleared in `closeAll`.
+  //
+  // Keyed by realm (`realmAffinityKeyOf`), so a realm's session affinities
+  // share one cap. A file render on one session can wait on a module render
+  // that runs under realm authority, on another of the realm's affinities,
+  // and the headroom the cap holds back has to cover that render too.
   #fileAdmission = new Map<string, AsyncSemaphore>();
+  // A realm's file-admission cap after its visits timed out, keyed like
+  // `#fileAdmission`. A realm whose renders time out is usually loading the
+  // realm server that its own renders fetch from, and every render it keeps
+  // in flight adds to that load. So a timeout halves the realm's cap, and
+  // the cap comes back one step at a time as visits finish in time. A realm
+  // with no entry has `#fileAdmissionCap`. Kept apart from `#fileAdmission`
+  // because that semaphore is dropped whenever the realm goes idle, and a
+  // reduced cap must outlive the gap between one index pass and the next.
+  // `generation` names this cap; see `recordVisitOutcome`.
+  #reducedFileAdmission = new Map<
+    string,
+    { cap: number; generation: number; visitsInTime: number }
+  >();
+  // The last generation given to a reduced cap. A realm at its full cap is
+  // at generation 0.
+  #lastFileAdmissionGeneration = 0;
   // Effective per-affinity file-admission capacity.
   //
   // Under the legacy fixed-pool config (MIN === MAX), the default is
@@ -502,6 +639,15 @@ export class PagePool {
   // the fleet-health log line and by tests; cleared with the rest of the
   // per-affinity state in `closeAll`.
   #unresponsiveTabSwaps = new Map<string, number>();
+  // Count of tabs retired because their post-render reset did not land,
+  // keyed by affinity. Read by `getUnresettableTabRetirements` for the
+  // fleet-health log line and by tests. See `retireUnresettableTab`.
+  #unresettableTabRetirements = new Map<string, number>();
+  // Count of tabs retired, unreset, because the capture or command they
+  // served threw, keyed by affinity. Kept apart from the count above, which
+  // points at content that pins its tab; a throw points elsewhere. Read by
+  // `getTabsRetiredAfterThrow`.
+  #tabsRetiredAfterThrow = new Map<string, number>();
   // When true, `#acquireFileAdmission` becomes a no-op. Used by existing
   // PagePool unit tests that predate the admission feature and exercise
   // tab-routing semantics directly — those tests assume `getPage` doesn't
@@ -512,6 +658,15 @@ export class PagePool {
   // Affinity-eviction notices are part of that registration, so a pool whose
   // server is not registered sends none.
   #registerWithManager: boolean;
+  // Bound on an awaited `disposeAffinity`'s wait for its tabs to close; see
+  // `DEFAULT_AFFINITY_TEARDOWN_WAIT_MS`.
+  #affinityTeardownWaitMs: number;
+  // How long a caller waits for a fresh standby before it may steal; see
+  // `DEFAULT_STANDBY_REFILL_WAIT_MS`.
+  #standbyRefillWaitMs: number;
+  // Bound on one standby creation from start to finish; see
+  // `#createStandby`.
+  #standbyCreationTimeoutMs: number;
 
   constructor(options: {
     maxPages: number;
@@ -536,6 +691,17 @@ export class PagePool {
     // Default true. False when the owning server is reached only directly by
     // its URL and never registers with the prerender manager.
     registerWithManager?: boolean;
+    // Overrides `DEFAULT_AFFINITY_TEARDOWN_WAIT_MS`. Tests use it to drive
+    // the bound on millisecond timescales.
+    affinityTeardownWaitMs?: number;
+    // Overrides `DEFAULT_STANDBY_REFILL_WAIT_MS`. Tests use it to drive
+    // the steal deadline on millisecond timescales.
+    standbyRefillWaitMs?: number;
+    // Overrides the bound on one standby creation, which by default is
+    // `BROWSER_LAUNCH_TIMEOUT_MS`, plus twice `standbyTimeoutMs`, plus
+    // `STANDBY_CREATION_MARGIN_MS`. Tests use
+    // it to drive the bound on millisecond timescales.
+    standbyCreationTimeoutMs?: number;
   }) {
     // Resolve the dynamic-pool envelope. `PRERENDER_PAGE_POOL_MIN` and
     // `_MAX` are the dynamic knobs; when either is unset the pool
@@ -673,6 +839,15 @@ export class PagePool {
     this.#onAffinityDisposed = options.onAffinityDisposed;
     this.#disableFileAdmission = options.disableFileAdmission ?? false;
     this.#registerWithManager = options.registerWithManager ?? true;
+    this.#affinityTeardownWaitMs =
+      options.affinityTeardownWaitMs ?? DEFAULT_AFFINITY_TEARDOWN_WAIT_MS;
+    this.#standbyRefillWaitMs =
+      options.standbyRefillWaitMs ?? DEFAULT_STANDBY_REFILL_WAIT_MS;
+    this.#standbyCreationTimeoutMs =
+      options.standbyCreationTimeoutMs ??
+      BROWSER_LAUNCH_TIMEOUT_MS +
+        2 * this.#standbyTimeoutMs +
+        STANDBY_CREATION_MARGIN_MS;
     this.#tabHealthProbeMs =
       options.tabHealthProbeMs ?? parseTabHealthProbeMs();
     // Resolve the per-affinity file-admission cap.
@@ -766,6 +941,17 @@ export class PagePool {
     return [...this.#affinityPages.keys()];
   }
 
+  // Every affinity the pool holds anything for: tabs, or a shared context
+  // kept as an orphan for the affinity's next visit.
+  getAffinityKeys(): string[] {
+    return [
+      ...new Set([
+        ...this.#affinityPages.keys(),
+        ...this.#sharedContexts.keys(),
+      ]),
+    ];
+  }
+
   // Observability into the shared-context cache — one row per
   // affinity, with `pageCount === 0` rows representing orphans
   // eligible for re-warm reuse or LRU eviction.
@@ -830,7 +1016,7 @@ export class PagePool {
           }
         }
       }
-      let sem = this.#fileAdmission.get(affinityKey);
+      let sem = this.#fileAdmission.get(realmAffinityKeyOf(affinityKey));
       let admissionIdle = true;
       if (sem) {
         if (sem.pendingCount > 0) admissionIdle = false;
@@ -934,7 +1120,7 @@ export class PagePool {
           tabQueuedByPriority[prio] = (tabQueuedByPriority[prio] ?? 0) + n;
         }
       }
-      let sem = this.#fileAdmission.get(affinityKey);
+      let sem = this.#fileAdmission.get(realmAffinityKeyOf(affinityKey));
       let admission = sem
         ? { pending: sem.pendingCount, cap: sem.capacity }
         : { pending: 0, cap: 0 };
@@ -961,9 +1147,53 @@ export class PagePool {
     return { totalTabs, totalPending, affinities };
   }
 
+  // Called as each render takes its tab, so it also clears what the tab's
+  // console has retained since the last render released it.
   resetConsoleErrors(pageId: string): void {
     this.#consoleErrorsByPageId.set(pageId, new Map());
     this.#exceptionKeysByPageId.delete(pageId);
+    this.#discardConsoleStore(pageId);
+  }
+
+  // While a CDP client has `Runtime` enabled — which a Puppeteer page always
+  // does — V8 keeps the arguments of the last thousand console messages
+  // reachable, so an object a card logs would otherwise outlive its render,
+  // through every later render on the tab and however long it then sits idle.
+  // This runs when a render releases its tab and again when the next one takes
+  // it.
+  //
+  // `Runtime.discardConsoleEntries` also releases the handles Puppeteer holds
+  // on those arguments, so a message still being formatted for the log would
+  // lose its argument values. The discard therefore waits for formatting in
+  // flight on the tab, bounded so a renderer that has stopped answering
+  // can't hold it forever. Fire-and-forget: nothing a render does waits on it.
+  #discardConsoleStore(pageId: string): void {
+    let session = this.#runtimeSessionByPageId.get(pageId);
+    if (!session) {
+      return;
+    }
+    let inFlight = [...(this.#consoleFormatsByPageId.get(pageId) ?? [])];
+    void (async () => {
+      if (inFlight.length > 0) {
+        await raceNodeTimeout(
+          Promise.allSettled(inFlight),
+          CONSOLE_FORMAT_DRAIN_BUDGET_MS,
+        );
+      }
+      await session.send('Runtime.discardConsoleEntries');
+    })().catch(() => {});
+  }
+
+  #trackConsoleFormat<T>(pageId: string, formatting: Promise<T>): Promise<T> {
+    let set = this.#consoleFormatsByPageId.get(pageId);
+    if (!set) {
+      set = new Set();
+      this.#consoleFormatsByPageId.set(pageId, set);
+    }
+    let tracked = set;
+    tracked.add(formatting);
+    void formatting.finally(() => tracked.delete(formatting)).catch(() => {});
+    return formatting;
   }
 
   takeConsoleErrors(pageId: string): ConsoleErrorEntry[] {
@@ -1021,6 +1251,9 @@ export class PagePool {
       tabProbeMs: number;
     };
     pageId: string;
+    // The generation of the realm's file-admission cap that admitted this
+    // file render. Pass it back to `recordVisitOutcome`.
+    fileAdmissionGeneration?: number;
     release: () => void;
   }> {
     let signal = opts?.signal;
@@ -1039,6 +1272,7 @@ export class PagePool {
     // waiting on.
     let releaseAdmission: (() => void) | undefined;
     let admissionMs = 0;
+    let fileAdmissionGeneration: number | undefined;
     if (queue === 'file') {
       let admissionStart = Date.now();
       releaseAdmission = await this.#acquireFileAdmission(
@@ -1047,6 +1281,9 @@ export class PagePool {
         priority,
       );
       admissionMs = Date.now() - admissionStart;
+      fileAdmissionGeneration = this.#fileAdmissionGenerationOf(
+        realmAffinityKeyOf(affinityKey),
+      );
     }
     // Every release path (success + the error paths below) funnels
     // through `releaseAdmission?.()`, which already runs idle cleanup
@@ -1071,11 +1308,10 @@ export class PagePool {
     // refill for >120s and propagated to every caller on the server,
     // including reused-tab callers in unrelated affinities).
     //
-    // `#selectEntryForAffinity` only needs a standby when all warm-tab /
-    // orphan-claim / cross-affinity-steal paths fail, and it awaits the
-    // refill itself in that case (returning the wait time as
-    // `tabStartupMs`). Callers that find a warm tab or orphan never
-    // touch `#ensuringStandbys` at all.
+    // `#selectEntryForAffinity` only needs a standby when no warm tab or
+    // orphan context serves the caller, and it parks for one in that case
+    // (returning the wait time as `tabStartupMs`). No caller awaits the
+    // refill itself.
     this.#kickStandbyRefill('getPage pre-acquire');
     try {
       throwIfAborted(signal);
@@ -1104,7 +1340,7 @@ export class PagePool {
     // `tabQueueMs` is the time spent waiting on the per-affinity tab
     // queue / orphan-spawn / cross-affinity-steal selection — i.e. the
     // wall time inside `#selectEntryForAffinity` MINUS the waits that
-    // function reports separately: the standby-refill wait
+    // function reports separately: the wait for a fresh tab
     // (`tabStartupMs`) and the warm-tab liveness probes (`tabProbeMs`).
     // Both subtractions matter for triage: leaving them in would make a
     // cold start or a probed-out wedge read as warm-tab serialization.
@@ -1130,11 +1366,13 @@ export class PagePool {
       throwIfAborted(signal);
     }
     if (entry.affinityKey !== affinityKey) {
-      // The only path that returns an entry tagged for a different
-      // affinity is the brand-new-affinity cross-affinity-steal
-      // fallback in `#selectEntryForAffinity`. It runs only when
-      // `#ensureStandbyPool` couldn't produce a standby — usually a
-      // transient browser-context creation failure. The reassignment
+      // The only paths that return an entry tagged for a different
+      // affinity are the cross-affinity steals in
+      // `#selectEntryForAffinityOnce`: a brand-new affinity's fallback,
+      // and a module / command sub-render's idle-tab steal. Both run only
+      // when the standby refill didn't produce a standby in time — a
+      // browser-context creation failure, a spent budget, or a refill hung
+      // on the browser. The reassignment
       // below keeps the donor entry's `pageId`, so callers that ask
       // "did I get a distinct page from the previous render?" will
       // observe equality across two different affinities. Surfacing
@@ -1145,7 +1383,7 @@ export class PagePool {
       log.warn(
         `cross-affinity steal: reassigning pageId=${entry.pageId} ` +
           `from ${entry.affinityKey} to ${affinityKey} ` +
-          `(standby refill failed to produce a fresh tab; ` +
+          `(standby refill produced no fresh tab in time; ` +
           `standbys=${this.#standbys.size} creating=${this.#creatingStandbys} ` +
           `active=${this.#poolEntryCount()} maxPages=${this.#maxPages})`,
       );
@@ -1155,6 +1393,8 @@ export class PagePool {
     if (entry.transitioning) {
       entry.transitioning = false;
     }
+    // The caller holds the tab, so it can't be its own eviction victim.
+    this.#trimToCap();
     entry.currentQueue = queue;
     let semaphoreStart = Date.now();
     let releaseGlobal: (() => void) | undefined;
@@ -1187,7 +1427,15 @@ export class PagePool {
       releaseTab();
       entry.currentQueue = undefined;
       entry.lastUsedAt = Date.now();
+      this.#discardConsoleStore(entry.pageId);
       releaseAdmission?.();
+      // A caller parked on a spent budget needs this release to turn into a
+      // tab: trimming an affinity it left idle frees budget for the refill,
+      // and the release alone may leave a tab the caller can steal.
+      if (this.#tabWaiters.size > 0) {
+        this.#trimToCap();
+        this.#wakeTabWaiters();
+      }
     };
     return {
       page: entry.page,
@@ -1195,6 +1443,9 @@ export class PagePool {
       reused,
       launchMs: Date.now() - t0,
       waits: { semaphoreMs, admissionMs, tabQueueMs, tabStartupMs, tabProbeMs },
+      ...(fileAdmissionGeneration !== undefined
+        ? { fileAdmissionGeneration }
+        : {}),
       release,
     };
   }
@@ -1241,32 +1492,61 @@ export class PagePool {
     }
     if (awaitIdle) {
       this.#affinityPages.delete(affinityKey);
-      if (entries) {
-        for (let entry of entries) {
-          await this.#closeEntry(entry, retainConsoleErrors);
+      // Each tab's close parks on its lease until the render holding it
+      // releases, and the shared context closes only after every one of its
+      // pages has. So a teardown that outlives the bounded wait below never
+      // closes a page or context out from under a live render; it finishes
+      // in the background once that render lets go.
+      // Detached tabs leave `#affinityPages` now but stay in the context
+      // budget until Chrome lets them go, and each landing close kicks the
+      // refill to fill the budget it frees.
+      this.#detachedClosingCount += entries?.size ?? 0;
+      let teardown = (async () => {
+        if (entries) {
+          await Promise.all(
+            [...entries].map((entry) =>
+              this.#closeEntry(entry, retainConsoleErrors).finally(() => {
+                this.#detachedClosingCount--;
+                this.#kickStandbyRefill('detached tab closed');
+              }),
+            ),
+          );
         }
-      }
-      if (oldShared) {
-        // Close the specific BrowserContext we snapshotted, not
-        // whatever is currently in `#sharedContexts` for this
-        // affinity. A concurrent caller may have overwritten the map
-        // entry with a fresh context (above), and `#closeEntry`'s
-        // `entryOwnsContext` path also closed `oldShared.context`
-        // directly if the map had been overwritten. `BrowserContext.close`
-        // is idempotent, so the duplicate close in that case is a
-        // no-op or a benign protocol-error caught here.
-        try {
-          await oldShared.context.close();
-        } catch (e) {
-          log.warn(`Error closing shared context for ${affinityKey}:`, e);
+        if (oldShared) {
+          // Close the specific BrowserContext we snapshotted, not
+          // whatever is currently in `#sharedContexts` for this
+          // affinity. A concurrent caller may have overwritten the map
+          // entry with a fresh context (above), and `#closeEntry`'s
+          // `entryOwnsContext` path also closed `oldShared.context`
+          // directly if the map had been overwritten. `BrowserContext.close`
+          // is idempotent, so the duplicate close in that case is a
+          // no-op or a benign protocol-error caught here.
+          try {
+            await oldShared.context.close();
+          } catch (e) {
+            log.warn(`Error closing shared context for ${affinityKey}:`, e);
+          }
+          // Clean up the map entry only if it still points to our
+          // snapshot. If overwritten by a concurrent caller, the new
+          // entry stays in place — the affinity is live again under a
+          // fresh context.
+          if (this.#sharedContexts.get(affinityKey) === oldShared) {
+            this.#sharedContexts.delete(affinityKey);
+          }
         }
-        // Clean up the map entry only if it still points to our
-        // snapshot. If overwritten by a concurrent caller, the new
-        // entry stays in place — the affinity is live again under a
-        // fresh context.
-        if (this.#sharedContexts.get(affinityKey) === oldShared) {
-          this.#sharedContexts.delete(affinityKey);
-        }
+      })().catch((e) => {
+        log.warn(`Error tearing down affinity ${affinityKey}:`, e);
+      });
+      let tornDown = await settlesWithin(
+        teardown,
+        this.#affinityTeardownWaitMs,
+      );
+      if (!tornDown) {
+        log.warn(
+          `disposeAffinity ${affinityKey}: tabs still held after ` +
+            `${this.#affinityTeardownWaitMs}ms; returning without waiting ` +
+            `further, and the close lands once the holding render releases`,
+        );
       }
       await this.#notifyManagerAffinityEvicted(affinityKey);
     } else {
@@ -1289,6 +1569,9 @@ export class PagePool {
             if (currentEntries.size === 0) {
               this.#affinityPages.delete(affinityKey);
             }
+            // The closed tab's budget is free now, and the refill doesn't
+            // evict to make room, so it has to be told.
+            this.#kickStandbyRefill('affinity tab closed');
           });
           closePromises.push(p);
           void p;
@@ -1348,18 +1631,28 @@ export class PagePool {
     // where the initial warm is often still running — closes that browser as
     // soon as this resolves. A standby that completed afterwards would add
     // itself to `#standbys` holding a page on the replaced browser, where a
-    // later `getPage` can commandeer it, and its `#creatingStandbys--` would
-    // land below the zero this method resets the counter to, under-reporting
-    // pool occupancy for the life of the process. Pinned by
+    // later `getPage` can commandeer it. Pinned by
     // `tests/page-pool-standby-refill-test.ts`.
     //
-    // Bumping the close generation first is what keeps that wait bounded. The
-    // refill gives up when the generation moves, so this awaits the attempt
-    // already in flight and nothing beyond it. Waiting out the rest costs
-    // `STANDBY_CREATION_RETRIES` standby timeouts plus backoff — long enough
-    // for a caller closing the pool in order to shut down to blow its own
-    // shutdown budget, leaving the process it was tearing down alive.
+    // What this waits for is the refill unwinding, not the creation in
+    // flight. Bumping the close generation stops the refill from starting
+    // another attempt, and the creation in flight is abandoned at once, so
+    // the refill returns without waiting for it. Waiting for either instead
+    // would hold the close too long. The most common reason to close the pool
+    // is to restart a browser that has stopped answering, and a creation on
+    // that browser runs until its full deadline, past the deadline of the
+    // render that asked for the restart; the remaining retries would add
+    // `STANDBY_CREATION_RETRIES` standby timeouts plus backoff, past a
+    // shutdown's budget. An abandoned creation releases its own count (the
+    // counter is never reset; see below), and if it finishes later, what it
+    // made is closed instead of joining `#standbys`. See `#createStandby`. A
+    // creation abandoned while it launches Chrome is safe for the same
+    // reason: the browser restart that follows waits for that launch and
+    // closes what it started.
     this.#closeGeneration++;
+    for (let abandon of [...this.#abandonCreations]) {
+      abandon();
+    }
     let ensuring = this.#ensuringStandbys;
     this.#ensuringStandbys = null;
     if (ensuring) {
@@ -1384,36 +1677,147 @@ export class PagePool {
     for (let affinityKey of [...this.#sharedContexts.keys()]) {
       await this.#closeSharedContext(affinityKey);
     }
+    // The waits above leave room for a refill to start while the pool is
+    // closing: the refill slot is cleared at the top, so any `getPage` or
+    // landing close kicks a fresh one under the generation bumped there, and
+    // it creates on the browser being replaced. Bumping again, in the same
+    // synchronous step as the clears below, makes that refill stale too: it
+    // stops at its next check, the creation it has in flight is abandoned
+    // like the one at the top. What joined the pool after the loops above
+    // read it is closed rather than dropped with the clears while its context
+    // stays open: a standby that refill added, and a tab and shared context a
+    // `getPage` made from it. Nothing after this bump is awaited: a wait here
+    // would reopen the window it closes, letting a refill kicked under the
+    // new generation add a standby on the browser being replaced before the
+    // close resolves. So those strays close in the background; their browser
+    // is going away regardless.
+    //
+    // `#creatingStandbys` is deliberately not reset. Every creation balances
+    // its own increment in a `finally`, so a reset to zero would send the
+    // counter negative when a creation that outlived it settles. A negative
+    // count makes the context budget look free while it is spent: callers
+    // that should wait for a tab throw "No standby page available" instead,
+    // and the refill oversubscribes the browser, for the life of the process.
+    this.#closeGeneration++;
+    for (let abandon of [...this.#abandonCreations]) {
+      abandon();
+    }
+    let strayEntries: Entry[] = [...this.#standbys];
+    for (let entries of this.#affinityPages.values()) {
+      strayEntries.push(...entries);
+    }
+    let straySharedContexts = new Map(this.#sharedContexts);
     this.#affinityPages.clear();
     this.#standbys.clear();
     this.#sharedContexts.clear();
     this.#lru.clear();
     this.#fileAdmission.clear();
+    this.#reducedFileAdmission.clear();
     this.#unresponsiveTabSwaps.clear();
+    this.#unresettableTabRetirements.clear();
+    this.#tabsRetiredAfterThrow.clear();
     this.#ensuringStandbys = null;
-    this.#creatingStandbys = 0;
+    // Callers parked on the closed pool re-select against what comes next —
+    // a restarted browser's standbys, or a throw if nothing can be made.
+    this.#wakeTabWaiters();
+    clearInterval(this.#tabWaiterRecheck);
+    this.#tabWaiterRecheck = undefined;
+    void this.#closeStrays(strayEntries, straySharedContexts);
   }
 
-  async #ensureStandbyPool(): Promise<void> {
-    if (this.#ensuringStandbys) {
-      return await this.#ensuringStandbys;
+  // Closes what `closeAll` cleared from the pool without closing, from the
+  // snapshot it took as it cleared. Tabs close against the snapshot's shared
+  // contexts, since the pool's own map is already empty: a tab in a shared
+  // context closes only its page, and each shared context closes once,
+  // after its tabs. Entries the close already closed are skipped.
+  async #closeStrays(
+    entries: Entry[],
+    sharedContexts: Map<string, SharedContext>,
+  ): Promise<void> {
+    await Promise.all(
+      entries.map((entry) => this.#closeEntry(entry, false, sharedContexts)),
+    );
+    for (let shared of sharedContexts.values()) {
+      if (shared.closing) {
+        continue;
+      }
+      shared.closing = true;
+      try {
+        await shared.context.close();
+      } catch (e) {
+        log.warn(`Error closing shared context for ${shared.affinityKey}:`, e);
+      }
     }
-    this.#ensuringStandbys = this.#ensureStandbyPoolInternal().finally(() => {
-      this.#ensuringStandbys = null;
+  }
+
+  // Returns the shared refill promise itself, never a wrapper around it. A
+  // refill can hang on a browser call that never answers, and every reaction
+  // attached to it is then retained for as long as it hangs, so a wrapper
+  // per call would grow with the request rate. Callers that only kick the
+  // refill attach nothing; the one rejection handler is attached here, when
+  // the refill starts.
+  #ensureStandbyPool(): Promise<void> {
+    if (this.#ensuringStandbys) {
+      // A request that lands mid-refill may carry news the running pass has
+      // already read past — a close that freed budget after the pass found
+      // none — so it buys one more pass rather than vanishing into the dedup.
+      this.#refillRequestedDuringRefill = true;
+      return this.#ensuringStandbys;
+    }
+    let generation = this.#closeGeneration;
+    let refill!: Promise<void>;
+    refill = (async () => {
+      try {
+        do {
+          this.#refillRequestedDuringRefill = false;
+          await this.#ensureStandbyPoolInternal();
+        } while (
+          this.#refillRequestedDuringRefill &&
+          this.#closeGeneration === generation
+        );
+      } finally {
+        // Cleared in the same synchronous step as the loop's last check, so
+        // no request can land between the two and be lost: it either buys
+        // another pass or finds no refill running and starts one. A close
+        // may already have cleared it and a new refill taken its place,
+        // which stays.
+        if (this.#ensuringStandbys === refill) {
+          this.#ensuringStandbys = null;
+        }
+        // Parked callers re-select when the settle changed something they
+        // can act on: a standby to take, or free budget meaning the refill
+        // failed (they then steal or throw). A settle that found the budget
+        // still spent changed nothing, and waking on it would livelock. A
+        // woken caller's re-select starts a fresh refill that settles at
+        // once with no budget, which would wake the next parked caller, and
+        // so on — a microtask cycle that never yields to the release or
+        // landing close that would end it. Those events wake waiters
+        // themselves.
+        if (
+          this.#standbys.size > 0 ||
+          this.#totalContextCount() < this.#maxPages + 1
+        ) {
+          this.#wakeTabWaiters();
+        }
+      }
+    })();
+    // A refill nobody awaits — e.g. one kicked while the browser is
+    // unreachable — must not surface as an unhandled rejection, which
+    // crashes the process under Node's `--unhandled-rejections=strict`.
+    refill.catch((e) => {
+      log.debug('standby refill failed:', e);
     });
-    return await this.#ensuringStandbys;
+    this.#ensuringStandbys = refill;
+    return refill;
   }
 
   // Fire-and-forget kick used by call sites that don't need to await
   // refill completion (post-acquire warming, post-eviction warming,
-  // pre-acquire warming inside `getPage`). Always attaches `.catch`
-  // so an unhandled rejection from `#ensureStandbyPool` — e.g. when
-  // the browser is unreachable — can't crash the process under
-  // Node's `--unhandled-rejections=strict` mode.
+  // pre-acquire warming inside `getPage`). The refill's failure handler
+  // is attached once by `#ensureStandbyPool`.
   #kickStandbyRefill(reason: string): void {
-    void this.#ensureStandbyPool().catch((e) => {
-      log.debug(`background standby refill failed (${reason}):`, e);
-    });
+    log.trace(`kicking standby refill (${reason})`);
+    void this.#ensureStandbyPool();
   }
 
   async #ensureStandbyPoolInternal(): Promise<void> {
@@ -1439,6 +1843,12 @@ export class PagePool {
       }
       let standby = await this.#createStandbyWithRetries(generation);
       if (!standby) {
+        if (this.#closeGeneration === generation) {
+          this.#refillFailures++;
+          // Waiting callers act on the failure now, rather than at the
+          // settle, which their own kicks can postpone indefinitely.
+          this.#wakeTabWaiters();
+        }
         return;
       }
     }
@@ -1461,39 +1871,231 @@ export class PagePool {
 
   #totalContextCount(): number {
     return (
-      this.#poolEntryCount() + this.#standbys.size + this.#creatingStandbys
+      this.#poolEntryCount() +
+      this.#detachedClosingCount +
+      this.#standbys.size +
+      this.#creatingStandbys
     );
   }
 
-  async #prepareSlotForStandby(): Promise<boolean> {
-    if (this.#totalContextCount() < this.#maxPages + 1) {
-      return true;
-    }
-    if (this.#poolEntryCount() > this.#maxPages) {
-      await this.#evictLRUAffinity();
-      return this.#totalContextCount() < this.#maxPages + 1;
-    }
-    return false;
+  // True when a caller with no tab should wait for one rather than give up:
+  // the budget is spent, so the refill can't make a tab until something
+  // frees it (a release that leaves an affinity idle for `#trimToCap`, a
+  // close landing, a standby creation finishing), or a refill is already
+  // running and will wake waiters when it settles — including one kicked by
+  // a close that landed just after this caller's own refill found no
+  // budget. Free budget with no refill running means the refill itself
+  // failed; a caller then steals or throws. A refill that failed while
+  // others' kicks keep it running is reported by `#refillFailures`.
+  #shouldAwaitFreedTab(): boolean {
+    return (
+      !this.#disableStandbyRefill &&
+      (this.#totalContextCount() >= this.#maxPages + 1 ||
+        this.#ensuringStandbys !== null)
+    );
   }
 
-  async #evictLRUAffinity(): Promise<void> {
-    let lruAffinity = this.#lru.values().next().value as string | undefined;
-    if (!lruAffinity) {
-      return;
+  // True while the refill can still hand a waiting caller a fresh standby:
+  // one is being created, or the budget has room for one. With the budget
+  // spent and nothing being created, no standby comes until something frees
+  // budget, and that is not worth holding a caller back from a steal for.
+  #standbyCanCome(): boolean {
+    return (
+      this.#desiredStandbyCount() > 0 &&
+      (this.#creatingStandbys > 0 ||
+        this.#totalContextCount() < this.#maxPages + 1)
+    );
+  }
+
+  // Parks a caller that needs a fresh tab until something it can act on
+  // happens, then re-runs selection: a standby is created, a tab is
+  // released, the refill settles, the pool closes, the 1s recheck fires, or
+  // `until` arrives — the caller's steal deadline. Without it the caller
+  // would throw — which the Prerenderer answers by restarting the whole
+  // browser — or, for a module / command sub-render, queue behind the very
+  // render it is blocking. The wait ends with the caller's signal. `wait`
+  // carries when the caller started waiting, so its deadline holds across
+  // re-selections.
+  async #selectOnceTabFrees(
+    affinityKey: string,
+    queue: PrerenderQueue,
+    signal: AbortSignal | undefined,
+    priority: number,
+    tabStartupMs: number,
+    wait: FreshTabWait,
+    until?: number,
+  ): Promise<{
+    entry: PoolEntry;
+    reused: boolean;
+    releaseTab: () => void;
+    tabStartupMs: number;
+  }> {
+    let startedAt = Date.now();
+    await this.#waitForFreedTab(signal, until);
+    // Only this park: a re-selection that parks again reports its own park
+    // in `result.tabStartupMs`, and the tab acquire that follows a steal is
+    // queue time, not startup.
+    let parkedMs = Date.now() - startedAt;
+    let result = await this.#selectEntryForAffinityOnce(
+      affinityKey,
+      queue,
+      signal,
+      priority,
+      wait,
+    );
+    result.tabStartupMs += tabStartupMs + parkedMs;
+    return result;
+  }
+
+  // Registers the waiter synchronously, so no wake can slip in between the
+  // caller's budget check and the wait. `until` wakes this waiter alone at
+  // that time.
+  async #waitForFreedTab(signal?: AbortSignal, until?: number): Promise<void> {
+    throwIfAborted(signal);
+    // An over-cap pool with an idle affinity can free budget right now.
+    this.#trimToCap();
+    await new Promise<void>((resolve, reject) => {
+      let deadline: NodeJS.Timeout | undefined;
+      let onAbort = () => {
+        clearTimeout(deadline);
+        this.#tabWaiters.delete(wake);
+        reject(
+          new PrerenderCancelledError({
+            state: 'queued',
+            reason:
+              typeof signal?.reason === 'string' ? signal.reason : undefined,
+          }),
+        );
+      };
+      let wake = () => {
+        clearTimeout(deadline);
+        this.#tabWaiters.delete(wake);
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      this.#tabWaiters.add(wake);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (until !== undefined) {
+        deadline = setTimeout(wake, Math.max(0, until - Date.now()));
+        deadline.unref?.();
+      }
+      this.#armTabWaiterRecheck();
+    });
+  }
+
+  #wakeTabWaiters(): void {
+    if (this.#tabWaiters.size === 0) return;
+    let waiters = [...this.#tabWaiters];
+    this.#tabWaiters.clear();
+    for (let wake of waiters) {
+      wake();
     }
-    // Default `awaitIdle: true` is intentional: the refill loop
-    // here serializes on the eviction's `page.close()`. Concurrent
-    // `getPage` callers awaiting the shared `#ensuringStandbys`
-    // promise see the completed post-close state — including a
-    // fresh standby — so cross-affinity-steal racing on a single
-    // remaining tab is avoided. Pre-CS-11139, that dedup leaked
-    // the wait to every caller fleet-wide; CS-11139's structural
-    // fix keeps independent callers off this critical section, so
-    // only the refill loop pays for the stuck-page close, which is
-    // the right tradeoff. The CS-11140 wins (orphan-claim race fix,
-    // supplementary-tab bookkeeping) still apply through the
-    // `disposeAffinity` body.
-    await this.disposeAffinity(lruAffinity);
+  }
+
+  // Safety net under the event-driven wakes. Some paths free a tab without
+  // passing through one — a `getPage` that aborts or loses the render
+  // semaphore after taking its tab, a re-selection dropping a doomed lease,
+  // a pool close — and a parked caller would otherwise wait for an
+  // unrelated event that, on a quiet server, may never come. While anyone
+  // is parked, one shared timer wakes them every
+  // `TAB_WAITER_RECHECK_MS` to re-select. Being a timer, it can't form the
+  // microtask cycle the settle-wake guard in `#ensureStandbyPool` prevents.
+  #armTabWaiterRecheck(): void {
+    if (this.#tabWaiterRecheck) return;
+    this.#tabWaiterRecheck = setInterval(() => {
+      if (this.#tabWaiters.size === 0) {
+        clearInterval(this.#tabWaiterRecheck);
+        this.#tabWaiterRecheck = undefined;
+        return;
+      }
+      this.#wakeTabWaiters();
+    }, TAB_WAITER_RECHECK_MS);
+    this.#tabWaiterRecheck.unref?.();
+  }
+
+  // The context budget is `#maxPages` tabs plus one standby, counting
+  // standbys still being created and tabs whose close is in flight, whether
+  // or not they are still attached to the pool. The refill only fills budget that is already
+  // free; it never evicts to make room. Every brand-new affinity waits on this
+  // refill for its first tab, so an eviction here — and the close it waits
+  // on — would stall all of them. The cap is enforced where tabs are handed
+  // out instead (`#trimToCap`), and whatever frees budget kicks the refill.
+  //
+  // Async so the refill yields here before `#createStandbyWithRetries`; see
+  // the generation note on that method.
+  async #prepareSlotForStandby(): Promise<boolean> {
+    return this.#totalContextCount() < this.#maxPages + 1;
+  }
+
+  // Brings the live tab count back to `#maxPages` by evicting idle
+  // affinities, least-recently-used first. Runs where the count can cross
+  // the cap: once a caller holds the tab it was handed, and after
+  // contraction lowers the cap. So a standby commandeered at the cap is
+  // paid for in the same step by an idle affinity, and the pool rests at
+  // the cap rather than above it.
+  //
+  // Busy affinities are never victims. LRU order is "last acquired", not
+  // "last released", so the oldest key can belong to a tab that is
+  // mid-render, and a render in an unresponsive tab can run for minutes.
+  // When every tab is busy the pool stays over the cap — by at most the one
+  // standby, since the refill can't create another while the budget is
+  // spent — until an affinity goes idle. A release trims only when a caller
+  // is parked waiting for a tab (`#waitForFreedTab`): otherwise the
+  // affinity just released is the likeliest victim, and its next caller may
+  // already be inside `getPage`, short of tab selection, about to lose the
+  // warm tab it was coming back for. The next hand-out trims instead.
+  //
+  // Synchronous: the awaited dispose detaches the victim from the pool
+  // before its first await, so its tabs stop counting as live at once. They
+  // stay in the context budget until their close lands, which then kicks
+  // the refill. Nothing waits on the dispose itself.
+  #trimToCap(): void {
+    let evicted = false;
+    while (this.#liveEntryCount() > this.#maxPages) {
+      let victim = this.#lruIdleAffinity();
+      if (!victim) {
+        break;
+      }
+      evicted = true;
+      void this.disposeAffinity(victim).catch((e) => {
+        log.warn(`Error evicting ${victim} to stay within the pool cap:`, e);
+      });
+      if (this.#affinityPages.has(victim)) {
+        // The loop relies on the dispose detaching its victim synchronously;
+        // stop rather than pick the same victim again if it ever doesn't.
+        break;
+      }
+    }
+    if (evicted) {
+      this.#kickStandbyRefill('pool cap trim');
+    }
+  }
+
+  #lruIdleAffinity(): string | undefined {
+    for (let affinityKey of this.#lru) {
+      let entries = this.#affinityPages.get(affinityKey);
+      if (entries && entries.size > 0 && this.#isAffinityIdle(entries)) {
+        return affinityKey;
+      }
+    }
+    return undefined;
+  }
+
+  // An affinity is idle when every one of its tabs is: nobody holds or is
+  // queued for the tab, and no close or cross-affinity migration is in
+  // flight on it. Only an idle affinity can be disposed without waiting on
+  // a render.
+  #isAffinityIdle(entries: Set<PoolEntry>): boolean {
+    for (let entry of entries) {
+      if (
+        entry.closing ||
+        entry.transitioning ||
+        entry.queue.pendingCount !== 0
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // Takes the refill's generation rather than reading the counter itself. The
@@ -1515,15 +2117,28 @@ export class PagePool {
       }
       attempt++;
       try {
-        return await this.#createStandby();
+        return await this.#createStandby(refillGeneration);
       } catch (e) {
         let message = `Standby creation attempt ${attempt} failed (page pool capacity ${this.#totalContextCount()}/${this.#maxPages + 1}):`;
-        if (isExpectedStandbyTargetNotReadyError(e)) {
+        if (
+          isExpectedStandbyTargetNotReadyError(e) ||
+          e instanceof StandbyCreationAbandonedError
+        ) {
           log.debug(message, e);
         } else {
           log.error(message, e);
         }
-        if (attempt >= STANDBY_CREATION_RETRIES) {
+        // A browser that left a call unanswered past the creation deadline
+        // won't answer a retry either, and each retry would hold parked
+        // callers for another full deadline. Failing the refill now lets
+        // them throw, which restarts the browser. An abandoned creation
+        // means the pool is closing, and the backoff before a retry would
+        // only delay the close.
+        if (
+          e instanceof StandbyCreationTimeoutError ||
+          e instanceof StandbyCreationAbandonedError ||
+          attempt >= STANDBY_CREATION_RETRIES
+        ) {
           return undefined;
         }
         await delay(backoffMs);
@@ -1533,8 +2148,93 @@ export class PagePool {
     return undefined;
   }
 
-  async #createStandby(): Promise<StandbyEntry> {
+  // Bounded by `#standbyCreationTimeoutMs`. While a creation runs, the refill
+  // that started it doesn't settle and `#creatingStandbys` counts it, and a
+  // caller that needs a fresh tab parks for as long as that lasts (see
+  // `#shouldAwaitFreedTab`). So one CDP call that never answers would park
+  // every such caller until its own abort, for the life of the process, with
+  // nothing reporting the refill as failed. Past the deadline the creation is
+  // abandoned: the counter is released, the refill fails, and the parked
+  // callers steal or throw. A throw from a render makes the Prerenderer
+  // restart the browser. `closeAll` abandons a creation in flight the same
+  // way. If an abandoned creation finishes later, what it made is closed and
+  // never joins the pool.
+  //
+  // Resolves undefined when the pool was closed after the page booted but
+  // before this creation added it, so the abandon came too late to win the
+  // race: the page lives on the browser that close is replacing, so it is
+  // closed rather than added to `#standbys`. That close runs in the
+  // background, as it does for an abandoned creation: `closeAll` waits for
+  // this refill to return, and awaiting `context.close()` on a browser that
+  // has stopped answering would hold the close with no deadline.
+  async #createStandby(
+    refillGeneration: number,
+  ): Promise<StandbyEntry | undefined> {
     this.#creatingStandbys++;
+    let creation = this.#openStandby();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let abandon!: () => void;
+    let outcome = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new StandbyCreationTimeoutError(
+              `Standby creation did not finish in ${this.#standbyCreationTimeoutMs}ms; abandoning it`,
+            ),
+          ),
+        this.#standbyCreationTimeoutMs,
+      );
+      abandon = () =>
+        reject(
+          new StandbyCreationAbandonedError(
+            'Standby creation abandoned because the pool is closing',
+          ),
+        );
+    });
+    this.#abandonCreations.add(abandon);
+    try {
+      let entry = await Promise.race([creation, outcome]);
+      if (this.#closeGeneration !== refillGeneration) {
+        void this.#closeEntry(entry);
+        return undefined;
+      }
+      this.#standbys.add(entry);
+      this.#wakeTabWaiters();
+      return entry;
+    } catch (e) {
+      if (
+        e instanceof StandbyCreationTimeoutError ||
+        e instanceof StandbyCreationAbandonedError
+      ) {
+        if (e instanceof StandbyCreationTimeoutError) {
+          log.error(e.message);
+        } else {
+          log.debug(e.message);
+        }
+        creation.then(
+          (late) => {
+            log.warn(
+              `Abandoned standby creation finished later; closing pageId=${late.pageId}`,
+            );
+            return this.#closeEntry(late);
+          },
+          () => {
+            // It failed on its own, and closed its context as it did.
+          },
+        );
+      }
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      this.#abandonCreations.delete(abandon);
+      this.#creatingStandbys--;
+    }
+  }
+
+  // The steps of one standby creation, from getting the browser to the
+  // loaded standby page. On failure it closes the context it created. The
+  // caller adds the entry to the pool.
+  async #openStandby(): Promise<StandbyEntry> {
     let context: BrowserContext | undefined;
     try {
       let browser = await this.#browserManager.getBrowser();
@@ -1549,7 +2249,7 @@ export class PagePool {
       let pageId = uuidv4();
       await this.#attachPageObservability(page, 'standby', pageId);
       await this.#loadStandbyPage(page, pageId);
-      let entry: StandbyEntry = {
+      return {
         type: 'standby',
         context,
         page,
@@ -1557,8 +2257,6 @@ export class PagePool {
         lastUsedAt: Date.now(),
         queue: new TabQueue(),
       };
-      this.#standbys.add(entry);
-      return entry;
     } catch (e) {
       if (isExpectedStandbyTargetNotReadyError(e)) {
         log.debug('Standby page target is not ready yet:', e);
@@ -1573,8 +2271,6 @@ export class PagePool {
         }
       }
       throw e;
-    } finally {
-      this.#creatingStandbys--;
     }
   }
 
@@ -1749,10 +2445,11 @@ export class PagePool {
       // this flag.
       return () => {};
     }
-    let semaphore = this.#fileAdmission.get(affinityKey);
+    let admissionKey = realmAffinityKeyOf(affinityKey);
+    let semaphore = this.#fileAdmission.get(admissionKey);
     if (!semaphore) {
-      semaphore = new AsyncSemaphore(this.#fileAdmissionCap);
-      this.#fileAdmission.set(affinityKey, semaphore);
+      semaphore = new AsyncSemaphore(this.#fileAdmissionCapOf(admissionKey));
+      this.#fileAdmission.set(admissionKey, semaphore);
     }
     let rawRelease = await semaphore.acquire(signal, priority);
     // Wrap the raw release so every release path (success or any of
@@ -1763,8 +2460,93 @@ export class PagePool {
     // it away — bounded but not zero leak.
     return () => {
       rawRelease();
-      this.#maybeDropIdleFileAdmission(affinityKey);
+      this.#maybeDropIdleFileAdmission(admissionKey);
     };
+  }
+
+  #fileAdmissionCapOf(admissionKey: string): number {
+    return (
+      this.#reducedFileAdmission.get(admissionKey)?.cap ??
+      this.#fileAdmissionCap
+    );
+  }
+
+  #fileAdmissionGenerationOf(admissionKey: string): number {
+    return this.#reducedFileAdmission.get(admissionKey)?.generation ?? 0;
+  }
+
+  // How a visit of the affinity's realm ended. A visit that timed out halves
+  // the realm's file-admission cap, down to one. Visits already admitted keep
+  // their tabs; the realm's waiting visits are admitted under the new cap.
+  // After `ADMISSION_RECOVERY_VISITS` visits in a row finish in time, the cap
+  // goes up by one, until it is back at `#fileAdmissionCap`. A visit that
+  // ended another way (cancelled, failed before it rendered, or wedged by the
+  // card it rendered) says nothing about the realm's load, and callers don't
+  // report it.
+  //
+  // Only a visit admitted under the realm's current cap moves it:
+  // `admissionGeneration` is the `fileAdmissionGeneration` of the visit's
+  // lease, and each change of cap starts a new generation. When the realm
+  // server is slow, a realm's visits in flight usually time out together, and
+  // the first of them halves the cap once for all of them. A visit admitted
+  // before the cap went down did not run under the lower cap, so its finishing
+  // in time doesn't count toward raising it.
+  recordVisitOutcome(
+    affinityKey: string,
+    outcome: 'in-time' | 'timed-out',
+    admissionGeneration: number,
+  ) {
+    if (this.#disableFileAdmission) {
+      return;
+    }
+    let admissionKey = realmAffinityKeyOf(affinityKey);
+    if (admissionGeneration !== this.#fileAdmissionGenerationOf(admissionKey)) {
+      return;
+    }
+    let reduced = this.#reducedFileAdmission.get(admissionKey);
+    let cap = reduced?.cap ?? this.#fileAdmissionCap;
+    let nextCap: number;
+    if (outcome === 'timed-out') {
+      nextCap = Math.max(1, Math.floor(cap / 2));
+      this.#reducedFileAdmission.set(admissionKey, {
+        cap: nextCap,
+        generation: ++this.#lastFileAdmissionGeneration,
+        visitsInTime: 0,
+      });
+    } else {
+      if (!reduced) {
+        return;
+      }
+      let visitsInTime = reduced.visitsInTime + 1;
+      if (visitsInTime < ADMISSION_RECOVERY_VISITS) {
+        reduced.visitsInTime = visitsInTime;
+        return;
+      }
+      nextCap = Math.min(cap + 1, this.#fileAdmissionCap);
+      if (nextCap >= this.#fileAdmissionCap) {
+        this.#reducedFileAdmission.delete(admissionKey);
+      } else {
+        this.#reducedFileAdmission.set(admissionKey, {
+          cap: nextCap,
+          generation: ++this.#lastFileAdmissionGeneration,
+          visitsInTime: 0,
+        });
+      }
+    }
+    if (nextCap === cap) {
+      return;
+    }
+    this.#fileAdmission.get(admissionKey)?.setCapacity(nextCap);
+    let message = `file-queue admission for ${admissionKey}: cap ${cap} -> ${nextCap} (full cap=${this.#fileAdmissionCap}) after ${
+      outcome === 'timed-out'
+        ? 'a visit timed out'
+        : `${ADMISSION_RECOVERY_VISITS} visits in time`
+    }`;
+    if (outcome === 'timed-out') {
+      log.warn(message);
+    } else {
+      log.info(message);
+    }
   }
 
   // Called after each file release. Drops the semaphore entry for
@@ -1785,6 +2567,19 @@ export class PagePool {
     let count = 0;
     for (let entries of this.#affinityPages.values()) {
       count += entries.size;
+    }
+    return count;
+  }
+
+  // Tabs that can still be handed to a caller — `#poolEntryCount` less the
+  // ones whose close is in flight. This is the count `#maxPages` caps;
+  // closing tabs stay in the context budget until Chrome lets them go.
+  #liveEntryCount(): number {
+    let count = 0;
+    for (let entries of this.#affinityPages.values()) {
+      for (let entry of entries) {
+        if (!entry.closing) count++;
+      }
     }
     return count;
   }
@@ -1980,18 +2775,16 @@ export class PagePool {
     // artificially throttle concurrency.
     let standbyVictim: StandbyEntry | undefined;
     let oldestAffinity: string | undefined;
-    if (this.#standbys.size > 0) {
+    // When the live tabs outnumber the lowered cap, only disposing an
+    // affinity keeps the pool within it; dropping a standby would leave the
+    // pool a tab over.
+    let liveOverLoweredCap = this.#liveEntryCount() > this.#maxPages - 1;
+    if (this.#standbys.size > 0 && !liveOverLoweredCap) {
       standbyVictim = this.#selectLRUTab([...this.#standbys]);
     } else {
       let oldestStamp = Infinity;
       for (let [affinityKey, entries] of this.#affinityPages.entries()) {
-        let allIdle = [...entries].every(
-          (entry) =>
-            !entry.closing &&
-            !entry.transitioning &&
-            entry.queue.pendingCount === 0,
-        );
-        if (!allIdle) continue;
+        if (!this.#isAffinityIdle(entries)) continue;
         let lastUsedAt = Math.max(
           ...[...entries].map((entry) => entry.lastUsedAt),
         );
@@ -2003,8 +2796,11 @@ export class PagePool {
     }
     let actualTabs = this.#poolEntryCount() + this.#standbys.size;
     // Three cases allow shrinking the cap by one:
-    //   1. A standby exists → drop it.
-    //   2. A fully-idle affinity exists → dispose it.
+    //   1. A standby exists and the live tabs already fit the lowered
+    //      cap → drop it.
+    //   2. A fully-idle affinity exists → dispose it. When the live tabs
+    //      don't fit the lowered cap this is the only case that applies,
+    //      so the pool never rests above its cap after a contraction.
     //   3. No standbys and no eligible affinity, but the cap is
     //      over-provisioned vs the actual resource count
     //      (`#maxPages - 1 >= actualTabs`) → shrink alone. This case
@@ -2054,6 +2850,9 @@ export class PagePool {
     if (oldestAffinity) {
       await this.disposeAffinity(oldestAffinity);
     }
+    // A pool that was already over its cap can still be over the lowered
+    // one after a single disposal.
+    this.#trimToCap();
   }
 
   // Is this entry still a valid target to hand a caller? A tab is
@@ -2182,6 +2981,51 @@ export class PagePool {
     return this.#maxPages < ceiling;
   }
 
+  // Retire a tab its render could not reset (see `tab-reset.ts`), or whose
+  // render threw before it could be: the page may still be on the rendered
+  // card, so whatever that card runs would carry on into the next render
+  // routed there. The caller holds the lease, so the close lands once it
+  // releases, as it does for the reuse probe's retirements, and as there a
+  // tab that is its affinity's only live one takes the affinity down with it
+  // (`#retireWedgedTab`): the affinity's bookkeeping goes and the manager is
+  // told, while its BrowserContext stays as an orphan for the replacement
+  // tab to claim, warm HTTP cache and all. `reason` picks
+  // the count the retirement is recorded in. Returns whether a live entry
+  // was found.
+  async retireUnresettableTab(
+    affinityKey: string,
+    pageId: string,
+    reason: 'reset-failed' | 'render-threw',
+  ): Promise<boolean> {
+    let entry = [...(this.#affinityPages.get(affinityKey) ?? [])].find(
+      (e) => e.pageId === pageId && !e.closing,
+    );
+    if (!entry) {
+      return false;
+    }
+    let counts =
+      reason === 'reset-failed'
+        ? this.#unresettableTabRetirements
+        : this.#tabsRetiredAfterThrow;
+    counts.set(affinityKey, (counts.get(affinityKey) ?? 0) + 1);
+    await this.#retireWedgedTab(entry, affinityKey);
+    return true;
+  }
+
+  // Per-affinity count of tabs retired because their post-render reset did
+  // not land, since the pool last started (`closeAll` clears it), for the
+  // fleet-health log line. A rising count points at that realm's content
+  // keeping its tab's main thread busy after its render.
+  getUnresettableTabRetirements(): Record<string, number> {
+    return Object.fromEntries(this.#unresettableTabRetirements);
+  }
+
+  // Per-affinity count of tabs retired because the capture or command they
+  // served threw, on the same terms as the count above.
+  getTabsRetiredAfterThrow(): Record<string, number> {
+    return Object.fromEntries(this.#tabsRetiredAfterThrow);
+  }
+
   // Retire a tab that failed its reuse probe.
   //
   // Scope is the one tab the probe actually condemned. A wedge is a
@@ -2236,6 +3080,7 @@ export class PagePool {
       })
       .finally(() => {
         this.#detachAffinityEntry(entry);
+        this.#kickStandbyRefill('unresponsive tab closed');
       });
     this.#kickStandbyRefill('unresponsive tab retirement');
   }
@@ -2411,33 +3256,58 @@ export class PagePool {
     queue: PrerenderQueue,
     signal?: AbortSignal,
     priority: number = 0,
+    // This caller's wait for a fresh tab, carried in from a parked
+    // selection; see `#selectOnceTabFrees`.
+    parkedWait?: FreshTabWait,
   ): Promise<{
     entry: PoolEntry;
     reused: boolean;
     releaseTab: () => void;
-    // Time this call spent awaiting the standby-refill machinery
-    // (`#ensureStandbyPool`). Non-zero only on the paths that needed
+    // Time this call spent parked waiting for a fresh tab
+    // (`#selectOnceTabFrees`). Non-zero only on the paths that needed
     // a fresh standby because no warm tab / orphan / cross-affinity
     // tab was available. Reported to `getPage` so the caller's
-    // `tabStartupMs` only attributes the wait actually paid for —
-    // dedup-amplified waits from unrelated callers no longer leak in.
+    // `tabStartupMs` only attributes the wait actually paid for.
     tabStartupMs: number;
   }> {
     let tabStartupMs = 0;
-    // The two standby-refill await sites below are intentionally
-    // INLINED as `if (current < desired) { await ... }` rather than
-    // pulled into a helper. `await asyncHelper()` yields one
-    // microtask even when the helper returns synchronously (the
-    // resolved Promise still rounds through the microtask queue).
-    // That extra hop shifts the relative microtask order against a
-    // sibling caller hitting the simpler same-affinity
-    // `least-pending` branch — the sibling reaches
-    // `entry.queue.acquire` earlier, inflates `pendingCount` past
-    // the cross-affinity scan's `> 1` filter, and forces this
-    // caller to throw `'No standby page available for prerender'`
-    // despite a valid stealable candidate existing. Inlining the
-    // check keeps the no-op path strictly synchronous so the
-    // relative ordering matches the pre-CS-11139 shape.
+    // A caller that needs a fresh tab never awaits the standby refill. The
+    // refill is one promise for every caller on the server, it settles only
+    // when its whole pass is done, and it can hang on a browser call that
+    // never answers. The caller kicks it and parks (`#selectOnceTabFrees`),
+    // which wakes on each standby the refill creates, and selects again.
+    //
+    // Selection stays synchronous up to the first tab acquire or park. An
+    // `await` on a path that ends up doing nothing still yields a microtask,
+    // and that lets a sibling caller on the simpler same-affinity
+    // `least-pending` branch reach `entry.queue.acquire` first, inflate
+    // `pendingCount` past the cross-affinity steal's donor filter, and leave
+    // this caller throwing `'No standby page available for prerender'`
+    // despite a valid stealable candidate. The
+    // `queues same-realm request when tab is transitioning` test in
+    // `prerendering-test.ts` pins that ordering.
+    //
+    // A pool close since the caller parked starts its wait over, against the
+    // refill of whatever browser comes next.
+    let parked =
+      parkedWait !== undefined &&
+      parkedWait.generation === this.#closeGeneration;
+    let wait: FreshTabWait = parked
+      ? parkedWait!
+      : {
+          since: Date.now(),
+          generation: this.#closeGeneration,
+          failures: this.#refillFailures,
+        };
+    // "Prefer a fresh standby over taking another affinity's warm tab" is a
+    // deadline on the steal: the caller may steal once it has waited this
+    // long for a standby. See `DEFAULT_STANDBY_REFILL_WAIT_MS`.
+    let stealAt = wait.since + this.#standbyRefillWaitMs;
+    // The refill failed to make a standby since this caller started waiting.
+    // The caller stops waiting and goes on to steal or throw, rather than
+    // kick another refill and park again; the throw is what lets the
+    // Prerenderer restart a browser that can't make tabs.
+    let refillGaveUp = this.#refillFailures !== wait.failures;
     let entries = this.#affinityPages.get(affinityKey);
     let entryList = entries
       ? [...entries].filter((entry) => !entry.closing)
@@ -2466,11 +3336,17 @@ export class PagePool {
     //    for the queued sub-render. File renders still respect the
     //    per-affinity cap (via the admission semaphore upstream) so
     //    cross-realm fairness for the file workload is preserved.
+    //
+    // An automation run's affinity is held to one tab, with no escape hatch:
+    // see `isRunAffinityKey`. Its runs queue on that tab, and a run never
+    // waits on a sub-render of its own, so it can't deadlock there.
+    let tabCap = this.#tabCapFor(affinityKey);
     let canExpandPastAffinityCap =
       this.#highPriorityMaxPages > this.#minPages &&
       this.#maxPages < this.#highPriorityMaxPages &&
-      queue !== 'file';
-    if (entryList.length < this.#affinityTabMax || canExpandPastAffinityCap) {
+      queue !== 'file' &&
+      !isRunAffinityKey(affinityKey);
+    if (entryList.length < tabCap || canExpandPastAffinityCap) {
       // Prefer spawning into the affinity's shared context over
       // adopting a fresh standby — whether that context is orphan
       // (carries the realm's warm HTTP cache from before eviction)
@@ -2496,68 +3372,89 @@ export class PagePool {
       // file-admission cap is supposed to keep room for. The cap
       // bounds file workload at `affinityTabMax − 1`, leaving global-
       // pool headroom for a non-file call — but the headroom is only
-      // a reservation, not a spawned tab. Without this synchronous
-      // refill+retry, the call falls through to the busy-tab fallback
+      // a reservation, not a spawned tab. Without waiting here for a
+      // fresh tab, the call falls through to the busy-tab fallback
       // below and queues behind the file render that's awaiting this
       // sub-render: the self-referential prerender deadlock.
       // `#ensureStandbyPool` respects `#maxPages` via
-      // `#prepareSlotForStandby`, so this can't oversubscribe the
-      // global pool. Note this path only fires under
-      // `entryList.length < #affinityTabMax` — the at-cap case (every
-      // tab held by file renders, no dynamic-expansion budget) still
-      // falls through to busy-tab below. That residual deadlock
-      // requires either operator-side capacity tuning or the high-
-      // priority tier escape hatch beneath this branch.
+      // `#prepareSlotForStandby`, so the refill kicked here can't
+      // oversubscribe the global pool.
       //
-      // We await `#ensureStandbyPool` UNCONDITIONALLY here (not gated
-      // on `current < desired`). Reason: `#currentStandbyCount` =
-      // `#standbys.size + #creatingStandbys`. If the file render that
-      // arrived just before this caller consumed the only standby and
-      // its post-acquire `#kickStandbyRefill` is already creating a
-      // replacement, `creatingStandbys > 0` inflates `current` to
-      // meet `desired` while `#standbys.size` is still 0. A
-      // `current < desired` guard would skip the await; the
-      // subsequent `commandeerDormantTab(standbyOnly:true)` would
-      // then fail to find a real standby and the caller would fall
-      // through to the busy-tab branch — exactly the deadlock this
-      // change is meant to prevent. Two scenarios produce no-op
-      // behavior: (a) the pool is genuinely healthy with
-      // `#standbys.size >= desired` and no refill in flight —
-      // `#ensureStandbyPoolInternal`'s loop returns at line 1266
-      // (`current >= desired`); (b) a refill is in flight —
-      // `#ensureStandbyPool` returns the existing `#ensuringStandbys`
-      // promise via dedup at line 1242 and we wait for it. Both
-      // produce the right shape: no spurious creation when not needed,
-      // wait when needed.
-      if (queue !== 'file' && entryList.length < this.#affinityTabMax) {
-        let startedAt = Date.now();
-        await this.#ensureStandbyPool();
-        tabStartupMs += Date.now() - startedAt;
-        let refilled = this.#commandeerDormantTab(affinityKey, {
-          standbyOnly: true,
-        });
-        if (refilled) {
-          let releaseTab = await refilled.queue.acquire(signal, priority);
-          return { entry: refilled, reused: false, releaseTab, tabStartupMs };
+      // Under the affinity cap the sub-render parks for a tab whether or
+      // not a standby is on its way. A spent budget frees when a release
+      // leaves an affinity idle for `#trimToCap`, or a close lands, and
+      // either kicks the refill. Once its steal deadline passes it may take
+      // an idle tab of another affinity, but only an idle one: a busy tab
+      // may be held by the very render this sub-render is blocking.
+      //
+      // At the affinity cap (every tab held by file renders) it got here
+      // through the dynamic-expansion escape hatch, and parks only while a
+      // standby is on its way and its deadline hasn't passed. Past that it
+      // falls through to the busy-tab fallback below. That residual
+      // deadlock requires either operator-side capacity tuning or the
+      // high-priority tier escape hatch.
+      //
+      // Once the refill has failed, the sub-render takes an idle tab of
+      // another affinity if there is one and otherwise throws, as a file
+      // caller does. The busy-tab fallback below would queue it behind the
+      // render it is blocking until that render times out.
+      if (queue !== 'file' && refillGaveUp) {
+        let stolen = await this.#stealCrossAffinityTab(
+          affinityKey,
+          0,
+          signal,
+          priority,
+        );
+        if (stolen) {
+          return { ...stolen, tabStartupMs };
         }
+        throw new Error('No standby page available for prerender');
       }
-      // No orphan, no commandeer-able tab/standby. If we got here
-      // through the dynamic-expansion escape hatch, drive an
-      // expansion + fresh spawn so the saturated module/command
-      // sub-render isn't forced to queue behind the file render
-      // it's blocking.
-      if (canExpandPastAffinityCap && this.#tryExpand(priority)) {
-        if (this.#currentStandbyCount() < this.#desiredStandbyCount()) {
-          let startedAt = Date.now();
-          await this.#ensureStandbyPool();
-          tabStartupMs += Date.now() - startedAt;
+      if (queue !== 'file') {
+        // With the budget spent and nothing being created, lift the global
+        // cap so the refill has room to make this sub-render's tab. Gated
+        // on `#standbyCanCome` so a caller that wakes before its standby
+        // lands doesn't expand the pool a second time.
+        if (canExpandPastAffinityCap && !this.#standbyCanCome()) {
+          this.#tryExpand(priority);
         }
-        let after = this.#commandeerDormantTab(affinityKey, {
-          standbyOnly: true,
-        });
-        if (after) {
-          let releaseTab = await after.queue.acquire(signal, priority);
-          return { entry: after, reused: false, releaseTab, tabStartupMs };
+        this.#kickStandbyRefill('selection needs a fresh tab');
+        let beforeDeadline = Date.now() < stealAt;
+        if (entryList.length < tabCap) {
+          // False only when the refill is disabled; the kick above has
+          // otherwise just started or joined one.
+          if (this.#shouldAwaitFreedTab()) {
+            if (!beforeDeadline) {
+              let stolen = await this.#stealCrossAffinityTab(
+                affinityKey,
+                0,
+                signal,
+                priority,
+              );
+              if (stolen) {
+                return { ...stolen, tabStartupMs };
+              }
+            }
+            return await this.#selectOnceTabFrees(
+              affinityKey,
+              queue,
+              signal,
+              priority,
+              tabStartupMs,
+              wait,
+              beforeDeadline ? stealAt : undefined,
+            );
+          }
+        } else if (beforeDeadline && this.#standbyCanCome()) {
+          return await this.#selectOnceTabFrees(
+            affinityKey,
+            queue,
+            signal,
+            priority,
+            tabStartupMs,
+            wait,
+            stealAt,
+          );
         }
       }
     }
@@ -2586,136 +3483,155 @@ export class PagePool {
     }
     if (entryList.length === 0) {
       // Brand-new affinity: no warm tabs of its own to fall back on.
-      // Wait once on the fire-and-forget refill before considering
-      // cross-affinity steals — queueing behind another realm's in-
-      // flight render would serialize this caller against unrelated
-      // work, and a fresh standby is typically much faster than
-      // whatever a busy donor tab is currently rendering. Pre-fix
-      // (CS-11139), the upfront synchronous `await
-      // #ensureStandbyPool()` in `getPage` made this ordering implicit;
-      // now we make it explicit here so brand-new affinities still get
-      // a fresh standby in preference to busy-tab queueing.
+      // While a fresh standby is on its way, park for it before
+      // considering cross-affinity steals — queueing behind another
+      // realm's in-flight render would serialize this caller against
+      // unrelated work, and a fresh standby is typically much faster
+      // than whatever a busy donor tab is currently rendering.
       //
-      // The gate here is intentional and asymmetric with the non-file
-      // spawn-branch above. There the deadlock cost of skipping is
-      // unbounded (the caller queues on the very tab whose work it
-      // blocks), so we await unconditionally. Here the cost of
-      // skipping is only a cross-affinity-steal hop — itself a
-      // designed fallback — so paying an extra microtask for a no-op
-      // await is the wrong trade. It also shifts microtask ordering
-      // against a concurrent same-affinity file caller arriving on
-      // an idle tab, which the
-      // `queues same-realm request when tab is transitioning` test in
-      // `prerendering-test.ts` pins.
-      if (this.#currentStandbyCount() < this.#desiredStandbyCount()) {
-        let startedAt = Date.now();
-        await this.#ensureStandbyPool();
-        tabStartupMs += Date.now() - startedAt;
-      }
-      throwIfAborted(signal);
-      let retryShared = this.#tryClaimOrphanContext(affinityKey);
-      if (retryShared) {
-        return {
-          ...(await this.#spawnPoolEntryInSharedContext(
-            retryShared,
+      // The park ends at the caller's steal deadline. A refill stalled on
+      // a hung browser call makes nothing for anyone, and past the deadline
+      // the caller goes on to the steal instead of waiting on it while
+      // other affinities' tabs sit idle. With no standby on its way at all
+      // there is nothing to wait for, and the caller steals at once.
+      if (!refillGaveUp) {
+        if (!this.#standbyCanCome()) {
+          // Tab/affinity exhaustion is itself a saturation signal — one the
+          // render-semaphore-fullness heuristic in
+          // `#maybeExpandUnderSaturation` (the acquire-time expansion hook)
+          // cannot see. A distinct affinity has arrived with no warm tab of
+          // its own, no orphan context, and no commandeer-able standby, and
+          // the refill can't conjure one because the live cap
+          // (`#maxPages`) is the binding limit here — not concurrent render
+          // count. The tabs we'd otherwise steal below are idle, not
+          // rendering, so the render semaphore reads as un-saturated and the
+          // acquire-time hook never fires. Under a workload that contends on
+          // many distinct affinities (N affinities, only `#maxPages` tabs)
+          // this is the steady state: without expanding here the pool stays
+          // pinned at its idle floor no matter how high `#maxBurstPages` is.
+          // If the pool can still grow, lift the cap so the refill makes a
+          // fresh tab for this affinity rather than stealing a warm tab from
+          // another realm. (`#tryExpand` is a no-op at the tier ceiling or
+          // under a fixed-size pool, so this degrades cleanly back to the
+          // steal.)
+          this.#tryExpand(priority);
+        }
+        this.#kickStandbyRefill('selection needs a fresh tab');
+        if (this.#standbyCanCome() && Date.now() < stealAt) {
+          return await this.#selectOnceTabFrees(
             affinityKey,
-          )),
-          reused: false,
-          tabStartupMs,
-        };
-      }
-      let retryCommandeered = this.#commandeerDormantTab(affinityKey, {
-        standbyOnly: true,
-      });
-      if (retryCommandeered) {
-        let releaseTab = await retryCommandeered.queue.acquire(
-          signal,
-          priority,
-        );
-        return {
-          entry: retryCommandeered,
-          reused: false,
-          releaseTab,
-          tabStartupMs,
-        };
-      }
-      // Tab/affinity exhaustion is itself a saturation signal — one the
-      // render-semaphore-fullness heuristic in
-      // `#maybeExpandUnderSaturation` (the acquire-time expansion hook)
-      // cannot see. A distinct affinity has arrived with no warm tab of
-      // its own, no orphan context, and no commandeer-able standby, and
-      // the refill above couldn't conjure one because the live cap
-      // (`#maxPages`) is the binding limit here — not concurrent render
-      // count. The tabs we'd otherwise steal below are idle, not
-      // rendering, so the render semaphore reads as un-saturated and the
-      // acquire-time hook never fires. Under a workload that contends on
-      // many distinct affinities (N affinities, only `#maxPages` tabs)
-      // this is the steady state: without expanding here the pool stays
-      // pinned at its idle floor no matter how high `#maxBurstPages` is.
-      // If the pool can still grow, lift the cap and spawn a fresh tab
-      // for this affinity rather than stealing a warm tab from another
-      // realm. (`#tryExpand` is a no-op at the tier ceiling or under a
-      // fixed-size pool, so this degrades cleanly back to the steal.)
-      if (this.#tryExpand(priority)) {
-        // Await the refill UNCONDITIONALLY here — not gated on
-        // `#currentStandbyCount() < #desiredStandbyCount()`. When a
-        // post-acquire `#kickStandbyRefill` is already creating a
-        // standby, `#creatingStandbys` inflates `#currentStandbyCount()`
-        // up to the desired count while `#standbys` is still empty, so a
-        // guarded await would skip, the commandeer below would find no
-        // *ready* standby, and the caller would fall through to the very
-        // cross-affinity steal this expansion exists to avoid. The await
-        // dedups onto any in-flight creation via `#ensuringStandbys` and
-        // returns fast when the pool is already warm; only this caller
-        // (which genuinely needs a fresh tab) pays the wait, attributed
-        // to `tabStartupMs`. Same in-flight-refill race the non-file
-        // spawn path above handles with an unconditional await.
-        let startedAt = Date.now();
-        await this.#ensureStandbyPool();
-        tabStartupMs += Date.now() - startedAt;
-        let expandedCommandeered = this.#commandeerDormantTab(affinityKey, {
-          standbyOnly: true,
-        });
-        if (expandedCommandeered) {
-          let releaseTab = await expandedCommandeered.queue.acquire(
+            queue,
             signal,
             priority,
-          );
-          return {
-            entry: expandedCommandeered,
-            reused: false,
-            releaseTab,
             tabStartupMs,
-          };
+            wait,
+            stealAt,
+          );
         }
       }
-      // Refill couldn't produce a tab (e.g. `createBrowserContext`
-      // exhausted retries) and the pool is at its ceiling (or fixed
+      // Refill couldn't produce a tab in time (e.g. `createBrowserContext`
+      // exhausted retries or hung) or the pool is at its ceiling (or fixed
       // size). Fall back to cross-affinity steal so the caller has
       // *some* path to a tab — better than throwing while there are
       // idle tabs on other affinities.
-      let crossAffinityEntries: PoolEntry[] = [];
-      for (let [assignedAffinity, entries] of this.#affinityPages.entries()) {
-        if (assignedAffinity === affinityKey) continue;
-        for (let entry of entries) {
-          if (entry.closing || entry.transitioning) continue;
-          if (entry.queue.pendingCount > 1) continue;
-          crossAffinityEntries.push(entry);
-        }
+      let stolen = await this.#stealCrossAffinityTab(
+        affinityKey,
+        1,
+        signal,
+        priority,
+      );
+      if (stolen) {
+        return { ...stolen, tabStartupMs };
       }
-      if (crossAffinityEntries.length > 0) {
-        let entry = this.#selectLeastPendingTab(crossAffinityEntries);
-        entry.transitioning = true;
-        try {
-          let releaseTab = await entry.queue.acquire(signal, priority);
-          return { entry, reused: false, releaseTab, tabStartupMs };
-        } catch (error) {
-          entry.transitioning = false;
-          throw error;
-        }
+      // Nothing to steal either: every other tab already has a holder and a
+      // waiter. With the budget spent that is a wait, not a failure — a
+      // release or a landing close frees a tab for this caller. After a
+      // failed refill it is a failure.
+      if (!refillGaveUp && this.#shouldAwaitFreedTab()) {
+        return await this.#selectOnceTabFrees(
+          affinityKey,
+          queue,
+          signal,
+          priority,
+          tabStartupMs,
+          wait,
+        );
       }
     }
     throw new Error('No standby page available for prerender');
+  }
+
+  // The most tabs `affinityKey` may hold at once.
+  #tabCapFor(affinityKey: string): number {
+    return isRunAffinityKey(affinityKey) ? 1 : this.#affinityTabMax;
+  }
+
+  // Takes a tab another affinity holds, leaving it tagged with the donor's
+  // key; `getPage` re-tags it once the caller holds it. A donor qualifies
+  // with at most `maxDonorPending` holders and waiters: 1 lets a caller queue
+  // behind one render on the donor tab, 0 takes only an idle tab. Returns
+  // `undefined` when no tab qualifies.
+  async #stealCrossAffinityTab(
+    affinityKey: string,
+    maxDonorPending: number,
+    signal: AbortSignal | undefined,
+    priority: number,
+  ): Promise<
+    { entry: PoolEntry; reused: boolean; releaseTab: () => void } | undefined
+  > {
+    // An OAuth app's tab never changes hands either way: see
+    // `isOAuthTabAffinityKey`. Such a render waits for a fresh standby, whose
+    // BrowserContext is new, or fails as any render with no tab does.
+    if (isOAuthTabAffinityKey(affinityKey)) {
+      return undefined;
+    }
+    let crossAffinityEntries: PoolEntry[] = [];
+    for (let [assignedAffinity, entries] of this.#affinityPages.entries()) {
+      if (assignedAffinity === affinityKey) continue;
+      if (isOAuthTabAffinityKey(assignedAffinity)) continue;
+      for (let entry of entries) {
+        if (entry.closing || entry.transitioning) continue;
+        if (entry.queue.pendingCount > maxDonorPending) continue;
+        if (this.#contextHostsAnotherTab(entry)) continue;
+        crossAffinityEntries.push(entry);
+      }
+    }
+    if (crossAffinityEntries.length === 0) {
+      return undefined;
+    }
+    let entry = this.#selectLeastPendingTab(crossAffinityEntries);
+    entry.transitioning = true;
+    try {
+      let releaseTab = await entry.queue.acquire(signal, priority);
+      return { entry, reused: false, releaseTab };
+    } catch (error) {
+      entry.transitioning = false;
+      throw error;
+    }
+  }
+
+  // A stolen tab takes its BrowserContext, and the localStorage its renders
+  // hand their sessions through, to the affinity that steals it. While
+  // another tab still lives in that context, the two affinities would share
+  // that storage, and one's sessions could replace the other's mid-render.
+  #contextHostsAnotherTab(entry: PoolEntry): boolean {
+    for (let entries of this.#affinityPages.values()) {
+      for (let other of entries) {
+        if (
+          other !== entry &&
+          !other.closed &&
+          other.context === entry.context
+        ) {
+          return true;
+        }
+      }
+    }
+    for (let standby of this.#standbys) {
+      if (!standby.closed && standby.context === entry.context) {
+        return true;
+      }
+    }
+    return false;
   }
 
   #selectLRUTab<T extends Entry>(entries: T[]): T {
@@ -2830,18 +3746,25 @@ export class PagePool {
     // prerender. The pre-CS-11139 upfront `await
     // #ensureStandbyPool()` in `getPage` made this implicit — by
     // the time `commandeerDormantTab` ran, a fresh standby was
-    // always available. Now cross-affinity steal is reserved for
-    // the awaited-refill fallback in `#selectEntryForAffinity`'s
-    // entryList===0 branch.
+    // always available. Cross-affinity steal is reserved for the
+    // fallbacks in `#selectEntryForAffinityOnce` that run once a
+    // caller's wait for a fresh standby is over.
     if (opts?.standbyOnly) {
+      return undefined;
+    }
+    // An OAuth app's tab never changes hands either way: see
+    // `isOAuthTabAffinityKey`.
+    if (isOAuthTabAffinityKey(affinityKey)) {
       return undefined;
     }
 
     let idleCandidates: PoolEntry[] = [];
     for (let [assignedAffinity, entries] of this.#affinityPages.entries()) {
       if (assignedAffinity === affinityKey) continue;
+      if (isOAuthTabAffinityKey(assignedAffinity)) continue;
       for (let entry of entries) {
         if (entry.closing) continue;
+        if (this.#contextHostsAnotherTab(entry)) continue;
         if (entry.queue.pendingCount === 0) {
           idleCandidates.push(entry);
         }
@@ -2936,7 +3859,14 @@ export class PagePool {
 
   #reassignAffinityTab(entry: PoolEntry, affinityKey: string): PoolEntry {
     let oldAffinityKey = entry.affinityKey;
-    this.#detachAffinityEntry(entry);
+    // The manager knows affinities only by realm. A tab moving between two
+    // affinities of one realm still serves that realm here, so the realm is
+    // not reported evicted on the way.
+    this.#detachAffinityEntry(entry, {
+      notifyManager:
+        !oldAffinityKey ||
+        realmAffinityKeyOf(oldAffinityKey) !== realmAffinityKeyOf(affinityKey),
+    });
     // CS-10817 step 2/3: the moving page takes its BrowserContext with
     // it — the context is still in use, just under a different
     // affinity. Transfer the shared-context row rather than running
@@ -3018,7 +3948,10 @@ export class PagePool {
     this.#touchLRU(affinityKey);
   }
 
-  #detachAffinityEntry(entry: PoolEntry): void {
+  #detachAffinityEntry(
+    entry: PoolEntry,
+    opts: { notifyManager?: boolean } = {},
+  ): void {
     let affinityKey = entry.affinityKey;
     if (!affinityKey) return;
     let entries = this.#affinityPages.get(affinityKey);
@@ -3027,16 +3960,30 @@ export class PagePool {
     if (entries.size === 0) {
       this.#affinityPages.delete(affinityKey);
       this.#lru.delete(affinityKey);
-      void this.#notifyManagerAffinityEvicted(affinityKey);
+      if (opts.notifyManager !== false) {
+        void this.#notifyManagerAffinityEvicted(affinityKey);
+      }
     }
   }
 
+  // The manager knows a realm's session affinities only as the realm, so the
+  // realm is reported gone once no other affinity of it has a live tab here.
   async #notifyManagerAffinityEvicted(affinityKey: string): Promise<void> {
     if (!this.#registerWithManager) return;
+    let realmKey = realmAffinityKeyOf(affinityKey);
+    for (let [key, entries] of this.#affinityPages) {
+      if (
+        key !== affinityKey &&
+        realmAffinityKeyOf(key) === realmKey &&
+        [...entries].some((entry) => !entry.closing)
+      ) {
+        return;
+      }
+    }
     try {
       const managerURL = resolvePrerenderManagerURL();
       let target = new URL(
-        `${managerURL}/prerender-servers/affinities/${encodeURIComponent(affinityKey)}`,
+        `${managerURL}/prerender-servers/affinities/${encodeURIComponent(realmKey)}`,
       );
       target.searchParams.set('url', this.#serverURL);
       await fetchFromManager(target, { method: 'DELETE' }).catch((e) => {
@@ -3047,7 +3994,13 @@ export class PagePool {
     }
   }
 
-  async #closeEntry(entry: Entry, retainConsoleErrors = false): Promise<void> {
+  // `sharedContexts` is where the entry's affinity context is looked up; the
+  // pool's own map unless the pool has already been cleared around it.
+  async #closeEntry(
+    entry: Entry,
+    retainConsoleErrors = false,
+    sharedContexts = this.#sharedContexts,
+  ): Promise<void> {
     // Idempotent. `closing` marks an in-flight close, so it can't stand in
     // for "already closed" — the flag is set the moment a close begins and
     // stays set while it parks on the tab lease. A second close of the same
@@ -3080,9 +4033,7 @@ export class PagePool {
         // the shared-context bookkeeping only ever tears down the
         // single tracked context. Detect the mismatch up front and
         // close the entry's own context directly.
-        let shared = affinityKey
-          ? this.#sharedContexts.get(affinityKey)
-          : undefined;
+        let shared = affinityKey ? sharedContexts.get(affinityKey) : undefined;
         let entryOwnsContext = !shared || shared.context !== entry.context;
         if (entryOwnsContext) {
           await entry.context.close();
@@ -3109,11 +4060,16 @@ export class PagePool {
           }
           if (closePromise) {
             // `#closeEntry` returns only after the BrowserContext is
-            // fully torn down. Awaiting here prevents the caller
-            // (e.g. `disposeAffinity`) from returning to code that
-            // starts a new render while chrome is still disposing
-            // the old context — confusing module errors during
-            // incremental re-indexing otherwise.
+            // fully torn down. Awaiting here keeps an awaited
+            // `disposeAffinity` from returning to code that starts a
+            // new render while chrome is still disposing the old
+            // context — confusing module errors during incremental
+            // re-indexing otherwise. That guarantee holds within the
+            // dispose's teardown bound (`#affinityTeardownWaitMs`). A
+            // close still parked behind a render past it lands later,
+            // and a render started in the meantime gets a fresh
+            // context: the dispose marked the old shared context
+            // `closing`, so it is never handed out again.
             await closePromise;
           }
         }
@@ -3137,6 +4093,8 @@ export class PagePool {
     // away, which is exactly when this method runs (regardless of
     // retainConsoleErrors, which is a separate per-render flag).
     this.#affinityKeyByPageId.delete(entry.pageId);
+    this.#runtimeSessionByPageId.delete(entry.pageId);
+    this.#consoleFormatsByPageId.delete(entry.pageId);
   }
 
   // Returns a Promise when the release forces a context close —
@@ -3271,7 +4229,7 @@ export class PagePool {
     // even when the page's JS thread is too pegged to answer an
     // in-page diagnostic. Best-effort: attach failures resolve cleanly.
     await attachNetworkInflightTracker(page);
-    await attachRuntimeExceptionCapture({
+    let runtimeSession = await attachRuntimeExceptionCapture({
       page,
       // Resolved at log-emit time so adoption / re-tagging that
       // updates `#affinityKeyByPageId` flows through to the capture's
@@ -3286,6 +4244,9 @@ export class PagePool {
           this.#recordRevokedException(pageId, exceptionId),
       },
     });
+    if (runtimeSession) {
+      this.#runtimeSessionByPageId.set(pageId, runtimeSession);
+    }
   }
 
   // Returns false if the entry could not be recorded (storage at
@@ -3347,6 +4308,29 @@ export class PagePool {
     return this.#tryExpand(priority ?? 0);
   }
 
+  // Test-only seam: the live tab count `#maxPages` caps, so tests can
+  // assert the cap holds across commandeers, releases and contraction.
+  __test_liveTabCount(): number {
+    return this.#liveEntryCount();
+  }
+
+  // Test-only seam: the context-budget accounting the refill and the
+  // wait-or-throw decision read, so tests can assert it stays balanced
+  // across failed creations and closes.
+  __test_contextBudget(): {
+    creating: number;
+    standbys: number;
+    used: number;
+    budget: number;
+  } {
+    return {
+      creating: this.#creatingStandbys,
+      standbys: this.#standbys.size,
+      used: this.#totalContextCount(),
+      budget: this.#maxPages + 1,
+    };
+  }
+
   // Test-only seam: invokes the saturation-detection hook the way
   // `getPage` does, so unit tests can assert that expansion fires
   // when the render semaphore is at capacity. Forwards `priority` so
@@ -3388,7 +4372,10 @@ export class PagePool {
     page.on('console', async (message: ConsoleMessage) => {
       try {
         let logFn = this.#logMethodForConsole(message.type());
-        let formatted = await this.#formatConsoleMessage(message);
+        let formatted = await this.#trackConsoleFormat(
+          pageId,
+          this.#formatConsoleMessage(message),
+        );
         let location = message.location();
         let locationData = location?.url
           ? {

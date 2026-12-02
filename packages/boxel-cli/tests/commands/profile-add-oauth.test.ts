@@ -1,0 +1,942 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
+import {
+  ProfileManager,
+  signInAgainCommand,
+} from '../../src/lib/profile-manager.js';
+import type { MatrixAuth } from '../../src/lib/auth.js';
+import {
+  OAuthNotOfferedError,
+  type BoxelApiProvider,
+  type OAuthLoginResult,
+} from '../../src/lib/oauth-login.js';
+import {
+  addOAuthProfile,
+  addProfile,
+  noBrowserHere,
+  describeSignIn,
+  profileCommand,
+  resolveEnvironment,
+  suggestOAuthSignIn,
+  type AddProfileDeps,
+} from '../../src/commands/profile.js';
+
+const { environment } = resolveEnvironment({ staging: true });
+const matrixId = '@example-user:stack.cards';
+const issuer = environment.realmServerUrl.replace(/\/$/, '');
+
+const provider: BoxelApiProvider = {
+  resource: issuer,
+  issuer,
+  authorizationEndpoint: `${issuer}/_oauth-provider/auth`,
+  tokenEndpoint: `${issuer}/_oauth-provider/token`,
+  revocationEndpoint: `${issuer}/_oauth-provider/token/revocation`,
+};
+
+function signedIn(
+  overrides: Partial<OAuthLoginResult['tokens']> = {},
+): OAuthLoginResult {
+  return {
+    provider,
+    tokens: {
+      accessToken: 'access-token-placeholder',
+      refreshToken: 'refresh-token-placeholder',
+      accessExpiresAt: '2026-11-24T00:10:00.000Z',
+      connectionEndsAt: '2026-12-24T00:00:00.000Z',
+      ...overrides,
+    },
+    user: { userId: matrixId, displayName: 'Example User' },
+  };
+}
+
+function matrixAuth(accessToken = 'matrix-token'): MatrixAuth {
+  return {
+    accessToken,
+    deviceId: 'DEVICE',
+    userId: matrixId,
+    matrixUrl: environment.matrixUrl,
+  };
+}
+
+// `boxel profile add --oauth` with the browser sign-in and the terminal
+// stood in for. A question `answers` has no reply for fails the test.
+function deps({
+  tty,
+  answers = {},
+  oauthLogin = async () => signedIn(),
+  remote = false,
+}: {
+  tty: boolean;
+  answers?: Record<string, string>;
+  oauthLogin?: AddProfileDeps['oauthLogin'];
+  // Whether there is no browser here: SSH, or Linux with no display.
+  remote?: boolean;
+}) {
+  let prompt = vi.fn(async (question: string) => {
+    if (!(question in answers)) {
+      throw new Error(`unexpected question: ${question}`);
+    }
+    return answers[question];
+  });
+  return {
+    prompt,
+    deps: {
+      oauthLogin: vi.fn(oauthLogin),
+      oauthDeviceLogin: vi.fn(async () => signedIn()),
+      noBrowserHere: () => remote,
+      revokeConnection: vi.fn(async () => true),
+      secureSignOut: vi.fn(async () => {}),
+      matrixLogout: vi.fn(async () => {}),
+      ensurePersonalRealmWithOAuth: vi.fn(async () => ({
+        outcome: 'has-realms' as const,
+      })),
+      browserLogin: vi.fn(async () => matrixAuth('browser-token')),
+      secureOriginForProfiles: vi.fn(async () => undefined),
+      ensurePersonalRealm: vi.fn(async () => ({
+        outcome: 'has-realms' as const,
+      })),
+      prompt,
+      isTty: () => tty,
+    } satisfies AddProfileDeps,
+  };
+}
+
+describe('boxel profile add --oauth, signing in with a code', () => {
+  let tmpDir: string;
+  let manager: ProfileManager;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-oauth-'));
+    manager = new ProfileManager(tmpDir);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('--no-browser signs in with a code on another device', async () => {
+    let { deps: d } = deps({ tty: false });
+    await addOAuthProfile(manager, environment, d, { browser: false });
+    expect(d.oauthDeviceLogin).toHaveBeenCalledWith({
+      realmServerUrl: environment.realmServerUrl,
+      allowAiCredits: false,
+    });
+    expect(d.oauthLogin).not.toHaveBeenCalled();
+    expect(manager.getProfile(matrixId)?.oauth?.accessToken).toBe(
+      'access-token-placeholder',
+    );
+  });
+
+  it('finds no browser over SSH, or on Linux with no display', () => {
+    expect(noBrowserHere({ SSH_CONNECTION: '1 2 3 4' }, 'darwin')).toBe(true);
+    expect(noBrowserHere({ SSH_TTY: '/dev/pts/0' }, 'linux')).toBe(true);
+    expect(noBrowserHere({}, 'linux')).toBe(true);
+    expect(noBrowserHere({ DISPLAY: ':0' }, 'linux')).toBe(false);
+    expect(noBrowserHere({ WAYLAND_DISPLAY: 'wayland-0' }, 'linux')).toBe(
+      false,
+    );
+    expect(noBrowserHere({}, 'darwin')).toBe(false);
+    expect(noBrowserHere({}, 'win32')).toBe(false);
+  });
+
+  it('over SSH, signs in with a code without being asked to', async () => {
+    let { deps: d } = deps({ tty: false, remote: true });
+    await addOAuthProfile(manager, environment, d);
+    expect(d.oauthDeviceLogin).toHaveBeenCalledOnce();
+    expect(d.oauthLogin).not.toHaveBeenCalled();
+  });
+});
+
+describe('boxel profile add --oauth', () => {
+  let tmpDir: string;
+  let manager: ProfileManager;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-oauth-'));
+    manager = new ProfileManager(tmpDir);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('stores the OAuth connection and no Matrix token', async () => {
+    let { deps: d } = deps({
+      tty: true,
+      answers: {
+        'Save this profile? [Y/n]: ': '',
+        'Display name [example-user · stack.cards]: ': 'Example',
+      },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(d.oauthLogin).toHaveBeenCalledWith({
+      realmServerUrl: environment.realmServerUrl,
+      allowAiCredits: false,
+      deviceFallback: true,
+    });
+    expect(d.oauthDeviceLogin).not.toHaveBeenCalled();
+    let profile = manager.getProfile(matrixId)!;
+    expect(profile).toEqual({
+      displayName: 'Example',
+      matrixUrl: environment.matrixUrl,
+      realmServerUrl: environment.realmServerUrl,
+      matrixUserId: matrixId,
+      oauth: {
+        issuer,
+        tokenEndpoint: provider.tokenEndpoint,
+        revocationEndpoint: provider.revocationEndpoint,
+        accessToken: 'access-token-placeholder',
+        refreshToken: 'refresh-token-placeholder',
+        accessExpiresAt: '2026-11-24T00:10:00.000Z',
+        connectionEndsAt: '2026-12-24T00:00:00.000Z',
+      },
+    });
+    expect(manager.getActiveProfileId()).toBe(matrixId);
+    expect(d.revokeConnection).not.toHaveBeenCalled();
+
+    // The file on disk holds the same, readable only by its owner.
+    let file = path.join(tmpDir, 'profiles.json');
+    let onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(onDisk.profiles[matrixId].matrixAccessToken).toBeUndefined();
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it('sets up a personal workspace with the new access token when the account has none', async () => {
+    let { deps: d } = deps({ tty: false });
+    d.ensurePersonalRealmWithOAuth.mockResolvedValueOnce({
+      outcome: 'created',
+      realmUrl: 'https://realms.example.test/example-user/personal/',
+    } as never);
+    let log = vi.spyOn(console, 'log');
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(d.ensurePersonalRealmWithOAuth).toHaveBeenCalledWith(
+      {
+        accessToken: 'access-token-placeholder',
+        userId: matrixId,
+        displayName: 'Example User',
+      },
+      environment.realmServerUrl,
+    );
+    expect(log.mock.calls.flat().join('\n')).toContain(
+      'Created your personal workspace',
+    );
+  });
+
+  it("ends the new connection when the profile can't be saved", async () => {
+    let failing = new ProfileManager(tmpDir, {
+      renameFile: () => {
+        throw Object.assign(new Error('no space left on device'), {
+          code: 'ENOSPC',
+        });
+      },
+    });
+    let { deps: d } = deps({ tty: false });
+    let error = vi.spyOn(console, 'error');
+
+    await addOAuthProfile(failing, environment, d);
+
+    expect(d.revokeConnection).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(1);
+    expect(error.mock.calls.flat().join('\n')).toMatch(
+      /Couldn't save the profile: no space left on device\. The new connection was ended/,
+    );
+    expect(new ProfileManager(tmpDir).getProfile(matrixId)).toBeUndefined();
+    expect(d.ensurePersonalRealmWithOAuth).not.toHaveBeenCalled();
+  });
+
+  it('says what a Matrix profile it replaces gives up', async () => {
+    await manager.addProfileWithAuth(
+      matrixId,
+      matrixAuth(),
+      'Example Name',
+      environment.realmServerUrl,
+    );
+    let { deps: d } = deps({ tty: false });
+    let log = vi.spyOn(console, 'log');
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(log.mock.calls.flat().join('\n')).toMatch(
+      /This replaces a profile signed in with Matrix\. A profile signed in with OAuth can't yet print capture URLs with `boxel capture --url-only`/,
+    );
+  });
+
+  it('asks nothing without a TTY', async () => {
+    let { prompt, deps: d } = deps({ tty: false });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(manager.getProfile(matrixId)!.oauth?.accessToken).toBe(
+      'access-token-placeholder',
+    );
+  });
+
+  it('ends the connection when the user declines to save the profile', async () => {
+    let { deps: d } = deps({
+      tty: true,
+      answers: { 'Save this profile? [Y/n]: ': 'n' },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(manager.getProfile(matrixId)).toBeUndefined();
+    expect(d.revokeConnection).toHaveBeenCalledWith(
+      provider,
+      signedIn().tokens,
+    );
+  });
+
+  it('replaces a Matrix profile, signing out its Matrix token and ending its secure session', async () => {
+    await manager.addProfileWithAuth(
+      matrixId,
+      matrixAuth(),
+      'Example Name',
+      environment.realmServerUrl,
+      {
+        token: 'secure-session-placeholder',
+        userId: matrixId,
+        expiresAt: '2026-12-01T00:00:00.000Z',
+      },
+    );
+    let { deps: d } = deps({ tty: false });
+
+    await addOAuthProfile(manager, environment, d);
+
+    let profile = manager.getProfile(matrixId)!;
+    expect(profile.displayName).toBe('Example Name');
+    expect(profile.matrixAccessToken).toBeUndefined();
+    expect(profile.secureSession).toBeUndefined();
+    expect(profile.oauth?.accessToken).toBe('access-token-placeholder');
+    expect(d.secureSignOut).toHaveBeenCalledWith(
+      environment.realmServerUrl,
+      'secure-session-placeholder',
+    );
+    expect(d.matrixLogout).toHaveBeenCalledWith(
+      environment.matrixUrl,
+      'matrix-token',
+    );
+  });
+
+  it('keeps the new profile when signing out the replaced Matrix token fails', async () => {
+    await manager.addProfileWithAuth(
+      matrixId,
+      matrixAuth(),
+      'Example Name',
+      environment.realmServerUrl,
+    );
+    let { deps: d } = deps({ tty: false });
+    d.matrixLogout.mockRejectedValueOnce(new Error('network down'));
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(manager.getProfile(matrixId)?.oauth?.accessToken).toBe(
+      'access-token-placeholder',
+    );
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('ends the connection a profile signed in again replaces', async () => {
+    let { deps: first } = deps({
+      tty: false,
+      oauthLogin: async () =>
+        signedIn({
+          accessToken: 'old-access-token',
+          refreshToken: 'old-refresh-token',
+        }),
+    });
+    await addOAuthProfile(manager, environment, first);
+    let { deps: d } = deps({ tty: false });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(d.revokeConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        revocationEndpoint: provider.revocationEndpoint,
+      }),
+      expect.objectContaining({ refreshToken: 'old-refresh-token' }),
+    );
+    expect(manager.getProfile(matrixId)!.oauth?.refreshToken).toBe(
+      'refresh-token-placeholder',
+    );
+  });
+
+  it('ends the connection of an OAuth profile a Matrix sign-in replaces', async () => {
+    await addOAuthProfile(manager, environment, deps({ tty: false }).deps);
+    let { deps: d } = deps({ tty: false });
+
+    await addProfile(manager, environment, true, d);
+
+    let profile = manager.getProfile(matrixId)!;
+    expect(profile.matrixAccessToken).toBe('browser-token');
+    expect(profile.oauth).toBeUndefined();
+    expect(d.revokeConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        revocationEndpoint: provider.revocationEndpoint,
+      }),
+      expect.objectContaining({ refreshToken: 'refresh-token-placeholder' }),
+    );
+  });
+
+  it('stops without saving anything where the realm server offers no OAuth sign-in', async () => {
+    let { deps: d } = deps({
+      tty: true,
+      oauthLogin: async () => {
+        throw new OAuthNotOfferedError(
+          environment.realmServerUrl,
+          'its resource metadata answered 404',
+          { notServed: true },
+        );
+      },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(process.exitCode).toBe(1);
+    expect(manager.listProfiles()).toEqual([]);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("doesn't offer OAuth sign-in"),
+    );
+    expect(d.browserLogin).not.toHaveBeenCalled();
+  });
+
+  it("warns that a connection that doesn't renew ends with its access token", async () => {
+    let { deps: d } = deps({
+      tty: false,
+      oauthLogin: async () =>
+        signedIn({
+          refreshToken: undefined,
+          connectionEndsAt: '2026-11-24T01:00:00.000Z',
+        }),
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("This connection doesn't renew"),
+    );
+  });
+});
+
+describe('boxel profile add --oauth --allow-ai-credits', () => {
+  let tmpDir: string;
+  let manager: ProfileManager;
+  let logged: string[];
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-oauth-'));
+    manager = new ProfileManager(tmpDir);
+    logged = [];
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('asks to spend AI credits, keeps the scopes granted, and says it may spend', async () => {
+    let { deps: d } = deps({
+      tty: false,
+      oauthLogin: async () =>
+        signedIn({ scope: 'boxel:read boxel:write boxel:spend-credit' }),
+    });
+
+    await addOAuthProfile(manager, environment, d, { allowAiCredits: true });
+
+    expect(d.oauthLogin).toHaveBeenCalledWith({
+      realmServerUrl: environment.realmServerUrl,
+      allowAiCredits: true,
+      deviceFallback: true,
+    });
+    expect(manager.getProfile(matrixId)!.oauth!.scope).toBe(
+      'boxel:read boxel:write boxel:spend-credit',
+    );
+    expect(logged.join('\n')).toContain('It may spend your AI credits.');
+    expect(manager.canSpendAiCredits()).toBe(true);
+  });
+
+  it('asks to spend AI credits when it signs in with a code', async () => {
+    let { deps: d } = deps({ tty: false });
+
+    await addOAuthProfile(manager, environment, d, {
+      browser: false,
+      allowAiCredits: true,
+    });
+
+    expect(d.oauthDeviceLogin).toHaveBeenCalledWith({
+      realmServerUrl: environment.realmServerUrl,
+      allowAiCredits: true,
+    });
+    expect(d.oauthLogin).not.toHaveBeenCalled();
+  });
+
+  it('says how to let a connection without it spend', async () => {
+    let { deps: d } = deps({
+      tty: false,
+      oauthLogin: async () => signedIn({ scope: 'boxel:read boxel:write' }),
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(logged.join('\n')).toContain('--allow-ai-credits');
+    expect(manager.canSpendAiCredits()).toBe(false);
+  });
+
+  it('refuses --allow-ai-credits with a Matrix sign-in, before signing in', async () => {
+    let { profileCommand } = await import('../../src/commands/profile.js');
+    let { setProfileManager, resetProfileManager } =
+      await import('../../src/lib/profile-manager.js');
+    setProfileManager(tmpDir);
+    try {
+      await profileCommand('add', undefined, {
+        allowAiCredits: true,
+        user: matrixId,
+        password: 'not-used',
+        staging: true,
+      });
+    } finally {
+      resetProfileManager();
+    }
+    expect(manager.listProfiles()).toEqual([]);
+    expect(process.exitCode).toBe(1);
+    expect(logged.join('\n')).toContain(
+      '--allow-ai-credits lets an OAuth connection spend your AI credits, and -u/--user or -p/--password sign in with Matrix',
+    );
+  });
+});
+
+describe('boxel profile add, signing in with OAuth by default', () => {
+  let tmpDir: string;
+  let manager: ProfileManager;
+  let logged: string[];
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-default-'));
+    manager = new ProfileManager(tmpDir);
+    logged = [];
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const notOffered = async (): Promise<OAuthLoginResult> => {
+    throw new OAuthNotOfferedError(
+      environment.realmServerUrl,
+      'its resource metadata answered 404',
+      { notServed: true },
+    );
+  };
+
+  it('signs in with OAuth where the realm server offers it', async () => {
+    let { deps: d } = deps({ tty: false });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(d.oauthLogin).toHaveBeenCalledOnce();
+    expect(d.browserLogin).not.toHaveBeenCalled();
+    let saved = manager.getProfile(matrixId)!;
+    expect(saved.oauth?.accessToken).toBe('access-token-placeholder');
+    expect(saved.matrixAccessToken).toBeUndefined();
+    expect(logged.join('\n')).not.toContain('keeps a Matrix token');
+  });
+
+  it('fails where the realm server offers no OAuth sign-in, naming the sign-in that chooses Matrix', async () => {
+    let { deps: d } = deps({ tty: false, oauthLogin: notOffered });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(process.exitCode).toBe(1);
+    expect(d.browserLogin).not.toHaveBeenCalled();
+    expect(manager.listProfiles()).toEqual([]);
+    let text = logged.join('\n');
+    expect(text).toContain("doesn't offer OAuth sign-in for boxel-cli yet");
+    expect(text).toContain('boxel profile add -u <your Matrix ID>');
+  });
+
+  it('with --no-browser, fails where the realm server offers no OAuth sign-in, without asking for a password', async () => {
+    let { deps: d } = deps({ tty: false });
+    d.oauthDeviceLogin.mockImplementation(notOffered);
+
+    await addOAuthProfile(manager, environment, d, { browser: false });
+
+    expect(d.oauthDeviceLogin).toHaveBeenCalledOnce();
+    expect(process.exitCode).toBe(1);
+    expect(logged.join('\n')).not.toContain('needs a terminal');
+    expect(manager.listProfiles()).toEqual([]);
+  });
+
+  it("doesn't sign in with Matrix when OAuth sign-in fails for another reason", async () => {
+    let { deps: d } = deps({
+      tty: false,
+      oauthLogin: async () => {
+        throw new TypeError('fetch failed');
+      },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(process.exitCode).toBe(1);
+    expect(d.browserLogin).not.toHaveBeenCalled();
+    expect(manager.listProfiles()).toEqual([]);
+    expect(logged.join('\n')).toContain('fetch failed');
+  });
+
+  it('says to try again later when discovery answers anything but 404', async () => {
+    let { deps: d } = deps({
+      tty: false,
+      oauthLogin: async () => {
+        throw new OAuthNotOfferedError(
+          environment.realmServerUrl,
+          'its resource metadata answered 503',
+        );
+      },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(process.exitCode).toBe(1);
+    expect(d.browserLogin).not.toHaveBeenCalled();
+    expect(manager.listProfiles()).toEqual([]);
+    let text = logged.join('\n');
+    expect(text).toContain('answered 503');
+    expect(text).toContain('Try again later.');
+    expect(text).toContain('boxel profile add -u <your Matrix ID>');
+  });
+
+  it('fails when the server offers OAuth but no sign-in with a code', async () => {
+    let { deps: d } = deps({ tty: false });
+    d.oauthDeviceLogin.mockImplementation(async () => {
+      throw new OAuthNotOfferedError(
+        environment.realmServerUrl,
+        "it doesn't offer sign-in with a code; sign in on a computer with a browser",
+      );
+    });
+
+    await addOAuthProfile(manager, environment, d, { browser: false });
+
+    expect(process.exitCode).toBe(1);
+    expect(d.browserLogin).not.toHaveBeenCalled();
+    expect(logged.join('\n')).not.toContain('needs a terminal');
+  });
+
+  it('refuses --oauth with a Matrix sign-in flag, before signing in', async () => {
+    let { profileCommand } = await import('../../src/commands/profile.js');
+    let { setProfileManager, resetProfileManager } =
+      await import('../../src/lib/profile-manager.js');
+    setProfileManager(tmpDir);
+    try {
+      await profileCommand('add', undefined, {
+        oauth: true,
+        hostUrl: 'https://app.example.test',
+        staging: true,
+      });
+    } finally {
+      resetProfileManager();
+    }
+    expect(manager.listProfiles()).toEqual([]);
+    expect(process.exitCode).toBe(1);
+    expect(logged.join('\n')).toContain(
+      "--oauth signs in with OAuth, so it can't be combined with --host-url, which signs in with Matrix.",
+    );
+  });
+});
+
+describe('boxel profile suggesting OAuth sign-in', () => {
+  let tmpDir: string;
+  let manager: ProfileManager;
+  let logged: string[];
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-suggest-'));
+    manager = new ProfileManager(tmpDir);
+    logged = [];
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('suggests signing in again with OAuth on a Matrix profile whose realm server offers it', async () => {
+    await manager.addProfileWithAuth(
+      matrixId,
+      matrixAuth(),
+      'Example Name',
+      environment.realmServerUrl,
+    );
+    let discover = vi.fn(async () => provider);
+
+    await suggestOAuthSignIn(manager, { discover });
+
+    expect(discover).toHaveBeenCalledWith(
+      environment.realmServerUrl,
+      expect.any(Function),
+    );
+    let text = logged.join('\n');
+    expect(text).toContain('This profile keeps a Matrix token');
+    expect(text).toContain(
+      'Run `boxel profile add --staging` to sign in again with OAuth',
+    );
+  });
+
+  it("says nothing where the realm server offers no OAuth sign-in, or can't be reached", async () => {
+    await manager.addProfileWithAuth(
+      matrixId,
+      matrixAuth(),
+      'Example Name',
+      environment.realmServerUrl,
+    );
+
+    await suggestOAuthSignIn(manager, { discover: notOfferedDiscovery });
+    await suggestOAuthSignIn(manager, {
+      discover: async () => {
+        throw new TypeError('fetch failed');
+      },
+    });
+
+    expect(logged).toEqual([]);
+  });
+
+  it("doesn't ask the realm server about a profile signed in with OAuth", async () => {
+    let { deps: d } = deps({ tty: false });
+    await addOAuthProfile(manager, environment, d);
+    logged.length = 0;
+    let discover = vi.fn(async () => provider);
+
+    await suggestOAuthSignIn(manager, { discover });
+
+    expect(discover).not.toHaveBeenCalled();
+    expect(logged).toEqual([]);
+  });
+});
+
+describe('boxel profile add, choosing the sign-in from its flags', () => {
+  let tmpDir: string;
+  let manager: ProfileManager;
+  let logged: string[];
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-profile-route-'));
+    manager = new ProfileManager(tmpDir, {
+      matrixLogin: vi.fn(async () => matrixAuth('password-token')),
+    });
+    logged = [];
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+    vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+      logged.push(String(line));
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.exitCode = undefined;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('signs in with OAuth with no sign-in flags', async () => {
+    let { deps: d } = deps({ tty: false });
+
+    await profileCommand(
+      'add',
+      undefined,
+      { staging: true },
+      {
+        ...d,
+        manager,
+      },
+    );
+
+    expect(d.oauthLogin).toHaveBeenCalledOnce();
+    expect(d.browserLogin).not.toHaveBeenCalled();
+    expect(manager.getProfile(matrixId)?.oauth).toBeDefined();
+  });
+
+  it('never signs in with Matrix without -u, -p or --host-url, with --oauth or without it', async () => {
+    for (let flags of [{ staging: true }, { staging: true, oauth: true }]) {
+      let { deps: d } = deps({ tty: false, oauthLogin: notServed });
+      await profileCommand('add', undefined, flags, { ...d, manager });
+      expect(d.oauthLogin).toHaveBeenCalledOnce();
+      expect(d.browserLogin).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+      process.exitCode = undefined;
+    }
+    expect(manager.listProfiles()).toEqual([]);
+  });
+
+  it('signs in with Matrix with -u and a password, and warns about the token it keeps', async () => {
+    let { deps: d } = deps({ tty: false });
+
+    await profileCommand(
+      'add',
+      undefined,
+      { user: matrixId, password: 'not-a-real-password' },
+      { ...d, manager },
+    );
+
+    expect(d.oauthLogin).not.toHaveBeenCalled();
+    expect(manager.getProfile(matrixId)?.matrixAccessToken).toBe(
+      'password-token',
+    );
+    let text = logged.join('\n');
+    expect(text).toContain(
+      "This profile keeps a Matrix token, which never expires and can't be ended from Connected apps.",
+    );
+    expect(text).toContain('`boxel profile add --staging` signs in with OAuth');
+  });
+
+  it('signs in with Matrix with --host-url', async () => {
+    let { deps: d } = deps({ tty: false });
+
+    await profileCommand(
+      'add',
+      undefined,
+      { staging: true, hostUrl: 'https://app.example.test' },
+      { ...d, manager },
+    );
+
+    expect(d.oauthLogin).not.toHaveBeenCalled();
+    expect(d.browserLogin).toHaveBeenCalledOnce();
+  });
+});
+
+describe('signInAgainCommand', () => {
+  it('names the environment, so it signs in where the profile is', () => {
+    expect(
+      signInAgainCommand({
+        realmServerUrl: 'https://realms-staging.stack.cards/',
+        matrixUrl: 'https://matrix-staging.stack.cards',
+      }),
+    ).toBe('boxel profile add --staging');
+    expect(
+      signInAgainCommand({
+        realmServerUrl: 'https://localhost:4201/',
+        matrixUrl: 'http://localhost:8008',
+      }),
+    ).toBe('boxel profile add --local');
+  });
+
+  it('names the URLs of a realm server that is no named environment', () => {
+    expect(
+      signInAgainCommand({
+        realmServerUrl: 'https://realm-server.cs-1-example.localhost/',
+        matrixUrl: 'https://matrix.cs-1-example.localhost',
+      }),
+    ).toBe(
+      'boxel profile add --realm-server-url https://realm-server.cs-1-example.localhost/ --matrix-url https://matrix.cs-1-example.localhost',
+    );
+  });
+
+  it('asks to spend AI credits again for a connection that may', () => {
+    expect(
+      signInAgainCommand({
+        realmServerUrl: 'https://realms-staging.stack.cards/',
+        matrixUrl: 'https://matrix-staging.stack.cards',
+        oauth: {
+          issuer,
+          tokenEndpoint: provider.tokenEndpoint,
+          accessToken: 'access-token-placeholder',
+          accessExpiresAt: '2026-11-24T00:10:00.000Z',
+          connectionEndsAt: '2026-12-24T00:00:00.000Z',
+          scope: 'boxel:read boxel:write boxel:spend-credit',
+        },
+      }),
+    ).toBe('boxel profile add --staging --allow-ai-credits');
+  });
+});
+
+async function notServed(): Promise<OAuthLoginResult> {
+  throw new OAuthNotOfferedError(
+    environment.realmServerUrl,
+    'its resource metadata answered 404',
+    { notServed: true },
+  );
+}
+
+async function notOfferedDiscovery(): Promise<BoxelApiProvider> {
+  throw new OAuthNotOfferedError(
+    environment.realmServerUrl,
+    'its resource metadata answered 404',
+    { notServed: true },
+  );
+}
+
+describe('describeSignIn', () => {
+  const now = Date.parse('2026-11-24T00:00:00Z');
+  const base = {
+    displayName: 'Example',
+    matrixUrl: environment.matrixUrl,
+    realmServerUrl: environment.realmServerUrl,
+    matrixUserId: matrixId,
+  };
+  const oauthEnding = (connectionEndsAt: string) => ({
+    ...base,
+    oauth: {
+      issuer,
+      tokenEndpoint: provider.tokenEndpoint,
+      accessToken: 'access-token-placeholder',
+      accessExpiresAt: '2026-11-24T00:10:00.000Z',
+      connectionEndsAt,
+    },
+  });
+
+  it('names a Matrix profile', () => {
+    expect(describeSignIn({ ...base, matrixAccessToken: 'token' }, now)).toBe(
+      'Matrix',
+    );
+  });
+
+  it("names when an OAuth profile's connection ends", () => {
+    let text = describeSignIn(oauthEnding('2026-12-20T00:00:00Z'), now);
+    expect(text).toMatch(/^OAuth, ends /);
+    expect(text).not.toContain('sign in again');
+  });
+
+  it('warns three days before the connection ends', () => {
+    let text = describeSignIn(oauthEnding('2026-11-26T00:00:00Z'), now);
+    expect(text).toContain('sign in again before then');
+  });
+
+  it('says a connection that has ended needs a new sign-in', () => {
+    let text = describeSignIn(oauthEnding('2026-11-23T00:00:00Z'), now);
+    expect(text).toContain('ended');
+    // The profile is on staging: a bare `boxel profile add` would sign in
+    // on production.
+    expect(text).toContain('`boxel profile add --staging`');
+    expect(text).not.toContain('--oauth');
+  });
+});

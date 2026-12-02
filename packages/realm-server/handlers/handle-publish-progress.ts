@@ -2,6 +2,8 @@ import type Koa from 'koa';
 import {
   ensureTrailingSlash,
   fetchRealmPermissions,
+  isRealmAdministrator,
+  param,
   query,
   SupportedMimeType,
   type DBAdapter,
@@ -21,8 +23,8 @@ import {
   sendResponseForForbiddenRequest,
   sendResponseForSystemError,
   setContextResponse,
+  requestUser,
 } from '../middleware/index.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 
 // The stage of a publish a realm is currently in. `index` and `render` are the
@@ -51,26 +53,28 @@ interface PublishProgressRow {
 // Served from the realm server rather than the published realm: a published
 // realm is world-readable, so a route there would expose a realm's file counts
 // to any visitor, whereas here the realm-server session the caller already used
-// to POST `_publish-realm` authorizes the read against the same `realm-owner`
-// permission.
+// to POST `_publish-realm` authorizes the read the same way the publish was
+// authorized: the caller administers the source realm.
 //
 // Every field is read from Postgres — `jobs` / `job_progress`, written through
 // by whichever worker holds the job (see IndexingEventSink) — so any replica
 // answers identically, including one that had no part in the publish.
 export default function handlePublishProgress({
   dbAdapter,
+  matrixClient,
+  serverURL,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
     try {
-      let token = ctxt.state.token as RealmServerTokenClaim;
-      if (!token) {
+      let user = requestUser(ctxt);
+      if (!user) {
         await sendResponseForSystemError(
           ctxt,
           'token is required to read publish progress',
         );
         return;
       }
-      let { user: ownerUserId } = token;
+      let ownerUserId = user;
 
       let publishedRealmURLParam = ctxt.query.published_realm_url as
         | string
@@ -95,16 +99,27 @@ export default function handlePublishProgress({
         return;
       }
 
-      // Publishing grants the publisher `realm-owner` on the published realm,
-      // so this is the same authority that produced the work being reported on.
-      // An unknown realm has no permissions rows and so is indistinguishable
-      // from one the caller may not read — both answer 403, which keeps this
-      // from confirming whether a given published URL exists.
-      let permissions = await fetchRealmPermissions(
-        dbAdapter,
-        new URL(publishedRealmURL),
-      );
-      if (!permissions[ownerUserId]?.includes('realm-owner')) {
+      // The administrators of the source realm publish it, so they are the
+      // ones who may read its progress. An unknown published realm has no
+      // source and answers the same 403 as one the caller may not read, which
+      // keeps this from confirming whether a given published URL exists.
+      let [published] = (await query(dbAdapter, [
+        `SELECT source_url FROM realm_registry WHERE kind = 'published' AND url =`,
+        param(publishedRealmURL),
+      ])) as { source_url: string | null }[];
+      let sourceRealmURL = published?.source_url
+        ? new URL(published.source_url)
+        : undefined;
+      if (
+        !sourceRealmURL ||
+        !isRealmAdministrator(
+          await fetchRealmPermissions(dbAdapter, sourceRealmURL),
+          ownerUserId,
+          matrixClient.serverName,
+          sourceRealmURL,
+          new URL(serverURL),
+        )
+      ) {
         await sendResponseForForbiddenRequest(
           ctxt,
           `${ownerUserId} does not have enough permission to read publish progress for this realm`,

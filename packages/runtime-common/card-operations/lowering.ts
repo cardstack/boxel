@@ -1,3 +1,4 @@
+import { isPlainObject } from '../is-plain-object.ts';
 import { codeRefForDef, isResolvedCodeRef, type CodeRef } from '../code-ref.ts';
 import { getImmediateFieldDef } from '../definitions.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
@@ -11,6 +12,12 @@ import {
   callsActor,
   usesVolatileCall,
 } from './bxl-emit.ts';
+import {
+  callApiReadsActor,
+  lowerCallApi,
+  type CallApiClauses,
+} from './call-api.ts';
+import { operationLabelProblem } from './label.ts';
 import { isBxl, isMarker, lowerQueryTemplate } from './query.ts';
 import {
   isDefinitionFreeBaseOperation,
@@ -19,6 +26,7 @@ import {
 } from './types.ts';
 import type {
   LowerOperationDeclarationsResult,
+  OperationCallApi,
   OperationDefinition,
   OperationLoweringIssue,
   OperationLoweringIssueCode,
@@ -170,6 +178,9 @@ const DECLARABLE_BY: Record<BaseOperationName, readonly Definition['type'][]> =
     // card.
     explain: ['card-def'],
     validate: ['card-def'],
+    // Reached only through a declaration: a card with a request to send says
+    // what it is.
+    callApi: ['card-def'],
   };
 
 function declarableBases(
@@ -200,12 +211,27 @@ function runsNoProgram(base: BaseOperationName, kind: Definition['type']) {
     base === 'appendContainsMany' ||
     base === 'explain' ||
     base === 'validate' ||
+    base === 'callApi' ||
     (base === 'update' && kind === 'file-def')
   );
 }
 
 // The name an ad-hoc search is invoked under, which no declaration may take.
 const AD_HOC_QUERY_NAME = 'query';
+
+// The operations a card's write routes carry out: a card+json `POST`, `PATCH`
+// or `DELETE` runs the one its verb is named for, and an `/_atomic` or
+// card+source write of a card document runs its `create` or `update`, or its
+// `delete` for a removal. Each route answers as it always does, so only an
+// `/_operations` call answers with what an `output` shapes. A projection under
+// one of these names would reshape that one route's answer and no other. The
+// authoring decorator refuses it where it is written, and lowering refuses it
+// in a stored entry, which outlives the code that built it.
+const CARD_ROUTE_OPERATION_NAMES: ReadonlySet<string> = new Set([
+  'create',
+  'update',
+  'delete',
+]);
 
 // Lower every declared operation on one type.
 //
@@ -328,6 +354,27 @@ export async function lowerOperationDeclarations(
       operations[name].base === 'validate'
     ) {
       operations[name].nonGrantable = true;
+    }
+    // A label describes the operation to people and changes nothing about
+    // what it does, so it is carried onto whichever entry the declaration
+    // produced. One that is not a short line of plain text makes the entry
+    // invalid rather than being dropped, as any other refused key does.
+    let label = raw[name]?.label;
+    if (label !== undefined) {
+      let problem = operationLabelProblem(label);
+      if (problem) {
+        let issue: OperationLoweringIssue = {
+          code: 'invalid-label',
+          operation: name,
+          path: 'label',
+          message: problem,
+        };
+        operations[name].invalid = true;
+        operations[name].issues = [...(operations[name].issues ?? []), issue];
+        issues.push(issue);
+      } else {
+        operations[name].label = label;
+      }
     }
   }
   return { operations, issues };
@@ -503,7 +550,9 @@ async function lowerOperation(
           ? `an "explain" operation reports what the realm's policy decides rather than running a program over a document, so this program would never be reached`
           : base === 'validate'
             ? `a "validate" operation reports what the policy card compiles to rather than running a program over a document, so this program would never be reached`
-            : `an "${base}" operation appends to the stored file rather than running a program over a document, so this program would never be reached`,
+            : base === 'callApi'
+              ? `a "callApi" operation sends the request it declares rather than running a program over a document, so this program would never be reached`
+              : `an "${base}" operation appends to the stored file rather than running a program over a document, so this program would never be reached`,
     );
   } else if (rawProgram) {
     // An author's program is written in the readable spelling; canonicalizing
@@ -572,6 +621,16 @@ async function lowerOperation(
       'output',
       `a "validate" operation answers with what the policy card compiles to, as compiling reports it, so this projection would never be reached`,
     );
+  } else if (
+    declaration.output !== undefined &&
+    context.definition.type === 'card-def' &&
+    CARD_ROUTE_OPERATION_NAMES.has(sink.operation)
+  ) {
+    sink.add(
+      'output-on-card-route-write',
+      'output',
+      `"${sink.operation}" is the operation a card's write routes carry out, and each of them answers as it always does, so this projection would reshape the answer to an /_operations call and to no other route`,
+    );
   } else {
     let output = await lowerOutput(
       declaration.output,
@@ -601,6 +660,16 @@ async function lowerOperation(
     );
     if (query) {
       operation.query = query;
+    }
+  }
+  if (base === 'callApi') {
+    let request = lowerCallApiRequest(
+      declaration as CallApiClauses,
+      paramNames,
+      sink,
+    );
+    if (request) {
+      operation.callApi = request;
     }
   }
   if (
@@ -644,6 +713,9 @@ function readsActor(operation: OperationDefinition): boolean {
     if (program && callsActor(program.source)) {
       return true;
     }
+  }
+  if (operation.callApi && callApiReadsActor(operation.callApi)) {
+    return true;
   }
   return [operation.fill, operation.items].some(
     (template) => template !== undefined && templateReadsActor(template),
@@ -1471,7 +1543,7 @@ function checkParamKey(
   key: string,
   paramNames: Set<string>,
   path: string,
-  sink: IssueSink,
+  sink: Pick<IssueSink, 'add'>,
 ) {
   if (!paramNames.has(key)) {
     sink.add(
@@ -1635,7 +1707,7 @@ async function lowerCreate(
 interface TemplateSlot {
   path: string;
   paramNames: Set<string>;
-  sink: IssueSink;
+  sink: Pick<IssueSink, 'add'>;
   // Whether the slot this fills is a link field, which is the one thing a
   // template's shape does not say for itself: a marker is carried through as
   // data, so what it stands for is decided by the field it lands in.
@@ -1644,6 +1716,21 @@ interface TemplateSlot {
   // resolved. A `create` reads the card it was invoked from; an append reads
   // nothing, so an `instance(…)` under one never resolves.
   reads?: boolean;
+}
+
+// A `callApi` declaration's request, lowered and checked as indexing lowers
+// it: `lowerCallApi`, with each value lowered as every other clause's values
+// are. `paramNames` are the keys its `params` schema declares. `boxel lint`
+// runs the same checks over a declaration read from source
+// (`tasks/lint-call-api.ts`), so it reports what indexing would.
+export function lowerCallApiRequest(
+  declaration: CallApiClauses,
+  paramNames: Set<string>,
+  sink: Pick<IssueSink, 'add'>,
+): OperationCallApi | undefined {
+  return lowerCallApi(declaration, sink, (value, path) =>
+    templateOf(value, { path, paramNames, sink }),
+  );
 }
 
 function templateOf(value: unknown, slot: TemplateSlot): OperationTemplate {
@@ -1908,10 +1995,6 @@ function lowerItem(
 }
 
 // ---------------------------------------------------------------------------
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function describeDefinition(
   definition: Pick<Definition, 'displayName' | 'codeRef'>,

@@ -12,7 +12,7 @@
 // go through the loader, and gives it its realm URL as `import.meta.url`. A
 // bundled copy gets none of that: its `fetch` skips the virtual network, its
 // `import()` belongs to the bundler, and its `import.meta.url` is the chunk's
-// URL under the host's assets. Reach the loader with `loaderForModule`, and
+// URL under the host's assets. Reach the loader with `import.meta.loader`, and
 // build code refs from `baseRealmRRI`.
 //
 // Attribution needs no rule: a bundled module publishes the classes it
@@ -176,6 +176,11 @@ const LOADER_ONLY_ALLOWED = {
       "fetches a file's content URL; moving it to the loader's fetch is " +
       'pending',
   },
+  'file-formats/file-presentation': {
+    'bare fetch':
+      "fetchRealmFile fetches a file's content URL; moving it to the " +
+      "loader's fetch is pending",
+  },
   'file-formats/html-preview': {
     'bare fetch':
       "fetches the file's source URL; moving it to the loader's fetch is " +
@@ -300,7 +305,7 @@ function main() {
         `The loader's transform rewrites these only in modules it serves, so the ` +
         `bundled copy fetches past the virtual network, imports through the ` +
         `bundler, or reads the chunk's URL as its own.\n` +
-        `Use loaderForModule(import.meta).fetch / .import, build code refs from ` +
+        `Use import.meta.loader.fetch / .import, build code refs from ` +
         `baseRealmRRI, or list the use in LOADER_ONLY_ALLOWED with its reason.\n`,
     );
     for (let line of loaderOnly) {

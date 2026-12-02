@@ -1,0 +1,28 @@
+{
+  "data": {
+    "type": "card",
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": "../../theme"
+        }
+      },
+      "document": {
+        "links": {
+          "self": "./film-media-graph.md"
+        }
+      },
+      "index": {
+        "links": {
+          "self": "./README.md"
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../../guide",
+        "name": "Guide"
+      }
+    }
+  }
+}

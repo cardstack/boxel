@@ -1,5 +1,9 @@
+import { uploadStaging } from './lib/upload-staging.ts';
+import type { StagedFile } from '@cardstack/runtime-common/staged-file';
 import type {
   RealmAdapter,
+  RealmEventDelivery,
+  SessionRoomEvent,
   Kind,
   FileRef,
   DBAdapter,
@@ -12,8 +16,11 @@ import {
   unixTime,
   type ResponseWithNodeStream,
   type TokenClaims,
+  clearRealmEventRoom,
   clearSessionRoom,
+  fetchRealmEventRoom,
   fetchRealmSessionRooms,
+  fetchSessionRooms,
   isRealmServerNotInRoomError,
 } from '@cardstack/runtime-common';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
@@ -37,11 +44,9 @@ const {
   createWriteStream,
   renameSync,
   removeSync,
-  openSync,
-  fstatSync,
-  closeSync,
 } = fsExtra;
-import { join } from 'path';
+import { open as openHandle, stat, type FileHandle } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'path';
 import { Duplex, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type {
@@ -55,6 +60,17 @@ import type {
 } from '@cardstack/base/matrix-event';
 import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import { createJWT, verifyJWT } from './jwt.ts';
+import {
+  isBackPressure,
+  realmEventDispatcher,
+  type RealmEventDispatcher,
+  type RealmEventSend,
+} from './realm-event-dispatcher.ts';
+import {
+  ensureRealmEventRoom,
+  retireRealmEventRoom,
+  syncRealmEventRoom,
+} from './realm-event-rooms.ts';
 
 const realmEventsLog = logger('realm:events');
 
@@ -63,9 +79,13 @@ const realmEventsLog = logger('realm:events');
 // raw ENOENT escape. ENOTDIR is the same story via a different route: probing
 // a path nested under a regular file (e.g. `some.txt/nested`) throws it, and
 // such a path likewise just doesn't exist.
-function statIfExists(absolutePath: string): Stats | undefined {
+//
+// Asynchronous because it runs on the request path: on a network filesystem a
+// stat is a round trip, and a synchronous one holds the event loop for its
+// whole duration.
+async function statIfExists(absolutePath: string): Promise<Stats | undefined> {
   try {
-    return statSync(absolutePath);
+    return await stat(absolutePath);
   } catch (err: any) {
     if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
       return undefined;
@@ -74,17 +94,109 @@ function statIfExists(absolutePath: string): Stats | undefined {
   }
 }
 
+// A file's modification time in whole seconds, floored from `mtimeMs`.
+// `Stats.mtime` is a `Date` that Node rounds to the nearest millisecond, so
+// flooring it puts an mtime in the last half-millisecond of a second into the
+// next second — a second later than the one `mtimeMs` names, which is what an
+// open descriptor's stat reports and what a `Last-Modified` formatted from it
+// says. Every whole-second time this adapter reports comes from here, so a
+// write's reported time, `lastModified`, and a read of the file agree.
+function lastModifiedSeconds(stat: Stats): number {
+  return unixTime(stat.mtimeMs);
+}
+
+// A file opened for a whole-body read: the stream over the open descriptor,
+// with the length and modification time that descriptor's stat reports, or
+// the error that shows the file is gone. `size` is absent when the open failed
+// some other way; `content` is then a fresh read of the path, with no length.
+type OpenedFile =
+  | { content: Readable; size?: number; lastModifiedMs?: number }
+  | { gone: NodeJS.ErrnoException };
+
+async function openMeasured(absolutePath: string): Promise<OpenedFile> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await openHandle(absolutePath, 'r');
+    let { size, mtimeMs: lastModifiedMs } = await handle.stat();
+    if (size === 0) {
+      await handle.close();
+      return { content: Readable.from([]), size, lastModifiedMs };
+    }
+    // The stream owns the handle from here and closes it when it ends, fails
+    // or is destroyed.
+    return {
+      content: handle.createReadStream({ start: 0, end: size - 1 }),
+      size,
+      lastModifiedMs,
+    };
+  } catch (err: any) {
+    await handle?.close().catch(() => undefined);
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+      return { gone: err };
+    }
+    // Any other failure to open surfaces as the stream's own error when it is
+    // read. No length is claimed for it.
+    return { content: createReadStream(absolutePath) };
+  }
+}
+
+// The bytes of a file whose open has not necessarily finished, for a consumer
+// that needs a stream before the open can report anything. A file the open
+// finds gone fails the read with the open's error. Ending the iteration once
+// it has reached the opened stream destroys that stream, which closes its
+// descriptor.
+async function* readOpened(
+  open: () => Promise<OpenedFile>,
+): AsyncGenerator<Buffer> {
+  let opened = await open();
+  if ('gone' in opened) {
+    throw opened.gone;
+  }
+  yield* opened.content;
+}
+
 export class NodeAdapter implements RealmAdapter {
   private realmDir: string;
   private enableFileWatcher?: boolean;
+  private dispatcher: RealmEventDispatcher;
+  // Set when the realm's last room lookup found no session rooms. The lookup
+  // waits and retries only when this is clear, so a realm nobody has open
+  // pays the wait once rather than on every queued event.
+  private lastLookupFoundNoRooms = false;
 
-  constructor(realmDir: string, enableFileWatcher?: boolean) {
+  constructor(
+    realmDir: string,
+    enableFileWatcher?: boolean,
+    dispatcher: RealmEventDispatcher = realmEventDispatcher(),
+  ) {
     this.realmDir = realmDir;
     this.enableFileWatcher = enableFileWatcher;
+    this.dispatcher = dispatcher;
+    void uploadStaging.initialize().catch((err) => {
+      realmEventsLog.error('Could not initialize upload staging', err);
+    });
   }
 
   get dir(): string {
     return this.realmDir;
+  }
+
+  // The file-system path of a realm-relative path. Every file operation goes
+  // through here, so a path that resolves outside the realm directory is
+  // refused whatever produced it.
+  private pathInRealm(path: string): string {
+    let absolutePath = join(this.realmDir, path);
+    let fromRealm = relative(this.realmDir, absolutePath);
+    if (
+      fromRealm === '..' ||
+      fromRealm.startsWith(`..${sep}`) ||
+      isAbsolute(fromRealm)
+    ) {
+      let error = new Error(`${path} is outside the realm`);
+      (error as any).status = 404;
+      throw error;
+    }
+    return absolutePath;
   }
 
   get fileWatcherEnabled(): boolean {
@@ -98,7 +210,7 @@ export class NodeAdapter implements RealmAdapter {
     if (opts?.create) {
       ensureDirSync(path);
     }
-    let absolutePath = join(this.realmDir, path);
+    let absolutePath = this.pathInRealm(path);
     // Asynchronous on purpose: on a network filesystem a listing is a round
     // trip, and this generator runs on the request path and in the
     // cross-instance directory refresh, neither of which may block the event
@@ -185,24 +297,24 @@ export class NodeAdapter implements RealmAdapter {
   }
 
   async exists(path: string): Promise<boolean> {
-    let absolutePath = join(this.realmDir, path);
+    let absolutePath = this.pathInRealm(path);
     return existsSync(absolutePath);
   }
 
   async lastModified(path: string): Promise<number | undefined> {
-    let absolutePath = join(this.realmDir, path);
-    let stat = statIfExists(absolutePath);
+    let absolutePath = this.pathInRealm(path);
+    let stat = await statIfExists(absolutePath);
     // The directory check covers case-insensitive file systems
     if (!stat || stat.isDirectory()) {
       return undefined;
     }
 
-    return unixTime(stat.mtime.getTime());
+    return lastModifiedSeconds(stat);
   }
 
   async openFile(path: string): Promise<FileRef | undefined> {
-    let absolutePath = join(this.realmDir, path);
-    let stat = statIfExists(absolutePath);
+    let absolutePath = this.pathInRealm(path);
+    let stat = await statIfExists(absolutePath);
     // The directory check covers case-insensitive file systems
     if (!stat || stat.isDirectory()) {
       return undefined;
@@ -220,52 +332,101 @@ export class NodeAdapter implements RealmAdapter {
     // where the path stat's length may not. The stream stops at that length,
     // so content an append adds while it is being read is left for the next
     // read rather than sent past the length this one declared.
-    let opened:
-      | { content: Readable; size?: number; lastModifiedMs?: number }
-      | undefined;
-    let open = () => {
-      if (!opened) {
-        let fd: number | undefined;
-        try {
-          fd = openSync(absolutePath, 'r');
-          let { size, mtimeMs: lastModifiedMs } = fstatSync(fd);
-          if (size === 0) {
-            closeSync(fd);
-            opened = { content: Readable.from([]), size, lastModifiedMs };
-          } else {
-            opened = {
-              content: createReadStream(absolutePath, {
-                fd,
-                start: 0,
-                end: size - 1,
-              }),
-              size,
-              lastModifiedMs,
-            };
-          }
-        } catch (_err) {
-          if (fd !== undefined) {
-            closeSync(fd);
-          }
-          // A file deleted since the stat above surfaces as the stream's own
-          // error when it is read, which is where consumers already handle a
-          // vanished file. No length is claimed for it.
-          opened = { content: createReadStream(absolutePath) };
-        }
-      }
-      return opened;
-    };
+    //
+    // The path stat can also describe a file that is no longer there: another
+    // host's delete leaves this one's attribute cache saying it exists until
+    // the open finds otherwise. That open settles it, so `openContent` reports
+    // the file gone and a response can answer not-found before it commits to
+    // a body. `content` has no such answer to give, so it yields a stream
+    // whose read fails with the open's error, which is where its consumers
+    // handle a vanished file.
+    //
+    // `content` and `openContent` share one open, so whichever is touched
+    // first starts it and both hand out the same stream. The open, and the
+    // descriptor stat after it, are asynchronous like the path stat above.
+    // `content` is a synchronous getter, so when it is touched first it
+    // returns a stream that waits for the open and then delivers what the
+    // opened descriptor reads.
+    let opening: Promise<OpenedFile> | undefined;
+    let open = () => (opening ??= openMeasured(absolutePath));
+    let content: Readable | undefined;
     return {
       path,
       get content() {
-        return open().content;
+        if (!content) {
+          let wrapper = Readable.from(readOpened(open), { objectMode: false });
+          // Destroying the wrapper before it reads ends a generator that never
+          // reached the opened stream, so the opened stream is released here
+          // instead. Destroying one that has already ended does nothing.
+          wrapper.once('close', () => {
+            void opening?.then((opened) => {
+              if ('content' in opened) {
+                opened.content.destroy();
+              }
+            });
+          });
+          content = wrapper;
+        }
+        return content;
       },
-      openContent: open,
-      lastModified: unixTime(stat.mtime.getTime()),
+      openContent: async () => {
+        let opened = await open();
+        if ('gone' in opened) {
+          return undefined;
+        }
+        content ??= opened.content;
+        // `content` was handed out and destroyed before this open started, so
+        // nothing will ever read the stream this open created.
+        if (content !== opened.content && content.destroyed) {
+          opened.content.destroy();
+        }
+        return {
+          content,
+          ...(opened.size != null ? { size: opened.size } : {}),
+          ...(opened.lastModifiedMs != null
+            ? { lastModifiedMs: opened.lastModifiedMs }
+            : {}),
+        };
+      },
+      lastModified: lastModifiedSeconds(stat),
       lastModifiedMs: stat.mtimeMs,
       size: stat.size,
       createRangeStream: (start: number, end: number) =>
         createReadStream(absolutePath, { start, end }),
+    };
+  }
+
+  stage(
+    path: LocalPath,
+    body: ReadableStream<Uint8Array>,
+    limit: number,
+    contentLength?: number,
+  ): Promise<StagedFile> {
+    return uploadStaging.stage(
+      join(this.realmDir, path),
+      body,
+      limit,
+      contentLength,
+    );
+  }
+
+  disposeStaged(content: StagedFile): Promise<void> {
+    return uploadStaging.dispose(content);
+  }
+
+  stagedContentEquals(path: LocalPath, content: StagedFile): Promise<boolean> {
+    return uploadStaging.equals(join(this.realmDir, path), content);
+  }
+
+  async commitStaged(
+    path: LocalPath,
+    content: StagedFile,
+  ): Promise<AdapterWriteResult> {
+    let absolutePath = join(this.realmDir, path);
+    await uploadStaging.commit(absolutePath, content);
+    return {
+      path: absolutePath,
+      lastModified: lastModifiedSeconds(statSync(absolutePath)),
     };
   }
 
@@ -283,8 +444,8 @@ export class NodeAdapter implements RealmAdapter {
     // down so the client can ask again. The staging name is one the realm
     // treats as no part of itself, and the per-file write locks the realm
     // takes keep two writers of one path from sharing it.
-    let absolutePath = join(this.realmDir, path);
-    let stagedPath = join(this.realmDir, partialWritePath(path as LocalPath));
+    let absolutePath = this.pathInRealm(path);
+    let stagedPath = this.pathInRealm(partialWritePath(path as LocalPath));
     try {
       ensureFileSync(stagedPath);
       writeFileSync(stagedPath, contents);
@@ -292,10 +453,9 @@ export class NodeAdapter implements RealmAdapter {
     } finally {
       removeSync(stagedPath);
     }
-    let { mtime } = statSync(absolutePath);
     return {
       path: absolutePath,
-      lastModified: unixTime(mtime.getTime()),
+      lastModified: lastModifiedSeconds(statSync(absolutePath)),
     };
   }
 
@@ -311,14 +471,14 @@ export class NodeAdapter implements RealmAdapter {
     path: LocalPath,
     contents: string | Uint8Array,
   ): Promise<AdapterAppendResult> {
-    let absolutePath = join(this.realmDir, path);
+    let absolutePath = this.pathInRealm(path);
     ensureFileSync(absolutePath);
     appendFileSync(absolutePath, contents);
-    let { mtime, size } = statSync(absolutePath);
+    let stat = statSync(absolutePath);
     return {
       path: absolutePath,
-      lastModified: unixTime(mtime.getTime()),
-      size,
+      lastModified: lastModifiedSeconds(stat),
+      size: stat.size,
     };
   }
 
@@ -332,8 +492,8 @@ export class NodeAdapter implements RealmAdapter {
     path: LocalPath,
     content: SplicedSource,
   ): Promise<AdapterWriteResult> {
-    let absolutePath = join(this.realmDir, path);
-    let stagedPath = join(this.realmDir, partialWritePath(path));
+    let absolutePath = this.pathInRealm(path);
+    let stagedPath = this.pathInRealm(partialWritePath(path));
     try {
       ensureFileSync(stagedPath);
       await pipeline(
@@ -347,10 +507,9 @@ export class NodeAdapter implements RealmAdapter {
     } finally {
       removeSync(stagedPath);
     }
-    let { mtime } = statSync(absolutePath);
     return {
       path: absolutePath,
-      lastModified: unixTime(mtime.getTime()),
+      lastModified: lastModifiedSeconds(statSync(absolutePath)),
     };
   }
 
@@ -363,7 +522,7 @@ export class NodeAdapter implements RealmAdapter {
       return;
     }
     // `end` is exclusive here and inclusive for a read stream.
-    for await (let chunk of createReadStream(join(this.realmDir, path), {
+    for await (let chunk of createReadStream(this.pathInRealm(path), {
       start,
       end: end - 1,
     })) {
@@ -372,7 +531,7 @@ export class NodeAdapter implements RealmAdapter {
   }
 
   async remove(path: LocalPath): Promise<void> {
-    let absolutePath = join(this.realmDir, path);
+    let absolutePath = this.pathInRealm(path);
     removeSync(absolutePath);
   }
 
@@ -412,11 +571,16 @@ export class NodeAdapter implements RealmAdapter {
     };
   }
 
+  // Resolves once the event has reached every room it goes to (see
+  // `prepareRoomSends`), or has been merged or dropped by the process's realm
+  // event line (see realm-event-dispatcher.ts). Never rejects: a failed send
+  // is logged.
   async broadcastRealmEvent(
     event: RealmEventContent,
     realmUrl: string,
     matrixClient: MatrixClient,
     dbAdapter: DBAdapter,
+    opts?: RealmEventDelivery,
   ): Promise<void> {
     realmEventsLog.debug('Broadcasting realm event', event);
     const eventWithRealmURL: RealmEventContent = {
@@ -429,6 +593,179 @@ export class NodeAdapter implements RealmAdapter {
       );
       return;
     }
+    await this.dispatcher.broadcast({
+      realmURL: realmUrl,
+      event: eventWithRealmURL,
+      newTxnId: () => matrixClient.nextTxnId(),
+      prepare: (content) =>
+        this.prepareRoomSends(content, realmUrl, matrixClient, dbAdapter, opts),
+    });
+  }
+
+  // The line holds a placeholder that names nothing, which only paces and
+  // orders the sends; what each user receives is what `events` answers once
+  // the placeholder reaches the head of the realm's line. Never rejects.
+  async broadcastToSessionRooms(
+    realmUrl: string,
+    matrixClient: MatrixClient,
+    dbAdapter: DBAdapter,
+    events: () => Promise<SessionRoomEvent[]>,
+  ): Promise<void> {
+    if (dbAdapter.isClosed) {
+      return;
+    }
+    await this.dispatcher.broadcast({
+      realmURL: realmUrl,
+      event: {
+        eventName: 'index',
+        indexType: 'incremental',
+        invalidations: [],
+        realmURL: realmUrl,
+      },
+      newTxnId: () => matrixClient.nextTxnId(),
+      prepare: () =>
+        this.prepareSessionRoomSends(realmUrl, matrixClient, dbAdapter, events),
+    });
+  }
+
+  async ensureRealmEventRoom(
+    realmUrl: string,
+    matrixClient: MatrixClient,
+    dbAdapter: DBAdapter,
+    member: string,
+  ): Promise<string | undefined> {
+    return await ensureRealmEventRoom(
+      {
+        realmURL: realmUrl,
+        matrixClient,
+        dbAdapter,
+        dispatcher: this.dispatcher,
+      },
+      member,
+    );
+  }
+
+  async syncRealmEventRoom(
+    realmUrl: string,
+    matrixClient: MatrixClient,
+    dbAdapter: DBAdapter,
+  ): Promise<void> {
+    await syncRealmEventRoom({
+      realmURL: realmUrl,
+      matrixClient,
+      dbAdapter,
+      dispatcher: this.dispatcher,
+    });
+  }
+
+  async retireRealmEventRoom(
+    realmUrl: string,
+    matrixClient: MatrixClient,
+    dbAdapter: DBAdapter,
+  ): Promise<void> {
+    await retireRealmEventRoom({
+      realmURL: realmUrl,
+      matrixClient,
+      dbAdapter,
+      dispatcher: this.dispatcher,
+    });
+  }
+
+  private async prepareRoomSends(
+    event: RealmEventContent,
+    realmUrl: string,
+    matrixClient: MatrixClient,
+    dbAdapter: DBAdapter,
+    delivery?: RealmEventDelivery,
+  ): Promise<RealmEventSend[]> {
+    if (dbAdapter.isClosed) {
+      return [];
+    }
+    if (!(await this.loggedIn(matrixClient, event))) {
+      return [];
+    }
+
+    // An event that describes state read from the database is read again now
+    // that it is about to be sent, with its recipients (see
+    // `RealmEventDelivery.refresh`).
+    if (delivery?.refresh) {
+      let refreshed;
+      try {
+        refreshed = await delivery.refresh();
+      } catch (e) {
+        realmEventsLog.error(
+          `Error refreshing a ${event.eventName} event before sending it; skipping it`,
+          e,
+        );
+        return [];
+      }
+      if (!refreshed) {
+        return [];
+      }
+      event = { ...refreshed.event, realmURL: realmUrl };
+      delivery = { recipients: refreshed.recipients };
+    }
+
+    // A private realm's event goes once into the realm's own room, whose
+    // members are the users its grants name (see realm-event-rooms.ts). An
+    // event meant only for some of them, a world-readable realm's event, and
+    // a private realm's event before any host has asked for its room go to
+    // session rooms instead.
+    if (!delivery?.recipients) {
+      let realmEventRoom;
+      try {
+        realmEventRoom = await fetchRealmEventRoom(dbAdapter, realmUrl);
+      } catch (e) {
+        realmEventsLog.error('Error looking up the realm event room', e);
+        return [];
+      }
+      if (realmEventRoom.isPrivate && realmEventRoom.roomId) {
+        return [
+          this.realmEventRoomSend(
+            event,
+            realmUrl,
+            realmEventRoom.roomId,
+            matrixClient,
+            dbAdapter,
+          ),
+        ];
+      }
+    }
+
+    let dmRooms = await this.waitForSessionRooms(
+      dbAdapter,
+      realmUrl,
+      this.lastLookupFoundNoRooms ? 0 : undefined,
+    );
+    this.lastLookupFoundNoRooms = Object.keys(dmRooms).length === 0;
+    if (delivery?.recipients) {
+      let recipients = new Set(delivery.recipients);
+      dmRooms = Object.fromEntries(
+        Object.entries(dmRooms).filter(([userId]) => recipients.has(userId)),
+      );
+    }
+
+    realmEventsLog.debug('Sending to dm rooms', Object.values(dmRooms));
+
+    return Object.entries(dmRooms).map(([userId, roomId]) =>
+      this.sessionRoomSend(
+        event,
+        realmUrl,
+        userId,
+        roomId,
+        matrixClient,
+        dbAdapter,
+      ),
+    );
+  }
+
+  // Whether the client holds a session to send with, logging in if it must.
+  // A logged-in client reuses its session; this logs in only on the first
+  // broadcast, or after the session was revoked.
+  private async loggedIn(
+    matrixClient: MatrixClient,
+    event: RealmEventContent | undefined,
+  ): Promise<boolean> {
     try {
       await matrixClient.login();
       if (!matrixClient.getUserId()) {
@@ -436,26 +773,104 @@ export class NodeAdapter implements RealmAdapter {
           'Matrix client has no user ID after login, unable to broadcast realm event',
           event,
         );
-        return;
+        return false;
       }
     } catch (e) {
+      // An overloaded or unreachable homeserver is back-pressure: the
+      // dispatcher pauses and prepares the event again rather than skip it.
+      if (isBackPressure(e)) {
+        throw e;
+      }
       realmEventsLog.error('Error logging into matrix. Skipping broadcast', e);
-      return;
+      return false;
     }
+    return true;
+  }
 
-    let dmRooms = await this.waitForSessionRooms(dbAdapter, realmUrl);
+  // Each user's own event, into that user's session room. Unlike
+  // `prepareRoomSends` this consults neither the realm's room nor its
+  // permissions: whoever `events` names is who receives.
+  private async prepareSessionRoomSends(
+    realmUrl: string,
+    matrixClient: MatrixClient,
+    dbAdapter: DBAdapter,
+    events: () => Promise<SessionRoomEvent[]>,
+  ): Promise<RealmEventSend[]> {
+    if (dbAdapter.isClosed) {
+      return [];
+    }
+    // Logged in first: back-pressure from the homeserver prepares this again
+    // after a pause, and `events` is the costly part, which nothing after it
+    // throws back-pressure for.
+    if (!(await this.loggedIn(matrixClient, undefined))) {
+      return [];
+    }
+    let answered: SessionRoomEvent[];
+    try {
+      answered = await events();
+    } catch (e) {
+      realmEventsLog.error(
+        `Error preparing per-user realm events for ${realmUrl}; skipping them`,
+        e,
+      );
+      return [];
+    }
+    let rooms: Map<string, string>;
+    try {
+      rooms = await fetchSessionRooms(
+        dbAdapter,
+        answered.map(({ user }) => user),
+      );
+    } catch (e) {
+      realmEventsLog.error(
+        `Error looking up session rooms for ${realmUrl}'s per-user events; skipping them`,
+        e,
+      );
+      return [];
+    }
+    let sends: RealmEventSend[] = [];
+    for (let { user, event } of answered) {
+      let roomId = rooms.get(user);
+      if (roomId) {
+        sends.push(
+          this.sessionRoomSend(
+            { ...event, realmURL: realmUrl },
+            realmUrl,
+            user,
+            roomId,
+            matrixClient,
+            dbAdapter,
+          ),
+        );
+      }
+    }
+    return sends;
+  }
 
-    realmEventsLog.debug('Sending to dm rooms', Object.values(dmRooms));
-
-    for (let userId of Object.keys(dmRooms)) {
-      let roomId = dmRooms[userId];
-      try {
+  private sessionRoomSend(
+    event: RealmEventContent,
+    realmUrl: string,
+    userId: string,
+    roomId: string,
+    matrixClient: MatrixClient,
+    dbAdapter: DBAdapter,
+  ): RealmEventSend {
+    return {
+      roomId,
+      send: async (txnId: string) => {
+        // A send can start while a revoked session is being replaced, when
+        // the client holds no token; wait for the new one rather than fail.
+        if (!matrixClient.isLoggedIn()) {
+          await matrixClient.login();
+        }
         await matrixClient.sendEvent(
           roomId,
           APP_BOXEL_REALM_EVENT_TYPE,
-          eventWithRealmURL,
+          event,
+          txnId,
         );
-      } catch (e) {
+      },
+      onFailure: async (e: unknown) => {
         if (isRealmServerNotInRoomError(e, roomId)) {
           try {
             let cleared = await clearSessionRoom(dbAdapter, userId, roomId);
@@ -474,15 +889,70 @@ export class NodeAdapter implements RealmAdapter {
               e,
             );
           }
-          continue;
+          return;
+        }
+        // The error's message carries the status and the homeserver's answer,
+        // which is all a failed send has to say; its stack is the same for
+        // every room.
+        realmEventsLog.error(
+          `Unable to send event in room ${roomId} for user ${userId}: ${
+            e instanceof Error ? e.message : String(e)
+          }`,
+        );
+      },
+    };
+  }
+
+  private realmEventRoomSend(
+    event: RealmEventContent,
+    realmUrl: string,
+    roomId: string,
+    matrixClient: MatrixClient,
+    dbAdapter: DBAdapter,
+  ): RealmEventSend {
+    return {
+      roomId,
+      send: async (txnId: string) => {
+        if (!matrixClient.isLoggedIn()) {
+          await matrixClient.login();
+        }
+        await matrixClient.sendEvent(
+          roomId,
+          APP_BOXEL_REALM_EVENT_TYPE,
+          event,
+          txnId,
+        );
+      },
+      onFailure: async (e: unknown) => {
+        // A stored room the server user is no longer in, as after a
+        // homeserver reset, is forgotten: the realm's events go to session
+        // rooms until a host asks for the realm's room and gets a new one.
+        if (isRealmServerNotInRoomError(e, roomId)) {
+          try {
+            let cleared = await clearRealmEventRoom(
+              dbAdapter,
+              realmUrl,
+              roomId,
+            );
+            realmEventsLog.warn(
+              `Forgetting realm event room ${roomId} of ${realmUrl}; realm server is no longer in the room`,
+              { cleared },
+            );
+            return;
+          } catch (cleanupError) {
+            realmEventsLog.error(
+              `Failed to forget realm event room ${roomId} of ${realmUrl}`,
+              cleanupError,
+            );
+          }
         }
         realmEventsLog.error(
-          `Unable to send event in room ${roomId} for user ${userId}`,
-          event,
-          e,
+          `Unable to send event in realm event room ${roomId} for ${realmUrl}: ${
+            e instanceof Error ? e.message : String(e)
+          }`,
         );
-      }
-    }
+      },
+    };
   }
 
   private async waitForSessionRooms(

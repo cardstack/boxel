@@ -1,6 +1,5 @@
 import {
   click,
-  find,
   waitFor,
   fillIn,
   triggerEvent,
@@ -20,6 +19,7 @@ import stringify from 'safe-stable-stringify';
 
 import {
   baseRealmRRI,
+  baseRRI,
   type LooseSingleCardDocument,
   rri,
   fileDefFormats,
@@ -1041,12 +1041,21 @@ module('Acceptance | code submode tests', function (_hooks) {
       assertMessages(assert, [
         {
           from: 'testuser',
-          message: `In the attachment file, I encountered an error that needs fixing: Syntax Error Stack trace: Error: Parse Error at broken.gts:1:6: 1:10`,
+          message: `In the attachment file, I encountered an error that needs fixing: Syntax Error Stack trace:`,
           files: [
             { name: 'broken.gts', sourceUrl: `${testRealmURL}broken.gts` },
           ],
         },
       ]);
+      let messageText = document.querySelector(
+        '[data-test-message-idx="0"] [data-test-user-message-text]',
+      ) as HTMLElement;
+      assert.true(
+        messageText.innerText.includes(
+          'Stack trace:\nError: Parse Error at broken.gts:1:6',
+        ),
+        'the stack trace starts on its own line',
+      );
       let roomId = getService('matrix-service').currentRoomId;
       let lastEvent = mockMatrixUtils.getRoomEvents(roomId!).pop();
       assert.ok(
@@ -1875,6 +1884,29 @@ module('Acceptance | code submode tests', function (_hooks) {
       });
     });
 
+    test('Clicking a search result while the dashboard is open closes the dashboard and shows the file', async function (assert) {
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}employee.gts`,
+        workspaceChooserOpened: true,
+      });
+
+      assert.dom('[data-test-dashboard]').exists();
+
+      await click('[data-test-open-search-field]');
+      await fillIn('[data-test-search-field]', 'Mango');
+      await waitFor(`[data-test-search-result="${testRealmURL}Pet/mango"]`, {
+        timeout: 2000,
+      });
+      await click(`[data-test-search-result="${testRealmURL}Pet/mango"]`);
+
+      assert.dom('[data-test-dashboard]').doesNotExist();
+      await waitFor('[data-test-card-url-bar-input]');
+      assert
+        .dom('[data-test-card-url-bar-input]')
+        .hasValue(`${testRealmURL}Pet/mango.json`);
+    });
+
     test('Clicking a file in search panel opens the file itself (no .json appended)', async function (assert) {
       await visitOperatorMode({
         submode: 'code',
@@ -1933,13 +1965,11 @@ module('Acceptance | code submode tests', function (_hooks) {
       await click(`[data-test-card="${testRealmURL}Friend/bob"]`);
 
       await waitUntil(() =>
-        operatorModeStateService.state?.codePath?.href?.endsWith(
-          'Friend/bob.json',
-        ),
+        operatorModeStateService.state?.codePath?.endsWith('Friend/bob.json'),
       );
 
       assert.strictEqual(
-        operatorModeStateService.state?.codePath?.href,
+        operatorModeStateService.state?.codePath,
         `${testRealmURL}Friend/bob.json`,
       );
       assert.deepEqual(JSON.parse(getMonacoContent()), {
@@ -1985,13 +2015,11 @@ module('Acceptance | code submode tests', function (_hooks) {
       await click(`[data-test-card="${testRealmURL}Friend/bob"]`);
 
       await waitUntil(() =>
-        operatorModeStateService.state?.codePath?.href?.endsWith(
-          'Friend/bob.json',
-        ),
+        operatorModeStateService.state?.codePath?.endsWith('Friend/bob.json'),
       );
 
       assert.strictEqual(
-        operatorModeStateService.state?.codePath?.href,
+        operatorModeStateService.state?.codePath,
         `${testRealmURL}Friend/bob.json`,
       );
       assert.deepEqual(JSON.parse(getMonacoContent()), {
@@ -2032,13 +2060,11 @@ module('Acceptance | code submode tests', function (_hooks) {
       await click(`[data-test-card="${testRealmURL}Friend/bob"]`);
 
       await waitUntil(() =>
-        operatorModeStateService.state?.codePath?.href?.endsWith(
-          'Friend/bob.json',
-        ),
+        operatorModeStateService.state?.codePath?.endsWith('Friend/bob.json'),
       );
 
       assert.strictEqual(
-        operatorModeStateService.state?.codePath?.href,
+        operatorModeStateService.state?.codePath,
         `${testRealmURL}Friend/bob.json`,
       );
       assert.deepEqual(JSON.parse(getMonacoContent()), {
@@ -2090,13 +2116,11 @@ module('Acceptance | code submode tests', function (_hooks) {
       await click(`[data-test-card="${testRealmURL}Friend/amy"]`);
 
       await waitUntil(() =>
-        operatorModeStateService.state?.codePath?.href?.endsWith(
-          'Friend/amy.json',
-        ),
+        operatorModeStateService.state?.codePath?.endsWith('Friend/amy.json'),
       );
 
       assert.strictEqual(
-        operatorModeStateService.state?.codePath?.href,
+        operatorModeStateService.state?.codePath,
         `${testRealmURL}Friend/amy.json`,
       );
       assert.deepEqual(JSON.parse(getMonacoContent()), {
@@ -2220,38 +2244,30 @@ module('Acceptance | code submode tests', function (_hooks) {
 
     test('the monaco cursor position is maintained during an auto-save', async function (assert) {
       assert.expect(2);
-      // we only want to change this for this particular test so we emulate what the non-test env sees
-      monacoService.serverEchoDebounceMs = 5000;
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}in-this-file.gts`,
+      })!;
 
-      try {
-        await visitOperatorMode({
-          submode: 'code',
-          codePath: `${testRealmURL}in-this-file.gts`,
-        })!;
+      let originalPosition: MonacoSDK.Position | undefined | null;
 
-        let originalPosition: MonacoSDK.Position | undefined | null;
+      setMonacoContent(`// This is a change \n${inThisFileSource}`);
+      monacoService.updateCursorPosition(new MonacoSDK.Position(45, 0));
+      originalPosition = monacoService.getCursorPosition();
 
-        setMonacoContent(`// This is a change \n${inThisFileSource}`);
-        monacoService.updateCursorPosition(new MonacoSDK.Position(45, 0));
-        originalPosition = monacoService.getCursorPosition();
-
-        await waitFor('[data-test-saved]');
-        await waitFor('[data-test-save-idle]');
-        let currentPosition = monacoService.getCursorPosition();
-        assert.strictEqual(
-          originalPosition!.lineNumber,
-          currentPosition?.lineNumber,
-          'cursor position line number has not changed',
-        );
-        assert.strictEqual(
-          originalPosition!.column,
-          currentPosition?.column,
-          'cursor position column has not changed',
-        );
-      } finally {
-        // set this back correctly regardless of test outcome
-        monacoService.serverEchoDebounceMs = 0;
-      }
+      await waitFor('[data-test-saved]');
+      await waitFor('[data-test-save-idle]');
+      let currentPosition = monacoService.getCursorPosition();
+      assert.strictEqual(
+        originalPosition!.lineNumber,
+        currentPosition?.lineNumber,
+        'cursor position line number has not changed',
+      );
+      assert.strictEqual(
+        originalPosition!.column,
+        currentPosition?.column,
+        'cursor position column has not changed',
+      );
     });
 
     test('cursor is placed at the correct declaration when user opens definition', async function (assert) {
@@ -2385,6 +2401,44 @@ module('Acceptance | code submode tests', function (_hooks) {
       assert.ok(
         content.includes(`${testRealmURL}Country/united-states`),
         'content includes Country/united-states',
+      );
+    });
+
+    test('monaco editor shows a change made just after the file opens', async function (assert) {
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Person/fadhlan.json`,
+      });
+      await waitUntil(() => getMonacoContent().includes('Fadhlan'), {
+        timeout: 5_000,
+      });
+
+      await realm.write(
+        'Person/fadhlan.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {
+              firstName: 'FadhlanYYY',
+            },
+            meta: {
+              adoptsFrom: {
+                module: rri('../person'),
+                name: 'Person',
+              },
+            },
+          },
+        } as LooseSingleCardDocument),
+      );
+
+      await waitUntil(() => getMonacoContent().includes('FadhlanYYY'), {
+        timeout: 5_000,
+        timeoutMessage: 'monaco did not show the change made elsewhere',
+      });
+      assert.strictEqual(
+        JSON.parse(getMonacoContent()).data.attributes.firstName,
+        'FadhlanYYY',
+        'monaco shows the saved document',
       );
     });
 
@@ -2939,9 +2993,8 @@ module('Acceptance | code submode tests', function (_hooks) {
 
     test('Edit Template opens the source of a card whose type lives in a mapped realm', async function (assert) {
       // `person-entry` is a Spec, so its type resolves to the base realm — a
-      // prefix identifier rather than a URL. The button used to parse that
-      // module as a URL, which throws for any mapped realm, so the source
-      // never opened.
+      // prefix identifier rather than a URL — and the button opens that
+      // module without parsing it as a URL.
       await visitOperatorMode({
         stacks: [
           [
@@ -2959,17 +3012,12 @@ module('Acceptance | code submode tests', function (_hooks) {
       await click('[data-test-edit-template-button]');
 
       await waitFor('[data-test-card-url-bar-input]');
-      let codePath = (
-        find('[data-test-card-url-bar-input]') as HTMLInputElement
-      ).value;
-      assert.true(
-        codePath.endsWith('spec.gts'),
-        `the base realm's spec source opened (got ${codePath})`,
-      );
-      assert.false(
-        codePath.startsWith('@'),
-        'the identifier was resolved to a URL rather than passed through raw',
-      );
+      assert
+        .dom('[data-test-card-url-bar-input]')
+        .hasValue(
+          baseRRI('spec.gts'),
+          "the base realm's spec source opened, shown in its prefix form",
+        );
     });
   });
 });

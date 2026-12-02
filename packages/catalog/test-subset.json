@@ -1,6 +1,6 @@
 {
   "repository": "cardstack/boxel-catalog",
-  "revision": "708a03324f6c0d3b8dceda9a200f4244e07bef5a",
+  "revision": "2b3275e1f1359c51509798e156907fd0d0566ed5",
   "files": [
     {
       "path": "realm-policy/realm-policy.gts",
@@ -9,17 +9,61 @@
     {
       "path": "fields/policy-predicate/policy-predicate.gts",
       "reason": "PolicyPredicateField: the BXL `where` condition on an OperationGrant"
+    },
+    {
+      "path": "automation/automation.gts",
+      "reason": "Automation: the automation definition the server reads from the index as data (its script, triggers, callApi operations, caps, params and batchedAI)"
+    },
+    {
+      "path": "automation/describe-cron.ts",
+      "reason": "describeCron: the plain-words reading of a cron trigger that Automation's views show; imported by automation/automation.gts"
+    },
+    {
+      "path": "fields/code/code.gts",
+      "reason": "CodeField, CodeView and CodeEdit: how Automation shows and edits its script; imported by automation/automation.gts"
     }
   ],
   "tests": {
     "host": [
+      "Acceptance | automation edit format",
+      "Acceptance | automation view",
+      "Acceptance | code submode | automation script editor",
       "Integration | realm policy",
       "Integration | realm config policy standing",
       "Integration | policy-scoped search",
-      "Integration | a realm that checks permissions"
+      "Integration | a realm that checks permissions",
+      "Acceptance | realm config | Automations"
     ],
     "realmServer": [
+      "anonymous-home-page-test",
+      "anonymous-key-use-test",
+      "automation-admission-test",
+      "automation-card-test",
+      "automation-manual-runs-test",
+      "automation-routes-test",
+      "automation-run-attempt-test",
+      "automation-run-command-test",
+      "automation-run-limits-test",
+      "automation-run-log-redaction-test",
+      "automation-run-log-test",
+      "automation-status-test",
       "catalog-test-subset-test",
+      "direct-writer-queries-test",
+      "google-service-account-keys-test",
+      "google-service-account-rejection-test",
+      "host-url-endpoints-policy-test",
+      "host-url-pages-test",
+      "interactive-bindings-test",
+      "key-bindings-test",
+      "key-grant-rejection-test",
+      "key-limits-test",
+      "key-usage-test",
+      "oauth-connections-test",
+      "policy-share-audit-test",
+      "published-realm-shared-key-test",
+      "realm-card-write-override-test",
+      "realm-endpoints/search-test",
+      "realm-event-watchers-test",
       "realm-policy-activation-test",
       "realm-policy-anonymous-explain-test",
       "realm-policy-anonymous-named-operation-test",
@@ -31,6 +75,7 @@
       "realm-policy-capabilities-test",
       "realm-policy-capture-authority-test",
       "realm-policy-card-write-test",
+      "realm-policy-verbatim-write-test",
       "realm-policy-chain-types-test",
       "realm-policy-compile-test",
       "realm-policy-config-standing-test",
@@ -41,6 +86,7 @@
       "realm-policy-html-sharing-test",
       "realm-policy-index-read-test",
       "realm-policy-non-grantable-test",
+      "realm-policy-paths-test",
       "realm-policy-publish-test",
       "realm-policy-query-filter-test",
       "realm-policy-query-reach-test",

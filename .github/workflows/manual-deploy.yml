@@ -152,6 +152,8 @@ jobs:
       repository: "boxel-ai-bot-${{ inputs.environment }}"
       environment: ${{ inputs.environment }}
       dockerfile: "packages/ai-bot/Dockerfile"
+      # Built for amd64 and arm64, each platform on a native runner.
+      platforms: "linux/amd64,linux/arm64"
 
   build-bot-runner:
     name: Build bot-runner Docker image
@@ -163,6 +165,7 @@ jobs:
       repository: "boxel-bot-runner-${{ inputs.environment }}"
       environment: ${{ inputs.environment }}
       dockerfile: "packages/bot-runner/Dockerfile"
+      platforms: "linux/amd64,linux/arm64"
 
   build-host:
     name: Build host
@@ -184,8 +187,10 @@ jobs:
       repository: "boxel-realm-server-${{ inputs.environment }}"
       environment: ${{ inputs.environment }}
       dockerfile: "packages/realm-server/realm-server.Dockerfile"
+      platforms: "linux/amd64,linux/arm64"
       build-args: |
         "realm_server_script=scripts/start-${{ inputs.environment }}.sh"
+        "boxel_commit=${{ github.sha }}"
 
   build-prerender-manager:
     name: Build prerender manager Docker image
@@ -197,6 +202,7 @@ jobs:
       repository: "boxel-prerender-manager-${{ inputs.environment }}"
       environment: ${{ inputs.environment }}
       dockerfile: "packages/realm-server/prerender-manager.Dockerfile"
+      platforms: "linux/amd64,linux/arm64"
       build-args: |
         "prerender_manager_script=scripts/start-prerender-manager.sh"
 
@@ -210,6 +216,7 @@ jobs:
       repository: "boxel-prerender-server-${{ inputs.environment }}"
       environment: ${{ inputs.environment }}
       dockerfile: "packages/realm-server/prerender.Dockerfile"
+      platforms: "linux/amd64,linux/arm64"
       build-args: |
         "prerender_script=scripts/start-prerender-${{ inputs.environment }}.sh"
 
@@ -223,6 +230,7 @@ jobs:
       repository: "boxel-worker-${{ inputs.environment }}"
       environment: ${{ inputs.environment }}
       dockerfile: "packages/realm-server/worker.Dockerfile"
+      platforms: "linux/amd64,linux/arm64"
       build-args: |
         "worker_script=scripts/start-worker-${{ inputs.environment }}.sh"
 
@@ -236,6 +244,7 @@ jobs:
       repository: "boxel-pg-migration-${{ inputs.environment }}"
       environment: ${{ inputs.environment }}
       dockerfile: "packages/postgres/Dockerfile"
+      platforms: "linux/amd64,linux/arm64"
 
   # The whole environment-changing half of the deploy, held under one
   # concurrency group for its full duration. `needs` lists every build so the
@@ -391,3 +400,30 @@ jobs:
         run: |
           packages/catalog/scripts/dispatch-catalog-deploy.sh after-release \
             "$(jq -r .revision packages/catalog/test-subset.json)"
+
+  # choreo.boxel.site serves a published copy of the gallery realm, which the
+  # release updates but doesn't republish. Once the release is live, start the
+  # republish as a run of its own rather than calling it: a production run
+  # holds the deploy-production group until every one of its jobs finishes,
+  # and the republish can wait hours on the realm's index. As its own run, it
+  # neither holds up the next deploy nor turns this one red when it fails.
+  # It runs on main whichever ref the deploy ran on: the role that reads the
+  # writer's password trusts only main, and what it publishes is the realm's
+  # content on the server, which doesn't depend on the deploy's ref.
+  republish-choreo-gallery:
+    name: Start the Choreo gallery's republish
+    needs: [release]
+    if: >-
+      inputs.environment == 'production'
+      && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the republish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run republish-choreo-gallery.yml \
+            --repo "$GITHUB_REPOSITORY" --ref main \
+            -f environment=production

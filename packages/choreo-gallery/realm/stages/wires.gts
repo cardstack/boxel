@@ -1,4 +1,4 @@
-import { Choreo, type Rect } from '@cardstack/choreo';
+import { Choreo, type ChoreoRun, type Rect } from '@cardstack/choreo';
 import { array, fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
@@ -7,6 +7,7 @@ import { modifier } from 'ember-modifier';
 import { motion, spring } from 'glimmer-motion';
 
 import { GalleryDemo } from '../demo';
+import { observeStage } from '../lib/onstage';
 import { tuneSeconds, tuneSpring } from '../lib/tuning';
 import WiresNotes from '../notes/wires';
 
@@ -247,61 +248,83 @@ const draftNo = (v: number) => String(v + 1);
 export class Wires extends Component {
   @tracked version = 0;
 
-  rest = modifier((el: SVGSVGElement, [version]: [number]) => {
-    void version;
-    const root = el.closest('.wires');
-    const layer = root?.querySelector('[data-choreo-tethers]');
-    let follow = 0;
-    const pin = () => {
-      if (!root) {
-        return;
+  rest = modifier(
+    (el: SVGSVGElement, [version, c]: [number, { run: ChoreoRun | null }]) => {
+      void version;
+      const root = el.closest('.wires');
+      const layer = root?.querySelector('[data-choreo-tethers]');
+      let follow = 0;
+      const pin = () => {
+        if (!root) {
+          return;
+        }
+        const hot = root.getAttribute('data-hot');
+        if (hot && root.querySelector(`[data-thread="${hot}"]`)) {
+          return;
+        }
+        const first = root.querySelector('.wires-note') as HTMLElement | null;
+        root.setAttribute('data-hot', first?.dataset.thread ?? 'gauge');
+      };
+      const draw = () => {
+        paintRest(el);
+        pin();
+      };
+      // The tethers stand for as long as the board does, and a standing run
+      // ticks, redrawing them, every frame; the rest wires follow it. Both run
+      // only while someone can see them: scrolled away or covered, the run is
+      // paused and the board holds still, and both carry on when it comes back.
+      // A run starts by laying its tethers into the layer, so one that starts
+      // off stage is paused as it lays them.
+      let onStage = false;
+      const followDraw = () => {
+        draw();
+        follow =
+          onStage && root?.querySelector('[data-choreo-tether]')
+            ? requestAnimationFrame(followDraw)
+            : 0;
+      };
+      const startFollow = () => {
+        if (!onStage) {
+          c.run?.pause();
+        } else if (!follow) {
+          follow = requestAnimationFrame(followDraw);
+        }
+      };
+      const stage = observeStage(root ?? el, (visible) => {
+        onStage = visible;
+        if (visible) {
+          c.run?.play();
+          startFollow();
+        } else {
+          c.run?.pause();
+          cancelAnimationFrame(follow);
+          follow = 0;
+        }
+      });
+      const id = requestAnimationFrame(() => requestAnimationFrame(draw));
+      const ro =
+        root && typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(() => requestAnimationFrame(draw))
+          : null;
+      const mo =
+        layer && typeof MutationObserver !== 'undefined'
+          ? new MutationObserver(startFollow)
+          : null;
+      if (root) {
+        ro?.observe(root);
       }
-      const hot = root.getAttribute('data-hot');
-      if (hot && root.querySelector(`[data-thread="${hot}"]`)) {
-        return;
+      if (layer) {
+        mo?.observe(layer, { childList: true });
       }
-      const first = root.querySelector(
-        '[data-test-wires-note]',
-      ) as HTMLElement | null;
-      root.setAttribute('data-hot', first?.dataset.thread ?? 'gauge');
-    };
-    const draw = () => {
-      paintRest(el);
-      pin();
-    };
-    const followDraw = () => {
-      draw();
-      follow = root?.querySelector('[data-choreo-tether]')
-        ? requestAnimationFrame(followDraw)
-        : 0;
-    };
-    const startFollow = () => {
-      if (!follow) {
-        follow = requestAnimationFrame(followDraw);
-      }
-    };
-    const id = requestAnimationFrame(() => requestAnimationFrame(draw));
-    const ro =
-      root && typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => requestAnimationFrame(draw))
-        : null;
-    const mo =
-      layer && typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(startFollow)
-        : null;
-    if (root) {
-      ro?.observe(root);
-    }
-    if (layer) {
-      mo?.observe(layer, { childList: true });
-    }
-    return () => {
-      cancelAnimationFrame(id);
-      cancelAnimationFrame(follow);
-      ro?.disconnect();
-      mo?.disconnect();
-    };
-  });
+      return () => {
+        stage.disconnect();
+        cancelAnimationFrame(id);
+        cancelAnimationFrame(follow);
+        ro?.disconnect();
+        mo?.disconnect();
+      };
+    },
+  );
 
   /**
    * Pair a mark with its comment — an attribute on the region, not a tracked
@@ -352,7 +375,7 @@ export class Wires extends Component {
         <svg
           class='wires-rest'
           aria-hidden='true'
-          {{this.rest this.version}}
+          {{this.rest this.version c}}
         ></svg>
 
         <div class='wires-board'>
@@ -491,19 +514,19 @@ export class Wires extends Component {
         align-items: center;
         gap: 2px;
         padding: 3px 4px 3px 12px;
-        border: 1px solid var(--line);
+        border: 1px solid var(--border);
         border-radius: 999px;
-        background: var(--bg-elev);
+        background: var(--card);
         transform: translateX(-50%);
       }
 
       .wires-bar-label {
         margin-right: 6px;
-        font-family: var(--font);
+        font-family: var(--font-sans);
         font-size: 11px;
         font-weight: 500;
         letter-spacing: 0.01em;
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
       }
 
       .wires-bar button {
@@ -512,22 +535,22 @@ export class Wires extends Component {
         border-radius: 999px;
         min-width: 26px;
         padding: 4px 9px;
-        font-family: var(--font);
+        font-family: var(--font-sans);
         font-size: 12px;
         font-weight: 500;
         font-variant-numeric: tabular-nums;
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
       }
 
       @media (hover: hover) {
         .wires-bar button:hover {
-          color: var(--ink);
+          color: var(--foreground);
         }
       }
 
       .wires-bar button.is-on {
-        background: color-mix(in srgb, var(--ink) 8%, transparent);
-        color: var(--ink);
+        background: color-mix(in srgb, var(--foreground) 8%, transparent);
+        color: var(--foreground);
       }
 
       .wires {
@@ -551,7 +574,7 @@ export class Wires extends Component {
         content: '';
         grid-column: 1;
         grid-row: 1 / span 2;
-        border: 1px solid var(--line);
+        border: 1px solid var(--border);
         border-radius: 4px;
         background: var(--bg-spot);
         pointer-events: none;
@@ -569,7 +592,7 @@ export class Wires extends Component {
         margin: 0;
         padding: clamp(14px, 4cqw, 26px) clamp(16px, 4.7cqw, 30px)
           clamp(8px, 2.2cqw, 14px);
-        border-bottom: 1px solid var(--line);
+        border-bottom: 1px solid var(--border);
       }
 
       .wires-kicker {
@@ -578,12 +601,12 @@ export class Wires extends Component {
         align-items: baseline;
         gap: 12px;
         margin: 0 0 10px;
-        font-family: var(--font);
+        font-family: var(--font-sans);
         font-size: 11px;
         font-weight: 500;
         letter-spacing: 0.08em;
         text-transform: uppercase;
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
       }
 
       .wires-hed {
@@ -593,7 +616,7 @@ export class Wires extends Component {
         font-weight: 700;
         letter-spacing: -0.035em;
         line-height: 1.12;
-        color: var(--ink);
+        color: var(--foreground);
       }
 
       .wires-copy {
@@ -605,12 +628,12 @@ export class Wires extends Component {
         padding: clamp(12px, 3.2cqw, 20px) clamp(16px, 4.7cqw, 30px)
           clamp(16px, 5cqw, 32px);
         max-width: none;
-        font-family: var(--font);
+        font-family: var(--font-sans);
         font-size: clamp(0.8rem, 3.3cqw, 1.24rem);
         font-weight: 400;
         line-height: 1.8;
         letter-spacing: -0.006em;
-        color: var(--ink);
+        color: var(--foreground);
       }
 
       .wires-rest {
@@ -685,7 +708,6 @@ export class Wires extends Component {
         box-decoration-break: clone;
         -webkit-box-decoration-break: clone;
         cursor: pointer;
-        outline: none;
       }
 
       .wires[data-hot='gauge'] .wires-mark[data-thread='gauge'],
@@ -715,7 +737,6 @@ export class Wires extends Component {
         border: 0;
         background: transparent;
         cursor: pointer;
-        outline: none;
       }
 
       .wires-hue {
@@ -752,29 +773,29 @@ export class Wires extends Component {
 
       .wires-who {
         display: block;
-        font-family: var(--font);
+        font-family: var(--font-sans);
         font-size: clamp(10px, 2cqw, 13px);
         font-style: normal;
         font-weight: 600;
         letter-spacing: -0.01em;
         text-transform: none;
-        color: var(--ink);
+        color: var(--foreground);
       }
 
       .wires-note p {
         margin: 4px 0 0;
-        font-family: var(--font);
+        font-family: var(--font-sans);
         font-size: clamp(10.5px, 2.2cqw, 14px);
         font-style: normal;
         font-weight: 400;
         line-height: 1.5;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
       }
 
       .wires[data-hot='gauge'] .wires-note[data-thread='gauge'] p,
       .wires[data-hot='edition'] .wires-note[data-thread='edition'] p,
       .wires[data-hot='hed'] .wires-note[data-thread='hed'] p {
-        color: var(--ink);
+        color: var(--foreground);
       }
 
       @container (max-width: 460px) {

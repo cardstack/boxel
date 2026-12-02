@@ -30,7 +30,7 @@ writeSync(
 import {
   Worker,
   VirtualNetwork,
-  isUrlLike,
+  isPrefixForm,
   logger,
   IndexWriter,
   type StatusArgs,
@@ -45,13 +45,37 @@ import {
   PgAdapter,
   PgQueuePublisher,
   PgQueueRunner,
+  type JobObserver,
 } from '@cardstack/postgres';
 import { createRemotePrerenderer } from './prerender/remote-prerenderer.ts';
+import {
+  formatHeapTelemetry,
+  heapTelemetry,
+} from './prerender/heap-telemetry.ts';
 import { buildCreatePrerenderAuth } from './prerender/auth.ts';
 import { createMediaCacheAdapterFromEnv } from './media-cache/index.ts';
 import { finalizeChildReservationAsFailure } from './lib/finalize-child-fatal-failure.ts';
+import { receiveSecretsKeyring } from './lib/secrets-at-rest/index.ts';
+import { getInstanceId } from './lib/instance-id.ts';
+import { matrixServerNameFromEnv } from './utils/matrix-server-name.ts';
+import { checkPricingAtStartup } from './lib/pricing.ts';
+import {
+  meteredChargesFor,
+  recordCurrentPricing,
+} from './lib/metered-charge.ts';
+import { deleteExpiredOAuthProviderRows } from './lib/oauth-provider/cleanup.ts';
+import { buildMintRunToken } from './lib/run-token.ts';
+import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
+import { aiBatchSettlementFor } from './lib/ai-batch-settle.ts';
+import { buildAutomationAdmissionChecks } from './lib/automation-admission-checks.ts';
 
 let log = logger('worker');
+checkPricingAtStartup('worker');
+
+// How often a running job's worker logs its memory. A job that outgrows the
+// worker can be killed without a chance to log anything, so the samples taken
+// while it ran are what show its growth.
+const JOB_HEAP_SAMPLE_INTERVAL_MS = 15_000;
 
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
@@ -68,14 +92,7 @@ if (!REALM_SERVER_MATRIX_USERNAME) {
   process.exit(-1);
 }
 
-// This is an ENV var we get from ECS that looks like:
-// http://169.254.170.2/v3/a1de500d004f49bea02ace30cefb0f01-3236013547 where the
-// last segment is the "container runtime ID", where the value on the left of
-// the '-' is the task ID.
-const ECS_CONTAINER_METADATA_URI = process.env.ECS_CONTAINER_METADATA_URI;
-let workerId = ECS_CONTAINER_METADATA_URI
-  ? `${ECS_CONTAINER_METADATA_URI.split('/').pop()!}-pid-${process.pid}`
-  : `worker-pid-${process.pid}`;
+let workerId = `${getInstanceId()}-pid-${process.pid}`;
 
 let {
   matrixURL,
@@ -154,7 +171,7 @@ let virtualNetwork = new VirtualNetwork();
 for (let i = 0; i < fromUrls.length; i++) {
   let from = String(fromUrls[i]);
   let to = new URL(String(toUrls[i]));
-  if (isUrlLike(from)) {
+  if (!isPrefixForm(from)) {
     virtualNetwork.addURLMapping(new URL(from), to);
     // Convention: https://cardstack.com/X/ aliases @cardstack/X/. Also
     // register the realm-prefix mapping so unresolveURL on either form
@@ -174,9 +191,22 @@ let createPrerenderAuth = buildCreatePrerenderAuth(
   undefined,
   (realm) => virtualNetwork.toURL(realm),
 );
+let createOAuthTabAuth = buildCreateOAuthTabAuth(REALM_SECRET_SEED, {
+  resolveRealmURL: (realm) => virtualNetwork.toURL(realm),
+});
 let autoMigrate = migrateDB || undefined;
 
 (async () => {
+  // The worker manager unwrapped the data keys and ran the self-check at its
+  // own startup; a worker takes its keyring from the manager, so starting or
+  // respawning one never calls KMS.
+  try {
+    await receiveSecretsKeyring();
+  } catch (e: any) {
+    log.error(`Could not get the secrets keyring: ${e.message}`);
+    process.exit(-1);
+  }
+
   function reportStatus({ jobId, status, realm, url, deps }: StatusArgs) {
     if (process.send) {
       process.send(
@@ -215,13 +245,41 @@ let autoMigrate = migrateDB || undefined;
     sendWorkerRequest(BROADCAST_REALM_EVENT, event);
   }
 
+  // Logs this worker's memory as each job starts and finishes, and at an
+  // interval while it runs, so a job whose memory grows with its input can be
+  // told apart from one that holds steady.
+  let observeJob: JobObserver = ({ jobId, jobType }) => {
+    let startedAt = Date.now();
+    let elapsed = () => `${Math.round((Date.now() - startedAt) / 1000)}s`;
+    let logHeap = (phase: string) =>
+      log.info(
+        `job ${jobId} (${jobType}) ${phase}: ${formatHeapTelemetry(heapTelemetry())}`,
+      );
+    logHeap('started');
+    let timer = setInterval(
+      () => logHeap(`running for ${elapsed()}`),
+      JOB_HEAP_SAMPLE_INTERVAL_MS,
+    );
+    timer.unref();
+    return () => {
+      clearInterval(timer);
+      logHeap(`finished after ${elapsed()}`);
+    };
+  };
+
   let dbAdapter = new PgAdapter({ autoMigrate });
-  let queue = new PgQueueRunner({ adapter: dbAdapter, workerId, priority });
+  let queue = new PgQueueRunner({
+    adapter: dbAdapter,
+    workerId,
+    priority,
+    observeJob,
+  });
   let worker = new Worker({
     indexWriter: new IndexWriter(dbAdapter),
     queue,
     virtualNetwork,
     matrixURL: new URL(matrixURL),
+    matrixServerName: matrixServerNameFromEnv(),
     secretSeed: REALM_SECRET_SEED,
     reportStatus,
     reportProgress,
@@ -231,9 +289,24 @@ let autoMigrate = migrateDB || undefined;
     queuePublisher: new PgQueuePublisher(dbAdapter),
     prerenderer,
     createPrerenderAuth,
+    createOAuthTabAuth,
+    mintRunToken: buildMintRunToken(REALM_SECRET_SEED),
+    // An automation run's admission asks the Matrix server whether the
+    // account the run acts as can still sign in, with the admin credentials
+    // the realm server also holds, and checks the run's spending at this
+    // process's prices.
+    automationAdmissionChecks: buildAutomationAdmissionChecks({
+      dbAdapter,
+      matrixURL: new URL(matrixURL),
+      matrixAdminUsername: process.env.MATRIX_ADMIN_USERNAME,
+      matrixAdminPassword: process.env.MATRIX_ADMIN_PASSWORD,
+    }),
     indexJobsOnly,
     skipPrerenderHtmlRealms: skipPrerenderHtmlRealms.map(String),
     mediaCacheAdapter: createMediaCacheAdapterFromEnv(),
+    meteredCharges: meteredChargesFor(dbAdapter),
+    oauthProviderCleanup: () => deleteExpiredOAuthProviderRows(dbAdapter),
+    aiBatchSettlement: aiBatchSettlementFor(dbAdapter),
   });
 
   await worker.run();
@@ -241,6 +314,9 @@ let autoMigrate = migrateDB || undefined;
   if (process.send) {
     process.send(`ready:${workerId}`);
   }
+  // Recorded after the worker reports ready, so a slow or failing insert
+  // never holds up its start; `recordCurrentPricing` logs any failure.
+  void recordCurrentPricing(dbAdapter, 'worker');
 
   // Handle graceful shutdown. Registered against four triggers
   // (SIGINT/SIGTERM, parent IPC disconnect, and a `'stop'` message from the

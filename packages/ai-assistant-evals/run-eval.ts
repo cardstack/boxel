@@ -21,6 +21,11 @@ import { spawn } from 'node:child_process';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import {
+  isAbsoluteIdentifier,
+  resolveRRIReference,
+} from '@cardstack/runtime-common/realm-identifiers';
+
 import { loginWithPassword } from './matrix-api.ts';
 import { RealmClient, type CardDocument } from './realm-api.ts';
 import { loadEvaluationBundle, type Evaluation } from './eval-card.ts';
@@ -31,6 +36,7 @@ import {
 } from './eval-config.ts';
 import { grade, type RunResult } from './run-result.ts';
 import { canLogIn, evalUsers } from './ensure-users.ts';
+import { SHARE_OWNER } from './key-seed.ts';
 
 // One frontier model per lab that graded GOOD or ROUGH in the last sweep.
 // Override with the second argument.
@@ -53,6 +59,8 @@ interface SessionRow {
   verdict: string;
   turns: number | undefined;
   cost: string;
+  // `met / checked` when the evaluation sets `expectedReads`.
+  routing?: string;
   roomId: string | undefined;
   resultCardUrl: string | undefined;
   screenshot?: string | undefined;
@@ -125,7 +133,7 @@ function parseArgs(argv: string[]): Args {
 // eval-realm/Evaluation/ (with or without `.json`), which `pnpm eval:setup`
 // pushes to the writer's evaluations workspace.
 function evaluationUrl(nameOrUrl: string): string {
-  if (/^https?:\/\//.test(nameOrUrl)) {
+  if (isAbsoluteIdentifier(nameOrUrl)) {
     return nameOrUrl;
   }
   let name = nameOrUrl.replace(/\.json$/, '');
@@ -148,7 +156,7 @@ function newSessionId(evaluationName: string) {
 }
 
 function cardModule(evaluation: Evaluation) {
-  return new URL(evaluation.adoptsFrom.module, evaluation.url).href;
+  return resolveRRIReference(evaluation.adoptsFrom.module, evaluation.url);
 }
 
 function fileLink(url: string) {
@@ -170,9 +178,13 @@ function toolCallsText(result: RunResult) {
   if (!a) {
     return '';
   }
-  return Object.entries(a.toolCalls)
+  let tools = Object.entries(a.toolCalls)
     .map(([name, count]) => `${name.replace(/_[0-9a-f]{4}$/, '')} ×${count}`)
     .join(', ');
+  let searches = Object.entries(a.realmSearches ?? {})
+    .map(([realm, count]) => `${realm} ×${count}`)
+    .join(', ');
+  return searches ? `${tools} (realm searches: ${searches})` : tools;
 }
 
 async function createReportCard(
@@ -255,15 +267,38 @@ async function createResultCard(
         turnsCount: a?.turns ?? null,
         cachingRate: cachingRate(result),
         qualityScore: null,
+        routingMet: result.routing?.met ?? null,
+        routingChecked: result.routing?.checked ?? null,
+        routing: (result.routing?.prompts ?? []).map((row) => ({
+          prompt: row.prompt,
+          expected: row.expected,
+          opened: row.opened,
+          outcome: row.outcome,
+        })),
         startedAt: result.startedAt,
         endedAt: result.endedAt ?? new Date().toISOString(),
         toolCalls: toolCallsText(result),
         notes: [
           `grade ${graded.grade}`,
+          // The two arms of an A/B run differ only here.
+          `skill features: ${result.skillFeatures.length ? result.skillFeatures.join(', ') : 'none'}`,
           ...result.reasons,
           ...graded.misses,
-          ...(a && a.realmCodeWrites
-            ? [`${a.realmCodeWrites} realm write(s)`]
+          ...(a && a.realmCodeWrites + a.toolWrites
+            ? [`${a.realmCodeWrites + a.toolWrites} realm write(s)`]
+            : []),
+          ...(a?.firstWriteTurn
+            ? [`first write on turn ${a.firstWriteTurn}`]
+            : []),
+          ...(a && Object.keys(a.realmActions ?? {}).length
+            ? [
+                `realm actions: ${Object.entries(a.realmActions)
+                  .map(([name, count]) => `${name}×${count}`)
+                  .join(', ')}`,
+              ]
+            : []),
+          ...(a?.coldPromptTokens !== undefined
+            ? [`cold prompt ${a.coldPromptTokens} tokens`]
             : []),
           ...(result.cardRendered
             ? [`rendered ${result.cardRendered} in the ${result.renderedIn}`]
@@ -358,6 +393,15 @@ async function main() {
   let credentials = await loginWithPassword(writer, password);
   let client = new RealmClient(credentials.accessToken, credentials.userId);
   let evaluation = await loadEvaluationBundle(client, args.evalCardUrl);
+  if (
+    evaluation.automationApprovals.some(({ keyFrom }) => keyFrom === 'share') &&
+    !(await canLogIn(SHARE_OWNER, evalPassword))
+  ) {
+    throw new Error(
+      `the evaluation's shares are made by ${SHARE_OWNER}, who cannot sign in. ` +
+        'Register them with `pnpm eval:users`, or name an account that exists with EVAL_SHARE_OWNER',
+    );
+  }
   let sessionId = args.sessionId ?? newSessionId(evaluation.name);
   let resultsDir = join(import.meta.dirname, 'eval-results', sessionId);
   await mkdir(resultsDir, { recursive: true });
@@ -468,6 +512,9 @@ async function main() {
       verdict: result.verdict,
       turns: result.analysis?.turns,
       cost: result.analysis ? `$${result.analysis.costUsd.toFixed(3)}` : '–',
+      routing: result.routing
+        ? `${result.routing.met} / ${result.routing.checked}`
+        : undefined,
       roomId: result.roomId,
       resultCardUrl,
     });
@@ -506,6 +553,7 @@ async function main() {
   for (let row of rows) {
     console.log(
       `[eval] ${row.grade} ${row.model}: ${row.verdict}, ${row.turns ?? '–'} turns, ${row.cost}` +
+        (row.routing ? `, routing ${row.routing}` : '') +
         (row.roomId ? `, room ${row.roomId}` : '') +
         (row.resultCardUrl ? `\n       result card ${row.resultCardUrl}` : ''),
     );

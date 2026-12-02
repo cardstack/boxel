@@ -180,10 +180,10 @@ cd "$REPO_ROOT"
 . "$REPO_ROOT/mise-tasks/lib/env-vars.sh"
 export NODE_EXTRA_CA_CERTS="$CERT_DIR/combined-ca.pem"
 export NODE_NO_WARNINGS=1
-export PUPPETEER_DISABLE_SANDBOX=true
 export SKIP_CATALOG=true
 export SKIP_BOXEL_HOMEPAGE=true
 export SKIP_EXPERIMENTS=true
+export SKIP_CHOREO_GALLERY=true
 export SKIP_SUBMISSION=true
 export SKIP_SOFTWARE_FACTORY=true
 # Postgres is native here, so the task that starts (and health-checks) the

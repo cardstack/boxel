@@ -1,16 +1,24 @@
-import { logger, SupportedMimeType } from '@cardstack/runtime-common';
+import {
+  isAbsoluteIdentifier,
+  logger,
+  pathSegmentsOfIdentifier,
+  rri,
+  SupportedMimeType,
+  type RealmResourceIdentifier,
+} from '@cardstack/runtime-common';
 import {
   ensureTrailingSlash,
   isMarkdownFile,
 } from '@cardstack/runtime-common/paths';
 import { DelegatedUserRealmSessionError } from '@cardstack/runtime-common/user-delegated-realm-server-session';
+import { READ_REALM_FILE_TOOL_NAME } from '@cardstack/runtime-common/ai';
 import type { Tool } from '@cardstack/base/matrix-event';
 import type { DelegatedUserRealmSessionManager } from '../../user-delegated-realm-server-session.ts';
 import { parseLenientJson } from '../../lenient-json.ts';
 
 let log = logger('ai-bot:read-realm-file');
 
-export const READ_REALM_FILE_TOOL_NAME = 'readRealmFile';
+export { READ_REALM_FILE_TOOL_NAME };
 
 // On-demand file reading. The model calls `readRealmFile` to pull files'
 // contents only when it needs them — most often a skill's SKILL.md or the
@@ -38,9 +46,8 @@ export const readRealmFileTool: Tool = {
       "Read files from a realm on demand — e.g. a skill's SKILL.md, or the " +
       `reference files it lists. Reads up to ${READ_REALM_FILE_MAX_URLS} ` +
       'files in one call, so batch the files you already know you need ' +
-      'rather than reading one at a time — every extra round of reads ' +
-      'delays your answer. Pick the most relevant files first and read ' +
-      "more on a later turn if you still need them. Reading a skill's " +
+      'rather than reading one at a time. Pick the most relevant files ' +
+      "first and read more on a later turn if you still need them. Reading a skill's " +
       'markdown file also unlocks the tools that skill declares: they ' +
       'become callable on your next turn, so read the skill file first ' +
       'when you intend to use its tools.',
@@ -54,11 +61,12 @@ export const readRealmFileTool: Tool = {
           uniqueItems: true,
           items: { type: 'string' },
           description:
-            'Full URLs of the files to read, each exactly as it appears in ' +
-            "the skill (a link there is already absolute — don't shorten " +
-            'or rewrite it). List each URL once, at most ' +
-            `${READ_REALM_FILE_MAX_URLS} per call. The realm each file ` +
-            'lives in is worked out for you.',
+            'Identifiers of the files to read, each exactly as it appears ' +
+            'where it is linked: a full URL, or a realm-prefix form such as ' +
+            '`@cardstack/base/card-api.gts`. A relative link resolves ' +
+            'against the URL of the file that contains it. List each file once, ' +
+            `at most ${READ_REALM_FILE_MAX_URLS} per call. The realm each ` +
+            'file lives in is worked out for you.',
         },
       },
       required: ['urls'],
@@ -67,9 +75,11 @@ export const readRealmFileTool: Tool = {
 };
 
 export interface ReadRealmFileArgs {
-  // Full URLs of the files to read. The realm each belongs to is discovered
-  // from the realm server's response, so the caller supplies only URLs.
-  urls: string[];
+  // Identifiers of the files to read, in URL or prefix form. The realm each
+  // belongs to is discovered from the realm server's response, so the caller
+  // supplies only identifiers. The argument keeps the name `urls` because
+  // room history and the model's past calls already use it.
+  urls: RealmResourceIdentifier[];
 }
 
 // The urls a readRealmFile call names, deduplicated, in order, and capped at
@@ -84,9 +94,11 @@ export interface ReadRealmFileArgs {
 // for get read instead of the call failing and the model re-requesting them
 // on the next turn.
 export interface ReadRealmFileUrlSelection {
-  urls: string[];
-  dropped: string[];
+  urls: RealmResourceIdentifier[];
+  dropped: RealmResourceIdentifier[];
 }
+
+const JSON_STRING_TOKEN = /"(?:[^"\\]|\\.)*"/g;
 
 export function selectReadRealmFileUrls(
   argumentsJson: string,
@@ -98,10 +110,23 @@ export function selectReadRealmFileUrls(
   } catch {
     let listStart = argumentsJson.indexOf('"urls"');
     if (listStart !== -1) {
+      // Every complete JSON string after the key, kept when it is an
+      // identifier in either form. Matching whole string tokens from the key
+      // onward keeps each opening quote paired with its own closing quote, an
+      // entry cut off before its closing quote is never matched, and the
+      // `"urls"` key itself is not an identifier.
       for (let match of argumentsJson
         .slice(listStart)
-        .matchAll(/"(https?:\/\/[^"\s]+)"/g)) {
-        urls.push(match[1]);
+        .matchAll(JSON_STRING_TOKEN)) {
+        let value: unknown;
+        try {
+          value = JSON.parse(match[0]);
+        } catch {
+          continue;
+        }
+        if (typeof value === 'string' && isAbsoluteIdentifier(value)) {
+          urls.push(value);
+        }
       }
     }
   }
@@ -111,7 +136,7 @@ export function selectReadRealmFileUrls(
         (url): url is string => typeof url === 'string' && url.length > 0,
       ),
     ),
-  ];
+  ].map(rri);
   return {
     urls: unique.slice(0, READ_REALM_FILE_MAX_URLS),
     dropped: unique.slice(READ_REALM_FILE_MAX_URLS),
@@ -122,7 +147,7 @@ export function selectReadRealmFileUrls(
 // the dropped list, for callers that only label the call.
 export function urlsFromReadRealmFileArguments(
   argumentsJson: string,
-): string[] {
+): RealmResourceIdentifier[] {
   return selectReadRealmFileUrls(argumentsJson).urls;
 }
 
@@ -404,23 +429,23 @@ async function fetchRealmFile(
   return { ok: true, body: await authed.text() };
 }
 
-// A short human label for a file being read, derived from its URL:
-// `…/skills/<name>/SKILL.md` → `<name>/SKILL.md`, otherwise the file name.
-// Shown in the command-result indicator so the user sees which file was read.
-export function fileLabelFromUrl(url: string | undefined): string | undefined {
-  if (!url) {
+// A short human label for a file being read, derived from its identifier in
+// either form: `…/skills/<name>/SKILL.md` → `<name>/SKILL.md`, otherwise the
+// file name. An identifier with no path segments (a realm root) is its own
+// label. Shown in the command-result indicator so the user sees which file
+// was read.
+export function fileLabelFromIdentifier(
+  identifier: string | undefined,
+): string | undefined {
+  if (!identifier) {
     return undefined;
   }
-  try {
-    let segments = new URL(url).pathname.split('/').filter(Boolean);
-    let last = segments[segments.length - 1];
-    if (last === 'SKILL.md' && segments.length >= 2) {
-      return `${segments[segments.length - 2]}/SKILL.md`;
-    }
-    return last ?? url;
-  } catch {
-    return url;
+  let segments = pathSegmentsOfIdentifier(identifier);
+  let last = segments[segments.length - 1];
+  if (last === 'SKILL.md' && segments.length >= 2) {
+    return `${segments[segments.length - 2]}/SKILL.md`;
   }
+  return last ?? identifier;
 }
 
 // A readRealmFile call can batch many urls; cap how many we name in the
@@ -434,7 +459,7 @@ const READ_FILES_LABEL_MAX = 5;
 export function readFilesLabel(urls: unknown): string {
   let labels = (Array.isArray(urls) ? urls : [])
     .filter((url): url is string => typeof url === 'string')
-    .map((url) => fileLabelFromUrl(url))
+    .map((url) => fileLabelFromIdentifier(url))
     .filter((label): label is string => Boolean(label));
   if (labels.length === 0) {
     return 'Read files';

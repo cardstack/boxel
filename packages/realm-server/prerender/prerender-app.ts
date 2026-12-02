@@ -24,15 +24,17 @@ import {
   type CapturePrerenderResponse,
 } from '@cardstack/runtime-common';
 import {
-  ecsMetadata,
+  instanceIdHeader,
   fullRequestURL,
   livenessCheck,
   fetchRequestFromContext,
 } from '../middleware/index.ts';
 import { Prerenderer } from './index.ts';
+import { renderSessionOf } from './affinity.ts';
 import type { Timings } from './render-runner.ts';
 import { fetchFromManager, resolvePrerenderManagerURL } from './config.ts';
 import { heapTelemetry } from './heap-telemetry.ts';
+import { formatVisitMemory } from './chrome-memory.ts';
 import { captureHeapSnapshot } from './heap-snapshot.ts';
 import {
   parseHostShellGeneration,
@@ -43,11 +45,13 @@ import {
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
   PRERENDER_SERVER_STATUS_HEADER,
+  commandTimeoutMs,
   sanitizePrerenderJobId,
   sanitizePrerenderRequestId,
 } from './prerender-constants.ts';
 import { randomUUID } from 'crypto';
 import { isMissingExportMessage } from '@cardstack/runtime-common/package-shim-handler';
+import { withCredentialHeadersMasked } from '../lib/request-telemetry.ts';
 
 type PrerenderServer = Server & {
   __stopPrerenderer?: () => Promise<void>;
@@ -368,11 +372,11 @@ export function stampStaleShellFailure(
 // file extraction that failed beside it for its own reasons.
 //
 // Keyed on the `gatewayFailure` marker the fetch boundary stamps, not on the
-// error status. The status alone is ambiguous — a render timeout is a
-// card-originated 504 — so inferring the verdict from the number would withhold
-// every render timeout, exactly the failure that most needs to stay visible.
-// The marker is set only where a fetch actually met the network failure, so its
-// presence is the conclusion without any invariant to defend.
+// error status: the marker is set only where a fetch actually met the network
+// failure, so its presence is the conclusion without any invariant to defend.
+// A render timeout (a 504 the render itself produces) is not this verdict; the
+// prerendered-html writer classifies it as a transient render failure
+// (`isTransientRenderError`) and withholds it under its own verdict.
 function gatewayFailureRowTypes(
   response: RenderVisitResponse,
 ): ('instance' | 'file')[] {
@@ -648,10 +652,12 @@ export function buildPrerenderApp(options: {
   };
 
   type RunCommandRouteArgs = RouteBaseArgs & {
-    affinityType: 'user';
+    // `realm` only for an automation run, whose auth is its run token.
+    affinityType: 'user' | 'realm';
     affinityValue: string;
     command: string;
     commandInput?: unknown;
+    timeoutMs?: number;
   };
 
   type CaptureRouteArgs = RouteBaseArgs & {
@@ -761,6 +767,15 @@ export function buildPrerenderApp(options: {
     };
   };
 
+  // The realms an auth bundle holds sessions for.
+  let sessionRealmsOf = (auth: string): string[] => {
+    try {
+      return Object.keys(JSON.parse(auth));
+    } catch {
+      return [];
+    }
+  };
+
   let parseRunCommandAttributes = (
     attrs: any,
   ): RouteParseResult<RunCommandRouteArgs> => {
@@ -772,23 +787,35 @@ export function buildPrerenderApp(options: {
     let renderOptions = parseRenderOptions(attrs);
     let missing: string[] = [];
     if (!isNonEmptyString(rawAuth)) missing.push('auth');
-    if (rawAffinityType !== 'user') missing.push('affinityType');
+    // A command runs on its user's affinity, except an automation run, which
+    // runs on its realm's run affinity. That one is taken only with a run
+    // token for that realm as the whole of its auth, so no other session
+    // reaches a run's tab, and a run's token reaches no other tab.
+    let isRun =
+      rawAffinityType === 'realm' &&
+      isNonEmptyString(rawAuth) &&
+      isNonEmptyString(rawAffinityValue) &&
+      renderSessionOf(rawAuth).kind === 'run' &&
+      sessionRealmsOf(rawAuth).join() === rawAffinityValue;
+    if (rawAffinityType !== 'user' && !isRun) missing.push('affinityType');
     if (!isNonEmptyString(rawAffinityValue)) missing.push('affinityValue');
     if (!isNonEmptyString(command)) missing.push('command');
     let commandValue = isNonEmptyString(command) ? command : undefined;
     let priority = parsePriority(attrs);
+    let timeoutMs = commandTimeoutMs(attrs.timeoutMs);
     return {
       args:
         missing.length > 0
           ? undefined
           : {
-              affinityType: rawAffinityType as 'user',
+              affinityType: rawAffinityType as 'user' | 'realm',
               affinityValue: rawAffinityValue as string,
               auth: rawAuth as string,
               command: command as string,
               commandInput,
               renderOptions,
               ...(priority !== undefined ? { priority } : {}),
+              ...(timeoutMs !== undefined ? { timeoutMs } : {}),
             },
       missing,
       missingMessage:
@@ -1019,8 +1046,10 @@ export function buildPrerenderApp(options: {
           .join(', ');
         let poolFlagSuffix =
           poolFlags.length > 0 ? ` flags=[${poolFlags}]` : '';
+        let resetSuffix =
+          timings.resetMs !== undefined ? ` reset=${timings.resetMs}ms` : '';
         log.info(
-          '%s %s requestId=%s priority=%d total=%dms launch=%dms (semaphore=%dms, tabQueue=%dms, tabStartup=%dms, tabProbe=%dms) render=%dms pageId=%s affinityType=%s affinityValue=%s%s',
+          '%s %s requestId=%s priority=%d total=%dms launch=%dms (semaphore=%dms, tabQueue=%dms, tabStartup=%dms, tabProbe=%dms) render=%dms pageId=%s affinityType=%s affinityValue=%s%s%s',
           options.infoLabel,
           parsed.logTarget,
           requestId,
@@ -1036,6 +1065,7 @@ export function buildPrerenderApp(options: {
           pool.affinityType,
           pool.affinityValue,
           poolFlagSuffix,
+          resetSuffix,
         );
         decorateRenderErrorDiagnostics(response, requestId);
         // Timings are already embedded inside `response.meta.diagnostics`
@@ -1049,6 +1079,9 @@ export function buildPrerenderApp(options: {
           renderMs: timings.renderMs,
           totalMs,
           waits: timings.waits,
+          ...(timings.resetMs !== undefined
+            ? { resetMs: timings.resetMs }
+            : {}),
         };
         ctxt.status = 201;
         ctxt.set('Content-Type', 'application/vnd.api+json');
@@ -1128,11 +1161,16 @@ export function buildPrerenderApp(options: {
       parseAttributes: parseRunCommandAttributes,
       execute: (args, { signal }) =>
         prerenderer.runCommand({
-          userId: args.affinityValue,
+          ...(args.affinityType === 'realm'
+            ? { runRealm: args.affinityValue }
+            : { userId: args.affinityValue }),
           auth: args.auth,
           command: args.command,
           commandInput: args.commandInput as Record<string, unknown> | null,
           ...(args.priority !== undefined ? { priority: args.priority } : {}),
+          ...(args.timeoutMs !== undefined
+            ? { opts: { timeoutMs: args.timeoutMs } }
+            : {}),
           signal,
         }),
     },
@@ -1431,7 +1469,7 @@ export function buildPrerenderApp(options: {
         respondDraining(ctxt);
         return;
       }
-      let { response, timings, pool } = raceResult.result;
+      let { response, timings, pool, memory } = raceResult.result;
       let shellAtCompletion = options.getHostShellHash?.();
       let warmedAtCompletion = sampleWarmed();
       if (
@@ -1510,7 +1548,7 @@ export function buildPrerenderApp(options: {
           respondDraining(ctxt);
           return;
         }
-        ({ response, timings, pool } = retryResult.result);
+        ({ response, timings, pool, memory } = retryResult.result);
         // The clock restarts with the render the response actually came from,
         // so `totalMs` and `timings` describe the same attempt. The discarded
         // attempt's cost is logged rather than folded into either.
@@ -1573,8 +1611,15 @@ export function buildPrerenderApp(options: {
         .map(([key]) => key)
         .join(', ');
       let poolFlagSuffix = poolFlags.length > 0 ? ` flags=[${poolFlags}]` : '';
+      // The tab's heap at the end of the visit and the browser's processes
+      // beside it, so a card type whose renders grow memory is visible on
+      // the renders that succeed, not only on the one that tips the task over.
+      let memoryText = formatVisitMemory(memory);
+      let memorySuffix = memoryText.length > 0 ? ` ${memoryText}` : '';
+      let resetSuffix =
+        timings.resetMs !== undefined ? ` reset=${timings.resetMs}ms` : '';
       log.info(
-        'visit prerendered %s requestId=%s priority=%d total=%dms launch=%dms (semaphore=%dms, tabQueue=%dms, tabStartup=%dms, tabProbe=%dms) render=%dms pageId=%s affinityType=%s affinityValue=%s%s',
+        'visit prerendered %s requestId=%s priority=%d total=%dms launch=%dms (semaphore=%dms, tabQueue=%dms, tabStartup=%dms, tabProbe=%dms) render=%dms pageId=%s affinityType=%s affinityValue=%s%s%s%s',
         url,
         requestId,
         priority ?? 0,
@@ -1589,6 +1634,8 @@ export function buildPrerenderApp(options: {
         pool.affinityType,
         pool.affinityValue,
         poolFlagSuffix,
+        resetSuffix,
+        memorySuffix,
       );
       // A gateway/network failure is a statement about the network, not the
       // card, so mark the rows it hit unattributable regardless of whether the
@@ -1622,6 +1669,7 @@ export function buildPrerenderApp(options: {
         renderMs: timings.renderMs,
         totalMs,
         waits: timings.waits,
+        ...(timings.resetMs !== undefined ? { resetMs: timings.resetMs } : {}),
       };
       ctxt.status = 201;
       ctxt.set('Content-Type', 'application/vnd.api+json');
@@ -1764,11 +1812,13 @@ export function buildPrerenderApp(options: {
         log.info(
           `--> ${ctxt.method} ${ctxt.req.headers.accept} ${fullRequestURL(ctxt).href}: ${ctxt.status}${jobTag}`,
         );
-        log.debug(JSON.stringify(ctxt.req.headers));
+        log.debug(
+          JSON.stringify(withCredentialHeadersMasked(ctxt.req.headers)),
+        );
       });
       return next();
     })
-    .use(ecsMetadata)
+    .use(instanceIdHeader)
     .use(router.routes());
 
   app.on('error', (err: any) => {

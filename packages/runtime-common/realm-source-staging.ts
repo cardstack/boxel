@@ -8,9 +8,10 @@
  * part that needs a filesystem. Both `boxel parse` and the software-factory
  * parse gate did this identically and had already started to drift (option
  * named `realmOrigin` vs `targetRealm`, a silent skip vs a logged warn), so it
- * lives here once. Only the prefix *list* stays per-caller: boxel-cli spells it
- * out as literals to keep its `lint:types` dependency-light, the factory derives
- * it from `PREFIX_REALMS` — so it is a parameter.
+ * lives here once. Where each prefix realm is served is a parameter too: the
+ * caller passes a reader for the map off the network it built from the realm
+ * server's `/_prefix-realms` (ADR 002 §1.2), and this module never derives a
+ * realm URL from a prefix's spelling.
  *
  * Degrade, don't fail. A prefix whose sources could not be fetched is written
  * as an ambient `declare module` shim rather than left to surface as a hard
@@ -38,15 +39,20 @@ import {
   fetchRealmSources,
   type RealmSourceFailure,
 } from './realm-source-cache.ts';
+import {
+  diagnosticText,
+  parseTscDiagnostics,
+  type TscDiagnostic,
+} from './tsc-diagnostics.ts';
 
 /**
  * Where fetched realm module sources land inside a parse run's temp dir. A
  * `paths` alias points each realm prefix at a subdirectory of this. Each
  * caller's tsconfig `exclude`s it, but `exclude` only keeps the staged sources
  * from becoming *root* files — a file imported by a checked file still enters
- * the program and is still checked. The callers' diagnostic loops partition on
- * this directory name to keep staged-source diagnostics out of the author's
- * errors without disarming their setup-failure detection.
+ * the program and is still checked. {@link collectGateDiagnostics} partitions
+ * on this directory name to keep staged-source diagnostics out of the author's
+ * errors without disarming the setup-failure detection.
  */
 export const REALM_CACHE_DIR = '.realm-sources';
 
@@ -56,22 +62,28 @@ export interface StageRealmSourcesOptions {
   /** The files being type-checked, whose imports seed the fetch walk. */
   files: { path: string; content: string }[];
   /**
-   * The realm prefixes this caller can resolve (with trailing slash), minus the
-   * base realm, which is already aliased to real sources locally. boxel-cli
-   * passes literals; the factory derives them from `PREFIX_REALMS`.
+   * The realm prefixes this caller treats as realm imports (with trailing
+   * slash), minus the base realm, which is already aliased to real sources
+   * locally. Names only, derived from `PREFIX_REALMS`: where each is served
+   * comes from `readPrefixRealmURLs`. Listed on their own so a referenced
+   * prefix can still be shimmed when no map could be read.
    */
   prefixes: string[];
   /**
-   * Origin the prefix realms are served from — the realm being parsed, or the
-   * active profile's realm server for a workspace parse. Absent means every
-   * referenced prefix is shimmed.
+   * Reads where each prefix realm is served, off a network built from the
+   * realm server's prefix map (`PrefixRealmNetwork`). Called only once a file
+   * references one of `prefixes`, so a parse whose files import nothing but
+   * the base realm never asks the realm server. Resolves undefined when the
+   * caller has no realm server to ask, and rejects when the map could not be
+   * read; either way every referenced prefix is shimmed, with a warning saying
+   * which. A prefix absent from the map is shimmed too.
    */
-  origin: string | undefined;
+  readPrefixRealmURLs: () => Promise<Record<string, string> | undefined>;
   fetchFn?: typeof globalThis.fetch;
   /** See `FetchRealmSourcesOptions.cacheScope` — the identity behind `fetchFn`. */
   cacheScope?: string;
   /**
-   * Reports a degradation worth surfacing (no origin, the fetch threw, an
+   * Reports a degradation worth surfacing (no prefix map, the fetch threw, an
    * unsafe module path). Left to the caller so each keeps its own channel
    * (`cliLog.warn`, the factory logger); omit to stay silent. Individual fetch
    * failures are not warned here — they come back in `failures` for the caller
@@ -138,8 +150,15 @@ function describeDegradations(
 async function resolveRealmSources(
   options: StageRealmSourcesOptions,
 ): Promise<StageRealmSourcesResult> {
-  let { tempDir, files, prefixes, origin, fetchFn, cacheScope, onWarn } =
-    options;
+  let {
+    tempDir,
+    files,
+    prefixes,
+    readPrefixRealmURLs,
+    fetchFn,
+    cacheScope,
+    onWarn,
+  } = options;
   let warn = (message: string) => onWarn?.(message);
 
   let referenced = prefixes.filter((prefix) =>
@@ -148,29 +167,40 @@ async function resolveRealmSources(
   if (referenced.length === 0) {
     return { realmPaths: {}, shimmedPrefixes: [], failures: [], warnings: [] };
   }
-  if (!origin) {
+  let shimEveryReferenced = (): StageRealmSourcesResult => ({
+    realmPaths: {},
+    shimmedPrefixes: referenced,
+    failures: [],
+    warnings: describeDegradations([], referenced),
+  });
+
+  let servedPrefixRealmURLs: Record<string, string> | undefined;
+  try {
+    servedPrefixRealmURLs = await readPrefixRealmURLs();
+  } catch (error: unknown) {
     warn(
-      `Realm-prefixed imports (${referenced.join(', ')}) but no realm to resolve them against — falling back to the ambient shim.`,
+      `${error instanceof Error ? error.message : String(error)} — realm-prefixed imports (${referenced.join(', ')}) fall back to the ambient shim.`,
     );
-    return {
-      realmPaths: {},
-      shimmedPrefixes: referenced,
-      failures: [],
-      warnings: describeDegradations([], referenced),
-    };
+    return shimEveryReferenced();
+  }
+  if (!servedPrefixRealmURLs) {
+    warn(
+      `Realm-prefixed imports (${referenced.join(', ')}) but no realm server prefix map to resolve them against — falling back to the ambient shim.`,
+    );
+    return shimEveryReferenced();
   }
 
-  // Hand the full prefix set to the fetch, not just the prefixes the entry
-  // files name: a fetched module may import a *different* resolvable prefix
-  // transitively, and fetching is demand-driven, so an unused entry in the map
-  // costs nothing while a missing one would leave that transitive import
-  // unresolved. Every prefix realm is served on the origin under its own name —
-  // the same assumption `deriveCatalogRealmUrl` makes.
+  // Hand every prefix this caller handles to the fetch, not just the prefixes
+  // the entry files name: a fetched module may import a *different* resolvable
+  // prefix transitively, and fetching is demand-driven, so an unused entry in
+  // the map costs nothing while a missing one would leave that transitive
+  // import unresolved. The served map may also carry prefixes the caller
+  // aliases locally (the base realm); those are left out so their modules are
+  // never fetched.
   let prefixRealmURLs = Object.fromEntries(
-    prefixes.map((prefix) => [
-      prefix,
-      new URL(`/${cacheDirForPrefix(prefix)}/`, origin).href,
-    ]),
+    prefixes
+      .filter((prefix) => servedPrefixRealmURLs[prefix] !== undefined)
+      .map((prefix) => [prefix, servedPrefixRealmURLs[prefix]]),
   );
 
   let result: Awaited<ReturnType<typeof fetchRealmSources>>;
@@ -225,10 +255,87 @@ async function resolveRealmSources(
   };
 }
 
+export interface CollectGateDiagnosticsOptions {
+  /** The type-checker's combined stdout and stderr. */
+  output: string;
+  exitedWithError: boolean;
+  /** The parse run's temp dir; diagnostic paths resolve against it. */
+  tempDir: string;
+  /** The files the run checked, by their path relative to `tempDir`. */
+  files: readonly { path: string }[];
+}
+
+export interface GateDiagnostics {
+  /** Diagnostics in a checked file, with `file` set to that file's path. */
+  diagnostics: TscDiagnostic[];
+  /** The sentence a gate's result carries for dropped staged-source diagnostics, if any. */
+  stagedWarning: string | undefined;
+  /** See {@link isSilentSetupFailure}. */
+  silentSetupFailure: boolean;
+}
+
+/**
+ * Decide which of a type-checker run's diagnostics are the author's — the
+ * classification both parse gates share, held here so they cannot drift apart
+ * on what reads as a pass. Each gate keeps only what is its own: how it words a
+ * message and a setup failure, and its error type.
+ *
+ * Dropped: diagnostics in staged realm sources (see
+ * {@link StagedDiagnosticSink}), anything outside the temp dir, the `scoped`
+ * attribute glint does not know on `<style>`, and files the run did not check.
+ * Every diagnostic but a staged one counts as explaining a non-zero exit, even
+ * when dropped.
+ */
+export function collectGateDiagnostics({
+  output,
+  exitedWithError,
+  tempDir,
+  files,
+}: CollectGateDiagnosticsOptions): GateDiagnostics {
+  let staged = createStagedDiagnosticSink(tempDir);
+  let checkedPaths = new Set(files.map((f) => f.path));
+  let diagnostics: TscDiagnostic[] = [];
+  let inputDiagnosticLines = 0;
+
+  for (let diagnostic of parseTscDiagnostics(output)) {
+    let absolutePath = resolve(tempDir, diagnostic.file);
+    if (staged.trackIfStaged(absolutePath, diagnostic)) {
+      continue;
+    }
+
+    inputDiagnosticLines++;
+
+    if (!absolutePath.startsWith(tempDir)) {
+      continue;
+    }
+    if (
+      diagnostic.code === 'TS2353' &&
+      diagnostic.message.includes("'scoped'")
+    ) {
+      continue;
+    }
+    let realmPath = absolutePath.slice(tempDir.length + 1);
+    if (!checkedPaths.has(realmPath)) {
+      continue;
+    }
+    diagnostics.push({ ...diagnostic, file: realmPath });
+  }
+
+  return {
+    diagnostics,
+    stagedWarning: staged.warning(),
+    silentSetupFailure: isSilentSetupFailure({
+      exitedWithError,
+      errorCount: diagnostics.length,
+      inputDiagnosticLines,
+      stagedDiagnosticLines: staged.count(),
+    }),
+  };
+}
+
 /**
  * Classifies and accumulates type-checker diagnostics anchored in staged realm
- * sources — the decision both parse gates share, held in one place beside the
- * files it classifies so the gates cannot drift apart on what reads as a pass.
+ * sources.
  *
  * `exclude` only keeps staged sources from being *root* files; a file imported
  * by a checked file still enters the program and still produces diagnostics.
@@ -238,45 +345,32 @@ async function resolveRealmSources(
  * {@link isSilentSetupFailure} and let a non-zero type-checker exit read as a
  * clean pass.
  */
-export interface StagedDiagnosticSink {
+interface StagedDiagnosticSink {
   /**
    * True — recorded, and the caller should skip the diagnostic — when
-   * `absolutePath` sits under the staged-sources dir. The first few are kept
-   * as samples for {@link StagedDiagnosticSink.warning}.
+   * `absolutePath` sits under the staged-sources dir. The first is kept as the
+   * sample {@link StagedDiagnosticSink.warning} quotes.
    */
-  trackIfStaged(
-    absolutePath: string,
-    diagnostic: {
-      line: string;
-      column: string;
-      tsCode: string;
-      message: string;
-    },
-  ): boolean;
+  trackIfStaged(absolutePath: string, diagnostic: TscDiagnostic): boolean;
   count(): number;
   /** The sentence a gate's result carries for the dropped diagnostics, if any. */
   warning(): string | undefined;
 }
 
-const STAGED_DIAGNOSTIC_SAMPLE_CAP = 3;
-
-export function createStagedDiagnosticSink(
-  tempDir: string,
-): StagedDiagnosticSink {
+function createStagedDiagnosticSink(tempDir: string): StagedDiagnosticSink {
   let stagedCacheRoot = join(tempDir, REALM_CACHE_DIR);
   let count = 0;
-  let samples: string[] = [];
+  let sample: string | undefined;
 
   return {
-    trackIfStaged(absolutePath, { line, column, tsCode, message }) {
+    trackIfStaged(absolutePath, diagnostic) {
       if (!absolutePath.startsWith(stagedCacheRoot + sep)) {
         return false;
       }
       count++;
-      if (samples.length < STAGED_DIAGNOSTIC_SAMPLE_CAP) {
-        samples.push(
-          `${absolutePath.slice(tempDir.length + 1)}(${line},${column}): ${tsCode}: ${message}`,
-        );
+      if (sample === undefined) {
+        let { line, column, code } = diagnostic;
+        sample = `${absolutePath.slice(tempDir.length + 1)}(${line},${column}): ${code}: ${diagnosticText(diagnostic)}`;
       }
       return true;
     },
@@ -285,7 +379,8 @@ export function createStagedDiagnosticSink(
       if (count === 0) {
         return undefined;
       }
-      return `ember-tsc reported ${count} diagnostic(s) in fetched realm sources rather than in the checked files (e.g. ${samples[0]}). These are dropped — staged realm code is not what this run checks. If they name missing modules, the fetch-failure warnings above carry the cause.`;
+      // The sample goes last: its elaboration lines would split the sentence.
+      return `ember-tsc reported ${count} diagnostic(s) in fetched realm sources rather than in the checked files. These are dropped — staged realm code is not what this run checks. If they name missing modules, the fetch-failure warnings above carry the cause. The first: ${sample}`;
     },
   };
 }
@@ -298,7 +393,7 @@ export function createStagedDiagnosticSink(
  * not make the run read as this failure — nor as a clean pass, which is why
  * they are counted apart from the input files' diagnostics at all.
  */
-export function isSilentSetupFailure(run: {
+function isSilentSetupFailure(run: {
   exitedWithError: boolean;
   errorCount: number;
   inputDiagnosticLines: number;

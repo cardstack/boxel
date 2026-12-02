@@ -1,10 +1,12 @@
-import type { MatrixClient } from './matrix-client.ts';
+import type { DBAdapter } from './db.ts';
+import { userExists } from './db-queries/user-queries.ts';
+import { isUserOfMatrixServer } from './matrix-server-name.ts';
 import type { RealmPermissions, RealmAction } from './index.ts';
 
 /**
  * The permission set a realm enforces for one user: the union of the realm's
- * `users` row (any registered matrix user), its `*` row (everyone, matrix
- * account or not) and the user's own row.
+ * `users` row (any user of the paired homeserver with a Boxel account), its
+ * `*` row (everyone, account or not) and the user's own row.
  *
  * `Realm#checkPermission` compares a normal session token's `permissions` claim
  * against exactly this union and rejects any difference as a
@@ -13,18 +15,24 @@ import type { RealmPermissions, RealmAction } from './index.ts';
  * comparison entirely — the realm's own matrix user, an `X-Boxel-Assume-User`
  * indirection, and a delegated read-only token — are not modelled here.
  *
- * `matrixUserExists` answers whether the matrix account exists, which is what
- * gates the `users` row. It is consulted only when the realm carries such a
- * row, so realms without one cost no homeserver round trip.
+ * The `users` row grants only to users of the paired homeserver, the server
+ * named `matrixServerName` (ADR 004 §1.4): a user of another server is
+ * granted access by their own row or by a policy rule. `hasAccount` answers
+ * whether the user holds a Boxel account, which is the other gate on the row.
+ * It is consulted only when the realm carries such a row and the user is on
+ * the paired homeserver, so a realm without one costs no lookup.
  */
 export async function effectiveRealmPermissions(
   realmPermissions: RealmPermissions,
   username: string,
-  matrixUserExists: () => Promise<boolean>,
+  matrixServerName: string,
+  hasAccount: () => Promise<boolean>,
 ): Promise<RealmAction[]> {
-  let includeUsersRow = realmPermissions['users']
-    ? await matrixUserExists()
-    : false;
+  let includeUsersRow =
+    realmPermissions['users'] &&
+    isUserOfMatrixServer(username, matrixServerName)
+      ? await hasAccount()
+      : false;
   return Array.from(
     new Set([
       ...(includeUsersRow ? realmPermissions['users'] || [] : []),
@@ -34,20 +42,43 @@ export async function effectiveRealmPermissions(
   );
 }
 
+// Whether `username` holds a Boxel account on this realm server: a row in its
+// `users` table (ADR 004 §1.4). The realm server writes one when a person
+// first signs in through it, after their OpenID token is verified with their
+// homeserver, and when their sessions are revoked (`revokeUserSessions`
+// upserts the row). `Realm#ensureSessionRoom` refuses a per-realm session to
+// anyone without one. The table is the realm server's own, so the question is
+// answered the same in every process that reaches the database, and never asks
+// the homeserver, which answers a profile request only to a user who shares a
+// room with the subject (ADR 011 §1.6).
+export function accountCheck(
+  dbAdapter: DBAdapter,
+  username: string,
+): () => Promise<boolean> {
+  return async () => await userExists(dbAdapter, username);
+}
+
 export default class RealmPermissionChecker {
   private realmPermissions: RealmPermissions = {};
-  private matrixClient: MatrixClient;
+  private dbAdapter: DBAdapter;
+  private matrixServerName: string;
 
-  constructor(realmPermissions: RealmPermissions, matrixClient: MatrixClient) {
+  constructor(
+    realmPermissions: RealmPermissions,
+    dbAdapter: DBAdapter,
+    matrixServerName: string,
+  ) {
     this.realmPermissions = realmPermissions;
-    this.matrixClient = matrixClient;
+    this.dbAdapter = dbAdapter;
+    this.matrixServerName = matrixServerName;
   }
 
   async for(username: string) {
     return await effectiveRealmPermissions(
       this.realmPermissions,
       username,
-      async () => !!(await this.matrixClient.getProfile(username)),
+      this.matrixServerName,
+      accountCheck(this.dbAdapter, username),
     );
   }
 

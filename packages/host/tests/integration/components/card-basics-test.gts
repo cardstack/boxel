@@ -37,6 +37,9 @@ import {
   Theme,
 } from '@cardstack/base/card-api';
 import CodeRefField from '@cardstack/base/code-ref';
+import ColorField from '@cardstack/base/color';
+import CountryField from '@cardstack/base/country';
+import CurrencyField from '@cardstack/base/currency';
 import DateField from '@cardstack/base/date';
 import DateTimeField from '@cardstack/base/datetime';
 import EmailField from '@cardstack/base/email';
@@ -66,6 +69,7 @@ import {
   PermissionsContextName,
   fields,
   cardTypeDisplayName,
+  CardURLContextName,
   rri,
   type CodeRef,
 } from '@cardstack/runtime-common';
@@ -83,6 +87,10 @@ import {
   setupIntegrationTestRealm,
   setupLocalIndexing,
 } from '../../helpers';
+import {
+  shimTestModule,
+  tagTestModuleExports,
+} from '../../helpers/identity-tags';
 import { mango } from '../../helpers/image-fixture';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { renderCard } from '../../helpers/render-component';
@@ -176,7 +184,11 @@ module('Integration | card-basics', function (hooks) {
         });
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Person, Friend, Pet });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Person,
+        Friend,
+        Pet,
+      });
 
       let pet1 = new Pet({ name: 'Mango' });
       let pet2 = new Pet({ name: 'Van Gogh' });
@@ -245,7 +257,11 @@ module('Integration | card-basics', function (hooks) {
         });
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Person, Friend, Pet });
+      shimTestModule(loader, `${testRealmURL}test-cards`, {
+        Person,
+        Friend,
+        Pet,
+      });
 
       let pet1 = new Pet({ name: 'Mango' });
       let friend = new Friend({
@@ -290,7 +306,7 @@ module('Integration | card-basics', function (hooks) {
       @field examples = linksToMany(() => CardDef);
     }
 
-    loader.shimModule(`${testRealmURL}test-cards`, {
+    tagTestModuleExports(`${testRealmURL}test-cards`, {
       Listing,
       DrumKitCard,
       BeatMakerCard,
@@ -324,7 +340,7 @@ module('Integration | card-basics', function (hooks) {
 
     test('"instanceOf()" returns true when provided instance is a direct instance of the provided card class', async function (assert) {
       class Foo extends CardDef {}
-      loader.shimModule(`${testRealmURL}test-cards`, { Foo });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Foo });
 
       assert.true(
         instanceOf(new Foo(), Foo),
@@ -336,7 +352,7 @@ module('Integration | card-basics', function (hooks) {
       class Foo extends CardDef {}
       class Bar extends Foo {}
       class Baz extends Bar {}
-      loader.shimModule(`${testRealmURL}test-cards`, { Foo, Bar, Baz });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Foo, Bar, Baz });
 
       assert.true(
         instanceOf(new Baz(), Foo),
@@ -347,7 +363,7 @@ module('Integration | card-basics', function (hooks) {
     test('"instanceOf()" returns false when instance does not adopt from the provided card class', async function (assert) {
       class Foo extends CardDef {}
       class Bar extends CardDef {}
-      loader.shimModule(`${testRealmURL}test-cards`, { Foo, Bar });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Foo, Bar });
 
       assert.false(
         instanceOf(new Bar(), Foo),
@@ -359,7 +375,7 @@ module('Integration | card-basics', function (hooks) {
       class Foo extends CardDef {}
       class Bar extends Foo {}
       class Baz extends Bar {}
-      loader.shimModule(`${testRealmURL}test-cards`, { Foo, Bar, Baz });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Foo, Bar, Baz });
 
       getService('loader-service').resetLoader();
 
@@ -378,7 +394,7 @@ module('Integration | card-basics', function (hooks) {
         @field b = contains(StringField);
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { ExteriorField });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { ExteriorField });
       assert.true(instanceOf(new ExteriorField(), FieldDef));
     });
 
@@ -402,7 +418,10 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Gallery, ImageDef });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Gallery,
+        ImageDef,
+      });
 
       let hero = new ImageDef({
         id: 'https://example.com/hero.png',
@@ -443,7 +462,10 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Gallery, ImageDef });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Gallery,
+        ImageDef,
+      });
 
       let attachment1 = new ImageDef({
         id: 'https://example.com/first.png',
@@ -494,7 +516,10 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Gallery, ImageDef });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Gallery,
+        ImageDef,
+      });
 
       let hero = new ImageDef({
         id: 'https://example.com/hero.png',
@@ -532,7 +557,10 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Gallery, ImageDef });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Gallery,
+        ImageDef,
+      });
 
       let attachment1 = new ImageDef({
         id: 'https://example.com/first.png',
@@ -570,7 +598,10 @@ module('Integration | card-basics', function (hooks) {
         @field hero = linksTo(ImageDef as unknown as typeof CardDef);
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Gallery, ImageDef });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Gallery,
+        ImageDef,
+      });
 
       let hero = new ImageDef({
         name: 'hero.png',
@@ -599,7 +630,10 @@ module('Integration | card-basics', function (hooks) {
         @field hero = linksTo(ImageDef as unknown as typeof CardDef);
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Gallery, ImageDef });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Gallery,
+        ImageDef,
+      });
 
       let hero = new ImageDef({
         name: 'hero.png',
@@ -633,7 +667,10 @@ module('Integration | card-basics', function (hooks) {
         @field attachments = linksToMany(ImageDef as unknown as typeof CardDef);
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Gallery, ImageDef });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Gallery,
+        ImageDef,
+      });
 
       let attachment = new ImageDef({
         name: 'first.png',
@@ -662,7 +699,10 @@ module('Integration | card-basics', function (hooks) {
         @field attachments = linksToMany(ImageDef as unknown as typeof CardDef);
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Gallery, ImageDef });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Gallery,
+        ImageDef,
+      });
 
       let attachment = new ImageDef({
         name: 'first.png',
@@ -924,7 +964,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Post, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Post, Person });
 
       let helloWorld = new Post({
         cardTitle: 'First Post',
@@ -1020,7 +1060,7 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Person, Pet });
+      shimTestModule(loader, `${testRealmURL}test-cards`, { Person, Pet });
 
       let mango = new Pet({ name: 'Mango' });
       let vanGogh = new Pet({ name: 'Van Gogh' });
@@ -1256,7 +1296,7 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Guest, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Guest, Person });
 
       let g1 = new Guest({
         name: 'Madeleine',
@@ -1293,7 +1333,7 @@ module('Integration | card-basics', function (hooks) {
     test('can render a card with an empty field', async function (assert) {
       let EmbeddedViewDriver = fittedViewDriver();
 
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         EmbeddedViewDriver,
       });
 
@@ -1325,7 +1365,7 @@ module('Integration | card-basics', function (hooks) {
 
       let FittedViewDriver = fittedViewDriver();
 
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         Person,
         FittedViewDriver,
       });
@@ -1382,7 +1422,7 @@ module('Integration | card-basics', function (hooks) {
 
       let FittedViewDriver = fittedViewDriver();
 
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         Person,
         FittedViewDriver,
       });
@@ -1432,7 +1472,7 @@ module('Integration | card-basics', function (hooks) {
       class Person extends CardDef {
         @field firstName = contains(StringField);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
 
       // deserialize a card with an ID to mark it as "saved"
       let card = new Person({ firstName: 'Mango' });
@@ -1703,6 +1743,75 @@ module('Integration | card-basics', function (hooks) {
         .hasValue('', 'input field is correct');
       assert.deepEqual(driver.ref, undefined, 'code ref can be unset');
     });
+
+    module(
+      'CodeRef field in a realm registered under a prefix',
+      function (hooks) {
+        let mockMatrixUtils = setupMockMatrix(hooks);
+        setupLocalIndexing(hooks);
+
+        test('a relative code ref resolves against the prefix-form card id and is stored in that form', async function (assert) {
+          class Person extends CardDef {}
+          class DriverCard extends CardDef {
+            @field ref = contains(CodeRefField);
+            static edit = class Edit extends Component<typeof this> {
+              <template>
+                <div data-test-ref><@fields.ref /></div>
+              </template>
+            };
+          }
+          await setupIntegrationTestRealm({
+            mockMatrixUtils,
+            contents: {
+              'person.gts': { Person },
+              'driver.gts': { DriverCard },
+              'driver-1.json': {
+                data: {
+                  attributes: {},
+                  meta: {
+                    adoptsFrom: { module: './driver', name: 'DriverCard' },
+                  },
+                },
+              },
+            },
+          });
+          let virtualNetwork = getService('network').virtualNetwork;
+          virtualNetwork.addRealmMapping('@test/cards/', testRealmURL);
+          try {
+            let store = getService('store');
+            let driver = (await store.get(
+              `${testRealmURL}driver-1`,
+            )) as CardDef & {
+              ref?: CodeRef;
+            };
+            assert.strictEqual(
+              driver.id,
+              '@test/cards/driver-1',
+              'the card is identified in prefix form',
+            );
+
+            // Card renderers provide the card's id as the base a relative
+            // module resolves against; `renderCard` renders the field alone.
+            provideConsumeContext(CardURLContextName, driver.id);
+            await renderCard(loader, driver, 'edit');
+            await fillIn('[data-test-ref] input', './person/Person');
+            await waitFor('[data-test-hasValidated]');
+            assert
+              .dom(
+                '[data-test-ref] [data-test-boxel-input-validation-state="valid"]',
+              )
+              .exists('the relative code ref is valid');
+            assert.deepEqual(
+              driver.ref,
+              { module: rri('@test/cards/person'), name: 'Person' },
+              'the module is stored as an RRI in prefix form',
+            );
+          } finally {
+            virtualNetwork.removeRealmMapping('@test/cards/');
+          }
+        });
+      },
+    );
 
     test('render base64 image card', async function (assert) {
       class DriverCard extends CardDef {
@@ -2000,7 +2109,7 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field pet = linksTo(Pet);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person, Pet });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person, Pet });
 
       let mango = new Pet({
         firstName: 'Mango',
@@ -2086,7 +2195,7 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field pets = linksToMany(Pet);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person, Pet });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person, Pet });
 
       let mango = new Pet({
         firstName: 'Mango',
@@ -2171,7 +2280,7 @@ module('Integration | card-basics', function (hooks) {
         // @ts-expect-error Have to purposefully bypass type-checking in order to get into this runtime error state
         @field pet = linksTo(StringField);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
 
       try {
         new Person({ firstName: 'Hassan', pet: 'Mango' });
@@ -2207,7 +2316,11 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field pet = linksTo(Pet);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person, Pet, NotAPet });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Person,
+        Pet,
+        NotAPet,
+      });
 
       let door = new NotAPet({ firstName: 'door' });
       try {
@@ -2259,7 +2372,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person, Pet });
+      shimTestModule(loader, `${testRealmURL}test-cards`, { Person, Pet });
 
       let vanGogh = new Pet({ firstName: 'Van Gogh' });
       let mango = new Pet({ firstName: 'Mango', friend: vanGogh });
@@ -2304,7 +2417,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Post, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Post, Person });
 
       let helloWorld = new Post({
         cardTitle: 'This is My First Post',
@@ -2363,7 +2476,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         Post,
         Person,
         TestNumber,
@@ -2381,7 +2494,7 @@ module('Integration | card-basics', function (hooks) {
 
     test('render card-def instance with no additional fields', async function (assert) {
       class MeetingMinutes extends CardDef {}
-      loader.shimModule(`${testRealmURL}test-cards`, { MeetingMinutes });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { MeetingMinutes });
 
       const name = 'Minutes of Meeting - Project Alpha';
       const summary =
@@ -2870,7 +2983,7 @@ module('Integration | card-basics', function (hooks) {
         @field cardTitle = contains(title);
         @field author = contains(Person);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Post, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Post, Person });
 
       let helloWorld = new Post({
         cardTitle: 'First Post',
@@ -2895,7 +3008,7 @@ module('Integration | card-basics', function (hooks) {
           },
         });
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
       let person = new Person({
         firstName: 'Arthur',
         lastName: 'M',
@@ -2939,7 +3052,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
       let helloWorld = new Person({ firstName: 'Arthur', age: 10 });
 
       await renderCard(loader, helloWorld, 'atom');
@@ -3058,7 +3171,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Family, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Family, Person });
 
       let abdelRahmans = new Family({
         people: [
@@ -3108,7 +3221,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Family, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Family, Person });
 
       let abdelRahmans = new Family({
         people: [
@@ -3164,7 +3277,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person, Name });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person, Name });
 
       let person = new Person({
         name: new Name({ firstName: 'Arthur', lastName: 'Dent' }),
@@ -3209,7 +3322,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Pet, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Pet, Person });
 
       let mango = new Pet({ name: 'Mango' });
       await saveCard(mango, `${testRealmURL}Pet/mango`, loader);
@@ -3252,7 +3365,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Pet, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Pet, Person });
 
       let squareTheme = new Theme({
         cardInfo: new CardInfoField({ name: 'Square' }),
@@ -3333,7 +3446,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Family, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Family, Person });
 
       let abdelRahmans = new Family({
         people: [
@@ -3376,7 +3489,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Family, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Family, Person });
       let mango = new Person({
         firstName: 'Mango',
       });
@@ -3429,7 +3542,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Family, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Family, Person });
       let mango = new Person({
         firstName: 'Mango',
       });
@@ -3489,7 +3602,7 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         Person,
         Employee,
         Customer,
@@ -3549,7 +3662,7 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         SpecialStringA,
         SpecialStringB,
         TestCard,
@@ -3724,7 +3837,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         TestCard,
         TestField,
         SubTestField,
@@ -3799,7 +3912,7 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         TestCardWithField,
         TestField,
         TestCard,
@@ -3871,7 +3984,7 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         SpecialStringA,
         SpecialStringB,
         TestCard,
@@ -4060,7 +4173,7 @@ module('Integration | card-basics', function (hooks) {
         };
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, {
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
         Pet1,
         Pet1Prime,
         Person1,
@@ -4220,7 +4333,7 @@ module('Integration | card-basics', function (hooks) {
         @field firstName = contains(StringField);
         @field languagesSpoken = containsMany(StringField);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
       assert.throws(
         () => new Person({ languagesSpoken: 'english' }),
         /Expected array for field value of field 'languagesSpoken'/,
@@ -4247,7 +4360,7 @@ module('Integration | card-basics', function (hooks) {
         @field cardTitle = contains(StringField);
         @field author = contains(Person);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Post, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Post, Person });
 
       let helloWorld = new Post({
         cardTitle: 'My Post',
@@ -4308,7 +4421,7 @@ module('Integration | card-basics', function (hooks) {
           },
         });
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
 
       let mango = new Person({ firstName: 'Mango', isCool: true });
       let root = await renderCard(loader, mango, 'isolated');
@@ -4318,13 +4431,158 @@ module('Integration | card-basics', function (hooks) {
       );
     });
 
+    test('text fields in edit format tell password managers to skip them', async function (assert) {
+      class Person extends CardDef {
+        @field firstName = contains(StringField);
+        @field age = contains(NumberField);
+        @field email = contains(EmailField);
+        @field nicknames = containsMany(StringField);
+        @field favoriteColor = contains(ColorField);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      let mango = new Person({
+        firstName: 'Mango',
+        age: 3,
+        email: 'mango@example.com',
+        nicknames: ['Mangy', 'Mango Bear'],
+        favoriteColor: '#ffaa00',
+      });
+
+      await renderCard(loader, mango, 'edit');
+
+      for (let input of [
+        '[data-test-field="firstName"] input',
+        '[data-test-field="age"] input',
+        '[data-test-field="email"] input',
+        '[data-test-field="nicknames"] [data-test-item="0"] input',
+        '[data-test-field="nicknames"] [data-test-item="1"] input',
+        '[data-test-field="favoriteColor"] [data-test-color-text-input]',
+      ]) {
+        assert.dom(input).hasAttribute('data-1p-ignore', '', input);
+        assert.dom(input).hasAttribute('data-lpignore', 'true', input);
+        assert.dom(input).hasAttribute('data-form-type', 'other', input);
+        assert.dom(input).hasAttribute('data-bwignore', '', input);
+      }
+    });
+
+    test("the country picker's search field tells password managers to skip it", async function (assert) {
+      class Person extends CardDef {
+        @field home = contains(CountryField);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      let mango = new Person({
+        home: new CountryField({ name: 'Japan', code: 'JP' }),
+      });
+
+      await renderCard(loader, mango, 'edit');
+      assert
+        .dom('[data-test-field="home"] [data-test-pretui-select-trigger]')
+        .hasText('🇯🇵 Japan', "the trigger shows the country's flag and name");
+
+      await click('[data-test-field="home"] [data-test-pretui-select-trigger]');
+      let search = '[data-test-pretui-select-search-input]';
+      assert.dom(search).hasAttribute('data-1p-ignore', '');
+      assert.dom(search).hasAttribute('data-lpignore', 'true');
+      assert.dom(search).hasAttribute('data-form-type', 'other');
+      assert.dom(search).hasAttribute('data-bwignore', '');
+
+      await fillIn(search, 'Portugal');
+      let portugal = Array.from(
+        document.querySelectorAll(
+          "[role='listbox'] [data-test-pretui-select-option]",
+        ),
+      ).find((option) => option.textContent?.trim() === 'Portugal');
+      assert.ok(portugal, 'the search finds the country by name');
+      await click(portugal!);
+      assert.strictEqual(mango.home.code, 'PT', 'choosing sets the code');
+      assert.strictEqual(mango.home.name, 'Portugal', 'and the name');
+    });
+
+    test("the currency picker's search field tells password managers to skip it", async function (assert) {
+      class Invoice extends CardDef {
+        @field currency = contains(CurrencyField);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Invoice });
+      let invoice = new Invoice({ currency: new CurrencyField() });
+
+      await renderCard(loader, invoice, 'edit');
+      let trigger =
+        '[data-test-field="currency"] [data-test-pretui-select-trigger]';
+      assert.dom(trigger).hasText('USD', 'a field with no code shows USD');
+
+      await click(trigger);
+      let search = '[data-test-pretui-select-search-input]';
+      assert.dom(search).hasAttribute('data-1p-ignore', '');
+      assert.dom(search).hasAttribute('data-lpignore', 'true');
+      assert.dom(search).hasAttribute('data-form-type', 'other');
+      assert.dom(search).hasAttribute('data-bwignore', '');
+
+      await fillIn(search, 'EUR');
+      let euro = Array.from(
+        document.querySelectorAll(
+          "[role='listbox'] [data-test-pretui-select-option]",
+        ),
+      ).find((option) => option.textContent?.trim() === 'EUR');
+      assert.ok(euro, 'the search finds the currency by code');
+      await click(euro!);
+      assert.strictEqual(
+        invoice.currency.code,
+        'EUR',
+        'choosing sets the code',
+      );
+      assert.dom(trigger).hasText('EUR');
+    });
+
+    test('the country picker shows the country the field stores', async function (assert) {
+      class Person extends CardDef {
+        @field home = contains(CountryField);
+        @field born = contains(CountryField);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      let mango = new Person({
+        home: new CountryField({ name: 'Kosovo', code: 'XK' }),
+        born: new CountryField({ name: 'Nippon', code: 'JP' }),
+      });
+
+      await renderCard(loader, mango, 'edit');
+      assert
+        .dom('[data-test-field="home"] [data-test-pretui-select-trigger]')
+        .hasText('Kosovo', 'a code the dataset lacks shows its stored name');
+      assert
+        .dom('[data-test-field="born"] [data-test-pretui-select-trigger]')
+        .hasText('🇯🇵 Nippon', 'a listed code keeps the name stored with it');
+    });
+
+    test("the country picker's search box takes its options' type size", async function (assert) {
+      class Person extends CardDef {
+        @field home = contains(CountryField);
+      }
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
+      let mango = new Person({
+        home: new CountryField({ name: 'Japan', code: 'JP' }),
+      });
+
+      await renderCard(loader, mango, 'edit');
+      await click('[data-test-field="home"] [data-test-pretui-select-trigger]');
+      let search = document.querySelector(
+        '[data-test-pretui-select-search-input]',
+      ) as HTMLElement;
+      let option = document.querySelector(
+        "[role='listbox'] [data-test-pretui-select-option]",
+      ) as HTMLElement;
+      assert.strictEqual(
+        getComputedStyle(search).fontSize,
+        getComputedStyle(option).fontSize,
+      );
+    });
+
     test('renders boolean edit view', async function (assert) {
       class Person extends CardDef {
         @field firstName = contains(StringField);
         @field isCool = contains(BooleanField);
         @field isHuman = contains(BooleanField);
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Person });
       let mango = new Person({
         firstName: 'Mango',
         isCool: true,
@@ -4400,7 +4658,7 @@ module('Integration | card-basics', function (hooks) {
           </template>
         };
       }
-      loader.shimModule(`${testRealmURL}test-cards`, { Post, Person });
+      tagTestModuleExports(`${testRealmURL}test-cards`, { Post, Person });
 
       let helloWorld = new Post({
         cardTitle: 'First Post',
@@ -4741,7 +4999,10 @@ module('Integration | card-basics', function (hooks) {
         @field favoritePlaces = linksToMany(Country);
       }
 
-      loader.shimModule(`${testRealmURL}test-cards`, { Country, ContactCard });
+      tagTestModuleExports(`${testRealmURL}test-cards`, {
+        Country,
+        ContactCard,
+      });
 
       let us = new Country({ countryName: 'United States', flag: '🇺🇸' });
       let canada = new Country({ countryName: 'Canada', flag: '🇨🇦' });

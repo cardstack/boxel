@@ -256,10 +256,10 @@ export class FormSection
             {{on 'click' this.toggle}}
           >
             <span class='pretui-formsection-caret' aria-hidden='true'></span>
-            <span class='pretui-formsection-title'>{{@title}}</span>
+            <span class='pretui-formsection-title' data-test-pretui-form-section-title>{{@title}}</span>
           </button>
         {{else}}
-          <span class='pretui-formsection-title'>{{@title}}</span>
+          <span class='pretui-formsection-title' data-test-pretui-form-section-title>{{@title}}</span>
         {{/if}}
         {{#if this.badgeText}}
           {{! In the legend on purpose: the legend IS the group's accessible
@@ -426,7 +426,7 @@ export class FormSection
         }
         /* A disabled fieldset dims as one block; nothing inside has to know. */
         .pretui-formsection:disabled .pretui-formsection-body {
-          opacity: var(--pretui-field-disabled-opacity, 0.5);
+          opacity: var(--pretui-field-disabled-opacity, var(--boxel-disabled-opacity));
         }
       }
     </style>

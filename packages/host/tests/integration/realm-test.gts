@@ -1203,7 +1203,7 @@ module('Integration | realm', function (hooks) {
             },
             meta: {
               adoptsFrom: {
-                module: 'https://cardstack.com/base/realm-config',
+                module: '@cardstack/base/realm-config',
                 name: 'RealmConfig',
               },
             },
@@ -1227,7 +1227,7 @@ module('Integration | realm', function (hooks) {
             },
             meta: {
               adoptsFrom: {
-                module: 'https://cardstack.com/base/realm-config',
+                module: '@cardstack/base/realm-config',
                 name: 'RealmConfig',
               },
             },
@@ -3042,7 +3042,7 @@ module('Integration | realm', function (hooks) {
       stripScopedCSSGlimmerAttributes(
         compiledJS.replace(/"id":\s"[^"]+"/, '"id": "<id>"'),
       ),
-      compiledCard('"<id>"'),
+      compiledCard('"<id>"', '/dir/person.gts', `${testRealmURL}dir/person`),
       'compiled card is correct',
     );
   });
@@ -3064,7 +3064,7 @@ module('Integration | realm', function (hooks) {
       stripScopedCSSGlimmerAttributes(
         compiledJS.replace(/"id":\s"[^"]+"/, '"id": "<id>"'),
       ),
-      compiledCard('"<id>"'),
+      compiledCard('"<id>"', '/dir/person.gts', `${testRealmURL}dir/person`),
       'compiled card is correct',
     );
   });

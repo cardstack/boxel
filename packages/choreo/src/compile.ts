@@ -425,6 +425,9 @@ function resolveMove(
     if (crop) {
       if (fx !== 1) {
         target['scale'] = holdsStart ? [1, fx] : [fx, 1];
+        // a spring's length is read from every value it carries: a match
+        // that only scales (its centers already agree) still has a flight to time
+        pairs.push(holdsStart ? [1, fx] : [fx, 1]);
       }
       // the crop window at the FAR pose: the other end's SUBJECT sets
       // the floor — anything of this element that runs past that
@@ -445,9 +448,11 @@ function resolveMove(
     } else {
       if (fx !== 1) {
         target['scaleX'] = holdsStart ? [1, fx] : [fx, 1];
+        pairs.push(holdsStart ? [1, fx] : [fx, 1]);
       }
       if (fy !== 1) {
         target['scaleY'] = holdsStart ? [1, fy] : [fy, 1];
+        pairs.push(holdsStart ? [1, fy] : [fy, 1]);
       }
     }
   } else {
@@ -1437,6 +1442,30 @@ export function continuation(
     start: 0,
     target: r.target,
     transition: springy ? inherited : springTransition(undefined),
+  };
+}
+
+/**
+ * A replacement pass's continuity cue for a cut-short tween (§3.1): the
+ * prior run was taking these values (an opacity, mostly) somewhere and the
+ * new score does not. Stopped where they stood they would stay there for
+ * good — a fade-in frozen at a few percent — so the region carries each on
+ * from its painted value to where it was going, over the time it had left,
+ * after the delay it had left (a staggered arrival that had not begun).
+ */
+export function fadeOn(
+  sprite: Sprite,
+  to: Record<string, unknown>,
+  remaining: number,
+  delay = 0,
+): Cue {
+  return {
+    duration: remaining,
+    kind: 'tween',
+    sprite,
+    start: delay,
+    target: { ...to },
+    transition: { duration: remaining / 1000, ease: 'easeOut' },
   };
 }
 

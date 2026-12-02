@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from '@lukeed/uuid';
 import {
   logger,
   passInvalidatesExecutables,
+  invalidationsMayChangeHostRoutes,
   isCardResource,
   jobIdentity,
   Deferred,
@@ -34,9 +35,22 @@ import {
   type Stats,
   type Diagnostics,
   type SearchIndexEntry,
+  internalKeyFor,
+  type ResolvedCodeRef,
 } from './index.ts';
-import { moduleFrom } from './code-ref.ts';
-import { baseRealm } from './constants.ts';
+import {
+  hostRouteTypeInfo,
+  hostRouteTypeRefs,
+  readRawHostRoutingRules,
+  realmConfigCardURL,
+  typeLookupKey,
+  type HostRouteTypeInfo,
+  type HostRouteTypeReads,
+  type RawHostRoutingRule,
+} from './host-routes.ts';
+import { canonicalURL } from './index-runner/dependency-url.ts';
+import { moduleFrom, type CodeRef } from './code-ref.ts';
+import { baseRRI } from './constants.ts';
 import type { RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { CacheScope, DefinitionLookup } from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
@@ -44,7 +58,10 @@ import {
   CardError,
   coerceErrorMessage,
   isCardError,
+  isTransientRenderError,
+  isVisitRequestFailure,
   serializableError,
+  stringifyErrorForLog,
 } from './error.ts';
 import type { IndexingProgressEvent } from './worker.ts';
 import { progressLaneOf } from './jobs/queue-claim.ts';
@@ -61,6 +78,10 @@ import {
 } from './index-runner/visit-file.ts';
 import { performCardIndexing } from './index-runner/card-indexer.ts';
 import { performFileIndexing } from './index-runner/file-indexer.ts';
+import {
+  WRITTEN_FILE_REREAD_DELAYS_MS,
+  WrittenFileRereads,
+} from './index-runner/written-file-rereads.ts';
 
 // The result of a prefetched render, with any thrown error captured rather
 // than rejected so an un-awaited prefetch can't surface as an unhandled
@@ -101,11 +122,15 @@ export const IDLE_RENDER_TIMEOUT_ABORT_AFTER =
 const IDLE_SCRIPT_BUSY_MAX = 0.05;
 
 const RENDER_TIMEOUT_TITLE = 'Render timeout';
+// How many reads `#removalsBackOnDisk` keeps in flight against the realm.
+const REMOVAL_READ_CONCURRENCY = 8;
 
 // A module every realm depends on and none owns. When consecutive renders
 // have timed out idle, whether this renders decides between a stack that
-// cannot render anything and cards that happen to hang on their own.
-const CANARY_MODULE_URL = new URL('card-api', baseRealm.url).href;
+// cannot render anything and cards that happen to hang on their own. Named
+// by prefix, which the module route's loader resolves through its
+// VirtualNetwork like any other base-realm import.
+const CANARY_MODULE_ID = baseRRI('card-api');
 
 // Whether a visit's render timed out with nothing in flight. The timeout error
 // carries the diagnostics the prerender server captured as it fired (see
@@ -210,6 +235,8 @@ export class IndexRunner {
     changes: IncrementalChange[],
     ignoreData: Record<string, string>,
   ) => IncrementalArgs;
+  // See the constructor's `aroundPeerRevisit`.
+  #aroundPeerRevisit?: <T>(revisit: () => Promise<T>) => Promise<T>;
   // URLs this pass's commit validation added to its invalidation set, in the
   // order the rounds added them. Reported with the pass's invalidations, so
   // the event announcing the pass names them too.
@@ -249,6 +276,17 @@ export class IndexRunner {
   // jobInfo is known so the id is easy to correlate with a job in logs.
   #batchId!: string;
   #idleRenderTimeoutAbortAfter: number;
+  #writtenFileRereadDelaysMs: readonly number[];
+  // The re-read budget an incremental pass's visits share (see
+  // WrittenFileRereads). Any URL the pass visits can be one another instance
+  // just wrote: the job's own writes, and also a dependent or a validation
+  // round's URL that a peer's pass committed. So every visit that reads a file
+  // as missing re-reads it while the realm's record says it just created the
+  // file, and a file the realm has removed is visited as gone at once.
+  #visitRereads: WrittenFileRereads | undefined;
+  // The search document of the realm.json this pass staged, when it staged
+  // one: the routing rules the pass's commit publishes.
+  #stagedRealmConfigSearchDoc: Record<string, unknown> | undefined;
 
   constructor({
     realmURL,
@@ -263,11 +301,13 @@ export class IndexRunner {
     onProgress,
     onInvalidationsReady,
     followUpJobArgs,
+    aroundPeerRevisit,
     prerenderer,
     auth,
     fetch,
     realmOwnerUserId,
     idleRenderTimeoutAbortAfter = IDLE_RENDER_TIMEOUT_ABORT_AFTER,
+    writtenFileRereadDelaysMs = WRITTEN_FILE_REREAD_DELAYS_MS,
   }: {
     realmURL: URL;
     reader: Reader;
@@ -282,6 +322,9 @@ export class IndexRunner {
     // Consecutive idle render timeouts after which a from-scratch pass gives
     // up; see IDLE_RENDER_TIMEOUT_ABORT_AFTER. 0 disables the guard.
     idleRenderTimeoutAbortAfter?: number;
+    // The delays an incremental pass re-reads a file the realm records through
+    // when it reads as missing; see WRITTEN_FILE_REREAD_DELAYS_MS.
+    writtenFileRereadDelaysMs?: readonly number[];
     jobInfo?: JobInfo;
     // Optional override of `jobInfo.priority`. When both are present,
     // `jobPriority` wins — this is the path the worker handler takes
@@ -303,6 +346,9 @@ export class IndexRunner {
       changes: IncrementalChange[],
       ignoreData: Record<string, string>,
     ): IncrementalArgs;
+    // Wraps each commit-validation round that re-visits what a peer's commit
+    // left stale, so the caller can tell that work apart from the pass's own.
+    aroundPeerRevisit?<T>(revisit: () => Promise<T>): Promise<T>;
   }) {
     this.#indexWriter = indexWriter;
     this.#realmPaths = new RealmPaths(realmURL, virtualNetwork);
@@ -324,11 +370,13 @@ export class IndexRunner {
     this.#onProgress = onProgress;
     this.#onInvalidationsReady = onInvalidationsReady;
     this.#followUpJobArgs = followUpJobArgs;
+    this.#aroundPeerRevisit = aroundPeerRevisit;
     this.#prerenderer = prerenderer;
     this.#auth = auth;
     this.#fetch = fetch;
     this.#realmOwnerUserId = realmOwnerUserId;
     this.#idleRenderTimeoutAbortAfter = idleRenderTimeoutAbortAfter;
+    this.#writtenFileRereadDelaysMs = writtenFileRereadDelaysMs;
     this.#definitionLookup = definitionLookup;
     this.#dependencyResolver = new IndexRunnerDependencyManager({
       realmURL: this.#realmURL,
@@ -356,6 +404,9 @@ export class IndexRunner {
 
   static async fromScratch(current: IndexRunner): Promise<FromScratchResult> {
     current.#dependencyResolver.reset();
+    // A from-scratch pass visits what the realm lists, not files a write
+    // named, so a miss in it is a file that is gone.
+    current.#visitRereads = undefined;
     let start = Date.now();
     // Between-visit phase walls, assembled onto the job result's `phaseTimings`
     // at the end. `visitLoopMs`, `swapMs` and the swap's attempt counts are set
@@ -495,6 +546,7 @@ export class IndexRunner {
       let finalizeStart = Date.now();
       let { totalIndexEntries, ...commit } = await current.batch.done({
         fullRealm: true,
+        readHostRouteTypes: () => current.#readHostRouteTypes(true),
         validation: current.#commitValidation(
           new Set(discoverResult.deletedUrls),
           {
@@ -600,6 +652,24 @@ export class IndexRunner {
         operations.set(url.href, 'update');
       }
     }
+    // A removal is decided by what the realm holds when the pass runs, not by
+    // the change that asked for it. Every removal is published after its file
+    // is gone, so a file that is on disk now was written again since, and
+    // indexing it as removed would drop the row of a card that exists. The
+    // writer that put it back may be the same one, whose publish the queue
+    // merged into this job, or another one, whose own pass in its own lane may
+    // already have run. Either way this pass indexes the file. So a writer
+    // recreating a path never has to wait for the removal's pass, and a removal
+    // releases its locks once its bytes are gone.
+    let removals = [...operations]
+      .filter(([, operation]) => operation === 'delete')
+      .map(([href]) => href);
+    for (let href of await current.#removalsBackOnDisk(removals)) {
+      operations.set(href, 'update');
+    }
+    current.#visitRereads = new WrittenFileRereads({
+      delaysMs: current.#writtenFileRereadDelaysMs,
+    });
     let urls = [...operations.keys()].map((href) => new URL(href));
     current.#log.debug(
       `${jobIdentity(current.#jobInfo)} starting from incremental indexing for ${urls.map((u) => u.href).join()}`,
@@ -750,6 +820,7 @@ export class IndexRunner {
 
       let finalizeStart = Date.now();
       let { totalIndexEntries, ...commit } = await current.batch.done({
+        readHostRouteTypes: () => current.#readHostRouteTypes(false),
         validation: current.#commitValidation(
           new Set(
             [...operations]
@@ -830,6 +901,38 @@ export class IndexRunner {
     };
   }
 
+  // Which of `removals` have a file on disk again, read through the realm a
+  // few at a time: a folder removal can carry thousands of urls, and a burst
+  // of reads that size against the realm is what makes a read stall. A read
+  // that fails leaves its url a removal, which is what the caller asked for;
+  // only a recreate that coincides with the failure goes unindexed, until
+  // the recreating writer's own pass or a later one visits the url.
+  async #removalsBackOnDisk(removals: string[]): Promise<string[]> {
+    let backOnDisk: string[] = [];
+    let next = 0;
+    let readNext = async () => {
+      while (next < removals.length) {
+        let href = removals[next++];
+        try {
+          if (await this.#reader.readFile(new URL(href))) {
+            backOnDisk.push(href);
+          }
+        } catch (err: unknown) {
+          this.#log.warn(
+            `${jobIdentity(this.#jobInfo)} could not read ${href} to tell whether it was written again after its removal; indexing it as removed: ${stringifyErrorForLog(err)}`,
+          );
+        }
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(REMOVAL_READ_CONCURRENCY, removals.length) },
+        readNext,
+      ),
+    );
+    return backOnDisk;
+  }
+
   // Announce this pass's now-fixed invalidation set, tagged per URL:
   // genuine deletions (the URLs in `deletes`) as 'delete', everything else —
   // fan-out dependents are always re-renders — as 'update'. The HTML job
@@ -873,8 +976,12 @@ export class IndexRunner {
   ): CommitValidation {
     let followUpJobArgs = this.#followUpJobArgs;
     return {
-      revisit: async (round) =>
-        await this.#revisitForPeers(round, deletes, progress),
+      revisit: async (round) => {
+        let revisit = () => this.#revisitForPeers(round, deletes, progress);
+        return await (this.#aroundPeerRevisit
+          ? this.#aroundPeerRevisit(revisit)
+          : revisit());
+      },
       ...(followUpJobArgs
         ? {
             followUpJobArgs: (urls: string[]) =>
@@ -978,10 +1085,13 @@ export class IndexRunner {
         batchId: this.#batchId,
         renderScopeRound: this.#renderScopeRound,
         prerenderer: this.#prerenderer,
-        virtualNetwork: this.#virtualNetwork,
+        ...(this.#visitRereads
+          ? { writtenFileRereads: this.#visitRereads }
+          : {}),
         consumeClearCacheForRender: () => this.#consumeClearCacheForRender(),
         consumeResetStoreForRender: () => this.#consumeResetStoreForRender(),
         logDebug: (message) => this.#log.debug(message),
+        logInfo: (message) => this.#log.info(message),
         logWarn: (message) => this.#log.warn(message),
       });
       return result ? { status: 'rendered', result } : { status: 'skipped' };
@@ -1092,7 +1202,7 @@ export class IndexRunner {
           if (!canary) {
             this.#log.warn(
               `${jobIdentity(this.#jobInfo)}: ${idleTimeouts.length} consecutive renders timed out idle (${idleTimeouts.join(', ')}) ` +
-                `but ${CANARY_MODULE_URL} renders, so the stack is healthy and these are recorded as the files' own errors`,
+                `but ${CANARY_MODULE_ID} renders, so the stack is healthy and these are recorded as the files' own errors`,
             );
             idleTimeouts = [];
             continue;
@@ -1113,7 +1223,7 @@ export class IndexRunner {
     }
   }
 
-  // Renders CANARY_MODULE_URL on this pass's affinity and reports why it did
+  // Renders CANARY_MODULE_ID on this pass's affinity and reports why it did
   // not render, or undefined when it did. A module render rather than a card
   // render: it needs nothing from this realm but the loader epoch, and it goes
   // through the same page, host bundle, realm-server and icons origins every
@@ -1124,7 +1234,7 @@ export class IndexRunner {
         affinityType: 'realm',
         affinityValue: this.#realmURL.href,
         realm: this.#realmURL.href,
-        url: CANARY_MODULE_URL,
+        url: CANARY_MODULE_ID,
         auth: this.#auth,
         priority: this.#jobPriority,
         renderOptions: { loaderEpoch: this.batch.loaderEpoch },
@@ -1190,6 +1300,16 @@ export class IndexRunner {
           }),
         );
     error.message = message;
+    // The visit's prerender request failed transiently: it aborted, met a 5xx
+    // on the prerender path or lost its connection, as the prerender client
+    // marks it (`markVisitRequestFailure`). The failure describes the request,
+    // not the file (`isTransientRenderError`), so the writer keeps the file's
+    // last good row instead of an error row, and a card linking the file does
+    // not inherit it. A request refused for its own reasons carries no marker
+    // and is the file's error.
+    if (isVisitRequestFailure(err)) {
+      error.visitRequestFailure = true;
+    }
     let fileEntry: FileErrorIndexEntry = {
       type: 'file-error',
       error,
@@ -1524,7 +1644,6 @@ export class IndexRunner {
       precomputedRenderResult: renderResult,
       diagnostics,
       dependencyResolver: this.#dependencyResolver,
-      virtualNetwork: this.#virtualNetwork,
       updateEntry: async (entryURL, entry) => {
         await this.#writeEntry(entryURL, entry);
         this.#dependencyResolver.invalidateRelationshipDependencyRowCache(
@@ -1563,8 +1682,190 @@ export class IndexRunner {
   // (and its neighbors, coalesced into a multi-row upsert) drains. The batch
   // times the physical writes; the job result reads `batch.writeMs`.
   async #writeEntry(url: URL, entry: SearchIndexEntry): Promise<void> {
+    // The RealmConfig card is written under its file's URL (realm.json) or
+    // its card URL, depending on the visit.
+    if (
+      entry.type === 'instance' &&
+      (url.href === realmConfigHrefFor(this.#realmURL) ||
+        url.href === realmConfigCardURL(this.#realmURL).href)
+    ) {
+      this.#stagedRealmConfigSearchDoc = entry.searchData;
+    }
     await this.batch.bufferEntry(url, entry);
   }
+
+  // The definitions of the types the realm's field-match routes name, which
+  // the commit validates the routes with and stores the validated tree with
+  // (`Batch.done`), so no reader of the routes reads a type when a request
+  // comes. Read through the definitions cache, which renders a module it
+  // doesn't hold; the index renders the realm's modules anyway. The rules
+  // are those this pass leaves: the realm.json it staged, else the one the
+  // index holds. A type that can't be read is `'unavailable'`, and its route
+  // is dropped with a warning; a read that failed for a reason that may
+  // pass is `'transient'` (see `Batch.done`).
+  //
+  // An incremental pass that changed neither realm.json nor any module
+  // reads nothing, and resolves to undefined: the commit keeps the stored
+  // tree. Every card save is such a pass. A module change may change a
+  // route type's fields, so it reads them all.
+  async #readHostRouteTypes(
+    fullRealm: boolean,
+  ): Promise<HostRouteTypeReads | undefined> {
+    if (
+      !fullRealm &&
+      !invalidationsMayChangeHostRoutes(
+        this.#realmURL,
+        this.batch.invalidations,
+      )
+    ) {
+      return undefined;
+    }
+    let rules: RawHostRoutingRule[];
+    try {
+      rules = readRawHostRoutingRules(
+        this.#stagedRealmConfigSearchDoc ??
+          (await this.batch.realmConfigSearchDoc()),
+      );
+    } catch (e) {
+      this.#log.warn(
+        `${jobIdentity(this.#jobInfo)} could not read the host routing rules of ${this.#realmURL.href}: ${e}`,
+      );
+      return undefined;
+    }
+    // Shared by the reads below, so each other realm is asked once.
+    let contexts = new Map<string, Promise<ModuleCacheContext>>();
+    return new Map(
+      await Promise.all(
+        hostRouteTypeRefs(rules, {
+          realmURL: this.#realmURL,
+          virtualNetwork: this.#virtualNetwork,
+        }).map(
+          async (ref) =>
+            [
+              typeLookupKey(ref),
+              await this.#readHostRouteType(ref, contexts),
+            ] as const,
+        ),
+      ),
+    );
+  }
+
+  async #readHostRouteType(
+    ref: ResolvedCodeRef,
+    contexts: Map<string, Promise<ModuleCacheContext>>,
+  ): Promise<HostRouteTypeInfo | 'unavailable' | 'transient' | undefined> {
+    let keyFor = (codeRef: CodeRef) =>
+      internalKeyFor(codeRef, undefined, this.#virtualNetwork);
+    let fail = (reason: unknown, transient: boolean) => {
+      this.#log.warn(
+        `${jobIdentity(this.#jobInfo)} could not read the definition of ${ref.name} from ${ref.module} for a host route of ${this.#realmURL.href}${transient ? ', for a reason that may pass' : ''}: ${reason}`,
+      );
+      return transient ? ('transient' as const) : ('unavailable' as const);
+    };
+    let moduleURL: string;
+    let entry: Awaited<
+      ReturnType<DefinitionLookup['populateDefinitionCacheEntry']>
+    >;
+    try {
+      moduleURL = canonicalURL(ref.module, undefined, this.#virtualNetwork);
+      let context = await this.#moduleCacheContextFor(moduleURL, contexts);
+      if (context === 'not-found') {
+        return fail(`${moduleURL} was not found`, false);
+      }
+      entry = await this.#definitionLookup.populateDefinitionCacheEntry({
+        moduleURL,
+        ...context,
+        priority: this.#jobPriority,
+      });
+    } catch (e) {
+      // A request that failed or got no answer: a prerender server, or
+      // another realm's server, that couldn't be reached or answered with a
+      // 5xx.
+      return fail(e, true);
+    }
+    if (!entry) {
+      return fail('the module has no definitions', false);
+    }
+    if (entry.error) {
+      return fail(
+        entry.error.error.message,
+        isTransientRenderError(entry.error.error),
+      );
+    }
+    let found =
+      entry.definitions[keyFor(ref)] ??
+      entry.definitions[
+        keyFor({ ...ref, module: moduleURL as RealmResourceIdentifier })
+      ];
+    if (!found) {
+      // The module has no such export: not a card type.
+      return undefined;
+    }
+    if (found.type !== 'definition') {
+      return fail(found.error.message ?? 'the definition has an error', false);
+    }
+    return hostRouteTypeInfo(found, keyFor);
+  }
+
+  // The cache context a module's definition is read under: this realm's, or,
+  // for a module of another realm, that realm's, which the module's own
+  // response names. `'not-found'` when the other realm answers that the
+  // module isn't there. `contexts` holds the contexts this read has asked
+  // for, by realm, and the realm each module named.
+  async #moduleCacheContextFor(
+    moduleURL: string,
+    contexts: Map<string, Promise<ModuleCacheContext>>,
+  ): Promise<ModuleCacheContext | 'not-found'> {
+    let realmURL = this.#realmURL;
+    // `moduleURL` is canonical, so a module of a realm served under a prefix
+    // (`@cardstack/base/…`) is in its prefix form, which isn't a URL.
+    let url = this.#virtualNetwork.toURL(moduleURL);
+    if (!this.#realmPaths.inRealm(url)) {
+      let response = await this.#fetch(url.href, { method: 'HEAD' });
+      let header = response.headers.get('x-boxel-realm-url');
+      if (response.status >= 500) {
+        throw new Error(`${moduleURL} answered ${response.status}`);
+      }
+      if (!response.ok || !header) {
+        return 'not-found';
+      }
+      realmURL = new URL(header);
+    }
+    let context = contexts.get(realmURL.href);
+    if (!context) {
+      context = this.#readModuleCacheContext(realmURL);
+      contexts.set(realmURL.href, context);
+    }
+    return await context;
+  }
+
+  async #readModuleCacheContext(realmURL: URL): Promise<ModuleCacheContext> {
+    let { resolvedRealmURL, cacheScope, authUserId } =
+      realmURL.href === this.#realmURL.href
+        ? await this.getModuleCacheContext()
+        : await resolveModuleCacheContext({
+            fetch: this.#fetch,
+            realmURL,
+            realmOwnerUserId: this.#realmOwnerUserId,
+          });
+    return {
+      realmURL: realmURL.href,
+      resolvedRealmURL,
+      cacheScope,
+      cacheUserId: authUserId,
+      prerenderUserId: this.#realmOwnerUserId,
+    };
+  }
+}
+
+// The cache context a module's definition is read under
+// (`populateDefinitionCacheEntry`).
+interface ModuleCacheContext {
+  realmURL: string;
+  resolvedRealmURL: string;
+  cacheScope: CacheScope;
+  cacheUserId: string;
+  prerenderUserId: string;
 }
 
 // What a commit-validation round re-announces to the pass's HTML job: the

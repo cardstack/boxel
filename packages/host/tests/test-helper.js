@@ -9,8 +9,10 @@ import { loadContentTag } from '@cardstack/runtime-common/content-tag-loader';
 // eslint-disable-next-line ember/no-test-import-export
 import { loadRealmTests } from './live-test';
 import { setupQUnit } from './helpers/setup-qunit';
+import { setupTestIdentityTags } from './helpers/identity-tags';
 import { pinTestClock } from './helpers/test-clock';
 import { registerShardWarmup } from './helpers/shard-warmup';
+import { startLifeline } from './helpers/lifeline';
 import { selectShardModules } from './helpers/shard-modules';
 import testModuleTimings from './test-module-timings.json';
 
@@ -37,6 +39,7 @@ export async function start(examOptions) {
   async function setupHostTests() {
     setApplication(application);
     setupQUnit();
+    setupTestIdentityTags();
     setupOperatorModeParametersMatchAssertion(QUnit.assert);
 
     const urlParams = new URLSearchParams(window.location.search);
@@ -48,6 +51,7 @@ export async function start(examOptions) {
     if (isParallelRun) {
       QUnit.config.failOnZeroTests = false;
       registerShardWarmup();
+      await startLifeline();
     }
 
     let options = examOptions;

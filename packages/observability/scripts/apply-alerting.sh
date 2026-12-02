@@ -90,10 +90,12 @@ cd "$(dirname "$0")/.."
 shopt -s nullglob
 # provisioning/alerting/ applies to every environment, and docker-compose
 # mounts it for local Grafana too. provisioning/alerting-hosted/<env>/ holds
-# what exists in one hosted environment only: rules for a service that runs
-# there alone, and contact points whose secrets come from that
-# environment's SSM. Contact points go first, so a rule that routes to one
-# can find it.
+# what is pushed to one hosted environment only: rules for a service that
+# runs there alone, contact points whose secrets come from that
+# environment's SSM, and the copy for this environment of a rule that
+# exists in each environment but routes to this environment's contact
+# point. lint.sh checks that such copies differ only in the environment
+# name. Contact points go first, so a rule that routes to one can find it.
 hosted_dir="provisioning/alerting-hosted/${env_name}"
 contact_point_files=("${hosted_dir}"/contact-points/*.json)
 rule_files=(provisioning/alerting/*.json "${hosted_dir}"/rules/*.json)
@@ -254,6 +256,14 @@ upsert_contact_point() {
 
 push_rule_groups() {
   local f="$1" raw resolved folder_uid group_name interval_raw interval_secs body
+  # A file with no rule groups in provisioning/alerting/ is one local Grafana
+  # provisions and a hosted one doesn't: local-techops-contact-point.json, the
+  # stand-in for the hosted Techops contact point, which comes from
+  # provisioning/alerting-hosted/<env>/contact-points/.
+  if ! jq -e 'has("groups")' "$f" >/dev/null; then
+    echo "→ ${f}: no rule groups, local only; skipped" >&2
+    return
+  fi
   echo "→ ${f}" >&2
   # Each file is `apiVersion: 1` + `groups: [...]`. Pull groups out as
   # JSON one per line, envsubst them so ${VAR} placeholders resolve, then

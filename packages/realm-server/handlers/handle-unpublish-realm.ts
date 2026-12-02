@@ -8,6 +8,7 @@ import {
   param,
   removeRealmPermissions,
   fetchRealmPermissions,
+  isRealmAdministrator,
   PUBLISHED_DIRECTORY_NAME,
 } from '@cardstack/runtime-common';
 import { join } from 'path';
@@ -19,9 +20,9 @@ import {
   sendResponseForForbiddenRequest,
   sendResponseForSystemError,
   setContextResponse,
+  requestUser,
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import type { Realm } from '@cardstack/runtime-common';
 import {
   collectAllFilePaths,
@@ -33,12 +34,14 @@ const log = logger('handle-unpublish');
 
 export default function handleUnpublishRealm({
   dbAdapter,
+  matrixClient,
   realmsRootPath,
   reconciler,
+  serverURL,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let token = ctxt.state.token as RealmServerTokenClaim;
-    if (!token) {
+    let user = requestUser(ctxt);
+    if (!user) {
       await sendResponseForSystemError(
         ctxt,
         'token is required to unpublish realm',
@@ -90,12 +93,21 @@ export default function handleUnpublishRealm({
 
       let publishedRealmInfo = publishedRealmData[0];
 
-      let { user: ownerUserId } = token;
+      let ownerUserId = user;
+      let parsedSourceRealmURL = new URL(publishedRealmInfo.source_url);
       let permissions = await fetchRealmPermissions(
         dbAdapter,
-        new URL(publishedRealmInfo.source_url),
+        parsedSourceRealmURL,
       );
-      if (!permissions[ownerUserId]?.includes('realm-owner')) {
+      if (
+        !isRealmAdministrator(
+          permissions,
+          ownerUserId,
+          matrixClient.serverName,
+          parsedSourceRealmURL,
+          new URL(serverURL),
+        )
+      ) {
         await sendResponseForForbiddenRequest(
           ctxt,
           `${ownerUserId} does not have enough permission to unpublish this realm`,
@@ -221,7 +233,7 @@ export default function handleUnpublishRealm({
     } catch (error: any) {
       log.error(`Error unpublishing realm ${publishedRealmURL}:`, error);
       Sentry.captureException(error);
-      await sendResponseForSystemError(ctxt, error.message);
+      await sendResponseForSystemError(ctxt, error.message, error);
     }
   };
 }

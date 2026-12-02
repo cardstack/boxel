@@ -17,12 +17,15 @@ import {
 import {
   DEFINITION_FREE_BASE_OPERATIONS,
   lowerOperationDeclarations,
+  slotKeyKinds,
 } from '@cardstack/runtime-common/card-operations';
 
 import ENV from '@cardstack/host/config/environment';
 import { shimExternals } from '@cardstack/host/lib/externals';
 
 import { testRealmURL } from '../helpers';
+
+import { shimTestModule } from '../helpers/identity-tags';
 
 import type { BaseDef, CardDef } from '@cardstack/base/card-api';
 import type * as CardAPI from '@cardstack/base/card-api';
@@ -112,11 +115,11 @@ module('Unit | operation lowering', function (hooks) {
     };
   });
 
-  // Register a class under `${testRealmURL}<name>` so `identifyCard` names it
-  // and `lookupDefinition` can load it back.
+  // Register a class under `${testRealmURL}<name>` so `lookupDefinition` can
+  // load it back by the code ref its tag names.
   function shim(exports: Record<string, typeof BaseDef>) {
     for (let [name, def] of Object.entries(exports)) {
-      loader.shimModule(`${testRealmURL}${name.toLowerCase()}`, {
+      shimTestModule(loader, `${testRealmURL}${name.toLowerCase()}`, {
         [name]: def,
       });
     }
@@ -608,6 +611,91 @@ module('Unit | operation lowering', function (hooks) {
     );
   });
 
+  test('a label is lowered onto the entry as written, on every base', async function (assert) {
+    let { field, contains, containsMany, CardDef } = api;
+    let { operation } = operations;
+    class Inbox extends CardDef {
+      static displayName = 'Inbox';
+      @field status = contains(StringField);
+      @field notes = containsMany(StringField);
+      @operation static archive = {
+        base: 'transform',
+        label: 'Archive this inbox',
+        set: { status: 'archived' },
+      } satisfies OperationsModule.OperationDeclaration;
+      @operation static read = {
+        base: 'read',
+        label: 'Read your inbox',
+      } satisfies OperationsModule.OperationDeclaration;
+      @operation static appendContainsMany = {
+        base: 'appendContainsMany',
+        label: 'Add a note',
+      } satisfies OperationsModule.OperationDeclaration;
+      @operation static reopen = {
+        base: 'transform',
+        set: { status: 'open' },
+      } satisfies OperationsModule.OperationDeclaration;
+    }
+    shim({ Inbox });
+
+    let { operations: lowered, issues } = await lower(Inbox);
+    assert.deepEqual(issues, [], 'a valid label is no finding');
+    assert.strictEqual(lowered.archive.label, 'Archive this inbox');
+    assert.strictEqual(lowered.read.label, 'Read your inbox');
+    assert.deepEqual(
+      lowered.appendContainsMany,
+      { base: 'appendContainsMany', deterministic: true, label: 'Add a note' },
+      'the label rides beside the rest of the lowered declaration',
+    );
+    assert.false(
+      'label' in lowered.reopen,
+      'a declaration without a label lowers exactly as before',
+    );
+
+    // Lowering is exported over plain data, so an entry the decorator never
+    // saw can reach it. A label that is not a short line of plain text makes
+    // the entry invalid, so invoking it is refused, and is not stored.
+    let context: Parameters<typeof lowerOperationDeclarations>[1] = {
+      definition: buildDefinition(Inbox),
+      lookupDefinition,
+      identifyCard: (target) => identifyCard(target),
+    };
+    let refused = await lowerOperationDeclarations(
+      {
+        empty: { base: 'update', label: '  ' },
+        long: { base: 'update', label: 'x'.repeat(81) },
+        markup: { base: 'update', label: '<b>Archive</b>' },
+        multiline: { base: 'update', label: 'Archive\nthis inbox' },
+        notText: { base: 'update', label: 42 },
+      } as unknown as Record<string, OperationsModule.OperationDeclaration>,
+      context,
+    );
+    assert.deepEqual(
+      refused.issues.map(
+        (issue) => `${issue.operation} ${issue.path}: ${issue.code}`,
+      ),
+      [
+        'empty label: invalid-label',
+        'long label: invalid-label',
+        'markup label: invalid-label',
+        'multiline label: invalid-label',
+        'notText label: invalid-label',
+      ],
+    );
+    for (let name of Object.keys(refused.operations)) {
+      assert.true(refused.operations[name].invalid, `${name} is invalid`);
+      assert.false(
+        'label' in refused.operations[name],
+        `${name} stores no label`,
+      );
+      assert.deepEqual(
+        refused.operations[name].issues?.map((issue) => issue.code),
+        ['invalid-label'],
+        `${name} carries its finding`,
+      );
+    }
+  });
+
   test('an explain lowers to its params, and is non-grantable whatever reaches lowering', async function (assert) {
     let { CardDef } = api;
     let { operation } = operations;
@@ -750,6 +838,55 @@ module('Unit | operation lowering', function (hooks) {
       'and no payload schema is stored for one',
     );
     assert.strictEqual(withPayload.operations.validate.input, undefined);
+  });
+
+  test("a card's create, update and delete carry no output, whatever base each builds on", async function (assert) {
+    // A card's write routes carry out these three names and answer as they
+    // always do, so a projection would reshape an /_operations call's answer
+    // alone. The decorator refuses one where it is written; these are driven
+    // from raw records because a stored entry outlives the code that built it.
+    let { field, contains, CardDef } = api;
+    class Memo extends CardDef {
+      static displayName = 'Memo';
+      @field status = contains(StringField);
+    }
+    shim({ Memo });
+    let output = { $bxl: '{ status: .data.attributes.status }' };
+    let result = await lowerOperationDeclarations(
+      {
+        create: { base: 'create', of: () => fixtures.Activity, output },
+        update: { base: 'update', output },
+        delete: { base: 'transform', set: { status: 'withdrawn' }, output },
+        archive: { base: 'transform', set: { status: 'archived' }, output },
+      } as unknown as Record<string, OperationsModule.OperationDeclaration>,
+      {
+        definition: buildDefinition(Memo),
+        lookupDefinition,
+        identifyCard: (target) => identifyCard(target),
+      },
+    );
+    assert.deepEqual(
+      result.issues.map((issue) => [issue.operation, issue.code, issue.path]),
+      [
+        ['create', 'output-on-card-route-write', 'output'],
+        ['update', 'output-on-card-route-write', 'output'],
+        ['delete', 'output-on-card-route-write', 'output'],
+      ],
+      'each of the three names is refused its projection, a soft delete on transform included',
+    );
+    for (let name of ['create', 'update', 'delete']) {
+      assert.true(result.operations[name].invalid, `the ${name} is invalid`);
+      assert.strictEqual(
+        result.operations[name].output,
+        undefined,
+        `no projection is stored for the ${name}`,
+      );
+    }
+    assert.notOk(
+      result.operations.archive.invalid,
+      'a write under any other name is invoked only through /_operations, so it keeps its projection',
+    );
+    assert.ok(result.operations.archive.output);
   });
 
   // -------------------------------------------------------------------------
@@ -2211,5 +2348,704 @@ module('Unit | operation lowering', function (hooks) {
       'query',
       'on the base the name means, whatever base the entry named',
     );
+  });
+  // -------------------------------------------------------------------------
+  // callApi: a declared request to a service outside the realm
+  //
+  // Lowered from plain data, as the stored entry it becomes: every check here
+  // is lowering's, and holds for an entry whatever produced it.
+  // -------------------------------------------------------------------------
+
+  async function lowerRequest(
+    request: Record<string, unknown>,
+    extra: Record<string, unknown> = {},
+  ): Promise<LowerOperationDeclarationsResult> {
+    let { field, contains, CardDef } = api;
+    class Repo extends CardDef {
+      static displayName = 'Repo';
+      @field owner = contains(StringField);
+    }
+    shim({ Repo });
+    return await lowerOperationDeclarations(
+      {
+        fetch: { base: 'callApi', ...request, ...extra },
+      } as unknown as Record<string, OperationsModule.OperationDeclaration>,
+      {
+        definition: buildDefinition(Repo),
+        lookupDefinition,
+        identifyCard: (target) => identifyCard(target),
+      },
+    );
+  }
+
+  const ownerParam = { $ref: 'params', key: 'owner' };
+
+  test('a keyless request lowers to the request it sends, its values still markers', async function (assert) {
+    let result = await lowerRequest(
+      {
+        url: 'https://api.example.com/repos/{owner}/{repo}/issues',
+        path: { owner: ownerParam, repo: { $ref: 'instance', key: 'owner' } },
+        query: { state: 'open' },
+        headers: { accept: 'application/json' },
+      },
+      { params: { owner: StringField } },
+    );
+    assert.deepEqual(codes(result), []);
+    assert.deepEqual(result.operations.fetch, {
+      base: 'callApi',
+      params: { owner: { kind: 'field', codeRef: identifyCard(StringField)! } },
+      callApi: {
+        method: 'GET',
+        url: 'https://api.example.com/repos/{owner}/{repo}/issues',
+        destination: 'https://api.example.com/repos/',
+        path: { owner: ownerParam, repo: { $ref: 'instance', key: 'owner' } },
+        headers: { accept: 'application/json' },
+        query: { state: 'open' },
+        slots: [],
+      },
+      deterministic: true,
+    });
+  });
+
+  test('an operation approved per instance says so in its lowered request', async function (assert) {
+    let perInstance = await lowerRequest({
+      url: 'https://hooks.example.com/services/{hook}',
+      path: { hook: '{{apiKey:hook}}' },
+      perInstance: true,
+    });
+    assert.deepEqual(codes(perInstance), []);
+    assert.true(perInstance.operations.fetch.callApi?.perInstance);
+
+    let perRealm = await lowerRequest({
+      url: 'https://api.example.com/items',
+      perInstance: false,
+    });
+    assert.deepEqual(codes(perRealm), []);
+    assert.false(
+      'perInstance' in (perRealm.operations.fetch.callApi ?? {}),
+      'false is the same as leaving it out',
+    );
+
+    let notABoolean = await lowerRequest({
+      url: 'https://api.example.com/items',
+      perInstance: 'yes',
+    });
+    assert.deepEqual(codes(notABoolean), ['invalid-request']);
+  });
+
+  test('a declared key kind is kept on the slots it names', async function (assert) {
+    let everySlot = await lowerRequest({
+      url: 'https://sheets.googleapis.com/v4/spreadsheets/abc',
+      headers: { authorization: 'Bearer {{userKey}}' },
+      keyKind: 'google-service-account',
+    });
+    assert.deepEqual(codes(everySlot), []);
+    assert.deepEqual(everySlot.operations.fetch.callApi?.slots, [
+      {
+        name: 'userKey',
+        key: 'userKey',
+        placement: 'header',
+        at: 'headers.authorization',
+        keyKind: 'google-service-account',
+      },
+    ]);
+
+    let bySlot = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: {
+        authorization: 'Bearer {{userKey:token}}',
+        'x-tenant': '{{userKey:tenant}}',
+      },
+      keyKind: { token: 'oauth' },
+    });
+    assert.deepEqual(codes(bySlot), []);
+    assert.deepEqual(
+      bySlot.operations.fetch.callApi?.slots.map((slot) => slot.keyKind),
+      ['oauth', undefined],
+      'a slot the declaration leaves out has no declared kind',
+    );
+
+    let unknownKind = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: { authorization: 'Bearer {{userKey}}' },
+      keyKind: 'password',
+    });
+    assert.deepEqual(codes(unknownKind), ['invalid-request']);
+    assert.strictEqual(unknownKind.issues[0]?.path, 'keyKind');
+
+    let unknownSlot = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: { authorization: 'Bearer {{userKey}}' },
+      keyKind: { token: 'oauth' },
+    });
+    assert.deepEqual(codes(unknownSlot), ['invalid-request']);
+    assert.strictEqual(unknownSlot.issues[0]?.path, 'keyKind.token');
+
+    let badSlotKind = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: { authorization: 'Bearer {{userKey}}' },
+      keyKind: { userKey: 'jwt' },
+    });
+    assert.deepEqual(codes(badSlotKind), ['invalid-request']);
+    assert.strictEqual(badSlotKind.issues[0]?.path, 'keyKind.userKey');
+
+    let basicEverySlot = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: { authorization: 'Basic {{userKey|basic}}' },
+      keyKind: 'oauth',
+    });
+    assert.deepEqual(
+      codes(basicEverySlot),
+      ['invalid-request'],
+      'a minted token is never sent as Basic credentials',
+    );
+    assert.strictEqual(basicEverySlot.issues[0]?.path, 'keyKind');
+
+    let basicBySlot = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: {
+        authorization: 'Basic {{userKey:login|basic}}',
+        'x-token': '{{userKey:token}}',
+      },
+      keyKind: { login: 'google-service-account', token: 'oauth' },
+    });
+    assert.deepEqual(codes(basicBySlot), ['invalid-request']);
+    assert.strictEqual(basicBySlot.issues[0]?.path, 'keyKind.login');
+
+    let basicStatic = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: { authorization: 'Basic {{userKey|basic}}' },
+      keyKind: 'static',
+    });
+    assert.deepEqual(codes(basicStatic), [], 'a pasted key is');
+  });
+
+  test('the kinds of key a slot takes are its declared one, or every kind that can work where it stands', async function (assert) {
+    let kindsOf = async (request: Record<string, unknown>) => {
+      let result = await lowerRequest(request);
+      assert.deepEqual(codes(result), []);
+      let callApi = result.operations.fetch.callApi!;
+      return callApi.slots.map((slot) => slotKeyKinds(slot, callApi));
+    };
+    assert.deepEqual(
+      await kindsOf({
+        url: 'https://api.github.com/user',
+        headers: { authorization: 'Bearer {{userKey}}' },
+      }),
+      [['static', 'oauth']],
+      'a pasted key or a connected account',
+    );
+    assert.deepEqual(
+      await kindsOf({
+        url: 'https://api.github.com/user',
+        headers: { Authorization: ' token {{ userKey }} ' },
+      }),
+      [['static', 'oauth']],
+      'whatever the scheme',
+    );
+    assert.deepEqual(
+      await kindsOf({
+        url: 'https://www.googleapis.com/drive/v3/files',
+        headers: { authorization: 'Bearer {{userKey}}' },
+      }),
+      [['static', 'google-service-account', 'oauth']],
+      'a Google API also takes a service account',
+    );
+    assert.deepEqual(
+      await kindsOf({
+        url: 'https://example-db.firebaseio.com/items.json',
+        query: { access_token: '{{userKey}}' },
+      }),
+      [['static', 'google-service-account', 'oauth']],
+      'and so does the Firebase Realtime Database',
+    );
+    assert.deepEqual(
+      await kindsOf({
+        url: 'https://api.weather.example/v1/current',
+        query: { appid: '{{userKey}}' },
+      }),
+      [['static', 'oauth']],
+      'a minted token fills a query value too',
+    );
+    assert.deepEqual(
+      await kindsOf({
+        url: 'https://api.example.com/items',
+        headers: {
+          authorization: 'Basic {{userKey|basic}}',
+          'x-api-key': '{{apiKey}}',
+        },
+        json: { token: '{{apiKey:body}}' },
+      }),
+      [['static'], ['static', 'oauth'], ['static', 'oauth']],
+      'a Basic credential is never a minted token, but another header or the body may be',
+    );
+    assert.deepEqual(
+      await kindsOf({
+        url: 'https://api.example.com/items',
+        query: { access_token: '{{userKey}}' },
+        keyKind: 'oauth',
+      }),
+      [['oauth']],
+      'a declared kind stands wherever the slot does',
+    );
+  });
+
+  test('the URL lowers to its normalized form and its destination', async function (assert) {
+    let result = await lowerRequest(
+      { url: 'https://API.openai.com:443/v1/../chat/{id}', path: { id: '7' } },
+      {},
+    );
+    assert.deepEqual(codes(result), []);
+    assert.strictEqual(
+      result.operations.fetch.callApi?.url,
+      'https://api.openai.com/chat/{id}',
+      'the host is lower-cased, the default port dropped and the dot segment resolved, the `{name}` segment kept',
+    );
+    assert.strictEqual(
+      result.operations.fetch.callApi?.destination,
+      'https://api.openai.com/chat/',
+      'the destination ends at the last `/` before the first `{name}` segment',
+    );
+
+    let twoSpellings = await Promise.all(
+      [
+        'https://API.example.com:443/v1/../x/',
+        'https://api.example.com/x/',
+      ].map((url) => lowerRequest({ url })),
+    );
+    assert.deepEqual(
+      twoSpellings.map(({ operations }) => [
+        operations.fetch.callApi?.url,
+        operations.fetch.callApi?.destination,
+      ]),
+      [
+        ['https://api.example.com/x/', 'https://api.example.com/x/'],
+        ['https://api.example.com/x/', 'https://api.example.com/x/'],
+      ],
+      'two spellings of one place lower alike',
+    );
+  });
+
+  test('a URL with no `{name}` segment has the destination its path has up to the last `/`', async function (assert) {
+    let cases: [string, string][] = [
+      [
+        'https://api.example.com/v1/chat/completions',
+        'https://api.example.com/v1/chat/',
+      ],
+      [
+        'https://api.example.com/v1/models/',
+        'https://api.example.com/v1/models/',
+      ],
+      ['https://api.example.com', 'https://api.example.com/'],
+      ['https://api.example.com/items?page=2#top', 'https://api.example.com/'],
+      [
+        'https://api.example.com//evil.net/x',
+        'https://api.example.com//evil.net/',
+      ],
+      ['http://localhost:4519/echo', 'http://localhost:4519/'],
+    ];
+    for (let [url, destination] of cases) {
+      let result = await lowerRequest({ url });
+      assert.deepEqual(codes(result), [], url);
+      assert.strictEqual(
+        result.operations.fetch.callApi?.destination,
+        destination,
+        url,
+      );
+    }
+
+    let laterParameter = await lowerRequest({
+      url: 'https://api.example.com/repos/{owner}/issues/{n}',
+      path: { owner: 'o', n: '1' },
+    });
+    assert.strictEqual(
+      laterParameter.operations.fetch.callApi?.destination,
+      'https://api.example.com/repos/',
+      'the first `{name}` segment ends it, whatever follows',
+    );
+  });
+
+  test('a wildcard host is refused', async function (assert) {
+    for (let url of [
+      'https://*.example.com/items',
+      'https://%2A.example.com/items',
+      'https://api.*/items',
+    ]) {
+      let result = await lowerRequest({ url });
+      assert.deepEqual(codes(result), ['invalid-request'], url);
+      assert.strictEqual(result.operations.fetch.callApi, undefined, url);
+    }
+  });
+
+  test("a URL's own text that reads like lowering's stand-in for a segment stays where it is written", async function (assert) {
+    for (let literal of [
+      'boxel-path-parameter-0-',
+      '%62oxel-path-parameter-0-',
+    ]) {
+      let result = await lowerRequest({
+        url: `https://api.example.com/${literal}/{id}`,
+        path: { id: '7' },
+      });
+      assert.deepEqual(codes(result), [], literal);
+      assert.strictEqual(
+        result.operations.fetch.callApi?.url,
+        `https://api.example.com/${literal}/{id}`,
+        literal,
+      );
+      assert.strictEqual(
+        result.operations.fetch.callApi?.destination,
+        `https://api.example.com/${literal}/`,
+        literal,
+      );
+    }
+  });
+
+  test('a host with a trailing dot is refused', async function (assert) {
+    let result = await lowerRequest({
+      url: 'https://api.example.com./v1/{id}',
+      path: { id: '7' },
+    });
+    assert.deepEqual(codes(result), ['invalid-request']);
+    assert.strictEqual(result.operations.fetch.callApi, undefined);
+  });
+
+  test('an http URL lowers, for the outbound guard to judge when it is sent', async function (assert) {
+    let result = await lowerRequest({ url: 'http://api.example.com/items' });
+    assert.deepEqual(codes(result), []);
+    assert.strictEqual(
+      result.operations.fetch.callApi?.destination,
+      'http://api.example.com/',
+    );
+  });
+
+  test('a request with a body defaults to POST, and a GraphQL document travels with its variables', async function (assert) {
+    let result = await lowerRequest(
+      {
+        url: 'https://api.example.com/graphql',
+        graphql: {
+          document: 'query($owner: String!) { repo(owner: $owner) { id } }',
+          variables: { owner: ownerParam },
+        },
+      },
+      { params: { owner: StringField } },
+    );
+    assert.deepEqual(codes(result), []);
+    assert.strictEqual(result.operations.fetch.callApi?.method, 'POST');
+    assert.deepEqual(result.operations.fetch.callApi?.body, {
+      kind: 'graphql',
+      document: 'query($owner: String!) { repo(owner: $owner) { id } }',
+      variables: { owner: ownerParam },
+    });
+  });
+
+  test('a form body lowers to its fields, values still markers, and makes the request a POST', async function (assert) {
+    let result = await lowerRequest(
+      {
+        url: 'https://api.example.com/v1/messages',
+        form: {
+          To: ownerParam,
+          From: { $ref: 'actor' },
+          metadata: { order: ownerParam },
+          'expand[]': ['line_items'],
+          Key: '{{apiKey}}',
+        },
+      },
+      { params: { owner: StringField } },
+    );
+    assert.deepEqual(codes(result), []);
+    let { callApi, readsActor } = result.operations.fetch;
+    assert.strictEqual(callApi?.method, 'POST');
+    assert.deepEqual(callApi?.body, {
+      kind: 'form',
+      fields: {
+        To: ownerParam,
+        From: { $ref: 'actor' },
+        metadata: { order: ownerParam },
+        'expand[]': ['line_items'],
+        Key: '{{apiKey}}',
+      },
+    });
+    assert.deepEqual(callApi?.slots, [
+      { name: 'apiKey', key: 'apiKey', placement: 'body', at: 'form.Key' },
+    ]);
+    assert.true(readsActor, 'a form value reading the caller counts');
+  });
+
+  test('a request carries one body: a form beside a JSON body or a GraphQL request is refused, as is one on a GET', async function (assert) {
+    for (let other of [
+      { json: { a: 1 } },
+      { graphql: { document: 'query { viewer { id } }' } },
+      { method: 'GET' },
+    ]) {
+      let result = await lowerRequest({
+        url: 'https://api.example.com/v1/messages',
+        form: { To: 'x' },
+        ...other,
+      });
+      assert.deepEqual(
+        codes(result),
+        ['invalid-request'],
+        JSON.stringify(other),
+      );
+      assert.strictEqual(result.operations.fetch.callApi, undefined);
+    }
+  });
+
+  test('a form that is not an object of named fields is refused', async function (assert) {
+    for (let form of [['To', 'x'], 'To=x', { '': 'x' }, ownerParam]) {
+      let result = await lowerRequest(
+        { url: 'https://api.example.com/v1/messages', form },
+        { params: { owner: StringField } },
+      );
+      assert.deepEqual(
+        codes(result),
+        ['invalid-request'],
+        JSON.stringify(form),
+      );
+    }
+  });
+
+  test('each slot is indexed with its key, its name, its transform and where it is sent', async function (assert) {
+    let result = await lowerRequest({
+      url: 'https://api.example.com/hooks/{secret}',
+      path: { secret: '{{apiKey:hook}}' },
+      headers: { authorization: 'Basic {{userKey|basic}}' },
+      query: { key: '{{apiKey}}' },
+      json: { auth: { token: 'tok {{ apiKey : body }}' } },
+    });
+    assert.deepEqual(codes(result), []);
+    assert.deepEqual(result.operations.fetch.callApi?.slots, [
+      { name: 'hook', key: 'apiKey', placement: 'path', at: 'path.secret' },
+      {
+        name: 'userKey',
+        key: 'userKey',
+        transform: 'basic',
+        placement: 'header',
+        at: 'headers.authorization',
+      },
+      { name: 'apiKey', key: 'apiKey', placement: 'query', at: 'query.key' },
+      {
+        name: 'body',
+        key: 'apiKey',
+        placement: 'body',
+        at: 'json.auth.token',
+      },
+    ]);
+    assert.strictEqual(
+      result.operations.fetch.callApi?.headers?.authorization,
+      'Basic {{userKey|basic}}',
+      'the slot stays where it was written, for the sender to fill',
+    );
+  });
+
+  test('a slot placed twice is refused', async function (assert) {
+    let result = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: { authorization: 'Bearer {{apiKey}}' },
+      query: { key: '{{apiKey|basic}}' },
+    });
+    assert.deepEqual(codes(result), ['slot-placed-twice']);
+    assert.true(result.operations.fetch.invalid, 'stored invalid');
+    assert.strictEqual(result.operations.fetch.callApi, undefined);
+  });
+
+  test('a slot name reused for a different key is refused', async function (assert) {
+    let result = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: {
+        authorization: 'Bearer {{apiKey:token}}',
+        'x-user': '{{userKey:token}}',
+      },
+    });
+    assert.deepEqual(codes(result), ['slot-name-reused']);
+  });
+
+  test('a path parameter that is not filled through `path` is refused', async function (assert) {
+    let unfilled = await lowerRequest({
+      url: 'https://api.example.com/repos/{owner}',
+    });
+    assert.deepEqual(codes(unfilled), ['unencoded-path-parameter']);
+
+    let partial = await lowerRequest({
+      url: 'https://api.example.com/v{version}/items',
+      path: { version: '2' },
+    });
+    assert.deepEqual(
+      codes(partial),
+      ['unencoded-path-parameter', 'invalid-request'],
+      'part of a segment is not a segment the request fills, so `path` has nothing to fill',
+    );
+
+    let inHost = await lowerRequest({
+      url: 'https://{tenant}.example.com/items',
+      path: { tenant: 'acme' },
+    });
+    assert.deepEqual(
+      codes(inHost),
+      ['unencoded-path-parameter', 'invalid-request'],
+      'a parameter in the host is refused',
+    );
+
+    let spliced = await lowerRequest({
+      url: `https://api.example.com/repos/${String({})}`,
+    });
+    assert.deepEqual(
+      codes(spliced),
+      ['unencoded-path-parameter'],
+      'a reference spliced into the URL text is refused',
+    );
+
+    let splicedValue = await lowerRequest({
+      url: 'https://api.example.com/repos/{owner}',
+      path: { owner: `team-${String({})}` },
+    });
+    assert.deepEqual(codes(splicedValue), ['unencoded-path-parameter']);
+  });
+
+  for (let value of [
+    'org/name',
+    'org\\name',
+    '{{apiKey}}/v2',
+    '',
+    '.',
+    '..',
+    'a\ud800',
+  ]) {
+    test(`a path value written as ${JSON.stringify(value)}, which no request can send, is refused`, async function (assert) {
+      let result = await lowerRequest({
+        url: 'https://api.example.com/models/{model}',
+        path: { model: value },
+      });
+      assert.deepEqual(codes(result), ['invalid-request']);
+      assert.strictEqual(result.issues[0].path, 'path.model');
+      assert.true(
+        result.issues[0].message.includes('`url`'),
+        'the message points the author to the URL',
+      );
+      assert.true(result.operations.fetch.invalid, 'stored invalid');
+    });
+  }
+
+  test('a path value written as text that fills one segment lowers', async function (assert) {
+    let result = await lowerRequest({
+      url: 'https://api.example.com/models/{model}',
+      path: { model: 'gpt-4.1' },
+    });
+    assert.deepEqual(codes(result), []);
+    assert.deepEqual(result.operations.fetch.callApi?.path, {
+      model: 'gpt-4.1',
+    });
+
+    let paired = await lowerRequest({
+      url: 'https://api.example.com/tags/{tag}',
+      path: { tag: 'party-🎉' },
+    });
+    assert.deepEqual(codes(paired), [], 'a surrogate pair is valid Unicode');
+  });
+
+  test('a slot outside a header value, a query value, a path value and the body is refused', async function (assert) {
+    let inURL = await lowerRequest({
+      url: 'https://api.example.com/items?key={{apiKey}}',
+    });
+    assert.deepEqual(codes(inURL), ['slot-out-of-place']);
+
+    let inHeaderName = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: { '{{apiKey}}': 'x' },
+    });
+    assert.true(codes(inHeaderName).includes('slot-out-of-place'));
+
+    let inQueryName = await lowerRequest({
+      url: 'https://api.example.com/items',
+      query: { '{{apiKey}}': 'x' },
+    });
+    assert.deepEqual(codes(inQueryName), ['slot-out-of-place']);
+
+    let inBodyKey = await lowerRequest({
+      url: 'https://api.example.com/items',
+      json: { auth: { '{{apiKey}}': 'x' } },
+    });
+    assert.deepEqual(
+      codes(inBodyKey),
+      ['slot-out-of-place'],
+      "a member's name is sent as written",
+    );
+
+    let inVariableName = await lowerRequest({
+      url: 'https://api.example.com/graphql',
+      graphql: {
+        document: 'query { viewer { id } }',
+        variables: { '{{apiKey}}': 'x' },
+      },
+    });
+    assert.deepEqual(codes(inVariableName), ['slot-out-of-place']);
+
+    let inDocument = await lowerRequest({
+      url: 'https://api.example.com/graphql',
+      graphql: { document: 'query { viewer(token: "{{apiKey}}") { id } }' },
+    });
+    assert.deepEqual(codes(inDocument), ['slot-out-of-place']);
+  });
+
+  test('a GraphQL document built from values is refused', async function (assert) {
+    let computed = await lowerRequest(
+      {
+        url: 'https://api.example.com/graphql',
+        graphql: { document: ownerParam },
+      },
+      { params: { owner: StringField } },
+    );
+    assert.deepEqual(codes(computed), ['string-built-graphql']);
+
+    let spliced = await lowerRequest({
+      url: 'https://api.example.com/graphql',
+      graphql: { document: `query { repo(owner: "${String({})}") { id } }` },
+    });
+    assert.deepEqual(codes(spliced), ['string-built-graphql']);
+  });
+
+  test('a malformed slot is refused rather than sent as text', async function (assert) {
+    let result = await lowerRequest({
+      url: 'https://api.example.com/items',
+      headers: { authorization: 'Bearer {{apiKey|rot13}}' },
+    });
+    assert.deepEqual(codes(result), ['invalid-slot']);
+
+    let foreign = await lowerRequest({
+      url: 'https://api.example.com/items',
+      json: { template: 'Hello {{name}}' },
+    });
+    assert.deepEqual(
+      codes(foreign),
+      [],
+      "a vendor's own template text is not a slot",
+    );
+  });
+
+  test('a callApi runs no program', async function (assert) {
+    let result = await lowerRequest(
+      { url: 'https://api.example.com/items' },
+      { transformations: { $bxl: '.x=1;' } },
+    );
+    assert.deepEqual(codes(result), ['unrunnable-program']);
+  });
+
+  test('a callApi is built on a card, not on a file', async function (assert) {
+    let { FileDef } = api;
+    class Notes extends FileDef {
+      static displayName = 'Notes';
+    }
+    shim({ Notes });
+    let result = await lowerOperationDeclarations(
+      {
+        fetch: { base: 'callApi', url: 'https://api.example.com/items' },
+      } as unknown as Record<string, OperationsModule.OperationDeclaration>,
+      {
+        definition: buildDefinition(Notes),
+        lookupDefinition,
+        identifyCard: (target) => identifyCard(target),
+      },
+    );
+    assert.deepEqual(codes(result), ['base-not-carried']);
   });
 });

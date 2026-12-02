@@ -1,5 +1,8 @@
 import { modifier } from 'ember-modifier';
-import { hasNothingToShow } from '@cardstack/runtime-common';
+import {
+  hasNothingToShow,
+  decodedLastSegmentOfIdentifier,
+} from '@cardstack/runtime-common';
 import {
   CardDef,
   Component,
@@ -70,16 +73,35 @@ export class SaveCardInput extends CardDef {
   });
 }
 
+// The copy is created like any new card, so the realm picks its path: a
+// directory named after the card's type, beneath `localDir`, holding a file
+// with a generated name. The descriptions below spell that out because models
+// otherwise pass the path they want the new file to have as `localDir`.
 export class CopyCardToRealmInput extends CardDef {
-  @field sourceCard = linksTo(CardDef);
-  @field targetRealm = contains(StringField);
-  @field localDir = contains(StringField);
+  @field sourceCard = linksTo(CardDef, {
+    description:
+      'The card to copy, as relationships.sourceCard.links.self: its id as a full URL or a realm identifier such as @cardstack/catalog/…; either works.',
+  });
+  @field targetRealm = contains(StringField, {
+    description:
+      'URL of the realm to copy the card into, ending in a slash, e.g. "https://example.com/my-realm/". The copy is written to <targetRealm><localDir>/<CardTypeName>/<generated-id>.json — see localDir.',
+  });
+  @field localDir = contains(StringField, {
+    description:
+      'Optional folder inside targetRealm to put the copy under, relative to the realm root; it must stay inside the realm, so .. segments are refused. It is not the path of the new file: the realm always adds a folder named after the card\'s type (the name its class is exported under, e.g. Incident for export class Incident; for a default export, the module file name in PascalCase, e.g. IncidentRecord for export default from incident-record.gts) and generates the file name, and neither can be chosen. Copying an Incident card with localDir "projects/acme" writes projects/acme/Incident/<generated-id>.json; leaving localDir unset writes Incident/<generated-id>.json; localDir "Incident" writes Incident/Incident/<generated-id>.json. The result\'s newCardId is the URL of the copy.',
+  });
 }
 
 export class CopyCardToStackInput extends CardDef {
-  @field sourceCard = linksTo(CardDef);
+  @field sourceCard = linksTo(CardDef, {
+    description:
+      'The card to copy, as relationships.sourceCard.links.self: its id as a full URL or a realm identifier such as @cardstack/catalog/…; either works.',
+  });
   @field targetStackIndex = contains(NumberField);
-  @field localDir = contains(StringField);
+  @field localDir = contains(StringField, {
+    description:
+      'Optional folder to put the copy under, in the realm of the card on top of the target stack, relative to the realm root; it must stay inside the realm, so .. segments are refused. It is not the path of the new file: the realm always adds a folder named after the card\'s type (the name its class is exported under, e.g. Incident for export class Incident; for a default export, the module file name in PascalCase, e.g. IncidentRecord for export default from incident-record.gts) and generates the file name, and neither can be chosen. Copying an Incident card with localDir "projects/acme" writes projects/acme/Incident/<generated-id>.json; leaving localDir unset writes Incident/<generated-id>.json. The result\'s newCardId is the URL of the copy.',
+  });
 }
 
 export class CopyCardResult extends CardDef {
@@ -114,6 +136,18 @@ export class CardIdCard extends CardDef {
   @field cardId = contains(StringField);
 }
 
+// The cards are `cardId`, then `cardIds`, all in one workspace, pinned in
+// that order or unpinned in one save.
+export class SetWorkspacePinInput extends CardIdCard {
+  @field cardIds = containsMany(StringField);
+  @field pinned = contains(BooleanField);
+}
+
+// The cards a pin call left out while it pinned the others, and why.
+export class SetWorkspacePinResult extends CardDef {
+  @field leftOut = contains(StringField);
+}
+
 export class CardTypeSchemaInput extends CardDef {
   @field codeRef = contains(CodeRefField);
 }
@@ -126,6 +160,11 @@ export class GetUserSystemCardResult extends CardDef {
 export class ShowCardInput extends CardDef {
   @field cardId = contains(StringField);
   @field format = contains(StringField);
+  // When true, a card already on top of the target stack opens fresh as
+  // well, the way a card buried in the stack does, so the card renders anew.
+  // For callers inside the app that rely on the card mounting again; the
+  // ShowCard tool keeps it out of the schema the model sees.
+  @field reopen = contains(BooleanField);
 }
 
 export class PatchThemeInput extends CardDef {
@@ -174,8 +213,200 @@ export class PersistModuleInspectorViewInput extends CardDef {
   @field moduleInspectorView = contains(StringField); // 'schema' | 'spec' | 'preview'
 }
 
+// One choice the assistant offers with `ask-user`: a card, a color, or a
+// plain option. `value` is what comes back as the answer.
+export class AskUserOption extends FieldDef {
+  @field label = contains(StringField);
+  @field value = contains(StringField);
+  @field detail = contains(StringField);
+  // a card to show as the option, fitted
+  @field cardId = contains(StringField);
+  // a color to show as a swatch, as a CSS color
+  @field color = contains(StringField);
+  // for kind `recommend`: how sure the assistant is ('high', 'medium', 'low')
+  @field confidence = contains(StringField);
+}
+
+// The assistant asks the user to pick. `kind` chooses the picker: `cards`
+// (each option a card), `swatches` (each a color), `options` (pills) or
+// `recommend` (the assistant's pick first, with its reason and confidence,
+// and the others as alternatives).
+// `answer` is filled by the host from the user's pick, never by the model.
+export class AskUserInput extends CardDef {
+  @field question = contains(StringField);
+  @field kind = contains(StringField);
+  @field options = containsMany(AskUserOption);
+  @field allowOther = contains(BooleanField);
+  @field answer = contains(StringField);
+}
+
+export class AskUserResult extends CardDef {
+  @field question = contains(StringField);
+  @field answer = contains(StringField);
+  @field label = contains(StringField);
+
+  // The row says what was picked; there is nothing else to show.
+  get [hasNothingToShow](): boolean {
+    return true;
+  }
+}
+
 export class SwitchSubmodeResult extends CardDef {
   @field codePath = contains(StringField);
+}
+
+// What the secure window is opened for. Every field names something; none
+// carries a value. `mode` is `enter-key`, `replace-key`, `share-key`,
+// `swap-key`, `share-limits`, `connect`, `approve`, `review-changes` or
+// `connected-apps`. A key is entered, the
+// key an operation sends is replaced, an account connected, or a card's
+// requests approved or their changes reviewed, for an operation on a card
+// instance (`cardId`) or on a card type (`module`, `name` and `realm`);
+// `replace-key`, `approve` and `review-changes` always name the operation, and
+// the last two name only the one a card is blocked on: the window gathers the
+// card's others. A key is shared with `realm`; one of the user's
+// keys is swapped into the share `share` of `realm`, suspended or holding a
+// key the service refused; the limits of
+// the share `share` of `realm` are changed by the owner of its key; and an
+// account may also be connected for `realm` alone. `connected-apps` lists the
+// apps connected to the user's Boxel account and takes nothing else.
+// `reason` is one line the window shows as written by whoever opened it.
+export class OpenSecureWindowInput extends CardDef {
+  @field mode = contains(StringField);
+  @field cardId = contains(StringField);
+  @field module = contains(StringField);
+  @field name = contains(StringField);
+  @field realm = contains(StringField);
+  @field share = contains(StringField);
+  @field operation = contains(StringField);
+  // The `approve` mode's automation card: the window approves every key
+  // approval the switched-on automation is missing that the user can give.
+  @field automation = contains(StringField);
+  // The `connect` mode's connection to sign in again: the key id of one of
+  // the user's connections that its service no longer accepts.
+  @field reconnect = contains(StringField);
+  @field reason = contains(StringField);
+}
+
+// Whether the window opened (`opened`), or the browser blocked it and the app
+// shows a button that opens it instead (`blocked`). Never what the user did in
+// the window.
+export class OpenSecureWindowResult extends CardDef {
+  @field status = contains(StringField);
+}
+
+export class RealmKeySharesInput extends CardDef {
+  @field realm = contains(StringField);
+}
+
+// An operation one of a realm's shares is approved for there: one binding,
+// naming the operation by the type it is invoked through (`module`, in RRI
+// form, and `name`), the card it was approved for when it is approved per
+// instance (`instance`, in RRI form), the credential slot the share fills, and
+// the binding's `state`: `active`, `needs-reapproval` or `suspended`.
+export class RealmKeyShareOperationField extends FieldDef {
+  @field bindingId = contains(StringField);
+  @field module = contains(StringField);
+  @field name = contains(StringField);
+  @field operation = contains(StringField);
+  @field instance = contains(StringField);
+  @field slot = contains(StringField);
+  @field state = contains(StringField);
+}
+
+// One of a realm's shares, as the realm's direct writers see it: no key and no
+// value, only what the share is called, whose key it holds, whether it is in
+// use and the operations it is approved for (`operations`). `state` is `active` or `suspended`; a suspended share carries its
+// `suspensionReason` (`owner-lost-write`, `suspended-by-writer` or
+// `key-deleted`), and `suspendedBy` names the writer who suspended it.
+// `keyRefused` says the service refused the key an active share holds, so
+// calls through it to where the service refused it are refused until the
+// key is replaced or the service accepts it again. `own`
+// says the share holds the signed-in user's key, so they may unshare it, and
+// `suspendedByYou` that the signed-in user is the writer who suspended it.
+export class RealmKeyShareField extends FieldDef {
+  @field shareId = contains(StringField);
+  @field label = contains(StringField);
+  @field owner = contains(StringField);
+  @field own = contains(BooleanField);
+  @field state = contains(StringField);
+  @field suspensionReason = contains(StringField);
+  @field suspendedBy = contains(StringField);
+  @field suspendedByYou = contains(BooleanField);
+  @field suspendedAt = contains(StringField);
+  @field keyRefused = contains(BooleanField);
+  @field operations = containsMany(RealmKeyShareOperationField);
+}
+
+// A realm's shares, by label. `visible` is false when the signed-in user is not
+// one of the realm's direct writers, who alone see its shares.
+export class RealmKeySharesResult extends CardDef {
+  @field visible = contains(BooleanField);
+  @field shares = containsMany(RealmKeyShareField);
+}
+
+export class KeyShareInput extends CardDef {
+  @field shareId = contains(StringField);
+}
+
+// What a share spent against one of its budgets in the current UTC day or
+// month, the budget in force, and when the period starts over.
+export class KeyUsageBudgetField extends FieldDef {
+  @field used = contains(NumberField);
+  @field budget = contains(NumberField);
+  @field resetsAt = contains(StringField);
+}
+
+// One row of a share's usage counted by `name`: a caller's Matrix id (empty
+// for someone not signed in, and for every caller the user isn't shown, who
+// are counted together with `withheld` set), a refusal's code, or the
+// service's HTTP status. `outcome` is `vendor-forbidden` on a status the
+// service refused with 403.
+export class KeyUsageCountField extends FieldDef {
+  @field name = contains(StringField);
+  @field count = contains(NumberField);
+  @field outcome = contains(StringField);
+  @field withheld = contains(BooleanField);
+}
+
+// Where a share's key is sent by the realm's operations: the `destination`
+// (one per grant, so a host can appear under several paths), and whether the
+// service there rejected the key (`state` is `rejected`, since `rejectedAt`)
+// or last refused a request (`lastForbiddenAt`).
+export class KeyUsageGrantField extends FieldDef {
+  @field destination = contains(StringField);
+  @field state = contains(StringField);
+  @field rejectedAt = contains(StringField);
+  @field lastForbiddenAt = contains(StringField);
+}
+
+// A share's usage, as the realm's direct writers see it: what it spent today
+// and this month against its budgets, and since the start of the month
+// (`since`) every call (`calls`), the last one and by whom, the callers who
+// used it most, the calls refused by code and the service's answers by status;
+// its grants; and its limits. `canEditLimits` says the signed-in user owns the
+// key it holds, so they may change its limits in the secure window. `visible`
+// is false when the user can't see the share: a reader, or a former writer.
+export class KeyShareUsageResult extends CardDef {
+  @field visible = contains(BooleanField);
+  @field day = contains(KeyUsageBudgetField);
+  @field month = contains(KeyUsageBudgetField);
+  @field since = contains(StringField);
+  @field calls = contains(NumberField);
+  @field lastUseAt = contains(StringField);
+  @field lastUseCaller = contains(StringField);
+  @field lastUseCallerWithheld = contains(BooleanField);
+  @field lastUseOperation = contains(StringField);
+  @field lastUseOutcome = contains(StringField);
+  @field topCallers = containsMany(KeyUsageCountField);
+  @field refusals = containsMany(KeyUsageCountField);
+  @field vendorOutcomes = containsMany(KeyUsageCountField);
+  @field grants = containsMany(KeyUsageGrantField);
+  @field canEditLimits = contains(BooleanField);
+  @field rateBurst = contains(NumberField);
+  @field rateRefillPerMinute = contains(NumberField);
+  @field dailyBudget = contains(NumberField);
+  @field monthlyBudget = contains(NumberField);
 }
 
 export class WriteTextFileInput extends CardDef {
@@ -414,10 +645,28 @@ export class LintAndFixResult extends CardDef {
   @field lintWarnings = containsMany(StringField); // severity 1 only
 }
 
+// A URL as the reader thinks of it: the path inside the run's realm
+// (`collab/Article/a.json`), else the path on its server. Anything that is
+// not a URL is left alone.
+function shortPath(url: string | undefined, realm: string | undefined): string {
+  if (!url) {
+    return '';
+  }
+  if (realm && url.startsWith(realm) && url !== realm) {
+    return url.slice(realm.length);
+  }
+  try {
+    return new URL(url).pathname.split('/').filter(Boolean).join('/');
+  } catch {
+    return url;
+  }
+}
+
 // Shows an image a tool uploaded to the room. Room media loads only through
 // the host's `loadRoomMedia`, which answers with an object URL this releases
 // once the image is gone; without it (outside the assistant's chat) the URL
 // is used as it is.
+
 const roomMediaSrc = modifier(
   (
     img: HTMLImageElement,
@@ -462,12 +711,7 @@ function lastPathSegment(url: string | undefined): string | undefined {
   if (!url) {
     return undefined;
   }
-  try {
-    let segments = new URL(url).pathname.split('/').filter(Boolean);
-    return decodeURIComponent(segments.pop() ?? url);
-  } catch {
-    return url;
-  }
+  return decodedLastSegmentOfIdentifier(url) || url;
 }
 
 export class RunRealmCodeInput extends CardDef {
@@ -480,6 +724,11 @@ export class RealmCodeFileResult extends FieldDef {
   @field fileUrl = contains(StringField);
   @field status = contains(StringField);
   @field detail = contains(StringField);
+  // What the run changed in a text file, one line per diff line signed ' ',
+  // '-' or '+', with `…N` for N unchanged lines left out and a closing
+  // `…truncated` past the size the result carries. The transcript shows it
+  // as the file's inline diff, and Undo after a reload reverses it.
+  @field diff = contains(StringField);
 }
 
 // A capture the assistant looked at, already uploaded to the room's media.
@@ -496,11 +745,23 @@ export class AttachedImageField extends FieldDef {
   @field height = contains(NumberField);
 }
 
+// A `realm.ui` action the script asked for. The host does it after the
+// script finishes; `status` is 'done' or 'failed'.
+export class RealmCodeUiActionResult extends FieldDef {
+  @field action = contains(StringField);
+  @field target = contains(StringField);
+  @field status = contains(StringField);
+  @field detail = contains(StringField);
+}
+
 export class RunRealmCodeResult extends CardDef {
   static displayName = 'Realm Code Result';
 
+  // The realm the run worked in, ending in a slash.
+  @field realm = contains(StringField);
   @field files = containsMany(RealmCodeFileResult);
   @field scriptResult = contains(StringField);
+  @field uiActions = containsMany(RealmCodeUiActionResult);
   // What the script looked at with `realm.capture`: each capture rides the tool
   // result as an attached image, so the model sees it.
   @field captures = containsMany(AttachedImageField);
@@ -508,32 +769,143 @@ export class RunRealmCodeResult extends CardDef {
   @field createdWorkspaces = containsMany(StringField);
   // URLs of the workspaces the script deleted with `realm.workspaces.delete`.
   @field deletedWorkspaces = containsMany(StringField);
+  // What the script's `realm.automations` calls started or switched on, in
+  // order, one line each, such as `Started a Preview of <card>, run <id>`
+  // or `Switched on <card> (active)`. Each spends, and stays done when the
+  // run fails later.
+  @field automationActions = containsMany(StringField);
+  // The `realm.index` calls the script made, in order, such as `reindex` or
+  // `invalidate <paths>`. The realm server does the indexing after each call.
+  @field indexActions = containsMany(StringField);
+  // What the run did beyond files, one line each, in order: the steps the
+  // script reported with `realm.activity` (`Step 2 of 4 · Gather sources`),
+  // what its `realm.web.*` and `realm.resolve` calls did or why they failed,
+  // and an auto-fix of the script itself.
+  @field activity = containsMany(StringField);
+  // Each fix the runner made to the script before it ran: the error, what
+  // was changed and the diff, so the assistant sees what it got wrong.
+  @field scriptFixes = containsMany(StringField);
+  // What the run changed in the room with `room.*`, one line per change, made
+  // after the script finished.
+  @field roomChanges = containsMany(StringField);
+  // The card the script asked to show with `return { show: path }`, once it
+  // is open, or why it could not be shown.
+  @field shownCard = contains(StringField);
+  @field showError = contains(StringField);
 
-  // A run that saved no files and took no captures, such as one that only
-  // read, has nothing for the chat to show. Its script result goes to the
-  // model only.
+  // The UI actions that failed. A UI action that was done is already visible
+  // in the app, so the chat lists only these.
+  get failedUiActions(): RealmCodeUiActionResult[] {
+    return (this.uiActions ?? []).filter(
+      (uiAction) => uiAction?.status === 'failed',
+    );
+  }
+
+  // The chat shows the card only for what the run wrote or what failed: saved
+  // or deleted files, room changes, created or deleted workspaces, a failed UI
+  // action, or a card it could not show. A run that only read, looked, or
+  // opened something has nothing for the chat to show. Its script result and
+  // captures go to the model only.
   get [hasNothingToShow](): boolean {
-    return !this.files?.length && !this.captures?.length;
+    return (
+      !this.files?.length &&
+      !this.roomChanges?.length &&
+      !this.activity?.length &&
+      !this.scriptFixes?.length &&
+      !this.createdWorkspaces?.length &&
+      !this.deletedWorkspaces?.length &&
+      !this.automationActions?.length &&
+      !this.failedUiActions.length &&
+      !this.showError
+    );
   }
 
   // What the run changed and what it looked at. The script's own result is
   // for the model and stays out of the chat.
+  // What the run changed and what it looked at, as plain lines on the
+  // assistant's ToolRow grid (a 16px glyph column, an 8px gap, the text):
+  // no box of its own, so it reads as part of the call that made it. The
+  // script's own result is for the model and stays out of the chat.
   static embedded = class Embedded extends Component<
     typeof RunRealmCodeResult
   > {
     <template>
       <div class='realm-code-result'>
-        {{#if @model.files.length}}
-          <ul class='files'>
-            {{#each @model.files as |file|}}
-              <li class='file' data-test-realm-code-file={{file.fileUrl}}>
-                <span class='status'>{{file.status}}</span>
-                <a href={{file.fileUrl}}>{{file.fileUrl}}</a>
-              </li>
-            {{/each}}
-          </ul>
-        {{else}}
-          <p class='no-files'>No files were changed.</p>
+        {{#each @model.files as |file|}}
+          <div class='line' data-test-realm-code-file={{file.fileUrl}}>
+            <span class='glyph done' aria-hidden='true'>✓</span>
+            <span class='text'>
+              <a class='path' href={{file.fileUrl}}>{{shortPath
+                  file.fileUrl
+                  @model.realm
+                }}</a>
+              <span class='status'>{{file.status}}</span>
+            </span>
+          </div>
+        {{/each}}
+        {{#each @model.createdWorkspaces as |url|}}
+          <div class='line' data-test-realm-code-created-workspace>
+            <span class='glyph done' aria-hidden='true'>✓</span>
+            <span class='text'>Created workspace
+              <a class='path' href={{url}}>{{url}}</a></span>
+          </div>
+        {{/each}}
+        {{#each @model.deletedWorkspaces as |url|}}
+          <div class='line' data-test-realm-code-deleted-workspace>
+            <span class='glyph' aria-hidden='true'>−</span>
+            <span class='text'>Deleted workspace
+              <span class='path'>{{url}}</span></span>
+          </div>
+        {{/each}}
+        {{#each @model.automationActions as |line|}}
+          <div class='line' data-test-realm-code-automation-action>
+            <span class='glyph done' aria-hidden='true'>✓</span>
+            <span class='text'>{{line}}</span>
+          </div>
+        {{/each}}
+        {{#each @model.failedUiActions as |uiAction|}}
+          <div class='line' data-test-realm-code-ui-action={{uiAction.action}}>
+            <span class='glyph' aria-hidden='true'>→</span>
+            <span class='text'>
+              {{uiAction.action}}
+              <span class='path'>{{shortPath
+                  uiAction.target
+                  @model.realm
+                }}</span>
+              <span class='status'>{{uiAction.status}}</span>
+              {{#if uiAction.detail}}
+                <span class='status'>{{uiAction.detail}}</span>
+              {{/if}}
+            </span>
+          </div>
+        {{/each}}
+        {{#each @model.roomChanges as |change|}}
+          <div class='line' data-test-realm-code-room-change>
+            <span class='glyph' aria-hidden='true'>·</span>
+            <span class='text muted'>{{change}}</span>
+          </div>
+        {{/each}}
+        {{#each @model.activity as |activity|}}
+          <div class='line' data-test-realm-code-activity>
+            <span class='glyph' aria-hidden='true'>·</span>
+            <span class='text muted'>{{activity}}</span>
+          </div>
+        {{/each}}
+        {{#if @model.shownCard}}
+          <div class='line' data-test-realm-code-shown-card>
+            <span class='glyph' aria-hidden='true'>↗</span>
+            <span class='text'>Opened
+              <a class='path' href={{@model.shownCard}}>{{shortPath
+                  @model.shownCard
+                  @model.realm
+                }}</a></span>
+          </div>
+        {{/if}}
+        {{#if @model.showError}}
+          <div class='line failed' data-test-realm-code-show-error>
+            <span class='glyph' aria-hidden='true'>✕</span>
+            <span class='text'>{{@model.showError}}</span>
+          </div>
         {{/if}}
         {{#if @model.captures.length}}
           <div class='captures'>
@@ -553,43 +925,64 @@ export class RunRealmCodeResult extends CardDef {
         .realm-code-result {
           display: flex;
           flex-direction: column;
-          gap: var(--boxel-sp-xs);
-          padding: var(--boxel-sp-sm);
-          font: var(--boxel-font-sm);
+          gap: 3px;
+          font-size: var(--boxel-font-size-sm, 13px);
+          line-height: 1.45;
+          color: inherit;
         }
-        .files {
-          margin: 0;
-          padding: 0;
-          list-style: none;
-          display: flex;
-          flex-direction: column;
-          gap: var(--boxel-sp-xxxs);
+        .line {
+          display: grid;
+          grid-template-columns: 16px minmax(0, 1fr);
+          column-gap: 8px;
+          align-items: baseline;
         }
-        .file {
-          display: flex;
-          gap: var(--boxel-sp-xs);
-          word-break: break-all;
+        .glyph {
+          text-align: center;
+          font-family: var(--boxel-monospace-font-family, monospace);
+          font-size: 11.5px;
+          color: var(--muted-foreground, var(--boxel-450));
+        }
+        .glyph.done {
+          color: var(--success, var(--boxel-highlight));
+        }
+        .text {
+          min-width: 0;
+          overflow-wrap: anywhere;
+        }
+        .path {
+          font-family: var(--boxel-monospace-font-family, monospace);
+          font-size: 12px;
+          color: inherit;
+          text-decoration: none;
+        }
+        a.path:hover {
+          text-decoration: underline;
+        }
+        .status,
+        .muted {
+          color: var(--muted-foreground, var(--boxel-450));
         }
         .status {
-          flex-shrink: 0;
-          color: var(--boxel-450);
-          text-transform: capitalize;
+          margin-inline-start: 6px;
+          font-size: 11.5px;
+          text-transform: lowercase;
         }
-        .no-files {
-          margin: 0;
-          color: var(--boxel-450);
+        .failed .glyph,
+        .failed .text {
+          color: var(--destructive, var(--boxel-error-200));
         }
         .captures {
           display: flex;
           flex-wrap: wrap;
-          gap: var(--boxel-sp-xs);
+          gap: 6px;
+          padding-inline-start: 24px;
         }
         .capture {
           max-width: 8rem;
           max-height: 8rem;
           object-fit: contain;
-          border: 1px solid var(--boxel-200);
-          border-radius: var(--boxel-border-radius);
+          border-radius: 6px;
+          box-shadow: 0 0 0 1px var(--border, var(--boxel-200));
         }
       </style>
     </template>
@@ -599,11 +992,26 @@ export class RunRealmCodeResult extends CardDef {
 export class ViewVisuallyInput extends CardDef {
   // A card instance or a file in a workspace, by URL.
   @field url = contains(StringField);
-  @field format = contains(StringField); // 'isolated' | 'embedded'
+  @field format = contains(StringField, {
+    description: '"isolated" (the default) or "embedded".',
+  });
   // Flat JSON-primitive geometry, for the reason `CaptureInput` gives.
-  @field viewportWidth = contains(NumberField);
-  @field viewportHeight = contains(NumberField);
-  @field fullPage = contains(BooleanField);
+  @field viewportWidth = contains(NumberField, {
+    description:
+      'Width of the browser window the capture renders in, in CSS px; set together with viewportHeight. The default is 1280×800, a laptop screen. Capture at the width the work is about: a phone is about 390×844, a tablet about 820×1180.',
+  });
+  @field viewportHeight = contains(NumberField, {
+    description:
+      'Height of the browser window the capture renders in, in CSS px; set together with viewportWidth.',
+  });
+  @field fullPage = contains(BooleanField, {
+    description:
+      'Set true to capture the whole page, not just the top viewportHeight of it. Not with target.',
+  });
+  @field target = contains(StringField, {
+    description:
+      'A CSS selector for one part of a card, such as ".pricing" or "footer", read from the card\'s template: the capture is of the first element it matches, scrolled into view and cropped to it. Use it to see a part of the card below the top of the page, or one section up close. Cards only (a file renders in its own frame), and not with fullPage.',
+  });
 }
 
 export class ViewVisuallyResult extends CardDef {
@@ -612,8 +1020,13 @@ export class ViewVisuallyResult extends CardDef {
   @field sourceUrl = contains(StringField);
   @field kind = contains(StringField); // 'card' | 'file'
   @field format = contains(StringField);
-  // Set when the attached image shows less than the capture (a full-page
-  // capture cut to its top).
+  // The window the capture rendered in, and the selector it was cropped to
+  // (unset for a capture of the page).
+  @field viewportWidth = contains(NumberField);
+  @field viewportHeight = contains(NumberField);
+  @field target = contains(StringField);
+  // Set when the attached image shows less than the capture (a tall capture
+  // cut to its top).
   @field note = contains(StringField);
   @field attachedImages = containsMany(AttachedImageField);
 
@@ -680,17 +1093,42 @@ export class ViewVisuallyResult extends CardDef {
 // and realm content references these types by name.
 export { CaptureInput as CaptureCardInput, CaptureOutput as CaptureCardOutput };
 
+// One file or card instance a correctness check covers. `attempt` is set only
+// past a target's first automated round.
+export class CorrectnessTargetField extends FieldDef {
+  @field type = contains(StringField);
+  @field ref = contains(StringField);
+  @field lintIssues = containsMany(StringField);
+  @field attempt = contains(NumberField);
+}
+
+// A check names either one target (`targetType` + `targetRef`, the shape
+// older rooms carry) or several (`targets`).
 export class CheckCorrectnessInput extends CardDef {
   @field targetType = contains(StringField);
   @field targetRef = contains(StringField);
   @field roomId = contains(StringField);
   @field lintIssues = containsMany(StringField);
+  @field targets = containsMany(CorrectnessTargetField);
 }
 
+export class CorrectnessTargetResultField extends FieldDef {
+  @field targetType = contains(StringField);
+  @field targetRef = contains(StringField);
+  @field errors = containsMany(StringField);
+  @field warnings = containsMany(StringField);
+}
+
+// `errors` and `warnings` hold every target's lines. A check of several
+// targets also fills `targetResults`, one entry per target that failed or
+// warned (a target without one passed clean), and the counts.
 export class CorrectnessResultCard extends CardDef {
   @field correct = contains(BooleanField);
   @field errors = containsMany(StringField);
   @field warnings = containsMany(StringField);
+  @field targetResults = containsMany(CorrectnessTargetResultField);
+  @field checkedCount = contains(NumberField);
+  @field passedCount = contains(NumberField);
 }
 
 export class CreateAIAssistantRoomInput extends CardDef {
@@ -765,7 +1203,6 @@ export class UseAiAssistantInput extends CardDef {
   @field prompt = contains(StringField);
   @field clientGeneratedId = contains(StringField);
   @field openCardIds = containsMany(StringField);
-  @field requireCommandCall = contains(BooleanField); // optional: require AI to execute commands
 }
 
 export class SendAiAssistantMessageInput extends CardDef {
@@ -776,7 +1213,6 @@ export class SendAiAssistantMessageInput extends CardDef {
   @field attachedFileIdentifiers = containsMany(StringField);
   @field realmIdentifier = contains(StringField);
   @field openCardIds = containsMany(StringField);
-  @field requireCommandCall = contains(BooleanField);
 }
 
 export class SendAiAssistantMessageResult extends CardDef {
@@ -1007,17 +1443,32 @@ export class ExecuteAtomicOperationsResult extends CardDef {
 // One invocation of one operation a card's type declares. 'payload' carries
 // the operation's params, keyed exactly as its 'params' schema names them.
 //
-// 'realm' and 'relationships' describe a card the plain 'create' mints, and
-// are read for nothing else: where it lands, and the links it is created
-// holding, as JSON:API relationship objects. An operation that runs against
-// the card at 'cardId' runs in that card's own realm, and a declared
+// The operation is reached through exactly one of 'cardId' and 'type'. A card
+// id names a card to act on, and through that card's class its type. 'type'
+// names the type itself, by module and export, for an operation that acts on
+// a type - such as a create - where no card of it is at hand.
+//
+// 'realm' is where a type's operation runs, so a call naming 'type' needs it.
+// With 'cardId' it is read only for the plain 'create', as where the minted
+// card lands; an operation that runs against the card at 'cardId' runs in that
+// card's own realm. 'relationships' is the links a card the plain 'create'
+// mints is created holding, as JSON:API relationship objects; a declared
 // operation takes the cards it links among its params.
 export class InvokeCardOperationInput extends CardDef {
   @field cardId = contains(StringField);
+  @field type = contains(CodeRefField);
   @field operation = contains(StringField);
   @field payload = contains(JsonField);
   @field realm = contains(StringField);
   @field relationships = contains(JsonField);
+  // The same opt-out `SaveCardInput.skipIndexWait` is, for a write made
+  // through an operation: the realm answers once the write is durable rather
+  // than once it is indexed. Opt-in for the same reason, so an unset field
+  // keeps the waiting behavior.
+  @field skipIndexWait = contains(BooleanField, {
+    description:
+      'Leave unset normally. Set true only to make a write return without waiting for the realm to index it — the written card may briefly not appear in searches. Do not set this when a search for the written card follows.',
+  });
 }
 
 // What an operation answers, in the two shapes an answer takes. A write
@@ -1033,6 +1484,9 @@ export class InvokeCardOperationResult extends CardDef {
   @field cardId = contains(StringField);
   @field version = contains(StringField);
   @field generation = contains(NumberField);
+  // True when the realm answered the write before indexing it, which is why
+  // `generation` is empty: a search may not show the write until it lands.
+  @field indexPending = contains(BooleanField);
   @field lastModified = contains(NumberField);
   @field document = contains(JsonField);
 }
@@ -1057,9 +1511,9 @@ export class PublishRealmInput extends CardDef {
   @field force = contains(BooleanField);
 }
 
-// Per-target outcome. The command resolves once the publish request is
-// accepted (the realm-server reindex then runs in the background), so 'status'
-// is 'published' (request accepted) or 'error'.
+// Per-target outcome. 'status' is 'published' (the site is live),
+// 'published-pending' (accepted, and its HTML is still rendering after the
+// readiness wait ran out; it goes live without another publish) or 'error'.
 export class PublishTargetResult extends FieldDef {
   @field publishedRealmURL = contains(StringField);
   @field status = contains(StringField);
@@ -1082,6 +1536,48 @@ export class UnpublishRealmResult extends CardDef {
   @field publishedRealmURL = contains(StringField);
   @field status = contains(StringField);
   @field error = contains(StringField);
+}
+
+// A host URL is an address that serves a realm besides the realm's own URL.
+// The mount-host-url tool builds the address from 'kind' and 'name'.
+export class MountHostURLInput extends CardDef {
+  @field realmURL = contains(StringField, {
+    description:
+      'URL of the realm to mount, e.g. "https://example.com/user/my-realm/".',
+  });
+  @field kind = contains(StringField, {
+    description:
+      'The kind of address: "boxel-space" (the address in the Boxel Space of the realm owner), "site-name" (a subdomain of the Boxel site domain) or "custom-domain" (a domain the deployment routes to the realm).',
+  });
+  @field name = contains(StringField, {
+    description:
+      'For "site-name", the subdomain, e.g. "my-site". The tool claims the site name for the realm when the caller has no claim on it. For "custom-domain", the hostname, e.g. "www.example.com". Not used for "boxel-space".',
+  });
+}
+
+// 'hostURLId' rather than 'id' because CardDef already has 'id' as the
+// identifier of the instance.
+export class MountHostURLResult extends CardDef {
+  @field hostURLId = contains(StringField);
+  @field url = contains(StringField);
+  @field kind = contains(StringField);
+  @field isCanonical = contains(BooleanField);
+}
+
+export class UnmountHostURLInput extends CardDef {
+  @field realmURL = contains(StringField, {
+    description: 'URL of the realm that is mounted at the host URL.',
+  });
+  @field url = contains(StringField, {
+    description:
+      'The host URL to unmount, e.g. "https://my-site.example.com/". The scheme is optional.',
+  });
+}
+
+// 'status' is 'unmounted'. A refusal throws an error and gives no result.
+export class UnmountHostURLResult extends CardDef {
+  @field url = contains(StringField);
+  @field status = contains(StringField);
 }
 
 export class GetPublishedRealmsInput extends CardDef {
@@ -1144,6 +1640,43 @@ export class AuthedFetchResult extends CardDef {
   @field ok = contains(BooleanField);
   @field status = contains(NumberField);
   @field body = contains(JsonField);
+}
+
+// A request to one of the realm server's automation routes, which a direct
+// writer of the realm makes: `route` names the route (such as
+// `_automation-pause`), and the other fields are what that route takes. A
+// GET sends them as query parameters, and any other method as the route's
+// JSON:API body.
+export class AutomationRequestInput extends CardDef {
+  @field route = contains(StringField);
+  @field method = contains(StringField);
+  // The realm the automation is in, by the URL its permissions use.
+  @field realm = contains(StringField);
+  // The Automation card's URL.
+  @field automation = contains(StringField);
+  // A run's id, for the routes about one run.
+  @field run = contains(StringField);
+  // A realm-local path, for a Preview's staged file.
+  @field filePath = contains(StringField);
+  // The realm a Preview's staged file is in, when it is another realm the
+  // Preview wrote rather than the automation's own.
+  @field stagedRealm = contains(StringField);
+  // The monthly credit cap the caller agrees to, for switch-on and resume.
+  @field monthlyCredits = contains(NumberField);
+  // A fresh id per click, for Preview and Run now.
+  @field click = contains(StringField);
+}
+
+// What an automation route answered: its JSON document in `body`, or the
+// answer's bytes, base64-encoded, in `bytesBase64` when the answer isn't JSON
+// (a Preview's staged file), and the route's own messages in `errors` when it
+// refused.
+export class AutomationRequestResult extends CardDef {
+  @field ok = contains(BooleanField);
+  @field status = contains(NumberField);
+  @field body = contains(JsonField);
+  @field bytesBase64 = contains(StringField);
+  @field errors = containsMany(StringField);
 }
 
 export class GetDefaultWritableRealmResult extends CardDef {

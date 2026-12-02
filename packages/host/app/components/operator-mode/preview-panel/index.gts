@@ -48,6 +48,7 @@ import type OperatorModeStateService from '@cardstack/host/services/operator-mod
 
 import type RealmService from '@cardstack/host/services/realm';
 import type ToolService from '@cardstack/host/services/tool-service';
+import type WorkspacePinsService from '@cardstack/host/services/workspace-pins';
 
 import FormatChooser from '../code-submode/format-chooser';
 
@@ -79,6 +80,7 @@ export default class PreviewPanel extends Component<Signature> {
   @service declare private toolService: ToolService;
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
+  @service declare private workspacePins: WorkspacePinsService;
 
   private scrollPositions = new Map<string, number>();
   private cardTracker = new ElementTracker();
@@ -151,6 +153,10 @@ export default class PreviewPanel extends Component<Signature> {
     return this.realm.info(this.cardId);
   }
 
+  private get realmURLText() {
+    return this.cardId ? this.realm.realmURLTextOf(this.cardId) : undefined;
+  }
+
   private get contextMenuItems() {
     if (!this.args.card || !(getMenuItems in this.args.card)) {
       return [];
@@ -161,6 +167,9 @@ export default class PreviewPanel extends Component<Signature> {
         cardCrudFunctions: {},
         menuContext: 'code-mode-preview',
         toolContext: this.toolService.toolContext,
+        workspacePin: this.cardId
+          ? this.workspacePins.pinStateFor(rri(this.cardId))
+          : undefined,
       }),
     );
   }
@@ -300,6 +309,7 @@ export default class PreviewPanel extends Component<Signature> {
             @cardTypeIcon={{cardTypeIcon @card}}
             @cardTitle={{this.cardTitle}}
             @realmInfo={{this.realmInfo}}
+            @realmURLText={{this.realmURLText}}
             {{! Form is edit-with-base-template — visually the same as
                 edit for the header's green bar. Hide the pencil while
                 in either mode and let the X (finish editing) take you

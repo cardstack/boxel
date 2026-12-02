@@ -7,7 +7,7 @@ import {
   postCardSource,
   postNewCard,
   getMonacoContent,
-  waitUntil,
+  describeMonacoModels,
   createSubscribedUserAndLogin,
 } from '../helpers/index.ts';
 
@@ -139,17 +139,12 @@ test.describe('Live Cards', () => {
       page.locator(`[data-test-stack-card="${newCardURL}"]`),
     ).toContainText('Hello Mango !!!!');
 
-    // assert that code mode file tree is live bound
-    await page.goto(
-      `${realmURL}?operatorModeState=${encodeURIComponent(
-        JSON.stringify({
-          stacks: [],
-          codePath: `${realmURL}index.json`,
-          fileView: 'browser',
-          submode: 'code',
-        }),
-      )}`,
-    );
+    // assert that code mode file tree is live bound. Switch submodes in the
+    // app rather than with a page.goto: a reload boots the app again and costs
+    // several seconds of a test that is already long.
+    await page.locator('[data-test-submode-switcher] button').click();
+    await page.locator('[data-test-boxel-menu-item-text="Code"]').click();
+    await page.locator('[data-test-file-browser-toggle]').click();
     await expect(page.locator('[data-test-file="index.json"]')).toHaveCount(1);
     await expect(page.locator('[data-test-file="hello.gts"]')).toHaveCount(0);
 
@@ -197,20 +192,60 @@ test.describe('Live Cards', () => {
 
     await page.locator('[data-test-format-chooser="edit"]').click();
 
-    // give monaco a moment to load
-    await new Promise((r) => setTimeout(r, 5000));
-    let content = await getMonacoContent(page);
+    await expect
+      .poll(() => getMonacoContent(page), {
+        message: 'monaco editor has loaded the card source',
+      })
+      .toContain('"adoptsFrom"');
+
+    // The realm answers the save only once the instance is re-indexed, and
+    // monaco can only show the new source after that. Under a busy prerenderer
+    // that wait has taken over 10 seconds, so wait for the save itself rather
+    // than giving the whole round trip a fixed window.
+    let saveStartedAt = Date.now();
+    let save = page
+      .waitForResponse(
+        (response) =>
+          response.request().method() === 'PATCH' &&
+          response.url().startsWith(instanceUrl) &&
+          (response.request().postData() ?? '').includes('Replacement'),
+        { timeout: 60_000 },
+      )
+      .catch((e) => {
+        throw new Error(
+          `no PATCH to ${instanceUrl} with 'Replacement' in its body: ${e.message}`,
+        );
+      });
 
     await page
       .locator('[data-test-field="cardInfo-name"] input')
       .fill('Replacement');
 
-    await waitUntil(async () => (await getMonacoContent(page)) !== content);
+    let saveResponse = await save;
+    console.log(
+      `card save: status=${saveResponse.status()} after ${
+        Date.now() - saveStartedAt
+      }ms`,
+    );
+    expect(saveResponse.ok(), 'card save succeeded').toBe(true);
 
-    await expect(
-      await getMonacoContent(page),
-      'monaco editor has been updated',
-    ).toContain('Replacement');
+    try {
+      await expect
+        .poll(() => getMonacoContent(page), {
+          message: 'monaco editor has been updated',
+        })
+        .toContain('Replacement');
+    } catch (e) {
+      // The page may be gone (at the test timeout, say); the original
+      // failure is the one to report.
+      let models = await describeMonacoModels(page).catch(
+        (err) => `unavailable: ${err.message}`,
+      );
+      console.log(
+        `monaco models when the update was missing: ${JSON.stringify(models)}`,
+      );
+      throw e;
+    }
   });
 
   // End-to-end coverage of specifying a card type by URL in the card chooser,

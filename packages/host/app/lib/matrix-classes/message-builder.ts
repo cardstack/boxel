@@ -43,6 +43,7 @@ import type ToolService from '@cardstack/host/services/tool-service';
 
 import { Message } from './message';
 import MessageTool, {
+  type ClickReasonsFor,
   type NeverAutoExecutesFor,
   type ToolResolution,
 } from './message-tool';
@@ -197,6 +198,10 @@ export default class MessageBuilder {
       message.reloadBillingData = shouldReloadBillingData(event.content);
       message.attachedCardIds = this.attachedCardIds;
       message.attachedCardsAsFiles = this.attachedCardsAsFiles;
+      message.attachmentsKey = JSON.stringify([
+        (event.content as CardMessageContent).data?.attachedCards,
+        (event.content as CardMessageContent).data?.attachedFiles,
+      ]);
       if (getToolRequests(event.content)) {
         message.setTools(this.buildMessageCommands(message));
       }
@@ -213,7 +218,28 @@ export default class MessageBuilder {
   }
 
   updateMessage(message: Message) {
-    if (message.created.getTime() > this.event.origin_server_ts) {
+    // A message this client sent starts with a provisional time (the
+    // optimistic event sorts just after the timeline's tail, which is the
+    // previous message's time). The server's copy carries the real one:
+    // take it once, later or not, or every duration measured from the
+    // message (a turn's "Worked for") runs from the previous message.
+    let at = this.event.origin_server_ts;
+    if (!message.lastEventAt || at > message.lastEventAt.getTime()) {
+      message.lastEventAt = new Date(at);
+    }
+    if (isProvisionalTime(message)) {
+      // the message keeps its local id, so this runs on every pass: only a
+      // new time is written, or every pass would dirty what reads it. A local
+      // echo's time is this client's clock, which can be earlier than a
+      // confirmed message's, so only the server's copy replaces the
+      // provisional time.
+      if (
+        isServerCopy(this.event) &&
+        message.created.getTime() !== this.event.origin_server_ts
+      ) {
+        message.created = new Date(this.event.origin_server_ts);
+      }
+    } else if (message.created.getTime() > this.event.origin_server_ts) {
       message.created = new Date(this.event.origin_server_ts);
       return;
     }
@@ -258,9 +284,19 @@ export default class MessageBuilder {
       this.event.content.msgtype === APP_BOXEL_MESSAGE_MSGTYPE ||
       this.event.content.msgtype === APP_BOXEL_CODE_PATCH_CORRECTNESS_MSGTYPE
     ) {
-      message.attachedCardIds = this.attachedCardIds;
-      message.attachedCardsAsFiles = this.attachedCardsAsFiles;
-      message.attachedFiles = this.attachedFiles;
+      // Only an event whose attachments differ is read again: this runs on
+      // every room pass, and fresh FileDefs would re-render every pill.
+      let data = (this.event.content as CardMessageContent).data;
+      let attachmentsKey = JSON.stringify([
+        data?.attachedCards,
+        data?.attachedFiles,
+      ]);
+      if (message.attachmentsKey !== attachmentsKey) {
+        message.attachmentsKey = attachmentsKey;
+        message.attachedCardIds = this.attachedCardIds;
+        message.attachedCardsAsFiles = this.attachedCardsAsFiles;
+        message.attachedFiles = this.attachedFiles;
+      }
     }
 
     let encodedCommandRequests =
@@ -308,6 +344,15 @@ export default class MessageBuilder {
         if (messageTool) {
           messageTool.toolCallStatus = event.content['m.relates_to']
             .key as ToolCallStatus;
+          if (messageTool.toolResultEventTs !== event.origin_server_ts) {
+            messageTool.toolResultEventTs = event.origin_server_ts;
+          }
+          let byClick = Boolean(
+            (event.content as { resumesAssistant?: boolean }).resumesAssistant,
+          );
+          if (messageTool.ranOnReadersClick !== byClick) {
+            messageTool.ranOnReadersClick = byClick;
+          }
           let toolResultFileDef = isToolResultWithOutputContent(event.content)
             ? event.content.data.card
             : undefined;
@@ -419,7 +464,7 @@ export default class MessageBuilder {
     // synchronously: 'applying' (loading) until the result event lands, then
     // applied (success) or invalid + reason (failure).
     if (toolRequest.executedBy === AI_BOT_EXECUTOR) {
-      return new MessageTool(
+      let botTool = new MessageTool(
         message,
         toolRequest,
         undefined, // no codeRef — never run on the host
@@ -435,6 +480,12 @@ export default class MessageBuilder {
         getOwner(this)!,
         toolResultEvent?.content.failureReason,
       );
+      botTool.toolResultEventTs = toolResultEvent?.origin_server_ts;
+      botTool.ranOnReadersClick = Boolean(
+        (toolResultEvent?.content as { resumesAssistant?: boolean } | undefined)
+          ?.resumesAssistant,
+      );
+      return botTool;
     }
 
     let toolCallStatus: ToolCallStatus = (toolResultEvent?.content[
@@ -445,7 +496,7 @@ export default class MessageBuilder {
     // awaits network loads and happens on the tool itself (see
     // MessageTool.resolve), so the message's tool list is complete as soon as
     // its event is applied.
-    return new MessageTool(
+    let tool = new MessageTool(
       message,
       toolRequest,
       undefined,
@@ -458,10 +509,14 @@ export default class MessageBuilder {
         : undefined,
       getOwner(this)!,
       toolResultEvent?.content.failureReason,
-      false,
-      undefined,
-      (request) => this.resolveTool(request),
+      { resolver: (request) => this.resolveTool(request) },
     );
+    tool.toolResultEventTs = toolResultEvent?.origin_server_ts;
+    tool.ranOnReadersClick = Boolean(
+      (toolResultEvent?.content as { resumesAssistant?: boolean } | undefined)
+        ?.resumesAssistant,
+    );
+    return tool;
   }
 
   // Resolves a host tool's command from its name: the enabled skills first,
@@ -531,6 +586,7 @@ export default class MessageBuilder {
     let actionVerb = 'Apply';
     let neverAutoExecutes = false;
     let neverAutoExecutesFor: NeverAutoExecutesFor | undefined;
+    let clickReasonsFor: ClickReasonsFor | undefined;
     if (skillTool?.codeRef) {
       let CommandKlass = (await getClass(
         skillTool?.codeRef,
@@ -539,6 +595,7 @@ export default class MessageBuilder {
         actionVerb?: string;
         neverAutoExecutes?: boolean;
         neverAutoExecutesFor?: NeverAutoExecutesFor;
+        clickReasonsFor?: ClickReasonsFor;
       };
       if (CommandKlass?.actionVerb) {
         actionVerb = CommandKlass.actionVerb;
@@ -548,6 +605,9 @@ export default class MessageBuilder {
         neverAutoExecutesFor =
           CommandKlass.neverAutoExecutesFor.bind(CommandKlass);
       }
+      if (typeof CommandKlass?.clickReasonsFor === 'function') {
+        clickReasonsFor = CommandKlass.clickReasonsFor.bind(CommandKlass);
+      }
     }
 
     return {
@@ -556,6 +616,7 @@ export default class MessageBuilder {
       actionVerb,
       neverAutoExecutes,
       neverAutoExecutesFor,
+      clickReasonsFor,
     };
   }
 }
@@ -582,5 +643,23 @@ function hasContinuation(matrixEvent: DiscreteMatrixEvent) {
   return (
     isCardMessageEvent(matrixEvent) &&
     matrixEvent.content[APP_BOXEL_HAS_CONTINUATION_CONTENT_KEY] === true
+  );
+}
+
+// The optimistic event the client adds before sending has a `local-` id and
+// a time borrowed from the timeline's tail; the message built from it keeps
+// that id until the server's copy arrives.
+function isProvisionalTime(message: Message): boolean {
+  return (
+    typeof message.eventId === 'string' && message.eventId.startsWith('local-')
+  );
+}
+
+// An event as the server holds it: a real id and no sending status.
+function isServerCopy(event: { event_id?: string; status?: unknown }): boolean {
+  return (
+    typeof event.event_id === 'string' &&
+    !event.event_id.startsWith('local-') &&
+    (event.status == null || event.status === 'sent')
   );
 }

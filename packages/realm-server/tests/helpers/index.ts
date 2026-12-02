@@ -8,8 +8,20 @@ const {
   copySync,
 } = fsExtra;
 import { NodeAdapter } from '../../node-realm.ts';
+import { buildMintRunToken, mintRunToken } from '../../lib/run-token.ts';
+import { buildCreateOAuthTabAuth } from '../../lib/oauth-tab-token.ts';
+import type {
+  AccountStanding,
+  AutomationAdmissionChecks,
+} from '@cardstack/runtime-common/automation-admission';
+import { automationRef } from '@cardstack/runtime-common/automation-declaration';
+import {
+  createAutomationRun,
+  startAutomationRunAttempt,
+  type AutomationRun,
+} from '@cardstack/runtime-common/automation-runs';
 import { dirname, join } from 'path';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import type {
   LooseSingleCardDocument,
   RealmPermissions,
@@ -17,6 +29,7 @@ import type {
   Subscription,
   Plan,
   RealmAdapter,
+  RealmHistory,
   DefinitionLookup,
   Query,
   CardResource,
@@ -24,9 +37,12 @@ import type {
   QueryResultsMeta,
   LinkShapePolicy,
   ServedRealm,
+  DBAdapter,
 } from '@cardstack/runtime-common';
 import {
   Realm,
+  ri,
+  rri,
   searchEntryWireQueryFromQuery,
   parseSearchEntryQueryFromPayload,
   baseRealm,
@@ -70,7 +86,19 @@ import {
   RealmRegistryReconciler,
   type RealmRegistryRow,
 } from '../../lib/realm-registry-reconciler.ts';
-import { realmDiskPath } from '../../lib/realm-disk-path.ts';
+import { mountableRealmDiskPath } from '../../lib/realm-disk-path.ts';
+import {
+  installSecretsKeyring,
+  LocalKeyProvider,
+  resetSecretsAtRest,
+  sealedColumnBindings,
+  secretsKeyring,
+} from '../../lib/secrets-at-rest/index.ts';
+import {
+  saveProxyEndpoint,
+  type ProxyEndpoint,
+} from '../../lib/proxy-endpoint-keys.ts';
+import { incomingWebhookSecretBinding } from '../../lib/incoming-webhook-secrets.ts';
 import { findRealm } from '../../lib/realm-routing.ts';
 import { upsertPublishedRealmInRegistry } from '../../lib/realm-registry-writes.ts';
 
@@ -346,12 +374,37 @@ export const testRealmInfo = {
   publishable: null,
   lastPublishedAt: null,
   includePrerenderedDefaultRealmIndex: null,
+  anonymousRateLimitDefault: { requests: 300, windowSeconds: 60 },
 };
 
 import {
   realmInfoExtraKeys,
   withoutRealmInfoExtras,
 } from '@cardstack/runtime-common/helpers/const';
+import { createCallApiSender } from '../../lib/outbound/call-api-sender.ts';
+import { publishedMountOf } from '../../lib/published-realm.ts';
+import {
+  createPolicyWriteAuditor,
+  type PolicyPointerReader,
+} from '../../lib/policy-share-audit.ts';
+import { realmPolicyPointer } from '../../lib/realm-policy-pointer.ts';
+import { meteredChargesFor } from '../../lib/metered-charge.ts';
+import {
+  checkPricingAtStartup,
+  currentPricing,
+  readPricing,
+  type Pricing,
+  type PricingReporter,
+} from '../../lib/pricing.ts';
+import {
+  boxelApi,
+  boxelApiForRealms,
+} from '../../lib/oauth-provider/boxel-api.ts';
+import {
+  buildRegistry,
+  oauthIssuer,
+} from '../../lib/oauth-provider/registry.ts';
+import type { RealmOAuthResource } from '@cardstack/runtime-common/oauth-route-admission';
 export { realmInfoExtraKeys, withoutRealmInfoExtras };
 
 // Asserts the realm-lifecycle timestamps `/_federated-info` adds on top of the
@@ -450,6 +503,7 @@ export async function ensureMatrixAdminUser(): Promise<void> {
 }
 export const testCreatePrerenderAuth =
   buildCreatePrerenderAuth(realmSecretSeed);
+export const testCreateOAuthTabAuth = buildCreateOAuthTabAuth(realmSecretSeed);
 
 const PRERENDER_POOL_CAPACITY_OVERRIDE_ENV_KEYS = [
   'PRERENDER_PAGE_POOL_MIN',
@@ -547,27 +601,38 @@ export function makeTestReconciler(
         );
       }
       // Resolved as the production mount resolves it.
-      let diskPath = realmDiskPath(row, dynamicMountDeps.realmsRootPath);
-      if (!diskPath) {
-        throw new Error(
-          `the disk_id of ${row.url} does not resolve to a directory under the realms root`,
-        );
-      }
+      let diskPath = mountableRealmDiskPath(
+        row,
+        dynamicMountDeps.realmsRootPath,
+      );
       let adapter = new NodeAdapter(
         diskPath,
         dynamicMountDeps.enableFileWatcher,
       );
-      let reconciledRealm = new Realm({
-        url: row.url,
-        adapter,
-        secretSeed: realmSecretSeed,
-        virtualNetwork: dynamicMountDeps.virtualNetwork,
-        dbAdapter,
-        queue: dynamicMountDeps.queue,
-        matrixClient: dynamicMountDeps.matrixClient,
-        realmServerURL: dynamicMountDeps.serverURL.href,
-        definitionLookup: dynamicMountDeps.definitionLookup,
-      });
+      let publishedMount = publishedMountOf(row);
+      let reconciledRealm = new Realm(
+        {
+          url: row.url,
+          canonicalName: ri(
+            dynamicMountDeps.virtualNetwork.unresolveURL(row.url),
+          ),
+          adapter,
+          secretSeed: realmSecretSeed,
+          virtualNetwork: dynamicMountDeps.virtualNetwork,
+          dbAdapter,
+          queue: dynamicMountDeps.queue,
+          matrixClient: dynamicMountDeps.matrixClient,
+          realmServerURL: dynamicMountDeps.serverURL.href,
+          definitionLookup: dynamicMountDeps.definitionLookup,
+          callApi: createCallApiSender(dbAdapter, {
+            ...(publishedMount.publishedFrom
+              ? { publishedFrom: publishedMount.publishedFrom }
+              : {}),
+          }),
+        },
+        // Mounted as the server mounts a realm from its registry row.
+        publishedMount.realm,
+      );
       realms.push(reconciledRealm);
       dynamicMountDeps.virtualNetwork.mount(reconciledRealm.handle);
       return reconciledRealm;
@@ -640,11 +705,26 @@ async function dropDatabase(databaseName: string): Promise<void> {
        WHERE datname = $1 AND pid <> pg_backend_pid()`,
       [databaseName],
     );
+    // FORCE terminates any connection that opens after the terminate above,
+    // such as a pool reconnecting, which would otherwise fail the drop.
     await client.query(
-      `DROP DATABASE IF EXISTS ${quotePgIdentifier(databaseName)}`,
+      `DROP DATABASE IF EXISTS ${quotePgIdentifier(databaseName)} WITH (FORCE)`,
     );
   } finally {
     await client.end();
+  }
+}
+
+// A test database is a full copy of its template, often an indexed realm.
+// Dropping it when its test ends keeps a shard's disk use at one test
+// database plus its templates, instead of one database per test it has run.
+// The drop is best-effort, but a failure is reported: a drop that keeps
+// failing brings that growth back.
+async function dropTestDatabase(databaseName: string): Promise<void> {
+  try {
+    await dropDatabase(databaseName);
+  } catch (e) {
+    console.warn(`could not drop test database ${databaseName}: ${String(e)}`);
   }
 }
 
@@ -722,6 +802,9 @@ export async function cloneTestDBFromMigratedTemplate(): Promise<void> {
   await cloneTestDBFromTemplate(migratedTestDatabaseTemplate);
 }
 
+// The database each adapter from createTestPgAdapter was given.
+const testDatabaseNames = new WeakMap<PgAdapter, string>();
+
 export async function createTestPgAdapter(options?: {
   templateDatabase?: string;
   databaseName?: string;
@@ -736,7 +819,25 @@ export async function createTestPgAdapter(options?: {
     options?.templateDatabase ?? migratedTestDatabaseTemplate,
     databaseName,
   );
-  return await withPgDatabaseEnv(databaseName, async () => new PgAdapter());
+  let adapter = await withPgDatabaseEnv(
+    databaseName,
+    async () => new PgAdapter(),
+  );
+  testDatabaseNames.set(adapter, databaseName);
+  return adapter;
+}
+
+// Closes an adapter from createTestPgAdapter and drops the database it was
+// given (see dropTestDatabase). Any other adapter opened on that database is
+// disconnected, so close those first.
+export async function closeTestPgAdapter(adapter: PgAdapter): Promise<void> {
+  if (!adapter.isClosed) {
+    await adapter.close();
+  }
+  let databaseName = testDatabaseNames.get(adapter);
+  if (databaseName) {
+    await dropTestDatabase(databaseName);
+  }
 }
 
 // Wait for a freshly bound listener and surface a bind failure (EADDRINUSE
@@ -1007,8 +1108,10 @@ async function waitForQueueIdle(
 //      e.g. a from-scratch reset left only orphan rows), so the JOIN is empty
 //      even though instances exist (matched = NONE while instances > 0).
 // Logged unconditionally as a one-liner; degraded/error instance rows are
-// dumped only when something looks off. Wrapped so a diagnostics failure can
-// never affect a test result.
+// dumped only when something looks off. Every file row a file read cannot see
+// (tombstoned, or errored in either channel) is listed on every call,
+// including rows a fixture errors on purpose (see `logUnreadableFileRows`).
+// Wrapped so a diagnostics failure can never affect a test result.
 export async function logRealmIndexDiagnostics(
   dbAdapter: PgAdapter,
   realmURL: string,
@@ -1078,9 +1181,79 @@ export async function logRealmIndexDiagnostics(
         );
       }
     }
+
+    await logUnreadableFileRows(dbAdapter, realmURL, label);
   } catch (e) {
     console.log(
       `[realm-index-diag ${label}] failed to gather diagnostics for ${realmURL}: ` +
+        `${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+}
+
+// A file row that a file read (`getFile`, file search, a file-meta GET) cannot
+// see, while a raw `SELECT ... FROM boxel_index` still finds it. Those reads
+// skip a row that is tombstoned, that carries an index error, or whose
+// `prerendered_html` row holds a render error at or above the index row's
+// generation. A raw-SQL assertion passing beside a failing file read points
+// at one of these three, and this dump names which. For a render error it
+// also says whether the render request itself failed (`visitRequestFailure`,
+// a row the reconcile sweep retries) or the render returned an error verdict
+// (which stands), and when the row was rendered. Pure diagnostics: wrapped so
+// it can never affect a test result.
+export async function logUnreadableFileRows(
+  dbAdapter: DBAdapter,
+  realmURL: string,
+  label: string,
+): Promise<void> {
+  try {
+    let rows = await dbAdapter.execute(
+      `SELECT i.url, i.generation, i.is_deleted, i.has_error,
+              i.error_doc->>'message' AS index_error,
+              ph.generation AS render_generation,
+              ph.error_doc->>'message' AS render_error,
+              ph.error_doc->>'status' AS render_status,
+              ph.error_doc->>'visitRequestFailure' AS visit_request_failure,
+              ph.rendered_at,
+              left(ph.error_doc->>'stack', 800) AS render_stack,
+              left(ph.diagnostics::text, 1000) AS render_diagnostics
+       FROM boxel_index i
+       LEFT JOIN prerendered_html ph
+         ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
+       WHERE i.realm_url = $1 AND i.type = 'file'
+         AND (i.is_deleted = true
+              OR i.has_error = true
+              OR (ph.error_doc IS NOT NULL AND ph.generation >= i.generation))
+       ORDER BY i.url
+       LIMIT 25`,
+      { bind: [realmURL] },
+    );
+    // Each row stays on one prefixed line, so a grep on the prefix keeps every
+    // field: free text that can span lines (error messages, the stack) is
+    // JSON-encoded, and the stack, the only truncated field, goes last.
+    let text = (value: unknown) =>
+      value == null ? 'none' : JSON.stringify(String(value));
+    for (let r of rows) {
+      console.log(
+        `[realm-index-diag ${label}]   file ${r.url} generation=${r.generation} ` +
+          `is_deleted=${r.is_deleted} has_error=${r.has_error} ` +
+          `index_error=${text(r.index_error)} ` +
+          `render_generation=${r.render_generation ?? 'none'} ` +
+          `render_error=${text(r.render_error)} ` +
+          `render_status=${r.render_status ?? 'none'} ` +
+          `visit_request_failure=${r.visit_request_failure ?? 'false'} ` +
+          `rendered_at=${
+            r.rendered_at != null
+              ? new Date(Number(r.rendered_at)).toISOString()
+              : 'none'
+          } ` +
+          `render_diagnostics=${r.render_diagnostics ?? 'none'} ` +
+          `render_stack=${text(r.render_stack)}`,
+      );
+    }
+  } catch (e) {
+    console.log(
+      `[realm-index-diag ${label}] failed to gather file-row diagnostics for ${realmURL}: ` +
         `${e instanceof Error ? e.message : String(e)}`,
     );
   }
@@ -1217,6 +1390,111 @@ type BeforeAfterCallback = (
 
 type TestDatabaseTemplateProvider = string | (() => string | undefined);
 
+// Installs the local development keyring for each test, as realm-server
+// startup installs its keyring, for tests whose requests seal or open a
+// stored secret.
+export function setupSecretsKeyring(hooks: NestedHooks) {
+  hooks.beforeEach(async function () {
+    installSecretsKeyring(await new LocalKeyProvider().loadDataKeys());
+  });
+  hooks.afterEach(function () {
+    resetSecretsAtRest();
+  });
+}
+
+// Indexes the catalog's default system card, which lists the models the AI
+// assistant offers, with a model configuration for each of `modelIds`: the
+// models an automation run's AI requests may name besides the default
+// `realm.resolve` model.
+export async function insertAutomationModels(
+  dbAdapter: DBAdapter,
+  modelIds: string[],
+): Promise<void> {
+  let insert = async (url: string, doc: Record<string, unknown>) =>
+    await dbAdapter.execute(
+      `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
+       VALUES ($1, $2, 'instance', 1, $3, $4)`,
+      {
+        bind: [
+          `${url}.json`,
+          url,
+          localCatalogRealm,
+          JSON.stringify({ type: 'card', ...doc }),
+        ],
+      },
+    );
+  let relationships: Record<string, unknown> = {};
+  for (let [index, modelId] of modelIds.entries()) {
+    let slug = modelId.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    await insert(`${localCatalogRealm}ModelConfiguration/${slug}`, {
+      attributes: { modelId },
+    });
+    relationships[`modelConfigurations.${index}`] = {
+      links: { self: `../ModelConfiguration/${slug}` },
+    };
+  }
+  await insert(`${localCatalogRealm}SystemCard/default`, { relationships });
+}
+
+// Adds proxy endpoints as the application writes them, each key sealed under
+// the installed keyring.
+export async function insertProxyEndpoints(
+  dbAdapter: PgAdapter,
+  endpoints: ProxyEndpoint[],
+): Promise<void> {
+  for (let endpoint of endpoints) {
+    await saveProxyEndpoint(dbAdapter, endpoint);
+  }
+}
+
+// Adds an incoming webhook as the application writes it, its signing secret
+// sealed under the installed keyring.
+export async function insertIncomingWebhookRow(
+  dbAdapter: PgAdapter,
+  {
+    id = uuidv4(),
+    username,
+    webhookPath,
+    verificationType = 'HMAC_SHA256_HEADER',
+    verificationConfig = { header: 'X-Hub-Signature-256', encoding: 'hex' },
+    signingSecret,
+  }: {
+    id?: string;
+    username: string;
+    webhookPath: string;
+    verificationType?: string;
+    verificationConfig?: Record<string, unknown>;
+    signingSecret: string;
+  },
+): Promise<string> {
+  let sealed = secretsKeyring().seal(
+    signingSecret,
+    incomingWebhookSecretBinding({ id, username }),
+  );
+  await dbAdapter.execute(
+    `INSERT INTO incoming_webhooks (
+       id, username, webhook_path, verification_type, verification_config,
+       signing_secret_ciphertext, signing_secret_nonce, signing_secret_tag,
+       signing_secret_key_id, signing_secret_created_at, created_at, updated_at
+     ) VALUES (
+       $1, $2, $3, $4, $5, decode($6, 'base64'), decode($7, 'base64'),
+       decode($8, 'base64'), $9, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
+       CURRENT_TIMESTAMP
+     )`,
+    {
+      bind: [
+        id,
+        username,
+        webhookPath,
+        verificationType,
+        JSON.stringify(verificationConfig),
+        ...sealedColumnBindings(sealed),
+      ],
+    },
+  );
+  return id;
+}
+
 export function setupDB(
   hooks: NestedHooks,
   args: {
@@ -1230,9 +1508,11 @@ export function setupDB(
   let dbAdapter: PgAdapter | undefined;
   let publisher: QueuePublisher | undefined;
   let runner: QueueRunner | undefined;
+  let databaseName: string | undefined;
 
   const runBeforeHook = async () => {
     prepareTestDB();
+    databaseName = process.env.PGDATABASE;
     let templateDatabase =
       typeof args.templateDatabase === 'function'
         ? args.templateDatabase()
@@ -1257,9 +1537,11 @@ export function setupDB(
     let p = publisher;
     let r = runner;
     let a = dbAdapter;
+    let d = databaseName;
     publisher = undefined;
     runner = undefined;
     dbAdapter = undefined;
+    databaseName = undefined;
 
     // Each resource's cleanup is independent — a failure in one must
     // not skip the others. Matches the best-effort pattern used by
@@ -1289,6 +1571,9 @@ export function setupDB(
           // best-effort cleanup
         }
       }
+    }
+    if (d) {
+      await dropTestDatabase(d);
     }
   };
 
@@ -1361,6 +1646,7 @@ export async function createRealm({
   audioSizeLimitBytes,
   videoSizeLimitBytes,
   transpileCoordinator,
+  transpilerIdentity,
   fullIndexOnStartup,
   skipBootIndex,
   mediaCacheAdapter,
@@ -1369,6 +1655,10 @@ export async function createRealm({
   linkShapePolicy,
   cardDocumentCache = new CardDocumentCache(),
   realmFor,
+  oauth,
+  policyPointerOf,
+  published,
+  history,
 }: {
   dir: string;
   definitionLookup: DefinitionLookup;
@@ -1393,6 +1683,9 @@ export async function createRealm({
   // is the only thing serializing them — that's the behavior we want to
   // exercise.
   transpileCoordinator?: PopulateCoordinator;
+  // Forwarded to the Realm constructor's `transpilerIdentity` option, so a
+  // test can mount the same realm as two installations would.
+  transpilerIdentity?: string;
   // Forwarded to the Realm constructor's `fullIndexOnStartup` option so
   // tests can exercise the bootstrap-realm code path in `Realm.#startup`
   // (the kind='bootstrap' branch that triggers the CS-11245 broadcast).
@@ -1404,6 +1697,12 @@ export async function createRealm({
   // the realm-server test stack, which starts it with
   // `REALM_SERVER_SKIP_BOOT_INDEX=true`.
   skipBootIndex?: true;
+  // Forwarded to the Realm constructor's `published` option. Production sets
+  // it from the realm's registry row; a test realm has none to read it from.
+  published?: true;
+  // Forwarded to the Realm constructor's `history` option: the change journal
+  // the realm's writes append to. Absent, the realm records no history.
+  history?: RealmHistory;
   // if you are creating a realm  to test it directly without a server, you can
   // also specify `withWorker: true` to also include a worker with your realm
   withWorker?: true;
@@ -1428,7 +1727,13 @@ export async function createRealm({
   cardDocumentCache?: CardDocumentCache;
   // The other realms the realm can reach, for an explain on its policy card
   // that asks about a target in one of them.
+  // Forwarded to the Realm constructor's `oauth` option: the OAuth resource
+  // whose tokens the realm accepts.
+  oauth?: RealmOAuthResource;
   realmFor?: (url: URL) => Promise<ServedRealm | undefined>;
+  // A realm's policy pointer, read without mounting it, for the audit of a
+  // policy change.
+  policyPointerOf?: PolicyPointerReader;
 }): Promise<{ realm: Realm; adapter: RealmAdapter }> {
   await insertPermissions(dbAdapter, new URL(realmURL), permissions);
 
@@ -1462,14 +1767,20 @@ export async function createRealm({
       queuePublisher: publisher,
       virtualNetwork,
       matrixURL: realmServerTestMatrix.url,
+      matrixServerName: 'localhost',
       secretSeed: realmSecretSeed,
       realmServerMatrixUsername: testRealmServerMatrixUsername,
       prerenderer,
       createPrerenderAuth: testCreatePrerenderAuth,
+      createOAuthTabAuth: testCreateOAuthTabAuth,
+      mintRunToken: buildMintRunToken(realmSecretSeed),
+      automationAdmissionChecks: testAutomationAdmissionChecks,
       mediaCacheAdapter,
+      meteredCharges: meteredChargesFor(dbAdapter, testPricing),
     });
   }
   let matrixClient = new MatrixClient({
+    serverName: 'localhost',
     matrixURL: realmServerTestMatrix.url,
     username: realmServerTestMatrix.username,
     seed: realmSecretSeed,
@@ -1477,6 +1788,7 @@ export async function createRealm({
   let realm = new Realm(
     {
       url: realmURL,
+      canonicalName: ri(virtualNetwork.unresolveURL(realmURL)),
       adapter,
       secretSeed: realmSecretSeed,
       virtualNetwork,
@@ -1506,13 +1818,28 @@ export async function createRealm({
           process.env.VIDEO_SIZE_LIMIT_BYTES ?? DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
         ),
       transpileCoordinator,
+      transpilerIdentity,
       mediaCacheAdapter,
       cardDocumentCache,
-      ...(realmFor ? { realmFor } : {}),
+      ...(history ? { history } : {}),
+      ...(realmFor
+        ? {
+            realmFor,
+            policyWriteAuditor: createPolicyWriteAuditor({
+              dbAdapter,
+              realmFor,
+              virtualNetwork,
+              ...(policyPointerOf ? { policyPointerOf } : {}),
+            }),
+          }
+        : {}),
+      callApi: createCallApiSender(dbAdapter),
+      ...(oauth ? { oauth } : {}),
     },
     {
       ...(fullIndexOnStartup ? { fullIndexOnStartup: true as const } : {}),
       ...(skipBootIndex ? { skipBootIndex: true as const } : {}),
+      ...(published ? { published: true as const } : {}),
       ...(captureSyncWaitMs !== undefined ? { captureSyncWaitMs } : {}),
       ...(linkShapePolicy ? { linkShapePolicy } : {}),
       ...(readIndexDrainBudgetMs !== undefined
@@ -1569,7 +1896,22 @@ export async function runTestRealmServer({
   mediaCacheAdapter,
   readIndexDrainBudgetMs,
   linkShapePolicy,
+  secureOriginURL,
+  googleSignIn,
+  oauthProvider,
+  oauthTestResources,
+  oauthTestDocumentOrigins,
+  oauthNewClientLimit,
+  oauthUnconnectedClientCap,
+  oauthAuthorizationLimit,
+  oauthTokenLimit,
+  oauthDeviceCodeLimit,
+  secureOriginAppOrigins,
+  clientAddress,
   cardDocumentCache,
+  published,
+  history,
+  matrixAdmin,
 }: {
   testRealmDir: string;
   realmsRootPath: string;
@@ -1598,8 +1940,53 @@ export async function runTestRealmServer({
   // read path reads it off the realm, and the search fan-out reads it off the
   // server, so a test that sets it gets the setting on both legs.
   linkShapePolicy?: LinkShapePolicy;
+  // The Synapse admin account the server uses; omit for the local default.
+  matrixAdmin?: { username: string; password: string };
+  // Gives the server a secure origin (see `lib/secure-origin.ts`).
+  secureOriginURL?: URL;
+  googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
+  // Turns on the OAuth provider (see `lib/oauth-provider/`); needs
+  // `secureOriginURL` too.
+  oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
+  // Resources added to the provider's registry for this test.
+  oauthTestResources?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['__testOnlyOAuthResources'];
+  // Client ID metadata documents served from a stub: each `https://` origin
+  // maps to the stub's plain HTTP origin.
+  oauthTestDocumentOrigins?: ReadonlyMap<string, string>;
+  // The provider's limit on new clients; omit for the production default.
+  oauthNewClientLimit?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['oauthNewClientLimit'];
+  // The provider's cap on never-connected clients; omit for the production
+  // default.
+  oauthUnconnectedClientCap?: number;
+  // The provider's limit on starting a flow; omit for the production default.
+  oauthAuthorizationLimit?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['oauthAuthorizationLimit'];
+  // The provider's limits on its token endpoint; omit for the production
+  // default.
+  oauthTokenLimit?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['oauthTokenLimit'];
+  // The provider's limit on entering a device sign-in's user code; omit for
+  // the production default.
+  oauthDeviceCodeLimit?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['oauthDeviceCodeLimit'];
+  // App origins listed for the secure origin, as `--secureOriginAppOrigin`.
+  secureOriginAppOrigins?: string[];
+  // How the server works out a caller's address. Omit for none in front of
+  // it, which makes every supertest request the same loopback caller.
+  clientAddress?: ConstructorParameters<typeof RealmServer>[0]['clientAddress'];
   // Inject a cache configured for the test; omit for the production default.
   cardDocumentCache?: CardDocumentCache;
+  // Builds the realm as a published one (see `createRealm`).
+  published?: true;
+  // The change journal the realm's writes append to; absent, no history.
+  history?: RealmHistory;
 }) {
   stripTlsEnvVars();
   let prerenderer = providedPrerenderer ?? (await getTestPrerenderer());
@@ -1616,15 +2003,23 @@ export async function runTestRealmServer({
     queuePublisher: publisher,
     virtualNetwork,
     matrixURL,
+    matrixServerName: 'localhost',
     secretSeed: realmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer,
     createPrerenderAuth: testCreatePrerenderAuth,
+    createOAuthTabAuth: testCreateOAuthTabAuth,
+    mintRunToken: buildMintRunToken(realmSecretSeed),
+    automationAdmissionChecks: testAutomationAdmissionChecks,
     // The indexing worker persists declared captures when a store is
     // configured — same wiring as the production worker child.
     mediaCacheAdapter,
+    meteredCharges: meteredChargesFor(dbAdapter, testPricing),
   });
   await worker.run();
+  // Built once the realm is, which is before the realm reaches another.
+  let reconciler: RealmRegistryReconciler | undefined;
+  let realms: Realm[] = [];
   let { realm: testRealm, adapter: testRealmAdapter } = await createRealm({
     dir: testRealmDir,
     fileSystem,
@@ -1644,19 +2039,51 @@ export async function runTestRealmServer({
     readIndexDrainBudgetMs,
     ...(linkShapePolicy ? { linkShapePolicy } : {}),
     ...(cardDocumentCache ? { cardDocumentCache } : {}),
+    ...(published ? { published: true as const } : {}),
+    ...(history ? { history } : {}),
+    // The realm is one of the Boxel API's controllers whenever the server
+    // runs the OAuth provider, as in production.
+    ...(oauthProvider
+      ? {
+          oauth: boxelApiForRealms(
+            boxelApi(dbAdapter, {
+              issuer: oauthIssuer(realmURL.origin),
+              registry: buildRegistry(oauthIssuer(realmURL.origin)),
+            }),
+          ),
+        }
+      : {}),
+    // Every realm this server serves, the ones `/_create-realm` makes
+    // included, reached as the production server reaches them: found
+    // without being mounted.
+    realmFor: async (url) =>
+      reconciler
+        ? await findRealm(url, { realms, reconciler, dbAdapter })
+        : undefined,
+    // A realm's policy pointer, read without mounting it, for the audit of a
+    // policy change, as the production server reads it.
+    policyPointerOf: async (url) =>
+      reconciler
+        ? await realmPolicyPointer(url, {
+            reconciler,
+            realmsRootPath,
+            virtualNetwork,
+          })
+        : undefined,
   });
 
   await testRealm.logInToMatrix();
 
   virtualNetwork.mount(testRealm.handle);
-  let realms = [testRealm];
+  realms.push(testRealm);
   let matrixClient = new MatrixClient({
+    serverName: 'localhost',
     matrixURL: realmServerTestMatrix.url,
     username: realmServerTestMatrix.username,
     seed: realmSecretSeed,
   });
 
-  let reconciler = makeTestReconciler(dbAdapter, realms, {
+  reconciler = makeTestReconciler(dbAdapter, realms, {
     realmsRootPath,
     virtualNetwork,
     queue: publisher,
@@ -1670,6 +2097,7 @@ export async function runTestRealmServer({
     reconciler,
     virtualNetwork,
     matrixClient,
+    automationAccountStanding: testAutomationAdmissionChecks.accountStanding,
     realmServerSecretSeed,
     realmSecretSeed,
     matrixRegistrationSecret,
@@ -1684,7 +2112,33 @@ export async function runTestRealmServer({
     domainsForPublishedRealms,
     definitionLookup,
     prerenderer,
+    // The server shares the realm's journal, as the production server shares
+    // one with every realm it mounts, so a realm it creates appends its
+    // `scan` event there.
+    ...(history ? { changeJournal: history.journal } : {}),
     ...(linkShapePolicy ? { linkShapePolicy } : {}),
+    ...(secureOriginURL ? { secureOriginURL } : {}),
+    ...(googleSignIn ? { googleSignIn } : {}),
+    ...(oauthProvider ? { oauthProvider } : {}),
+    ...(oauthTestResources
+      ? { __testOnlyOAuthResources: oauthTestResources }
+      : {}),
+    ...(oauthTestDocumentOrigins
+      ? { __testOnlyOAuthDocumentOrigins: oauthTestDocumentOrigins }
+      : {}),
+    ...(oauthNewClientLimit ? { oauthNewClientLimit } : {}),
+    ...(oauthUnconnectedClientCap ? { oauthUnconnectedClientCap } : {}),
+    ...(oauthAuthorizationLimit ? { oauthAuthorizationLimit } : {}),
+    ...(oauthTokenLimit ? { oauthTokenLimit } : {}),
+    ...(oauthDeviceCodeLimit ? { oauthDeviceCodeLimit } : {}),
+    ...(secureOriginAppOrigins ? { secureOriginAppOrigins } : {}),
+    ...(clientAddress ? { clientAddress } : {}),
+    ...(matrixAdmin
+      ? {
+          matrixAdminUsername: matrixAdmin.username,
+          matrixAdminPassword: matrixAdmin.password,
+        }
+      : {}),
   });
   let testRealmHttpServer = await awaitListening(
     testRealmServer.listen(parseInt(realmURL.port)),
@@ -1734,6 +2188,9 @@ export async function runTestRealmServerWithRealms({
   linkShapePolicy,
   mediaCacheAdapter,
   clientAddress,
+  secureOriginURL,
+  googleSignIn,
+  oauthProvider,
 }: {
   realmsRootPath: string;
   realms: {
@@ -1768,6 +2225,12 @@ export async function runTestRealmServerWithRealms({
   // that tells callers apart trusts one hop and names each in
   // `X-Forwarded-For`.
   clientAddress?: ConstructorParameters<typeof RealmServer>[0]['clientAddress'];
+  // Where the server's secure origin is, for a test that signs in on it.
+  secureOriginURL?: URL;
+  // Turns on the OAuth provider (see `lib/oauth-provider/`); needs
+  // `secureOriginURL` and `clientAddress` too.
+  oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
+  googleSignIn?: ConstructorParameters<typeof RealmServer>[0]['googleSignIn'];
 }) {
   stripTlsEnvVars();
   ensureDirSync(realmsRootPath);
@@ -1786,11 +2249,16 @@ export async function runTestRealmServerWithRealms({
     queuePublisher: publisher,
     virtualNetwork,
     matrixURL,
+    matrixServerName: 'localhost',
     secretSeed: realmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer,
     createPrerenderAuth: testCreatePrerenderAuth,
+    createOAuthTabAuth: testCreateOAuthTabAuth,
+    mintRunToken: buildMintRunToken(realmSecretSeed),
+    automationAdmissionChecks: testAutomationAdmissionChecks,
     mediaCacheAdapter,
+    meteredCharges: meteredChargesFor(dbAdapter, testPricing),
   });
   await worker.run();
 
@@ -1818,6 +2286,20 @@ export async function runTestRealmServerWithRealms({
       enableFileWatcher,
       definitionLookup,
       mediaCacheAdapter,
+      // Each realm is one of the Boxel API's controllers whenever the server
+      // runs the OAuth provider, as in production.
+      ...(oauthProvider
+        ? {
+            oauth: boxelApiForRealms(
+              boxelApi(dbAdapter, {
+                issuer: oauthIssuer(realmConfig.realmURL.origin),
+                registry: buildRegistry(
+                  oauthIssuer(realmConfig.realmURL.origin),
+                ),
+              }),
+            ),
+          }
+        : {}),
       // Every realm this server serves, reached as the production server
       // reaches them: found without being mounted.
       realmFor: async (url) =>
@@ -1828,6 +2310,14 @@ export async function runTestRealmServerWithRealms({
               dbAdapter,
             })
           : undefined,
+      policyPointerOf: async (url) =>
+        reconciler
+          ? await realmPolicyPointer(url, {
+              reconciler,
+              realmsRootPath,
+              virtualNetwork,
+            })
+          : null,
     });
     await realm.logInToMatrix();
     virtualNetwork.mount(realm.handle);
@@ -1836,6 +2326,7 @@ export async function runTestRealmServerWithRealms({
   }
 
   let matrixClient = new MatrixClient({
+    serverName: 'localhost',
     matrixURL: realmServerTestMatrix.url,
     username: realmServerTestMatrix.username,
     seed: realmSecretSeed,
@@ -1856,6 +2347,7 @@ export async function runTestRealmServerWithRealms({
     reconciler,
     virtualNetwork,
     matrixClient,
+    automationAccountStanding: testAutomationAdmissionChecks.accountStanding,
     realmServerSecretSeed,
     realmSecretSeed,
     matrixRegistrationSecret,
@@ -1874,6 +2366,9 @@ export async function runTestRealmServerWithRealms({
     linkShapePolicy,
     mediaCacheAdapter,
     ...(clientAddress ? { clientAddress } : {}),
+    ...(secureOriginURL ? { secureOriginURL } : {}),
+    ...(googleSignIn ? { googleSignIn } : {}),
+    ...(oauthProvider ? { oauthProvider } : {}),
   });
   let testRealmHttpServer = await awaitListening(
     testRealmServer.listen(parseInt(serverURL.port)),
@@ -2053,6 +2548,62 @@ export async function insertUser(
   } as User;
 }
 
+// The prices a test worker charges at. A prerender tab costs
+// (4 × 0.04048 + 16 × 0.004445) / 8 / 3600 USD a second and a worker process
+// (2 × 0.03238 + 4 × 0.00356) / 2 / 3600 USD a second, at a margin of 2.
+export function testPricing(): Pricing {
+  let check = readPricing(testPricingEnv());
+  if (!check.ok) {
+    throw new Error(`test pricing failed: ${JSON.stringify(check.problems)}`);
+  }
+  return check.pricing;
+}
+
+// The `PRICING_*` environment `testPricing` reads.
+export function testPricingEnv(): Record<string, string> {
+  return {
+    PRICING_PRERENDER_USD_PER_VCPU_HOUR: '0.04048',
+    PRICING_PRERENDER_USD_PER_MEMORY_GB_HOUR: '0.004445',
+    PRICING_PRERENDER_TASK_VCPUS: '4',
+    PRICING_PRERENDER_TASK_MEMORY_GB: '16',
+    PRICING_PRERENDER_TASK_TABS: '8',
+    PRICING_WORKER_USD_PER_VCPU_HOUR: '0.03238',
+    PRICING_WORKER_USD_PER_MEMORY_GB_HOUR: '0.00356',
+    PRICING_WORKER_TASK_VCPUS: '2',
+    PRICING_WORKER_TASK_MEMORY_GB: '4',
+    PRICING_WORKER_TASK_PROCESSES: '2',
+    PRICING_USD_PER_DOWNLOADED_GB: '0.045',
+    PRICING_USD_PER_FILE_STORAGE_GB_MONTH: '0.30',
+    PRICING_USD_PER_DATABASE_STORAGE_GB_MONTH: '0.115',
+    PRICING_MARGIN: '2',
+    PRICING_MINIMUM_BALANCE_FLOOR_CREDITS: '1000',
+  };
+}
+
+// A pricing reporter that logs nothing, for tests that run the startup check.
+export const silentPricingReporter: PricingReporter = {
+  info() {},
+  error() {},
+  alert() {},
+};
+
+// Gives this test process `testPricing()` as the prices it checked at
+// startup, for the module's tests, as a realm server or worker whose pricing
+// check passed has them (`currentPricing()`). A process that had no prices
+// before the module is left without them after it.
+export function setupProcessPricing(hooks: NestedHooks, processName: string) {
+  let pricedBefore = false;
+  hooks.before(function () {
+    pricedBefore = currentPricing() !== undefined;
+    checkPricingAtStartup(processName, testPricingEnv(), silentPricingReporter);
+  });
+  hooks.after(function () {
+    if (!pricedBefore) {
+      checkPricingAtStartup(processName, {}, silentPricingReporter);
+    }
+  });
+}
+
 export async function ensureTestUser(
   dbAdapter: PgAdapter,
   matrixUserId: string,
@@ -2132,8 +2683,10 @@ export function mtimes(
         traverseDir(fullPath);
       } else if (entry.isFile()) {
         const stats = statSync(fullPath);
+        // Floored from `mtimeMs`, as the realm adapter reports it. `Stats.mtime`
+        // is rounded to the millisecond and can land a second later.
         mtimes[paths.fileURL(fullPath.substring(path.length)).href] = unixTime(
-          stats.mtime.getTime(),
+          stats.mtimeMs,
         );
       }
     }
@@ -2194,12 +2747,14 @@ export function setupMatrixRoom(
   },
 ) {
   let matrixClient = new MatrixClient({
+    serverName: 'localhost',
     matrixURL: realmServerTestMatrix.url,
     username: 'node-test_realm',
     seed: realmSecretSeed,
   });
 
   let testAuthRoomId: string | undefined;
+  let testRealmEventRoomId: string | undefined;
 
   hooks.beforeEach(async function () {
     await matrixClient.login();
@@ -2233,15 +2788,53 @@ export function setupMatrixRoom(
     }
 
     testAuthRoomId = payload.sessionRoom;
+
+    // A private test realm whose grants name this user sends its realm
+    // events into a room of its own instead, which a host joins the way this
+    // does.
+    let eventRoomsResponse = await (
+      realmSetup.serverRequest ?? realmSetup.request
+    )
+      .post('/_realm-event-rooms')
+      .set('Accept', 'application/json')
+      .set('Content-Type', 'application/json')
+      .set('Authorization', jwt)
+      .send(JSON.stringify({ realms: [realmSetup.testRealm.url] }));
+    if (eventRoomsResponse.status !== 200) {
+      throw new Error(
+        `Realm server did not answer /_realm-event-rooms: ${eventRoomsResponse.status} ${eventRoomsResponse.text}`,
+      );
+    }
+    testRealmEventRoomId = (
+      eventRoomsResponse.body as { rooms: Record<string, string> }
+    ).rooms[realmSetup.testRealm.url];
+    if (testRealmEventRoomId && !rooms.includes(testRealmEventRoomId)) {
+      await matrixClient.joinRoom(testRealmEventRoomId);
+    }
   });
 
   return {
     matrixClient,
-    // Every event the room received at or after `since`, however many that
-    // is. The comparison is inclusive so an event sent in the same millisecond
-    // the caller recorded its start time still counts.
+    // Every event the realm's events reach this user through at or after
+    // `since`, however many that is, newest first: the session room, and the
+    // realm's event room when it has one. The comparison is
+    // inclusive so an event sent in the same millisecond the caller recorded
+    // its start time still counts.
     getMessagesSince: async function (since: number) {
-      return await matrixClient.roomMessagesSince(testAuthRoomId!, since);
+      let messages = await matrixClient.roomMessagesSince(
+        testAuthRoomId!,
+        since,
+      );
+      if (testRealmEventRoomId) {
+        messages = [
+          ...messages,
+          ...(await matrixClient.roomMessagesSince(
+            testRealmEventRoomId,
+            since,
+          )),
+        ].sort((a, b) => b.origin_server_ts - a.origin_server_ts);
+      }
+      return messages;
     },
   };
 }
@@ -2334,6 +2927,7 @@ type InternalPermissionedRealmSetupOptions = {
   subscribeToRealmEvents?: boolean;
   prerenderer?: Prerenderer;
   published?: boolean;
+  history?: RealmHistory;
   cardSizeLimitBytes?: number;
   fileSizeLimitBytes?: number;
   audioSizeLimitBytes?: number;
@@ -2341,7 +2935,9 @@ type InternalPermissionedRealmSetupOptions = {
   mediaCacheAdapter?: MediaCacheAdapter;
   readIndexDrainBudgetMs?: number;
   linkShapePolicy?: LinkShapePolicy;
+  secureOriginURL?: URL;
   cardDocumentCache?: CardDocumentCache;
+  oauthProvider?: ConstructorParameters<typeof RealmServer>[0]['oauthProvider'];
 };
 
 async function startPermissionedRealmFixture(
@@ -2356,6 +2952,7 @@ async function startPermissionedRealmFixture(
     subscribeToRealmEvents = false,
     prerenderer,
     published = false,
+    history,
     cardSizeLimitBytes,
     fileSizeLimitBytes,
     audioSizeLimitBytes,
@@ -2363,7 +2960,9 @@ async function startPermissionedRealmFixture(
     mediaCacheAdapter,
     readIndexDrainBudgetMs,
     linkShapePolicy,
+    secureOriginURL,
     cardDocumentCache,
+    oauthProvider,
   }: InternalPermissionedRealmSetupOptions,
 ): Promise<{
   testRealmServer: Awaited<ReturnType<typeof runTestRealmServer>>;
@@ -2436,7 +3035,11 @@ async function startPermissionedRealmFixture(
     mediaCacheAdapter,
     readIndexDrainBudgetMs,
     linkShapePolicy,
+    secureOriginURL,
     cardDocumentCache,
+    ...(oauthProvider ? { oauthProvider } : {}),
+    ...(published ? { published: true as const } : {}),
+    ...(history ? { history } : {}),
   });
 
   let request = supertest(testRealmServer.testRealmHttpServer);
@@ -2501,6 +3104,7 @@ export function setupPermissionedRealm(
     prerenderer,
     dbTemplateDatabase,
     published = false,
+    history,
     cardSizeLimitBytes,
     fileSizeLimitBytes,
     audioSizeLimitBytes,
@@ -2508,7 +3112,9 @@ export function setupPermissionedRealm(
     mediaCacheAdapter,
     readIndexDrainBudgetMs,
     linkShapePolicy,
+    secureOriginURL,
     cardDocumentCache,
+    oauthProvider,
   }: {
     permissions: RealmPermissions;
     realmURL?: URL;
@@ -2542,10 +3148,21 @@ export function setupPermissionedRealm(
     // Makes the realm and server this setup builds answer a live card read or
     // search with each card's relationships resolved and nothing side-loaded.
     linkShapePolicy?: LinkShapePolicy;
+    // Gives the server a secure origin (see `lib/secure-origin.ts`).
+    secureOriginURL?: URL;
+    // Turns Boxel's OAuth provider on (see `lib/oauth-provider/`), which
+    // needs a secure origin too. The realm is then one of the Boxel API's
+    // controllers.
+    oauthProvider?: ConstructorParameters<
+      typeof RealmServer
+    >[0]['oauthProvider'];
     // Inject a cache configured for the test (e.g. one that holds its
     // computation open, so a second request is guaranteed to join rather than
     // race). Omit for the production default.
     cardDocumentCache?: CardDocumentCache;
+    // The change journal the realm's writes append to. Omit for a realm that
+    // records no history.
+    history?: RealmHistory;
   },
 ) {
   let testRealmServer: Awaited<ReturnType<typeof runTestRealmServer>>;
@@ -2578,7 +3195,10 @@ export function setupPermissionedRealm(
         mediaCacheAdapter,
         readIndexDrainBudgetMs,
         linkShapePolicy,
+        secureOriginURL,
         cardDocumentCache,
+        oauthProvider,
+        history,
       });
       testRealmServer = server;
 
@@ -2633,11 +3253,13 @@ function permissionedRealmTemplateCacheKey(
     fileSizeLimitBytes: options.fileSizeLimitBytes ?? null,
     audioSizeLimitBytes: options.audioSizeLimitBytes ?? null,
     videoSizeLimitBytes: options.videoSizeLimitBytes ?? null,
-    // `readIndexDrainBudgetMs` and `linkShapePolicy` are
-    // deliberately absent: both tune request-time behavior on the live realm
-    // and leave no trace in the template database, so keying on either would
-    // only fragment the template cache.
+    // `readIndexDrainBudgetMs`, `linkShapePolicy` and `secureOriginURL` are
+    // deliberately absent: each tunes request-time behavior on the live realm
+    // or server and leaves no trace in the template database, so keying on
+    // any of them would only fragment the template cache.
     prerenderer: prerendererCacheKeyPart(options.prerenderer),
+    // The provider's startup may write rows of its own.
+    oauthProvider: Boolean(options.oauthProvider),
   });
 }
 
@@ -2681,6 +3303,7 @@ async function buildPermissionedRealmTemplate(
         subscribeToRealmEvents: options.subscribeToRealmEvents,
         prerenderer: options.prerenderer,
         published: options.published,
+        history: options.history,
         cardSizeLimitBytes: options.cardSizeLimitBytes,
         fileSizeLimitBytes: options.fileSizeLimitBytes,
       },
@@ -3110,6 +3733,7 @@ async function buildBaseRealmTemplate(
     virtualNetwork.mount(base.handle);
 
     let matrixClient = new MatrixClient({
+      serverName: 'localhost',
       matrixURL: realmServerTestMatrix.url,
       username: realmServerTestMatrix.username,
       seed: realmSecretSeed,
@@ -3119,6 +3743,7 @@ async function buildBaseRealmTemplate(
       reconciler: makeTestReconciler(dbAdapter, [base]),
       virtualNetwork,
       matrixClient,
+      automationAccountStanding: testAutomationAdmissionChecks.accountStanding,
       realmServerSecretSeed,
       realmSecretSeed,
       grafanaSecret,
@@ -3323,15 +3948,19 @@ export async function startSimpleRealmServer({
   publisher,
   runner,
   domainsForPublishedRealms,
+  secureOriginURL,
+  googleSignIn,
 }: {
   dbAdapter: PgAdapter;
   publisher: QueuePublisher;
   runner: QueueRunner;
-  // Changes how the server answers, not what it indexes, so every caller
+  // These change how the server answers, not what it indexes, so every caller
   // shares the one template `setupSimpleRealmServerTemplate` builds.
   domainsForPublishedRealms?: Parameters<
     typeof runTestRealmServer
   >[0]['domainsForPublishedRealms'];
+  secureOriginURL?: URL;
+  googleSignIn?: Parameters<typeof runTestRealmServer>[0]['googleSignIn'];
 }): Promise<Server> {
   let realmsRootPath = join(dirSync().name, 'realm_server_simple');
   let testRealmDir = join(realmsRootPath, 'test');
@@ -3347,6 +3976,8 @@ export async function startSimpleRealmServer({
     runner,
     matrixURL,
     domainsForPublishedRealms,
+    secureOriginURL,
+    googleSignIn,
   });
   return testRealmHttpServer;
 }
@@ -3458,6 +4089,197 @@ export function createJWT(
   );
 }
 
+// Where `automationFixture` puts its Automation card in a realm, relative
+// to the realm's root.
+export const TEST_AUTOMATION_PATH = 'automation/test-run';
+
+// Per-run caps that no test reaches unless it means to.
+export const ROOMY_AUTOMATION_CAPS = {
+  callApiCalls: 1000,
+  responseBytes: 100 * 1024 * 1024,
+  resolveCalls: 1000,
+  aiCredits: 100000,
+  writes: 1000,
+  seconds: 600,
+  dailyCredits: null,
+  monthlyCredits: 100000,
+};
+
+// Fixture files for an Automation card at `path` (`TEST_AUTOMATION_PATH`) that
+// declares `operations` (each type's operations by name) and `caps`, with a
+// script beside it. The card adopts from the catalog's Automation card, so a
+// module using it calls `setupCatalogTestSubset(hooks)`. A run of it is made
+// with `createAutomationRunToken`'s `automation` option.
+export function automationFixture({
+  operations,
+  caps = {},
+  path = TEST_AUTOMATION_PATH,
+  triggers = [],
+  batchedAI = false,
+}: {
+  operations: {
+    type: { module: string; name: string };
+    names: string[];
+  }[];
+  caps?: Partial<Record<keyof typeof ROOMY_AUTOMATION_CAPS, number | null>>;
+  // The card's triggers, as the card stores them (`kind`, `label`, and the
+  // fields for that kind).
+  triggers?: Record<string, unknown>[];
+  // Where the card goes, relative to the realm's root, for a realm that
+  // holds more than one.
+  path?: string;
+  // Whether the card turns on batched AI.
+  batchedAI?: boolean;
+}): Record<string, string> {
+  let scriptName = `${path.split('/').pop()}-script.js`;
+  return {
+    [`${path}.json`]: JSON.stringify({
+      data: {
+        type: 'card',
+        attributes: {
+          cardInfo: { name: 'Test automation' },
+          triggers,
+          operations: operations.flatMap(({ type, names }) =>
+            names.map((operation) => ({
+              targetType: { module: type.module, name: type.name },
+              operation,
+            })),
+          ),
+          caps: { ...ROOMY_AUTOMATION_CAPS, ...caps },
+          params: [],
+          ...(batchedAI ? { batchedAI: true } : {}),
+        },
+        relationships: {
+          script: { links: { self: `./${scriptName}` } },
+        },
+        meta: { adoptsFrom: automationRef },
+      },
+    }),
+    [`${path}-script.js`]: 'export default async function () {}\n',
+  };
+}
+
+// The run token of a new run of an automation in `realm`, acting as
+// `actsAs`: what an automation run's calls carry. The run is started by
+// `attempt` and is running, so the token is admitted until the run's row
+// changes or `timeLimitSeconds` pass. `automation` is the automation card's
+// path in the realm (`TEST_AUTOMATION_PATH` for `automationFixture`'s);
+// without it the run is of a card that doesn't exist, so it declares
+// nothing.
+//
+// A run's `callApi` is served only by a binding with an automation approval
+// matching the version the run's attempt recorded. `approveBindings` gives
+// the run what a switched-on automation whose key owners approved it has: a
+// row for its automation, a recorded version, and an approval of that
+// version by each binding in the realm as the token is made. A test
+// that approves a binding after making the token makes a new one.
+export async function createAutomationRunToken(
+  dbAdapter: DBAdapter,
+  realm: Realm,
+  actsAs: string,
+  {
+    attempt = 1,
+    readRealms = [],
+    grantedRealms = [],
+    writeRealms = [],
+    writesCap = 100,
+    timeLimitSeconds = 600,
+    automation,
+    approveBindings = false,
+    trigger = 'test',
+  }: {
+    attempt?: number;
+    readRealms?: string[];
+    // Other realms the automation's card names, and those of them it gives
+    // `write` (ADR 026 §1.6).
+    grantedRealms?: string[];
+    writeRealms?: string[];
+    writesCap?: number;
+    timeLimitSeconds?: number;
+    automation?: string;
+    approveBindings?: boolean;
+    // The run's trigger label.
+    trigger?: string;
+  } = {},
+): Promise<{ token: string; run: AutomationRun }> {
+  let created = await createAutomationRun(dbAdapter, {
+    automationId: rri(
+      `${realm.url}${automation ?? `Automation/test-${randomUUID()}`}`,
+    ),
+    realm: ri(realm.url),
+    trigger,
+    slot: randomUUID(),
+    actsAs,
+  });
+  let start = await startAutomationRunAttempt(dbAdapter, created.id, attempt);
+  if (start.kind !== 'run') {
+    throw new Error(`expected the test run to start, got ${start.kind}`);
+  }
+  if (approveBindings) {
+    await approveRunForRealmBindings(dbAdapter, realm, start.run);
+  }
+  let token = mintRunToken({
+    realmSecretSeed,
+    run: start.run,
+    realmURL: realm.url,
+    readRealms,
+    grantedRealms,
+    writeRealms,
+    writesCap,
+    realmServerURL: realm.realmServerURL,
+    timeLimitSeconds,
+  });
+  return { token, run: start.run };
+}
+
+const TEST_RUN_VERSION = { versionKey: 'test-run-version', callApiCalls: 1000 };
+
+// Approves `run`'s automation for every binding in `realm`, whatever its
+// state (so a suspended or changed binding still answers its own refusal), at the
+// version the run records, as each key's owner approving the automation at
+// switch-on does. The automation's row is written if it has none, with the
+// run's identity as payer.
+async function approveRunForRealmBindings(
+  dbAdapter: DBAdapter,
+  realm: Realm,
+  run: AutomationRun,
+): Promise<void> {
+  await dbAdapter.execute(
+    `INSERT INTO automations (automation_id, realm, payer, caps_snapshot, scheduled_since)
+     VALUES ($1, $2, $3, '{}'::jsonb, now())
+     ON CONFLICT (automation_id) DO NOTHING`,
+    { bind: [run.automationId, run.realm, run.actsAs] },
+  );
+  // The run records a version but no operations, so its admission checks
+  // the operations its card declares as the realm reads them.
+  await dbAdapter.execute(
+    `UPDATE automation_runs SET version_key = $1, version_call_api_calls = $2 WHERE id = $3`,
+    {
+      bind: [
+        TEST_RUN_VERSION.versionKey,
+        TEST_RUN_VERSION.callApiCalls,
+        run.id,
+      ],
+    },
+  );
+  await dbAdapter.execute(
+    `INSERT INTO automation_key_approvals (automation_id, binding_id, approved_by, version, version_key, call_api_calls)
+     SELECT $1, b.id, b.approved_by, '{}'::jsonb, $2, $3
+       FROM key_bindings b
+      WHERE b.realm_url = $4
+     ON CONFLICT (automation_id, binding_id) DO UPDATE
+       SET version_key = EXCLUDED.version_key, call_api_calls = EXCLUDED.call_api_calls`,
+    {
+      bind: [
+        run.automationId,
+        TEST_RUN_VERSION.versionKey,
+        TEST_RUN_VERSION.callApiCalls,
+        realm.url,
+      ],
+    },
+  );
+}
+
 // Variant that builds a realm JWT from URL + seed instead of a Realm
 // instance. Useful when the realm hasn't been mounted yet (Phase 3 lazy
 // mount): the request that carries this JWT is the trigger that mounts
@@ -3534,10 +4356,6 @@ export function realmConfigCardJSON(
     // The pointer to the realm's policy card. Typed loosely so a test can
     // write a malformed one.
     policy?: unknown;
-    // How the realm limits and blocks callers its policy admits without a
-    // session. Typed loosely so a test can write malformed ones.
-    anonymousRateLimit?: unknown;
-    anonymousBlocklist?: unknown;
   } = {},
 ): string {
   let attrs: Record<string, unknown> = {};
@@ -3563,12 +4381,6 @@ export function realmConfigCardJSON(
   if (config.policy !== undefined) {
     attrs.policy = config.policy;
   }
-  if (config.anonymousRateLimit !== undefined) {
-    attrs.anonymousRateLimit = config.anonymousRateLimit;
-  }
-  if (config.anonymousBlocklist !== undefined) {
-    attrs.anonymousBlocklist = config.anonymousBlocklist;
-  }
   return JSON.stringify({
     data: {
       type: 'card',
@@ -3581,4 +4393,25 @@ export function realmConfigCardJSON(
       },
     },
   });
+}
+
+// What the test Matrix server says of each account an automation run's
+// admission asks about. An account not named here is usable; a test that
+// deactivates one sets it here and clears it when it's done.
+export const testAccountStandings = new Map<string, AccountStanding>();
+
+// The admission checks a test worker uses: account standings read from
+// `testAccountStandings` rather than the Matrix server, where the test users
+// have no accounts.
+export const testAutomationAdmissionChecks: AutomationAdmissionChecks = {
+  accountStanding: async (user) => testAccountStandings.get(user) ?? 'usable',
+};
+
+// A resume's admission that admits every payer, for a test of what resuming
+// does once its payer is admitted.
+export async function admitAnyPayer(
+  _payer: string,
+  _firstRun: { at: number | null },
+): Promise<undefined> {
+  return undefined;
 }

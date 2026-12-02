@@ -1,6 +1,10 @@
 import {
+  isPrefixForm,
+  isSubmissionBranchName,
   logger,
+  resolveRRIReference,
   toBranchName,
+  type RealmResourceIdentifier,
   type RunCommandResponse,
 } from '@cardstack/runtime-common';
 import { isBinaryFilename } from '@cardstack/runtime-common/infer-content-type';
@@ -14,6 +18,7 @@ import type {
   EnqueueRunCommandFn,
 } from '../command-runner.ts';
 import type { GitHubClient } from '../github.ts';
+import { SubmissionRejectedError } from '../submission-rejected-error.ts';
 
 export type LintSubmissionFilesFn = (
   files: SubmissionFile[],
@@ -77,7 +82,11 @@ export interface PrListingWorkflowHandlerDeps {
   enqueueRunCommand: EnqueueRunCommandFn;
   githubClient: GitHubClient;
   lintSubmissionFiles: LintSubmissionFilesFn;
+  linkCheckDelayMs?: number;
 }
+
+const LINK_CHECK_ATTEMPTS = 5;
+const DEFAULT_LINK_CHECK_DELAY_MS = 2000;
 
 // Inline orchestrator for the listing-PR workflow. Workaround until
 // user-based proxy requests exist (would let users register auth tokens for
@@ -87,12 +96,15 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
   private enqueueRunCommand: EnqueueRunCommandFn;
   private createListingPRHandler: CreateListingPRHandler;
   private lintSubmissionFiles: LintSubmissionFilesFn;
+  private linkCheckDelayMs: number;
 
   constructor(deps: PrListingWorkflowHandlerDeps) {
     this.submissionBotUserId = deps.submissionBotUserId;
     this.enqueueRunCommand = deps.enqueueRunCommand;
     this.createListingPRHandler = new CreateListingPRHandler(deps.githubClient);
     this.lintSubmissionFiles = deps.lintSubmissionFiles;
+    this.linkCheckDelayMs =
+      deps.linkCheckDelayMs ?? DEFAULT_LINK_CHECK_DELAY_MS;
   }
 
   matches(eventContent: BotTriggerEventContent): boolean {
@@ -142,9 +154,10 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     let workflowCardRealm = optionalString(input.workflowCardRealm) ?? realmURL;
     // Prefer the trigger's explicit branchName so PrCard, GitHub commit,
     // and the persisted card attribute all use the exact same string.
-    let branchName =
+    let branchName = requireSubmissionBranchName(
       optionalString(input.branchName) ??
-      toBranchName(listingName ?? 'UntitledListing');
+        toBranchName(listingName ?? 'UntitledListing'),
+    );
 
     return {
       runAs,
@@ -173,7 +186,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     let input = eventContent.input as Record<string, unknown>;
     let realmURL = eventContent.realm as string;
 
-    let workflowCardUrl = requireString(
+    let workflowCardUrl = requireCardId(
       input.workflowCardUrl,
       'workflowCardUrl',
     );
@@ -192,25 +205,31 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     let rels = (workflowDoc?.data?.relationships ?? {}) as Record<string, any>;
 
     let roomId = requireString(attrs.roomId, 'workflow card roomId');
-    // Resolve relative `links.self` against the workflow card URL — the
+    // Resolve relative `links.self` against the workflow card id — the
     // realm-server serializes them as e.g. "../CardListing/abc".
-    let rawListingSelf = requireString(
-      rels.listing?.links?.self,
+    let listingId = requireCardId(
+      resolveRRIReference(
+        requireString(rels.listing?.links?.self, 'workflow card listing.self'),
+        workflowCardUrl,
+      ),
       'workflow card listing.self',
     );
-    let listingId = new URL(rawListingSelf, workflowCardUrl).href;
     // Reuse the persisted branchName so retry targets the same branch as the
     // original create attempt; recover listingName from `Submit <X>` title
     // for PR title/commit messages.
     let listingName =
       optionalString(attrs.listingName) ??
       stripSubmitPrefix(optionalString(attrs.title));
-    let branchName =
+    let branchName = requireSubmissionBranchName(
       optionalString(attrs.branchName) ??
-      toBranchName(listingName ?? 'UntitledListing');
+        toBranchName(listingName ?? 'UntitledListing'),
+    );
     let rawPrCardSelf = optionalString(rels.prCard?.links?.self);
     let existingPrCardUrl = rawPrCardSelf
-      ? new URL(rawPrCardSelf, workflowCardUrl).href
+      ? requireCardId(
+          resolveRRIReference(rawPrCardSelf, workflowCardUrl),
+          'workflow card prCard.self',
+        )
       : null;
 
     return {
@@ -350,17 +369,26 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     }
 
     if (!outcome.passed) {
-      log.error('pr-listing-create: lint found unfixable errors', {
-        errorCount: outcome.lintErrors.length,
-      });
+      log[outcome.lintRanOutOfMemory ? 'error' : 'warn'](
+        'pr-listing-create: lint found unfixable errors',
+        {
+          errorCount: outcome.lintErrors.length,
+          lintRanOutOfMemory: outcome.lintRanOutOfMemory,
+        },
+      );
       await this.patchWorkflowCard(ctx, {
         attributes: { lintStatus: 'failed', lintErrors: outcome.lintErrors },
       });
       // The individual errors are already persisted in lintErrors above;
       // keep the thrown message short so prCreationError doesn't repeat them.
-      throw new Error(
-        `Lint failed with ${outcome.lintErrors.length} unfixable error(s)`,
-      );
+      let message = `Lint failed with ${outcome.lintErrors.length} unfixable error(s)`;
+      // An out-of-memory lint thread is a fault in the lint worker, so it is
+      // reported. Otherwise the errors are in the user's code, and the
+      // submission is rejected.
+      if (outcome.lintRanOutOfMemory) {
+        throw new Error(message);
+      }
+      throw new SubmissionRejectedError(message);
     }
 
     log.info('pr-listing-create: lint passed', {
@@ -438,6 +466,7 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     );
     await this.createListingPRHandler.addContentsToCommit(
       ctx.syntheticCreateEvent,
+      ctx.runAs,
       prCardData.textFiles.map((f) => ({
         path: f.filename,
         content: f.contents,
@@ -464,11 +493,67 @@ export class PrListingWorkflowHandler implements BotCommandHandler {
     prCardUrl: string | null,
   ): Promise<void> {
     if (!ctx.workflowCardUrl || !prCardUrl) return;
+    let isNewPrCard = prCardUrl !== ctx.existingPrCardUrl;
+    if (isNewPrCard) {
+      // The link patch runs as the submitter and loads the PR card, which
+      // reads as a 404 to anyone but its writer until its first index pass
+      // ends. The bot wrote it, so the bot's read waits for that pass.
+      await this.withRetries(() =>
+        this.fetchCardDocument({
+          cardId: prCardUrl,
+          runAs: this.submissionBotUserId,
+          realmURL: ctx.submissionRealm,
+        }),
+      );
+    }
     await this.patchWorkflowCard(ctx, {
       relationships: {
         prCard: { links: { self: prCardUrl } },
       },
     });
+    if (isNewPrCard) {
+      await this.confirmPrCardLinked(ctx, ctx.workflowCardUrl, prCardUrl);
+    }
+  }
+
+  // A patch job reports ready before its save lands, and a link whose target
+  // failed to load is saved as null, so the link is read back.
+  private async confirmPrCardLinked(
+    ctx: WorkflowContext,
+    workflowCardUrl: string,
+    prCardUrl: string,
+  ): Promise<void> {
+    await this.withRetries(async () => {
+      let doc = await this.fetchCardDocument({
+        cardId: workflowCardUrl,
+        runAs: ctx.runAs,
+        realmURL: ctx.workflowCardRealm,
+      });
+      let self = optionalString(doc?.data?.relationships?.prCard?.links?.self);
+      let linked = self
+        ? resolveRRIReference(self, workflowCardUrl as RealmResourceIdentifier)
+        : undefined;
+      if (!linked || !sameCardId(linked, prCardUrl)) {
+        throw new Error(
+          `the workflow card's PR card link did not save (expected ${prCardUrl})`,
+        );
+      }
+    });
+  }
+
+  private async withRetries<T>(fn: () => Promise<T>): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < LINK_CHECK_ATTEMPTS; attempt++) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, this.linkCheckDelayMs));
+      }
+      try {
+        return await fn();
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError;
   }
 
   // Retry reuses a card still carrying the previous attempt's failure; clear
@@ -613,6 +698,35 @@ function requireString(value: unknown, fieldName: string): string {
     throw new Error(`pr-listing trigger missing required field: ${fieldName}`);
   }
   return value.trim();
+}
+
+// A card id in either RRI form. A relative or malformed id is refused here, so
+// a retry fails while its context is built instead of in a later step.
+function requireCardId(
+  value: unknown,
+  fieldName: string,
+): RealmResourceIdentifier {
+  let id = requireString(value, fieldName);
+  if (!isPrefixForm(id) && !URL.canParse(id)) {
+    throw new Error(
+      `pr-listing trigger field ${fieldName} is not an absolute card id: ${id}`,
+    );
+  }
+  return id as RealmResourceIdentifier;
+}
+
+function sameCardId(a: string, b: string): boolean {
+  let strip = (id: string) => id.replace(/\.json$/, '');
+  return strip(a) === strip(b);
+}
+
+// The branch name is also the folder the submission's files land in, and the
+// caller supplies it, so it has to be one `toBranchName` could have made.
+function requireSubmissionBranchName(branchName: string): string {
+  if (!isSubmissionBranchName(branchName)) {
+    throw new Error(`'${branchName}' is not a submission branch name`);
+  }
+  return branchName;
 }
 
 function optionalString(value: unknown): string | null {

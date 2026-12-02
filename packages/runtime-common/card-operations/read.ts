@@ -25,7 +25,10 @@ import type {
 } from './dispatch.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 import type { LocalPath } from '../paths.ts';
-import type { SingleFileMetaDocument } from '../document-types.ts';
+import type {
+  SingleCardDocument,
+  SingleFileMetaDocument,
+} from '../document-types.ts';
 import type { SearchResultError } from '../realm-index-query-engine.ts';
 
 // ============================================================================
@@ -215,6 +218,14 @@ async function readDocument(
         }
       : {}),
   };
+  // The card's data is served even though its render failed: the index visit
+  // that read it succeeded, and a client rendering the card itself does not
+  // need the prerendered output. The failure is reported beside the data, on
+  // the document's own `meta` rather than the resource's, so a client echoing
+  // the resource back in a write never carries it.
+  if (result.renderError) {
+    doc.meta = { ...doc.meta, renderError: result.renderError };
+  }
   return {
     document: doc,
     // The assembled document, unprojected. `runOperation` runs the `output`
@@ -232,6 +243,7 @@ async function readDocument(
       lastModified: numberOrNull(doc.data.meta.lastModified),
       generation: result.generation,
       captures: result.captures,
+      renderError: result.renderError,
       deps: result.deps,
     },
     queryBacked: result.queryBacked,
@@ -282,6 +294,7 @@ async function readHeaders(
         lastModified: file.lastModified,
         generation: file.generation,
         captures: file.captures,
+        renderError: null,
         deps: file.deps,
       };
     }
@@ -316,6 +329,7 @@ async function readHeaders(
     lastModified: row.lastModified,
     generation: row.generation,
     captures: row.captures,
+    renderError: row.renderError,
     deps: row.deps,
   };
 }
@@ -331,6 +345,7 @@ function headersFromDisk(
     lastModified: numberOrNull(document.data.attributes?.lastModified),
     generation: null,
     captures: null,
+    renderError: null,
     deps: null,
   };
 }
@@ -453,6 +468,25 @@ async function missingTarget(
     detail: `${url.href} has not finished indexing`,
     meta: { awaitingIndex: true },
   });
+}
+
+// An instance target's indexed document, for a behavior that reads the card's
+// fields rather than serving it: its stored values and its computed ones as the
+// index holds them, with no links assembled.
+export async function indexedInstance(
+  core: OperationCore,
+  url: URL,
+): Promise<SingleCardDocument> {
+  let result = await core.indexQueryEngine.cardDocument(url, {
+    loadLinks: false,
+  });
+  if (result === undefined) {
+    throw await missingTarget(core, url, localPathFor(core, url));
+  }
+  if (result.type === 'error') {
+    throw errorRowFailure(url, result);
+  }
+  return result.doc;
 }
 
 function numberOrNull(value: unknown): number | null {

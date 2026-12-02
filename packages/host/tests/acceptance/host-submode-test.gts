@@ -1,6 +1,7 @@
 import {
   click,
   fillIn,
+  find,
   settled,
   triggerEvent,
   waitFor,
@@ -18,13 +19,16 @@ import {
   baseRealm,
   param,
   query,
+  ReadinessTimeoutError,
   type PublishProgress,
 } from '@cardstack/runtime-common';
 
+import { AUTO_HIDE_MS } from '@cardstack/host/components/ai-assistant/toast';
 import ENV from '@cardstack/host/config/environment';
 import type RealmService from '@cardstack/host/services/realm';
 
 import {
+  delay,
   setupRealmCacheTeardown,
   withCachedRealmSetup,
   getDbAdapter,
@@ -36,6 +40,7 @@ import {
   visitOperatorMode,
   testRealmInfo,
   realmConfigCardJSON,
+  fixtureImageURL,
 } from '../helpers';
 
 // Per-user published-realm URL host. Standard mode: `localhost:4201`;
@@ -51,6 +56,7 @@ const publishedSpaceHost = ENV.publishedRealmBoxelSpaceDomain;
 import { viewCardDemoCardSource } from '../helpers/cards/view-card-demo';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
+import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
 
 const personCardSource = `
   import { contains, containsMany, field, linksToMany, CardDef, Component } from "@cardstack/base/card-api";
@@ -261,7 +267,7 @@ module('Acceptance | host submode', function (hooks) {
           },
           meta: {
             adoptsFrom: {
-              module: 'https://cardstack.com/base/realm-config',
+              module: '@cardstack/base/realm-config',
               name: 'RealmConfig',
             },
           },
@@ -631,6 +637,26 @@ module('Acceptance | host submode', function (hooks) {
       assert.dom('.host-mode-content:not(.is-wide)').exists();
     });
 
+    test('a default width card keeps the realm background and its border', async function (assert) {
+      await visitOperatorMode({
+        submode: 'host',
+        trail: [`${testRealmURL}Person/1.json`],
+      });
+      await waitFor(`[data-test-host-mode-card="${testRealmURL}Person/1"]`);
+
+      assert.dom('[data-test-host-mode-content]').hasStyle({
+        'background-image': `url("${fixtureImageURL(
+          '/test-fixtures/realm-images/pawel-czerwinski-Ly-ZLa-A5jti-Y-unsplash.jpg',
+        )}")`,
+      });
+      assert
+        .dom('[data-test-host-mode-primary-card]')
+        .hasStyle({ 'border-radius': '20px' });
+      assert
+        .dom('[data-test-host-mode-primary-card]')
+        .doesNotHaveStyle({ 'box-shadow': 'none' });
+    });
+
     test('viewCard stacks the linked card in host submode', async function (assert) {
       let targetStackId = `${testRealmURL}ViewCardDemo/2`;
 
@@ -650,6 +676,33 @@ module('Acceptance | host submode', function (hooks) {
       assert
         .dom(`[data-test-host-mode-stack-item="${targetStackId}"]`)
         .exists();
+    });
+
+    test('a card opened in host submode appears in Recents, and going back to one keeps its place', async function (assert) {
+      let primaryCardId = `${testRealmURL}ViewCardDemo/1`;
+      let stackCardId = `${testRealmURL}ViewCardDemo/2`;
+      let recentCards = getService('recent-cards-service');
+
+      await visitOperatorMode({
+        submode: 'host',
+        trail: [`${primaryCardId}.json`],
+      });
+      assert.strictEqual(recentCards.recentCardIds[0], primaryCardId);
+
+      await click(
+        `[data-test-host-mode-card="${primaryCardId}"] [data-test-view-card-demo-button]`,
+      );
+      await waitFor(`[data-test-host-mode-stack-item="${stackCardId}"]`);
+      assert.strictEqual(recentCards.recentCardIds[0], stackCardId);
+
+      await click(`[data-test-host-mode-breadcrumb="${primaryCardId}"]`);
+      await waitUntil(
+        () =>
+          !document.querySelector(
+            `[data-test-host-mode-stack-item="${stackCardId}"]`,
+          ),
+      );
+      assert.strictEqual(recentCards.recentCardIds[0], stackCardId);
     });
 
     test('viewCard tabs maintain state after stacking and closing cards', async function (assert) {
@@ -897,6 +950,144 @@ module('Acceptance | host submode', function (hooks) {
       assert.dom('[data-test-ai-assistant-panel]').exists();
     });
 
+    test('a panel left open shows its session on leaving host submode', async function (assert) {
+      await visitOperatorMode({
+        submode: 'host',
+        stacks: [[{ id: `${testRealmURL}Person/1.json`, format: 'isolated' }]],
+        trail: [`${testRealmURL}Person/1.json`],
+        aiAssistantOpen: true,
+      });
+      assert.dom('[data-test-ai-assistant-panel]').doesNotExist();
+
+      await click('[data-test-submode-switcher-button]');
+      await click('[data-test-boxel-menu-item-text="Interact"]');
+
+      assert.dom('[data-test-ai-assistant-panel]').exists();
+      await waitFor('[data-test-room]');
+      assert.dom('[data-test-room]').exists();
+    });
+
+    test('the AI assistant toast shows a reply that arrived in host submode only after leaving it', async function (assert) {
+      let roomId = mockMatrixUtils.createAndJoinRoom({
+        sender: '@testuser:localhost',
+        name: 'Background Room',
+      });
+      await visitOperatorMode({
+        submode: 'host',
+        stacks: [[{ id: `${testRealmURL}Person/1.json`, format: 'isolated' }]],
+        trail: [`${testRealmURL}Person/1.json`],
+      });
+
+      mockMatrixUtils.simulateRemoteMessage(roomId, '@aibot:localhost', {
+        body: 'A reply that arrived in host submode.',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+      });
+      // The toast holds the reply while it is hidden.
+      await waitUntil(() =>
+        find('[data-test-ai-assistant-toast-content]')?.textContent?.includes(
+          'A reply that arrived in host submode.',
+        ),
+      );
+      assert.dom('[data-test-ai-assistant-toast]').doesNotExist();
+      assert
+        .dom('[data-test-ai-assistant-toast-root]')
+        .hasAttribute(
+          'inert',
+          '',
+          'a screen reader cannot reach the hidden reply',
+        );
+      // Outlast the hidden toast's auto-hide, so only a toast mounted on
+      // leaving host submode can show the reply.
+      await delay(AUTO_HIDE_MS + 100);
+
+      await click('[data-test-submode-switcher-button]');
+      await click('[data-test-boxel-menu-item-text="Interact"]');
+
+      assert.dom('[data-test-ai-assistant-toast]').exists();
+      assert
+        .dom('[data-test-ai-assistant-toast-content]')
+        .containsText('A reply that arrived in host submode.');
+    });
+
+    module('with the dashboard open over host submode', function () {
+      async function openDashboardOverHostSubmode() {
+        await visitOperatorMode({
+          submode: 'interact',
+          stacks: [
+            [{ id: `${testRealmURL}Person/1.json`, format: 'isolated' }],
+          ],
+        });
+        await click('[data-test-submode-switcher-button]');
+        await click('[data-test-boxel-menu-item-text="Host"]');
+        await click('[data-test-workspace-chooser-toggle]');
+      }
+
+      test('the dashboard shows search and the AI assistant, and closing it hides the panel without closing it', async function (assert) {
+        await openDashboardOverHostSubmode();
+
+        assert.dom('[data-test-dashboard]').exists();
+        assert.dom('[data-test-open-search-field]').exists();
+        assert.dom('[data-test-open-ai-assistant]').exists();
+
+        await click('[data-test-open-ai-assistant]');
+        assert.dom('[data-test-ai-assistant-panel]').exists();
+
+        await click('[data-test-workspace-chooser-toggle]');
+        assert.dom('[data-test-host-submode]').exists();
+        assert.dom('[data-test-open-search-field]').doesNotExist();
+        assert.dom('[data-test-open-ai-assistant]').doesNotExist();
+        assert.dom('[data-test-ai-assistant-panel]').doesNotExist();
+
+        await click('[data-test-workspace-chooser-toggle]');
+        assert.dom('[data-test-ai-assistant-panel]').exists();
+      });
+
+      test("a new session from the dashboard's Agents flyout opens the panel on it", async function (assert) {
+        await openDashboardOverHostSubmode();
+
+        await click('[data-test-section-rail-entry="agents"]');
+        await click(
+          '[data-test-section-rail-flyout="agents"] [data-test-section-rail-ai-new-session]',
+        );
+
+        assert.dom('[data-test-ai-assistant-panel]').exists();
+        await waitFor('[data-test-room]');
+        assert.dom('[data-test-room]').exists();
+      });
+
+      test('a panel left open shows its session when the dashboard opens', async function (assert) {
+        await visitOperatorMode({
+          submode: 'host',
+          stacks: [
+            [{ id: `${testRealmURL}Person/1.json`, format: 'isolated' }],
+          ],
+          trail: [`${testRealmURL}Person/1.json`],
+          aiAssistantOpen: true,
+        });
+        assert.dom('[data-test-ai-assistant-panel]').doesNotExist();
+
+        await click('[data-test-workspace-chooser-toggle]');
+
+        assert.dom('[data-test-ai-assistant-panel]').exists();
+        await waitFor('[data-test-room]');
+        assert.dom('[data-test-room]').exists();
+      });
+
+      test('a search result opens in interact submode', async function (assert) {
+        await openDashboardOverHostSubmode();
+
+        await click('[data-test-open-search-field]');
+        await fillIn('[data-test-search-field]', 'B C');
+        await click(`[data-test-search-result="${testRealmURL}Person/2"]`);
+
+        assert.dom('[data-test-dashboard]').doesNotExist();
+        assert.dom('[data-test-interact-submode]').exists();
+        assert.dom(`[data-test-stack-card="${testRealmURL}Person/2"]`).exists();
+      });
+    });
+
     module('publish and unpublish realm', function (hooks) {
       // This module calls no caching helper of its own, so the registration below
       // looks superfluous. It isn't. The parent's beforeEach runs for these tests
@@ -935,7 +1126,7 @@ module('Acceptance | host submode', function (hooks) {
             sourceRealmURL,
             publishedRealmURL,
             publishedRealmId: '1',
-            lastPublishedAt: String(new Date().getTime()),
+            lastPublishedAt: String(TEST_CLOCK_INSTANT),
             status: 'published',
           };
         };
@@ -961,6 +1152,94 @@ module('Acceptance | host submode', function (hooks) {
         getService('realm-server').allocateUnlistedPath = async (
           sourceRealmURL: string,
         ) => ({ sourceRealmURL, slug: 'defaultunlistedab' });
+      });
+
+      test('the Publishing popover closes with its publish, even when the publish fails', async function (assert) {
+        getService('realm-server').publishRealm = async () => {
+          await publishDeferred.promise;
+          throw new Error('The domain refused the publish');
+        };
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        await click('[data-test-default-domain-checkbox]');
+        await click('[data-test-publish-button]');
+        await click('[data-test-publish-realm-modal] [data-test-close-modal]');
+        await waitUntil(() =>
+          find('[data-test-publish-realm-button]')?.textContent?.includes(
+            'Publishing…',
+          ),
+        );
+        await click('[data-test-publish-realm-button]');
+        assert.dom('[data-test-publishing-realm-popover]').exists();
+
+        publishDeferred.fulfill();
+        await waitUntil(
+          () =>
+            !find('[data-test-publish-realm-button]')?.textContent?.includes(
+              'Publishing…',
+            ),
+        );
+
+        assert
+          .dom('[data-test-publishing-realm-popover]')
+          .doesNotExist('it closes with the failed publish');
+      });
+
+      test('leaving host mode with the publish dialog open closes it, so it does not come back', async function (assert) {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+        await click('[data-test-publish-realm-button]');
+        assert.dom('[data-test-publish-realm-modal]').exists();
+
+        let operatorModeState = getService('operator-mode-state-service');
+        operatorModeState.updateSubmode('interact');
+        await settled();
+        operatorModeState.updateSubmode('host');
+        await settled();
+
+        assert.dom('[data-test-host-submode]').exists();
+        assert.dom('[data-test-publish-realm-modal]').doesNotExist();
+      });
+
+      test('closing the publish dialog returns focus to the publish button, after it turns to Publishing', async function (assert) {
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+
+        await click('[data-test-publish-realm-button]');
+        await click('[data-test-default-domain-checkbox]');
+        await click('[data-test-publish-button]');
+        await waitUntil(() =>
+          find('[data-test-publish-realm-button]')?.textContent?.includes(
+            'Publishing…',
+          ),
+        );
+
+        await click('[data-test-publish-realm-modal] [data-test-close-modal]');
+
+        // The focus trap hands focus back after a timeout that settled()
+        // doesn't track.
+        await waitUntil(
+          () =>
+            document.activeElement === find('[data-test-publish-realm-button]'),
+          { timeoutMessage: 'focus never returned to the publish button' },
+        );
+        assert.dom('[data-test-publish-realm-button]').isFocused();
+
+        // Let the publish finish, so nothing is left running past the test.
+        publishDeferred.fulfill();
+        await waitUntil(
+          () =>
+            !find('[data-test-publish-realm-button]')?.textContent?.includes(
+              'Publishing…',
+            ),
+        );
       });
 
       test('can publish realm', async function (assert) {
@@ -1033,6 +1312,98 @@ module('Acceptance | host submode', function (hooks) {
           )
           .hasAttribute('href', `https://testuser.${publishedSpaceHost}/test/`)
           .hasAttribute('target', '_blank');
+      });
+
+      // The space domain is served under a one-level wildcard certificate, so
+      // a dotted username's Boxel Space has to stay one label deep.
+      test('publishes a dotted username to a single-label Boxel Space host', async function (assert) {
+        let matrixService = getService('matrix-service');
+        Object.defineProperty(matrixService, 'userName', {
+          configurable: true,
+          get: () => 'first.last',
+        });
+        let publishedURLs: string[] = [];
+        let realmServer = getService('realm-server');
+        let publishRealm = realmServer.publishRealm;
+        realmServer.publishRealm = async (
+          sourceRealmURL: string,
+          publishedRealmURL: string,
+        ) => {
+          publishedURLs.push(publishedRealmURL);
+          return publishRealm(sourceRealmURL, publishedRealmURL);
+        };
+        publishDeferred.fulfill();
+
+        try {
+          await visitOperatorMode({
+            submode: 'host',
+            trail: [`${testRealmURL}Person/1.json`],
+          });
+
+          await click('[data-test-publish-realm-button]');
+          assert
+            .dom('[data-test-publish-realm-modal]')
+            .containsText(`https://first-last.${publishedSpaceHost}/test/`);
+          assert
+            .dom('[data-test-publish-realm-modal]')
+            .doesNotContainText(`first.last.${publishedSpaceHost}`);
+
+          await click('[data-test-default-domain-checkbox]');
+          await click('[data-test-publish-button]');
+          await waitUntil(() => publishedURLs.length > 0);
+
+          assert.deepEqual(publishedURLs, [
+            `https://first-last.${publishedSpaceHost}/test/`,
+          ]);
+        } finally {
+          delete (matrixService as unknown as Record<string, unknown>).userName;
+        }
+      });
+
+      test('an existing publication at a dotted two-label host preselects the single-label target', async function (assert) {
+        let matrixService = getService('matrix-service');
+        Object.defineProperty(matrixService, 'userName', {
+          configurable: true,
+          get: () => 'first.last',
+        });
+        let publishedURLs: string[] = [];
+        let realmServer = getService('realm-server');
+        let publishRealm = realmServer.publishRealm;
+        realmServer.publishRealm = async (
+          sourceRealmURL: string,
+          publishedRealmURL: string,
+        ) => {
+          publishedURLs.push(publishedRealmURL);
+          return publishRealm(sourceRealmURL, publishedRealmURL);
+        };
+        publishDeferred.fulfill();
+        let restoreRealmInfo = withUpdatedTestRealmInfo({
+          lastPublishedAt: {
+            [`https://first.last.${publishedSpaceHost}/test/`]:
+              String(TEST_CLOCK_INSTANT),
+          },
+        });
+
+        try {
+          await visitOperatorMode({
+            submode: 'host',
+            trail: [`${testRealmURL}Person/1.json`],
+          });
+
+          await click('[data-test-publish-realm-button]');
+          await waitFor('[data-test-publish-realm-modal]');
+          assert.dom('[data-test-default-domain-checkbox]').isChecked();
+
+          await click('[data-test-publish-button]');
+          await waitUntil(() => publishedURLs.length > 0);
+
+          assert.deepEqual(publishedURLs, [
+            `https://first-last.${publishedSpaceHost}/test/`,
+          ]);
+        } finally {
+          restoreRealmInfo();
+          delete (matrixService as unknown as Record<string, unknown>).userName;
+        }
       });
 
       // Indexing and prerendering a realm take minutes, and a bare spinner
@@ -1134,7 +1505,7 @@ module('Acceptance | host submode', function (hooks) {
       });
 
       test('preselects previously published domains on refresh', async function (assert) {
-        let now = Date.now();
+        let now = TEST_CLOCK_INSTANT;
         let realmServer = getService('realm-server') as any;
         let originalFetchClaimed = realmServer.fetchBoxelClaimedDomain;
 
@@ -1336,7 +1707,7 @@ module('Acceptance | host submode', function (hooks) {
       });
 
       test('preselects a previously published unlisted link on refresh', async function (assert) {
-        let now = Date.now();
+        let now = TEST_CLOCK_INSTANT;
         let slug = 'k7f3qz9pbcdmnpqr';
         let unlistedUrl = `https://testuser.${publishedSpaceHost}/${slug}/`;
 
@@ -1372,7 +1743,7 @@ module('Acceptance | host submode', function (hooks) {
         let restoreRealmInfo = withUpdatedTestRealmInfo({
           lastPublishedAt: {
             [`https://testuser.${publishedSpaceHost}/test/`]: (
-              new Date().getTime() -
+              TEST_CLOCK_INSTANT -
               3 * 24 * 60 * 60 * 1000
             ).toString(),
           },
@@ -1563,7 +1934,7 @@ module('Acceptance | host submode', function (hooks) {
       });
 
       test('open site popover shows published realms and opens them correctly', async function (assert) {
-        let now = Date.now();
+        let now = TEST_CLOCK_INSTANT;
         let restoreRealmInfo = withUpdatedTestRealmInfo({
           lastPublishedAt: {
             [`https://testuser.${publishedSpaceHost}/test/`]: String(now),
@@ -1826,6 +2197,66 @@ module('Acceptance | host submode', function (hooks) {
         assert.dom('[data-test-publish-realm-modal]').exists();
       });
 
+      test('a publish whose HTML is still rendering when the wait times out says so and records its publish time', async function (assert) {
+        getService('realm-server').waitForRealmReady = async () => {
+          throw new ReadinessTimeoutError(
+            'Timed out after 300000ms waiting for the realm to pass readiness check',
+            { stage: 'prerender-html' },
+          );
+        };
+        publishDeferred.fulfill();
+
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+
+        await click('[data-test-publish-realm-button]');
+        await click('[data-test-default-domain-checkbox]');
+        await click('[data-test-publish-button]');
+
+        let defaultUrl = `https://testuser.${publishedSpaceHost}/test/`;
+        await waitFor(`[data-test-domain-publish-error="${defaultUrl}"]`);
+
+        assert
+          .dom(`[data-test-domain-publish-error="${defaultUrl}"] .error-text`)
+          .hasText(
+            'Published, but the site is taking longer than usual to finish rendering. It goes live when rendering finishes.',
+          );
+        assert
+          .dom('[data-test-last-published-at]')
+          .containsText('Published', 'the accepted publish keeps its time');
+      });
+
+      test('a readiness timeout after rendering stalls shows its own reason', async function (assert) {
+        let reason =
+          'Timed out after 300000ms waiting for the realm to pass readiness check, with no progress for the last 300000ms: HTTP 503 (not ready: prerender-html)';
+        getService('realm-server').waitForRealmReady = async () => {
+          throw new ReadinessTimeoutError(reason, {
+            stage: 'prerender-html',
+            stalled: true,
+          });
+        };
+        publishDeferred.fulfill();
+
+        await visitOperatorMode({
+          submode: 'host',
+          trail: [`${testRealmURL}Person/1.json`],
+        });
+
+        await click('[data-test-publish-realm-button]');
+        await click('[data-test-default-domain-checkbox]');
+        await click('[data-test-publish-button]');
+
+        let defaultUrl = `https://testuser.${publishedSpaceHost}/test/`;
+        await waitFor(`[data-test-domain-publish-error="${defaultUrl}"]`);
+
+        assert
+          .dom(`[data-test-domain-publish-error="${defaultUrl}"] .error-text`)
+          .hasText(reason);
+        assert.dom('[data-test-last-published-at]').containsText('Published');
+      });
+
       test('shows inline error for failed domain while allowing successful ones', async function (assert) {
         let realmServer = getService('realm-server') as any;
         let originalFetchClaimed = realmServer.fetchBoxelClaimedDomain;
@@ -1854,7 +2285,7 @@ module('Acceptance | host submode', function (hooks) {
             sourceRealmURL: _sourceURL,
             publishedRealmURL: publishedURL,
             publishedRealmId: '1',
-            lastPublishedAt: String(new Date().getTime()),
+            lastPublishedAt: String(TEST_CLOCK_INSTANT),
             status: 'published',
           };
         };
@@ -2030,7 +2461,7 @@ module('Acceptance | host submode', function (hooks) {
         let restoreRealmInfo = withUpdatedTestRealmInfo({
           lastPublishedAt: {
             [`https://my-custom-site.${publishedSpaceHost}/`]: (
-              new Date().getTime() -
+              TEST_CLOCK_INSTANT -
               2 * 24 * 60 * 60 * 1000
             ).toString(),
           },

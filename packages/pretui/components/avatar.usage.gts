@@ -6,6 +6,8 @@ import { Avatar } from './avatar';
 import { AvatarGroup } from './avatar-group';
 import { HUE_OPTIONS } from '../demo-ink-feedback';
 
+const SHAPE_OPTIONS = ['circle', 'rounded', 'square'];
+
 // ── Avatar ← avatar/usage.gts ────────────────────────────────────────────
 // Dropped knobs: userId (Pretui hue + initials derive from @name alone),
 // isReady (no async readiness gate — Avatar renders immediately).
@@ -14,9 +16,11 @@ class AvatarUsage extends GlimmerComponent {
   @tracked src = '';
   @tracked hue = '';
   @tracked size = 40;
+  @tracked shape = 'circle';
   setName = (v: string) => (this.name = v);
   setSrc = (v: string) => (this.src = v);
   setHue = (v: string) => (this.hue = v);
+  setShape = (v: string) => (this.shape = v);
   setSize = (v: number | null) => {
     if (v !== null) {
       this.size = v;
@@ -25,12 +29,25 @@ class AvatarUsage extends GlimmerComponent {
   get srcVal() {
     return this.src || undefined;
   }
+  get shapeVal() {
+    return this.shape as 'circle' | 'rounded' | 'square';
+  }
   get hueVal() {
     return this.hue || undefined;
   }
+  get usage() {
+    let bits = [`@name='${this.name}'`];
+    if (this.src) bits.push(`@src='${this.src}'`);
+    if (this.hue) bits.push(`@hue='${this.hue}'`);
+    if (this.size !== 24) bits.push(`@size={{${this.size}}}`);
+    if (this.shape !== 'circle') bits.push(`@shape='${this.shape}'`);
+    return `<Avatar ${bits.join(' ')} />`;
+  }
+
   <template>
     <FreestyleUsage
       @name='Avatar'
+      @source={{this.usage}}
       @description="An avatar component that displays a user's initials on a colored background."
     >
       <:example>
@@ -39,6 +56,7 @@ class AvatarUsage extends GlimmerComponent {
           @src={{this.srcVal}}
           @hue={{this.hueVal}}
           @size={{this.size}}
+          @shape={{this.shapeVal}}
         />
         <AvatarGroup>
           <Avatar @name='John Doe' @size={{28}} />
@@ -46,6 +64,8 @@ class AvatarUsage extends GlimmerComponent {
           <Avatar @name='Grace Hopper' @size={{28}} />
           <Avatar @name='Alan Turing' @size={{28}} />
         </AvatarGroup>
+        <Avatar @name='Talent & Resource' @shape='rounded' @size={{40}} />
+        <Avatar @name='Ops Team' @shape='square' @size={{40}} />
       </:example>
       <:api as |Args|>
         <Args.String
@@ -67,6 +87,14 @@ class AvatarUsage extends GlimmerComponent {
           @options={{HUE_OPTIONS}}
           @value={{this.hue}}
           @onInput={{this.setHue}}
+        />
+        <Args.String
+          @name='shape'
+          @description="The corner: 'circle' (an identity disc), 'rounded' (half the theme's --radius, overridable with --pretui-avatar-radius, for a standalone app or brand mark) or 'square'."
+          @options={{SHAPE_OPTIONS}}
+          @defaultValue='circle'
+          @value={{this.shape}}
+          @onInput={{this.setShape}}
         />
         <Args.Number
           @name='size'

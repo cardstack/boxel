@@ -1,6 +1,6 @@
 ---
 name: indexing-diagnostics
-description: Investigate slow or failing indexing using the per-row diagnostics persisted split by visit — the index visit's breakdown on `boxel_index.diagnostics`, the prerender-html visit's render breakdown (launch/wait/render timings, per-format render timings) on `prerendered_html.diagnostics`, each mirrored onto its table's `error_doc.diagnostics` for error rows, joinable per row via url + the two request ids — plus the matching prerender-server / manager logs. Covers (1) a render inside indexing timed out — classify which part of the prerender pipeline stalled, (2) an incremental or full reindex was slow but didn't fail — attribute time across the invalidation fan-out and find the rows that cost the most, (3) enumerating cards with broken `linksTo` / `linksToMany` targets via `diagnostics.brokenLinks` (those cards index cleanly, so this is the only indexed signal), (4) verifying the module pre-warm phase populates the definition cache under a key the indexer / on-demand prerender reads actually hit — i.e. it isn't a silent no-op — via the `definition-cache-key` hit/miss log channel, and (5) attributing a slow in-render `_search` round-trip to the realm-server's own request→response stages (parse / SQL / loadLinks / serialize / queue) via the `realm:search-timing`, `realm:requests` (`dur=`), and `realm:health` log channels keyed by the `x-boxel-logging-correlation-id` correlation id, and (6) capturing full CPU profiles / CDP traces / heap-allocation profiles to the prerender S3 artifact bucket (`boxel-prerender-artifacts-<env>`) when the summary signals name a hot function but you need the whole call tree, a JS-vs-GC-vs-layout breakdown, or a heap-growth story — the streaming trace is the only capture that survives a fully-wedged renderer; gated behind `PRERENDER_PROFILE_AFFINITY` + per-mode SSM flags and pulled with the `boxel-claude-readonly` S3 read grant, and (7) attributing a slow search-doc build to specific fields and link loads — the settle loop's per-target load timings (`searchDocSettleMs` / `searchDocLinkLoads`) vs the field walk's per-dotted-path evaluation timings (`searchDocMs` / `searchDocFieldsMs`), both on `boxel_index.diagnostics`, and (8) decomposing the between-visit / non-render slice of an index job's wall — the once-per-job phases (invalidation discovery, dependency ordering, module pre-warm, aggregate row writes, the final swap) on `jobs.result.phaseTimings` plus the per-row client overhead (file read / render round-trip transport / post-render bookkeeping) on `boxel_index.diagnostics.indexVisitClientMs` — the wall that runs serially between the server renders and is invisible in the per-row `totalElapsedMs`, and (9) decomposing a trivial card's fixed per-visit floor — the route machinery (the meta / icon / file-extract route transitions, instantiation, and per-visit request plumbing) around the search-doc work — into per-route wall-clock buckets on `boxel_index.diagnostics.indexRoutesMs` (the index-half sibling of the render channel's `renderFormatsMs`), so a floor that isn't the search doc reads as measured route steps rather than an inference from `renderElapsedMs`, and (10) recognizing a batch-level setup-phase failure of an incremental job — N error docs sharing one `error_doc.message` and `job_id`, carrying no visit diagnostics, from a rejected job whose whole batch failed before its visit loop — vs per-row render failures, and the re-push recovery those error docs enable, and (11) explaining a missing declared capture / thumbnail via `prerendered_html.diagnostics.captureErrors` (the row publishes normally — this is the only indexed signal, with per-slot `consecutiveFailures` reporting and the row-level `captureFailureRenders` counter the reconcile sweep's retry cap is enforced against) and attributing slow captures per slot via `captureTimingsMs`, the per-name decomposition of `renderFormatsMs.card.captures`, and (12) attributing a card-instance visit's dominant cost — the parent `render` route's model build, which runs inside whichever route step triggered the parent transition and so sits unbroken-down inside `indexRoutesMs.card.meta` — across `diagnostics.buildModelMs` (`fetchSource` / `deriveType` / `hydrate` / `storeSettle`) with per-module (`moduleEvaluationsMs`), per-field (`hydrateFieldsMs`) and per-load (`storeSettleWaits`) detail under the dominant stage, plus the explicitly measured plumbing residual `unattributedMs`, and (13) reconstructing the order a pass wrote its rows in — `diagnostics.writeSeq` (a per-batch 0-based write counter on both channels; `indexedAt` is millisecond-resolution and a buffered multi-row upsert stamps a whole flush identically, so it cannot order rows within a pass), which separates the URLs a write actually named from the dependents its fan-out discovered (an incremental index pass writes its targets first) and says how far into its plan a stalled job got, and (14) explaining why an index pass re-visited cards at commit because a peer pass of the same realm committed while it ran — the commit-time validation against the `realm_index_commits` ledger, read from `phaseTimings.validationMs` / `validationRounds` / `revisitCount` / `extendCount` / `followUpJobId` and `boxel_index.diagnostics.validationRound` — and finding the follow-up `incremental-index` job a commit enqueues when its peers kept leaving rows stale. Use when indexing fails with "Render timeout", when a user sees a 504, when a reindex took much longer than expected, when an `.gts` edit triggers a surprising amount of re-render work, when investigating prerender-saturation incidents, when a render stalls in `waiting-stability` on a `_search` whose SQL is fast but whose response is slow to come back, when a row's index visit is slow and you need to know which field or link load inside the search doc ate the time, when a trivial-search-doc card still costs far more per visit than its doc justifies and you need to attribute the per-visit floor to a route step, when a card-instance visit's `meta` route bucket dwarfs the search-doc work inside it and you need to know whether the module graph, the hydration, or the link loads carry it, when you need to know what order a pass indexed its rows in or which of them the triggering write actually named, when a pass re-visited cards at commit or an `incremental-index` job appeared that no write published, or when asked to list / count cards with broken links in a realm. For staging/prod investigations this skill layers on top of `aws-access`, which provides the AWS session and the SSM port-forward path into the in-VPC database (authenticated as `claude_readonly_user`) — read that skill first when the question is about a deployed environment.
+description: Investigate slow or failing indexing using the per-row diagnostics persisted split by visit — the index visit's breakdown on `boxel_index.diagnostics`, the prerender-html visit's render breakdown (launch/wait/render timings, per-format render timings) on `prerendered_html.diagnostics`, each mirrored onto its table's `error_doc.diagnostics` for error rows, joinable per row via url + the two request ids — plus the matching prerender-server / manager logs. Covers (1) a render inside indexing timed out — classify which part of the prerender pipeline stalled, (2) an incremental or full reindex was slow but didn't fail — attribute time across the invalidation fan-out and find the rows that cost the most, (3) enumerating cards with broken `linksTo` / `linksToMany` targets via `diagnostics.brokenLinks` (those cards index cleanly, so this is the only indexed signal), (4) verifying the module pre-warm phase populates the definition cache under a key the indexer / on-demand prerender reads actually hit — i.e. it isn't a silent no-op — via the `definition-cache-key` hit/miss log channel, and (5) attributing a slow in-render `_search` round-trip to the realm-server's own request→response stages (parse / SQL / loadLinks / serialize / queue) via the `realm:search-timing`, `realm:requests` (`dur=`), and `realm:health` log channels keyed by the `x-boxel-logging-correlation-id` correlation id, and (6) capturing full CPU profiles / CDP traces / heap-allocation profiles to the prerender S3 artifact bucket (`boxel-prerender-artifacts-<env>`) when the summary signals name a hot function but you need the whole call tree, a JS-vs-GC-vs-layout breakdown, or a heap-growth story — the streaming trace is the only capture that survives a fully-wedged renderer; gated behind `PRERENDER_PROFILE_AFFINITY` + per-mode SSM flags and pulled with the `boxel-claude-readonly` S3 read grant, and (7) attributing a slow search-doc build to specific fields and link loads — the settle loop's per-target load timings (`searchDocSettleMs` / `searchDocLinkLoads`) vs the field walk's per-dotted-path evaluation timings (`searchDocMs` / `searchDocFieldsMs`), both on `boxel_index.diagnostics`, and (8) decomposing the between-visit / non-render slice of an index job's wall — the once-per-job phases (invalidation discovery, dependency ordering, module pre-warm, aggregate row writes, the final swap) on `jobs.result.phaseTimings` plus the per-row client overhead (file read / render round-trip transport / post-render bookkeeping) on `boxel_index.diagnostics.indexVisitClientMs` — the wall that runs serially between the server renders and is invisible in the per-row `totalElapsedMs`, and (9) decomposing a trivial card's fixed per-visit floor — the route machinery (the meta / icon / file-extract route transitions, instantiation, and per-visit request plumbing) around the search-doc work — into per-route wall-clock buckets on `boxel_index.diagnostics.indexRoutesMs` (the index-half sibling of the render channel's `renderFormatsMs`), so a floor that isn't the search doc reads as measured route steps rather than an inference from `renderElapsedMs`, and (10) recognizing a batch-level setup-phase failure of an incremental job — N error docs sharing one `error_doc.message` and `job_id`, carrying no visit diagnostics, from a rejected job whose whole batch failed before its visit loop — vs per-row render failures, and the re-push recovery those error docs enable, and (11) explaining a missing declared capture / thumbnail via `prerendered_html.diagnostics.captureErrors` (the row publishes normally — this is the only indexed signal, with per-slot `consecutiveFailures` reporting and the row-level `captureFailureRenders` counter the reconcile sweep's retry cap is enforced against) and attributing slow captures per slot via `captureTimingsMs`, the per-name decomposition of `renderFormatsMs.card.captures`, and (12) attributing a card-instance visit's dominant cost — the parent `render` route's model build, which runs inside whichever route step triggered the parent transition and so sits unbroken-down inside `indexRoutesMs.card.meta` — across `diagnostics.buildModelMs` (`fetchSource` / `deriveType` / `hydrate` / `storeSettle`) with per-module (`moduleEvaluationsMs`), per-field (`hydrateFieldsMs`) and per-load (`storeSettleWaits`) detail under the dominant stage, plus the explicitly measured plumbing residual `unattributedMs`, and (13) reconstructing the order a pass wrote its rows in — `diagnostics.writeSeq` (a per-batch 0-based write counter on both channels; `indexedAt` is millisecond-resolution and a buffered multi-row upsert stamps a whole flush identically, so it cannot order rows within a pass), which separates the URLs a write actually named from the dependents its fan-out discovered (an incremental index pass writes its targets first) and says how far into its plan a stalled job got, and (14) explaining why an index pass re-visited cards at commit because a peer pass of the same realm committed while it ran — the commit-time validation against the `realm_index_commits` ledger, read from `phaseTimings.validationMs` / `validationRounds` / `revisitCount` / `extendCount` / `followUpJobId` and `boxel_index.diagnostics.validationRound` — and finding the follow-up `incremental-index` job a commit enqueues when its peers kept leaving rows stale. Use when indexing fails with "Render timeout", when a user sees a 504, when a reindex took much longer than expected, when an `.gts` edit triggers a surprising amount of re-render work, when investigating prerender-saturation incidents, when a render stalls in `waiting-stability` on a `_search` whose SQL is fast but whose response is slow to come back, when a row's index visit is slow and you need to know which field or link load inside the search doc ate the time, when a trivial-search-doc card still costs far more per visit than its doc justifies and you need to attribute the per-visit floor to a route step, when a card-instance visit's `meta` route bucket dwarfs the search-doc work inside it and you need to know whether the module graph, the hydration, or the link loads carry it, when you need to know what order a pass indexed its rows in or which of them the triggering write actually named, when a pass re-visited cards at commit or an `incremental-index` job appeared that no write published, or when asked to list / count cards with broken links in a realm, or to find the index passes and render job an automation run's commit caused and what they measured for its indexing charge. For staging/prod investigations this skill layers on top of `aws-access`, which provides the AWS session and the SSM port-forward path into the in-VPC database (authenticated as `claude_readonly_user`) — read that skill first when the question is about a deployed environment.
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
@@ -1052,14 +1052,30 @@ Different procedure, because this one is not per-render and not affinity-gated.
 3. **Wait.** Each task captures itself once, on an idle tick after its heap crosses the threshold, and logs `heap snapshot starting …`, `heap snapshot written bytes=… writeMs=…`, `heap snapshot uploaded …`. Nothing else is needed — if it never fires, check `heapUsedMB` on the dashboard against the threshold.
 4. **Pull it** from the artifacts bucket like any other artifact, and read it per _Reading each artifact_.
 
-To choose the moment instead — a particular heap size, or a task that has already spent its one automatic capture — `POST /heap-snapshot` on the task. The service has no load balancer, so reach it by SSM port-forward; the log line carries everything the target needs (`ecs:<cluster>_<taskId>_<container_id>`, where `container_id` is both the runtime id and prefixed by the task id):
+To choose the moment instead — a particular heap size, or a task that has already spent its one automatic capture — `POST /heap-snapshot` on the task. The service has no load balancer, so reach it by SSM port-forward; the log line carries everything the target needs (`ecs:<cluster>_<taskId>_<container_id>`, where `container_id` is both the runtime id and prefixed by the task id). The forward's `host` must be the task's private IP, not `localhost`: the SSM agent refuses to forward to loopback addresses, and the prerender server listens on all interfaces. Check the port is free first and tear the tunnel down with both kills, as the `aws-access` skill's "A squatted port is a wrong-environment bug" and "Tearing the tunnel down actually requires two kills" explain:
 
 ```
-aws --profile <profile> ssm start-session \
-  --target "ecs:<cluster>_<taskId>_<container_id>" \
-  --document-name AWS-StartPortForwardingSessionToRemoteHost \
-  --parameters '{"portNumber":["4221"],"localPortNumber":["54221"],"host":["localhost"]}' &
-curl -X POST localhost:54221/heap-snapshot
+TASK_IP=$(aws --profile <profile> ecs describe-tasks --cluster <cluster> --tasks <taskId> \
+  --query 'tasks[0].containers[?name==`boxel-prerender-server`] | [0].networkInterfaces[0].privateIpv4Address' \
+  --output text)
+if lsof -nP -iTCP:54221 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "port 54221 is already bound — pick another, and find out what is holding it"
+else
+  aws --profile <profile> ssm start-session \
+    --target "ecs:<cluster>_<taskId>_<container_id>" \
+    --document-name AWS-StartPortForwardingSessionToRemoteHost \
+    --parameters "{\"portNumber\":[\"4221\"],\"localPortNumber\":[\"54221\"],\"host\":[\"$TASK_IP\"]}" &
+  TUNNEL_PID=$!
+  for _ in $(seq 30); do
+    lsof -nP -iTCP:54221 -sTCP:LISTEN >/dev/null 2>&1 && break
+    sleep 1
+  done
+  curl -sS -X POST localhost:54221/heap-snapshot
+  kill $TUNNEL_PID
+  pkill -f "session-manager-plugin.*localPortNumber.*54221" 2>/dev/null
+  unset TUNNEL_PID
+  lsof -nP -iTCP:54221 -sTCP:LISTEN && echo "TUNNEL LEAKED — kill the pid above"
+fi
 ```
 
 **What it costs.** The write stops the event loop: measured at 6.9–15.9 s for heaps of 1559–1588 MB on a staging task, producing 198–512 MB files. Cost follows object count rather than bytes, so a heap of the same size with many more, smaller objects is far slower. Two consequences worth knowing before raising the threshold: a pause beyond the manager's **30 s heartbeat** gets the instance swept as stale until it re-registers, and one file can spend a large share of the 5 GiB `PRERENDER_PROFILE_MAX_SESSION_BYTES` budget shared with the profiler artifacts. Capture at 1–2 GB; the retention reads the same and every cost is smaller.
@@ -1094,6 +1110,14 @@ The key schema is `env/realm/jobId/card/step/<timestamp>-<seq>.<suffix>` — eve
 **When to use this mode.** Mode A classified a render as a hard CPU peg (`mainThreadResponsive=false`, `scriptBusy≈1`), or a from-scratch index rejected mid-run on a card that never wrote a row (Mode C), and Mode H's heavyweight captures came back empty / `(idle)`. The renderer's main thread is spinning in a synchronous JS (or native) loop — the worst case for inspection, because a fully-pegged thread can't service the CDP protocol message that _arms_ a debugger or profiler (`Debugger.enable` / `Profiler.enable` time out), so the CDP captures are starved. Two timeout-path signals read it anyway, because neither needs the pegged thread to cooperate. They ride on the same render-timeout log line as `cpuTopFrames`, in the **prerender-server** log.
 
 A healthy render finishes well under 30s; the render-level timeout (`RENDER_TIMEOUT_MS`, default 60s) fires before the request-level abort (render + 60s overhead), so these are captured and logged before the worker gives up on the visit. (If a wedge ever rejects with no timeout line at all, the diagnostic block itself was starved — that is itself the `<debugger-enable-timeout>` signal below.)
+
+The captures behind the timeout line run under a Node-side budget (`RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS`, default 20s), because each one asks Chrome for something and the render holds its tab until they finish. A tab that failed the responsiveness probe gets the debugger pause first, then the CPU captures; `--prof` uploads alongside them. Three fields on the line say how the budget went:
+
+- **`diagnosticsMs=`** — how long the captures held the tab past the render timeout. At most the budget.
+- **`diagnosticsBudgetExceeded=true`** — the budget ran out with a capture still waiting on Chrome. Fields that capture would have filled are `<unknown>` or missing, and a `v8ProfLog:` of `still uploading at the diagnostics budget` means the upload finishes in the background.
+- **`cdpSessionAttachTimedOut=true`** — attaching a CDP session to the tab timed out (`pausedStack: <cdp-session-timeout>`). Also persisted in `diagnostics` as `cdpSessionAttachTimedOut`.
+
+Timeouts on unresponsive tabs also feed the browser-recycle decision. Timed-out attaches in two distinct realms within five minutes, or unresponsive tabs in three distinct realms within five minutes, kill and restart the prerender server's Chrome, at most once every fifteen minutes. Reports count by realm, so one card wedging the indexer's, a user's and an anonymous render of its realm counts once. A recycle also fails any command in flight on the server, and commands are not retried. Look for `Recycling prerender browser (recycle N): <reason>` in the **prerender-server** log. A climbing `N` on one task means the recycles aren't fixing anything: look for a definition shared across realms that pegs every renderer it touches, or for host CPU saturation.
 
 ### `pausedStack` — a one-shot debugger pause (always on, can't mask)
 
@@ -1150,6 +1174,11 @@ The log self-contains its `code-creation` records, so `--prof-process` names the
 
 - **Frame / top sample** → the function to fix. Follow the chain: a card computed inside a Glimmer `revalidate → rerender → evaluate` chain is a render-invalidation storm (a computed that dirties tracked state during render → re-render → re-evaluate → …), not a data or serialize cost — and not something the field-getter ceiling or a serialize cycle-guard will catch.
 - **`jsHeapUsedMB`** (on the `pausedStack` line) → flat across the peg is a tight compute / recursion loop; climbing is a combinatorial re-build of shared subtrees (breadth).
+- **Where the memory is**, on the same timeout line. The prerender task's memory can climb by gigabytes during a single pegged render, and the task's ECS `MemoryUtilized` can't say which process holds it. The line carries two readings for that:
+  - `tabJsHeapUsedMB` / `tabJsHeapTotalMB` / `tabDomHeapMB` / `tabBuffersMB` split the tab's own `Runtime.getHeapUsage` reading into the V8 heap, Blink's DOM heap and ArrayBuffer backing stores. They need the renderer to answer, so a hard peg often leaves them out.
+  - `chromeRendererMaxMB` (+ `chromeRendererMaxPid`), `chromeRendererSumMB`, `chromeBrowserMB`, `chromeGpuMB`, `chromeOtherMB` are each process kind's private (`RssAnon`) memory, read from `/proc`. `cgroupWorkingSetMB` / `cgroupAnonMB` / `cgroupFileMB` describe the container. These never ask Chrome, so they are present on a hard peg too, and they are read before the tab is evicted.
+
+  A renderer's V8 heap can't pass about 4 GB, so `chromeRendererMaxMB` far above that (or above the `tab*` figures) means the growth is off the JS heap: DOM, layout or buffers. A large `cgroupFileMB` beside small process figures is shared memory Chrome passes between its processes (it lives in the temp dir under `--disable-dev-shm-usage`). The `visit prerendered` line carries the same fields for every visit, so a card type whose successful renders already grow memory shows up before one tips a task over. A `prerender-chrome-memory` line every 30 s traces the climb while the render is still running.
 
 ### Getting the logs
 
@@ -2045,6 +2074,50 @@ The `NULL` writer row is the family as a whole. With writer lanes, a pass enqueu
 - **Waits behind other realms.** The query reads one family. A pass whose family was idle but which still waited was held by worker capacity: every worker busy with other realms' work. The `queue` log's starting-job lines across all groups show that.
 - **Holds.** A claim hold leaves no row once it is released. A pass held by one waited with no blocker in this query. `job_claim_holds` shows live holds only.
 
+## Mode Q — the indexing an automation run's commit caused
+
+An automation run's writes land as one commit, and that commit's indexing is charged to the run's identity as a `run_indexing` ledger charge (see the `pricing` skill). Every job the commit causes carries the run in its args as `runIndexing`: `{ runId, workerProcessSeconds, prerenderTabSeconds }`, the run's `automation_runs` id and the usage the jobs before it measured. Usually that is one `incremental-index` job and the `prerender_html` job it spawns. A commit that writes a module and then instances runs two index passes, the first for the module alone. The last job the commit causes adds its own measurement and charges the total: the render job, or the index pass when it left nothing to render. A `prerender_html` job with no changes is one the realm enqueued only to charge a run whose passes left nothing to render.
+
+A run's jobs never coalesce with another write's, in either direction, so every row they write belongs to that run's commit. Work a peer's commit causes (Mode O) is left out of the measurement: the validation rounds that re-visit rows a peer left stale (the pass's `phaseTimings.validationMs`, and the renders made in them), and the follow-up pass a commit enqueues for what is still stale, which carries no run. A URL a round adds to the run's render set is rendered by the run's render job and counted there. A run that wrote only files identical to what was stored causes no job and no charge.
+
+### Finding a run's jobs
+
+```sql
+-- Every job a run's commit caused, oldest first, with what each was handed.
+SELECT j.id, j.job_type, j.status, j.created_at,
+       j.args->'runIndexing' AS run_indexing,
+       j.result->'chargedRunIndexing' AS charged,
+       jsonb_array_length(j.args->'changes') AS changes,
+       j.result->'phaseTimings' AS phase_timings
+FROM jobs j
+WHERE j.args->'runIndexing'->>'runId' = '<run id>'
+ORDER BY j.id;
+```
+
+The job ids lead to everything else in this skill: the rows each pass wrote (`boxel_index.diagnostics->>'jobId'`, Mode B), its phase breakdown (Mode K) and its queue wait (Mode P). The last job's `charged` is exactly what its charge priced: what it was handed plus what it measured itself. To check it against the charge, read the charge's usage as the `pricing` skill shows: `worker_process_seconds` should exceed the last job's carried `workerProcessSeconds`, and `prerender_tab_seconds` its carried `prerenderTabSeconds`.
+
+### What the measurement covers
+
+- **Worker time** is each job's wall clock from the start of its task to its charge or hand-off, including the wait on its permissions read and, for a render job, the wait on its spawning pass's commit. An index pass leaves out its `validationMs`.
+- **Tab time** is each render's own measure, `renderElapsedMs` from the render's diagnostics, summed over every render the job made through its own prerenderer: the card and file visits, and the module renders the pass asks for itself. A render without one counts its `totalElapsedMs` (which includes the wait for a tab), and one without that counts the time its call took.
+- **Not counted:** the module renders that fill the shared definition cache when a pass or a render looks up a type it hasn't cached. Those are made by the definition lookup, or by the prerender server for a render in progress, on prerenderers the job doesn't own, and the cache they fill serves every later reader. A run that writes modules is charged for the worker time it spent waiting on them, but not their tab time.
+
+### When a run has no `run_indexing` charge
+
+The worker logs every outcome on the `worker` channel:
+
+Each line starts with the run's tag, `[automation-run] automation=<id> run=<id> …` (just `run <id>` when the run's row couldn't be read for it), and ends with the realm, the payer and the measured seconds:
+
+- `<tag> indexing charged in <realm> for <payer> (…): charged` / `already-charged`: written, or written by an earlier attempt of the job.
+- `<tag> indexing charged … : nothing-to-charge`: the payer's balance held nothing to draw on, so no row was written.
+- `<tag> indexing could not be charged … : no-prices`: the worker's pricing check failed (see the `pricing` skill); `… : no-payer`: the run's `acts_as` has no `users` row.
+- `not charging the indexing of run <id> …: this worker writes no metered charges`: the worker was started without metered charges, so it charges no run.
+- `not charging the indexing of run <id> …: the run no longer exists`: the run row was deleted, with its realm, before the commit's indexing finished.
+- `failed to charge the indexing of run <id>`: the charge kept throwing through its retries. The index pass is not run again for it. The job's `charged` result still holds the usage, so the run can be charged by hand at the pricing version the worker logged.
+- `failed to enqueue deferred prerender_html job … which would have charged the indexing of run <id>` (realm server, `realm` channel): a commit whose index passes left nothing to render couldn't queue the job that charges the run. The line carries the run's measurement.
+
+A run whose last job failed or never ran has no charge either: check the jobs query above for a job that isn't `resolved`.
+
 ## Field-by-field reading
 
 `diagnostics` carries `RenderTimeoutDiagnostics` (defined in `packages/runtime-common/index.ts`) plus the write-side stamps `invalidationId` / `indexedAt` / `writeSeq` and the HTTP id `requestId`. The three write-side stamps are on every live row of either channel; every render-side field is optional — absent means the hook wasn't available in that build or the page died before the capture could read it.
@@ -2526,165 +2599,136 @@ Sometimes the written diagnostics aren't enough — you want to replay the exact
 
 There are two paths, depending on what you have access to:
 
-- **Path A — direct token mint via `mise run claude-prerender-token`** (preferred for staging/prod when you have the realm secret seed). Skip the Matrix login and reindex steps; the script mints the same shape of token the indexer mints, then you drive Chrome MCP straight at the `/render` route. Works for any card on a server you have the seed for, without changing server config or triggering a reindex.
+- **Path A — a diagnostic session from `boxel realm-server render-token`** (the common case, on staging, production or local). The operator asks the realm server for a short-lived, read-only session that reads the card as the indexer does, then you drive Chrome MCP straight at the `/render` route. Works for any card, without changing server config or triggering a reindex.
 - **Path B — the `prerenderer-reproduce` log channel** (local dev, or when you need the indexer's exact historical session). Turn on a debug log level on the realm server, trigger a reindex, and copy the URL + session value verbatim from the log line.
 
 Path A is faster, doesn't require server config changes, and works against staging/prod without touching the running fleet. Path B captures the indexer's exact multi-realm session at a point in time — the right choice when you suspect cross-realm fetch auth or want to replay a render that already happened. The "Visiting a render page" / Chrome MCP / `__boxelRenderDiagnostics()` recipe below is shared between the two paths.
 
-### Path A — direct token mint (the common case)
+### Path A — a diagnostic session (the common case)
 
-The user runs `mise run claude-prerender-token <realm-url> [<seed>]`. The script (`packages/realm-server/scripts/claude-prerender-token.ts`, executed via `node` from inside `packages/realm-server`) mints a `boxel-session` JWT the same way the indexer does — same claims, same HS256/1d, same `JSON.stringify({ <realmUrl>: <jwt> })` map shape that lands in `localStorage['boxel-session']`. Faithful CLI port of `buildCreatePrerenderAuth` (`packages/realm-server/prerender/auth.ts`).
+The operator runs, in their own shell:
 
-**The CLI is intentionally minimal: just `<realm-url>` and an optional `<seed>` positional.** If `<seed>` is omitted the script reads from `process.stdin` — interactively that's a masked TTY paste prompt (each char echoes as `*`, paste-friendly, no shell history); piped/redirected stdin is read in full and trimmed. Optional flags: `--user <matrix-id>` (required only for system realms), `--permissions <list>`, `--output <path>`, `--no-output`. That's it. The token is realm-scoped, not card-scoped — Claude builds the `/render` URL itself for whichever card it's investigating.
+```sh
+export BOXEL_REALM_SECRET_SEED=…   # this environment's seed; or let the command prompt for it
+boxel realm-server render-token <card-url> --note '<who is asking, and why>'
+```
+
+The command signs an **operator token** for `diagnostic-render` with the seed on the operator's machine — the seed itself is never sent — and posts the card to the realm server's `/_diagnostic-render-token` endpoint. The server issues one **diagnostic session** per realm the card's render reads and answers with the `boxel-session` map the render tab reads, plus the host app the render route is served from. The command builds the render URL and writes both to `/tmp/boxel-diagnostic-render.json` (mode 0600). It prints the render URL, who the session reads as, the realms it covers and its expiry. It never prints the session unless `--json` is given.
+
+Options:
+
+- `--note <text>` (required, at most 300 characters): who is asking and why. The server logs it with the mint and with every request the session is used on. A name in it is recorded as given; nothing verifies it.
+- `--realm-server <url>`: the realm server that holds the card. It defaults to the card URL's origin, which is right for a card on the environment's own realm server (`https://realms-staging.stack.cards`, `https://localhost:4201`). Pass it for a card on a published realm's domain. Its origin must be the one the server knows itself by (its `--serverURL`), because the operator token is signed for that origin alone.
+- `--realm-only`: cover only the card's own realm. Without it, the mint covers every realm the realm owner may read — the same set the indexer's render carries — so private cross-realm `linksTo` and query fields resolve as they do in indexing.
+- `--format isolated|embedded|fitted|atom` (default `isolated`) and `--clear-cache` (drop the loader cache before the render) shape the render URL.
+- `--output <path>` / `--no-output`, and `--json` to print everything the file holds, the session included.
+
+`boxel realm-server` is hidden from the CLI's general help; `boxel realm-server render-token --help` shows the options. When asked for "the steps to make a render token", give the operator the two commands above, filled in with the card URL, and ask them to tell you once the file is written.
 
 #### Hard rule: Claude never sees the seed
 
 - Do NOT ask the user for the seed.
-- Do NOT propose pasting the seed into the conversation, into a file Claude can read, or via any other channel.
+- Do NOT propose pasting the seed into the conversation, into a file Claude can read, or via any other channel. Do NOT run `render-token` yourself with a seed in the environment, and do NOT suggest the `!` prefix for it — that runs in this session.
 - Do NOT call `aws ssm get-parameter` against `REALM_SECRET_SEED` — Claude's `boxel-claude-readonly` role rejects it anyway, but don't try.
 
-The user fetches the seed however they like (SSM, dev-env, prompt) and runs the script in their own shell. Claude consumes only the artifact below.
+The operator fetches the seed however they like (SSM, dev-env, prompt) and runs the command in their own shell. Claude consumes only the file below.
 
-Why: the seed mints arbitrary user-impersonating tokens with arbitrary permissions. A 1-day JWT for one user is a bounded leak; the seed is unbounded.
+Why: the seed signs anything — any user, any permissions, any realm, and the operator endpoints. A diagnostic session is read-only, bound to the card's realm or to the realms its owner may read, and gone in fifteen minutes; the seed is unbounded.
 
-#### The artifact Claude reads
+#### The file Claude reads
 
-`/tmp/claude-prerender.json` (chmod 600), written by the script:
+`/tmp/boxel-diagnostic-render.json` (chmod 600):
 
 ```json
 {
+  "id": "<uuid shared by every session of this mint>",
+  "card": "https://realms-staging.stack.cards/example-user/example-realm/ExampleCard/1",
+  "realm": "https://realms-staging.stack.cards/example-user/example-realm/",
+  "user": "@example-user:stack.cards",
+  "scope": "owner-read-set", // or "realm" with --realm-only
+  "realms": [
+    "https://realms-staging.stack.cards/example-user/example-realm/",
+    "…"
+  ],
+  "hostURL": "https://boxel-host-staging.stack.cards/",
   "mintedAt": "<iso>",
-  "expiresAt": "<iso>", // 1d from mintedAt
-  "user": "@ctse:stack.cards",
-  "realmUrl": "https://realms-staging.stack.cards/ctse/concrete-mockingbird/",
-  "jwt": "eyJ...",
-  "session": "{\"<realmUrl>\":\"eyJ...\"}"
+  "expiresAt": "<iso>", // 15 minutes after mintedAt
+  "session": "{\"<realm>\":\"eyJ…\", …}",
+  "renderURL": "https://boxel-host-staging.stack.cards/render/…/html/isolated/0"
 }
 ```
 
-The host URL isn't in the artifact — Claude derives it from the realm URL when building the `/render` URL (recipe below). Matrix isn't involved in this flow at all; the realm-server's `checkPermission` just verifies the HS256 signature against the seed and looks up the user's row in `realm_user_permissions`.
+Before using it, check:
 
-Before using it, Claude must check:
+- `expiresAt` is in the future. Fifteen minutes is short; a long profiling session needs a fresh mint, which is one more run of the command.
+- `card` is the card you're rendering — a different card means a different `renderURL`. Another card in one of the covered `realms` can reuse the session with a render URL you build yourself (below).
+- `mintedAt` is from this investigation, not a leftover file.
 
-- `expiresAt` is in the future
-- `mintedAt` is recent enough that this is for the _current_ investigation (not a leftover artifact)
-- `realmUrl` matches the realm of the card you're rendering — different realm = ask for re-mint
+If a check fails, ask the operator to re-run the command. Don't reuse stale files.
 
-If any check fails, ask the user to re-run. Do not reuse stale artifacts.
+#### The `/render` URL
 
-#### Building the `/render` URL (Claude's responsibility)
-
-Once Claude has the artifact, it constructs the URL the prerender uses, mirroring `packages/realm-server/prerender/render-runner.ts:832`:
+`renderURL` in the file is ready to use. To render another card under the same session, or with other options, build it the way the prerender does (`packages/realm-server/prerender/render-runner.ts`, and `buildRenderURL` in `packages/boxel-cli/src/commands/realm-server/render-token.ts`):
 
 ```
-<hostUrl>/render/<encodeURIComponent(cardUrl)>/<nonce>/<encodeURIComponent(JSON.stringify(options))>/html/<format>/0
+<hostURL>render/<encodeURIComponent(cardUrl + '.json')>/<nonce>/<encodeURIComponent(JSON.stringify(options))>/html/<format>/0
 ```
 
-Slot-by-slot:
+- **`<hostURL>`** — from the file. It is the realm server's `--distURL`, the host app the prerenderer renders against (`https://boxel-host-staging.stack.cards/` on staging, `https://localhost:4200/` locally).
+- **card URL** — the card's file URL **including `.json`** (the indexer renders the `.json` file, not the bare card id). Omitting `.json` lands you on the host's login page because the route doesn't match.
+- **`<nonce>`** — any string; `1` is fine.
+- **options** — the render-route options (`packages/runtime-common/render-route-options.ts`): `{"cardRender":true}` for the indexer's card-render pass, `{"cardRender":true,"clearCache":true}` to drop the loader cache first, `{}` for no special pass.
+- **`<format>`** — `isolated` (matches the indexer), `embedded`, `fitted` or `atom`.
+- **`/0`** — recursion depth; always `0` for a card render.
 
-- **`<hostUrl>`** — derive from the artifact's `realmUrl` host. The boxel-host-app URL (NOT matrix — matrix isn't involved in this flow). Recognised patterns, mirroring the deployed-env Caddy config + local dev / env-mode Traefik labels in `mise-tasks/lib/env-vars.sh`:
-
-  | Realm host                              | Host-app URL                                            |
-  | --------------------------------------- | ------------------------------------------------------- |
-  | `realms-staging.stack.cards`            | `https://boxel-host-staging.stack.cards`                |
-  | `realms.stack.cards`                    | `https://boxel-host.stack.cards`                        |
-  | `realm-server.<slug>.localhost`         | `http://host.<slug>.localhost` (BOXEL_ENVIRONMENT mode) |
-  | `localhost` or `*.localhost` (standard) | `https://localhost:4200`                                |
-
-  If the realm host doesn't match any of these patterns, ask the user — don't guess. Constrain `realms-` matching to `*.stack.cards` so any future deployment using a `realms-` prefix on a different domain isn't silently mapped to a wrong (and possibly non-existent) host.
-
-- **`<encodeURIComponent(cardUrl)>`** — the card's full file URL **including `.json`** (the indexer renders against the .json file, not the bare card-id). `https://realms-staging.stack.cards/ctse/concrete-mockingbird/Environment/demo.json` → `https%3A%2F%2Frealms-staging.stack.cards%2Fctse%2Fconcrete-mockingbird%2FEnvironment%2Fdemo.json`. Omitting `.json` lands you on the host's login page because the route doesn't match.
-- **`<nonce>`** — any string. The indexer uses a monotonic counter; for manual replays `1` is fine.
-- **`<encodeURIComponent(JSON.stringify(options))>`** — the render-route options object, JSON-encoded then URL-encoded. The shape lives in `packages/runtime-common/render-route-options.ts`. Common values:
-  - `{"cardRender":true}` → `%7B%22cardRender%22%3Atrue%7D` (the indexer's card-render pass — what you want for a card desync repro)
-  - `{}` → `%7B%7D` (no special pass)
-  - `{"cardRender":true,"clearCache":true}` (drops the loader cache before the render — helpful when stale modules might be the cause)
-- **`<format>`** — `isolated` (matches the indexer for card-render), `embedded`, `fitted`, or `atom`. Default to `isolated`.
-- **`/0`** — recursion-depth segment. Always `0` for card render.
-
-All six dynamic segments must be present and correctly encoded. If any is missing or malformed, the route doesn't match and the host falls through to its login page — easy to diagnose because you'll see a login form instead of a prerender container.
-
-Worked example for the demo card:
-
-```
-https://boxel-host-staging.stack.cards/render/https%3A%2F%2Frealms-staging.stack.cards%2Fctse%2Fconcrete-mockingbird%2FEnvironment%2Fdemo.json/1/%7B%22cardRender%22%3Atrue%7D/html/isolated/0
-```
+All six dynamic segments must be present and correctly encoded, or the route doesn't match and the host falls through to its login page.
 
 #### Chrome MCP recipe (Path A specific — order matters)
 
 `localStorage['boxel-session']` must be set BEFORE navigating to `/render`. The render route reads it on initial load; if the session isn't there yet, the auth resolves as anonymous and the route 401s before any of the diagnostic surface is reachable.
 
 ```
-1. mcp__chrome-devtools__new_page → <hostUrl>/   (lands on the login page or homepage —
-                                                  doesn't matter, we just need a same-origin
-                                                  document to set localStorage on)
-2. mcp__chrome-devtools__evaluate_script → localStorage.setItem('boxel-session', <session-from-artifact>)
-                                           where <session-from-artifact> is the artifact's
-                                           `session` field verbatim — a JSON-stringified map,
-                                           NOT a bare JWT.
-3. mcp__chrome-devtools__navigate_page → <render-url built above>
+1. mcp__chrome-devtools__new_page → <hostURL>   (any same-origin document to set localStorage on)
+2. mcp__chrome-devtools__evaluate_script → localStorage.setItem('boxel-session', <session from the file>)
+                                           — the file's `session` field verbatim: a JSON-stringified
+                                           map, NOT a bare JWT.
+3. mcp__chrome-devtools__navigate_page → <renderURL>
 4. mcp__chrome-devtools__evaluate_script → document.querySelector('[data-prerender]')?.dataset.prerenderStatus
                                            polls 'loading' → 'ready' / 'error' / 'unusable'.
 5. Once stable, evaluate __boxelRenderDiagnostics?.() to grab the live diagnostic blob,
    and inspect the console / DOM for the unminified throw.
 ```
 
-If step 4 returns `null` (no `[data-prerender]` element at all) and the body shows a JSON `instance-error`, the request reached the host but failed auth — usually one of:
+If step 4 returns `null` (no `[data-prerender]` element) and the body shows a JSON `instance-error`, the request reached the host but failed auth — usually one of:
 
-- The `permissions` array in the JWT doesn't match the user's DB row exactly (see "How auth actually clears" below — re-mint with `--permissions` matching the DB).
+- The session expired (`expiresAt`); re-mint.
+- The card is in a realm the mint didn't cover — `--realm-only` was given, or the realm isn't one the owner reads. The file's `realms` lists what the mint covered.
 - The card URL in the render URL is missing `.json`.
-- localStorage wasn't set before navigation (set it, then reload — don't expect the host to pick it up mid-request).
+- localStorage wasn't set before navigation (set it, then reload).
 
-#### How auth actually clears the realm-server
+#### What the session can and can't do
 
-The realm-server's `checkPermission` (`packages/runtime-common/realm.ts:2249`) does two things in order:
+Each session reads as the realm owner with realm authority, exactly as the indexer's render does, so searches find what the realm ACL grants the owner and policy doesn't scope them. Beyond that it is narrow (`packages/runtime-common/diagnostic-session.ts`; the `realm-auth` skill has the verification detail):
 
-1. **Verify the JWT signature** against `REALM_SECRET_SEED`. Anyone with the seed can mint a valid signature — that's the diagnostic gate.
-2. **Look up the token's `user` claim in the realm's permission table** via `RealmPermissionChecker.for(username)` (`packages/runtime-common/realm-permission-checker.ts`).
-3. **Compare the JWT's `permissions` array against the DB's permissions array, sorted, byte-for-byte equal** (`packages/runtime-common/realm.ts:2306-2316`). This is the gotcha. The check is `JSON.stringify(token.permissions.sort()) === JSON.stringify(userPermissions.sort())`. So a JWT claiming `['read','realm-owner']` for a user whose DB row is `read=t,write=t,realm_owner=t` (which translates to `['read','write','realm-owner']`) is rejected with `PermissionMismatch` (401). Sub-set isn't enough; the arrays must be equal.
+- **Read-only.** A realm refuses any request needing write or administration (403), including on a world-writable realm, where a write presented with an expired diagnostic session is refused too.
+- **Captures are drawn as no one.** A `_capture/` request with the session is served what an anonymous reader would be, and `_sign-capture-urls` hands its URLs back unsigned, so nothing outlives the session carrying the owner's identity.
+- **Only its realms.** A session minted with `--realm-only` is accepted by the card's realm alone, and by the federated read endpoints (`_federated-search`, `_federated-info`, `_federated-types`, `_federated-index-counts`) only for a request naming that realm alone. A default session is accepted wherever the owner may read at the time it is used. The file's `scope` says which.
+- **Nowhere else.** It is signed under its own key, so every other realm-server route (`_user`, `_user-keys`, `_request-forward`, `_realm-auth`, the operator endpoints, …) refuses it on its signature.
+- **Fifteen minutes**, with the lifetime checked by every verifier against its own clock.
 
-Practical implications:
+#### Who rendered what: the `diagnostic-render` log channel
 
-- The `user` claim has to be a real Matrix ID — a made-up user passes signature verification but fails the lookup → 401. The script's default derivation (`realms-staging.stack.cards/ctse/realm/` → `@ctse:stack.cards`) hits the realm owner's row.
-- The `permissions` claim has to mirror the DB exactly. The script defaults to `['read','write','realm-owner']` because that's the standard realm-owner shape, but if the user has a non-default permission set on this realm (read-only collaborator, write-without-owner, etc.) you'll hit `PermissionMismatch`. The fix is `--permissions <list>` matching the DB row.
-- For system realms (`/catalog/`, `/experiments/`), the script errors and asks for `--user @realm_server:<matrix-domain>` (the realm-server bot — `REALM_SERVER_MATRIX_USERNAME=realm_server` in `packages/realm-server/scripts/start-staging.sh`/`start-production.sh`).
+The realm server logs every mint and every request a session is used on, on the `diagnostic-render` channel at `info`:
 
-When the `instance-error` body says `User permissions in the JWT payload do not match the server's permissions`, it's specifically this check failing. Query the DB to see what the row actually is:
-
-```sql
-SELECT username, read, write, realm_owner
-FROM realm_user_permissions
-WHERE realm_url = '<realm-url>' AND username = '<user-from-artifact>';
+```
+diagnostic session <id> minted for card <card> as <owner>, reading <realms> until <iso>; operator note: "<note>"; from <client address>, operator token signed <iso>
+diagnostic session <id> read GET <url> as <owner>; minted for card <card>, operator note: "<note>"
+diagnostic session <id> read POST /_federated-search for realms <realms> as <owner>; …
 ```
 
-Then re-mint with `--permissions read,write,realm-owner` (or whatever the columns are). Booleans translate one-to-one to array entries; column `realm_owner` becomes `realm-owner` (note the dash).
+To answer "was this card rendered for diagnosis, and by whom?", search CloudWatch for `diagnostic session` on the realm server's log group and join on the id. The operator token carries no identity, so the note is the account of who asked, recorded as given; the client address and the token's signing time are what the server observed itself.
 
-For local dev: matrix `server_name` is `localhost` (`packages/matrix/support/synapse/dev/homeserver.yaml:1`), so user IDs are `@<username>:localhost`. Two local-dev modes are supported:
-
-- **Standard mode** (no `BOXEL_ENVIRONMENT` set) — realm at `https://localhost:4201/...`, host-app at `https://localhost:4200`.
-- **Environment mode** (`BOXEL_ENVIRONMENT=<name>` set) — realm at `http://realm-server.<slug>.localhost/...`, host-app at `http://host.<slug>.localhost` (Traefik routing per `mise-tasks/lib/env-vars.sh`).
-
-Both modes share `@<user>:localhost` for the matrix-domain part of user IDs. The host-app URL Claude needs to build the `/render` URL is derived from the realm URL per the table in the URL recipe section above. If you've configured a non-default matrix `server_name`, pass `--user` to the script explicitly.
-
-**Public realms (`'*': ['read']` in the permissions table) don't need a JWT.** Published realms always get this set (`packages/realm-server/handlers/handle-publish-realm.ts:326`). If you're rendering a published card, no token is needed — though minting still works, the request just doesn't depend on it.
-
-#### Cross-realm linksTo (when the simple flow isn't enough)
-
-The default session map has only the target realm. If the card pulls private cross-realm `linksTo`, the host's loader will 401 those fetches.
-
-For now this isn't auto-handled; if you hit a cross-realm 401, the user can extend the session map themselves by minting tokens for the additional realms (same secret signs them all) and merging the maps. The DB has the answer for which realms a user owns — query `realm_user_permissions` excluding published realms:
-
-```sql
-SELECT rup.realm_url
-FROM realm_user_permissions rup
-LEFT JOIN published_realms pr ON pr.published_realm_url = rup.realm_url
-WHERE rup.username = '@ctse:stack.cards'
-  AND rup.read = TRUE
-  AND pr.published_realm_url IS NULL
-ORDER BY rup.realm_url;
-```
-
-This matches the indexer's `fetchUserPermissions` (`packages/runtime-common/db-queries/realm-permission-queries.ts:127`) → `buildCreatePrerenderAuth` chain. Auto-discovery is a follow-up — for now, ask the user if cross-realm support is needed for a specific repro.
+**Public realms (`'*': ['read']`) don't need a session.** Published realms always have this. Rendering a published card works without one. A covering session is still accepted there and logged, and the read is made as the owner it names, as on any other realm.
 
 #### When this is the right path
 
@@ -2743,7 +2787,7 @@ The per-realm reindex endpoints (`POST <realm>_reindex`, `POST <realm>_full-rein
      -d '{ "user": "@user:server", "realms": ["<realm-url>/"] }'
    ```
 
-   The response carries a map of `{ <realm-url>: <realm-JWT> }`. **That** is the token you pass on `Authorization` when calling the reindex endpoint in the next section. It's _not_ the token the prerender tab uses — that one comes from the `prerenderer-reproduce` log.
+   The response carries a map of `{ <realm-url>: <realm-JWT> }`, covering the realms the user has a permission row of their own for. Add `?include-public=true` to the URL to also get tokens for realms only world-readable to them. **That** is the token you pass on `Authorization` when calling the reindex endpoint in the next section. It's _not_ the token the prerender tab uses — that one comes from the `prerenderer-reproduce` log.
 
 Three different JWTs float around in this area, so always be explicit about which one you mean:
 
@@ -2819,7 +2863,7 @@ curl -X POST \
   "<realm-url>_full-reindex"
 ```
 
-Both return `204 No Content` and enqueue `userInitiatedPriority` jobs. The caller must have realm-owner or similar write permission on that realm — the server checks the JWT against the realm's permission table. This is the path the in-browser "reindex" / "full reindex" commands take.
+Both return `204 No Content` and enqueue `userInitiatedPriority` jobs. The caller must have write permission on that realm — the server checks the JWT against the realm's permission table. This is the path the in-browser "reindex" / "full reindex" commands take.
 
 **Gotcha**: the realm router matches routes by MIME, not just path — these endpoints are registered with `SupportedMimeType.JSON`, so omitting `Accept: application/json` makes the request fall through to the card-GET/POST handler and you get a confusing `404 not found` against a phantom card at `/_full-reindex`. Always send the Accept header and a JSON body (even `{}`).
 

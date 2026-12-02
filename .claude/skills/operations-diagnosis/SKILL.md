@@ -1,6 +1,50 @@
 ---
 name: operations-diagnosis
-description: Diagnose card operations and operation-permission policies from the realm server's own telemetry — the `boxel:operations` JSON channel (`kind`-less execution lines for operations that run a program, plus `policy-decision`, `policy-search-scope`, `policy-compile`, `policy-snapshot-read`, `capability-check` and `anonymous-request` records), the `realm:policy` warnings (compile issues, predicate faults, withheld policy-card visits), and the "Policy Decisions" Grafana dashboard (uid `boxel-policy-decisions`). Answers the operator's questions rather than a realm owner's: (1) why did this user get a 403, a 404 or a 500 from a realm that has a policy — go from the account's Matrix id to its decision lines and read `outcome` / `reason` / `rules` / `grants` / `coarseDeclined`; (2) "the policy denied" versus "the policy couldn't be evaluated" — a predicate that threw answers a caller who may read the realm 500 `policy-predicate-failed` but a caller who may not the same 404 a denial gets, so the `realm:policy` fault line is the only signal there, and an unloadable policy is 500 `internal-error` for everyone; (3) which realm's policy won't compile and why, by issue code and `rules[i].grants[j].where` path, including a withheld index visit of the policy card that reads as `policy-card-unloadable` until the card is visited again; (4) a realm's grants stopped working after an edit — which `policy-compile` lines show the new policy live, read against the moment the policy card's index visit committed (each task revalidates in the background on that index move, and within five seconds for a move it never hears about); (5) is the gate being reached more than it should be — gate reach, with capability checks excluded on `kind`; (6) which grant is matching everything — allows by grant, unconditional grants, distinct actors per grant, contributing search-lane grants; (7) a federated search silently missing a realm's rows (`meta.incomplete`, search-lane `failed`); (8) an operation built on `transform` refused, slow, or reading nothing — `outcome` / `code` / `totalMs` / read counts by tier / `missing[]`. Carries the traps: the `realm:policy` channel name is not on the line, no policy record carries a correlation id, a policy refusal never writes an execution line, a pending gate record is not a backlog, and the fault warning is rate-limited. For staging/prod this layers on `aws-access` and `tail-logs`; hand off to `policy-performance` for what a policy costs, to the boxel-skills `realm-policy-authoring` skill (explain / validate) for why one actor may or may not act on one card, to `realm-auth` for a 401 or 403 the gate never saw, and to `indexing-diagnostics` when the policy card itself won't index. Use when someone reports an unexpected 403/404/500 from a realm with a policy, a policy edit that "didn't take", a realm whose grants stopped working, a policy suspected of being wider than intended, a search missing rows, a transform operation that refused or read stale values, or a caller who isn't signed in being refused, rate-limited (429) or blocked — a public form whose submissions fail, a visitor told "Too many requests", spam to trace to its addresses and block.
+description: >-
+  Diagnose card operations and operation-permission policies from the realm
+  server's own telemetry — the `boxel:operations` JSON channel (`kind`-less
+  execution lines for operations that run a program, plus `policy-decision`,
+  `policy-search-scope`, `policy-compile`, `policy-snapshot-read`,
+  `capability-check` and `anonymous-request` records), the `realm:policy`
+  warnings (compile issues, predicate faults, withheld policy-card visits),
+  and the "Policy Decisions" Grafana dashboard (uid `boxel-policy-decisions`).
+  Answers the operator's questions rather than a realm owner's: (1) why did
+  this user get a 403, a 404 or a 500 from a realm that has a policy — go from
+  the account's Matrix id to its decision lines and read `outcome` / `reason`
+  / `rules` / `grants` / `coarseDeclined`; (2) "the policy denied" versus "the
+  policy couldn't be evaluated" — a predicate that threw answers a caller who
+  may read the realm 500 `policy-predicate-failed` but a caller who may not
+  the same 404 a denial gets, so the `realm:policy` fault line is the only
+  signal there, and an unloadable policy is 500 `internal-error` for everyone;
+  (3) which realm's policy won't compile and why, by issue code and
+  `rules[i].grants[j].where` path, including a withheld index visit of the
+  policy card that reads as `policy-card-unloadable` until the card is visited
+  again; (4) a realm's grants stopped working after an edit — which
+  `policy-compile` lines show the new policy live, read against the moment the
+  policy card's index visit committed (each task revalidates in the background
+  on that index move, and within five seconds for a move it never hears
+  about); (5) is the gate being reached more than it should be — gate reach,
+  with capability checks excluded on `kind`; (6) which grant is matching
+  everything — allows by grant, unconditional grants, distinct actors per
+  grant, contributing search-lane grants; (7) a federated search silently
+  missing a realm's rows (`meta.incomplete`, search-lane `failed`); (8) an
+  operation built on `transform` refused, slow, or reading nothing — `outcome`
+  / `code` / `totalMs` / read counts by tier / `missing[]`. Carries the traps:
+  the `realm:policy` channel name is not on the line, no policy record carries
+  a correlation id, a policy refusal never writes an execution line, a pending
+  gate record is not a backlog, and the fault warning is rate-limited. For
+  staging/prod this layers on `aws-access` and `tail-logs`; hand off to
+  `policy-performance` for what a policy costs, to the boxel-skills
+  `realm-policy-authoring` skill (explain / validate) for why one actor may or
+  may not act on one card, to `realm-auth` for a 401 or 403 the gate never
+  saw, and to `indexing-diagnostics` when the policy card itself won't index.
+  Use when someone reports an unexpected 403/404/500 from a realm with a
+  policy, a policy edit that "didn't take", a realm whose grants stopped
+  working, a policy suspected of being wider than intended, a search missing
+  rows, a transform operation that refused or read stale values, or a caller
+  who isn't signed in being refused, rate-limited (429) or blocked — a public
+  form whose submissions fail, a visitor told "Too many requests", spam to
+  trace to its addresses and block.
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
@@ -46,7 +90,7 @@ Each of these produces a believable wrong conclusion.
 
 ### 1. An absent decision line means the gate was never reached
 
-A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, module source), or by an archived realm's seal. It never means "the policy allowed it silently".
+A caller the ACL allows is never judged by the policy and writes nothing. So "no `policy-decision` line for this user" means either the ACL let them through (and whatever refused them was not the policy), or the request was refused before the gate — by authentication (`realm-auth`), on a route no grant reaches (the directory listing, code mode's routes), or by an archived realm's seal. It never means "the policy allowed it silently".
 
 ### 2. What the caller saw depends on `coarseDeclined`, not on the reason
 
@@ -117,7 +161,7 @@ The fault line is plain text, so its filter needs no unwrap. `--no-follow` retur
 The fields that answer "why" (cost fields are `policy-performance`'s):
 
 - `outcome` — `allow`, `deny`, `error`, or `pending` (trap 5).
-- `reason` — `granted`; `pending`; a refusal before any predicate ran: `non-grantable` (the operation is declared `nonGrantable`, or is an explain or a validate), `query-lane` (a query, which only the search lane grants), `authorization-infrastructure` (the realm's policy card or config card, or any policy card), `unmatchable-target` (a card whose index row is an error row, a type for anything but `create`, a file for anything but `readSource`, or stored bytes with no type, such as module source), `no-grant` (no rule on the type has a grant for the operation, or the realm names no policy at all), `reads-actor` (a grant opens the operation to a caller who isn't signed in, but the operation as the target's type declares it reads `actor()`); `predicate` (every matching grant's predicate ran and none held); `target-missing` (no index row); `stored-card-refused` (under the lock: the card is gone, stored as another type, or stored as a policy card); `policy-unavailable` (the policy did not compile); `predicate-threw`; `gate-failed` (anything else that threw).
+- `reason` — `granted`; `pending`; a refusal before any predicate ran: `non-grantable` (the operation is declared `nonGrantable`, or is an explain or a validate), `query-lane` (a query, which only the search lane grants), `authorization-infrastructure` (the realm's policy card or config card, or any policy card), `unmatchable-target` (a card whose index row is an error row, a type for anything but `create`, a file for anything but `readSource`, or stored bytes no rule could type, such as a path that holds nothing or one the realm ignores, or a create whose card would land in a directory the realm ignores), `outside-paths` (grants name the operation, but none whose `paths` cover the target's path; with no read of the target when it's refused before matching), `no-grant` (no rule on the type has a grant for the operation, or the realm names no policy at all), `reads-actor` (a grant opens the operation to a caller who isn't signed in, but the operation as the target's type declares it reads `actor()`); `predicate` (every matching grant's predicate ran and none held); `target-missing` (no index row); `stored-card-refused` (under the lock: the card is gone, stored as another type, or stored as a policy card); `policy-unavailable` (the policy did not compile); `predicate-threw`; `gate-failed` (anything else that threw).
 - `rules` / `grants` — every rule matched on the target's type and every grant in them for the operation, comma-separated in policy order: what a denial was judged by. Empty `rules` means no rule governs the type; `rules` with empty `grants` means a rule governs it but grants nothing under that name.
 - `rule` / `grant` — the one that admitted the invocation; null on anything but an allow.
 - `tier` — `none` (no predicate ran), `stored` (the card's own source), `snapshot` (at least one read the index row).
@@ -149,6 +193,7 @@ None at that moment → trap 1: whatever refused them was not the policy. A 401,
 **Step 3 — read the reason against the status** (trap 2):
 
 - `deny` / `no-grant` — the policy grants nothing for that operation on that type. If `rules` is empty, no rule names the type or a type it descends from, or the realm names no policy.
+- `deny` / `outside-paths` — grants name the operation, but their `paths` don't cover the target. Compare the target's path with each grant's `paths` on the policy card; explain shows which grants it fell outside.
 - `deny` / `predicate` — the listed grants matched and their predicates didn't hold for this actor and card. _Why_ they didn't hold is explain's question, not the logs'.
 - `deny` / `non-grantable`, `authorization-infrastructure`, `query-lane`, `unmatchable-target` — refused by design whatever the policy holds. `unmatchable-target` on a card usually means its index row is an error row; `indexing-diagnostics` reads that.
 - `error` / `predicate-threw` — step 4.
@@ -184,7 +229,7 @@ sum by (realmURL, outcome, uncompilable) (count_over_time(<ops> | kind="policy-c
 {service="realm-server", env="$env"} |= "compiled with issues that leave part of it inactive" |= "realms.example.com/alice/"
 ```
 
-Whole-policy codes (path `(card)`): `policy-card-missing` (the pointer names a card the index doesn't hold), `policy-card-unloadable` (the index holds it only as an error, or its latest visit was withheld), `not-a-policy`, `invalid-rule` at the top level. Rule- and grant-level codes name a path like `rules[1].targetType` or `rules[1].grants[0].where`: `unresolved-type`, `grants-module-source`, `invalid-grant`, `unknown-operation`, `grants-invalid-operation`, `grants-authorization-infrastructure`, `invalid-predicate`, `partial-match`, `policy-not-filterable`, `unsnapshotted-policy-read`. The full list with meanings is `PolicyIssueCode` in `card-operations/types.ts`. A grant left out for one of these admits nothing; the rest of the policy still applies.
+Whole-policy codes (path `(card)`): `policy-card-missing` (the pointer names a card the index doesn't hold), `policy-card-unloadable` (the index holds it only as an error, or its latest visit was withheld), `not-a-policy`, `invalid-rule` at the top level. Rule- and grant-level codes name a path like `rules[1].targetType` or `rules[1].grants[0].where`: `unresolved-type`, `invalid-grant`, `invalid-paths` (at `rules[1].grants[0].paths[2]`, a prefix the path specifier refuses), `unknown-operation`, `grants-invalid-operation`, `grants-authorization-infrastructure`, `invalid-predicate`, `partial-match`, `policy-not-filterable`, `unsnapshotted-policy-read`. The full list with meanings is `PolicyIssueCode` in `card-operations/types.ts`. A grant left out for one of these admits nothing; the rest of the policy still applies.
 
 **Step 3 — `policy-card-unloadable` after a healthy edit is usually a withheld visit.** When an index visit of the policy card fails with the failure kept off its row, the row reads as healthy but what it holds is an earlier visit's, so the card compiles to no rules and every declined caller gets a 500. Nothing else would visit it again, so the cache asks for a fresh visit itself the moment it reads such a row, and then at most once a minute while the cause lasts. Expect the policy back within about a minute of the cause clearing, plus however long the visit waits in the queue. A visit that fails outright logs `could not be indexed again after its latest visit was withheld`. If it stays unloadable, the card itself won't index: `indexing-diagnostics`.
 
@@ -305,7 +350,7 @@ A user admitted after they should have lost access, on a grant that shows up her
 
 ## Callers who aren't signed in
 
-A grant with `anonymous: true` admits a caller who authenticated nobody; the governed realm's `realm.json` sets the limit (`anonymousRateLimit`, falling back to `BOXEL_ANONYMOUS_RATE_LIMIT`, `300/60`) and the blocklist (`anonymousBlocklist`), and a write is made as the user its grant's `actingUser` key names in the realm's `config`. This section is about reading what those callers leave behind.
+A grant admits a caller who authenticated nobody only when its `where` names them: for such a caller `actor()` is `"anonymous"`, and the grant's `where` compares `actor()` with `"anonymous"` in a way that can hold for one, as in `actor() == "anonymous"` or `OR(actor() == "anonymous", …)`. A guard such as `actor() != "anonymous"` keeps them out and opens nothing to them. Each such grant carries its own controls, as BXL expressions that may read the governed realm's `config` (`realmConfig("key")`) or the policy card's fields (`policy("field")`): `blocklist` (the addresses it refuses), `rateLimitRequests` and `rateLimitWindowSeconds` (each falling back to `BOXEL_ANONYMOUS_RATE_LIMIT`, `300/60`, when the grant leaves it out or it produces no whole number), and for a write, `actingUser` (the user the write is made as). This section is about reading what those callers leave behind.
 
 ### The record
 
@@ -315,26 +360,29 @@ An `anonymous-request` line for a request from a caller who isn't signed in that
   - `admitted` — a grant admitted it and it was counted; `count` is the window's count after it.
   - `infra` — one of the platform's own egress addresses: admitted, never counted or blocked.
   - `refused` — admitted to the route, but no grant admitted what it asked for; the caller got the 401, or, for a `HEAD`, the realm's 200 discovery answer.
-  - `blocked` — the realm refused the address before any grant was asked; see `blockReason`.
-  - `rate-limited` — the address had used up its budget; nothing ran.
+  - `blocked` — every grant that could admit the request refused the address before anything about the target was read; see `blockReason`.
+  - `rate-limited` — the address had used up its budget through every grant that could admit it, or through the one that did; nothing ran.
   - `unavailable` — the realm couldn't read or update the count, so it turned the caller away (503).
-- `blockReason` — `blocklist`, `ip-undetermined` (the realm server couldn't work out an address: more trusted hops configured than `X-Forwarded-For` entries, or an entry that isn't an address), `blocklist-invalid` (an entry in the realm's blocklist isn't an address or range, which closes the realm to every such caller).
+- `blockReason` — `blocklist`, `ip-undetermined` (the realm server couldn't work out an address: more trusted hops configured than `X-Forwarded-For` entries, or an entry that isn't an address), `blocklist-invalid` (a grant's blocklist produced something that isn't a list of addresses and ranges, which closes that grant to every such caller). Where grants refused for different reasons, the first grant's reason is recorded.
+- `grant` — the grant the request was counted against, by its path in the policy card (`rules[i].grants[j]`): the first grant to admit it, or for a refusal before anything ran, the first that could have.
 - `clientIP` (canonical, not reduced to its `/64`: an IPv4-mapped address reads as a dotted quad), `rateLimitKey` (what the budget is keyed on: the address, or an IPv6 caller's `/64`), `realmURL`, `operation` (what the route was admitted to, or `*` on `/_operations` and `_capabilities`, which run whatever the request names), `route` (`<METHOD> <path>`), `correlationId` (what the request carried in `x-boxel-logging-correlation-id`, which the host sends and a bot or a third-party page usually doesn't; join on `clientIP`, `route` and the timestamp when it is null).
-- `limit` (`requests`, `windowSeconds`, `from: realm|platform`; `| json` flattens these to `limit_requests`, `limit_windowSeconds`, `limit_from`), `retryAfterSeconds`, `cost` (when a request counted more than one unit: a capability check's pairs, a batch's entries).
+- `limit` (`requests`, `windowSeconds`, `requestsFrom` and `windowSecondsFrom`, each `grant` or `platform`; `| json` flattens these to `limit_requests`, `limit_windowSeconds`, `limit_requestsFrom`, `limit_windowSecondsFrom`), `retryAfterSeconds`, `cost` (when a request counted more than one unit: a capability check's pairs, a batch's entries).
 - `actingUsers` — for an admitted write, the users it was made as.
-- `actingUserFailures` — for a refused write, each grant key that named no one who may write the realm, with `key-missing`, `not-a-matrix-id` or `no-write`.
+- `actingUserFailures` — for a refused write, each grant (by path) whose `actingUser` named no one who may write the realm, with `expression-failed` (the expression produced nothing, such as `realmConfig("key")` for a key the realm's `config` doesn't have), `not-a-matrix-id` (it produced something that isn't a user id, `"anonymous"` included) or `no-write` (the user it named may not write the realm).
 
-Two plain-text warnings belong with it: `could not count a request to <realm> from a caller who isn't signed in, so it was turned away` (beside every `unavailable` record), and `<realm> could not say whether it admits a search from a caller who isn't signed in, so it admits none` (a federated search's admission that threw).
+Three plain-text warnings belong with it: `could not count a request to <realm> from a caller who isn't signed in, so it was turned away` (beside every `unavailable` record), `<realm> could not say whether it admits a search from a caller who isn't signed in, so it admits none` (a federated search's admission that threw), and `the blocklist of the grant at <path> of <realm>'s policy isn't a list of IP addresses and CIDR ranges` (beside a `blocklist-invalid` block, naming what it produced).
 
 ### Traps
 
 - **A realm whose policy opens nothing to such callers records nothing.** Their 401 never reaches admission. No line is not a missing line.
 - **A realm anyone may read (`'*': ['read']`) records nothing for reads.** Its ACL admits the read; the policy, its limit and its blocklist never see it.
-- **The budget is the realm's and the address's, shared by every grant.** A visitor rate-limited on a search was spending the same budget as their reads and form posts. Realms never share one: a federated search records one line per realm, each with its own `count`.
+- **The budget is the grant's and the address's.** Each grant counts what it admits on its own, so a visitor rate-limited on a search through one grant can still read through another. A request is charged once, to the grant that admitted it (`grant`). Where several grants admit the same card, one whose budget is spent admits it only where none with budget left does, so a visitor over one grant's limit keeps reading through another that admits the same card, and gets 429 only once every grant that would admit it is spent. A search is scoped type by type the same way: for each type a grant with budget left scopes, the spent grants are left out, so rows only a spent grant admits on that type are not returned (no 429, no `meta.incomplete`); a type only spent grants scope answers 429. Realms never share a budget either: a federated search records one line per realm, each with its own `count`.
+- **A grant that never names `"anonymous"` never admits such a caller**, whatever its `where` would say for one. A grant whose `where` is missing, `true`, compares `actor()` with a field, compares a field with the text `"anonymous"`, or only rules such a caller out (`actor() != "anonymous"`) is for signed-in callers only.
 - **`refused` and `rate-limited` are not the same caller experience.** A refused caller saw the 401 a missing card gives; a rate-limited one saw 429 `rate-limited` with `Retry-After`. Neither did anything.
 - **The hop configuration shows up two ways.** `ip-undetermined` usually means `BOXEL_TRUSTED_PROXY_HOPS` is set higher than the proxies in front of the realm server. Many visitors sharing one `clientIP` that is the load balancer's address means it is unset: with no trusted hops the address is the socket peer.
-- **`blocklist-invalid` closes the whole realm** to every caller who isn't signed in until the realm's `realm.json` is fixed.
-- **Capability checks count, explains don't.** A page that asks `canInvoke` about many controls spends a unit per pair.
+- **`blocklist-invalid` closes the grant** to every caller who isn't signed in until what its `blocklist` reads is fixed: the policy card, or the realm `config` value it names. A `realmConfig("key")` for a key the realm's `config` doesn't hold produces nothing, which closes the grant the same way; an empty string blocks nobody.
+- **A rate limit that reads text falls back silently.** `rateLimitRequests` / `rateLimitWindowSeconds` must produce a number: a `config` value of `"300"` (text) is no limit, so the platform default applies with no warning, and the record's `requestsFrom` / `windowSecondsFrom` reads `platform`.
+- **Capability checks count, explains don't.** A page that asks `canInvoke` about many controls spends a unit per pair. A `keyReadiness` read is a pair of its own, so a control gated on both spends two.
 - **A write's acting user is a real account.** Its index jobs run in that user's writer lane, and its reads wait for them. A realm that names a person who edits it sees their own edits slow down under visitor traffic.
 
 ### Recipes
@@ -362,21 +410,21 @@ From a laptop, narrow on `anonymous-request` with `tail-logs.sh --filter 'anonym
 
 ### Investigation: a public form says "Too many requests"
 
-1. Find the realm's `rate-limited` lines for the time; read `limit` and `from`. `from: platform` means the realm sets nothing and the platform default applies.
+1. Find the realm's `rate-limited` lines for the time; read `grant`, `limit` and its `requestsFrom` / `windowSecondsFrom`. `platform` means the grant sets nothing for that half (or its expression produced no whole number) and the platform default applies.
 2. Count `admitted` lines per `rateLimitKey` for that realm over one `windowSeconds`, since that is what the budget is keyed on (an IPv6 visitor's addresses within one `/64` share it). One address spending the budget alone is a burst or a bot; many visitors sharing one `clientIP` is the hop misconfiguration above.
 3. Check `cost`: a page asking a capability check about many controls, or a batch of many entries, spends more than one unit per request.
-4. The fix is the realm's: raise `anonymousRateLimit` in its `realm.json`, or block the address. Nothing in the policy card changes the limit.
+4. The fix is on the grant: raise its `rateLimitRequests` / `rateLimitWindowSeconds`, or the realm `config` value or policy-card field they read, or block the address. An explain with an empty `actor` reports each grant's limit and where each half comes from.
 
 ### Investigation: spam submissions — find the source and block it
 
 1. Admitted writes for the realm, grouped by `rateLimitKey` and `clientIP`: select on the acting user (`| json actingUser="actingUsers[0]" | actingUser!=""`) rather than on `operation`, which is `*` for a batch posted to `/_operations`. An IPv6 sender is counted by its `/64`, so block the `/64`.
-2. Add the addresses or ranges to the realm's `anonymousBlocklist`; the next request from them gets the 401 and a `blocked` line with `blockReason: blocklist`.
-3. Confirm no `blocklist-invalid` lines follow the edit: one malformed entry closes the realm to every visitor.
+2. Add the addresses or ranges to what the admitting grant's `blocklist` reads (its expression, the realm `config` value it names, or the policy-card field); the next request from them gets the 401 and a `blocked` line with `blockReason: blocklist`. Every grant that opens the route needs it, since a grant whose blocklist doesn't name the address still admits it.
+3. Confirm no `blocklist-invalid` lines follow the edit: one malformed entry closes the grant to every visitor.
 
 ### Investigation: a public form's submissions are refused
 
-1. Find the `refused` lines on the route. `actingUserFailures` names the cause when it is the acting user: `key-missing` (the realm's `config` has no such key), `not-a-matrix-id` (the value isn't a user id), `no-write` (the user lost write on the realm).
-2. With no `actingUserFailures`, no grant admitted the write: the grant doesn't opt in, its `where` doesn't hold for what was sent, or it reads `actor()` (which never admits such a caller). Hand off to explain with an empty `actor`, which judges exactly that.
+1. Find the `refused` lines on the route. `actingUserFailures` names the grant and the cause when it is the acting user: `expression-failed` (its `actingUser` produced nothing, such as a `realmConfig` key the realm's `config` doesn't hold), `not-a-matrix-id` (the value isn't a user id), `no-write` (the user lost write on the realm).
+2. With no `actingUserFailures`, no grant admitted the write: no grant's `where` names `"anonymous"`, its `where` doesn't hold for what was sent, it has no `actingUser` (`anonymous-write-without-acting-user`), or its operation's program reads `actor()`. Hand off to explain with an empty `actor`, which judges exactly that and reports each grant's acting user.
 
 ### Investigation: the public page stopped showing cards
 
@@ -414,11 +462,28 @@ The telemetry answers questions about traffic: who was refused, how often, under
 
 So: use the logs to find the realm, the actor, the operation, the grant path and the time; then hand off to the boxel-skills **`realm-policy-authoring`** skill, which covers calling explain and validate and reading their answers. Explain decisions show up on this channel with `hypothetical: true` — that is your own explain, not a user's traffic.
 
+## Calls from outside apps
+
+An outside app will call Boxel with an OAuth access token, not a session
+(the `realm-auth` skill). The only resource that accepts one is the
+placeholder `/mcp`, which has no tools, so a request carrying one never
+reaches an operation, and writes nothing here. A resource's controller checks
+the token before any operation gate runs, so a call it refuses (401 `invalid_token`, 403
+`insufficient_scope`) still writes no line on this channel. Look for it on
+`boxel:oauth-provider` as a `resource-refused` event, a JSON line whose
+`reason` says why and whose `message` is the sentence (`token refused: …`),
+so a search for the text still finds it (the `tail-logs` skill). The
+`oauth-provider` skill's Events section lists every event on that channel,
+and the skill says how to trace an app's connection from registration to its
+calls.
+
 ## Related skills
 
 - **`policy-performance`** — what the policy costs: `evaluationMs`, `predicateMs`, compile durations, the before/after method, and asserting on these records in realm-server tests through their sinks.
 - **`realm-policy-authoring`** (boxel-skills) — explain and validate, for one actor and one card.
+- **`call-api`** — a `callApi` refused or answering unexpectedly: which stage refused it, and the `boxel:key-use` line each invocation writes.
 - **`realm-auth`** — a 401, or a 403 with no decision line: tokens, sessions, the ACL itself.
+- **`oauth-provider`** — an outside app's call refused, or its connection failing: the `boxel:oauth-provider` lines.
 - **`indexing-diagnostics`** — a policy card that won't index, or a target whose error row makes it unmatchable.
 - **`search-shape-diagnosis`** — the federated search's own line, including `incomplete`, for a search missing rows.
 - **`tail-logs`** / **`aws-access`** — reaching staging and production Loki.

@@ -27,6 +27,8 @@ boxel run-command <command-specifier> --realm <realm-url> [--input '<json>'] [--
 - `--input` — JSON string passed as the command's input. Optional; some commands take no input. Keys map to the input card's field names. A `linksTo` field is given the target card's **ID string**, and a `linksToMany` field an **array of ID strings** — the host resolves each ID to the actual card before running the command.
 - `--json` — emit the raw response instead of the formatted summary.
 
+`run-command` works on a profile signed in with Matrix or with OAuth (what `boxel profile add` makes). The command runs as the profile's user, with what that user may do in the realm.
+
 ### Example
 
 ```
@@ -62,7 +64,7 @@ let result = await client.runCommand(
   realmServerUrl,
   realmUrl,
   '@cardstack/boxel-host/commands/get-card-type-schema/default',
-  { codeRef: { module: '<absolute-module-url>', name: 'StickyNote' } },
+  { codeRef: { module: '<absolute-module-identifier>', name: 'StickyNote' } },
 );
 ```
 

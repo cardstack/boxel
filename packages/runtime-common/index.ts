@@ -19,8 +19,13 @@ import type {
   OnDemandCaptureFormat,
   CaptureManifest,
 } from './capture-spec.ts';
-import type { ErrorEntry } from './error.ts';
-import { rri, type RealmResourceIdentifier } from './realm-identifiers.ts';
+import type { ErrorEntry, RenderErrorSummary } from './error.ts';
+export { describeError } from './describe-error.ts';
+import {
+  isPrefixForm,
+  rri,
+  type RealmResourceIdentifier,
+} from './realm-identifiers.ts';
 
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import type { FileDef } from '@cardstack/base/file-api';
@@ -466,6 +471,18 @@ export interface PrerenderMetaDiagnostics extends BuildModelDiagnostics {
   // reconcile sweep re-drives these — and this bounds that, for a gateway
   // failure that keeps recurring rather than clearing on the next render.
   gatewayFailureRenders?: number;
+  // The transient-render-failure twin: the renders (or index visits) of this
+  // row in its current run of transient failures, the failure plus each of the
+  // reconcile sweep's retries that failed. The sweep retries the row with
+  // backoff while this is at most `TRANSIENT_RENDER_FAILURE_RETRY_CAP`; past it
+  // the row keeps its stale content and `_indexing-errors` lists it. A success
+  // ends the run, and a visit made for another reason starts a new one
+  // (`continuesTransientRenderRun`).
+  transientRenderFailureRenders?: number;
+  // The queue job whose attempt wrote that failure. A retry job enqueued
+  // after it, which finished without rewriting the row, died; the reconcile
+  // sweep counts such a job as a failed attempt.
+  transientRenderFailureJobId?: number;
   // Per-slot wall-clock of the declared captures this visit
   // performed, keyed by slot name — the per-name decomposition of the
   // `renderFormatsMs.card.captures` aggregate, so a slow capture is
@@ -625,11 +642,28 @@ export interface RenderTimeoutDiagnostics extends BuildModelDiagnostics {
     // isn't read as warm-tab serialization.
     tabProbeMs?: number;
   };
+  // The whole tab's heap as an automation run's command ended in it, read
+  // over CDP (`readTabHeapUsage`): the host app's and anything earlier runs
+  // on the tab left uncollected, beside the run's own. Only a run's command
+  // reports it; absent when the tab didn't answer the read in time.
+  tabMemory?: {
+    jsUsedMB: number;
+    jsTotalMB: number;
+    domMB: number;
+    buffersMB: number;
+  };
   // Elapsed between render start and the timeout. If ~= timeoutMs the
   // render itself stalled; if << timeoutMs the launch dominated.
   renderElapsedMs?: number;
   // Sum of launch + render elapsed (server-observed).
   totalElapsedMs?: number;
+  // How long the visit, after its render, waited for its tab to go back to
+  // the host's standby route before answering. Kept out of
+  // `renderElapsedMs`; `totalElapsedMs` includes it. Near the budget
+  // (`PRERENDER_POST_RENDER_RESET_MS`) means the reset didn't land and the
+  // tab was retired: the card was still holding the tab's main thread after
+  // its render. Absent when no reset ran.
+  postRenderResetMs?: number;
   // Capture renders only: the components of `renderElapsedMs`, measured
   // inside `runCapture`. Navigation (route transition +
   // path settle), the prerender settle wait, the image/font paint wait, and
@@ -795,6 +829,10 @@ export interface RenderTimeoutDiagnostics extends BuildModelDiagnostics {
   // couldn't run a trivial expression), which is the signature of a
   // CPU-bound stall as opposed to a waiting one.
   mainThreadResponsive?: boolean;
+  // Set when attaching a CDP session to the tab timed out. The attach is
+  // answered by the browser process rather than the tab's renderer, so this
+  // means Chrome as a whole had stopped answering, not just this tab.
+  cdpSessionAttachTimedOut?: boolean;
   // Fraction of wall-clock the renderer's main thread spent running JS
   // (CDP `Performance` ScriptDuration delta / wall delta) over a short
   // sampling window at timeout. ~1.0 means the thread is pegged
@@ -836,13 +874,11 @@ export interface RenderError extends ErrorEntry {
   diagnostics?: RenderTimeoutDiagnostics;
 }
 
-export interface FileExtractResponse {
+interface FileExtractResponseFields {
   id: string;
   nonce: string;
-  status: 'ready' | 'error';
   searchDoc: Record<string, any> | null;
   resource?: FileMetaResource | null;
-  types?: string[] | null;
   // Display names walked from the resolved FileDef subclass up its prototype
   // chain (e.g. `['Markdown', 'File']`). Persisted as `boxel_index.display_names`
   // so CardsGrid's "All Files" sidebar can label each subtype.
@@ -862,6 +898,15 @@ export interface FileExtractResponse {
   // the producing `FrontmatterField` subclass's own knowledge.
   frontmatterDiagnostics?: Partial<Diagnostics>;
 }
+
+// A ready extract always carries `types`: the full ancestor chain of the class
+// whose extraction succeeded, which the file indexer stamps on the row as-is.
+export type FileExtractResponse =
+  | (FileExtractResponseFields & { status: 'ready'; types: string[] })
+  | (FileExtractResponseFields & {
+      status: 'error';
+      types?: string[] | null;
+    });
 
 export interface FileRenderResponse {
   isolatedHTML: string | null;
@@ -1157,6 +1202,14 @@ export interface Diagnostics
   // own reasons), an empty array is never written, and absence means no
   // verdict — a reader must find its own row type listed before withholding.
   gatewayFailure?: ('instance' | 'file')[];
+  // The row types whose render failed transiently (`isTransientRenderError`:
+  // a render timeout, an aborted prerender request, a gateway failure).
+  // Unlike the two verdicts above it is stamped by the index and
+  // prerendered-html writers from the error itself, not by the prerender
+  // server, and it is withheld the same way. `transientRenderError` keeps what failed for an
+  // operator, since a withheld row carries no `error_doc`.
+  transientRenderFailure?: ('instance' | 'file')[];
+  transientRenderError?: RenderErrorSummary;
   // A row is produced by two prerender visits (index + prerender-html),
   // each its own HTTP request. `requestId` always carries the index visit's
   // id and this always carries the prerender-html visit's, whichever table
@@ -1541,6 +1594,16 @@ export type RunCommandArgs = {
   // Worker-job priority threaded through from the producer side. See
   // ModulePrerenderArgs for the contract.
   priority?: number;
+  // Set for an automation run: the URL of the automation's realm. `auth` is
+  // then the run's token alone, and the command runs on the realm's run
+  // affinity (`realm:<url>#run:<userId>`) rather than the user's, in a tab
+  // that serves runs of that realm and identity only (ADR 025 §1.2).
+  runRealm?: string;
+  // How long the command may run, in ms, in place of the render timeout.
+  // Every layer between the caller and the tab widens its own timeout to
+  // cover it, up to an automation run's longest time limit
+  // (`MAX_RUN_SECONDS`).
+  timeoutMs?: number;
 };
 
 export type RunCommandResponse = {
@@ -1722,6 +1785,11 @@ export {
   isCardError,
   formattedError,
   type SerializedError,
+  type RenderErrorSummary,
+  renderErrorSummary,
+  isTransientRenderError,
+  markVisitRequestFailure,
+  isVisitRequestFailure,
   type CardErrorJSONAPI,
   type CardErrorsJSONAPI,
   isCardErrorJSONAPI,
@@ -1738,6 +1806,7 @@ export {
   fileSizeLimitFor,
   validateByteLength,
   validateWriteSize,
+  writeSizeTypeOf,
 } from './write-size-validation.ts';
 export {
   computeContentHash,
@@ -1801,7 +1870,8 @@ export interface RealmCards {
 // TODO should we use the secure form once we start letting lid's drive the id
 // on the server? address in CS-8343
 export { v4 as uuidv4 } from '@lukeed/uuid'; // isomorphic UUID's using Math.random
-import type { LocalPath } from './paths.ts';
+import { realmConfigHrefFor, type LocalPath } from './paths.ts';
+import { realmConfigCardURL } from './host-routes.ts';
 import type { CardTypeFilter, Query, EveryFilter } from './query.ts';
 import { Loader } from './loader.ts';
 export * from './frontmatter-parse.ts';
@@ -1824,14 +1894,21 @@ export type { JsonValue } from './json-validation.ts';
 // import; it reaches neither bxl nor a realm, so nothing here costs a consumer
 // the typecheck program the note below is about.
 export * from './card-operations/client.ts';
+// An operation's label rules and the name it is shown under without one, for
+// every place that presents an operation to a person and for the authoring
+// decorator that checks a label where it is written. Plain string handling,
+// reaching neither bxl nor a realm.
+export * from './card-operations/label.ts';
 // The capability check's wire shapes and its cap, for the same reason and on
-// the same terms: a card asking `@context.canInvoke` holds these and nothing
+// the same terms: a card asking `@context.canInvoke` or `@context.keyReadiness`
+// holds these and nothing
 // else, and this module reaches neither bxl nor a realm. The check itself does
 // both, and stays behind the `card-operations` entry.
 export { CAPABILITY_CHECK_CAP } from './card-operations/capability-wire.ts';
 export type {
   CapabilityAnswer,
   CapabilityCheck,
+  KeyReadiness,
 } from './card-operations/capability-wire.ts';
 // Only the lowered *shapes*, not the pass that produces them: lowering reaches
 // `@cardstack/bxl` for the program canonicalizer, and a barrel re-export would
@@ -1867,10 +1944,12 @@ export * from './constants.ts';
 export * from './helpers/const.ts';
 export * from './document.ts';
 export * from './matrix-constants.ts';
+export * from './dashboard-state.ts';
 export * from './session-token.ts';
 export * from './matrix-client.ts';
 export * from './anonymous-access.ts';
 export * from './anonymous-rate-limiter.ts';
+export * from './rate-limit-store.ts';
 export * from './queue.ts';
 export * from './host-shell-generation.ts';
 export * from './job-utils.ts';
@@ -1881,6 +1960,8 @@ export * from './capture-perf.ts';
 export * from './capture-spec.ts';
 export * from './capture-disposition.ts';
 export * from './capture-url-token.ts';
+export * from './diagnostic-session.ts';
+export * from './run-token.ts';
 export * from './expression.ts';
 export * from './searchable-parity.ts';
 export * from './infer-content-type.ts';
@@ -1920,6 +2001,8 @@ export * from './card-document-cache.ts';
 export * from './request-timings.ts';
 export * from './write-timing.ts';
 export * from './prerendered-html-format.ts';
+export * from './call-api-key-kind.ts';
+export * from './call-api-body-kinds.ts';
 export * from './query-field-utils.ts';
 export * from './relationship-utils.ts';
 export * from './formats.ts';
@@ -1932,7 +2015,6 @@ export { Loader };
 export {
   fetchWithTransientRetry,
   isRetryableStatus,
-  loaderForModule,
   DEFAULT_TRANSIENT_RETRY_DELAYS_MS,
 } from './loader.ts';
 export {
@@ -1953,7 +2035,7 @@ export * from './pr-manifest.ts';
 export * from './file-def-code-ref.ts';
 export * from './policy-file-def.ts';
 
-import { executableExtensions } from './constants.ts';
+import { executableExtensions, trimExecutableExtension } from './constants.ts';
 // Extensions covered by the realm-wide pre-warm sweep that primes the
 // modules cache before the visit loop. This is an optimization, not a
 // correctness gate: a `.ts` / `.js` file CAN host a `CardDef`
@@ -1973,6 +2055,9 @@ export * from './db-queries/db-types.ts';
 export * from './db-queries/realm-metadata-queries.ts';
 export * from './db-queries/realm-permission-queries.ts';
 export * from './db-queries/session-room-queries.ts';
+export * from './db-queries/realm-event-room-queries.ts';
+export * from './db-queries/realm-event-watcher-queries.ts';
+export * from './realm-event-watcher-copy.ts';
 export * from './db-queries/user-queries.ts';
 export * from './send-event.ts';
 
@@ -1996,6 +2081,7 @@ export { RealmAuthDataSource } from './realm-auth-data-source.ts';
 export type {
   Kind,
   RealmAdapter,
+  RealmEventDelivery,
   FileRef,
   RealmIndexCounts,
   RealmInfo,
@@ -2007,6 +2093,14 @@ export * from './code-ref.ts';
 export * from './command-parsing-utils.ts';
 export * from './serializers/index.ts';
 export * from './host-routing-validation.ts';
+export * from './host-routes.ts';
+export * from './host-route-resolver.ts';
+export * from './host-route-address.ts';
+export * from './host-route-link.ts';
+export * from './host-route-lookups.ts';
+export * from './host-route-canonical-address.ts';
+export * from './route-pattern.ts';
+export * from './path-specifier.ts';
 
 export type {
   CardDocument,
@@ -2053,8 +2147,7 @@ export { sanitizeHtml } from './dompurify-runtime.ts';
 
 export { getPlural } from './pluralize-runtime.ts';
 
-import type { CardDef, FieldDef, BaseDef } from '@cardstack/base/card-api';
-import type * as CardAPI from '@cardstack/base/card-api';
+import type { CardDef } from '@cardstack/base/card-api';
 import type { RealmInfo } from './realm.ts';
 import type { QueryResultsMeta } from './index-query-engine.ts';
 
@@ -2302,7 +2395,9 @@ export interface Store {
     id: string,
     opts?: { type?: K },
   ): Promise<InstanceForReadType[K] | CardErrorJSONAPI>;
-  delete(id: string): Promise<void>;
+  // `skipIndexWait` answers once the removal is durable rather than once it is
+  // indexed, with the same trade `CreateOptions.skipIndexWait` describes.
+  delete(id: string, opts?: { skipIndexWait?: boolean }): Promise<void>;
   patch(
     id: string,
     patchData: PatchData,
@@ -2443,6 +2538,29 @@ export function hasExecutableExtension(path: string): boolean {
   return false;
 }
 
+// Whether an incremental index that invalidated `invalidations` may change
+// the routes a realm serves. The stored route tree changes only when the
+// index changes realm.json, under its file URL or its card URL, or a module,
+// since a module change may change a route type's fields (ADR 036 §1.5).
+// The index validates the routes again on this answer, and the app reads
+// them again on it, so the two agree on which indexes leave the tree as it
+// was.
+export function invalidationsMayChangeHostRoutes(
+  realmURL: URL,
+  invalidations: Iterable<string>,
+): boolean {
+  let realmConfigHrefs = new Set([
+    realmConfigHrefFor(realmURL),
+    realmConfigCardURL(realmURL).href,
+  ]);
+  for (let href of invalidations) {
+    if (realmConfigHrefs.has(href) || hasExecutableExtension(href)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function hasCardExtension(path: string): boolean {
   for (let extension of cardExtensions) {
     if (path.endsWith(extension)) {
@@ -2450,22 +2568,6 @@ export function hasCardExtension(path: string): boolean {
     }
   }
   return false;
-}
-
-// Trimming preserves the form of what it is given: an identifier stays an
-// identifier, and a plain string — a URL href, say — stays a plain string
-// rather than acquiring a brand it does not warrant.
-export function trimExecutableExtension(
-  input: RealmResourceIdentifier,
-): RealmResourceIdentifier;
-export function trimExecutableExtension(input: string): string;
-export function trimExecutableExtension(input: string): string {
-  for (let extension of executableExtensions) {
-    if (input.endsWith(extension)) {
-      return input.replace(new RegExp(`\\${extension}$`), '');
-    }
-  }
-  return input;
 }
 
 export function internalKeyFor(
@@ -2511,40 +2613,6 @@ export function codeRefFromInternalKey(
   };
 }
 
-export function loaderFor(cardOrField: CardDef | FieldDef) {
-  let clazz = Reflect.getPrototypeOf(cardOrField)!.constructor;
-  let loader = Loader.getLoaderFor(clazz);
-  if (!loader) {
-    throw new Error(`bug: could not determine loader for card or field`);
-  }
-  return loader;
-}
-
-export async function apiFor(
-  cardOrFieldType: typeof CardDef | typeof FieldDef | typeof BaseDef,
-): Promise<typeof CardAPI>;
-export async function apiFor(
-  cardOrField: CardDef | FieldDef | BaseDef,
-): Promise<typeof CardAPI>;
-export async function apiFor(
-  cardOrFieldOrClass:
-    | CardDef
-    | FieldDef
-    | BaseDef
-    | typeof CardDef
-    | typeof FieldDef
-    | typeof BaseDef,
-) {
-  let loader =
-    Loader.getLoaderFor(cardOrFieldOrClass) ??
-    loaderFor(cardOrFieldOrClass as CardDef | FieldDef | BaseDef);
-  let api = await loader.import<typeof CardAPI>('@cardstack/base/card-api');
-  if (!api) {
-    throw new Error(`could not load card API`);
-  }
-  return api;
-}
-
 export function splitStringIntoChunks(str: string, maxSizeKB: number) {
   const maxSizeBytes = maxSizeKB * 1024;
   let chunks = [];
@@ -2584,7 +2652,7 @@ export function unixTime(epochTimeMs: number) {
 // RRIs start with `@`), so this needs no VirtualNetwork: identifiers are
 // canonical RRI by the time they reach here.
 export function isLocalId(id: string) {
-  return !id.startsWith('http') && !id.startsWith('@');
+  return !id.startsWith('http') && !isPrefixForm(id);
 }
 
 export function isBrowserTestEnv() {
@@ -2599,3 +2667,14 @@ export {
   type BotCommandFilter,
   type BotCommandMatrixFilter,
 } from './bot-command.ts';
+export * from './policy-share-audit.ts';
+export * from './realm-history.ts';
+export * from './automation-runs.ts';
+export * from './automation-change-events.ts';
+export * from './automation-run-events.ts';
+export * from './automation-run-charge.ts';
+export * from './automation-run-command.ts';
+export * from './automation-run-telemetry.ts';
+export * from './ai-batches.ts';
+export * from './automation-files.ts';
+export * from './automation-storage-charge.ts';

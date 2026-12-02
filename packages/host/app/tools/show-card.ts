@@ -12,6 +12,8 @@ import HostBaseTool from '../lib/host-base-tool';
 
 import { codeSubmodeUnavailable } from '../services/operator-mode-state-service';
 
+import type { StackItem } from '../lib/stack-item';
+
 import type NetworkService from '../services/network';
 import type OperatorModeStateService from '../services/operator-mode-state-service';
 import type PlaygroundPanelService from '../services/playground-panel-service';
@@ -41,6 +43,9 @@ export default class ShowCardTool extends HostBaseTool<
 
   requireInputFields = ['cardId'];
 
+  // `reopen` is for callers inside the app, not the model.
+  ignoreInputFields = ['cardInfo', 'reopen'];
+
   protected async run(input: BaseToolModule.ShowCardInput): Promise<CardDef> {
     let { operatorModeStateService } = this;
     if (operatorModeStateService.workspaceChooserOpened) {
@@ -51,12 +56,55 @@ export default class ShowCardTool extends HostBaseTool<
         operatorModeStateService.numberOfStacks(),
         1,
       );
+      let format = (input.format as 'isolated' | 'edit') || 'isolated';
       let newStackItem = await operatorModeStateService.createStackItem(
         input.cardId,
         newStackIndex,
-        (input.format as 'isolated' | 'edit') || 'isolated',
+        format,
       );
-      operatorModeStateService.addItemToStack(newStackItem);
+      // A card already open in any stack is shown in that stack rather than
+      // opened a second time. A card buried in its stack is shown again on
+      // top: the cards above it close, and the card opens fresh in its place.
+      // Leaving it as it is would keep the card under whatever covers it. A
+      // card already on top stays as it is, with its format and scroll
+      // position, unless the caller asks for it to reopen. The card is
+      // replaced where it is, not closed and added back, so its stack stays
+      // open and keeps its place among the other stacks. The target stack is
+      // searched first: a card open in more than one stack is shown in the
+      // stack this tool opens cards in, and the other stacks only when the
+      // target stack doesn't hold it.
+      let stacks = operatorModeStateService.state?.stacks ?? [];
+      let stack: StackItem[] | undefined;
+      let existing: StackItem | undefined;
+      for (let candidate of [
+        stacks[newStackIndex],
+        ...stacks.filter((_, index) => index !== newStackIndex),
+      ]) {
+        if (!candidate) {
+          continue;
+        }
+        existing = candidate.find((item) => item.id === newStackItem.id);
+        if (existing) {
+          stack = candidate;
+          break;
+        }
+      }
+      if (!existing || !stack) {
+        operatorModeStateService.addItemToStack(newStackItem);
+      } else if (input.reopen || existing !== stack[stack.length - 1]) {
+        let above = stack[stack.indexOf(existing) + 1];
+        if (above) {
+          operatorModeStateService.trimItemsFromStack(above);
+        }
+        operatorModeStateService.replaceItemInStack(
+          existing,
+          await operatorModeStateService.createStackItem(
+            input.cardId,
+            existing.stackIndex,
+            format,
+          ),
+        );
+      }
       return await this.loadCard(input.cardId);
     } else if (operatorModeStateService.state?.submode === 'code') {
       let cardInstance = await this.loadCard(input.cardId);
@@ -67,7 +115,7 @@ export default class ShowCardTool extends HostBaseTool<
         throw new Error(`Card definition for ${input.cardId} not found.`);
       }
       if (
-        !operatorModeStateService.codePathString?.startsWith(
+        !operatorModeStateService.state.codePath?.startsWith(
           cardDefRef.module,
         ) ||
         operatorModeStateService.state.codeSelection !== cardDefRef.name

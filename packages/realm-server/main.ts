@@ -1,12 +1,21 @@
 import './instrument.ts';
 import './setup-logger.ts'; // This should be first
 import './lib/wtfnode-on-signal.ts';
+import { DEFAULT_GOOGLE_ISSUER } from './lib/google-sign-in.ts';
+import {
+  readAuthorizationLimit,
+  readDeviceCodeLimit,
+  readTokenLimit,
+  readNewClientLimit,
+  readOAuthProviderConfig,
+  readUnconnectedClientCap,
+} from './lib/oauth-provider/config.ts';
 import { writeSync } from 'node:fs';
 import {
   CardDocumentCache,
   Realm,
   VirtualNetwork,
-  isUrlLike,
+  isPrefixForm,
   logger,
   Deferred,
   CachingDefinitionLookup,
@@ -17,12 +26,20 @@ import {
   DEFAULT_FILE_SIZE_LIMIT_BYTES,
   DEFAULT_VIDEO_SIZE_LIMIT_BYTES,
   parseRateLimitSpec,
+  markRealmPublishable,
+  ri,
 } from '@cardstack/runtime-common';
 import { NodeAdapter } from './node-realm.ts';
 import yargs from 'yargs';
 import { RealmServer } from './server.ts';
 import * as Sentry from '@sentry/node';
-import { PgAdapter, PgQueuePublisher } from '@cardstack/postgres';
+import {
+  PgAdapter,
+  PgQueuePublisher,
+  PostgresChangeJournal,
+  SessionProbe,
+  startSessionSampling,
+} from '@cardstack/postgres';
 import { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 
 import 'decorator-transforms/globals';
@@ -42,7 +59,7 @@ import {
   RealmRegistryReconciler,
   type RealmRegistryRow,
 } from './lib/realm-registry-reconciler.ts';
-import { realmDiskPath } from './lib/realm-disk-path.ts';
+import { mountableRealmDiskPath } from './lib/realm-disk-path.ts';
 import { findRealm } from './lib/realm-routing.ts';
 import { RealmFileChangesListener } from './lib/realm-file-changes-listener.ts';
 import { RealmIndexUpdatedListener } from './lib/realm-index-updated-listener.ts';
@@ -51,11 +68,45 @@ import { ModuleCacheCoordinator } from './lib/module-cache-coordination.ts';
 import { JobsFinishedListener } from './lib/jobs-finished-listener.ts';
 import { JobScopedSearchCache } from './job-scoped-search-cache.ts';
 import { startHealthSampler } from './health-sampler.ts';
+import { realmEventDispatcher } from './realm-event-dispatcher.ts';
+import { emptyAllRetiredRealmEventRooms } from './realm-event-rooms.ts';
+import { healthCheckUserAgents } from './middleware/index.ts';
+import {
+  isDeployedServerURL,
+  startOutboundGuard,
+} from './lib/outbound/client.ts';
+import { createCallApiSender } from './lib/outbound/call-api-sender.ts';
+import { publishedMountOf } from './lib/published-realm.ts';
+import { createPolicyWriteAuditor } from './lib/policy-share-audit.ts';
+import { setKeyLimitNoticeSender } from './lib/key-limits.ts';
+import { setKeyApprovalNoticeSender } from './lib/automation-key-approval-notices.ts';
+import { createSendEvent } from '@cardstack/runtime-common/send-event';
+import { realmPolicyPointer } from './lib/realm-policy-pointer.ts';
+import { probeIntervalFromEnv } from './lib/key-grant-rejection.ts';
+import {
+  keyLimitDefaultsFromEnv,
+  setKeyLimitDefaults,
+} from './lib/key-limit-settings.ts';
+import {
+  reportPlaintextCensus,
+  reportSealedCensus,
+  secretsKeyring,
+  startSecretsAtRest,
+} from './lib/secrets-at-rest/index.ts';
 import { buildLinkShapePolicy } from './search-inflight.ts';
 import { startEventLoopHeartbeat } from './liveness/event-loop-heartbeat.ts';
 import { startLivenessResponder } from './liveness/index.ts';
 import { resolveFullIndexOnStartup } from './lib/full-index-on-startup.ts';
+import {
+  matrixFederationAllowlistFromEnv,
+  matrixServerNameFromEnv,
+} from './utils/matrix-server-name.ts';
 import { systemInitiatedIndexPriority } from '@cardstack/runtime-common/jobs/indexing';
+import { checkPricingAtStartup } from './lib/pricing.ts';
+import { recordCurrentPricing } from './lib/metered-charge.ts';
+import { transpilerIdentity } from './lib/transpiler-identity.ts';
+import { boxelApi, boxelApiForRealms } from './lib/oauth-provider/boxel-api.ts';
+import { buildRegistry, oauthIssuer } from './lib/oauth-provider/registry.ts';
 
 // FD-level synchronous stderr write — `writeSync(2, ...)` calls the
 // write(2) syscall directly, bypassing Node's stream layer.
@@ -70,6 +121,7 @@ writeSync(
 );
 
 let log = logger('main');
+checkPricingAtStartup('realm-server');
 const runtimeMetadataFile = process.env.TEST_HARNESS_REALM_SERVER_METADATA_FILE;
 
 function writeRuntimeMetadata(payload: unknown): void {
@@ -104,6 +156,16 @@ if (!GRAFANA_SECRET) {
   process.exit(-1);
 }
 
+// The Grafana whose signing keys verify operator actions proxied through it.
+// Local and test runs work without it, so its absence is a warning, not a
+// startup failure.
+const GRAFANA_URL = process.env.GRAFANA_URL || undefined;
+if (!GRAFANA_URL) {
+  console.warn(
+    `GRAFANA_URL is not set: operator actions proxied through Grafana will be refused`,
+  );
+}
+
 const MATRIX_URL = process.env.MATRIX_URL;
 if (!MATRIX_URL) {
   console.error(
@@ -129,6 +191,12 @@ const MATRIX_REGISTRATION_SHARED_SECRET =
 // provisioned (and rotated, CS-11567) alongside ai-bot.
 const AI_BOT_DELEGATION_SECRET = process.env.AI_BOT_DELEGATION_SECRET;
 
+// Shared secret the homeserver's invite module presents when it asks
+// `/_invite-check` whether one user may invite another (ADR 011 §1.6). The
+// module reads the same value from its config in homeserver.yaml. Optional:
+// when unset the endpoint responds 503, which the module treats as a denial.
+const MATRIX_INVITE_CHECK_SECRET = process.env.MATRIX_INVITE_CHECK_SECRET;
+
 // Synapse admin credentials. Optional: only consumed by operator-action
 // endpoints that need to admin-impersonate a target user to read or write
 // their account_data on their behalf (synapse admin tokens can read but
@@ -137,6 +205,24 @@ const AI_BOT_DELEGATION_SECRET = process.env.AI_BOT_DELEGATION_SECRET;
 // admin/password pair register-matrix-users.ts creates.
 const MATRIX_ADMIN_USERNAME = process.env.MATRIX_ADMIN_USERNAME;
 const MATRIX_ADMIN_PASSWORD = process.env.MATRIX_ADMIN_PASSWORD;
+
+// How long shutdown waits for queued realm events to go out. Kept well inside
+// the grace period a deploy gives a stopping task before it is killed.
+const REALM_EVENT_DRAIN_MS = 10_000;
+
+// The Google client the secure window signs in with: the Matrix server's own,
+// so a user sees no new consent. Both unset, the secure window offers only a
+// password. GOOGLE_OAUTH_ISSUER points it at a stand-in provider in tests.
+const GOOGLE_OAUTH_CLIENT_ID = process.env.GOOGLE_OAUTH_CLIENT_ID;
+const GOOGLE_OAUTH_CLIENT_SECRET = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+const googleSignIn =
+  GOOGLE_OAUTH_CLIENT_ID && GOOGLE_OAUTH_CLIENT_SECRET
+    ? {
+        clientId: GOOGLE_OAUTH_CLIENT_ID,
+        clientSecret: GOOGLE_OAUTH_CLIENT_SECRET,
+        issuer: process.env.GOOGLE_OAUTH_ISSUER || DEFAULT_GOOGLE_ISSUER,
+      }
+    : undefined;
 
 if (process.env.DISABLE_MODULE_CACHING === 'true') {
   console.warn(
@@ -179,6 +265,11 @@ const SKIP_MODULES_CACHE_CLEAR_ON_STARTUP =
 // skipping their boot index removes both the ~minutes-long startup wait and
 // the prerender-pool contention that index would create with the tests.
 const SKIP_BOOT_INDEX = process.env.REALM_SERVER_SKIP_BOOT_INDEX === 'true';
+
+// How long a grant whose key the vendor rejected waits between probes.
+const KEY_GRANT_PROBE_INTERVAL_MS = probeIntervalFromEnv();
+// The limits a share or key gets where its owner set none.
+setKeyLimitDefaults(keyLimitDefaultsFromEnv());
 // CS-10953 cross-process prerender coalesce. Off by default — flip on
 // after a stage burn-in. Effectively inert at N=1 (no contention; the
 // in-process #inFlight coalescer already dedups same-process callers),
@@ -194,9 +285,10 @@ const PRERENDER_COALESCE_ACROSS_PROCESSES =
 const linkShapePolicy = buildLinkShapePolicy();
 
 // The rate limit callers a realm's policy admits without a session get, as
-// `requests/windowSeconds`, wherever the realm's own `realm.json` sets none.
-// Unset, `DEFAULT_ANONYMOUS_RATE_LIMIT`. A value that is not a limit stops the
-// server rather than leaving every realm on a limit nobody chose.
+// `requests/windowSeconds`, through every policy grant that sets none of its
+// own. Unset, `DEFAULT_ANONYMOUS_RATE_LIMIT`. Every realm reports it in its
+// info, so a policy's editor can show it. A value that is not a limit stops
+// the server rather than leaving every realm on a limit nobody chose.
 const anonymousRateLimit = process.env.BOXEL_ANONYMOUS_RATE_LIMIT
   ? parseRateLimitSpec(process.env.BOXEL_ANONYMOUS_RATE_LIMIT)
   : undefined;
@@ -221,12 +313,16 @@ let {
   fromUrl: fromUrls,
   toUrl: toUrls,
   username: usernames,
+  publishable: publishableRealmURLs = [],
   useRegistrationSecretFunction,
   migrateDB,
   workerManagerPort,
   workerManagerUrl,
   livenessPort,
   prerendererUrl,
+  secureOriginURL: secureOriginURLArg,
+  securePort,
+  secureOriginAppOrigin,
 } = yargs(process.argv.slice(2))
   .usage('Start realm server')
   .options({
@@ -274,6 +370,11 @@ let {
       demandOption: true,
       type: 'array',
     },
+    publishable: {
+      description:
+        'The URL of a mounted realm to mark publishable at startup, matching one of the --fromUrl values. Repeat for each realm.',
+      type: 'array',
+    },
     migrateDB: {
       description:
         'When this flag is set the database will automatically migrate when server is started',
@@ -308,6 +409,22 @@ let {
       description:
         'Traefik service name for registration in branch mode (default: realm-server)',
       type: 'string',
+    },
+    secureOriginURL: {
+      description:
+        'Where the secure origin serves its page shell. Requests to its host are answered by the secure origin alone. Defaults, when --securePort is given, to https://localhost:<securePort>/secure (its Traefik hostname in branch mode).',
+      type: 'string',
+    },
+    securePort: {
+      description:
+        'Port for a listener that serves the secure origin and nothing else, for local development. Omit where the secure origin is a hostname routed to --port.',
+      type: 'number',
+    },
+    secureOriginAppOrigin: {
+      description:
+        "An origin, besides --serverURL's, whose app pages may frame the secure origin's credential fields. Repeatable. A host starting with `*.` stands for every subdomain of the rest, and a port of `*` for every port of the host. For the host's dev server and test runner in development, the host PR previews on staging, and a host app served from the developer's own machine (`https://localhost:*`, `http://localhost:*` and the same for `127.0.0.1`) on staging and production.",
+      type: 'array',
+      string: true,
     },
   })
   .parseSync();
@@ -344,7 +461,7 @@ let urlMappings: [URL, URL][] = [];
 for (let i = 0; i < fromUrls.length; i++) {
   let from = String(fromUrls[i]);
   let to = new URL(String(toUrls[i]));
-  if (isUrlLike(from)) {
+  if (!isPrefixForm(from)) {
     let fromURL = new URL(from);
     virtualNetwork.addURLMapping(fromURL, to);
     urlMappings.push([fromURL, to]);
@@ -364,16 +481,73 @@ for (let i = 0; i < fromUrls.length; i++) {
     urlMappings.push([to, to]); // use toUrl for both in hrefs
   }
 }
+// The secure origin (see lib/secure-origin.ts). Guarded on a real port for the
+// same reason as `livenessPort` below; 0 is allowed in branch mode, where
+// Traefik finds the listener by the port it is given.
+const secureServiceName = `${serviceName}-secure`;
+const secureListenerPort =
+  typeof securePort === 'number' &&
+  Number.isInteger(securePort) &&
+  (securePort > 0 || (securePort === 0 && isEnvironmentMode()))
+    ? securePort
+    : undefined;
+const secureOriginURL =
+  secureOriginURLArg ??
+  (secureListenerPort === undefined
+    ? undefined
+    : isEnvironmentMode()
+      ? `${serviceURL(secureServiceName)}/secure`
+      : `https://localhost:${secureListenerPort}/secure`);
+
+// Boxel's OAuth provider, on only where BOXEL_OAUTH_PROVIDER_ENABLED is `true`
+// or `pre-registered`.
+// Read before anything starts, so a missing or malformed configuration stops
+// the server at boot instead of at the first OAuth request.
+const oauthProvider = readOAuthProviderConfig(process.env, {
+  secureOriginURL,
+});
+const oauthNewClientLimit = oauthProvider
+  ? readNewClientLimit(process.env)
+  : undefined;
+const oauthUnconnectedClientCap = oauthProvider
+  ? readUnconnectedClientCap(process.env)
+  : undefined;
+const oauthAuthorizationLimit = oauthProvider
+  ? readAuthorizationLimit(process.env)
+  : undefined;
+const oauthTokenLimit = oauthProvider ? readTokenLimit(process.env) : undefined;
+const oauthDeviceCodeLimit = oauthProvider
+  ? readDeviceCodeLimit(process.env)
+  : undefined;
+
 let hrefs = urlMappings.map(([from, to]) => [from.href, to.href]);
+let publishableRealms = publishableRealmURLs.map((url) => new URL(String(url)));
+for (let realmURL of publishableRealms) {
+  if (!hrefs.some(([from]) => from === realmURL.href)) {
+    console.error(
+      `--publishable=${realmURL.href} doesn't match the --fromUrl of any mounted realm`,
+    );
+    process.exit(-1);
+  }
+}
 let dist: URL = new URL(distURL);
 let autoMigrate = migrateDB || undefined;
 
 log.info(
   `Realm server boot config: port=${port} serverURL=${serverURL} distURL=${distURL} matrixURL=${matrixURL} realmsRootPath=${realmsRootPath} migrateDB=${Boolean(
     migrateDB,
-  )} workerManagerPort=${workerManagerPort ?? 'none'} livenessPort=${livenessPort ?? 'none'} prerendererUrl=${prerendererUrl} enableFileWatcher=${ENABLE_FILE_WATCHER} fullIndexOnStartupOverride=${FULL_INDEX_ON_STARTUP_OVERRIDE ?? 'unset (bootstrap-only)'}`,
+  )} secureOriginURL=${secureOriginURL ?? 'none'} securePort=${secureListenerPort ?? 'none'} workerManagerPort=${workerManagerPort ?? 'none'} livenessPort=${livenessPort ?? 'none'} prerendererUrl=${prerendererUrl} enableFileWatcher=${ENABLE_FILE_WATCHER} fullIndexOnStartupOverride=${FULL_INDEX_ON_STARTUP_OVERRIDE ?? 'unset (bootstrap-only)'}`,
 );
 log.info(`Realm paths: ${paths.map(String).join(', ')}`);
+
+// Refuse to boot with an outbound guard a deployed server must not run with,
+// and report the guard's effective settings.
+try {
+  startOutboundGuard({ serverURL: String(serverURL) });
+} catch (e: any) {
+  console.error(`Outbound guard self-check failed: ${e.message}`);
+  process.exit(-1);
+}
 
 // Start beating before anything else, so the shared buffer reflects a turning
 // event loop for the whole of boot rather than only from the point the server is
@@ -504,6 +678,26 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
 };
 
 (async () => {
+  // Refuse to boot a deployed server without its KMS-wrapped data key, and
+  // report which provider and data keys are in effect.
+  try {
+    await startSecretsAtRest({
+      deployed: isDeployedServerURL(String(serverURL)),
+    });
+  } catch (e: any) {
+    console.error(`Secrets-at-rest self-check failed: ${e.message}`);
+    process.exit(-1);
+  }
+  // Without it, the load balancer's probe on `/` falls through to the host app,
+  // which is slower and can fail the probe under load or during boot.
+  if (
+    isDeployedServerURL(String(serverURL)) &&
+    healthCheckUserAgents().length === 0
+  ) {
+    console.warn(
+      `HEALTH_CHECK_USER_AGENTS is not set, so no health check is answered from memory. Set it to your load balancer's health-check user-agent prefix (see docs/realm-server-health-signals.md).`,
+    );
+  }
   try {
     await smokeTestHostApp();
   } catch (e: any) {
@@ -518,6 +712,13 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   let realms: Realm[] = [];
   let dbAdapter = new PgAdapter({ autoMigrate });
   let queue = new PgQueuePublisher(dbAdapter);
+  await reportPlaintextCensus(dbAdapter);
+  await reportSealedCensus(dbAdapter, secretsKeyring());
+  // The AI charges this process writes record its pricing version, so it
+  // records what the version stands for, as every worker does. Not awaited, so
+  // a slow or failing insert never holds up the start; `recordCurrentPricing`
+  // logs any failure.
+  void recordCurrentPricing(dbAdapter, 'realm-server');
   // DB-backed job-scoped search cache, shared across replicas via Postgres.
   // One instance per process, shared between the request handlers (via
   // RealmServer → createRoutes) and the JobsFinishedListener so a
@@ -529,8 +730,12 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // against whether the process's event loop was starved at the time, and heap
   // growth toward the OOM limit is visible (and alertable) on a calm process
   // before a search storm — not only inside saturation windows.
+  // The session table is read on a connection of its own, outside the pool,
+  // so a starved pool cannot silence the reading that explains it.
+  let sessionSampling = startSessionSampling(new SessionProbe());
   let stopHealthSampler = startHealthSampler({
     connectionStats: () => dbAdapter.connectionStats,
+    sessionStats: sessionSampling.latest,
   });
   let reconciler: RealmRegistryReconciler | undefined;
   let fileChangesListener: RealmFileChangesListener | undefined;
@@ -549,6 +754,8 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
 
   let matrixClient = new MatrixClient({
     matrixURL: new URL(MATRIX_URL),
+    serverName: matrixServerNameFromEnv(),
+    federationAllowlist: matrixFederationAllowlistFromEnv(),
     username: REALM_SERVER_MATRIX_USERNAME,
     seed: REALM_SECRET_SEED,
   });
@@ -580,12 +787,36 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // One store shared by every realm this server mounts; the `_capture/`
   // route serves every request as an uncaptured miss when none is configured.
   let mediaCacheAdapter = createMediaCacheAdapterFromEnv();
+  // One journal shared by every realm this server mounts. Each write appends
+  // its change event through it, on the write's own transaction, for the
+  // realms whose recording is on, and create-realm appends a new realm's
+  // `scan` event through it. `REALM_HISTORY_JOURNAL=off` is the kill switch:
+  // no realm and no create-realm gets a journal, so nothing touches it.
+  let changeJournal =
+    process.env.REALM_HISTORY_JOURNAL === 'off'
+      ? undefined
+      : new PostgresChangeJournal();
 
   // One card+json response cache for the whole process, shared across every
   // realm it mounts: entries are keyed on absolute card URLs, and the byte
   // cap is meant to bound this process's heap rather than each realm's share
   // of it.
   let cardDocumentCache = new CardDocumentCache();
+
+  // Names the installed packages that compile modules, so a module compiled
+  // under other ones isn't served from a cache. The same installation gives
+  // the same value in every process, so peers serving the same realm share
+  // their compiles. Without it the server still serves, with only
+  // `TRANSPILE_VERSION` to tell one transpiler from another.
+  let transpilerId: string | undefined;
+  try {
+    transpilerId = transpilerIdentity();
+    log.info(`Transpiler identity: ${transpilerId}`);
+  } catch (e) {
+    log.error(
+      `Could not compute the transpiler identity; cached module compiles are checked against TRANSPILE_VERSION alone: ${String(e)}`,
+    );
+  }
 
   if (SKIP_MODULES_CACHE_CLEAR_ON_STARTUP) {
     log.info('Skipping modules cache clear on startup (opted out via env)');
@@ -609,6 +840,19 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
       url: hrefs[i][0],
     })),
   });
+
+  // A realm the server mounts never goes through create-realm, which is what
+  // seeds realm_metadata.publishable for a realm made in the app. Without the
+  // flag the host doesn't offer the Host submode and _publish-realm refuses
+  // the realm, so set it for each mount the start script names.
+  for (let realmURL of publishableRealms) {
+    await markRealmPublishable(dbAdapter, realmURL);
+  }
+  if (publishableRealms.length > 0) {
+    log.info(
+      `Marked publishable: ${publishableRealms.map((url) => url.href).join(', ')}`,
+    );
+  }
 
   // Validate per-CLI-path username invariant. Phase 3 no longer constructs
   // realms here — the reconciler does it via mountFromRow once registry
@@ -645,24 +889,60 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
       process.env.PUBLISHED_REALM_BOXEL_SITE_DOMAIN || defaultPublishedDomain,
   };
 
+  // Tells a user a notice about their keys was recorded for them, so a session
+  // they have open shows that one is waiting.
+  let sendKeyNoticeEvent = createSendEvent({ matrixClient, dbAdapter });
+  setKeyLimitNoticeSender(sendKeyNoticeEvent);
+  setKeyApprovalNoticeSender(sendKeyNoticeEvent);
+
+  // One for every realm this process serves: a policy card in one realm can
+  // govern another, so the audit of a write looks across all of them.
+  let policyWriteAuditor = createPolicyWriteAuditor({
+    dbAdapter,
+    realmFor: (url: URL) =>
+      reconciler
+        ? findRealm(url, { realms, reconciler, dbAdapter })
+        : Promise.resolve(undefined),
+    virtualNetwork,
+    policyPointerOf: async (url: string) =>
+      reconciler
+        ? await realmPolicyPointer(url, {
+            reconciler,
+            realmsRootPath,
+            virtualNetwork,
+          })
+        : null,
+    sendEvent: sendKeyNoticeEvent,
+  });
+
+  // Each realm is one of the Boxel API's controllers while the OAuth provider
+  // is on (ADR 021 §1.5): it gets the realm routes the API's scopes map, and
+  // the shared lookup.
+  let realmOAuth = oauthProvider
+    ? boxelApiForRealms(
+        boxelApi(dbAdapter, {
+          issuer: oauthIssuer(serverURL),
+          registry: buildRegistry(oauthIssuer(serverURL), [], {
+            mode: oauthProvider.mode,
+          }),
+        }),
+      )
+    : undefined;
+
   // Construct the reconciler before the server so the server can hold a
   // reference to it. The reconciler doesn't begin its background poll
   // loop until reconciler.start() is called below, after server.start()
   // has finished its first reconcile pass.
   reconciler = new RealmRegistryReconciler({
     dbAdapter,
-    bootstrapOrder: hrefs.map(([url]) => url),
+    bootstrapRealms: hrefs.map(([url]) => url),
     prepareRealmFromRow: (row: RealmRegistryRow) => {
       // The directory `mayNameRealmPolicy` reads a realm's `realm.json` from
       // to decide whether to mount it, so the file it reads is the one the
       // mounted realm reads its policy pointer from.
-      let diskPath = realmDiskPath(row, realmsRootPath);
-      if (!diskPath) {
-        throw new Error(
-          `the disk_id of ${row.url} does not resolve to a directory under the realms root`,
-        );
-      }
+      let diskPath = mountableRealmDiskPath(row, realmsRootPath);
       const reconciledAdapter = new NodeAdapter(diskPath, ENABLE_FILE_WATCHER);
+      let publishedMount = publishedMountOf(row);
       let fullIndexOnStartup = resolveFullIndexOnStartup(
         row.kind,
         FULL_INDEX_ON_STARTUP_OVERRIDE,
@@ -670,6 +950,9 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
       const reconciledRealm = new Realm(
         {
           url: row.url,
+          // The prefixes are registered from this process's configuration
+          // before any realm is mounted, so a realm's name in them is fixed.
+          canonicalName: ri(virtualNetwork.unresolveURL(row.url)),
           adapter: reconciledAdapter,
           secretSeed: REALM_SECRET_SEED,
           virtualNetwork,
@@ -686,6 +969,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           // crosstalk between the two flows is a benign hash miss in
           // each direction.
           transpileCoordinator: moduleCacheCoordinator,
+          transpilerIdentity: transpilerId,
           cardSizeLimitBytes: Number(
             process.env.CARD_SIZE_LIMIT_BYTES ?? DEFAULT_CARD_SIZE_LIMIT_BYTES,
           ),
@@ -706,9 +990,19 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
             reconciler
               ? findRealm(url, { realms, reconciler, dbAdapter })
               : Promise.resolve(undefined),
+          callApi: createCallApiSender(dbAdapter, {
+            probeIntervalMs: KEY_GRANT_PROBE_INTERVAL_MS,
+            ...(publishedMount.publishedFrom
+              ? { publishedFrom: publishedMount.publishedFrom }
+              : {}),
+          }),
+          policyWriteAuditor,
+          ...(realmOAuth ? { oauth: realmOAuth } : {}),
+          ...(changeJournal ? { history: { journal: changeJournal } } : {}),
         },
         {
           ...(fullIndexOnStartup ? { fullIndexOnStartup: true as const } : {}),
+          ...publishedMount.realm,
           // The boot index is system-initiated work, so it inherits the same
           // per-realm tier the post-deploy sweep uses: the base realm above
           // the system tier, every other realm at it. Without this the base
@@ -748,13 +1042,16 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     realms,
     reconciler,
     mediaCacheAdapter,
+    ...(changeJournal ? { changeJournal } : {}),
     virtualNetwork,
     matrixClient,
     realmsRootPath,
     realmServerSecretSeed: REALM_SERVER_SECRET_SEED,
     realmSecretSeed: REALM_SECRET_SEED,
     grafanaSecret: GRAFANA_SECRET,
+    grafanaURL: GRAFANA_URL,
     aiBotDelegationSecret: AI_BOT_DELEGATION_SECRET,
+    matrixInviteCheckSecret: MATRIX_INVITE_CHECK_SECRET,
     dbAdapter,
     queue,
     searchCache,
@@ -762,6 +1059,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     assetsURL: process.env.ASSETS_URL_OVERRIDE
       ? new URL(process.env.ASSETS_URL_OVERRIDE)
       : dist,
+    hostURL: dist,
     getIndexHTML,
     serverURL: new URL(serverURL),
     matrixRegistrationSecret: MATRIX_REGISTRATION_SHARED_SECRET,
@@ -775,6 +1073,29 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     prerenderer,
     reportHostShell: () => reportHostShellToManager(dbAdapter),
     linkShapePolicy,
+    ...(secureOriginURL ? { secureOriginURL: new URL(secureOriginURL) } : {}),
+    secureOriginAppOrigins: (secureOriginAppOrigin ?? []).map(String),
+    ...(googleSignIn ? { googleSignIn } : {}),
+    ...(oauthProvider
+      ? {
+          oauthProvider,
+          oauthNewClientLimit,
+          oauthUnconnectedClientCap,
+          oauthAuthorizationLimit,
+          oauthTokenLimit,
+          oauthDeviceCodeLimit,
+        }
+      : {}),
+  });
+
+  const secureHttpServer =
+    secureListenerPort === undefined
+      ? undefined
+      : server.listenSecureOrigin(secureListenerPort);
+  secureHttpServer?.on('listening', () => {
+    if (isEnvironmentMode()) {
+      registerService(secureHttpServer, secureServiceName, { http2: true });
+    }
   });
 
   let httpServer = server.listen(port);
@@ -822,9 +1143,12 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     // keep-alive sessions instead of waiting for peers to release them —
     // without it `close()` can hang for a tab-keep-alive (or Traefik
     // backend session) lifetime.
-    if (typeof (httpServer as any).closeAllConnections === 'function') {
-      (httpServer as any).closeAllConnections();
+    for (let listener of [httpServer, secureHttpServer]) {
+      if (typeof (listener as any)?.closeAllConnections === 'function') {
+        (listener as any).closeAllConnections();
+      }
     }
+    secureHttpServer?.close();
     searchCache.stopJanitor();
     stopHealthSampler();
     httpServer.close(() => {
@@ -837,11 +1161,22 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
           moduleCacheInvalidationListener?.shutDown(),
           moduleCacheCoordinator?.shutDown(),
           livenessResponder?.stop(),
+          sessionSampling.stop(),
         ]);
         // Stopped only once the responder is gone, never before: the loop is
         // still turning while the shutdown above runs, and a check arriving in
         // that window should read a beating heartbeat rather than a frozen one.
         heartbeat.stop();
+        // Queued realm events still need the database to resolve their rooms,
+        // so they get a bounded chance to go out before it closes. Losing one
+        // can leave open tabs showing a realm as still indexing.
+        if (!(await realmEventDispatcher().drain(REALM_EVENT_DRAIN_MS))) {
+          let { queuedEvents, sendsInFlight } =
+            realmEventDispatcher().takeStats();
+          console.warn(
+            `realm events still undelivered at shutdown: ${queuedEvents} queued, ${sendsInFlight} sends in flight`,
+          );
+        }
         queue.destroy(); // warning this is async
         dbAdapter.close(); // warning this is async
         console.log(`realm server on port ${stopPort} has stopped`);
@@ -921,6 +1256,16 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   // wait for first-request mount via reconciler.lookupOrMount().
   await server.start();
 
+  // A realm event room retired while a process was stopping, or whose
+  // removals failed, is emptied now; a deleted realm never mounts again to
+  // retry it. Not awaited: it is paced with the realms' events and never
+  // rejects.
+  void emptyAllRetiredRealmEventRooms({
+    matrixClient,
+    dbAdapter,
+    dispatcher: realmEventDispatcher(),
+  });
+
   // Now that the HTTP listener is accepting traffic and serving the new host
   // shell, tell the prerender manager which shell we're serving so the fleet
   // recycles after a host redeploy. Reporting earlier (before the listener is
@@ -945,6 +1290,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   fileChangesListener = new RealmFileChangesListener({
     dbAdapter,
     lookupMountedRealm: (url) => realms.find((r) => r.url === url),
+    listMountedRealms: () => realms,
   });
   await fileChangesListener.start();
 
@@ -956,6 +1302,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
   indexUpdatedListener = new RealmIndexUpdatedListener({
     dbAdapter,
     lookupMountedRealm: (url) => realms.find((r) => r.url === url),
+    listMountedRealms: () => realms,
   });
   await indexUpdatedListener.start();
 

@@ -268,4 +268,182 @@ export class MyCard extends CardDef {
       fs.rmSync(srcDir, { recursive: true, force: true });
     }
   });
+
+  it('reports what indexing would record for a callApi declaration, a non-https destination and a missing label', async () => {
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
+import { operation, params } from '@cardstack/base/operations';
+import { TOKEN_KIND } from './kinds';
+
+export class Vendor extends CardDef {
+  @operation static listItems = {
+    base: 'callApi',
+    label: 'List items',
+    params: { id: StringField },
+    url: 'https://api.example.com/v1/{id}/items',
+    path: { id: params('id') },
+    headers: { authorization: 'Bearer {{userKey}}' },
+  };
+
+  @operation static partSegment = {
+    base: 'callApi',
+    label: 'Part of a segment',
+    url: 'https://api.example.com/v1/item-{id}',
+  };
+
+  @operation static undeclared = {
+    base: 'callApi',
+    label: 'Undeclared param',
+    url: 'https://api.example.com/v1/{id}',
+    path: { id: params('missing') },
+  };
+
+  @operation static slotInName = {
+    base: 'callApi',
+    label: 'Slot in a header name',
+    url: 'https://api.example.com/v1/x',
+    headers: { '{{userKey}}': 'x' },
+  };
+
+  @operation static placedTwice = {
+    base: 'callApi',
+    label: 'Placed twice',
+    url: 'https://api.example.com/v1/x',
+    headers: { a: '{{userKey}}', b: '{{userKey}}' },
+  } as const;
+
+  @operation static badSlot = {
+    base: 'callApi',
+    label: 'Bad slot',
+    url: 'https://api.example.com/v1/x',
+    headers: { authorization: '{{userKey|hex}}' },
+  };
+
+  @operation static plainHttp = {
+    base: 'callApi',
+    label: 'Plain http',
+    url: 'http://api.example.com/v1/x',
+  };
+
+  @operation static unlabelled = {
+    base: 'callApi',
+    url: 'https://api.example.com/v1/x',
+  };
+
+  @operation static unknownKeyKind = {
+    base: 'callApi',
+    label: 'Unknown key kind',
+    url: 'https://api.example.com/v1/x',
+    headers: { authorization: 'Bearer {{userKey}}' },
+    keyKind: 'password',
+  };
+
+  @operation static importedKeyKind = {
+    base: 'callApi',
+    label: 'Imported key kind',
+    url: 'https://api.example.com/v1/x',
+    headers: { authorization: 'Bearer {{userKey}}' },
+    keyKind: { userKey: TOKEN_KIND },
+  };
+}
+`;
+    let result = await lintSource(source, 'vendor.gts');
+    expect(result.ok).toBe(true);
+    let messages = result.messages!.filter((m) =>
+      m.ruleId?.startsWith('@cardstack/boxel-operations/'),
+    );
+    let errors = messages
+      .filter((m) => m.ruleId === '@cardstack/boxel-operations/call-api')
+      .map((m) => m.message.split(':')[0]);
+    expect(errors.sort()).toEqual(
+      [
+        'invalid-request',
+        'invalid-request',
+        'invalid-slot',
+        'slot-out-of-place',
+        'slot-placed-twice',
+        'undeclared-param',
+        'unencoded-path-parameter',
+      ].sort(),
+    );
+    for (let m of messages) {
+      expect(m.severity).toBe(
+        m.ruleId === '@cardstack/boxel-operations/call-api' ? 2 : 1,
+      );
+    }
+    let advice = messages
+      .filter((m) => m.ruleId === '@cardstack/boxel-operations/call-api-advice')
+      .map((m) => m.message);
+    expect(advice).toHaveLength(2);
+    expect(advice.some((m) => m.includes('http://api.example.com/v1/'))).toBe(
+      true,
+    );
+    expect(advice.some((m) => m.includes('`label`'))).toBe(true);
+    // The well-formed declaration is reported for nothing, and nor is one
+    // whose key kind is a constant the source alone can't settle.
+    for (let name of ['listItems', 'importedKeyKind']) {
+      let line =
+        source.split('\n').indexOf(`  @operation static ${name} = {`) + 1;
+      expect(messages.some((m) => m.line === line)).toBe(false);
+    }
+  });
+
+  it('reports a label the decorator refuses on any operation, not only a callApi', async () => {
+    let longLabel = 'Read the forecast for every resort in the region, '
+      .repeat(2)
+      .trim();
+    let source = `import { CardDef } from '@cardstack/base/card-api';
+import { operation } from '@cardstack/base/operations';
+
+export class Forecast extends CardDef {
+  @operation static refresh = {
+    base: 'transform',
+    label: '${longLabel}',
+    deterministic: true,
+  };
+
+  @operation static fetchForecast = {
+    base: 'callApi',
+    label: '${longLabel}',
+    url: 'https://api.example.com/v1/forecast',
+  };
+
+  @operation static tidy = {
+    base: 'transform',
+    label: 'Tidy the forecast',
+    deterministic: true,
+  };
+
+  @operation static sort = {
+    base: 'transform',
+    deterministic: true,
+  };
+}
+`;
+    let result = await lintSource(source, 'forecast.gts');
+    expect(result.ok).toBe(true);
+    let invalidLabels = result
+      .messages!.filter(
+        (m) =>
+          m.ruleId === '@cardstack/boxel-operations/call-api' &&
+          m.message.startsWith('invalid-label:'),
+      )
+      .map((m) => m.line);
+    let lineOf = (name: string) =>
+      source.split('\n').indexOf(`  @operation static ${name} = {`) + 1;
+    // One finding inside each long-labelled declaration, and none in `tidy`.
+    let within = (from: string, to: string) =>
+      invalidLabels.filter((line) => line > lineOf(from) && line < lineOf(to));
+    expect(invalidLabels).toHaveLength(2);
+    expect(within('refresh', 'fetchForecast')).toHaveLength(1);
+    expect(within('fetchForecast', 'tidy')).toHaveLength(1);
+    // A missing label is advice only for a callApi, which `sort` isn't.
+    expect(
+      result.messages!.some(
+        (m) =>
+          m.ruleId === '@cardstack/boxel-operations/call-api-advice' &&
+          m.line === lineOf('sort'),
+      ),
+    ).toBe(false);
+  });
 });

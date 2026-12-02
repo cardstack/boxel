@@ -2,8 +2,13 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { rri } from '@cardstack/runtime-common';
-import type { LooseSingleCardDocument, Realm } from '@cardstack/runtime-common';
+import type {
+  HostFieldMatchRoute,
+  LooseSingleCardDocument,
+  Realm,
+} from '@cardstack/runtime-common';
 import type { PgAdapter } from '@cardstack/postgres';
+import type { CachingDefinitionLookup } from '@cardstack/runtime-common';
 import { setupDB, setupPermissionedRealmCached } from './helpers/index.ts';
 import {
   RealmRegistryReconciler,
@@ -118,6 +123,292 @@ function makeRoutingFixture(): Record<
   };
 }
 
+// Every route form a rule can take, with child routes two levels deep: a
+// fixed card, a redirect, a card id template and a field match. The `where`
+// filter nests `every`, `any`, `not` and `eq`, so the read must return it
+// exactly as authored, arrays in order.
+const POST_WHERE = {
+  every: [
+    { eq: { published: true } },
+    { not: { eq: { title: 'Draft' } } },
+    { any: [{ eq: { tag: 'news' } }, { eq: { tag: 'events' } }] },
+  ],
+};
+
+function makeRouteFormsFixture(): Record<
+  string,
+  string | LooseSingleCardDocument
+> {
+  return {
+    'person.gts': `
+      import { CardDef, field, contains, linksTo } from "@cardstack/base/card-api";
+      import StringField from "@cardstack/base/string";
+      export class Person extends CardDef {
+        static displayName = 'Person';
+        @field slug = contains(StringField);
+        @field friendOf = linksTo(() => Person);
+      }
+    `,
+    'post.gts': `
+      import { CardDef, field, contains, linksTo } from "@cardstack/base/card-api";
+      import StringField from "@cardstack/base/string";
+      import { Person } from "./person";
+      export class Post extends CardDef {
+        static displayName = 'Post';
+        @field slug = contains(StringField);
+        @field author = linksTo(Person);
+      }
+    `,
+    'home.json': {
+      data: {
+        type: 'card',
+        attributes: { cardInfo: { name: 'Home' } },
+        meta: {
+          adoptsFrom: {
+            module: rri('@cardstack/base/card-api'),
+            name: 'CardDef',
+          },
+        },
+      },
+    },
+    'realm.json': {
+      data: {
+        type: 'card',
+        attributes: {
+          cardInfo: { name: 'Route Forms Realm' },
+          hostRoutingRules: [
+            { path: '/', name: 'home' },
+            { path: '/old', redirectTo: '/', statusCode: 301 },
+            {
+              path: '/people/:person_id',
+              name: 'person',
+              card: './Person/:person_id',
+            },
+            {
+              path: '/:person_slug',
+              name: 'profile',
+              type: { module: './person', name: 'Person' },
+              match: { slug: ':person_slug' },
+              where: POST_WHERE,
+              routes: [
+                {
+                  path: '/friends/:friend_slug',
+                  name: 'friend',
+                  type: { module: './person', name: 'Person' },
+                  parent: 'friendOf',
+                  match: { slug: ':friend_slug' },
+                  routes: [{ path: '/about', name: 'about' }],
+                },
+                {
+                  path: '/posts/:post_slug',
+                  name: 'post',
+                  type: { module: './post', name: 'Post' },
+                  match: { slug: ':post_slug' },
+                },
+                { path: '/card', name: 'profile-card' },
+              ],
+            },
+          ],
+        },
+        relationships: {
+          'hostRoutingRules.0.instance': { links: { self: './home' } },
+          'hostRoutingRules.3.routes.0.routes.0.instance': {
+            links: { self: './home' },
+          },
+        },
+        meta: {
+          adoptsFrom: {
+            module: rri('@cardstack/base/realm-config'),
+            name: 'RealmConfig',
+          },
+        },
+      },
+    },
+  };
+}
+
+// Field-match routes whose types have no usable cached definition: one
+// module doesn't exist, so the definition cache never holds it, and one
+// fails when it runs, so the cache holds an error row for it.
+function makeUnavailableTypeFixture(): Record<
+  string,
+  string | LooseSingleCardDocument
+> {
+  return {
+    'broken.gts': `
+      import { CardDef } from "@cardstack/base/card-api";
+      throw new Error('this module fails on purpose');
+      export class Broken extends CardDef {}
+    `,
+    'home.json': {
+      data: {
+        type: 'card',
+        attributes: { cardInfo: { name: 'Home' } },
+        meta: {
+          adoptsFrom: {
+            module: rri('@cardstack/base/card-api'),
+            name: 'CardDef',
+          },
+        },
+      },
+    },
+    'realm.json': {
+      data: {
+        type: 'card',
+        attributes: {
+          cardInfo: { name: 'Unavailable Type Realm' },
+          hostRoutingRules: [
+            { path: '/' },
+            {
+              path: '/later/:slug',
+              type: { module: './not-indexed', name: 'NotIndexed' },
+              match: { slug: ':slug' },
+            },
+            {
+              path: '/broken/:slug',
+              type: { module: './broken', name: 'Broken' },
+              match: { slug: ':slug' },
+            },
+            {
+              path: '/away/:slug',
+              type: {
+                module: 'http://127.0.0.1:9/unreachable-realm/thing',
+                name: 'Thing',
+              },
+              match: { slug: ':slug' },
+            },
+          ],
+        },
+        relationships: {
+          'hostRoutingRules.0.instance': { links: { self: './home' } },
+        },
+        meta: {
+          adoptsFrom: {
+            module: rri('@cardstack/base/realm-config'),
+            name: 'RealmConfig',
+          },
+        },
+      },
+    },
+  };
+}
+
+// Field-match routes over types whose definitions the index caches: a
+// venue linking to a type its parent route's type descends from, and a
+// route naming an export its module doesn't have.
+function makeCachedTypesFixture(): Record<
+  string,
+  string | LooseSingleCardDocument
+> {
+  return {
+    'places.gts': `
+      import { CardDef, field, contains, linksTo } from "@cardstack/base/card-api";
+      import StringField from "@cardstack/base/string";
+      export class Place extends CardDef {
+        static displayName = 'Place';
+        @field slug = contains(StringField);
+      }
+      export class City extends Place {
+        static displayName = 'City';
+      }
+      export class Venue extends CardDef {
+        static displayName = 'Venue';
+        @field slug = contains(StringField);
+        @field place = linksTo(Place);
+      }
+    `,
+    'realm.json': {
+      data: {
+        type: 'card',
+        attributes: {
+          cardInfo: { name: 'Cached Types Realm' },
+          hostRoutingRules: [
+            {
+              path: '/cities/:city',
+              type: { module: './places', name: 'City' },
+              match: { slug: ':city' },
+              routes: [
+                {
+                  path: '/:venue',
+                  type: { module: './places', name: 'Venue' },
+                  match: { slug: ':venue' },
+                },
+              ],
+            },
+            {
+              path: '/nope/:slug',
+              type: { module: './places', name: 'Nope' },
+              match: { slug: ':slug' },
+            },
+          ],
+        },
+        meta: {
+          adoptsFrom: {
+            module: rri('@cardstack/base/realm-config'),
+            name: 'RealmConfig',
+          },
+        },
+      },
+    },
+  };
+}
+
+// A field-match route over a type from another realm, the base realm's
+// CardDef, whose definition this realm's indexing reads through home.json.
+function makeOtherRealmTypeFixture(): Record<
+  string,
+  string | LooseSingleCardDocument
+> {
+  return {
+    'home.json': {
+      data: {
+        type: 'card',
+        attributes: { cardInfo: { name: 'Home' } },
+        meta: {
+          adoptsFrom: {
+            module: rri('@cardstack/base/card-api'),
+            name: 'CardDef',
+          },
+        },
+      },
+    },
+    'realm.json': {
+      data: {
+        type: 'card',
+        attributes: {
+          cardInfo: { name: 'Other Realm Type Realm' },
+          hostRoutingRules: [
+            {
+              path: '/cards/:name',
+              type: { module: '@cardstack/base/card-api', name: 'CardDef' },
+              match: { 'cardInfo.name': ':name' },
+            },
+          ],
+        },
+        meta: {
+          adoptsFrom: {
+            module: rri('@cardstack/base/realm-config'),
+            name: 'RealmConfig',
+          },
+        },
+      },
+    },
+  };
+}
+
+// The definition lookup the test realm server and its realm read through.
+// The server keeps it private; tests need it to fill the definition cache and
+// to record a definition change.
+function serverDefinitionLookup(testRealmServer: {
+  testRealmServer: unknown;
+}): CachingDefinitionLookup {
+  return (
+    testRealmServer.testRealmServer as {
+      definitionLookup: CachingDefinitionLookup;
+    }
+  ).definitionLookup;
+}
+
 module(basename(import.meta.filename), function () {
   module('Realm.getHostRoutingMap', function (hooks) {
     let realmURL = new URL('http://127.0.0.1:4444/routing-unit/');
@@ -215,6 +506,435 @@ module(basename(import.meta.filename), function () {
       );
     });
   });
+
+  module('Realm.getHostRoutes', function (hooks) {
+    let realmURL = new URL('http://127.0.0.1:4444/routing-forms/');
+    let testRealm: Realm;
+    let dbAdapter: PgAdapter;
+
+    setupPermissionedRealmCached(hooks, {
+      realmURL,
+      permissions: { '*': ['read'] },
+      fileSystem: makeRouteFormsFixture(),
+      onRealmSetup({ testRealm: realm, dbAdapter: adapter }) {
+        testRealm = realm;
+        dbAdapter = adapter;
+      },
+    });
+
+    hooks.beforeEach(async function () {
+      await testRealm.indexing();
+    });
+
+    test('validates every route form and its child routes from the search document', async function (assert) {
+      let { routes, warnings } = await testRealm.getHostRoutes();
+      let personType = { module: `${realmURL.href}person`, name: 'Person' };
+
+      assert.deepEqual(
+        routes.map((route) => [route.kind, route.fullPath, route.name]),
+        [
+          ['fixed-card', '/', 'home'],
+          ['redirect', '/old', undefined],
+          ['card-id', '/people/:person_id', 'person'],
+          ['field-match', '/:person_slug', 'profile'],
+        ],
+      );
+      let [home, , person, profileRoute] = routes;
+      let profile = profileRoute as HostFieldMatchRoute;
+      assert.strictEqual(
+        home?.kind === 'fixed-card' ? home.cardHref : undefined,
+        `${realmURL.href}home`,
+      );
+      assert.deepEqual(
+        person?.kind === 'card-id' ? person.card.paramNames : undefined,
+        ['person_id'],
+      );
+      assert.deepEqual(profile.type, personType);
+      assert.deepEqual(profile.where, POST_WHERE, 'where is kept as authored');
+      assert.deepEqual(profile.match, [
+        { field: 'slug', param: 'person_slug' },
+      ]);
+
+      let [friend, post] = profile.routes;
+      assert.strictEqual(
+        friend?.fullPath,
+        '/:person_slug/friends/:friend_slug',
+      );
+      assert.deepEqual(
+        friend?.kind === 'field-match' ? friend.parentLink : undefined,
+        { field: 'friendOf', side: 'child', kind: 'linksTo', inferred: false },
+        'the named parent link is checked against the indexed definition',
+      );
+      assert.deepEqual(
+        post?.kind === 'field-match' ? post.parentLink : undefined,
+        { field: 'author', side: 'child', kind: 'linksTo', inferred: true },
+        'the parent link is inferred from the indexed definitions',
+      );
+      assert.deepEqual(
+        warnings.map((w) => [w.code, w.path, w.dropped]),
+        [
+          [
+            'fixed-route-with-params',
+            '/:person_slug/friends/:friend_slug/about',
+            true,
+          ],
+          ['missing-form', '/:person_slug/card', true],
+        ],
+        'a fixed route under a dynamic route is dropped, and so is a route with no form',
+      );
+    });
+
+    test('caches the validated routes until the index caches clear', async function (assert) {
+      let first = await testRealm.getHostRoutes();
+      assert.strictEqual(await testRealm.getHostRoutes(), first);
+      testRealm.clearRealmIndexCaches();
+      let second = await testRealm.getHostRoutes();
+      assert.notStrictEqual(second, first);
+      assert.deepEqual(second, first);
+    });
+
+    test('the routing map still serves the fixed card and redirect rules', async function (assert) {
+      let map = await testRealm.getHostRoutingMap();
+
+      assert.deepEqual(map, [
+        { path: '/', id: `${realmURL.href}home` },
+        { path: '/old', redirectTo: '/', statusCode: 301 },
+      ]);
+    });
+
+    test('an edit to realm.json is validated by its index and replaces the stored routes', async function (assert) {
+      let realmConfig = makeRouteFormsFixture()[
+        'realm.json'
+      ] as LooseSingleCardDocument;
+      let attributes = realmConfig.data.attributes as {
+        hostRoutingRules: unknown[];
+      };
+      attributes.hostRoutingRules = [
+        ...attributes.hostRoutingRules,
+        { path: '/older', redirectTo: '/' },
+      ];
+      await testRealm.write('realm.json', JSON.stringify(realmConfig));
+      await testRealm.incrementalIndexing();
+
+      let { routes } = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        routes.map((route) => [route.kind, route.fullPath]),
+        [
+          ['fixed-card', '/'],
+          ['redirect', '/old'],
+          ['card-id', '/people/:person_id'],
+          ['field-match', '/:person_slug'],
+          ['redirect', '/older'],
+        ],
+        'the stored tree has the new route',
+      );
+    });
+
+    test('an index written before the routes were stored gets them from an index of realm.json', async function (assert) {
+      // What an index written before the index stored host routes holds.
+      await dbAdapter.execute(
+        `UPDATE realm_meta SET value = value - 'hostRoutes' WHERE realm_url = $1`,
+        { bind: [realmURL.href] },
+      );
+      testRealm.clearRealmIndexCaches();
+      testRealm.__testOnlyAllowHostRoutesIndexNow();
+
+      let old = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        old.routes.map((route) => route.fullPath),
+        ['/', '/old', '/people/:person_id'],
+        'until the realm is indexed, the field-match route is dropped',
+      );
+      await testRealm.incrementalIndexing();
+
+      let stored = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        stored.routes.map((route) => route.fullPath),
+        ['/', '/old', '/people/:person_id', '/:person_slug'],
+        'the index of realm.json stored the whole tree',
+      );
+    });
+
+    test('a pass that changes no module and not realm.json keeps the stored routes, and one that changes a module validates them again', async function (assert) {
+      // A mark on the stored tree that no validation writes.
+      await dbAdapter.execute(
+        `UPDATE realm_meta SET value = jsonb_set(value, '{hostRoutes,warnings}', '[]'::jsonb) WHERE realm_url = $1`,
+        { bind: [realmURL.href] },
+      );
+      await testRealm.write(
+        'extra.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: { cardInfo: { name: 'Extra' } },
+            meta: {
+              adoptsFrom: {
+                module: rri('@cardstack/base/card-api'),
+                name: 'CardDef',
+              },
+            },
+          },
+        }),
+      );
+      await testRealm.incrementalIndexing();
+      testRealm.clearRealmIndexCaches();
+      assert.deepEqual(
+        (await testRealm.getHostRoutes()).warnings,
+        [],
+        'a card save reads no type and keeps the stored tree',
+      );
+
+      await testRealm.write('extra.gts', `export const extra = 1;\n`);
+      await testRealm.incrementalIndexing();
+      testRealm.clearRealmIndexCaches();
+      assert.deepEqual(
+        (await testRealm.getHostRoutes()).warnings.map((w) => w.code),
+        ['fixed-route-with-params', 'missing-form'],
+        'a module change validates the routes again',
+      );
+    });
+  });
+
+  module(
+    'Realm.getHostRoutes with a type that can not be read at index time',
+    function (hooks) {
+      let realmURL = new URL('http://127.0.0.1:4444/routing-unavailable/');
+      let testRealm: Realm;
+      let dbAdapter: PgAdapter;
+
+      setupPermissionedRealmCached(hooks, {
+        realmURL,
+        permissions: { '*': ['read'] },
+        fileSystem: makeUnavailableTypeFixture(),
+        onRealmSetup({ testRealm: realm, dbAdapter: adapter }) {
+          testRealm = realm;
+          dbAdapter = adapter;
+        },
+      });
+
+      async function storedHostRoutes(): Promise<{
+        types?: Record<string, unknown>;
+        retryTypeReads?: boolean;
+      }> {
+        let [row] = (await dbAdapter.execute(
+          `SELECT rm.value FROM realm_meta rm
+           JOIN realm_generations rg
+             ON rg.realm_url = rm.realm_url
+            AND rg.current_generation = rm.generation
+           WHERE rm.realm_url = $1`,
+          { bind: [realmURL.href] },
+        )) as { value: unknown }[];
+        let value = (
+          typeof row?.value === 'string' ? JSON.parse(row.value) : row?.value
+        ) as { hostRoutes?: Record<string, any> } | undefined;
+        return value?.hostRoutes ?? {};
+      }
+
+      // A route's type must be in the realm itself or in a realm the server
+      // maps by prefix, as it maps the base realm and the catalog. The
+      // unreachable realm is mapped by prefix for these tests only, and the
+      // realm is indexed again with it, so its type is read and the read
+      // fails.
+      const UNREACHABLE_PREFIX = '@routing-test/unreachable/';
+
+      hooks.beforeEach(async function () {
+        await testRealm.indexing();
+        testRealm.virtualNetwork.addRealmMapping(
+          UNREACHABLE_PREFIX,
+          'http://127.0.0.1:9/unreachable-realm/',
+        );
+        await testRealm.fullIndex();
+      });
+
+      hooks.afterEach(function () {
+        testRealm.virtualNetwork.removeRealmMapping(UNREACHABLE_PREFIX);
+      });
+
+      test('drops each route whose type can not be read, with a warning, and serves the rest', async function (assert) {
+        let first = await testRealm.getHostRoutes();
+        assert.deepEqual(
+          first.routes.map((route) => [route.kind, route.fullPath]),
+          [['fixed-card', '/']],
+          'the routes whose types were read are served',
+        );
+        assert.deepEqual(
+          first.warnings.map((w) => [w.code, w.path, w.dropped]),
+          [
+            ['type-unavailable', '/later/:slug', true],
+            ['type-unavailable', '/broken/:slug', true],
+            ['type-unavailable', '/away/:slug', true],
+          ],
+          'a module that does not exist, a module that fails, and a realm that can not be reached',
+        );
+        let map = await testRealm.getHostRoutingMap();
+        assert.deepEqual(map, [{ path: '/', id: `${realmURL.href}home` }]);
+        // The unreachable realm is a read that may pass, so the first read
+        // started an index of realm.json, which reads it again and drops the
+        // route again.
+        await testRealm.incrementalIndexing();
+        assert.deepEqual(
+          (await testRealm.getHostRoutes()).warnings.map((w) => w.path),
+          ['/later/:slug', '/broken/:slug', '/away/:slug'],
+        );
+      });
+
+      test('a type read that may pass is read again by an index of realm.json, with the definition an earlier index read standing in', async function (assert) {
+        let awayKey = 'http://127.0.0.1:9/unreachable-realm/thing/Thing';
+        let first = await storedHostRoutes();
+        assert.true(
+          first.retryTypeReads,
+          'a realm that can not be reached is a read that may pass',
+        );
+        assert.false(awayKey in (first.types ?? {}));
+
+        // A definition an earlier index read.
+        let thing = {
+          key: awayKey,
+          types: [awayKey],
+          isCardType: true,
+          fields: { slug: { type: 'contains', isPrimitive: true } },
+        };
+        await dbAdapter.execute(
+          `UPDATE realm_meta SET value = jsonb_set(value, '{hostRoutes,types}', COALESCE(value->'hostRoutes'->'types', '{}'::jsonb) || $2::jsonb) WHERE realm_url = $1`,
+          { bind: [realmURL.href, JSON.stringify({ [awayKey]: thing })] },
+        );
+        testRealm.clearRealmIndexCaches();
+        testRealm.__testOnlyAllowHostRoutesIndexNow();
+        // The read starts an index of realm.json.
+        await testRealm.getHostRoutes();
+        await testRealm.incrementalIndexing();
+
+        let { routes } = await testRealm.getHostRoutes();
+        assert.deepEqual(
+          routes.map((route) => route.fullPath),
+          ['/', '/away/:slug'],
+          'the route is validated with the definition the earlier index read',
+        );
+        assert.strictEqual(
+          (await storedHostRoutes()).retryTypeReads,
+          undefined,
+          'and the tree no longer asks for a read',
+        );
+      });
+    },
+  );
+
+  module('Realm.getHostRoutes with cached type definitions', function (hooks) {
+    let realmURL = new URL('http://127.0.0.1:4444/routing-cached-types/');
+    let testRealm: Realm;
+    let definitionLookup: CachingDefinitionLookup;
+
+    setupPermissionedRealmCached(hooks, {
+      realmURL,
+      permissions: { '*': ['read'] },
+      fileSystem: makeCachedTypesFixture(),
+      onRealmSetup({ testRealm: realm, testRealmServer }) {
+        testRealm = realm;
+        definitionLookup = serverDefinitionLookup(testRealmServer);
+      },
+    });
+
+    hooks.beforeEach(async function () {
+      await testRealm.indexing();
+    });
+
+    test('infers a parent link to a type the parent descends from', async function (assert) {
+      let { routes } = await testRealm.getHostRoutes();
+      let venue = routes[0]?.routes[0];
+      assert.strictEqual(venue?.fullPath, '/cities/:city/:venue');
+      assert.deepEqual(
+        venue?.kind === 'field-match' ? venue.parentLink : undefined,
+        { field: 'place', side: 'child', kind: 'linksTo', inferred: true },
+      );
+    });
+
+    test('drops a route whose cached module has no such export, and caches the validation', async function (assert) {
+      let first = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        first.warnings.map((w) => [w.code, w.path, w.dropped]),
+        [['not-card-type', '/nope/:slug', true]],
+      );
+      assert.strictEqual(
+        await testRealm.getHostRoutes(),
+        first,
+        'the next call answers from the cache',
+      );
+    });
+
+    test('concurrent calls share one read', async function (assert) {
+      let [a, b] = await Promise.all([
+        testRealm.getHostRoutes(),
+        testRealm.getHostRoutes(),
+      ]);
+      assert.strictEqual(a, b);
+    });
+
+    test('a read that an index overtakes is not cached', async function (assert) {
+      let inFlight = testRealm.getHostRoutes();
+      // What an index does when it lands while the rules are being read.
+      testRealm.clearRealmIndexCaches();
+      let overtaken = await inFlight;
+      let next = await testRealm.getHostRoutes();
+      assert.notStrictEqual(next, overtaken, 'the next call validates again');
+      assert.strictEqual(
+        await testRealm.getHostRoutes(),
+        next,
+        'and caches its own result',
+      );
+    });
+
+    test('serves the stored routes when the definitions cache is empty', async function (assert) {
+      // The server clears the definitions cache when it starts, and a realm that
+      // boots on its existing index doesn't render its modules again. The
+      // routes come from the index, so no type is read.
+      await definitionLookup.clearRealmDefinitions(realmURL.href);
+      testRealm.clearRealmIndexCaches();
+
+      let validation = await testRealm.getHostRoutes();
+      assert.deepEqual(
+        validation.warnings.map((w) => [w.code, w.path, w.dropped]),
+        [['not-card-type', '/nope/:slug', true]],
+      );
+      assert.deepEqual(
+        validation.routes.map((route) => route.fullPath),
+        ['/cities/:city'],
+      );
+      assert.strictEqual(
+        validation.routes[0]?.routes[0]?.fullPath,
+        '/cities/:city/:venue',
+      );
+    });
+  });
+
+  module(
+    'Realm.getHostRoutes with a type from another realm',
+    function (hooks) {
+      let realmURL = new URL('http://127.0.0.1:4444/routing-other-realm-type/');
+      let testRealm: Realm;
+
+      setupPermissionedRealmCached(hooks, {
+        realmURL,
+        permissions: { '*': ['read'] },
+        fileSystem: makeOtherRealmTypeFixture(),
+        onRealmSetup({ testRealm: realm }) {
+          testRealm = realm;
+        },
+      });
+
+      hooks.beforeEach(async function () {
+        await testRealm.indexing();
+      });
+
+      test('validates a route whose type is in another realm when the realm is indexed', async function (assert) {
+        let { routes, warnings } = await testRealm.getHostRoutes();
+        assert.deepEqual(
+          routes.map((route) => [route.kind, route.fullPath]),
+          [['field-match', '/cards/:name']],
+        );
+        assert.deepEqual(warnings, []);
+      });
+    },
+  );
 
   module('resolveRealmsForFederatedRequest', function (hooks) {
     let dbAdapter: PgAdapter;

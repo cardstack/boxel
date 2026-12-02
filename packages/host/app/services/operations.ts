@@ -17,6 +17,7 @@ import {
   OperationsError,
   rri,
   stampBaseVersion,
+  SKIP_INDEX_WAIT_HEADER,
   SupportedMimeType,
   writeResultIn,
   type CodeRef,
@@ -33,20 +34,20 @@ import {
 } from '@cardstack/runtime-common';
 import { lowerOperationDeclarations } from '@cardstack/runtime-common/card-operations';
 import type { OperationDefinition } from '@cardstack/runtime-common/card-operations';
-import { Loader } from '@cardstack/runtime-common/loader';
+import type { Loader } from '@cardstack/runtime-common/loader';
 
 import { makeDefinitionLookup } from '../lib/definition-lookup';
 import OperationLedger from '../lib/operation-ledger';
 
 import { getSearchEntriesResource } from '../resources/search-entries';
 
+import type { LoweredOperation } from '../lib/operation-ledger';
 import type CardService from './card-service';
 import type LoaderService from './loader-service';
 import type MatrixService from './matrix-service';
 import type NetworkService from './network';
 import type RealmService from './realm';
 import type StoreService from './store';
-import type { LoweredOperation } from '../lib/operation-ledger';
 
 import type { CardDef } from '@cardstack/base/card-api';
 import type * as CardAPI from '@cardstack/base/card-api';
@@ -153,26 +154,48 @@ export default class OperationsService
   // against, and what an operation's `actor()` resolves to when its program is
   // run locally.
   //
-  // Nobody, inside the dedicated prerender app: that app authenticates as
-  // itself so it can render any card, and its identity is not the identity of
-  // whoever is later served the HTML it produces. A search that resolved the
-  // actor there would put one user's rows into a rendering everyone reads, and
-  // the store's own rule for that app — render as a pure function of the
-  // document you were handed — is the same rule. The saved search answers no
-  // rows there and the live render that follows fills them in.
+  // A render tab answers with the actor its render server pinned on it (see
+  // `renderTabActor`), since no one signs in to matrix there.
   //
-  // Nobody, too, before the matrix client is up or after a sign-out, where
-  // reading the id throws rather than answering. A query that does not read
-  // the actor is unaffected in all three cases.
+  // Nobody before the matrix client is up or after a sign-out, where reading
+  // the id throws rather than answering. A query that does not read the actor
+  // is unaffected either way.
   private sessionActor(): string | undefined {
-    if ((globalThis as any).__boxelPrerenderApp) {
-      return undefined;
+    if (
+      (globalThis as any).__boxelPrerenderApp ||
+      (globalThis as any).__boxelHeadlessCommand
+    ) {
+      return this.renderTabActor();
     }
     try {
       return this.matrixService.userId ?? undefined;
     } catch {
       return undefined;
     }
+  }
+
+  // Who a render tab renders as: the actor the render server pinned on this
+  // tab when it handed the tab its auth.
+  //
+  // A render a user asks for — a capture, a command — is handed that user's
+  // ordinary sessions, so the actor is the user who asked for it. The pinned
+  // value names who the render is for; it does not track which sessions the
+  // tab's requests end up carrying, which this tab's shared storage can still
+  // change.
+  //
+  // A render a realm makes of its own cards — indexing, the HTML render, a
+  // module's definition render — runs on realm-authority sessions, and what it
+  // draws is kept and served to every viewer. So there is nobody, the saved
+  // search answers no rows, and the live render that follows fills them in.
+  //
+  // The tab's own sessions can't answer this. They live in localStorage, which
+  // every tab of one affinity shares, so a sibling tab's capture can replace
+  // them partway through a realm's own render. So a tab the server pinned no
+  // actor on — including one served by a render server that predates the
+  // global — has nobody.
+  private renderTabActor(): string | undefined {
+    let actor = (globalThis as any).__boxelRenderActor;
+    return typeof actor === 'string' && actor ? actor : undefined;
   }
 
   async send(
@@ -183,6 +206,7 @@ export default class OperationsService
       clientRequestId?: string;
       adopted?: string[];
       optimistic?: OptimisticCandidate;
+      skipIndexWait?: boolean;
     },
   ): Promise<OperationsAnswer> {
     this.assertMayWrite(method);
@@ -214,6 +238,11 @@ export default class OperationsService
     let clientRequestId = opts?.clientRequestId ?? `instance:${uuidv4()}`;
     this.cardService.clientRequestIds.add(clientRequestId);
     headers['X-Boxel-Client-Request-Id'] = clientRequestId;
+    // The realm answers once the batch's writes are durable rather than once
+    // they are indexed, which is the same opt-out a card save takes.
+    if (opts?.skipIndexWait) {
+      headers[SKIP_INDEX_WAIT_HEADER] = '1';
+    }
 
     // A call the client core found no structural reason to refuse optimism for
     // is offered to the ledger, which answers the rest of the question — is
@@ -227,6 +256,7 @@ export default class OperationsService
         envelope,
         candidate: opts.optimistic,
         clientRequestId,
+        ...(opts.skipIndexWait ? { skipIndexWait: true } : {}),
       });
       if (optimistic) {
         return optimistic;
@@ -282,13 +312,16 @@ export default class OperationsService
         recordVersion: (instance, version) =>
           this.store.recordOperationVersion(instance, version),
         withLock: (localId, fn) => this.store.withMutationLocks([localId], fn),
-        send: (realmURL, envelope, clientRequestId) =>
+        send: (realmURL, envelope, clientRequestId, sendOpts) =>
           this.fetchAnswer(
             realmURL,
             {
               Accept: SupportedMimeType.BoxelOperations,
               'Content-Type': SupportedMimeType.BoxelOperations,
               'X-Boxel-Client-Request-Id': clientRequestId,
+              ...(sendOpts?.skipIndexWait
+                ? { [SKIP_INDEX_WAIT_HEADER]: '1' }
+                : {}),
             },
             envelope,
           ),
@@ -301,26 +334,6 @@ export default class OperationsService
       this.#ledger = ledger;
     }
     return this.#ledger;
-  }
-
-  // The loader that built this instance's class.
-  //
-  // Not the session's current loader, which is a different object after any
-  // reset — and a card the store is already holding keeps the class the
-  // loader that built it produced. Every identity check downstream compares
-  // against that class: `getDeclaredOperations` asks whether it extends
-  // `BaseDef`, and the `BaseDef` it compares against is whichever copy of the
-  // base module the importing loader resolved. Ask the current loader after a
-  // reset and the answer is "this class does not extend BaseDef" — true of
-  // the two copies, and useless — so every operation on a resident card would
-  // quietly stop being optimistic from the first reset onward.
-  //
-  // Falls back to the session's loader for a class no loader claims, which is
-  // the same loader that would have been used before this existed.
-  private loaderFor(instance: CardDef): Loader {
-    return (
-      Loader.getLoaderFor(instance.constructor) ?? this.loaderService.loader
-    );
   }
 
   // The operation as the realm stored it, lowered here from the same
@@ -343,7 +356,7 @@ export default class OperationsService
   private async loweredOperationsFor(
     instance: CardDef,
   ): Promise<Record<string, OperationDefinition> | undefined> {
-    let loader = this.loaderFor(instance);
+    let loader = this.loaderService.loader;
     let codeRef = identifyCard(
       instance.constructor as typeof CardAPI.BaseDef,
     ) as CodeRef | undefined;
@@ -372,8 +385,8 @@ export default class OperationsService
     loader: Loader,
   ): Promise<Record<string, OperationDefinition> | undefined> {
     try {
-      // Both resolved through the instance's own loader, so the classes these
-      // modules compare against are the classes this card was built from.
+      // Base modules are compiled into the host, so every loader resolves
+      // them to the same classes the card's class extends.
       let api = await loader.import<typeof CardAPI>('@cardstack/base/card-api');
       let operationsApi = await loader.import<typeof OperationsAPI>(
         '@cardstack/base/operations',
@@ -453,7 +466,7 @@ export default class OperationsService
     if (!codeRef) {
       throw new Error('the card names no type to plan the program against');
     }
-    let loader = this.loaderFor(instance);
+    let loader = this.loaderService.loader;
     let api = await loader.import<typeof CardAPI>('@cardstack/base/card-api');
     let lookupDefinition = makeDefinitionLookup(
       api,
@@ -633,7 +646,7 @@ export default class OperationsService
 // error and nothing was written — including the entry it names. A response
 // that is not that document at all is reported by status alone rather than
 // read for members it does not carry.
-async function refusal(response: Response): Promise<Error> {
+export async function refusal(response: Response): Promise<Error> {
   let body = await response.text();
   let error: Record<string, unknown> | undefined;
   try {
@@ -648,14 +661,24 @@ async function refusal(response: Response): Promise<Error> {
       detail: body || response.statusText,
     });
   }
-  let meta = (error.meta ?? {}) as { entry?: number | string };
+  let meta = (
+    error.meta && typeof error.meta === 'object' ? error.meta : {}
+  ) as Record<string, unknown> & {
+    entry?: number | string;
+    retryAfterSeconds?: unknown;
+  };
+  let code = typeof error.code === 'string' ? error.code : undefined;
   return new OperationsError({
     status: Number(error.status ?? response.status),
-    ...(typeof error.code === 'string' ? { code: error.code } : {}),
+    ...(code === undefined ? {} : { code }),
     ...(typeof error.title === 'string' ? { title: error.title } : {}),
     ...(typeof error.detail === 'string' ? { detail: error.detail } : {}),
     ...(typeof error.id === 'string' ? { id: error.id } : {}),
     ...(meta.entry === undefined ? {} : { entry: meta.entry }),
+    ...(typeof meta.retryAfterSeconds === 'number'
+      ? { retryAfterSeconds: meta.retryAfterSeconds }
+      : {}),
+    meta,
   });
 }
 

@@ -1,6 +1,8 @@
 import {
+  blur,
   click,
   find,
+  focus,
   waitFor,
   waitUntil,
   triggerEvent,
@@ -36,6 +38,7 @@ import {
   APP_BOXEL_REASONING_CONTENT_KEY,
 } from '@cardstack/runtime-common/matrix-constants';
 
+import { AUTO_HIDE_MS } from '@cardstack/host/components/ai-assistant/toast';
 import OperatorMode from '@cardstack/host/components/operator-mode/container';
 
 import type LocalPersistenceService from '@cardstack/host/services/local-persistence-service';
@@ -58,6 +61,29 @@ import {
 import { setupMockMatrix } from '../../../helpers/mock-matrix';
 import { renderComponent } from '../../../helpers/render-component';
 import { setupRenderingTest } from '../../../helpers/setup';
+
+// WCAG 2 contrast ratio between two computed, opaque rgb() colors, to two
+// places. Any other color, a translucent one included, gives a meaningless
+// ratio, so it throws.
+function contrastRatio(a: string, b: string) {
+  let luminance = (color: string) => {
+    let [r = 0, g = 0, bl = 0, alpha = 1] = (color.match(/[\d.]+/g) ?? []).map(
+      Number,
+    );
+    if (!color.startsWith('rgb') || alpha < 1) {
+      throw new Error(
+        `contrastRatio reads only opaque rgb() colors, got ${color}`,
+      );
+    }
+    let [lr = 0, lg = 0, lb = 0] = [r, g, bl].map((v) => {
+      let c = v / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+  };
+  let [hi = 0, lo = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+}
 
 module('Integration | ai-assistant-panel | general', function (hooks) {
   const realmName = 'Operator Mode Workspace';
@@ -557,17 +583,15 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
     await waitFor('[data-test-message-idx="3"]');
 
     assert
-      .dom('[data-test-message-idx="1"] [data-test-ai-avatar]')
-      .doesNotHaveClass(
-        'ai-avatar-animated',
-        'Answer to my previous question is not in progress',
-      );
+      .dom(
+        '[data-test-message-idx="1"] [data-test-ai-avatar] [data-test-pretui-agent-mark="working"]',
+      )
+      .doesNotExist('Answer to my previous question is not in progress');
     assert
-      .dom('[data-test-message-idx="3"] [data-test-ai-avatar]')
-      .hasClass(
-        'ai-avatar-animated',
-        'Answer to my current question is in progress',
-      );
+      .dom(
+        '[data-test-message-idx="3"] [data-test-ai-avatar] [data-test-pretui-agent-mark="working"]',
+      )
+      .exists('Answer to my current question is in progress');
     assert
       .dom('[data-test-message-idx="3"] [data-test-ai-message-content]')
       .hasText('Thinking...');
@@ -601,11 +625,10 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
       }
     });
     assert
-      .dom('[data-test-message-idx="3"] [data-test-ai-avatar]')
-      .hasClass(
-        'ai-avatar-animated',
-        'Answer to my current question is in progress',
-      );
+      .dom(
+        '[data-test-message-idx="3"] [data-test-ai-avatar] [data-test-pretui-agent-mark="working"]',
+      )
+      .exists('Answer to my current question is in progress');
     assert
       .dom('[data-test-message-idx="3"] [data-test-ai-message-content]')
       .hasText('French bulldog is a');
@@ -641,11 +664,10 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
     });
 
     assert
-      .dom('[data-test-message-idx="3"] [data-test-ai-avatar]')
-      .hasClass(
-        'ai-avatar-animated',
-        'Answer to my current question is in progress',
-      );
+      .dom(
+        '[data-test-message-idx="3"] [data-test-ai-avatar] [data-test-pretui-agent-mark="working"]',
+      )
+      .exists('Answer to my current question is in progress');
     assert
       .dom('[data-test-message-idx="3"] [data-test-ai-message-content]')
       .hasText('French bulldog is a French breed');
@@ -673,19 +695,21 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
     );
 
     await waitFor('[data-test-message-idx="3"]');
-    await waitUntil(() => !document.querySelector('.ai-avatar-animated'));
+    // the turn head stays working a beat after the reply ends
+    await waitUntil(
+      () => !document.querySelector('[data-test-pretui-agent-mark="working"]'),
+      { timeout: 5000 },
+    );
     assert
-      .dom('[data-test-message-idx="1"] [data-test-ai-avatar]')
-      .doesNotHaveClass(
-        'ai-avatar-animated',
-        'Answer to my previous question is not in progress',
-      );
+      .dom(
+        '[data-test-message-idx="1"] [data-test-ai-avatar] [data-test-pretui-agent-mark="working"]',
+      )
+      .doesNotExist('Answer to my previous question is not in progress');
     assert
-      .dom('[data-test-message-idx="3"] [data-test-ai-avatar]')
-      .doesNotHaveClass(
-        'ai-avatar-animated',
-        'Answer to my last question is not in progress',
-      );
+      .dom(
+        '[data-test-message-idx="3"] [data-test-ai-avatar] [data-test-pretui-agent-mark="working"]',
+      )
+      .doesNotExist('Answer to my last question is not in progress');
     assert
       .dom('[data-test-message-idx="3"] [data-test-ai-message-content]')
       .hasText('French bulldog is a French breed of companion dog or toy dog.');
@@ -1042,12 +1066,10 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
 
     assert
       .dom('[data-test-message-idx="0"]')
-      .containsText(
-        'Wednesday Jan 3, 2024, 12:30 PM First replacement message body',
-      );
+      .containsText('12:30 PM First replacement message body');
     assert
       .dom('[data-test-message-idx="1"]')
-      .containsText('Wednesday Jan 3, 2024, 12:34 PM Second message body');
+      .containsText('12:34 PM Second message body');
   });
 
   test('it displays a toast if there is an activity that was not seen by the user yet', async function (assert) {
@@ -1099,6 +1121,9 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
     );
 
     await waitFor('[data-test-ai-assistant-toast]');
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .doesNotHaveAttribute('inert', 'the shown toast can be reached');
     // Hovering over the toast prevents it from disappearing
     await triggerEvent('[data-test-ai-assistant-toast]', 'mouseenter');
     assert
@@ -1136,6 +1161,146 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
       () => !document.querySelector('[data-test-ai-assistant-toast]'),
     );
     assert.dom('[data-test-ai-assistant-toast]').doesNotExist();
+  });
+
+  test('the toast stays up while focus is inside it, and hides once focus leaves', async function (assert) {
+    setCardInOperatorModeState();
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await openAiAssistant();
+    await click('[data-test-close-ai-assistant]');
+    let roomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'Another Room',
+    });
+    let sendReply = (body: string) =>
+      simulateRemoteMessage(
+        roomId,
+        '@aibot:localhost',
+        {
+          body,
+          msgtype: 'm.text',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+        },
+        { origin_server_ts: subMinutes(new Date(), 1).getTime() },
+      );
+    let outlastAutoHide = () =>
+      new Promise((resolve) => setTimeout(resolve, AUTO_HIDE_MS + 500));
+    let toastHides = () =>
+      waitUntil(() => !find('[data-test-ai-assistant-toast]'), {
+        timeout: AUTO_HIDE_MS * 2,
+      });
+
+    sendReply('A reply to read from the keyboard.');
+    await waitFor('[data-test-ai-assistant-toast]');
+    await focus('[data-test-ai-assistant-toast-button]');
+    // The auto-hide timer started when the toast showed, before the focus, so
+    // it is due before this wait ends.
+    await outlastAutoHide();
+    await settled();
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .exists('the toast stays up while one of its buttons has focus');
+    assert.dom('[data-test-ai-assistant-toast-button]').isFocused();
+
+    await blur('[data-test-ai-assistant-toast-button]');
+    await toastHides();
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .doesNotExist('it hides once focus leaves it');
+
+    // Closing the toast from its close button hides it while that button has
+    // focus, so the next toast must not be held open by focus inside a hidden
+    // toast.
+    sendReply('Another reply.');
+    await waitFor('[data-test-ai-assistant-toast]');
+    await click('[data-test-close-toast]');
+    await waitUntil(() => !find('[data-test-ai-assistant-toast]'));
+    sendReply('A third reply.');
+    await waitFor('[data-test-ai-assistant-toast]');
+    await toastHides();
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .doesNotExist('the next toast hides on its own');
+  });
+
+  test('the toast keeps "View in chat" readable in a dark theme', async function (assert) {
+    setCardInOperatorModeState();
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div data-theme='dark'><OperatorMode @onClose={{noop}} /></div>
+        </template>
+      },
+    );
+    await openAiAssistant();
+    await click('[data-test-close-ai-assistant]');
+    let roomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'Another Room',
+    });
+    simulateRemoteMessage(
+      roomId,
+      '@aibot:localhost',
+      {
+        body: 'A reply in the dark.',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+      },
+      { origin_server_ts: subMinutes(new Date(), 1).getTime() },
+    );
+    await waitFor('[data-test-ai-assistant-toast]');
+
+    let surface = getComputedStyle(
+      find('[data-test-ai-assistant-toast-root]')!,
+    ).backgroundColor;
+    let button = getComputedStyle(
+      find('[data-test-ai-assistant-toast-button]')!,
+    );
+    let label = contrastRatio(button.color, surface);
+    let outline = contrastRatio(button.borderTopColor, surface);
+    assert.true(label >= 4.5, `the label reads at ${label}:1`);
+    assert.true(outline >= 3, `the outline reads at ${outline}:1`);
+  });
+
+  test('closing the toast hides it before its read receipt lands', async function (assert) {
+    setCardInOperatorModeState();
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await openAiAssistant();
+    await click('[data-test-close-ai-assistant]');
+    let roomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'Another Room',
+    });
+    // A read receipt that never lands.
+    getService('matrix-service').sendReadReceipt = () =>
+      new Promise<never>(() => {});
+    simulateRemoteMessage(
+      roomId,
+      '@aibot:localhost',
+      {
+        body: 'A reply to close.',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+      },
+      { origin_server_ts: subMinutes(new Date(), 1).getTime() },
+    );
+    await waitFor('[data-test-ai-assistant-toast]');
+
+    await click('[data-test-close-toast]');
+    assert
+      .dom('[data-test-ai-assistant-toast]')
+      .doesNotExist('the toast hides as soon as it is closed');
   });
 
   test('continuation events should be combined into one message that uses `created` from the oldest message', async function (assert) {
@@ -1199,12 +1364,10 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
 
     assert
       .dom('[data-test-message-idx="0"]')
+      .containsText('12:30 PM')
       .containsText(
-        'Wednesday Jan 3, 2024, 12:30 PM Thinking... Here is some reasoning that I am doing to figure things out. It continues with some more reasoning. Hmmm...',
+        'Here is some reasoning that I am doing to figure things out. It continues with some more reasoning. Hmmm...',
       );
-    assert
-      .dom('[data-test-message-idx="0"] [data-test-ai-avatar]')
-      .hasClass('ai-avatar-animated', 'Message is in progress');
     let thirdMessageId = simulateRemoteMessage(
       roomId,
       '@aibot:localhost',
@@ -1246,12 +1409,10 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
 
     assert
       .dom('[data-test-message-idx="0"]')
+      .containsText('12:30 PM')
       .containsText(
-        'Wednesday Jan 3, 2024, 12:30 PM Thinking... Here is some reasoning that I am doing to figure things out. It continues with some more reasoning. Hmmm... Now we are on to the body where a thing can be done',
+        'Here is some reasoning that I am doing to figure things out. It continues with some more reasoning. Hmmm... Now we are on to the body where a thing can be done',
       );
-    assert
-      .dom('[data-test-message-idx="0"] [data-test-ai-avatar]')
-      .hasClass('ai-avatar-animated', 'Message is in progress');
     simulateRemoteMessage(
       roomId,
       '@aibot:localhost',
@@ -1279,14 +1440,9 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
     );
     assert
       .dom('[data-test-message-idx="0"]')
+      .containsText('12:30 PM')
       .containsText(
-        'Wednesday Jan 3, 2024, 12:30 PM Thinking... Here is some reasoning that I am doing to figure things out. It continues with some more reasoning. Hmmm... Now we are on to the body where a thing can be done.',
-      );
-    assert
-      .dom('[data-test-message-idx="0"] [data-test-ai-avatar]')
-      .doesNotHaveClass(
-        'ai-avatar-animated',
-        'Message is in no longer in progress',
+        'Here is some reasoning that I am doing to figure things out. It continues with some more reasoning. Hmmm... Now we are on to the body where a thing can be done.',
       );
   });
 

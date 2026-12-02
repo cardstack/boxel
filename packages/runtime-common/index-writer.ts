@@ -11,7 +11,9 @@ import {
   logger,
 } from './index.ts';
 import { rri } from './realm-identifiers.ts';
-import type { VirtualNetwork } from './virtual-network.ts';
+import { executableExtensions } from './constants.ts';
+import { isUrlLike, type VirtualNetwork } from './virtual-network.ts';
+import { normalizeDependencyForLookup } from './index-runner/dependency-normalization.ts';
 import {
   getCreatedTime,
   ensureFileCreatedAt,
@@ -34,20 +36,36 @@ import {
 } from './expression.ts';
 import {
   clampSerializedError,
+  continuesTransientRenderRun,
+  isTransientRenderError,
+  renderErrorSummary,
+  TRANSIENT_RENDER_FAILURE_RETRY_CAP,
   sanitizeForJsonb,
   type SerializedError,
 } from './error.ts';
+import { unwrittenTransientAttempts } from './prerender-html-reconcile.ts';
 import type { DBAdapter } from './db.ts';
 import type { CaptureManifest } from './capture-spec.ts';
 import type { RealmMetaTable } from './index-structure.ts';
+import {
+  hostRouteTypeRefs,
+  readRawHostRoutingRules,
+  realmConfigCardURL,
+  typeLookupKey,
+  validateHostRoutes,
+  type HostRouteTypeInfo,
+  type HostRouteTypeReads,
+} from './host-routes.ts';
 import type { FileMetaResource } from './resource-types.ts';
 import type { DeclaredCaptureError, Diagnostics } from './index.ts';
 import {
   ALL_TYPES_KEY,
   coerceTypes,
   isPartitionedRealmMetaValue,
+  storedHostRoutes,
   type BoxelIndexTable,
   type CardTypeSummary,
+  type StoredHostRoutes,
   type PrerenderedHtmlTable,
   type RealmGenerationsTable,
   type RealmIndexCommitsTable,
@@ -67,6 +85,12 @@ import {
   systemInitiatedIndexPriority,
 } from './jobs/indexing.ts';
 import { queueClaimOf, withoutQueueClaim } from './jobs/queue-claim.ts';
+
+// One element of a Postgres array literal (`{"a","b"}`), quoted so a comma,
+// brace, space or quote in a URL stays inside its element.
+function textArrayElement(value: string): string {
+  return `"${value.replace(/["\\]/g, (c) => `\\${c}`)}"`;
+}
 
 export class IndexWriter {
   #dbAdapter: DBAdapter;
@@ -148,6 +172,12 @@ export interface InstanceEntry {
   // or a render that built no card document. The column is then null and the
   // GET reports no version, which is what it did before the column existed.
   sourceContentHash?: string;
+  // The dependency forms of the cards `resource`'s relationships name,
+  // persisted to `boxel_index.relationship_deps`. On the split path the index
+  // visit renders no format, so a link the card only renders is in neither
+  // `deps` nor, until its `prerender_html` job runs, `prerendered_html.deps`.
+  // This keeps the card reachable from those links in the meantime.
+  relationshipDeps?: Set<string>;
   // Per-row render timing diagnostics (launch/waits/render timings
   // plus host-side breadcrumbs). Populated from the Prerenderer's
   // `response.meta` and persisted onto `boxel_index.diagnostics`.
@@ -332,8 +362,59 @@ export function verdictCoversRow(
 ): boolean {
   return (
     verdictArrayCoversRow(diagnostics?.staleShellFailure, type) ||
-    verdictArrayCoversRow(diagnostics?.gatewayFailure, type)
+    verdictArrayCoversRow(diagnostics?.gatewayFailure, type) ||
+    verdictArrayCoversRow(diagnostics?.transientRenderFailure, type)
   );
+}
+
+// The transient-failure verdict for a row about to be written: the row type,
+// what failed, and the run of failed renders it belongs to. The run is what the
+// reconcile sweep's bounded, backed-off retries key on, and what
+// `_indexing-errors` reports once it passes `TRANSIENT_RENDER_FAILURE_RETRY_CAP`.
+// This render extends the prior row's run when it is that run's due retry
+// (`continuesTransientRenderRun`), and otherwise starts a run of its own. The
+// prior run counts the retries that died without writing the row
+// (`Batch.#priorTransientRun`), so the run written is the sweep's count of
+// failed attempts. A successful render replaces the row's diagnostics and so
+// ends the run. The job that wrote the attempt is recorded so the sweep can
+// tell a later retry job that died before writing
+// (`transientRenderFailureJobId`).
+function stampTransientRenderFailure(
+  diagnostics: Diagnostics,
+  type: 'instance' | 'file',
+  error: SerializedError,
+  prior: TransientRun | undefined,
+  jobInfo: JobInfo | undefined,
+): Diagnostics {
+  return {
+    ...diagnostics,
+    transientRenderFailure: [type],
+    transientRenderFailureRenders:
+      prior && continuesTransientRenderRun(prior, Date.now())
+        ? prior.failedRenders + 1
+        : 1,
+    transientRenderError: renderErrorSummary(error),
+    ...(jobInfo && jobInfo.jobId >= 0
+      ? { transientRenderFailureJobId: jobInfo.jobId }
+      : {}),
+  };
+}
+
+// A row's run of transient failures as the reconcile sweep counts it: the
+// failed attempts its writers recorded plus the retries that died before
+// writing it, and when the last of them was made (epoch ms).
+interface TransientRun {
+  failedRenders: number;
+  attemptedAt: number;
+}
+
+// A row's production version, as far as its run of transient failures goes:
+// when it was written (`indexed_at` or `rendered_at`) and its diagnostics.
+interface PriorTransientAttempt {
+  url: string;
+  type: string;
+  diagnostics: Diagnostics | null;
+  attemptedAt: unknown;
 }
 
 // Rows held in the write-behind buffer before a flush is forced (see
@@ -341,6 +422,21 @@ export function verdictCoversRow(
 // memory across long runs of dependency-free files. Renders dwarf the writes,
 // so even a forced flush lands in a render's shadow.
 const WRITE_BUFFER_FLUSH_THRESHOLD = 100;
+
+// Approximate bytes of row content held in the write-behind buffer before a
+// flush is forced, whatever the row count. A row's size is the size of what
+// it carries, and a file row carries its extracted attributes twice (in
+// `pristine_doc` and `search_doc`): a few kilobytes for most files, but the
+// whole text for a large text file. A flush holds the buffered rows several
+// times over at its peak (the entries, their serialized JSON, the driver's
+// copy of the statement), so the buffer has to be bounded by what it holds
+// rather than by how many rows it holds. The same budget bounds each upsert a
+// flush sends, measured on the prepared rows, because an error row takes on
+// its last-known-good production row when prepared and so outgrows its size
+// in the buffer. At this budget a buffer of typical-sized rows (tens of
+// kilobytes) still reaches the row-count threshold first, and a flush peaks
+// at tens of megabytes however large the realm's files are.
+const WRITE_BUFFER_FLUSH_BYTES = 8 * 1024 * 1024;
 
 // Type-watermark rows written per statement. The set is bounded by the
 // realm's type vocabulary rather than its row count, so this only has to keep
@@ -527,6 +623,9 @@ interface PeerConflicts {
   revisit: string[];
   // Peer-committed URLs outside this pass that the pass extends to.
   extend: string[];
+  // Peer-committed URLs outside this pass that only link one of its URLs,
+  // which the pass adds as render-only dependents.
+  renderOnly: string[];
 }
 
 // What a commit's validation did, reported on `BatchDoneResult` once a check
@@ -643,6 +742,9 @@ export class Batch {
   // the row records.
   #writeBuffer: { url: URL; entry: SearchIndexEntry; seq: number }[] = [];
   #writeBufferUrls = new Set<string>();
+  // The buffered rows' approximate size (see `approximateSize`), checked
+  // against `WRITE_BUFFER_FLUSH_BYTES`.
+  #writeBufferBytes = 0;
   // Monotonic counter behind `diagnostics.writeSeq`, reset alongside
   // `#currentInvalidationId` so the two stamps always describe the same
   // fan-out. Advanced where a row enters the write path (`bufferEntry` /
@@ -694,10 +796,18 @@ export class Batch {
   // (it ran once in the index pass and is seeded via
   // `seedPrerenderedHtmlInvalidations`).
   #prerenderHtmlOnly: boolean;
+  // Whether the realm has a host URL, read once when the batch is set up. A
+  // realm with one renders its default index card in full, because a page on
+  // a host URL is served from that stored HTML (ADR 033 §1.7). Always false
+  // on SQLite, which has no host URLs.
+  #realmHasHostURL = false;
   // A `prerenderHtmlOnly` batch's per-row stamps: each URL's live
   // `boxel_index` generation by row type, read once the job's spawning passes
   // have committed. Undefined until `adoptIndexGenerations` runs.
   #indexGenerations: Map<string, number> | undefined;
+  // The URLs of those that the index holds only as tombstones, read with the
+  // generations.
+  #tombstonedIndexURLs: Set<string> | undefined;
   #priorLoaderEpoch = '0';
   #mintedLoaderEpoch: string | undefined;
   #hasExecutableInvalidation = false;
@@ -739,6 +849,11 @@ export class Batch {
   // of the round in progress. Stamped as `diagnostics.validationRound` on
   // every row the round writes.
   #validationRound = 0;
+  // The definitions of the types the realm's field-match routes name, as
+  // this pass read them, by `typeLookupKey`. Set by `done`. `undefined` for a
+  // commit that didn't read them, which keeps the routes the last pass
+  // stored.
+  #hostRouteTypes: HostRouteTypeReads | undefined;
   // Allocated inside the swap's transaction, while the commit lock is held, so
   // generations follow commit order. Set on every attempt of the transaction;
   // `#committedGeneration` is set only once one of them has committed.
@@ -793,6 +908,21 @@ export class Batch {
   // loop (to skip the inline prerender-html visit) and the enqueue callback.
   get splitPrerenderHtml(): boolean {
     return this.#splitPrerenderHtml;
+  }
+
+  // True when this batch's renders store the realm's default index card
+  // (CardsGrid or Workspace) in full rather than as a placeholder: the realm
+  // has a host URL. The visits pass it to the render route as
+  // `RenderRouteOptions.prerenderDefaultIndex`.
+  get prerenderDefaultIndex(): boolean {
+    return this.#realmHasHostURL;
+  }
+
+  // The URL this batch's renders are made against, which each rendering it
+  // writes records in `prerendered_html.rendered_against_url` (ADR 033 §1.8).
+  // Every render is made against the realm's URL.
+  get renderedAgainstURL(): string {
+    return this.realmURL.href;
   }
 
   // The generation this batch stages its rows under (see
@@ -886,6 +1016,7 @@ export class Batch {
   }
 
   private async setupBatch(): Promise<void> {
+    this.#realmHasHostURL = await this.readRealmHasHostURL();
     if (this.#prerenderHtmlOnly) {
       // The `prerender_html` job never advances `realm_generations`. Its
       // stamps are read from the live index once its spawning passes have
@@ -898,6 +1029,18 @@ export class Batch {
     await this.loadResumedRows();
   }
 
+  private async readRealmHasHostURL(): Promise<boolean> {
+    if (this.#dbAdapter.kind !== 'pg') {
+      return false;
+    }
+    let rows = await this.#query([
+      `SELECT 1 FROM realm_host_urls h JOIN realm_registry r ON r.id = h.realm_id WHERE r.url =`,
+      param(this.realmURL.href),
+      `LIMIT 1`,
+    ]);
+    return rows.length > 0;
+  }
+
   private async loadResumedRows(): Promise<void> {
     if (!this.jobInfo || this.jobInfo.jobId <= 0) {
       return;
@@ -907,9 +1050,12 @@ export class Batch {
     // transient failure (renderer hang, network blip, OOM) gets a
     // second chance — preserving the prior error row would freeze
     // the URL in the failed state until some unrelated change kicks
-    // a different job. Tombstones (`is_deleted = true`) are
-    // similarly excluded so the deletion intent flows through to
-    // `applyBatchUpdates` instead of being skipped as resumed work.
+    // a different job. A transient render failure the writer withheld
+    // reads as healthy (`has_error` false, the last good content kept),
+    // so it is excluded by its verdict for the same reason. Tombstones
+    // (`is_deleted = true`) are similarly excluded so the deletion
+    // intent flows through to `applyBatchUpdates` instead of being
+    // skipped as resumed work.
     let rows = (await this.#query([
       `SELECT url, last_modified, types FROM boxel_index_pending WHERE`,
       ...every([
@@ -917,6 +1063,7 @@ export class Batch {
         ['staging_id =', param(this.#stagingId)],
         any([['is_deleted = false'], ['is_deleted IS NULL']]),
         any([['has_error = false'], ['has_error IS NULL']]),
+        [`diagnostics -> 'transientRenderFailure' IS NULL`],
       ]),
     ] as Expression)) as Pick<
       BoxelIndexTable,
@@ -953,7 +1100,9 @@ export class Batch {
   // prior attempt of this same job already rendered. Tombstones are excluded
   // so the deletion intent flows through to the swap, and error rows are
   // excluded so a transient render failure gets a second chance (the table
-  // has no `has_error` column; an error row is `error_doc IS NOT NULL`).
+  // has no `has_error` column; an error row is `error_doc IS NOT NULL`), as
+  // is a transient render failure the writer withheld, which keeps the prior
+  // render and no error and is told apart by its verdict.
   // There is no mtime to record — `args.changes` is the job's deterministic
   // seed, so a resumed row is always authoritative for this job.
   private async loadResumedPrerenderedHtmlRows(): Promise<void> {
@@ -968,6 +1117,7 @@ export class Batch {
         ['staging_id =', param(this.#stagingId)],
         any([['is_deleted = false'], ['is_deleted IS NULL']]),
         ['error_doc IS NULL'],
+        [`diagnostics -> 'transientRenderFailure' IS NULL`],
       ]),
     ] as Expression)) as Pick<PrerenderedHtmlTable, 'url'>[];
     for (let { url } of rows) {
@@ -1230,6 +1380,20 @@ export class Batch {
     }
   }
 
+  // When the realm's record of the file at this path says it created the
+  // file, in epoch seconds, or undefined when the realm records no file there:
+  // the realm writes a file's `realm_file_meta` row when it creates the file
+  // and removes it when it removes the file. Read fresh rather than from the
+  // prefetch, which predates anything the realm did since the pass began.
+  async recordedCreatedAt(localPath: string): Promise<number | undefined> {
+    let fetched = await getFileMetaForPaths(
+      this.#dbAdapter,
+      this.realmURL.href,
+      [localPath],
+    );
+    return fetched.get(localPath)?.createdAt;
+  }
+
   // Ensure a created_at row exists for this file in realm_file_meta and return
   // it. A prefetched hit means the row already exists, so its created_at is
   // returned without a round-trip; a miss falls through to the per-path
@@ -1318,10 +1482,15 @@ export class Batch {
       seq: this.#positionOf(url, rowType(entry)),
     });
     this.#writeBufferUrls.add(url.href);
-    // Bound memory for long runs of dependency-free files; dependency reads
-    // flush earlier. Renders dwarf the writes, so a forced flush here still
-    // rides in the shadow of the render that started before it.
-    if (this.#writeBuffer.length >= WRITE_BUFFER_FLUSH_THRESHOLD) {
+    this.#writeBufferBytes += approximateSize(entry);
+    // Bound memory for long runs of dependency-free files, by row count and
+    // by size; dependency reads flush earlier. Renders dwarf the writes, so a
+    // forced flush here still rides in the shadow of the render that started
+    // before it.
+    if (
+      this.#writeBuffer.length >= WRITE_BUFFER_FLUSH_THRESHOLD ||
+      this.#writeBufferBytes >= WRITE_BUFFER_FLUSH_BYTES
+    ) {
       await this.flushWriteBuffer();
     }
   }
@@ -1352,12 +1521,25 @@ export class Batch {
         for (let item of buffered) {
           deduped.set(`${item.url.href}|${rowType(item.entry)}`, item);
         }
-        let prepared = await Promise.all(
-          [...deduped.values()].map(({ url, entry, seq }) =>
-            this.#prepareIndexRow(url, entry, seq),
-          ),
-        );
-        await this.#upsertIndexRows(prepared);
+        // Prepared one at a time and upserted in slices bounded by their
+        // prepared size. An error row is small in the buffer but takes on its
+        // last-known-good production row when prepared, so a buffer of error
+        // rows over large files can prepare to many times its buffered size.
+        // An upsert that lands before a later one throws is written again by
+        // the retrying flush, which is harmless: the rows are the same.
+        let slice: PreparedIndexRow[] = [];
+        let sliceBytes = 0;
+        for (let { url, entry, seq } of deduped.values()) {
+          let row = await this.#prepareIndexRow(url, entry, seq);
+          slice.push(row);
+          sliceBytes += approximateSize(row.preparedEntry);
+          if (sliceBytes >= WRITE_BUFFER_FLUSH_BYTES) {
+            await this.#upsertIndexRows(slice);
+            slice = [];
+            sliceBytes = 0;
+          }
+        }
+        await this.#upsertIndexRows(slice);
       } else {
         for (let { url, entry, seq } of buffered) {
           await this.#writeEntryNow(url, entry, seq);
@@ -1372,6 +1554,7 @@ export class Batch {
       // set, which would let the swap promote tombstones or stale rows.
       this.#writeBuffer = [];
       this.#writeBufferUrls.clear();
+      this.#writeBufferBytes = 0;
     } finally {
       this.#writeMs += Date.now() - start;
     }
@@ -1640,6 +1823,11 @@ export class Batch {
           type: 'instance',
           pristine_doc: entry.resource,
           source_content_hash: entry.sourceContentHash ?? null,
+          // Only the split path reads it (see `itemsThatReference`).
+          relationship_deps:
+            this.#splitPrerenderHtml && entry.relationshipDeps
+              ? [...entry.relationshipDeps]
+              : null,
           search_doc: entry.searchData,
           icon_html: entry.iconHTML,
           deps: [...entry.deps],
@@ -1691,9 +1879,34 @@ export class Batch {
         // to protect, and withholding its error would leave nothing at all —
         // the failure has to surface somewhere, and an error row is the right
         // output there even when the environment caused it.
+        //
+        // A transient failure (`isTransientRenderError`: the visit's render
+        // timed out, or its prerender request aborted) is the same kind of
+        // failure stated by the error itself, so it is stamped here as its own
+        // verdict and withheld the same way, its retries scheduled by the
+        // reconcile sweep. Past the retry cap the last good row still stays;
+        // `_indexing-errors` lists it. With no good row to keep it is stored
+        // as the row's error at once, marked `noGoodRowToKeep`.
+        let transient = isTransientRenderError(entry.error);
+        if (transient) {
+          diagnostics = stampTransientRenderFailure(
+            diagnostics,
+            baseTypeFromError(entry),
+            entry.error,
+            await this.#priorTransientRun(
+              'boxel_index',
+              await this.#priorTransientAttempt(url, baseTypeFromError(entry)),
+            ),
+            this.jobInfo,
+          );
+          this.#noteTransientRetriesExhausted(url, diagnostics);
+        }
         let withholdFailure =
           verdictCoversRow(diagnostics, baseTypeFromError(entry)) &&
           Boolean(production.pristine_doc);
+        if (transient && !withholdFailure && errorEntry) {
+          errorEntry.error.noGoodRowToKeep = true;
+        }
         entryPayload = {
           types: entry.types,
           // favor the last known good types over the types derived from the error state
@@ -1812,11 +2025,11 @@ export class Batch {
     }
 
     // Canonicalize dependency URLs to their portable RRI prefix form (e.g.
-    // `@cardstack/base/foo`) before persisting. Index paths arrive here with
-    // base deps in mixed forms: the instance render path already unresolves to
-    // the prefix form, but the file-extract path records the virtual-alias URL
-    // form. Normalizing here keeps one canonical form on disk; dependency
-    // invalidation already searches both the real and prefix forms.
+    // `@cardstack/base/foo`) before persisting. Deps the loader tracks during a
+    // render arrive as the URLs modules were served from, and an entry carried
+    // over from an earlier write may hold any spelling. Normalizing here keeps
+    // one canonical form on disk; dependency invalidation already searches both
+    // the real and prefix forms.
     if (preparedEntry.deps) {
       preparedEntry.deps = await this.internScopedCSSDeps(
         this.virtualNetwork.unresolveURLs(preparedEntry.deps),
@@ -1825,6 +2038,11 @@ export class Batch {
     if (preparedEntry.last_known_good_deps) {
       preparedEntry.last_known_good_deps = await this.internScopedCSSDeps(
         this.virtualNetwork.unresolveURLs(preparedEntry.last_known_good_deps),
+      );
+    }
+    if (preparedEntry.relationship_deps) {
+      preparedEntry.relationship_deps = this.virtualNetwork.unresolveURLs(
+        preparedEntry.relationship_deps,
       );
     }
     if (preparedEntry.error_doc?.deps) {
@@ -1872,11 +2090,13 @@ export class Batch {
     }
     await this.ready;
     let indexGenerations = new Map<string, number>();
+    let indexedURLs = new Set<string>();
+    let liveIndexURLs = new Set<string>();
     let uniqueURLs = [...new Set(urls)];
     for (let offset = 0; offset < uniqueURLs.length; offset += 10000) {
       let chunk = uniqueURLs.slice(offset, offset + 10000);
       let rows = (await this.#query([
-        'SELECT url, type, generation FROM boxel_index WHERE',
+        'SELECT url, type, generation, is_deleted FROM boxel_index WHERE',
         ...every([
           ['realm_url =', param(this.realmURL.href)],
           [
@@ -1886,12 +2106,16 @@ export class Batch {
             ),
           ],
         ]),
-      ] as Expression)) as Pick<
+      ] as Expression)) as (Pick<
         BoxelIndexTable,
         'url' | 'type' | 'generation'
-      >[];
-      for (let { url, type, generation } of rows) {
+      > & { is_deleted: boolean | null })[];
+      for (let { url, type, generation, is_deleted } of rows) {
         indexGenerations.set(indexGenerationKey(url, type), Number(generation));
+        indexedURLs.add(url);
+        if (!is_deleted) {
+          liveIndexURLs.add(url);
+        }
       }
     }
     let [row] = (await this.#query([
@@ -1900,7 +2124,22 @@ export class Batch {
     ])) as Pick<RealmGenerationsTable, 'current_generation'>[];
     this.#provisionalGeneration = row ? Number(row.current_generation) : 0;
     this.#indexGenerations = indexGenerations;
+    this.#tombstonedIndexURLs = new Set(
+      [...indexedURLs].filter((url) => !liveIndexURLs.has(url)),
+    );
     return this.#provisionalGeneration;
+  }
+
+  // Whether the committed index holds `url` only as a tombstone, among the
+  // URLs `adoptIndexGenerations` read: the index pass that committed it took
+  // the file as removed.
+  indexHoldsTombstone(url: string): boolean {
+    if (!this.#tombstonedIndexURLs) {
+      throw new Error(
+        `the prerender-html batch for ${this.realmURL.href} asked about ${url} before adopting the index generations`,
+      );
+    }
+    return this.#tombstonedIndexURLs.has(url);
   }
 
   // The generation this batch stamps on the `prerendered_html` row of `url`
@@ -2057,6 +2296,7 @@ export class Batch {
           error_doc: null,
           diagnostics,
           captures: entry.captures ?? null,
+          rendered_against_url: this.renderedAgainstURL,
         };
         break;
       }
@@ -2104,8 +2344,50 @@ export class Batch {
           production?.head_html ??
           production?.markdown,
         );
+        // A render that did not finish — it timed out, its prerender request
+        // aborted or lost its client, a fetch met a gateway failure — is the
+        // environment's failure, not the card's (`isTransientRenderError`).
+        // The verdict is stamped here, at the one sink every producer of
+        // renderings writes through (the HTML pass, a fused pass, a visit
+        // that failed outright), so it is withheld like the prerender
+        // server's verdicts below and its retries are scheduled by the
+        // reconcile sweep. Past the retry cap the last good render still
+        // stays; `_indexing-errors` lists the row. With no render to keep, the
+        // failure is stored as the row's error at once (`noGoodRowToKeep`),
+        // and counts like any other, so the card shows as errored.
+        //
+        // When the prerender server's own verdict (a stale shell, a gateway
+        // failure) already withholds the render, that verdict's reconcile
+        // lane owns the retries, so the transient one is not stamped beside
+        // it: one lane, one schedule and one cap per row.
+        let transient = isTransientRenderError(entry.error);
+        let withheldByServerVerdict =
+          verdictCoversRow(diagnostics, type) && hasPriorRender;
+        if (transient && !withheldByServerVerdict) {
+          diagnostics = stampTransientRenderFailure(
+            diagnostics,
+            type,
+            entry.error,
+            await this.#priorTransientRun(
+              'prerendered_html',
+              production
+                ? {
+                    url: production.url,
+                    type,
+                    diagnostics: production.diagnostics as Diagnostics | null,
+                    attemptedAt: production.rendered_at,
+                  }
+                : undefined,
+            ),
+            this.jobInfo,
+          );
+          this.#noteTransientRetriesExhausted(url, diagnostics);
+        }
         let withholdHtmlFailure =
           verdictCoversRow(diagnostics, type) && hasPriorRender;
+        if (transient && !withholdHtmlFailure) {
+          errorDoc.noGoodRowToKeep = true;
+        }
         if (withholdHtmlFailure) {
           // Withholding keeps the prior render published and clears the error
           // that would otherwise have flagged the row — so nothing is left
@@ -2176,6 +2458,9 @@ export class Batch {
           // artifact — its objects still exist in the MediaCache and the
           // preserved HTML may reference them by name.
           captures: production?.captures ?? null,
+          // The kept HTML names the URL its own render was made against, so
+          // the row keeps that URL with it.
+          rendered_against_url: production?.rendered_against_url ?? null,
         };
         break;
       }
@@ -2307,22 +2592,30 @@ export class Batch {
     }
     let uniqueInvalidations = [...new Set(invalidations)];
     // One row per (url, type) — the table's primary key is
-    // (url, realm_url, type) and the realm is pinned below.
-    let rows = (await this.#query([
-      'SELECT url, type, is_deleted FROM prerendered_html WHERE',
-      ...every([
-        ['realm_url =', param(this.realmURL.href)],
-        [
-          'url IN',
-          ...addExplicitParens(
-            separatedByCommas(uniqueInvalidations.map((id) => [param(id)])),
-          ),
-        ],
-      ]),
-    ] as Expression)) as Pick<
-      PrerenderedHtmlTable,
-      'url' | 'type' | 'is_deleted'
-    >[];
+    // (url, realm_url, type) and the realm is pinned below. Each URL binds a
+    // parameter, so a realm-sized list is read in chunks: one statement over
+    // every URL of a large realm passes the driver's bind ceiling.
+    let rows: Pick<PrerenderedHtmlTable, 'url' | 'type' | 'is_deleted'>[] = [];
+    for (let offset = 0; offset < uniqueInvalidations.length; offset += 10000) {
+      let chunk = uniqueInvalidations.slice(offset, offset + 10000);
+      rows.push(
+        ...((await this.#query([
+          'SELECT url, type, is_deleted FROM prerendered_html WHERE',
+          ...every([
+            ['realm_url =', param(this.realmURL.href)],
+            [
+              'url IN',
+              ...addExplicitParens(
+                separatedByCommas(chunk.map((id) => [param(id)])),
+              ),
+            ],
+          ]),
+        ] as Expression)) as Pick<
+          PrerenderedHtmlTable,
+          'url' | 'type' | 'is_deleted'
+        >[]),
+      );
+    }
     let typesByUrl = new Map<
       string,
       { type: PrerenderedHtmlTable['type']; isDeleted: boolean }[]
@@ -2348,7 +2641,16 @@ export class Batch {
     // commit accounts for its peers only through the adoption chains
     // `recordPeerCommittedTypes` reads.
     validation?: CommitValidation;
+    // Reads the definitions of the types the realm's field-match routes
+    // name (`readHostRouteTypes`). Called before the first commit attempt,
+    // and again after each re-visit round, which may have re-visited a
+    // route type's module or realm.json. The commit validates the routes
+    // the realm.json it publishes holds with them, and stores the tree with
+    // `realm_meta`. When it resolves to undefined, or is absent, the commit
+    // keeps the stored tree.
+    readHostRouteTypes?: () => Promise<HostRouteTypeReads | undefined>;
   }): Promise<BatchDoneResult> {
+    this.#hostRouteTypes = undefined;
     // Drain any rows the visit loop left buffered before the swap reads the
     // pending table. A no-op for a prerenderHtmlOnly batch (which never
     // buffers) and for a pass whose last write already forced a flush.
@@ -2407,8 +2709,14 @@ export class Batch {
     // again overwrites it.
     let commitLockWaitMs = 0;
     let commit: { swapAttempts: number; swapRetryMs: number } | undefined;
+    let hostRouteTypesRead = false;
     while (!commit) {
       try {
+        if (!hostRouteTypesRead) {
+          // Outside the transaction: a read may render a module.
+          this.#hostRouteTypes = await opts?.readHostRouteTypes?.();
+          hostRouteTypesRead = true;
+        }
         let stagedDeps = validation
           ? await this.#stagedDepsWhenPeersCommitted()
           : undefined;
@@ -2432,6 +2740,7 @@ export class Batch {
         );
         await validation.revisit(round);
         await this.flushWriteBuffer();
+        hostRouteTypesRead = false;
         report.validationMs += Date.now() - roundStart;
         report.validationRounds = round.round;
         report.revisitCount += round.urls.length;
@@ -2490,12 +2799,26 @@ export class Batch {
         );
         report.checked = true;
         report.validationMs += Date.now() - checkStart;
-        if (conflicts.revisit.length > 0 || conflicts.extend.length > 0) {
+        if (
+          conflicts.revisit.length > 0 ||
+          conflicts.extend.length > 0 ||
+          conflicts.renderOnly.length > 0
+        ) {
           if (this.#validationRound < COMMIT_VALIDATION_MAX_ROUNDS) {
             throw new PeerCommitConflict(conflicts);
           }
+          // Out of rounds, a render-only dependent is still stamped by this
+          // commit, so its validator moves; its HTML is left to the
+          // follow-up job with the rest.
+          for (let url of conflicts.renderOnly) {
+            this.#renderOnlyInvalidations.add(url);
+          }
           leftStale = [
-            ...new Set([...conflicts.revisit, ...conflicts.extend]),
+            ...new Set([
+              ...conflicts.revisit,
+              ...conflicts.extend,
+              ...conflicts.renderOnly,
+            ]),
           ].sort();
         }
       }
@@ -2543,9 +2866,15 @@ export class Batch {
   //    has, and its dependents with it. A row that already depended on this
   //    pass's URLs when the pass began is in the pass's invalidation set, so
   //    what this finds is a dependency the peer's commit introduced.
+  //  - render-only: on the split path, the peer committed a row, outside this
+  //    pass, that only links a URL of this pass (`relationship_deps`). Its
+  //    index row read nothing from that URL, so it is not re-visited: like
+  //    the render-only dependents the fan-out finds, it is stamped by this
+  //    commit and re-rendered by the pass's HTML job.
   //
-  // Both read `deps`, so neither sees a query-backed field whose results a
-  // peer's commit moved: a query's matches are not recorded as dependencies.
+  // All three read dependency columns, so none sees a query-backed field
+  // whose results a peer's commit moved: a query's matches are not recorded
+  // as dependencies.
   //
   // `stagedDeps` are this pass's own staged deps, read before the lock was
   // taken. They are read here instead when a peer committed after that read
@@ -2587,16 +2916,26 @@ export class Batch {
     }
 
     let extend = new Set<string>();
+    let renderOnly = new Set<string>();
     let candidates = everyURL
       ? undefined
       : [...peerURLs].filter((url) => !oursSet.has(url));
     if (candidates === undefined || candidates.length > 0) {
-      for (let url of await this.#productionDependents(
+      let dependents = await this.#productionDependents(
         this.#dependencyForms(ours),
         candidates,
-      )) {
+      );
+      for (let url of dependents.index) {
         if (!oursSet.has(url)) {
           extend.add(url);
+        }
+      }
+      // A row that only links one of this pass's URLs is a render-only
+      // dependent: it is stamped and re-rendered, not re-visited, the same
+      // as one the fan-out found through `relationship_deps`.
+      for (let url of dependents.linkOnly) {
+        if (!oursSet.has(url) && !this.#renderOnlyInvalidations.has(url)) {
+          renderOnly.add(url);
         }
       }
     }
@@ -2607,6 +2946,7 @@ export class Batch {
       peerCommits,
       revisit: [...revisit].sort(),
       extend: [...extend].sort(),
+      renderOnly: [...renderOnly].sort(),
     };
   }
 
@@ -2675,14 +3015,21 @@ export class Batch {
   // `depForms`, narrowed to `urls` when given. On Postgres the match is the
   // `?|` operator, which the GIN index on `boxel_index.deps` serves, so a
   // check that has to read the whole realm does not unnest every row's deps.
+  // The production rows, among `urls` (every row when omitted), that depend on
+  // one of `depForms`. `index` holds the rows whose `deps` name one; on the
+  // split path `linkOnly` holds the rows whose `relationship_deps` name one
+  // and whose `deps` name none, which are render edges (see
+  // `itemsThatReference`).
   async #productionDependents(
     depForms: string[],
     urls?: string[],
-  ): Promise<Set<string>> {
-    let found = new Set<string>();
+  ): Promise<{ index: Set<string>; linkOnly: Set<string> }> {
+    let index = new Set<string>();
+    let linkOnly = new Set<string>();
     if (depForms.length === 0 || urls?.length === 0) {
-      return found;
+      return { index, linkOnly };
     }
+    let linkEdges = this.#splitPrerenderHtml && this.#dbAdapter.kind === 'pg';
     // Both lists bind one parameter per entry, so both are chunked to stay
     // within the budget `#upsertWithinBindBudget` keeps to.
     let bindBudget = this.#dbAdapter.kind === 'sqlite' ? 900 : 60000;
@@ -2695,16 +3042,34 @@ export class Batch {
       }
     }
     for (let urlChunk of urlChunks) {
-      let formsPerQuery = bindBudget - (urlChunk?.length ?? 0) - 1;
+      // With link edges, each form is bound three times: twice for `deps`
+      // (the match and the `index_edge` column) and once for
+      // `relationship_deps`.
+      let formsPerQuery = Math.floor(
+        (bindBudget - (urlChunk?.length ?? 0) - 1) / (linkEdges ? 3 : 1),
+      );
       for (let i = 0; i < depForms.length; i += formsPerQuery) {
-        let formParams = separatedByCommas(
-          depForms.slice(i, i + formsPerQuery).map((form) => [param(form)]),
-        ) as Expression;
+        let chunk = depForms.slice(i, i + formsPerQuery);
+        let formParams = () =>
+          separatedByCommas(chunk.map((form) => [param(form)])) as Expression;
+        let depsMatch = (): Expression => [
+          'i.deps ?| CAST(ARRAY[',
+          ...formParams(),
+          '] AS text[])',
+        ];
         let rows = (await this.#query([
-          dbExpression({
-            pg: `SELECT i.url FROM boxel_index AS i WHERE`,
-            sqlite: `SELECT DISTINCT i.url FROM boxel_index AS i CROSS JOIN json_each(i.deps) AS dep_entry WHERE`,
-          }),
+          ...(linkEdges
+            ? ([
+                'SELECT i.url, (',
+                ...depsMatch(),
+                ') AS index_edge FROM boxel_index AS i WHERE',
+              ] as Expression)
+            : [
+                dbExpression({
+                  pg: `SELECT i.url FROM boxel_index AS i WHERE`,
+                  sqlite: `SELECT DISTINCT i.url FROM boxel_index AS i CROSS JOIN json_each(i.deps) AS dep_entry WHERE`,
+                }),
+              ]),
           ...every([
             ['i.realm_url =', param(this.realmURL.href)],
             any([['i.is_deleted = false'], ['i.is_deleted IS NULL']]),
@@ -2718,23 +3083,40 @@ export class Batch {
                   ] as Expression,
                 ]
               : []),
-            [
-              dbExpression({
-                pg: ['i.deps ?| CAST(ARRAY[', ...formParams, '] AS text[])'],
-                sqlite: [
-                  'dep_entry.value IN',
-                  ...addExplicitParens(formParams),
-                ] as Expression,
-              }),
-            ],
+            linkEdges
+              ? ([
+                  '(',
+                  ...depsMatch(),
+                  'OR i.relationship_deps ?| CAST(ARRAY[',
+                  ...formParams(),
+                  '] AS text[]))',
+                ] as Expression)
+              : [
+                  dbExpression({
+                    pg: depsMatch(),
+                    sqlite: [
+                      'dep_entry.value IN',
+                      ...addExplicitParens(formParams()),
+                    ] as Expression,
+                  }),
+                ],
           ]),
-        ] as Expression)) as Pick<BoxelIndexTable, 'url'>[];
-        for (let { url } of rows) {
-          found.add(url);
+        ] as Expression)) as (Pick<BoxelIndexTable, 'url'> & {
+          index_edge?: boolean;
+        })[];
+        for (let { url, index_edge } of rows) {
+          if (!linkEdges || index_edge) {
+            index.add(url);
+          } else {
+            linkOnly.add(url);
+          }
         }
       }
     }
-    return found;
+    for (let url of index) {
+      linkOnly.delete(url);
+    }
+    return { index, linkOnly };
   }
 
   // Readies the batch to re-visit what `conflicts` found. The pass extends to
@@ -2759,6 +3141,9 @@ export class Batch {
       conflicts.extend.length > 0
         ? await this.#fanOut(conflicts.extend.map((url) => new URL(url)))
         : new Set<string>();
+    if (conflicts.renderOnly.length > 0) {
+      await this.#addRenderOnly(conflicts.renderOnly);
+    }
     let urls = [...new Set([...conflicts.revisit, ...extended])].sort();
     await this.#restageForRevisit(urls.filter((url) => staged.has(url)));
     return {
@@ -3176,6 +3561,27 @@ export class Batch {
     return query(this.#dbAdapter, expression, coerceTypes);
   }
 
+  // Whether the index holds a live row for `url` whose render failed.
+  private async hasErrorRow(
+    url: URL,
+    expectedType: BoxelIndexTable['type'],
+  ): Promise<boolean> {
+    let rows = (await this.#query([
+      `SELECT 1 FROM boxel_index as i WHERE`,
+      ...every([
+        any([
+          [`i.url =`, param(url.href)],
+          [`i.file_alias =`, param(url.href)],
+        ]),
+        ['i.type =', param(expectedType)],
+        ['i.has_error = TRUE'],
+        any([['i.is_deleted = FALSE'], ['i.is_deleted IS NULL']]),
+      ]),
+      `LIMIT 1`,
+    ] as Expression)) as unknown[];
+    return rows.length > 0;
+  }
+
   private async getProductionVersion(
     url: URL,
     expectedType: BoxelIndexTable['type'],
@@ -3214,6 +3620,16 @@ export class Batch {
     };
   }
 
+  // The search document of the realm's RealmConfig card as the index holds it
+  // now, or undefined when it holds none.
+  async realmConfigSearchDoc(): Promise<Record<string, unknown> | undefined> {
+    let row = await this.getProductionVersion(
+      realmConfigCardURL(this.realmURL),
+      'instance',
+    );
+    return row?.search_doc ?? undefined;
+  }
+
   private async getLastKnownGoodDeps(
     url: URL,
     expectedType: BoxelIndexTable['type'],
@@ -3249,7 +3665,86 @@ export class Batch {
   private async updateRealmMeta() {
     let value =
       (await this.scopedRealmMetaValue()) ?? (await this.fullRealmMetaValue());
-    await this.writeRealmMeta(value);
+    let hostRoutes = await this.hostRoutesForCommit();
+    await this.writeRealmMeta(hostRoutes ? { ...value, hostRoutes } : value);
+  }
+
+  // The host routes this commit stores: the rules of the realm.json it
+  // publishes, validated with the type definitions the pass read. Readers
+  // read only this tree, so none reads a type when a request comes. A
+  // commit without type definitions keeps the stored tree, and so does one
+  // whose rules name a type the pass didn't read: another pass published
+  // those rules, and validated them with the types it read. A type whose
+  // read failed for a reason that may pass is validated with the definition
+  // the stored tree was validated with. Without one, its route is dropped,
+  // and the tree asks for the type to be read again (`retryTypeReads`).
+  private async hostRoutesForCommit(): Promise<StoredHostRoutes | undefined> {
+    let reads = this.#hostRouteTypes;
+    let prior = async () =>
+      storedHostRoutes(await this.currentRealmMetaValue());
+    if (!reads) {
+      return await prior();
+    }
+    let realmConfigURL = realmConfigCardURL(this.realmURL);
+    let realmConfig = await this.getProductionVersion(
+      realmConfigURL,
+      'instance',
+    );
+    if (!realmConfig && (await this.hasErrorRow(realmConfigURL, 'instance'))) {
+      // The realm.json render failed. Its routes are kept as the last pass
+      // that rendered it validated them, as an error row keeps a card's last
+      // good data.
+      return await prior();
+    }
+    let rules = readRawHostRoutingRules(realmConfig?.search_doc);
+    let stored = await prior();
+    if (
+      stored &&
+      hostRouteTypeRefs(rules, {
+        realmURL: this.realmURL,
+        virtualNetwork: this.virtualNetwork,
+      }).some((ref) => !reads.has(typeLookupKey(ref)))
+    ) {
+      return stored;
+    }
+    let types: Record<string, HostRouteTypeInfo | null> = {};
+    let retryTypeReads = false;
+    for (let [key, read] of reads) {
+      if (read === 'transient') {
+        let earlier = stored?.types?.[key];
+        if (earlier !== undefined) {
+          types[key] = earlier;
+        } else {
+          retryTypeReads = true;
+        }
+      } else if (read !== 'unavailable') {
+        types[key] = read ?? null;
+      }
+    }
+    let validation = validateHostRoutes(rules, {
+      realmURL: this.realmURL,
+      virtualNetwork: this.virtualNetwork,
+      lookupType: (ref) => {
+        let key = typeLookupKey(ref);
+        return key in types ? (types[key] ?? undefined) : 'unavailable';
+      },
+    });
+    // Logged when they change, not on every pass.
+    if (
+      JSON.stringify(stored?.warnings ?? []) !==
+      JSON.stringify(validation.warnings)
+    ) {
+      for (let warning of validation.warnings) {
+        this.#log.warn(
+          `${this.realmURL.href}: ${warning.dropped ? 'dropping' : 'warning for'} host routing rule for path "${warning.path}": ${warning.message}`,
+        );
+      }
+    }
+    return {
+      ...validation,
+      types,
+      ...(retryTypeReads ? { retryTypeReads: true as const } : {}),
+    };
   }
 
   private async fullRealmMetaValue(): Promise<RealmMetaValue> {
@@ -3547,6 +4042,25 @@ export class Batch {
     ]);
   }
 
+  // `column` is one of `urls`. On Postgres that is one array parameter however
+  // many URLs there are: the commit binds every URL of its pass, and a
+  // realm-sized pass bound one parameter each passes Postgres's 65,535-
+  // parameter limit, which refuses the whole swap. SQLite, the browser's
+  // index, keeps the list; its realms stay far below its own limit.
+  #urlIn(column: string, urls: string[]): Expression {
+    if (this.#dbAdapter.kind === 'pg') {
+      return [
+        `${column} = ANY(`,
+        param(`{${urls.map(textArrayElement).join(',')}}`),
+        '::text[])',
+      ];
+    }
+    let list = addExplicitParens(
+      separatedByCommas(urls.map((url) => [param(url)])) as Expression,
+    ) as Expression;
+    return [`${column} IN`, ...list];
+  }
+
   private async applyBatchUpdates(columns: {
     boxelIndex: string[];
     prerenderedHtml: string[];
@@ -3565,14 +4079,7 @@ export class Batch {
           ['realm_url =', param(this.realmURL.href)],
           ['staging_id =', param(this.#stagingId)],
           any([['is_deleted = false'], ['is_deleted IS NULL']]),
-          [
-            'url in',
-            ...addExplicitParens(
-              separatedByCommas(
-                [...this.#invalidations].map((i) => [param(i)]),
-              ),
-            ),
-          ],
+          this.#urlIn('url', [...this.#invalidations]),
         ]),
         'ON CONFLICT ON CONSTRAINT boxel_index_pkey DO UPDATE SET',
         ...separatedByCommas(names.map((name) => [`${name}=EXCLUDED.${name}`])),
@@ -3702,7 +4209,7 @@ export class Batch {
   // Only the channels the caller names are written; the other column keeps
   // whatever it holds. The index and HTML legs advance independently once
   // prerendering is split off the indexing pass, and a search reads both — it
-  // excludes rows with an effective error, and a render error lands on the
+  // can exclude rows with an effective error, and a render error lands on the
   // HTML channel.
   private async stampTypeGenerations(args: {
     types: string[];
@@ -3811,12 +4318,7 @@ export class Batch {
         // SQL-NULL case falls out of the same test, since `jsonb_typeof`
         // returns NULL there.
         [`jsonb_typeof(types) = 'array'`],
-        [
-          'url IN',
-          ...addExplicitParens(
-            separatedByCommas(urls.map((url) => [param(url)])),
-          ),
-        ],
+        this.#urlIn('url', urls),
       ]),
     ] as Expression)) as { type_key: string }[];
     return rows.map(({ type_key }) => type_key);
@@ -3865,12 +4367,7 @@ export class Batch {
         ['realm_url =', param(this.realmURL.href)],
         ['staging_id =', param(this.#stagingId)],
         any([['is_deleted = false'], ['is_deleted IS NULL']]),
-        [
-          'url in',
-          ...addExplicitParens(
-            separatedByCommas([...this.#invalidations].map((i) => [param(i)])),
-          ),
-        ],
+        this.#urlIn('url', [...this.#invalidations]),
       ]),
       'ON CONFLICT ON CONSTRAINT prerendered_html_pkey DO UPDATE SET',
       ...separatedByCommas(
@@ -3922,12 +4419,7 @@ export class Batch {
         ['p.realm_url =', param(this.realmURL.href)],
         ['p.staging_id =', param(this.#stagingId)],
         ['p.is_deleted = TRUE'],
-        [
-          'p.url IN',
-          ...addExplicitParens(
-            separatedByCommas([...this.#invalidations].map((i) => [param(i)])),
-          ),
-        ],
+        this.#urlIn('p.url', [...this.#invalidations]),
         ['t.realm_url = p.realm_url'],
         ['t.url = p.url'],
         ['t.type = p.type'],
@@ -4252,22 +4744,31 @@ export class Batch {
     }
     let uniqueInvalidations = [...new Set(invalidations)];
     // One row per (url, type) — the table's primary key is
-    // (url, realm_url, type) and the realm is pinned below.
-    let rows = (await this.#query([
-      'SELECT url, type, is_deleted, types FROM boxel_index WHERE',
-      ...every([
-        ['realm_url =', param(this.realmURL.href)],
-        [
-          'url IN',
-          ...addExplicitParens(
-            separatedByCommas(uniqueInvalidations.map((id) => [param(id)])),
-          ),
-        ],
-      ]),
-    ] as Expression)) as Pick<
-      BoxelIndexTable,
-      'url' | 'type' | 'is_deleted' | 'types'
-    >[];
+    // (url, realm_url, type) and the realm is pinned below. Each URL binds a
+    // parameter, so a realm-sized list is read in chunks: one statement over
+    // every URL of a large realm passes the driver's bind ceiling.
+    let rows: Pick<BoxelIndexTable, 'url' | 'type' | 'is_deleted' | 'types'>[] =
+      [];
+    for (let offset = 0; offset < uniqueInvalidations.length; offset += 10000) {
+      let chunk = uniqueInvalidations.slice(offset, offset + 10000);
+      rows.push(
+        ...((await this.#query([
+          'SELECT url, type, is_deleted, types FROM boxel_index WHERE',
+          ...every([
+            ['realm_url =', param(this.realmURL.href)],
+            [
+              'url IN',
+              ...addExplicitParens(
+                separatedByCommas(chunk.map((id) => [param(id)])),
+              ),
+            ],
+          ]),
+        ] as Expression)) as Pick<
+          BoxelIndexTable,
+          'url' | 'type' | 'is_deleted' | 'types'
+        >[]),
+      );
+    }
     let typesByUrl = new Map<string, ExistingIndexRowType[]>();
     for (let row of rows) {
       let entry = {
@@ -4335,6 +4836,63 @@ export class Batch {
     return [...new Set([url.href, ...matchedURLs])];
   }
 
+  // `invalidationSeeds` for every URL of a fan-out at once. A from-scratch
+  // pass over an existing index, and a commit's validation round, fan out
+  // from every changed file in one call, so asking per URL costs two
+  // statements a file before the walk starts. On Postgres this asks the staged
+  // rows and the committed ones once each, and keeps the per-URL rule: a URL
+  // this batch has staged rows for matches those, and only a URL it hasn't
+  // falls back to the committed rows. SQLite asks per URL.
+  async #invalidationSeedsFor(urls: URL[]): Promise<string[][]> {
+    if (this.#dbAdapter.kind !== 'pg' || urls.length <= 1) {
+      return await Promise.all(
+        urls.map(async (url) => await this.invalidationSeeds(url)),
+      );
+    }
+    let hrefs = [...new Set(urls.map((url) => url.href))];
+    let matching = async (
+      table: 'boxel_index_pending' | 'boxel_index',
+    ): Promise<Map<string, string[]>> => {
+      let seeds: Expression = [
+        '(SELECT jsonb_array_elements_text(CAST(',
+        param(JSON.stringify(hrefs)),
+        'AS jsonb)))',
+      ];
+      let rows = (await this.#query([
+        `SELECT DISTINCT url, file_alias FROM ${table} WHERE realm_url =`,
+        param(this.realmURL.href),
+        ...(table === 'boxel_index_pending'
+          ? ['AND staging_id =', param(this.#stagingId)]
+          : []),
+        'AND (url IN',
+        ...seeds,
+        'OR file_alias IN',
+        ...seeds,
+        ')',
+      ] as Expression)) as Pick<BoxelIndexTable, 'url' | 'file_alias'>[];
+      let bySeed = new Map<string, string[]>();
+      let wanted = new Set(hrefs);
+      for (let { url, file_alias } of rows) {
+        for (let seed of new Set([url, file_alias])) {
+          if (seed && wanted.has(seed)) {
+            let matched = bySeed.get(seed) ?? [];
+            matched.push(url);
+            bySeed.set(seed, matched);
+          }
+        }
+      }
+      return bySeed;
+    };
+    let staged = await matching('boxel_index_pending');
+    let committed = await matching('boxel_index');
+    return urls.map((url) => [
+      ...new Set([
+        url.href,
+        ...(staged.get(url.href) ?? committed.get(url.href) ?? []),
+      ]),
+    ]);
+  }
+
   async invalidate(urls: URL[]): Promise<void> {
     if (this.#prerenderHtmlOnly) {
       // The dependency fan-out already ran once in the spawning index pass
@@ -4362,6 +4920,23 @@ export class Batch {
     this.#writeSeq = 0;
     this.#writePositions.clear();
     await this.#fanOut(urls);
+  }
+
+  // Adds `urls` to the pass as render-only dependents, with every renderer
+  // that reaches them through render or index edges, leaving out what the
+  // pass already visits. Their rows are stamped at commit and their HTML is
+  // re-rendered; nothing is re-visited.
+  async #addRenderOnly(urls: string[]): Promise<void> {
+    let walk: FanOutWalk = {
+      references: new Map(),
+      followRenderEdges: true,
+      visited: new Set(),
+    };
+    for (let renderer of [...urls, ...(await this.#dependentsOf(urls, walk))]) {
+      if (!this.#invalidations.has(renderer)) {
+        this.#renderOnlyInvalidations.add(renderer);
+      }
+    }
   }
 
   // Adds `urls` and everything that depends on them to the pass, tombstoning
@@ -4395,29 +4970,24 @@ export class Batch {
       : undefined;
     let invalidations = new Set<string>();
     let renderInvalidations = new Set<string>();
-    for (let url of urls) {
-      for (let seed of await this.invalidationSeeds(url)) {
+    let aliases: string[] = [];
+    for (let seedsOfURL of await this.#invalidationSeedsFor(urls)) {
+      for (let seed of seedsOfURL) {
         let alias = trimExecutableExtension(rri(seed));
         if (!this.nodeResolvedInvalidations.includes(alias)) {
           invalidations.add(seed);
         }
-        if (!alias) {
-          continue;
+        if (alias) {
+          aliases.push(alias);
         }
-        for (let dependent of await this.calculateInvalidations(
-          alias,
-          fanOut,
-        )) {
-          invalidations.add(dependent);
-        }
-        if (renderFanOut) {
-          for (let dependent of await this.calculateInvalidations(
-            alias,
-            renderFanOut,
-          )) {
-            renderInvalidations.add(dependent);
-          }
-        }
+      }
+    }
+    for (let dependent of await this.#dependentsOf(aliases, fanOut)) {
+      invalidations.add(dependent);
+    }
+    if (renderFanOut) {
+      for (let dependent of await this.#dependentsOf(aliases, renderFanOut)) {
+        renderInvalidations.add(dependent);
       }
     }
     for (let url of renderInvalidations) {
@@ -4667,60 +5237,78 @@ export class Batch {
     let searchBothForms =
       unresolvedPath !== resolvedPath &&
       this.isRegisteredPrefix(unresolvedPath);
+    type ScannedRow = Pick<BoxelIndexTable, 'url' | 'file_alias'> & {
+      type: BoxelIndexTable['type'];
+      index_edge?: boolean;
+    };
+    let depCondition = (column: 'deps' | 'relationship_deps'): Expression =>
+      searchBothForms
+        ? (any([
+            [
+              dbExpression({
+                sqlite: `deps_array_element =`,
+                pg: `i.${column} @>`,
+              }),
+              param({
+                sqlite: resolvedPath,
+                pg: `["${resolvedPath}"]`,
+              }),
+            ],
+            [
+              dbExpression({
+                sqlite: `deps_array_element =`,
+                pg: `i.${column} @>`,
+              }),
+              param({
+                sqlite: unresolvedPath,
+                pg: `["${unresolvedPath}"]`,
+              }),
+            ],
+          ]) as Expression)
+        : ([
+            dbExpression({
+              sqlite: `deps_array_element =`,
+              pg: `i.${column} @>`,
+            }),
+            param({ sqlite: resolvedPath, pg: `["${resolvedPath}"]` }),
+          ] as Expression);
+    // `withLinks` (Postgres only) matches `deps` or `relationship_deps` in one
+    // query, and says per row whether `deps` matched, so a row found only
+    // through its links is a render edge.
     let scanTable = async (
       tableName: 'boxel_index_pending' | 'prerendered_html' | 'boxel_index',
+      {
+        column = 'deps',
+        withLinks = false,
+      }: { column?: 'deps' | 'relationship_deps'; withLinks?: boolean } = {},
     ) => {
-      let results: (Pick<BoxelIndexTable, 'url' | 'file_alias'> & {
-        type: BoxelIndexTable['type'];
-      })[] = [];
-      let rows: (Pick<BoxelIndexTable, 'url' | 'file_alias'> & {
-        type: BoxelIndexTable['type'];
-      })[] = [];
+      let results: ScannedRow[] = [];
+      let rows: ScannedRow[] = [];
       let pageNumber = 0;
       do {
         // SQLite does not support cursors when used in the worker thread since
         // the API for using cursors cannot be serialized over the postMessage
         // boundary. so we use a handcrafted paging approach
-        let depCondition: Expression = searchBothForms
-          ? (any([
-              [
-                dbExpression({
-                  sqlite: `deps_array_element =`,
-                  pg: `i.deps @>`,
-                }),
-                param({
-                  sqlite: resolvedPath,
-                  pg: `["${resolvedPath}"]`,
-                }),
-              ],
-              [
-                dbExpression({
-                  sqlite: `deps_array_element =`,
-                  pg: `i.deps @>`,
-                }),
-                param({
-                  sqlite: unresolvedPath,
-                  pg: `["${unresolvedPath}"]`,
-                }),
-              ],
-            ]) as Expression)
-          : ([
-              dbExpression({
-                sqlite: `deps_array_element =`,
-                pg: `i.deps @>`,
-              }),
-              param({ sqlite: resolvedPath, pg: `["${resolvedPath}"]` }),
-            ] as Expression);
         rows = (await this.#query([
-          'SELECT i.url, i.file_alias, i.type',
+          ...(withLinks
+            ? ([
+                'SELECT i.url, i.file_alias, i.type, (',
+                ...depCondition('deps'),
+                ') AS index_edge',
+              ] as Expression)
+            : ['SELECT i.url, i.file_alias, i.type']),
           `FROM ${tableName} as i`,
           dbExpression({
-            sqlite:
-              'CROSS JOIN LATERAL jsonb_array_elements_text(i.deps) as deps_array_element',
+            sqlite: `CROSS JOIN LATERAL jsonb_array_elements_text(i.${column}) as deps_array_element`,
           }),
           'WHERE',
           ...every([
-            depCondition,
+            withLinks
+              ? (any([
+                  depCondition('deps'),
+                  depCondition('relationship_deps'),
+                ]) as Expression)
+              : depCondition(column),
             // probably need to reevaluate this condition when we get to cross
             // realm invalidation
             [`i.realm_url =`, param(this.realmURL.href)],
@@ -4742,11 +5330,13 @@ export class Batch {
                 ]
               : []),
           ]),
+          // Pages are only disjoint over a stable order. Without one the
+          // database may hand back overlapping pages, and the dependents a
+          // reference with more than one page of them misses go stale.
+          'ORDER BY i.url, i.type',
           `LIMIT ${pageSize} OFFSET ${pageNumber * pageSize}`,
-        ] as Expression)) as (Pick<BoxelIndexTable, 'url' | 'file_alias'> & {
-          type: BoxelIndexTable['type'];
-        })[];
-        results = [...results, ...rows];
+        ] as Expression)) as ScannedRow[];
+        results.push(...rows);
         pageNumber++;
       } while (rows.length === pageSize);
       return { results, pageNumber };
@@ -4765,17 +5355,41 @@ export class Batch {
     // fans out. A peer pass's staged rows are not: until that pass commits,
     // its edges are not part of the index this pass is working from. Rows
     // present in both tables collapse in the (url, type) dedup below.
-    let [pendingScan, prerenderedScan, productionScan] = await Promise.all([
-      scanTable('boxel_index_pending'),
-      scanTable('prerendered_html'),
-      scanTable('boxel_index'),
-    ]);
+    //
+    // On the split path a card's links are a render edge before its HTML
+    // exists too. A card+json GET assembles `included` from the card's links,
+    // so the served document depends on each of them, but a link the index
+    // visit did not read is in neither `deps` nor, until the card's
+    // `prerender_html` job runs, `prerendered_html.deps`. The index row
+    // records every link in `relationship_deps`, and the production scan
+    // reads it. The pending scan need not: every row this pass staged is
+    // already in its invalidation set, so a link edge from one adds nothing.
+    // The fused path renders the HTML in the same pass, so its
+    // `prerendered_html.deps` has no such window.
+    let linkEdges = this.#splitPrerenderHtml;
+    let combined = linkEdges && this.#dbAdapter.kind === 'pg';
+    let [pendingScan, prerenderedScan, productionScan, productionLinkScan] =
+      await Promise.all([
+        scanTable('boxel_index_pending'),
+        scanTable('prerendered_html'),
+        scanTable('boxel_index', { withLinks: combined }),
+        linkEdges && !combined
+          ? scanTable('boxel_index', { column: 'relationship_deps' })
+          : { results: [] as ScannedRow[], pageNumber: 0 },
+      ]);
+    let productionIndexRows = productionScan.results.filter(
+      (row) => !combined || row.index_edge,
+    );
+    let productionLinkRows = combined
+      ? productionScan.results.filter((row) => !row.index_edge)
+      : productionLinkScan.results;
     let seen = new Set<string>();
     let results: ReferencingItem[] = [];
     for (let [rows, renderEdge] of [
       [pendingScan.results, false],
-      [productionScan.results, false],
+      [productionIndexRows, false],
       [prerenderedScan.results, true],
+      [productionLinkRows, true],
     ] as const) {
       for (let { url, file_alias, type } of rows) {
         let key = `${url}|${type}`;
@@ -4792,7 +5406,8 @@ export class Batch {
       } ms (page count=${
         pendingScan.pageNumber +
         prerenderedScan.pageNumber +
-        productionScan.pageNumber
+        productionScan.pageNumber +
+        productionLinkScan.pageNumber
       })`,
     );
     return results;
@@ -4840,6 +5455,136 @@ export class Batch {
     return [...new Set(results)];
   }
 
+  // The union of `calculateInvalidations` over `seeds`. On Postgres the whole
+  // closure is one recursive query, so a change that reaches N cards costs
+  // one statement per walk rather than three or four per card.
+  async #dependentsOf(seeds: string[], walk: FanOutWalk): Promise<string[]> {
+    if (seeds.length === 0) {
+      return [];
+    }
+    if (this.#dbAdapter.kind === 'pg') {
+      let walked = await this.#walkDependentsInOneQuery(
+        seeds,
+        walk.followRenderEdges,
+      );
+      if (walked) {
+        return walked;
+      }
+    }
+    let results = new Set<string>();
+    for (let seed of seeds) {
+      for (let dependent of await this.calculateInvalidations(seed, walk)) {
+        results.add(dependent);
+      }
+    }
+    return [...results];
+  }
+
+  // The second spelling a dependency on `path` may be stored under: its
+  // registered-prefix form, the form `unresolveURLs` writes into `deps`.
+  #prefixSpelling(path: string): string | null {
+    let unresolved = this.unresolveURL(path);
+    return unresolved !== path && this.isRegisteredPrefix(unresolved)
+      ? unresolved
+      : null;
+  }
+
+  // The same walk as `calculateInvalidations`, edge for edge, as one
+  // recursive query. A dependency may be stored under a second spelling, its
+  // registered-prefix form, and only the virtual network may produce one
+  // (ADR 002 §1.2), so the query can't spell a node it reaches itself. Each
+  // seed carries the spelling the virtual network gives it. Every other node
+  // is a row of this realm, so the query runs only for a realm with no
+  // registered prefix, where those rows have no second spelling; a node the
+  // virtual network spells all the same (a URL mapping) is caught afterwards.
+  // Either way it answers `undefined`, and the caller walks node by node.
+  async #walkDependentsInOneQuery(
+    seeds: string[],
+    followRenderEdges: boolean,
+  ): Promise<string[] | undefined> {
+    let realm = this.realmURL.href;
+    if (this.#prefixSpelling(realm) !== null) {
+      return undefined;
+    }
+    let edgeCondition = (column: 'deps' | 'relationship_deps'): Expression => [
+      `(i.${column} @> jsonb_build_array(w.node) OR (w.spelling IS NOT NULL AND i.${column} @> jsonb_build_array(w.spelling)))`,
+    ];
+    // The containment test sits alone in a fenced subquery (`OFFSET 0` keeps
+    // the realm test from being pushed into it), so the only index that can
+    // serve it is the GIN on the column. Given the realm test as well, the
+    // planner reaches for the realm's btree and filters every row of the
+    // realm on each probe, which makes a wide walk quadratic.
+    let containing = (
+      table: 'boxel_index' | 'prerendered_html',
+      column: 'deps' | 'relationship_deps',
+    ): Expression => [
+      `SELECT i.url, i.file_alias, i.type FROM (SELECT i.url, i.file_alias, i.type, i.realm_url, i.is_deleted FROM ${table} i WHERE`,
+      ...edgeCondition(column),
+      'OFFSET 0) i WHERE i.realm_url =',
+      param(realm),
+      ...(table === 'boxel_index'
+        ? ['AND (i.is_deleted = false OR i.is_deleted IS NULL)']
+        : []),
+    ];
+    let sources: Expression[] = [
+      [
+        'SELECT i.url, i.file_alias, i.type FROM boxel_index_pending i WHERE i.realm_url =',
+        param(realm),
+        'AND i.staging_id =',
+        param(this.#stagingId),
+        'AND',
+        ...edgeCondition('deps'),
+      ],
+      containing('boxel_index', 'deps'),
+    ];
+    if (followRenderEdges) {
+      sources.push(containing('prerendered_html', 'deps'));
+      if (this.#splitPrerenderHtml) {
+        sources.push(containing('boxel_index', 'relationship_deps'));
+      }
+    }
+    // A node is what `invalidationTraversalAlias` recurses through.
+    // Spelled from `executableExtensions`, with its `.d.ts` exception, so it
+    // agrees with the `hasExecutableExtension` the node-by-node walk uses.
+    let executable = executableExtensions
+      .map((extension) => extension.slice(1))
+      .join('|');
+    let nextNode = `CASE WHEN e.type = 'instance' THEN e.url
+      WHEN e.file_alias IS NOT NULL AND e.url ~ '\\.(${executable})$' AND e.url !~ '\\.d\\.ts$' THEN e.file_alias
+      ELSE e.url END`;
+    // The walk's rows are (node, spelling, url): the node to recurse through,
+    // its second spelling, and the dependent that led to it. UNION drops a
+    // row the walk has already produced, which ends it on a cycle.
+    let rows = (await this.#query([
+      'WITH RECURSIVE resolved AS (SELECT CAST(',
+      param(JSON.stringify(this.nodeResolvedInvalidations)),
+      'AS jsonb) AS nodes),',
+      'walk(node, spelling, url) AS (',
+      'SELECT s->>0, s->>1, NULL::text FROM jsonb_array_elements(CAST(',
+      param(
+        JSON.stringify(seeds.map((seed) => [seed, this.#prefixSpelling(seed)])),
+      ),
+      'AS jsonb)) s',
+      'UNION',
+      'SELECT n.node, NULL::text, e.url',
+      'FROM walk w CROSS JOIN resolved CROSS JOIN LATERAL (',
+      ...sources.flatMap((source, index) =>
+        index === 0 ? source : ['UNION ALL', ...source],
+      ),
+      `) e CROSS JOIN LATERAL (SELECT ${nextNode} AS node) n`,
+      'WHERE NOT (resolved.nodes ? w.node)',
+      ') SELECT DISTINCT node, url FROM walk WHERE url IS NOT NULL',
+    ] as Expression)) as { node: string; url: string }[];
+    let urls = new Set<string>();
+    for (let { node, url } of rows) {
+      if (this.#prefixSpelling(node) !== null) {
+        return undefined;
+      }
+      urls.add(url);
+    }
+    return [...urls];
+  }
+
   private invalidationTraversalAlias({
     alias,
     type,
@@ -4859,6 +5604,93 @@ export class Batch {
     }
     // non-executable files should recurse by concrete URL
     return url;
+  }
+
+  // The diagnostics of the row's current production row, errored or not, and
+  // when it was written: the run of transient failures a new one may extend is
+  // on it either way, and the write time says whether the new one is that
+  // run's due retry.
+  async #priorTransientAttempt(
+    url: URL,
+    type: BoxelIndexTable['type'],
+  ): Promise<PriorTransientAttempt | undefined> {
+    let [row] = (await this.#query([
+      'SELECT url, diagnostics, indexed_at FROM boxel_index WHERE',
+      ...every([
+        any([
+          ['url =', param(url.href)],
+          ['file_alias =', param(url.href)],
+        ]),
+        ['type =', param(type)],
+      ]),
+    ] as Expression)) as {
+      url: string;
+      diagnostics: Diagnostics | null;
+      indexed_at: number | string | null;
+    }[];
+    return row
+      ? {
+          url: row.url,
+          type,
+          diagnostics: row.diagnostics ?? null,
+          attemptedAt: row.indexed_at,
+        }
+      : undefined;
+  }
+
+  // The run of transient failures a new failed attempt at `prior` would
+  // extend, as the reconcile sweep counts it: the run its writer recorded plus
+  // the sweep's retries that died without writing it
+  // (`unwrittenTransientAttempts`), last attempted at the latest of them.
+  // Without the count a retry that dies and one that fails alternately would
+  // each be forgotten at the next write, and the row would get more attempts
+  // than the cap allows. The dead retries are read from the jobs table, so only
+  // on Postgres and only for a run within the cap, the one a retry continues.
+  async #priorTransientRun(
+    table: 'boxel_index' | 'prerendered_html',
+    prior: PriorTransientAttempt | undefined,
+  ): Promise<TransientRun | undefined> {
+    let failedRenders = Number(
+      prior?.diagnostics?.transientRenderFailureRenders,
+    );
+    let attemptedAt = Number(prior?.attemptedAt);
+    if (
+      !prior ||
+      !Number.isFinite(failedRenders) ||
+      !Number.isFinite(attemptedAt)
+    ) {
+      return undefined;
+    }
+    if (
+      this.#dbAdapter.kind === 'pg' &&
+      prior.diagnostics?.transientRenderFailureJobId != null &&
+      failedRenders >= 1 &&
+      failedRenders <= TRANSIENT_RENDER_FAILURE_RETRY_CAP
+    ) {
+      let unwritten = await unwrittenTransientAttempts(this.#dbAdapter, {
+        table,
+        realmURL: this.realmURL.href,
+        url: prior.url,
+        type: prior.type,
+      });
+      failedRenders += unwritten.attempts;
+      attemptedAt = Math.max(attemptedAt, unwritten.lastFinishedAt ?? 0);
+    }
+    return { failedRenders, attemptedAt };
+  }
+
+  // The render that used up a row's transient-failure retries: say so where
+  // an operator reads, once, as the row goes stale. `_indexing-errors` keeps
+  // listing it afterwards.
+  #noteTransientRetriesExhausted(url: URL, diagnostics: Diagnostics) {
+    if (
+      diagnostics.transientRenderFailureRenders ===
+      TRANSIENT_RENDER_FAILURE_RETRY_CAP + 1
+    ) {
+      this.#log.warn(
+        `${jobIdentity(this.jobInfo)} ${url.href} failed to render transiently ${diagnostics.transientRenderFailureRenders} times in a row (${diagnostics.transientRenderError?.message ?? 'no message'}); its retries are exhausted, so it keeps its last good content and is listed by _indexing-errors as transient-render-retries-exhausted`,
+      );
+    }
   }
 
   private normalizeErrorDoc(
@@ -4883,14 +5715,14 @@ export class Batch {
   }
 
   private normalizeDependency(dep: string, entryURL: URL): string {
-    try {
-      let resolved = new URL(dep, entryURL);
-      resolved.search = '';
-      resolved.hash = '';
-      return trimExecutableExtension(rri(resolved.href));
-    } catch (_err) {
+    // A specifier that is neither URL-like nor a registered prefix (an npm
+    // package, or a prefix this process has no mapping for) names nothing
+    // relative to the entry, so it is kept as it was recorded rather than
+    // joined onto the entry's URL.
+    if (!isUrlLike(dep) && !this.virtualNetwork.isRegisteredPrefix(dep)) {
       return dep;
     }
+    return normalizeDependencyForLookup(dep, entryURL, this.virtualNetwork);
   }
 
   // Rewrite inline scoped-CSS deps (the `glimmer-scoped-css` form that
@@ -5010,6 +5842,38 @@ function prerenderedRowType(
 
 function rowType(entry: SearchIndexEntry): BoxelIndexTable['type'] {
   return isErrorEntry(entry) ? baseTypeFromError(entry) : entry.type;
+}
+
+// Roughly how many bytes a row serializes to, measured without serializing
+// it: every string's length plus every key's, and a flat few bytes for any
+// other value. Strings are what make a row large (a file's extracted text,
+// rendered HTML), so this tracks a row's real size closely enough to bound
+// the write buffer and its flush by. Each object is counted once.
+function approximateSize(row: unknown): number {
+  let size = 0;
+  let seen = new WeakSet<object>();
+  let pending: unknown[] = [row];
+  while (pending.length > 0) {
+    let value = pending.pop();
+    if (typeof value === 'string') {
+      size += value.length;
+    } else if (value === null || typeof value !== 'object') {
+      size += 8;
+    } else if (!seen.has(value)) {
+      seen.add(value);
+      if (Array.isArray(value) || value instanceof Set) {
+        for (let item of value) {
+          pending.push(item);
+        }
+      } else {
+        for (let [key, item] of Object.entries(value)) {
+          size += key.length;
+          pending.push(item);
+        }
+      }
+    }
+  }
+  return size;
 }
 
 // A `boxel_index_pending` row payload built but not yet upserted, plus the

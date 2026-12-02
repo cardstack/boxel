@@ -19,10 +19,13 @@ function runRealmCodeCall(args: Record<string, unknown>) {
     'Run',
     'ready',
     undefined,
-    {} as Owner,
+    // no service is registered, so no call is always allowed
+    { lookup: () => undefined } as unknown as Owner,
     undefined,
-    false,
-    RunRealmCodeTool.neverAutoExecutesFor,
+    {
+      neverAutoExecutesFor:
+        RunRealmCodeTool.neverAutoExecutesFor.bind(RunRealmCodeTool),
+    },
   );
 }
 

@@ -2,8 +2,16 @@ import type { Command } from 'commander';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
+import {
+  ensureTrailingSlash,
+  RealmPaths,
+} from '@cardstack/runtime-common/paths';
 import { resolveRealmAuthenticator } from '../lib/auth-resolver.ts';
+import {
+  OAUTH_HELP_NOTES,
+  OAUTH_REFUSALS,
+  describeInsufficientScope,
+} from '../lib/oauth-refusals.ts';
 import { cliLog } from '../lib/cli-log.ts';
 import { FG_CYAN, FG_GREEN, FG_RED, RESET } from '../lib/colors.ts';
 import { describeFetchError } from '../lib/describe-fetch-error.ts';
@@ -16,6 +24,7 @@ import type { RealmAuthenticator } from '../lib/realm-authenticator.ts';
 import { resolveRealmIdentifier } from '../lib/resolve-realm-identifier.ts';
 import {
   deriveOwnerUserId,
+  resolveMatrixServerName,
   deriveRealmServerUrl,
   mintRealmServerToken,
 } from '../lib/seed-auth.ts';
@@ -33,7 +42,9 @@ import {
  * skips bytes entirely and prints the served URLs; note a served URL is
  * only durable for captures the server persists (canonical captures) — a
  * capture returned inline-only has `url: null` and is reported as an error
- * in that mode.
+ * in that mode. The server answers a capture made with an OAuth token with
+ * its bytes and no URL, so a profile signed in with OAuth refuses
+ * `--url-only` before making a request.
  */
 
 const DEFAULT_MAX_WAIT_SECONDS = 120;
@@ -94,9 +105,11 @@ export interface CaptureOptions {
   maxWaitMs?: number;
   /** Administrative auth: mint tokens locally from the realm secret seed. */
   realmSecretSeed?: string;
-  /** Matrix id for the seed-minted server token (default: owner derived from the card URL). */
+  /** Matrix id for the seed-minted server token (default: the owner the card URL's realm path names, on the paired Matrix server). */
   asUser?: string;
-  /** Realm-server base URL override (default: derived from each card's origin). */
+  /** The name of the Matrix server paired with the realm server, for seed mode (default: `MATRIX_SERVER_NAME`). */
+  matrixServerName?: string;
+  /** Realm-server base URL override (default: the profile's realm server on a profile signed in with OAuth, otherwise derived from each card's origin). */
   realmServerUrl?: string;
   /** @internal Override the ProfileManager (tests). */
   profileManager?: ProfileManager;
@@ -152,6 +165,17 @@ export async function capture(
   cardUrl: string | undefined,
   options: CaptureOptions = {},
 ): Promise<CaptureResult> {
+  if (
+    options.urlOnly &&
+    !options.realmSecretSeed &&
+    !options.authenticator &&
+    !options.serverFetch &&
+    (options.profileManager ?? getProfileManager()).getActiveProfile()?.profile
+      .oauth
+  ) {
+    return topLevelError(OAUTH_REFUSALS.captureUrlOnly);
+  }
+
   // Assemble the jobs: one server request (one settle) per card.
   let jobs: CaptureJob[];
   if (options.specPath) {
@@ -183,7 +207,7 @@ export async function capture(
 
   // Resolve each card identifier to an absolute, extensionless instance URL.
   for (let job of jobs) {
-    let resolved = resolveRealmIdentifier(job.card, {
+    let resolved = await resolveRealmIdentifier(job.card, {
       profileManager: options.profileManager,
     });
     if (!resolved.ok) {
@@ -198,13 +222,21 @@ export async function capture(
     job.card = url;
   }
 
-  let realmFlag = options.realm
-    ? ensureTrailingSlash(options.realm)
-    : undefined;
+  let realmFlag: string | undefined;
+  if (options.realm) {
+    let resolvedRealm = await resolveRealmIdentifier(options.realm, {
+      profileManager: options.profileManager,
+    });
+    if (!resolvedRealm.ok) {
+      return topLevelError(resolvedRealm.error);
+    }
+    realmFlag = ensureTrailingSlash(resolvedRealm.url);
+  }
 
   let resolution = resolveRealmAuthenticator({
     realmUrl: realmFlag ?? jobs[0].card,
     realmSecretSeed: options.realmSecretSeed,
+    matrixServerName: options.matrixServerName,
     profileManager: options.profileManager,
     authenticator: options.authenticator,
   });
@@ -214,6 +246,7 @@ export async function capture(
   let authenticator = resolution.authenticator;
 
   let serverFetch = options.serverFetch;
+  let realmServerUrl = options.realmServerUrl;
   if (!serverFetch) {
     if (options.realmSecretSeed) {
       // Seed mode mints one realm-server token for the whole invocation, so
@@ -225,14 +258,18 @@ export async function capture(
       let base = realmFlag ?? jobs[0].card;
       let asUser: string;
       try {
-        asUser = options.asUser ?? deriveOwnerUserId(base);
-        let baseIdentity = `${deriveRealmServerUrl(base)} ${
-          options.asUser ?? deriveOwnerUserId(base)
-        }`;
+        // resolveRealmAuthenticator above has already failed when no server
+        // name is configured, so the --as-user hint below is never given
+        // for a missing one.
+        let matrixServerName = resolveMatrixServerName(
+          options.matrixServerName,
+        );
+        let ownerOf = (url: string) =>
+          options.asUser ?? deriveOwnerUserId(url, matrixServerName);
+        asUser = ownerOf(base);
+        let baseIdentity = `${deriveRealmServerUrl(base)} ${asUser}`;
         for (let job of jobs) {
-          let jobIdentity = `${deriveRealmServerUrl(job.card)} ${
-            options.asUser ?? deriveOwnerUserId(job.card)
-          }`;
+          let jobIdentity = `${deriveRealmServerUrl(job.card)} ${ownerOf(job.card)}`;
           if (jobIdentity !== baseIdentity) {
             return topLevelError(
               'Seed mode authorizes one realm owner per invocation, but the --spec cards span more than one realm server or owner. Pass --as-user for a shared identity, or split the spec by realm.',
@@ -256,6 +293,14 @@ export async function capture(
     } else {
       let pm = options.profileManager ?? getProfileManager();
       serverFetch = (url, init) => pm.authedRealmServerFetch(url, init);
+      // An OAuth access token is sent only to the profile's realm server, so
+      // the capture goes there rather than to the card's own origin (a
+      // published realm's host would get no token). The server takes the
+      // realm from the request body.
+      let active = pm.getActiveProfile();
+      if (active?.profile.oauth) {
+        realmServerUrl ??= active.profile.realmServerUrl;
+      }
     }
   }
 
@@ -272,12 +317,15 @@ export async function capture(
       authenticator,
       serverFetch,
       realmFlag,
-      realmServerUrl: options.realmServerUrl,
+      realmServerUrl,
       urlOnly: options.urlOnly === true,
       outDir,
       usedFileNames,
       maxWaitMs: options.maxWaitMs ?? DEFAULT_MAX_WAIT_SECONDS * 1000,
       sleep: options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+      signInAgain: (
+        options.profileManager ?? getProfileManager()
+      ).signInAgainCommand(),
     });
     entries.push(...jobResult.entries);
     if (jobResult.regions !== undefined) {
@@ -341,6 +389,9 @@ interface JobContext {
   usedFileNames: Set<string>;
   maxWaitMs: number;
   sleep: (ms: number) => Promise<void>;
+  // What to run to sign the profile in again when its OAuth connection
+  // lacks a scope a request needs.
+  signInAgain: string;
 }
 
 async function runJob(
@@ -367,7 +418,7 @@ async function runJob(
   // render is queued.
   let realmURL: string;
   if (ctx.realmFlag) {
-    if (!job.card.startsWith(ctx.realmFlag)) {
+    if (!new RealmPaths(new URL(ctx.realmFlag)).inRealm(new URL(job.card))) {
       return fail(`Card is not within --realm ${ctx.realmFlag}`);
     }
     realmURL = ctx.realmFlag;
@@ -382,6 +433,14 @@ async function runJob(
     }
     let body = await response.text().catch(() => '');
     if (!response.ok) {
+      let insufficientScope = describeInsufficientScope(
+        response,
+        'Reading the card',
+        ctx.signInAgain,
+      );
+      if (insufficientScope) {
+        return fail(insufficientScope);
+      }
       return fail(
         `Could not load card (HTTP ${response.status}): ${body.slice(0, 200)}`,
       );
@@ -462,6 +521,14 @@ async function runJob(
 
   let text = await response.text().catch(() => '');
   if (!response.ok) {
+    let insufficientScope = describeInsufficientScope(
+      response,
+      'Capturing a card',
+      ctx.signInAgain,
+    );
+    if (insufficientScope) {
+      return fail(insufficientScope);
+    }
     return fail(`HTTP ${response.status}: ${text.slice(0, 300)}`);
   }
   let attrs: Record<string, unknown> | undefined;
@@ -533,9 +600,11 @@ async function runJob(
     let contentType =
       typeof attrs.contentType === 'string' ? attrs.contentType : 'image/png';
     let extension = EXTENSION_BY_CONTENT_TYPE[contentType] ?? 'png';
-    let localPath = job.card.startsWith(realmURL)
-      ? job.card.slice(realmURL.length)
-      : new URL(job.card).pathname.replace(/^\//, '');
+    let cardURL = new URL(job.card);
+    let realmPaths = new RealmPaths(new URL(realmURL));
+    let localPath = realmPaths.inRealm(cardURL)
+      ? realmPaths.local(cardURL)
+      : cardURL.pathname.replace(/^\//, '');
     entries = [];
     for (let capture of captures) {
       entries.push(
@@ -713,6 +782,7 @@ export function registerCaptureCommand(program: Command): void {
     .description(
       'Capture a card via the realm server: writes image or PDF files (or prints served URLs) plus a per-capture manifest',
     )
+    .addHelpText('after', OAUTH_HELP_NOTES.capture)
     .argument(
       '[card-url]',
       'Card instance URL or @cardstack/<realm>/<path> identifier (omit when using --spec)',
@@ -771,7 +841,7 @@ export function registerCaptureCommand(program: Command): void {
     )
     .option(
       '--realm-secret-seed',
-      'Administrative auth: prompt for a realm secret seed and mint tokens locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED)',
+      'Administrative auth: prompt for a realm secret seed and mint tokens locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
     )
     .option(
       '--as-user <matrix-id>',

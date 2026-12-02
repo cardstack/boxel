@@ -105,9 +105,9 @@ ${bodyHtml}
 </html>`;
 }
 
-function successPage(): string {
+function successPage(title = 'You’re signed in'): string {
   return page(
-    'You’re signed in',
+    title,
     `<p>Return to your terminal to continue. You can close this tab.</p>`,
   );
 }
@@ -128,12 +128,59 @@ export interface PostedSession {
   userId: string;
 }
 
-// The two ways a browser can finish the flow: Synapse redirecting back with a
-// single-use token (the SSO branch), or the authorizing page POSTing a session
-// it already obtained (the password branch).
+// A session signed in on the secure origin, which the secure window posts
+// after the user confirms it is them (`boxel keys sign-in`).
+export interface PostedSecureSession {
+  token: string;
+  userId: string;
+  expiresAt: string;
+}
+
+// The ways a browser can finish the flow:
+//
+// - a single-use Matrix login token, for this process to redeem for a device
+//   of its own. The secure origin's `cli-auth` page sends it, and so does a
+//   Google sign-in on the `/cli-auth` page of a server with no secure origin,
+//   through its Matrix server's single sign-on. A `?loginToken=` navigation is
+//   the form every version of the CLI accepts; the secure origin POSTs it
+//   instead when it also hands over a secure session.
+// - the `/cli-auth` page of a server with no secure origin POSTing a Matrix
+//   session it already signed in with a password.
+// - the secure origin POSTing a secure session alone (`boxel keys sign-in`).
+// - the secure window's `connected` page POSTing the end of an OAuth sign-in
+//   `boxel keys connect` started: the service's one-use code and the
+//   sign-in's state, which the CLI finishes with its own secure session, or
+//   why the sign-in ended without them.
+// - a page of the secure window the CLI opened to finish a change there (an
+//   approval that grants a key a new destination, or a swap that does),
+//   POSTing how it ended. It carries no session and no result to act on: the
+//   CLI reads what changed from the realm server.
+// - the realm server's OAuth provider redirecting the browser back with an
+//   authorization code (`boxel profile add`'s OAuth sign-in), only on a listener
+//   started with `oauthRedirect`. Its `state` is this listener's nonce, and
+//   `iss` names the provider that sent it. A refusal (`?error=`) fails the
+//   wait instead.
 export type LoopbackResult =
-  | { kind: 'loginToken'; loginToken: string }
-  | { kind: 'session'; session: PostedSession };
+  | {
+      kind: 'loginToken';
+      loginToken: string;
+      secureSession?: PostedSecureSession;
+    }
+  | { kind: 'session'; session: PostedSession }
+  | { kind: 'secureSession'; session: PostedSecureSession }
+  | {
+      kind: 'oauth';
+      outcome: { code: string; state: string } | { error: string };
+    }
+  | { kind: 'window'; outcome: WindowOutcome }
+  | { kind: 'oauthRedirect'; code: string; iss: string | null };
+
+// How a page of the secure window the CLI opened ended: the change it was
+// opened for was made (`done`), or the user cancelled or closed the window
+// first (`cancelled`). Only the realm server says what changed.
+export type WindowOutcome = 'done' | 'cancelled';
+
+const WINDOW_OUTCOMES: readonly string[] = ['done', 'cancelled'];
 
 export interface LoopbackCallback {
   // Where the browser should come back to. The authorization page rebuilds this
@@ -174,9 +221,13 @@ async function readBody(req: IncomingMessage): Promise<string> {
 export async function startLoopbackCallback(opts?: {
   state?: string;
   timeoutMs?: number;
+  // Read a navigation as an OAuth authorization response (`?code=` or
+  // `?error=`) rather than as a Matrix login token.
+  oauthRedirect?: boolean;
 }): Promise<LoopbackCallback> {
   const state = opts?.state ?? randomBytes(16).toString('hex');
   const timeoutMs = opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const oauthRedirect = opts?.oauthRedirect ?? false;
 
   let resolveResult: (result: LoopbackResult) => void;
   let rejectResult: (err: Error) => void;
@@ -197,9 +248,13 @@ export async function startLoopbackCallback(opts?: {
     res.end(errorPage(shown), () => rejectResult(new Error(thrown)));
   };
 
-  const succeed = (res: ServerResponse, result: LoopbackResult) => {
+  const succeed = (
+    res: ServerResponse,
+    result: LoopbackResult,
+    title?: string,
+  ) => {
     res.writeHead(200, HTML_RESPONSE_HEADERS);
-    res.end(successPage(), () => resolveResult(result));
+    res.end(successPage(title), () => resolveResult(result));
   };
 
   const server = createServer((req, res) => {
@@ -210,8 +265,8 @@ export async function startLoopbackCallback(opts?: {
         return;
       }
 
-      // The password branch POSTs a session it already obtained; the SSO branch
-      // arrives as Synapse's redirect. Both carry the nonce.
+      // A POST carries a session or login token the page already obtained; a
+      // navigation carries a login token. Both carry the nonce.
       let posted: URLSearchParams | undefined;
       if (req.method === 'POST') {
         try {
@@ -236,6 +291,93 @@ export async function startLoopbackCallback(opts?: {
         return;
       }
 
+      if (posted?.has('window_outcome')) {
+        const outcome = posted.get('window_outcome') ?? '';
+        if (!WINDOW_OUTCOMES.includes(outcome)) {
+          fail(
+            res,
+            'That response from the secure window was not recognized.',
+            'callback POST named an unknown window_outcome',
+          );
+          return;
+        }
+        succeed(
+          res,
+          { kind: 'window', outcome: outcome as WindowOutcome },
+          'Back to your terminal',
+        );
+        return;
+      }
+
+      if (posted?.has('oauth_error')) {
+        succeed(
+          res,
+          {
+            kind: 'oauth',
+            outcome: { error: posted.get('oauth_error') || 'failed' },
+          },
+          'Back to your terminal',
+        );
+        return;
+      }
+      if (posted?.has('oauth_code')) {
+        const code = posted.get('oauth_code');
+        const oauthState = posted.get('oauth_state');
+        if (!code || !oauthState) {
+          fail(
+            res,
+            'That sign-in did not include its code.',
+            'callback POST was missing oauth_code or oauth_state',
+          );
+          return;
+        }
+        succeed(
+          res,
+          { kind: 'oauth', outcome: { code, state: oauthState } },
+          'Back to your terminal',
+        );
+        return;
+      }
+
+      let secureSession: PostedSecureSession | undefined;
+      if (posted?.has('secure_session')) {
+        const token = posted.get('secure_session');
+        const userId = posted.get('user_id');
+        const expiresAt = posted.get('expires_at');
+        if (!token || !userId || !expiresAt) {
+          fail(
+            res,
+            'That sign-in did not include a complete session.',
+            'callback POST was missing secure_session, user_id, or expires_at',
+          );
+          return;
+        }
+        secureSession = { token, userId, expiresAt };
+      }
+
+      if (posted?.has('login_token')) {
+        const loginToken = posted.get('login_token');
+        if (!loginToken) {
+          fail(
+            res,
+            'That sign-in did not include a complete session.',
+            'callback POST had an empty login_token',
+          );
+          return;
+        }
+        succeed(res, {
+          kind: 'loginToken',
+          loginToken,
+          ...(secureSession ? { secureSession } : {}),
+        });
+        return;
+      }
+
+      if (secureSession) {
+        succeed(res, { kind: 'secureSession', session: secureSession });
+        return;
+      }
+
       if (posted) {
         const accessToken = posted.get('access_token');
         const deviceId = posted.get('device_id');
@@ -252,6 +394,29 @@ export async function startLoopbackCallback(opts?: {
           kind: 'session',
           session: { accessToken, deviceId, userId },
         });
+        return;
+      }
+
+      if (oauthRedirect) {
+        const params = requestUrl.searchParams;
+        const code = params.get('code');
+        if (code) {
+          succeed(res, { kind: 'oauthRedirect', code, iss: params.get('iss') });
+          return;
+        }
+        const error = params.get('error') ?? 'no code was returned';
+        const description = params.get('error_description');
+        fail(
+          res,
+          error === 'access_denied'
+            ? 'Boxel CLI was not allowed to sign in. You can close this tab.'
+            : 'The sign-in did not finish. You can close this tab and try again.',
+          error === 'access_denied'
+            ? 'You chose Deny in the browser, so no profile was saved.'
+            : `The sign-in did not finish: ${error}${
+                description ? ` (${description})` : ''
+              }`,
+        );
         return;
       }
 
@@ -333,8 +498,12 @@ export async function startLoopbackCallback(opts?: {
               reject(
                 new SsoTimeoutError(
                   `Timed out after ${describeDuration(timeoutMs)} waiting for ` +
-                    'the browser sign-in to complete. Re-run with --no-browser ' +
-                    'to sign in with a username and password instead.',
+                    'the browser sign-in to complete. ' +
+                    (oauthRedirect
+                      ? 'Run the same `boxel profile add` again to start over, ' +
+                        'or add --no-browser to sign in with a code on any device.'
+                      : 'Re-run with --no-browser to sign in with a username ' +
+                        'and password instead.'),
                 ),
               ),
             timeoutMs,
@@ -491,8 +660,11 @@ export function watchForCopyKey(
 
 export const CLI_AUTH_PATH = 'cli-auth';
 
-// The host app's authorization page, which offers the same sign-in choices as
-// the web login: a password form and a Google button.
+// The host app's authorization page. On a server with a secure origin it
+// forwards to the secure origin's `cli-auth` page with the same port and
+// state; on one without, it is that host app's own sign-in. The CLI opens it
+// when the realm server's secure origin can't sign a profile in (see
+// `buildSecureCliAuthUrl`), or when `--host-url` names it.
 //
 // The listener is identified by port rather than by handing over its URL. A URL
 // in a query argument reads as an SSRF attempt to the WAF in front of deployed
@@ -506,6 +678,33 @@ export function buildCliAuthUrl(
   const url = new URL(CLI_AUTH_PATH, ensureTrailingSlash(hostUrl));
   url.searchParams.set('port', String(callback.port));
   url.searchParams.set('state', callback.state);
+  return url.href;
+}
+
+// The address of one of the secure origin's pages, each at its own path
+// beneath the secure origin's URL.
+export function secureOriginPageUrl(
+  secureOriginUrl: string,
+  page: string,
+): URL {
+  const url = new URL(secureOriginUrl);
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/${page}`;
+  return url;
+}
+
+// The secure origin's sign-in for a new profile (its `cli-auth` page). It
+// hands the listener a Matrix login token to redeem, and, because this CLI
+// asks for one with `session=secure`, the secure session `boxel keys` uses,
+// so one sign-in sets up both. As with the app's page, the listener is named
+// by port alone.
+export function buildSecureCliAuthUrl(
+  secureOriginUrl: string,
+  callback: { port: number; state: string },
+): string {
+  const url = secureOriginPageUrl(secureOriginUrl, 'cli-auth');
+  url.searchParams.set('port', String(callback.port));
+  url.searchParams.set('state', callback.state);
+  url.searchParams.set('session', 'secure');
   return url.href;
 }
 
@@ -540,8 +739,15 @@ async function verifySession(
 
 export interface BrowserLoginOptions {
   matrixUrl: string;
-  // Origin of the host app serving the authorization page.
+  // Origin of the host app serving the authorization page, opened when
+  // `secureOriginUrl` is not given.
   hostUrl: string;
+  // The realm server's secure origin, when it signs profiles in. Its
+  // `cli-auth` page is opened instead of the host app's.
+  secureOriginUrl?: string;
+  // Ends a secure session that came with a login token that couldn't be
+  // redeemed, so nothing leaves it live with no profile holding it.
+  discardSecureSession?: (session: PostedSecureSession) => Promise<void>;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
   openBrowserFn?: (url: string) => Promise<boolean>;
@@ -550,16 +756,26 @@ export interface BrowserLoginOptions {
   copyToClipboardFn?: (text: string) => Promise<boolean>;
 }
 
+// What a browser sign-in gives the new profile: a Matrix device of its own,
+// and, from the secure origin, a secure session for `boxel keys`.
+export type BrowserLoginResult = MatrixAuth & {
+  secureSession?: PostedSecureSession;
+};
+
 // Sign in through the browser. The authorization page decides how the user
-// authenticates, so this ends one of two ways: Google sends the browser back
-// through Synapse with a single-use token to redeem, or the page signs in with
-// a password and hands over the resulting session directly.
+// authenticates. The secure origin always ends with a single-use login token
+// to redeem, with a secure session beside it. The app's page ends one of two
+// ways: Google sends the browser back through Synapse with a single-use token
+// to redeem, or the page signs in with a password and hands over the
+// resulting session directly.
 export async function browserLogin(
   options: BrowserLoginOptions,
-): Promise<MatrixAuth> {
+): Promise<BrowserLoginResult> {
   const {
     matrixUrl,
     hostUrl,
+    secureOriginUrl,
+    discardSecureSession,
     timeoutMs,
     fetchFn = fetch,
     openBrowserFn = openBrowser,
@@ -570,7 +786,9 @@ export async function browserLogin(
   const callback = await startLoopbackCallback({ timeoutMs });
   let stopCopyKey: (() => void) | undefined;
   try {
-    const authUrl = buildCliAuthUrl(hostUrl, callback);
+    const authUrl = secureOriginUrl
+      ? buildSecureCliAuthUrl(secureOriginUrl, callback)
+      : buildCliAuthUrl(hostUrl, callback);
     const opened = await openBrowserFn(authUrl);
     if (opened) {
       log('Opening your browser to sign in or create an account...');
@@ -591,7 +809,21 @@ export async function browserLogin(
 
     const result = await callback.waitForResult();
     if (result.kind === 'loginToken') {
-      return await redeemLoginToken(matrixUrl, result.loginToken, fetchFn);
+      let auth;
+      try {
+        auth = await redeemLoginToken(matrixUrl, result.loginToken, fetchFn);
+      } catch (e) {
+        if (result.secureSession) {
+          await discardSecureSession?.(result.secureSession).catch(() => {});
+        }
+        throw e;
+      }
+      return result.secureSession
+        ? { ...auth, secureSession: result.secureSession }
+        : auth;
+    }
+    if (result.kind !== 'session') {
+      throw new Error('The browser returned a different kind of sign-in.');
     }
     await verifySession(matrixUrl, result.session, fetchFn);
     return { ...result.session, matrixUrl };

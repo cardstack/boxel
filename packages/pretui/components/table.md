@@ -1,6 +1,6 @@
 ## What it is
 
-**DataGrid's shell without its engine.** You write the `<tr>`/`<th>`/`<td>` markup; the component supplies the surface, an optional `<caption>`, the mono header band over the column headers (sticky inside a height-bounded wrapper, see below), zebra striping, hover, the scroll container and the rounded hairline edge. Reach for it when the cells need arbitrary content and there is no uniform row shape to declare — a component API reference, a comparison matrix, a table whose cells hold controls. If your data _is_ a list of records with known columns, use **DataGrid**, which gives you sorting and selection for free. For key/value pairs about one record, **KeyValue**.
+**DataGrid's shell without its engine.** You write the `<tr>`/`<th>`/`<td>` markup; the component supplies the surface, an optional `<caption>`, the mono header band over the column headers (sticky inside a height-bounded wrapper, see below), zebra striping (off with `@striped={{false}}`), hover, the scroll container and the rounded hairline edge. Reach for it when the cells need arbitrary content and there is no uniform row shape to declare — a component API reference, a comparison matrix, a table whose cells hold controls. If your data _is_ a list of records with known columns, use **DataGrid**, which gives you sorting and selection for free. For key/value pairs about one record, **KeyValue**.
 
 It was added for the freestyle dogfood pass, when composite tables like the Component API table needed to wear the same cloth as DataGrid without inheriting its data-driven machinery.
 
@@ -11,6 +11,7 @@ It was added for the freestyle dogfood pass, when composite tables like the Comp
 @labelledBy? — id of an on-screen element that names the table (aria-labelledby on the <table>)
 @label?     — the name when it is nowhere on screen (aria-label on the <table>)
 @framed?    — false drops the radius and hairline, for a table inside a panel (default true)
+@striped?   — false drops the zebra stripe; every body row sits on the card surface (default true)
 <:caption>  — a rich caption; wins over @caption
 <:head>   <:body>
 Element: HTMLDivElement
@@ -32,7 +33,7 @@ Practical consequence: **your `<th>` and `<td>` get the house styling automatica
 
 Pretui differs from shadcn on one axis and it is the interesting one: **shadcn gives you seven components, Pretui gives you three blocks.** shadcn's approach types every part and lets each be styled independently; Pretui's means a table is `<Table><:head><tr>…</tr></:head><:body>…</:body></Table>`, with `<:caption>` standing in for `TableCaption`, with native elements throughout — nothing to import, nothing to learn, and native table semantics you cannot accidentally lose by nesting a `<div>` in a `<tbody>`.
 
-The improvement over both: it **reads the boxel theme contract**, so a hand-built table follows whatever theme the card wears — surface, header band, zebra, hover, type roles and spacing ladder — with no season tokens and no literal fallbacks. DataGrid still reads the Pret season tokens and fixed metrics for the same parts, so the two differ outside a season: Table's header is set in the label role at the label size, DataGrid's in a fixed 10px eyebrow.
+The improvement over both: it **reads the boxel theme contract**, so a hand-built table follows whatever theme the card wears — surface, header band, zebra, hover, type roles and spacing ladder — with no Pret-only tokens and no literal fallbacks. DataGrid still reads Pret's own tokens and fixed metrics for the same parts, so the two differ: Table's header is set in the label role at the label size, DataGrid's in a fixed 10px eyebrow.
 
 The cost, stated plainly: no sorting, no selection, no virtualization, no column definitions, and no way to add them without switching components.
 
@@ -61,7 +62,7 @@ Everything comes from the boxel theme contract:
 - **Type:** `--boxel-font-size-xs` (the table), the caption role (`--boxel-caption-font-size`, `-font-weight`, `-line-height`, `-letter-spacing`), the label role for the header band (`--boxel-ui-label-font-size`, `-font-weight`, `-letter-spacing`), and `--font-mono` for its family.
 - **Spacing:** `--boxel-sp-2xs` (block padding of the caption and cells) and `--boxel-sp-xs` (inline padding of the caption, header and cells, so their text shares one start edge).
 
-The header band's height is `--pretui-table-head-height` (1.875rem), declared on the wrapper so a caller can set it; the wrapper also reads it as `scroll-padding-block-start`, so a focused cell scrolls clear of the sticky header. Body cells take a 1.4 line height (`--boxel-line-height-md`), since they wrap. **The header only sticks inside a wrapper that scrolls vertically.** `overflow: auto` makes the wrapper the header's scroll container, and with no height limit it never scrolls, so the header leaves with the rows. Set `--pretui-table-max-height` on the table (or an ancestor) to bound the wrapper, for example `--pretui-table-max-height: 24rem`; the rows then scroll under a header that stays put. Unset, it is `none` and the table is as tall as its rows. `--stripe` must be distinguishable from both `--card` and `--hover`, or zebra and hover collapse into each other.
+The header band's height is `--pretui-table-head-height` (1.875rem), declared on the wrapper so a caller can set it; the wrapper also reads it as `scroll-padding-block-start`, so a focused cell scrolls clear of the sticky header. Body cells take a 1.4 line height (`--boxel-line-height-md`), since they wrap. **The header only sticks inside a wrapper that scrolls vertically.** `overflow: auto` makes the wrapper the header's scroll container, and with no height limit it never scrolls, so the header leaves with the rows. Set `--pretui-table-max-height` on the table (or an ancestor) to bound the wrapper, for example `--pretui-table-max-height: 24rem`; the rows then scroll under a header that stays put. Unset, it is `none` and the table is as tall as its rows. `--stripe` must be distinguishable from both `--card` and `--hover`, or zebra and hover collapse into each other. For plain rows, pass `@striped={{false}}` rather than setting `--stripe` to `--card`: the stripe is a theme-contract token, and a caller doesn't override it.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

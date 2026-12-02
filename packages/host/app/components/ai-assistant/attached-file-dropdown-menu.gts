@@ -29,8 +29,6 @@ import type CardService from '@cardstack/host/services/card-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 
-import { Submodes } from '../submode-switcher';
-
 import type { FileDef } from '@cardstack/base/file-api';
 
 export default class AttachedFileDropdownMenu extends Component<{
@@ -46,20 +44,11 @@ export default class AttachedFileDropdownMenu extends Component<{
   @tracked isRestorePatchedFileModalOpen = false;
   @tracked fileContent: string | null = null;
   @action private openInCodeMode() {
-    if (this.operatorModeStateService.workspaceChooserOpened) {
-      this.operatorModeStateService.closeWorkspaceChooser();
+    if (this.args.file.sourceUrl) {
+      this.operatorModeStateService.openFileInCodeMode(
+        this.args.file.sourceUrl,
+      );
     }
-    if (
-      this.operatorModeStateService.state.submode === Submodes.Code &&
-      this.operatorModeStateService.state.codePath?.toString() ===
-        this.args.file.sourceUrl
-    ) {
-      return;
-    }
-    this.operatorModeStateService.updateSubmode(Submodes.Code);
-    this.operatorModeStateService.updateCodePath(
-      new URL(this.args.file.sourceUrl!),
-    );
   }
 
   copySubmittedContentTask = dropTask(async () => {

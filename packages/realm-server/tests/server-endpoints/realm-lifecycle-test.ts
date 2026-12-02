@@ -2,7 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
 import fsExtra from 'fs-extra';
-const { existsSync, readJSONSync } = fsExtra;
+const { existsSync, readFileSync, readJSONSync } = fsExtra;
 import type { Test, SuperTest } from 'supertest';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -233,6 +233,10 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             },
           },
           'realm.json card holds card-owned fields',
+        );
+        assert.ok(
+          readFileSync(join(realmPath, 'realm.json'), 'utf8').includes('\n  '),
+          'realm.json is written with indentation',
         );
         assert.ok(
           existsSync(join(realmPath, 'index.json')),
@@ -516,7 +520,15 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
               ),
             );
 
-          assert.strictEqual(response.status, 403, 'HTTP 403 status');
+          // A search answers a user who may not read the realm with no rows,
+          // as a federated search does.
+          assert.strictEqual(response.status, 200, 'HTTP 200 status');
+          assert.deepEqual(response.body.data, [], 'no rows');
+          assert.deepEqual(
+            response.body.meta.policyScopedRealms,
+            [realmURL],
+            'marked policy-scoped',
+          );
 
           response = await context.request
             .post(`/${owner}/${endpoint}/`)
@@ -854,6 +866,7 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
             }),
           );
         assert.strictEqual(response.status, 202, 'HTTP 202 status');
+        let createdRealmURL = response.body.data.id;
         {
           let response = await context.request
             .post('/_create-realm')
@@ -882,6 +895,14 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
           assert.ok(
             error.match(/already exists on this server/),
             'error message is correct',
+          );
+          // boxel-cli's ensurePersonalRealm re-links a personal realm that went
+          // missing from the account data by reading this message: the phrase
+          // "already exists" and the realm's URL in single quotes.
+          assert.strictEqual(
+            error.match(/'(https?:\/\/[^']+)'/)?.[1],
+            createdRealmURL,
+            'the message names the existing realm in single quotes',
           );
         }
       });

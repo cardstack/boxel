@@ -1,15 +1,20 @@
 import type Owner from '@ember/owner';
-import { waitUntil } from '@ember/test-helpers';
+import { settled, waitUntil } from '@ember/test-helpers';
 
 import type { RealmAction } from '@cardstack/runtime-common';
-import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
+import {
+  APP_BOXEL_DASHBOARD_EVENT_TYPE,
+  APP_BOXEL_REALM_EVENT_TYPE,
+  APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
+  APP_BOXEL_TOOL_RESULT_REL_TYPE,
+} from '@cardstack/runtime-common/matrix-constants';
 
 import type RealmService from '@cardstack/host/services/realm';
 
 import { setupAuthEndpoints } from '../';
 
-import type { MockSDK } from './_sdk';
 import type { Config } from '../mock-matrix';
+import type { MockSDK } from './_sdk';
 import type { RealmEvent } from '@cardstack/base/matrix-event';
 
 import type * as MatrixSDK from 'matrix-js-sdk';
@@ -55,6 +60,27 @@ export class MockUtils {
     }
     return messages();
   };
+  // Wait until the mock homeserver holds the result event for a tool call,
+  // then return it. A tool's run holds a test waiter until its result event
+  // is sent, so after a settle this returns at once; the wait remains for
+  // callers that do not settle first. The event's `m.relates_to.key` is the
+  // call's status, and `failureReason` says why a call that did not apply
+  // failed.
+  waitForToolResult = async (roomId: string, toolCallId: string) => {
+    let findResult = () =>
+      this.getRoomEvents(roomId).find(
+        (event) =>
+          event.type === APP_BOXEL_TOOL_RESULT_EVENT_TYPE &&
+          event.content['m.relates_to']?.rel_type ===
+            APP_BOXEL_TOOL_RESULT_REL_TYPE &&
+          event.content.commandRequestId === toolCallId,
+      );
+    await waitUntil(() => findResult(), {
+      timeout: 10_000,
+      timeoutMessage: `no result event for tool call ${toolCallId} in ${roomId}`,
+    });
+    return findResult()!;
+  };
   getRoomIds = () => {
     // A realm can fire a deferred `broadcastRealmEvent` (the trailing `index`
     // event of an indexing run) after the owning test has ended and
@@ -84,6 +110,55 @@ export class MockUtils {
 
   getSystemCardAccountData = () => {
     return this.testState.opts?.systemCardAccountData;
+  };
+
+  getDashboardState = () => {
+    return this.testState.opts?.dashboardState;
+  };
+
+  // Replaces the dashboard key on the server without syncing it, as login
+  // then reads it.
+  setStoredDashboardState = (content: Record<string, unknown>) => {
+    this.testState.opts!.dashboardState = content;
+  };
+
+  // Makes the server's next reads of the dashboard key fail.
+  setDashboardStateReadError = (error: Error) => {
+    this.testState.opts!.dashboardStateReadError = error;
+  };
+
+  // Makes the server's writes of the dashboard key fail, until cleared.
+  setDashboardStateWriteError = (error?: Error) => {
+    this.testState.opts!.dashboardStateWriteError = error;
+  };
+
+  // Holds the sync echoes of this tab's dashboard writes until
+  // releaseDashboardEcho delivers them, so a test can deliver them late or
+  // out of order. Opening a card writes the key too, the first time.
+  holdDashboardEchoes = () => {
+    this.testState.opts!.heldDashboardEchoes = [];
+  };
+
+  // Delivers the held echo of the `index`th write made since
+  // holdDashboardEchoes, as /sync would.
+  releaseDashboardEcho = async (index: number) => {
+    let echo = this.testState.opts!.heldDashboardEchoes![index];
+    if (!echo) {
+      throw new Error(`no held dashboard echo at ${index}`);
+    }
+    echo();
+    await settled();
+  };
+
+  // Writes the dashboard key as another tab or device would, and syncs it to
+  // this tab.
+  setDashboardStateFromAnotherDevice = async (
+    content: Record<string, unknown>,
+  ) => {
+    await this.testState.sdk!.client!.setAccountData(
+      APP_BOXEL_DASHBOARD_EVENT_TYPE as any,
+      content as any,
+    );
   };
 
   getActiveRealms = () => {
@@ -172,14 +247,14 @@ export class MockUtils {
   setActiveRealms = (realmURLs: string[]) => {
     this.testState.opts!.activeRealms = realmURLs;
   };
-  setLoginFlows = (response: { flows: MatrixSDK.LoginFlow[] }) => {
-    this.testState.opts!.loginFlowsResponse = response;
-  };
-  setSsoLoginUrl = (url: string) => {
-    this.testState.opts!.ssoLoginUrl = url;
+  // The favorites the account starts with, read when the app logs in.
+  setWorkspaceFavorites = (realmURLs: string[]) => {
+    this.testState.opts!.workspaceFavorites = realmURLs;
   };
   setLoginWithTokenInterceptor = (
-    fn: ((token: string) => Promise<MatrixSDK.LoginResponse>) | undefined,
+    fn:
+      | ((token: string, deviceId?: string) => Promise<MatrixSDK.LoginResponse>)
+      | undefined,
   ) => {
     this.testState.opts!.loginWithTokenInterceptor = fn;
   };
@@ -188,17 +263,21 @@ export class MockUtils {
     name,
     id,
     timestamp,
+    roomType,
   }: {
     sender: string;
     name: string;
     id?: string;
     timestamp?: number;
+    // The room's `m.room.create` type, which sliding sync lists filter on.
+    roomType?: string;
   }) => {
     let roomId = this.testState.sdk!.serverState.createRoom(
       sender,
       name,
       timestamp,
       id,
+      roomType,
     );
     return roomId;
   };
@@ -208,7 +287,14 @@ export class MockUtils {
   setUploadContentInterceptor = (fn: (() => Promise<void>) | undefined) => {
     this.testState.opts!.uploadContentInterceptor = fn;
   };
-  setSendEventInterceptor = (fn: (() => Promise<void>) | undefined) => {
+  setSendEventInterceptor = (
+    fn:
+      | ((event: {
+          type: string;
+          content: Record<string, any>;
+        }) => Promise<void>)
+      | undefined,
+  ) => {
     this.testState.opts!.sendEventInterceptor = fn;
   };
 

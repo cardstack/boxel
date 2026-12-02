@@ -6,6 +6,104 @@ Entries below are written by CI on each stable promotion — most recent first.
 
 <!-- New entries are inserted directly below this line by the stable job in .github/workflows/boxel-cli-publish.yml. -->
 
+## 2026-11-04 — npm v0.12.0
+
+Release: https://github.com/cardstack/boxel/releases/tag/boxel-cli-v0.12.0
+
+## @cardstack/boxel-cli v0.12.0 (npm `latest`)
+
+https://www.npmjs.com/package/@cardstack/boxel-cli/v/0.12.0
+
+## Changes
+
+- fix: name users by full Matrix id where delete-realm, the host config and boxel profile migration used a localpart or hostname by @lukemelia in https://github.com/cardstack/boxel/pull/7019
+- docs: Give the Codex plugin install as the terminal commands Codex accepts by @burieberry in https://github.com/cardstack/boxel/pull/7134
+- feat: alert techops when a system key's responses near or pass its size cap, with a per-key cap set from the CLI by @habdelra in https://github.com/cardstack/boxel/pull/7160
+- feat: ask before a policy save lets people who aren't signed in use shared keys by @habdelra in https://github.com/cardstack/boxel/pull/7147
+- feat: a monthly anonymous cap on a key, beside its daily one by @habdelra in https://github.com/cardstack/boxel/pull/7146
+- feat: boxel keys limits and boxel keys usage by @habdelra in https://github.com/cardstack/boxel/pull/7121
+- feat: let people who aren't signed in use a shared key where the realm's policy opens the call and the key's owner allows it by @habdelra in https://github.com/cardstack/boxel/pull/7132
+- feat: build client networks from the realm server's prefix map by @lukemelia in https://github.com/cardstack/boxel/pull/7103
+- feat: let a card use an approved key when it is opened, with a confirmation and the key's limits by @habdelra in https://github.com/cardstack/boxel/pull/7122
+- feat: end boxel keys approve and swap at once when the secure window is cancelled or closed by @habdelra in https://github.com/cardstack/boxel/pull/7113
+- feat: boxel keys approve, revoke, pending and ungrant, boxel operations invoke, and callApi lint checks by @habdelra in https://github.com/cardstack/boxel/pull/7111
+- feat: an operator note and a history for every change to a platform OAuth client by @habdelra in https://github.com/cardstack/boxel/pull/7106
+- chore: Sign in only on the secure origin: retire the app's sign-in forms and Synapse's Google sign-in by @habdelra in https://github.com/cardstack/boxel/pull/7066
+- feat: offer Boxel (read-only), the GitHub App, as the platform client for GitHub, with a realm's shared client in its place by @habdelra in https://github.com/cardstack/boxel/pull/7060
+- fix: keep waiting for a publish while its progress advances by @richardhjtan in https://github.com/cardstack/boxel/pull/7079
+- feat: an operator note and a history for every change to a platform OAuth client by @habdelra in https://github.com/cardstack/boxel/pull/7065
+- feat: boxel keys clients / connect, and adding OAuth clients from the terminal by @habdelra in https://github.com/cardstack/boxel/pull/7061
+- feat: show a Google service account's email, scopes and subject, and keep them on replace by @habdelra in https://github.com/cardstack/boxel/pull/7036
+- feat: add Google service-account keys, which send access tokens minted from the key file and never the file by @habdelra in https://github.com/cardstack/boxel/pull/7033
+- fix: withhold a share's owner and suspender once no permission row in the realm names them by @habdelra in https://github.com/cardstack/boxel/pull/7028
+
+**Full Changelog**: https://github.com/cardstack/boxel/compare/boxel-cli-v0.11.0...boxel-cli-v0.12.0
+
+## 2026-10-29 — npm v0.11.0
+
+Release: https://github.com/cardstack/boxel/releases/tag/boxel-cli-v0.11.0
+
+## @cardstack/boxel-cli v0.11.0 (npm `latest`)
+
+https://www.npmjs.com/package/@cardstack/boxel-cli/v/0.11.0
+
+## Changes
+
+- refactor: address the secure origin's pages by Ember routes instead of the mode query parameter by @habdelra in https://github.com/cardstack/boxel/pull/6984
+- feat: boxel keys manages your own keys and shares from the terminal by @habdelra in https://github.com/cardstack/boxel/pull/6966
+- fix: Serve Pret UI from boxel test's local mode by @lukemelia in https://github.com/cardstack/boxel/pull/6928
+
+**Full Changelog**: https://github.com/cardstack/boxel/compare/boxel-cli-v0.10.0...boxel-cli-v0.11.0
+
+## 2026-10-24 — npm v0.10.0
+
+Release: https://github.com/cardstack/boxel/releases/tag/boxel-cli-v0.10.0
+
+## @cardstack/boxel-cli v0.10.0 (npm `latest`)
+
+https://www.npmjs.com/package/@cardstack/boxel-cli/v/0.10.0
+
+## Changes
+
+- feat: sign in to Boxel on the secure origin, and hand the app and the CLI a login token by @habdelra in https://github.com/cardstack/boxel/pull/6932
+- feat: boxel profile add signs in on the secure origin, handing the CLI a login token and a secure session by @habdelra in https://github.com/cardstack/boxel/pull/6930
+
+**Full Changelog**: https://github.com/cardstack/boxel/compare/boxel-cli-v0.9.0...boxel-cli-v0.10.0
+
+## 2026-10-23 — npm v0.9.0
+
+Release: https://github.com/cardstack/boxel/releases/tag/boxel-cli-v0.9.0
+
+## @cardstack/boxel-cli v0.9.0 (npm `latest`)
+
+https://www.npmjs.com/package/@cardstack/boxel-cli/v/0.9.0
+
+## Changes
+
+- feat: index public-realm deploys and system reindexes without realm events by @habdelra in https://github.com/cardstack/boxel/pull/6914
+- feat: announce a bulk realm write once, and let a deploy push without realm events by @habdelra in https://github.com/cardstack/boxel/pull/6903
+- fix(boxel-cli): push a whole realm in /\_atomic batches and commit long checkpoint messages through stdin by @richardhjtan in https://github.com/cardstack/boxel/pull/6894
+- feat(boxel-cli): push only what changed since a git revision with realm push --changed-since by @habdelra in https://github.com/cardstack/boxel/pull/6900
+- build: serve the secure origin's pages from their own package by @habdelra in https://github.com/cardstack/boxel/pull/6889
+- fix: fold tsc elaboration lines into boxel parse error messages by @FadhlanR in https://github.com/cardstack/boxel/pull/6853
+- fix(browser-sign-in): say a local host can sign in with a password against staging and production by @habdelra in https://github.com/cardstack/boxel/pull/6860
+- fix: Save a browser sign-in's profile without asking when no terminal is attached by @habdelra in https://github.com/cardstack/boxel/pull/6815
+- feat(skills): add browser-sign-in skill for boxel browse by @christse in https://github.com/cardstack/boxel/pull/6849
+- feat: Issue scoped, audited diagnostic sessions for rendering a live card by @habdelra in https://github.com/cardstack/boxel/pull/6784
+- feat: Sign in on the secure window for a session card code can't reach, and require it to mint key write tickets by @habdelra in https://github.com/cardstack/boxel/pull/6776
+- docs: teach @cardstack/<realm>/ prefixes in agent skills and docs by @lukemelia in https://github.com/cardstack/boxel/pull/6762
+- feat: add boxel realm-server keys, seed-authorized system-key administration with an audit trail by @habdelra in https://github.com/cardstack/boxel/pull/6731
+- feat: Rotate the secrets data key without downtime by @habdelra in https://github.com/cardstack/boxel/pull/6719
+- fix: replay the boxel-cli release commit when main moves under the publish run by @habdelra in https://github.com/cardstack/boxel/pull/6692
+- feat: Port Crossing, Drift, Hang, Inline Edit, Long Take and Mockup to the gallery realm by @lukemelia in https://github.com/cardstack/boxel/pull/6667
+- fix: show only whitelisted public realms on the dashboard, and let users choose more catalogs by @lukemelia in https://github.com/cardstack/boxel/pull/6672
+- fix: type the styles helper so it accepts any MotionValue by @lukemelia in https://github.com/cardstack/boxel/pull/6665
+- feat: play the Choreo films and the feature reel from the gallery realm by @lukemelia in https://github.com/cardstack/boxel/pull/6600
+- fix: move boxel-cli and software-factory capture clients to POST /\_capture by @habdelra in https://github.com/cardstack/boxel/pull/6606
+- docs: describe .gitignore and .boxelignore handling in the boxel-cli README by @richardhjtan in https://github.com/cardstack/boxel/pull/6592
+
+**Full Changelog**: https://github.com/cardstack/boxel/compare/boxel-cli-v0.8.0...boxel-cli-v0.9.0
+
 ## 2026-10-07 — npm v0.8.0
 
 Release: https://github.com/cardstack/boxel/releases/tag/boxel-cli-v0.8.0

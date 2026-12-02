@@ -1,8 +1,10 @@
 import { getOwner } from '@ember/application';
 import type Owner from '@ember/owner';
 import type RouterService from '@ember/routing/router-service';
-import { scheduleOnce } from '@ember/runloop';
+import { schedule, scheduleOnce } from '@ember/runloop';
 import Service, { service } from '@ember/service';
+
+import { isTesting } from '@embroider/macros';
 
 import { tracked, cached } from '@glimmer/tracking';
 
@@ -20,7 +22,9 @@ import {
   rri,
   RealmPaths,
   type LocalPath,
+  codeRefWithAbsoluteIdentifier,
   isResolvedCodeRef,
+  isCardDocumentString,
   isCardInstance,
   isRealmIndexCardId,
   isLocalId,
@@ -29,12 +33,16 @@ import {
   SupportedMimeType,
   internalKeyFor,
   realmURL as realmURLSymbol,
+  realmPolicyCardNamed,
+  trimJsonExtension,
+  MAX_MATRIX_EVENT_CONTENT_BYTES,
 } from '@cardstack/runtime-common';
 
 import type { Submode } from '@cardstack/host/components/submode-switcher';
 import { Submodes } from '@cardstack/host/components/submode-switcher';
 import {
   StackItem,
+  StackItemOpening,
   takesFileDeleteRoute,
   type StackItemType,
 } from '@cardstack/host/lib/stack-item';
@@ -45,6 +53,7 @@ import {
   type FileResource,
 } from '@cardstack/host/resources/file';
 import { maybe } from '@cardstack/host/resources/maybe';
+import type CapabilitiesService from '@cardstack/host/services/capabilities';
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type MessageService from '@cardstack/host/services/message-service';
 import type MonacoService from '@cardstack/host/services/monaco-service';
@@ -64,6 +73,8 @@ import {
 import { normalizeDirPath } from '../utils/normalized-dir-path';
 import { removeCardJsonExtension } from '../utils/search/types';
 
+import type { Stack } from '../components/operator-mode/interact-submode';
+import type IndexController from '../controllers';
 import type CardService from './card-service';
 import type CodeSemanticsService from './code-semantics-service';
 import type ErrorDisplayService from './error-display';
@@ -73,11 +84,38 @@ import type { RecentFile } from './recent-files-service';
 import type SessionService from './session';
 import type SpecPanelService from './spec-panel-service';
 import type StoreService from './store';
-import type { Stack } from '../components/operator-mode/interact-submode';
 
-import type IndexController from '../controllers';
 import type { CardDef, Format } from '@cardstack/base/card-api';
-import type { BoxelContext } from '@cardstack/base/matrix-event';
+import type {
+  BoxelContext,
+  RealmPolicyForContext,
+} from '@cardstack/base/matrix-event';
+
+// The most the AI context may take, serialized, with a realm policy's rules in
+// it. The context rides inline in every message and tool-result event sent
+// from the realm, beside the message's body and attachments, and Matrix
+// refuses an event whose content passes MAX_MATRIX_EVENT_CONTENT_BYTES. So a
+// policy whose rules would take the context past a quarter of that is named
+// without them, and the rules never take the context past that quarter. A
+// policy of a dozen grants takes about 1 KB.
+const MAX_CONTEXT_BYTES_WITH_POLICY_RULES = MAX_MATRIX_EVENT_CONTENT_BYTES / 4;
+
+// The fields the AI context reads from a realm's config card and from the
+// policy card it names, a `RealmPolicy`, whose definition is in the catalog.
+type RealmConfigCard = CardDef & { policy?: string | null };
+type RealmPolicyCard = CardDef & {
+  rules?:
+    | ({
+        targetType?: CodeRef | null;
+        grants?:
+          | ({
+              operation?: string | null;
+              where?: { source: string } | null;
+            } | null)[]
+          | null;
+      } | null)[]
+    | null;
+};
 
 export interface CreateListingModalPayload {
   codeRef: CodeRef;
@@ -94,7 +132,11 @@ export interface CreateListingModalPayload {
 export interface OperatorModeState {
   stacks: Stack[];
   submode: Submode;
-  codePath: URL | null;
+  // The open file's identifier, with its extension: the prefix form for a
+  // module in a realm with a registered prefix (`@cardstack/base/card-api.gts`),
+  // otherwise the URL. A reader that fetches or displays the file converts it
+  // with `virtualNetwork.toURL`.
+  codePath: RealmResourceIdentifier | null;
   hostModePrimaryCard: string | null;
   hostModeStack: string[];
   aiAssistantOpen: boolean;
@@ -184,6 +226,12 @@ export default class OperatorModeStateService extends Service {
   private cachedRealmURL: URL | null = null;
   private openFileSubscribers: OpenFileSubscriber[] = [];
   private cardTitles = new TrackedMap<string, string>();
+  // Stack items, top card ids, the host trail and the code path at the last
+  // record, so only a newly opened card reaches Recents.
+  private recordedStackItems = new WeakSet<StackItem>();
+  private topCardIds = new Set<string>();
+  private hostTrailIds = new Set<string>();
+  private recordedCodePath: string | undefined;
 
   private moduleInspectorHistory: Record<string, ModuleInspectorView>;
 
@@ -197,20 +245,36 @@ export default class OperatorModeStateService extends Service {
   // and renders normally; when it pops back to the top, the stored
   // intent re-applies and the card re-expands.
   private expandedStackItems: TrackedMap<string, boolean> = new TrackedMap();
-  isStackItemExpanded(itemKey: string): boolean {
-    return this.expandedStackItems.get(itemKey) ?? false;
+  @tracked isMobileViewport = false;
+  private mobileViewportQuery: MediaQueryList | undefined;
+
+  // On a phone-width viewport only the first stack is shown, and its
+  // cards are always expanded in interact mode. Membership is read from
+  // the tracked stack rather than the untracked `item.stackIndex`,
+  // which is renumbered in place.
+  isStackItemExpanded(item: StackItem): boolean {
+    if (this.isMobileViewport) {
+      return (
+        this._state.submode === Submodes.Interact &&
+        Boolean(this._state.stacks[0]?.includes(item))
+      );
+    }
+    return this.expandedStackItems.get(item.instanceId) ?? false;
   }
-  setStackItemExpanded(itemKey: string, value: boolean) {
+  setStackItemExpanded(item: StackItem, value: boolean) {
     if (value) {
       // Only one card can be expanded at a time — clear all others so
       // the same card open in two stacks can't leave both expanded.
       this.expandedStackItems.clear();
-      this.expandedStackItems.set(itemKey, true);
+      this.expandedStackItems.set(item.instanceId, true);
     } else {
-      this.expandedStackItems.delete(itemKey);
+      this.expandedStackItems.delete(item.instanceId);
     }
     this.schedulePersist();
   }
+  private onMobileViewportChange = (event: MediaQueryListEvent) => {
+    this.isMobileViewport = event.matches;
+  };
   // True when at least one stack's TOP card has expand intent — used
   // to drive the bar's glass-morphism + .has-expanded-card class. Only
   // top cards count: when a card with expand intent gets buried under
@@ -222,10 +286,9 @@ export default class OperatorModeStateService extends Service {
   // intent kept, frost off; close C → B top again, intent fires,
   // frost back on; close B → A top again, intent fires, frost on.
   get hasAnyStackItemExpanded(): boolean {
-    if (this.expandedStackItems.size === 0) return false;
     return this._state.stacks.some((stack) => {
       const top = stack[stack.length - 1];
-      return top && this.expandedStackItems.has(top.instanceId);
+      return top && this.isStackItemExpanded(top);
     });
   }
 
@@ -237,6 +300,7 @@ export default class OperatorModeStateService extends Service {
   // mode only. When collapsed, the inline header reappears.
   @tracked expandedCardHeaderElement: HTMLElement | null = null;
 
+  @service declare private capabilities: CapabilitiesService;
   @service declare private cardService: CardService;
   @service declare private codeSemanticsService: CodeSemanticsService;
   @service declare private errorDisplay: ErrorDisplayService;
@@ -264,6 +328,28 @@ export default class OperatorModeStateService extends Service {
     );
     this.moduleInspectorHistory = new TrackedObject(
       moduleInspectorHistory ? JSON.parse(moduleInspectorHistory) : {},
+    );
+
+    // Same breakpoint as the operator-mode container's phone layout. Tests
+    // don't read the window, so its size never decides their layout; they
+    // set isMobileViewport themselves.
+    this.mobileViewportQuery = isTesting()
+      ? undefined
+      : globalThis.matchMedia?.('(max-width: 30rem)');
+    if (this.mobileViewportQuery) {
+      this.isMobileViewport = this.mobileViewportQuery.matches;
+      this.mobileViewportQuery.addEventListener(
+        'change',
+        this.onMobileViewportChange,
+      );
+    }
+  }
+
+  willDestroy() {
+    super.willDestroy();
+    this.mobileViewportQuery?.removeEventListener(
+      'change',
+      this.onMobileViewportChange,
     );
   }
 
@@ -355,12 +441,97 @@ export default class OperatorModeStateService extends Service {
     this.profileSettingsSection = undefined;
     this.createListingModalPayload = undefined;
     this.expandedStackItems.clear();
+    this.recordedStackItems = new WeakSet();
+    this.topCardIds = new Set();
+    this.hostTrailIds = new Set();
+    this.recordedCodePath = undefined;
     window.localStorage.removeItem(ModuleInspectorSelections);
     this.schedulePersist();
   }
 
   restore(rawState: SerializedState) {
+    // Back and Forward rebuild every stack item, so a card that was already on
+    // a stack is revealed, not opened
+    let stackCardIds = new Set(
+      this._state.stacks.flat().flatMap((item) => (item.id ? [item.id] : [])),
+    );
     this._state = this.deserialize(rawState);
+    for (let item of this._state.stacks.flat()) {
+      if (item.id && stackCardIds.has(item.id)) {
+        this.recordedStackItems.add(item);
+      }
+    }
+    this.recordViewedCards();
+  }
+
+  // The one place opened cards reach Recents. Every state change persists, so
+  // calling this from `persist`, `restore` and file loads covers each way a
+  // card can be opened. A card revealed by closing the one above it, or shown
+  // again on returning to a submode, keeps its place.
+  recordViewedCards() {
+    if (this.isDestroyed) {
+      return;
+    }
+    if (this._state.submode === Submodes.Interact) {
+      // a revealed card is an item already recorded, and a moved stack or a
+      // format change keeps its card on top
+      let topItems = this.topMostStackItems();
+      for (let item of topItems) {
+        if (
+          item.id &&
+          !this.recordedStackItems.has(item) &&
+          !this.topCardIds.has(item.id)
+        ) {
+          this.recentCardsService.add(item.id);
+        }
+      }
+      for (let item of this._state.stacks.flat()) {
+        this.recordedStackItems.add(item);
+      }
+      this.topCardIds = new Set(
+        topItems.flatMap((item) => (item.id ? [item.id] : [])),
+      );
+    } else if (this._state.submode === Submodes.Host) {
+      // going back to a card already on the trail reveals it
+      let { hostModePrimaryCard, hostModeStack } = this._state;
+      let topId =
+        hostModeStack[hostModeStack.length - 1] ?? hostModePrimaryCard;
+      if (topId && !this.hostTrailIds.has(topId)) {
+        this.recentCardsService.add(topId);
+      }
+      this.hostTrailIds = new Set(hostModeStack);
+      if (hostModePrimaryCard) {
+        this.hostTrailIds.add(hostModePrimaryCard);
+      }
+    } else if (this._state.submode === Submodes.Code) {
+      let codePath = this._state.codePath;
+      if (!codePath || codePath === this.recordedCodePath) {
+        return;
+      }
+      if (!this.isViewingCardInCodeMode) {
+        this.recordedCodePath = codePath;
+        return;
+      }
+      // only once loaded, since not every .json file is a card
+      if (!this.openFileIsReady) {
+        return;
+      }
+      this.recordedCodePath = codePath;
+      if (isCardDocumentString(this.readyFile.content)) {
+        this.recentCardsService.add(trimJsonExtension(codePath));
+      }
+    }
+  }
+
+  // A card picked in the playground, not a saved selection shown again
+  recordPlaygroundCard(cardId: string) {
+    // a pick can happen while the playground renders, and Recents is read in
+    // that same render
+    schedule('afterRender', () => {
+      if (!this.isDestroyed) {
+        this.recentCardsService.add(cardId);
+      }
+    });
   }
 
   addItemToStack(item: StackItem) {
@@ -382,9 +553,6 @@ export default class OperatorModeStateService extends Service {
     // already handled by isExpanded = isTopCard && isExpandedIntent
     // — a buried card never renders as expanded.
     this._state.stacks[stackIndex].push(item);
-    if (item.id) {
-      this.recentCardsService.add(item.id);
-    }
     this.schedulePersist();
   }
 
@@ -406,6 +574,26 @@ export default class OperatorModeStateService extends Service {
     });
     this.replaceItemInStack(item, newItem);
     return newItem;
+  }
+
+  // Whether to offer the user `deleteCard` for this id. The realm's
+  // permissions answer at once for a user who may write it. A card can also
+  // be deleted on a grant in the realm's policy, which the realm alone can
+  // tell, so for a card the user can't write the realm is asked, and this
+  // reads `false` until it answers. A file's delete takes the source route,
+  // which only the permissions admit. Advisory, like every capability answer:
+  // the realm decides again when the delete is sent.
+  canDeleteCard(cardId: string): boolean {
+    if (this.realm.canWrite(cardId)) {
+      return true;
+    }
+    if (takesFileDeleteRoute(undefined, cardId, this.store)) {
+      return false;
+    }
+    return (
+      this.capabilities.canInvoke('delete', cardId.replace(/\.json$/, '')) ===
+      true
+    );
   }
 
   // Deletes a card instance, or a file when the id names one (a FileDef row
@@ -509,8 +697,8 @@ export default class OperatorModeStateService extends Service {
     if (this._state.stacks.length === 0) {
       const realmURL = this.getRealmURLFromItemId(item.id);
       const isIndexCard = isRealmIndexCardId(
-        item.id,
-        realmURL,
+        rri(item.id),
+        ri(realmURL),
         this.network.virtualNetwork,
       );
       if (isIndexCard) {
@@ -681,6 +869,16 @@ export default class OperatorModeStateService extends Service {
       .map((stack) => stack[stack.length - 1]);
   }
 
+  // The top card the user most recently interacted with: the one keyboard
+  // shortcuts such as Escape act on.
+  mostRecentlyInteractedTopItem(): StackItem | undefined {
+    let topItems = this.topMostStackItems();
+    if (topItems.length === 0) return undefined;
+    return topItems.reduce((a, b) =>
+      b.lastInteractedAt > a.lastInteractedAt ? b : a,
+    );
+  }
+
   // Opening a card that is already behind you in the trail is a navigation
   // *back* to it — an in-page "up" link, or a second visit to the same page —
   // so unwind to it rather than stacking another copy of a page the user is
@@ -730,7 +928,7 @@ export default class OperatorModeStateService extends Service {
   get isViewingCardInCodeMode() {
     return (
       this._state.submode === Submodes.Code &&
-      this.codePathString?.endsWith('.json')
+      this._state.codePath?.endsWith('.json')
     );
   }
 
@@ -765,7 +963,7 @@ export default class OperatorModeStateService extends Service {
       }
       // Alternatively we may simply be looking at a card in code mode
       if (this.isViewingCardInCodeMode) {
-        let cardId = rri(this.codePathString!.replace(/\.json$/, ''));
+        let cardId = rri(this._state.codePath!.replace(/\.json$/, ''));
         if (!openCardsInCodeMode.includes(cardId)) {
           openCardsInCodeMode.push(cardId);
         }
@@ -790,13 +988,6 @@ export default class OperatorModeStateService extends Service {
       .filter(isCardInstance);
     return cards;
   });
-
-  get openFileURL(): string | undefined {
-    if (this._state.submode === Submodes.Code) {
-      return this._state.codePath?.href;
-    }
-    return undefined;
-  }
 
   stackIsEmpty(stackIndex: number) {
     return this._state.stacks[stackIndex].length === 0;
@@ -824,7 +1015,7 @@ export default class OperatorModeStateService extends Service {
 
   async updateModuleInspectorView(view: ModuleInspectorView) {
     this._state.moduleInspector = view;
-    this.moduleInspectorHistory[this.state.codePath?.href ?? ''] = view;
+    this.moduleInspectorHistory[this._state.codePath ?? ''] = view;
     window.localStorage.setItem(
       ModuleInspectorSelections,
       JSON.stringify(this.moduleInspectorHistory),
@@ -869,11 +1060,16 @@ export default class OperatorModeStateService extends Service {
 
   get codePathRelativeToRealm() {
     if (this._state.codePath && this.realmURL) {
-      let realmPath = new RealmPaths(ri(this.realmURL));
-
-      if (realmPath.inRealm(this._state.codePath)) {
+      // The realm URL is in the spelling the realm advertises, which can be a
+      // virtual alias of the URL the file is served from, so both sides are
+      // compared in RRI form.
+      let realmPath = new RealmPaths(
+        ri(this.network.virtualNetwork.unresolveURL(this.realmURL)),
+      );
+      let codePath = this._state.codePath;
+      if (realmPath.inRealm(codePath)) {
         try {
-          return realmPath.local(rri(this._state.codePath!.href));
+          return realmPath.local(codePath);
         } catch (err: any) {
           if (err.status === 404) {
             return undefined;
@@ -886,15 +1082,36 @@ export default class OperatorModeStateService extends Service {
     return undefined;
   }
 
-  get codePathString(): RealmResourceIdentifier | undefined {
-    return this._state.codePath?.toString() as
-      | RealmResourceIdentifier
-      | undefined;
+  private get codePathURL(): URL | null {
+    let codePath = this._state.codePath;
+    return codePath ? this.network.virtualNetwork.toURL(codePath) : null;
+  }
+
+  private toCodePathRRI(codePath: string): RealmResourceIdentifier {
+    return this.network.virtualNetwork.unresolveURL(
+      this.network.virtualNetwork.toURL(codePath).href,
+    );
   }
 
   onFileSelected = async (entryPath: LocalPath) => {
     let fileUrl = new RealmPaths(ri(this.realmURL)).fileRRI(entryPath);
     await this.updateCodePath(fileUrl);
+  };
+
+  // Opens a realm file in code mode. The file is resolved before the submode
+  // changes, so code mode never shows the previous file first.
+  openFileInCodeMode = async (url: string) => {
+    if (this.workspaceChooserOpened) {
+      this.closeWorkspaceChooser();
+    }
+    if (
+      this._state.submode === Submodes.Code &&
+      this.toCodePathRRI(url) === this._state.codePath
+    ) {
+      return;
+    }
+    await this.updateCodePath(rri(url));
+    this.updateSubmode(Submodes.Code);
   };
 
   async updateCodePath(
@@ -906,13 +1123,15 @@ export default class OperatorModeStateService extends Service {
         ? this.network.virtualNetwork.toURL(codePath)
         : codePath;
     let canonicalCodePath = await this.determineCanonicalCodePath(codePathURL);
-    this._state.codePath = canonicalCodePath;
+    this._state.codePath = canonicalCodePath
+      ? this.toCodePathRRI(canonicalCodePath.href)
+      : null;
     this.updateOpenDirsForNestedPath();
     this.schedulePersist();
 
     moduleInspectorView =
       moduleInspectorView ??
-      this.moduleInspectorHistory[canonicalCodePath?.href ?? ''] ??
+      this.moduleInspectorHistory[this._state.codePath ?? ''] ??
       DEFAULT_MODULE_INSPECTOR_VIEW;
 
     this.updateModuleInspectorView(moduleInspectorView);
@@ -925,7 +1144,9 @@ export default class OperatorModeStateService extends Service {
     moduleInspector: ModuleInspectorView,
   ) {
     if (codePath) {
-      this.moduleInspectorHistory[codePath] = moduleInspector;
+      this.moduleInspectorHistory[
+        this.network.virtualNetwork.unresolveURL(codePath)
+      ] = moduleInspector;
       window.localStorage.setItem(
         ModuleInspectorSelections,
         JSON.stringify(this.moduleInspectorHistory),
@@ -960,7 +1181,8 @@ export default class OperatorModeStateService extends Service {
     // typically used when, serving a redirect in the code path
     // solve UX issues with back button referring back to request url of redirect
     // when it should refer back to the previous code path
-    this._state.codePath = codePath;
+    this._state.codePath = codePath ? this.toCodePathRRI(codePath.href) : null;
+    this.recordViewedCards();
     this.router.replaceWith('index-root', {
       queryParams: {
         operatorModeState: this.serialize(),
@@ -1063,6 +1285,7 @@ export default class OperatorModeStateService extends Service {
     if (this.isDestroyed) {
       return;
     }
+    this.recordViewedCards();
     this.operatorModeController.operatorModeState = this.serialize();
     // This sets the title of the document for it's appearance in the browser
     // history (which needs to happen after the history pushState)--the
@@ -1082,7 +1305,7 @@ export default class OperatorModeStateService extends Service {
     let state: SerializedState = {
       stacks: [],
       submode: this._state.submode,
-      codePath: this._state.codePath?.toString(),
+      codePath: this._state.codePath ?? undefined,
       trail,
       fileView: this._state.fileView?.toString() as FileView,
       openDirs: Object.fromEntries(this._state.openDirs.entries()),
@@ -1173,7 +1396,9 @@ export default class OperatorModeStateService extends Service {
     let newState: OperatorModeState = new TrackedObject({
       stacks: new TrackedArray([]),
       submode: rawState.submode ?? Submodes.Interact,
-      codePath: rawState.codePath ? new URL(rawState.codePath) : null,
+      codePath: rawState.codePath
+        ? this.toCodePathRRI(rawState.codePath)
+        : null,
       hostModePrimaryCard: rawState.trail?.[0]?.replace(/\.json$/, '') ?? null,
       hostModeStack: new TrackedArray(
         rawState.trail
@@ -1211,6 +1436,7 @@ export default class OperatorModeStateService extends Service {
             stackIndex,
             type: item.type,
             useBaseTemplate: item.useBaseTemplate,
+            opening: new StackItemOpening(true),
           }),
         );
       }
@@ -1287,6 +1513,14 @@ export default class OperatorModeStateService extends Service {
 
   @cached
   get realmURL(): string {
+    return this.openRealmURL ?? this.realm.defaultReadableRealm.path;
+  }
+
+  // The realm currently open: that of the open file, stack or host card, or
+  // else of the workspace last opened. Undefined when there is none, where
+  // `realmURL` falls back to a default realm.
+  @cached
+  get openRealmURL(): string | undefined {
     let { submode } = this._state;
     if (submode === Submodes.Code) {
       if (isReady(this.openFile.current)) {
@@ -1331,11 +1565,7 @@ export default class OperatorModeStateService extends Service {
       }
     }
 
-    if (this.cachedRealmURL) {
-      return this.cachedRealmURL.href;
-    }
-
-    return this.realm.defaultReadableRealm.path;
+    return this.cachedRealmURL?.href;
   }
 
   get currentRealmInfo() {
@@ -1390,7 +1620,7 @@ export default class OperatorModeStateService extends Service {
   }
 
   openFile = maybe(this, (context: object) => {
-    let codePath = this._state.codePath;
+    let codePath = this.codePathURL;
 
     if (!codePath) {
       return undefined;
@@ -1402,6 +1632,9 @@ export default class OperatorModeStateService extends Service {
         if (state === 'ready') {
           this.cachedRealmURL = new URL(this.readyFile.realmURL);
           this.updateOpenDirsForNestedPath();
+          // the file can finish loading mid-render, and Recents is read in
+          // that same render
+          schedule('afterRender', () => this.recordViewedCards());
         }
 
         this.openFileSubscribers.forEach((subscriber) =>
@@ -1505,6 +1738,14 @@ export default class OperatorModeStateService extends Service {
     this.schedulePersist();
   }
 
+  // Opens the workspace chooser in this page's state without writing it to
+  // the URL, for a page the index route is about to open it on: the route
+  // writes the same state once it has booted the session. Until then the page
+  // shows the chooser rather than an empty interact submode.
+  showWorkspaceChooserBeforeBoot() {
+    this._state.workspaceChooserOpened = true;
+  }
+
   // Operator mode state is persisted in a query param, which lives in the index controller
   get operatorModeController(): IndexController {
     let controller = getOwner(this)!.lookup(
@@ -1518,7 +1759,7 @@ export default class OperatorModeStateService extends Service {
     return (
       JSON.parse(
         window.localStorage.getItem(ModuleInspectorSelections) ?? '{}',
-      )[this.codePathString ?? ''] ?? DEFAULT_MODULE_INSPECTOR_VIEW
+      )[this._state.codePath ?? ''] ?? DEFAULT_MODULE_INSPECTOR_VIEW
     );
   }
 
@@ -1526,9 +1767,6 @@ export default class OperatorModeStateService extends Service {
     if (this.moduleInspectorPanel === 'preview') {
       let playgroundSelections =
         this.playgroundPanelService.playgroundSelections ?? {};
-      if (this.codePathString && playgroundSelections[this.codePathString]) {
-        return playgroundSelections[this.codePathString];
-      }
       let selectedCodeRefUrl = this.codeSemanticsService.selectedCodeRef
         ? internalKeyFor(
             this.codeSemanticsService.selectedCodeRef!,
@@ -1567,6 +1805,7 @@ export default class OperatorModeStateService extends Service {
         submode: 'workspace-chooser',
         debug: this.operatorModeController.debug,
         openCardIds: [],
+        realmPrefixes: this.realmPrefixes,
         workspaces: [...userWorkspaces, ...catalogWorkspaces],
       };
       let errorsDisplayed = this.errorDisplay.getDisplayedErrors();
@@ -1577,7 +1816,7 @@ export default class OperatorModeStateService extends Service {
     }
     if (this._state.submode === Submodes.Code) {
       codeMode = {
-        currentFile: this.codePathString,
+        currentFile: this._state.codePath ?? undefined,
       };
 
       // Add selection range information when in code mode
@@ -1594,7 +1833,7 @@ export default class OperatorModeStateService extends Service {
       if (this.isViewingCardInCodeMode) {
         codeMode.moduleInspectorPanel = 'preview';
         codeMode.previewPanelSelection = {
-          cardId: rri(this.codePathString!.replace(/\.json$/, '')),
+          cardId: rri(this._state.codePath!.replace(/\.json$/, '')),
           format: this.currentViewingFormat ?? 'isolated',
         };
       } else {
@@ -1625,21 +1864,134 @@ export default class OperatorModeStateService extends Service {
       canRead: this.realm.canRead(realmUrl),
       canWrite: this.realm.canWrite(realmUrl),
     };
+    // A realm's policy decides only for a caller its permissions decline, so
+    // it matters to the assistant only where the user can't write. The realm
+    // refuses its config card to a caller its permissions don't let read, so
+    // only a reader can learn which policy the realm names. The host can still
+    // tell that a policy judges such a caller, if not which one, and the
+    // Realm Runner serves them on the same sign (ADR 022 §1.8).
+    let realmPolicy: RealmPolicyForContext | undefined;
+    if (!realmPermissions.canWrite) {
+      if (realmPermissions.canRead) {
+        realmPolicy = await this.realmPolicyForAIBot(realmUrl);
+      } else if (this.realm.admitsOnlyThroughPolicy(ri(realmUrl))) {
+        realmPolicy = {};
+      }
+    }
 
     let result: BoxelContext = {
       agentId: this.matrixService.agentId,
       submode: this._state.submode,
       debug: this.operatorModeController.debug,
       openCardIds,
+      realmPrefixes: this.realmPrefixes,
       realmUrl,
       realmPermissions,
+      ...(realmPolicy ? { realmPolicy } : {}),
       codeMode,
     };
     let errorsDisplayed = this.errorDisplay.getDisplayedErrors();
     if (errorsDisplayed.length) {
       result.errorsDisplayed = errorsDisplayed;
     }
+    if (
+      result.realmPolicy?.rules &&
+      new TextEncoder().encode(JSON.stringify(result)).length >
+        MAX_CONTEXT_BYTES_WITH_POLICY_RULES
+    ) {
+      result.realmPolicy = { card: result.realmPolicy.card, tooLarge: true };
+    }
     return result;
+  }
+
+  // The policy the realm's config names, with the rules the user can read on
+  // it. Both cards are read through the store, and a read here takes no
+  // reference. So a repeat read within a few minutes is served from the store,
+  // while the store's sweep evicts the cards two to four minutes after they
+  // were read, and the next read fetches them again. Until then the store
+  // reloads a card on its realm's index event only while something else from
+  // that realm is referenced, which a policy card in another realm usually
+  // isn't. The rules the context carries can therefore lag an edit to the
+  // policy by those few minutes, which an advisory note can bear: the realm
+  // decides each invocation against the policy in force. Whatever can't be
+  // read is left out rather than failing the message. A config card that
+  // doesn't load leaves the context without a policy: it says nothing of
+  // whether the realm names one, and the realms a user can only read mostly
+  // name none, so the context claims a policy only where the host knows of
+  // one. A policy card that doesn't load leaves its rules unknown.
+  private async realmPolicyForAIBot(
+    realmURL: string,
+  ): Promise<RealmPolicyForContext | undefined> {
+    let configId = new RealmPaths(ri(realmURL)).fileRRI('realm');
+    let config = await this.storeGetQuietly(configId);
+    // Read as the realm reads it, so a pointer the realm ignores names nothing.
+    let pointer = isCardInstance(config)
+      ? realmPolicyCardNamed(
+          (config as RealmConfigCard).policy,
+          this.network.virtualNetwork,
+        )
+      : undefined;
+    if (!pointer) {
+      return undefined;
+    }
+    let policyId = rri(pointer);
+    let policy = await this.storeGetQuietly(policyId);
+    if (!isCardInstance(policy)) {
+      return { card: policyId };
+    }
+    let card = policy.id ? rri(policy.id) : policyId;
+    // A rule whose type isn't a module and a name, and a grant that names no
+    // operation, are left out: the realm compiles neither, so neither grants
+    // anything.
+    let rules: NonNullable<RealmPolicyForContext['rules']> = [];
+    for (let rule of (policy as RealmPolicyCard).rules ?? []) {
+      if (!rule?.targetType) {
+        continue;
+      }
+      // A rule's type is stored as its author wrote it, so a relative module
+      // is resolved against the policy card.
+      let targetType = codeRefWithAbsoluteIdentifier(
+        rule.targetType,
+        card,
+        undefined,
+      );
+      if (!isResolvedCodeRef(targetType)) {
+        continue;
+      }
+      let grants = (rule.grants ?? []).flatMap((grant) =>
+        grant?.operation
+          ? [
+              {
+                operation: grant.operation,
+                ...(grant.where?.source ? { where: grant.where.source } : {}),
+              },
+            ]
+          : [],
+      );
+      if (grants.length > 0) {
+        rules.push({ targetType, grants });
+      }
+    }
+    return { card, rules };
+  }
+
+  private async storeGetQuietly(id: RealmResourceIdentifier) {
+    try {
+      return await this.store.get(id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // The identifiers in the AI context are RRIs, so the context carries the
+  // URL each realm prefix stands for: the assistant reads files by URL.
+  private get realmPrefixes(): Record<string, string> {
+    let { virtualNetwork } = this.network;
+    return Object.fromEntries(
+      virtualNetwork
+        .knownRealms()
+        .map((prefix) => [prefix, virtualNetwork.toURLHref(prefix)]),
+    );
   }
 
   private makeRemoteIdsList(

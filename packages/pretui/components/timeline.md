@@ -1,11 +1,11 @@
 ## What it is
 
-A chronological sequence rendered as an ordered list with a vertical rail: audit trails, order history, a record's lifecycle, a batch's journey. Use it when the *order* and the *when* are both load-bearing. If items arrive continuously and the reader pages through them, **Feed** is the right pattern (and has the ARIA for it). If the sequence is a process the user is completing, **StepList**. If it is just a list, a list.
+A chronological sequence rendered as an ordered list with a vertical rail: audit trails, order history, a record's lifecycle, a batch's journey. Use it when the _order_ and the _when_ are both load-bearing. If items arrive continuously and the reader pages through them, **Feed** is the right pattern (and has the ARIA for it). If the sequence is a process the user is completing, **StepList**. If it is just a list, a list.
 
 ## The contract
 
 ```
-@events: TimelineEvent[]   { id, title, at?, status?, token?, person?, body?, icon? }
+@events: TimelineEvent[]   { id, title, at?, status?, statusTone?, token?, person?, body?, icon? }
 @label?, @density? ('expanded' | 'compact'), @now?
 <:default>   — replaces the body
 Element: an <ol>
@@ -13,7 +13,7 @@ Element: an <ol>
 
 **The order you pass is the order rendered and numbered.** No sorting, no reversing. Newest-first and oldest-first are both legitimate and the component refuses to guess.
 
-**The event fields map onto kit components rather than to strings:** `status` → **StatusChip** (hue derived from the value, Law 2), `token` → **Token** (machine values as jewelry, Law 3), `at` → **RelativeTime** (timer-free, `@now` supplied by the caller), `person` → **Avatar** plus name. That is the interesting design decision: the data shape is declarative, and the visual vocabulary is the kit's, so every timeline in a product looks the same and none of them invent their own status colours.
+**The event fields map onto kit components rather than to strings:** `status` → **StatusChip** (hue derived from the value, Law 2, unless `statusTone` names the chip's tone for a status whose meaning the value's hue can't carry), `token` → **Token** (machine values as jewelry, Law 3), `at` → **RelativeTime** (timer-free, `@now` supplied by the caller), `person` → **Avatar** plus name. That is the interesting design decision: the data shape is declarative, and the visual vocabulary is the kit's, so every timeline in a product looks the same and none of them invent their own status colors.
 
 `@density='compact'` collapses each event to one line with a smaller marker and no marker ring; `expanded` gives each a body block.
 
@@ -58,6 +58,6 @@ Rail and markers: `--border` (rail), `--card` (marker fill), `--pretui-shadow-ha
 
 The 11px compact glyph, the marker sizes and the rail width are fixed; density is an arg, not a token.
 
-Because the rail is a pseudo-element behind opaque markers, a season must keep `--card` (the marker fill) opaque and distinct from `--border` — a transparent or near-border marker fill lets the rail show through and the sequence stops reading as discrete moments.
+Because the rail is a pseudo-element behind opaque markers, a theme must keep `--card` (the marker fill) opaque and distinct from `--border` — a transparent or near-border marker fill lets the rail show through and the sequence stops reading as discrete moments.
 
 The styles sit in `@layer PretComposite`, above RelativeTime's `PretComponent` layer, so what this component sets on RelativeTime wins by layer order. A caller's unlayered CSS overrides both without a more specific selector.

@@ -691,19 +691,14 @@
                       "title": "Delete job ${__value.raw}",
                       "fetch": {
                         "method": "POST",
-                        "url": "${realm_server}_grafana-complete-job",
+                        "url": "/api/datasources/proxy/uid/realm-server-operator/_grafana-complete-job",
                         "queryParams": [
                           [
                             "job_id",
                             "${__value.raw}"
                           ]
                         ],
-                        "headers": [
-                          [
-                            "Authorization",
-                            "Bearer ${grafana_secret}"
-                          ]
-                        ],
+                        "headers": [],
                         "body": ""
                       },
                       "confirmation": "Delete waiting job ${__value.raw}? This marks it as completed without running it.",
@@ -850,9 +845,19 @@
                   "value": [
                     {
                       "options": {
-                        "pattern": "^(.{6}).*$",
+                        "pattern": "^.*-([0-9a-f]{8}-pid-\\d+)$",
                         "result": {
                           "index": 0,
+                          "text": "View logs ($1)"
+                        }
+                      },
+                      "type": "regex"
+                    },
+                    {
+                      "options": {
+                        "pattern": "^(.+)$",
+                        "result": {
+                          "index": 1,
                           "text": "View logs ($1)"
                         }
                       },
@@ -876,19 +881,14 @@
                       "title": "Delete reservation ${__value.raw}",
                       "fetch": {
                         "method": "POST",
-                        "url": "${realm_server}_grafana-complete-job",
+                        "url": "/api/datasources/proxy/uid/realm-server-operator/_grafana-complete-job",
                         "queryParams": [
                           [
                             "reservation_id",
                             "${__value.raw}"
                           ]
                         ],
-                        "headers": [
-                          [
-                            "Authorization",
-                            "Bearer ${grafana_secret}"
-                          ]
-                        ],
+                        "headers": [],
                         "body": ""
                       },
                       "confirmation": "Cancel running reservation ${__value.raw}? The worker will stop processing it.",
@@ -1035,9 +1035,19 @@
                   "value": [
                     {
                       "options": {
-                        "pattern": "^(.{6}).*$",
+                        "pattern": "^.*-([0-9a-f]{8}-pid-\\d+)$",
                         "result": {
                           "index": 0,
+                          "text": "View logs ($1)"
+                        }
+                      },
+                      "type": "regex"
+                    },
+                    {
+                      "options": {
+                        "pattern": "^(.+)$",
+                        "result": {
+                          "index": 1,
                           "text": "View logs ($1)"
                         }
                       },
@@ -1123,22 +1133,7 @@
       "workflow:queue"
     ],
     "templating": {
-      "list": [
-        {
-          "hide": 2,
-          "name": "realm_server",
-          "query": "__REALM_SERVER_URL__",
-          "skipUrlSync": false,
-          "type": "constant"
-        },
-        {
-          "hide": 2,
-          "name": "grafana_secret",
-          "query": "REPLACE_AT_APPLY_TIME",
-          "skipUrlSync": true,
-          "type": "constant"
-        }
-      ]
+      "list": []
     },
     "time": {
       "from": "now-2d",

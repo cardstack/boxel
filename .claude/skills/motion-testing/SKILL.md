@@ -6,7 +6,7 @@ description: >-
   (setupChoreo, orphanCount, strandedTransforms). Use when writing or
   debugging a test that renders motion elements, Presence, layout animation,
   or Choreo in glimmer-motion / Choreo code in this repo
-  (packages/glimmer-motion, packages/choreo, the Choreo gallery and test app,
+  (packages/glimmer-motion, packages/choreo, the Choreo gallery,
   host UI that animates with them) — and to avoid sleep()-based flake.
 ---
 
@@ -64,10 +64,14 @@ module('the inbox', function (hooks) {
   (`@cardstack/choreo/test-support`) — the two invariants to assert
   after any interruption test: nothing parked in a Choreo orphan
   layer, nothing wearing a transform nobody is animating.
-- **`live(selector)` / `liveAll(selector)`** (`@cardstack/choreo/test-support`)
-  — query while a crossing may be aloft. A leaver's skin is parked in
-  `[data-choreo-orphans]`, so a bare `querySelector` can return the ghost
-  rather than the live element.
+- **`live(selector)` / `liveAll(selector)`** (`glimmer-motion/test-support`,
+  re-exported by `@cardstack/choreo/test-support`) — query while an exit may
+  still be playing. A leaver kept on screen for its exit (a Choreo orphan, a
+  `<Presence @mode="snapshot">` copy) is a memory, marked
+  `data-motion-memory`. Its test hooks carry a suffix (`data-test-title`
+  becomes `data-test-title-memory`), so a hook selector finds only the live
+  element, and a test that means the leaver adds the suffix. A class, role or
+  tag selector can still return the memory; `live()` skips it.
 - **`advanceGate()`** opens every parked `c.Gate` and settles;
   **`seekTo(seconds)`** pauses every live run and sets its clock — the way
   to assert a frame mid-timeline without timing it.
@@ -86,9 +90,12 @@ module('the inbox', function (hooks) {
   the suite in headless Chrome, compiled from source), or `pnpm start:test`
   there for interactive runs. The Choreo and film suites run the same way in
   `packages/choreo`, compiling choreo and glimmer-motion from source. The
-  tests that render gallery demos run with `pnpm test` in
-  `packages/choreo-test-app` (builds the suite, runs it in Chrome), or
-  `pnpm start:test` there for interactive runs. The gallery realm's own
+  tests that render gallery demos are the host integration modules
+  `Integration | Choreo gallery | …`
+  (`packages/host/tests/integration/choreo-gallery-*-test.{gts,ts}` and
+  `choreo-feature-reel-test.gts`); run them with
+  `ember test --path dist --filter "Choreo gallery"` from `packages/host`,
+  with the host and realm-server running. The gallery realm's own
   `*.test.gts` files run with `pnpm test` in `packages/choreo-gallery`
   (`boxel test realm`).
 

@@ -47,6 +47,20 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: ./.github/actions/init
 
+      - name: Check docs/ holds only linked docs and ADRs
+        run: node scripts/check-docs-dir.mts
+
+      - name: Check agent skill frontmatter parses
+        # A SKILL.md whose frontmatter fails to parse is skipped by every agent
+        # harness that reads it, so the skill silently disappears from the
+        # session that needed it. See the script's header for what it guards.
+        if: ${{ !cancelled() }}
+        run: node scripts/check-skill-frontmatter.mjs
+
+      - name: Check env-vars.sh asks mkcert only when it has to
+        if: ${{ !cancelled() }}
+        run: node scripts/check-env-vars-mkcert.mts
+
       - name: Lint Boxel Icons
         if: ${{ !cancelled() }}
         run: pnpm run lint
@@ -93,6 +107,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm run lint
         working-directory: packages/realm-server
+      - name: Lint Secure Origin
+        # Includes rebuilding the secure origin's pages: the build fails on any
+        # module outside the package's import allowlist, and on any difference
+        # from the committed build-record.json. The unit tests pin what the
+        # allowlist refuses. The components' suite runs in ci.yaml.
+        if: ${{ !cancelled() }}
+        run: pnpm run lint && pnpm test:unit
+        working-directory: packages/secure-origin
       - name: Lint Realm Test Harness
         if: ${{ !cancelled() }}
         run: pnpm run lint
@@ -109,6 +131,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm run lint
         working-directory: packages/postgres
+      - name: Lint Realm Historian
+        if: ${{ !cancelled() }}
+        run: pnpm run lint
+        working-directory: packages/realm-historian
       - name: Lint Base Realm
         if: ${{ !cancelled() }}
         run: pnpm run lint
@@ -121,6 +147,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm run lint
         working-directory: packages/school-example-realm
+      - name: Lint Test Realm Cards
+        if: ${{ !cancelled() }}
+        run: pnpm run lint
+        working-directory: packages/test-realm-cards
       - name: Lint Pret UI
         if: ${{ !cancelled() }}
         run: pnpm run lint
@@ -144,6 +174,10 @@ jobs:
       - name: Lint AI Assistant Evals
         if: ${{ !cancelled() }}
         run: pnpm run lint
+        working-directory: packages/ai-assistant-evals
+      - name: Test AI Assistant Evals
+        if: ${{ !cancelled() }}
+        run: pnpm test
         working-directory: packages/ai-assistant-evals
       - name: Lint Bot Runner
         if: ${{ !cancelled() }}
@@ -173,10 +207,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm run lint
         working-directory: packages/choreo-player
-      - name: Lint Choreo Test App
-        if: ${{ !cancelled() }}
-        run: pnpm run lint
-        working-directory: packages/choreo-test-app
       - name: Lint Choreo Gallery
         if: ${{ !cancelled() }}
         run: pnpm run lint

@@ -25,8 +25,6 @@ import {
   SupportedMimeType,
   subscribeToRealm,
   codeRefFromInternalKey,
-  loaderForModule,
-  type Loader,
   type Query,
 } from '@cardstack/runtime-common';
 
@@ -52,17 +50,9 @@ import type { RealmEventContent } from './matrix-event';
 import type { Spec } from './spec';
 import StringField from './string';
 
-// The loader this module runs under. A fetched copy gets the loader that
-// served it, a bundled copy the one the host publishes for bundled modules;
-// either way its `fetch` resolves realm URLs through the virtual network.
-function myLoader(): Loader {
-  // tsc checks this file as CommonJS output when it checks realm-server, and
-  // so rejects the `import.meta` read; the read is all that is suppressed.
-  // @ts-ignore
-  return loaderForModule(import.meta);
-}
-
 const [_CardView, StripView, GridView] = VIEW_OPTIONS;
+
+const GRID_PAGE_SIZE = 100;
 
 class Isolated extends Component<typeof CardsGrid> {
   <template>
@@ -82,6 +72,8 @@ class Isolated extends Component<typeof CardsGrid> {
       @onChangeFilter={{this.onChangeFilter}}
       @onChangeView={{this.onChangeView}}
       @onChangeSort={{this.onChangeSort}}
+      @page={{this.currentPage}}
+      @onPageChange={{this.onChangePage}}
     >
       <:content>
         {{#if @canEdit}}
@@ -151,7 +143,42 @@ class Isolated extends Component<typeof CardsGrid> {
     return {
       ...this.activeFilter.query,
       sort: this.activeSort?.sort,
+      // The server pages every search, so the grid asks for its pages
+      // explicitly and offers controls to step through them, rather than
+      // showing a first page with no way past it.
+      page: {
+        size: this.pageSize,
+        number: this.currentPage - 1,
+      },
     };
+  }
+
+  private get pageSize(): number {
+    return (this.args.model.constructor as typeof CardsGrid).gridPageSize;
+  }
+
+  // The page (1-based) belongs to the filter + sort it was chosen under:
+  // choosing a filter or a sort, even the same one again, starts the grid at
+  // page 1. A live re-run keeps the filter and sort, so it stays on the page;
+  // so does a realm event that rebuilds the filter list, since the rebuilt
+  // filter carries the same query and the key still matches. It lives only in
+  // this component, so a reload also starts at page 1.
+  @tracked private chosenPage: { key: string; page: number } | undefined;
+
+  private get pageKey(): string {
+    return JSON.stringify({
+      filter: this.activeFilter?.query?.filter,
+      sort: this.activeSort?.sort,
+    });
+  }
+
+  private get currentPage(): number {
+    let chosen = this.chosenPage;
+    return chosen && chosen.key === this.pageKey ? chosen.page : 1;
+  }
+
+  @action private onChangePage(page: number) {
+    this.chosenPage = { key: this.pageKey, page };
   }
 
   private get realms(): string[] {
@@ -278,10 +305,12 @@ class Isolated extends Component<typeof CardsGrid> {
 
   @action private onChangeFilter(filter: FilterOption) {
     this.activeFilter = filter;
+    this.chosenPage = undefined;
   }
 
   @action private onChangeSort(option: SortOption) {
     this.activeSort = option;
+    this.chosenPage = undefined;
   }
 
   @action private onChangeView(viewId: ViewOption['id']) {
@@ -345,7 +374,8 @@ class Isolated extends Component<typeof CardsGrid> {
     if (!realm) {
       return;
     }
-    let response = await myLoader().fetch(`${realm}_types`, {
+    // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+    let response = await import.meta.loader.fetch(`${realm}_types`, {
       headers: {
         Accept: SupportedMimeType.CardTypeSummary,
       },
@@ -462,19 +492,19 @@ class Isolated extends Component<typeof CardsGrid> {
 
     try {
       // Load the welcome-to-boxel card
-      const welcomeCardUrl = `https://cardstack.com/base/welcome-to-boxel.json`;
+      const welcomeCardUrl = `${baseRealmRRI}welcome-to-boxel`;
       const welcomeCard = (await this.args.context.store.get(
         welcomeCardUrl,
       )) as BaseDef;
 
       // Load the ai-app-generator card
-      const aiAppGeneratorUrl = `https://cardstack.com/base/ai-app-generator.json`;
+      const aiAppGeneratorUrl = `${baseRealmRRI}ai-app-generator`;
       const aiAppGeneratorCard = (await this.args.context.store.get(
         aiAppGeneratorUrl,
       )) as BaseDef;
 
       // Load the community cards
-      const communityCardsUrl = `https://cardstack.com/base/join-the-community.json`;
+      const communityCardsUrl = `${baseRealmRRI}join-the-community`;
       const communityCards = (await this.args.context.store.get(
         communityCardsUrl,
       )) as BaseDef;
@@ -510,6 +540,8 @@ export class CardsGrid extends CardDef {
   static icon = LayoutGridPlusIcon;
   static isolated = Isolated;
   static prefersWideFormat = true;
+  // How many cards one page of the grid shows.
+  static gridPageSize = GRID_PAGE_SIZE;
   @field realmName = contains(StringField, {
     computeVia: function (this: CardsGrid) {
       return this[realmInfo]?.name;

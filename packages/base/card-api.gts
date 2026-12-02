@@ -14,6 +14,7 @@ import {
   type MenuItemOptions,
   not,
 } from '@cardstack/boxel-ui/helpers';
+import { ignoredByPasswordManagers } from './components/password-managers';
 import {
   getBoxComponent,
   type BoxComponent,
@@ -38,6 +39,7 @@ import {
   hasNothingToShow,
   getSerializer,
   humanReadable,
+  identify,
   identifyCard,
   computeContentHash,
   inferContentType,
@@ -52,8 +54,6 @@ import {
   isRelationship,
   loadCardDef,
   loadCardDocument,
-  Loader,
-  loaderForModule,
   localId,
   meta,
   primitive,
@@ -70,6 +70,7 @@ import {
   type LooseSingleCardDocument,
   type CardDocument,
   type CardResourceMeta,
+  type KeyReadiness,
   type ResolvedCodeRef,
   type getCard,
   type getCards,
@@ -92,12 +93,15 @@ import {
   runtimeNonQueryDependencyContext,
   runtimeQueryDependencyContext,
   type RuntimeDependencyTrackingContext,
+  ri,
   rri,
   resolveRRIReference,
+  type RealmIdentifier,
   type RealmResourceIdentifier,
   type VirtualNetwork,
   isDirectIndexedFieldKey,
   cardTypeName,
+  decodedLastSegmentOfIdentifier,
   fileNameFromUrl,
   referenceNamesFile,
   isDeclaredCaptureFormat,
@@ -126,6 +130,7 @@ import {
 import { isSavedInstance } from './-private';
 import { untitledCardTitle } from './untitled-card-title';
 import type { ComponentLike } from '@glint/template';
+import { dropComputedTurnMemo } from './computed-turn-memo';
 import { initSharedState } from './shared-state';
 import DefaultFittedTemplate from './default-templates/fitted';
 import DefaultEmbeddedTemplate from './default-templates/embedded';
@@ -178,6 +183,7 @@ import {
   type JSONAPISingleResourceDocument,
   type SerializeOpts,
   getCardMeta,
+  unidentifiedDefinitionError,
 } from './card-serialization';
 import {
   assertScalar,
@@ -431,6 +437,27 @@ export interface CardContext<T extends CardDef = CardDef> {
     target: CardDef | string | typeof CardDef,
     opts?: { realm?: string },
   ) => boolean | undefined;
+  // Would the `callApi` named `operation` on `target` have the credentials it
+  // sends, if this session invoked it here, and if not, what would fix it?
+  // Asked on the same request as `canInvoke` and answered the same way:
+  // synchronously, `undefined` while the realm is being asked, and asked
+  // again when the user comes back from the secure window. One template
+  // branch per answer: `ready` shows the data, `needs-connect`,
+  // `needs-approval` and `needs-reapproval` show a button that opens the
+  // secure window, `needs-admin` says an administrator of the realm needs to
+  // set this up, `needs-sign-in` asks the user to sign in.
+  //
+  // `undefined` means "not known yet", never "not ready": it is always the
+  // answer in prerendered HTML, which every viewer is served, so a template
+  // shows nothing for it rather than a Connect button. Advisory, like
+  // `canInvoke`: the call checks again.
+  //
+  // Absent where nothing can answer, so consumers guard on it.
+  keyReadiness?: (
+    operation: string,
+    target: CardDef | string | typeof CardDef,
+    opts?: { realm?: string },
+  ) => KeyReadiness | undefined;
   store: Store;
   // Host bridge for the markdown editor's embed chooser. Provided by
   // operator-mode; absent in contexts with no chooser modal (prerender,
@@ -674,6 +701,9 @@ export interface CardStore {
   // depth, so it can't be recovered from the path — `/user/alice/` is a realm
   // and `/user/` is not.
   realmForId(id: string): string | undefined;
+  // The URL a browser can open for `id`: a prefix-form or aliased id folded
+  // onto the realm's served URL, and any id nothing maps returned unchanged.
+  openableURL(id: string): string;
   getCard(url: string): CardDef | undefined;
   getFileMeta(url: string): FileDef | undefined;
   // Whether an instance this store is already holding for `url` is current
@@ -811,26 +841,28 @@ function cardTypeFor(
   boxedElement?: Box<BaseDef>,
   overrides?: () => Map<string, typeof BaseDef> | undefined,
 ): typeof BaseDef {
+  // Reading a box's value walks back up to the containing field, which
+  // re-evaluates it when it is computed, so it is read once.
+  let value = boxedElement?.value;
   let override: typeof BaseDef | undefined;
   if (overrides) {
     let valueKey = `${field.name}${
       boxedElement ? '.' + boxedElement.name : ''
     }`;
-    override = boxedElement?.value ? overrides()?.get(valueKey) : undefined;
+    override = value ? overrides()?.get(valueKey) : undefined;
   } else {
     override =
-      boxedElement?.value && typeof boxedElement.value === 'object'
-        ? getFieldOverrides(boxedElement.value)?.get(field.name)
+      value && typeof value === 'object'
+        ? getFieldOverrides(value)?.get(field.name)
         : undefined;
   }
   if (primitive in field.card) {
     return override ?? field.card;
   }
-  if (boxedElement === undefined || boxedElement.value == null) {
+  if (value == null) {
     return field.card;
   }
-  return Reflect.getPrototypeOf(boxedElement.value)!
-    .constructor as typeof BaseDef;
+  return Reflect.getPrototypeOf(value)!.constructor as typeof BaseDef;
 }
 
 function assertNoDeserializeOverride(cardClass: typeof BaseDef) {
@@ -2458,7 +2490,7 @@ class LinksToMany<FieldT extends LinkableDefConstructor> implements Field<
       }
     }
 
-    return new WatchedArray(
+    let watched = new WatchedArray(
       (oldValue, value) => {
         applySubscribersToInstanceValue(
           instance,
@@ -2474,6 +2506,11 @@ class LinksToMany<FieldT extends LinkableDefConstructor> implements Field<
       rawArrayValues(values),
       { hideSlot: isNonPresentLink },
     );
+    // Assigning an empty list empties the field, so it serializes as
+    // `{ self: null }`. Untagged, serialization would drop it as never set,
+    // and the save would keep the old links.
+    markAuthoredEmptyLink(watched);
+    return watched;
   }
 
   captureQueryFieldSeedData(
@@ -2748,6 +2785,8 @@ export function linksToMany<CardT extends LinkableDefConstructor>(
 
 // (moved below BaseDef & FieldDef declarations)
 
+const instanceMeta = new WeakMap<BaseDef, CardResourceMeta | undefined>();
+
 // TODO: consider making this abstract
 export class BaseDef {
   // this is here because CardBase has no public instance methods, so without it
@@ -2758,7 +2797,18 @@ export class BaseDef {
   // So we need a [relativeTo] property that derives from the root document ID in order to
   // resolve relative links at the FieldDef level.
   [relativeTo]: RealmResourceIdentifier | URL | undefined = undefined;
-  [meta]: CardResourceMeta | undefined = undefined;
+  // An accessor rather than a field so that a write drops the computed turn
+  // memo: computeds read realm meta (realm URL, captures, modification times)
+  // without tracking, and meta is assigned outside `notifyCardTracking` (the
+  // store stamps the version and realm onto a held instance), so a computed
+  // read in the same turn as the write would otherwise see the old meta.
+  get [meta](): CardResourceMeta | undefined {
+    return instanceMeta.get(this);
+  }
+  set [meta](value: CardResourceMeta | undefined) {
+    instanceMeta.set(this, value);
+    dropComputedTurnMemo();
+  }
   declare ['constructor']: BaseDefConstructor;
   static baseDef: undefined;
   static data?: Record<string, any>; // TODO probably refactor this away all together
@@ -3140,11 +3190,23 @@ type PdfCaptureSpec = {
   // of the capture's identity: a change of name alone never changes the
   // capture's URL, and a `keyBy: 'file-content'` slot whose bytes are
   // unchanged carries its capture forward under the new name.
-  filename?: string | CaptureFilenameFunction;
+  filename?: string | CaptureTextFunction;
+  // The document's title, written into the PDF's metadata — what a PDF viewer
+  // shows as the document's name. A string, or a function of the instance,
+  // like `filename`:
+  //
+  //   title: (card: Statement) => `${card.accountName} — ${card.period}`,
+  //
+  // Defaults to the card's `cardTitle` (a FileDef's `name`, minus its
+  // extension). A function that throws or returns an empty value falls back
+  // to that default. The title is part of the document's bytes, so unlike
+  // `filename` it is part of the capture's identity: a change of title
+  // recaptures.
+  title?: string | CaptureTextFunction;
 } & CaptureSpecSource;
 
 // `any` so an author can annotate the parameter as their own card class.
-type CaptureFilenameFunction = (instance: any) => string | null | undefined;
+type CaptureTextFunction = (instance: any) => string | null | undefined;
 
 export type CaptureSpec = RasterCaptureSpec | PdfCaptureSpec;
 
@@ -3159,6 +3221,7 @@ const DECLARED_CAPTURE_SPEC_FIELDS = new Set([
   'keyBy',
   'type',
   'filename',
+  'title',
 ]);
 const DECLARED_CAPTURE_KEY_BY_VALUES = new Set(['generation', 'file-content']);
 const RASTER_OUTPUT_TYPES = new Set(['png', 'jpeg', 'webp']);
@@ -3247,14 +3310,17 @@ function assertValidCaptureSpec(
         `${prefix}: useAsThumbnail cannot appear on a pdf capture — a thumbnail must be an image`,
       );
     }
-    if (
-      entry.filename !== undefined &&
-      typeof entry.filename !== 'function' &&
-      (typeof entry.filename !== 'string' || entry.filename.trim() === '')
-    ) {
-      throw new Error(
-        `${prefix}: filename must be a non-empty string or a function of the instance`,
-      );
+    for (let field of ['filename', 'title'] as const) {
+      let value = entry[field];
+      if (
+        value !== undefined &&
+        typeof value !== 'function' &&
+        (typeof value !== 'string' || value.trim() === '')
+      ) {
+        throw new Error(
+          `${prefix}: ${field} must be a non-empty string or a function of the instance`,
+        );
+      }
     }
     if (
       entry.keyBy !== undefined &&
@@ -3332,6 +3398,11 @@ function assertValidCaptureSpec(
   if (entry.filename !== undefined) {
     throw new Error(
       `${prefix}: filename names a saved document and is only valid on a pdf capture (type: 'pdf')`,
+    );
+  }
+  if (entry.title !== undefined) {
+    throw new Error(
+      `${prefix}: title names a document and is only valid on a pdf capture (type: 'pdf')`,
     );
   }
   if (
@@ -3452,9 +3523,9 @@ export function getCaptures(
 // page boundary to the capture engine: identical to the specs except the
 // capture-only component, which cannot serialize — it is flagged
 // `render: true` and re-resolved in-page by slot name when its capture
-// renders — and a pdf entry's `filename`, which is resolved against
-// `instance` when one is given (the render being captured) and left out
-// otherwise.
+// renders — and a pdf entry's `filename` and `title`, which are resolved
+// against `instance` when one is given (the render being captured) and left
+// out otherwise.
 export function serializeDeclaredCaptures(
   cardOrFileClass: typeof CardDef | typeof FileDef,
   instance?: CardDef | FileDef,
@@ -3491,9 +3562,23 @@ export function serializeDeclaredCaptures(
       payload.format = spec.format;
     }
     if (spec.type === 'pdf' && instance) {
-      let filename = resolveCaptureFilename(spec, instance);
+      let filename = resolveCaptureText(
+        spec,
+        'filename',
+        instance,
+        defaultCaptureFilename(instance),
+      );
       if (filename !== undefined) {
         payload.filename = filename;
+      }
+      let title = resolveCaptureText(
+        spec,
+        'title',
+        instance,
+        defaultCaptureTitle(instance),
+      );
+      if (title !== undefined) {
+        payload.title = title;
       }
     }
     roster[name] = payload;
@@ -3501,31 +3586,30 @@ export function serializeDeclaredCaptures(
   return roster;
 }
 
-// The longest name a roster carries. The serving route sanitizes and caps the
-// name it puts in a header; this bound only keeps an unbounded computed value
-// out of the index's capture manifest.
-const CAPTURE_FILENAME_ROSTER_MAX_LENGTH = 255;
+// The longest name or title a roster carries. The serving route sanitizes and
+// caps the name it puts in a header; this bound only keeps an unbounded
+// computed value out of the index's capture manifest and the PDF's metadata.
+const CAPTURE_TEXT_ROSTER_MAX_LENGTH = 255;
 
-// A pdf slot's save-as name for one instance: the declaration's string or
-// function result, else the instance's default (see `PdfCaptureSpec.filename`).
-function resolveCaptureFilename(
+// A pdf slot's save-as name or title for one instance: the declaration's
+// string or function result, else `fallback`, the instance's default (see
+// `PdfCaptureSpec.filename` and `PdfCaptureSpec.title`).
+function resolveCaptureText(
   spec: PdfCaptureSpec,
+  field: 'filename' | 'title',
   instance: CardDef | FileDef,
+  fallback: string | undefined,
 ): string | undefined {
+  let declaration = spec[field];
   let declared: unknown;
   try {
     declared =
-      typeof spec.filename === 'function'
-        ? spec.filename(instance)
-        : spec.filename;
+      typeof declaration === 'function' ? declaration(instance) : declaration;
   } catch (e) {
-    console.warn(`capture filename function threw; using the default`, e);
+    console.warn(`capture ${field} function threw; using the default`, e);
     declared = undefined;
   }
-  return (
-    boundedCaptureFilename(declared) ??
-    boundedCaptureFilename(defaultCaptureFilename(instance))
-  );
+  return boundedCaptureText(declared) ?? boundedCaptureText(fallback);
 }
 
 // The instance's own name for itself: a FileDef's `name` minus its extension,
@@ -3543,7 +3627,17 @@ function defaultCaptureFilename(
     : title;
 }
 
-function boundedCaptureFilename(value: unknown): string | undefined {
+// The document title a card or file gives itself: a FileDef's `name` minus
+// its extension, or a card's `cardTitle` — the untitled placeholder included,
+// which still names the document better than the host page's own title.
+function defaultCaptureTitle(instance: CardDef | FileDef): string | undefined {
+  if (instance instanceof FileDef) {
+    return instance.name?.replace(/\.[^.]+$/, '');
+  }
+  return instance.cardTitle;
+}
+
+function boundedCaptureText(value: unknown): string | undefined {
   if (typeof value !== 'string') {
     return undefined;
   }
@@ -3554,7 +3648,7 @@ function boundedCaptureFilename(value: unknown): string | undefined {
   if (!trimmed) {
     return undefined;
   }
-  return [...trimmed].slice(0, CAPTURE_FILENAME_ROSTER_MAX_LENGTH).join('');
+  return [...trimmed].slice(0, CAPTURE_TEXT_ROSTER_MAX_LENGTH).join('');
 }
 
 // Shared body of the `captureURLs` getter on CardDef and FileDef (two
@@ -3677,6 +3771,7 @@ export class StringField extends FieldDef {
         @value={{@model}}
         @onInput={{@set}}
         @disabled={{not @canEdit}}
+        {{ignoredByPasswordManagers}}
       />
     </template>
   };
@@ -3953,6 +4048,7 @@ export class NumberField extends FieldDef {
         @errorMessage={{this.textInputValidator.errorMessage}}
         @state={{if this.textInputValidator.isInvalid 'invalid' 'none'}}
         @disabled={{not @canEdit}}
+        {{ignoredByPasswordManagers}}
       />
     </template>
 
@@ -4102,10 +4198,7 @@ export class FileDef extends BaseDef {
     getStream: () => Promise<ByteStream>,
     options: { contentHash?: string; contentSize?: number } = {},
   ): Promise<SerializedFile> {
-    let parsed = new URL(url);
-    let name = decodeURIComponent(
-      parsed.pathname.split('/').pop() ?? parsed.pathname,
-    );
+    let name = decodedLastSegmentOfIdentifier(url);
     let contentType = inferContentType(name);
     let contentHash: string | undefined = options.contentHash;
     let contentSize: number | undefined = options.contentSize;
@@ -5146,7 +5239,7 @@ function trackRuntimeRelationshipModuleDependencies(
     return;
   }
 
-  let identity = Loader.identify(ctor);
+  let identity = identify(ctor);
   if (!identity) {
     return;
   }
@@ -5172,7 +5265,8 @@ function trackRuntimeRelationshipModuleDependencies(
   // which is what the tracker records — so they are passed through as they are.
   trackRuntimeModuleDependency(identity.module, dependencyTrackingContext);
 
-  let loader = Loader.getLoaderFor(ctor);
+  // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+  let loader = import.meta.loader;
   if (!loader) {
     return;
   }
@@ -5313,7 +5407,8 @@ export async function createFromSerialized<T extends BaseDefConstructor>(
     meta: { adoptsFrom },
   } = resource;
   let card: typeof BaseDef | undefined = await loadCardDef(adoptsFrom, {
-    loader: myLoader(),
+    // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+    loader: import.meta.loader,
     relativeTo,
     dependencyTrackingContext: context,
   });
@@ -5389,9 +5484,7 @@ async function _createFromSerialized<T extends BaseDefConstructor>(
   if (!resource) {
     let adoptsFrom = identifyCard(card);
     if (!adoptsFrom) {
-      throw new Error(
-        `bug: could not determine identity for card '${card.name}'`,
-      );
+      throw unidentifiedDefinitionError(card, 'cannot deserialize a card');
     }
     // in this case we are dealing with an empty instance
     resource = { meta: { adoptsFrom } };
@@ -5567,7 +5660,8 @@ async function _updateFromSerialized<T extends BaseDefConstructor>({
       return false;
     }
     let override = await loadCardDef(overrideMeta.adoptsFrom, {
-      loader: myLoader(),
+      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+      loader: import.meta.loader,
       // A field override's module ref is relative to this resource's own id, the
       // same rule as adoptsFrom; instanceRelativeTo already resolves to the
       // instance's own id when saved, with resource.id as the fallback.
@@ -6221,6 +6315,33 @@ export function resolveInstanceURL(
   }
 }
 
+// The URL a browser can open for the instance, through the instance's own
+// store. Undefined for an instance with no id yet.
+export function openableURLOf(instance: CardDef | FileDef): string | undefined {
+  let id = instance.id as string | undefined;
+  return id ? getStore(instance).openableURL(id) : undefined;
+}
+
+// The instance's realm, in the same form as its id. A card id is canonical
+// RRI, so for a realm registered under a prefix it reads `@scope/name/...`
+// while the realm meta is the realm's URL. Folding the realm through the
+// instance's own store puts the two in one form, so card code can test
+// membership and in-realm paths with a same-form `RealmPaths` without holding
+// the realm mappings. An unmapped realm stays a URL, matching its URL ids.
+export function instanceRealmId(
+  instance: CardDef,
+): RealmIdentifier | undefined {
+  let realm = instance[realmURL];
+  if (!realm) {
+    return undefined;
+  }
+  try {
+    return ri(getStore(instance).canonicalizeId(realm.href));
+  } catch {
+    return ri(realm.href);
+  }
+}
+
 // Resolve a (possibly relative) reference to its absolute canonical RRI,
 // relative to `relativeTo`. Identifiers are canonical RRI by the time they
 // reach here, so this is pure form-preserving path math (see
@@ -6234,13 +6355,6 @@ export function resolveRef(
   return resolveRRIReference(reference, relativeTo);
 }
 
-function myLoader(): Loader {
-  // tsc checks this file as CommonJS output when it checks realm-server, and
-  // so rejects the `import.meta` read; the read is all that is suppressed.
-  // @ts-ignore
-  return loaderForModule(import.meta);
-}
-
 class FallbackCardStore implements CardStore {
   #instances: Map<string, CardDef> = new Map();
   #fileMetaInstances: Map<string, FileDef> = new Map();
@@ -6248,7 +6362,8 @@ class FallbackCardStore implements CardStore {
   #loadGeneration = 0; // mirrors host store tracking to detect new loads
 
   #requireVirtualNetwork(): VirtualNetwork {
-    let vn = myLoader().getVirtualNetwork();
+    // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+    let vn = import.meta.loader.getVirtualNetwork();
     if (!vn) {
       throw new Error(
         `FallbackCardStore requires the active Loader to have a VirtualNetwork`,
@@ -6260,7 +6375,8 @@ class FallbackCardStore implements CardStore {
   resolveURL(reference: string, base?: string): URL | undefined {
     let vn: VirtualNetwork | undefined;
     try {
-      vn = myLoader().getVirtualNetwork();
+      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+      vn = import.meta.loader.getVirtualNetwork();
     } catch {
       return undefined;
     }
@@ -6277,7 +6393,8 @@ class FallbackCardStore implements CardStore {
   canonicalizeId(id: string): string {
     let vn: VirtualNetwork | undefined;
     try {
-      vn = myLoader().getVirtualNetwork();
+      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+      vn = import.meta.loader.getVirtualNetwork();
     } catch {
       return id;
     }
@@ -6287,11 +6404,23 @@ class FallbackCardStore implements CardStore {
   realmForId(id: string): string | undefined {
     let vn: VirtualNetwork | undefined;
     try {
-      vn = myLoader().getVirtualNetwork();
+      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+      vn = import.meta.loader.getVirtualNetwork();
     } catch {
       return undefined;
     }
     return vn?.realmForReference(id);
+  }
+
+  openableURL(id: string): string {
+    let vn: VirtualNetwork | undefined;
+    try {
+      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+      vn = import.meta.loader.getVirtualNetwork();
+    } catch {
+      return id;
+    }
+    return vn ? vn.keyForIdentifier(id) : id;
   }
 
   // Mirror the host stores' bucket-key fold: every spelling of the same
@@ -6304,7 +6433,8 @@ class FallbackCardStore implements CardStore {
   #storeKey(id: string): string {
     id = id.replace(/\.json$/, '');
     try {
-      let vn = myLoader().getVirtualNetwork();
+      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+      let vn = import.meta.loader.getVirtualNetwork();
       return vn ? vn.toRealURLHref(id) : id;
     } catch {
       return id;
@@ -6342,7 +6472,6 @@ class FallbackCardStore implements CardStore {
   }
   async loaded() {
     let observedGeneration = this.#loadGeneration;
-    // eslint-disable-next-line no-constant-condition
     while (true) {
       if (this.#inFlight.size === 0) {
         await Promise.resolve();

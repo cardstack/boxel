@@ -1,17 +1,20 @@
 import Component from '@glimmer/component';
 
+import AuthContainer from '@cardstack/secure-origin/components/auth-container.gts';
+import BusyMessage from '@cardstack/secure-origin/components/busy-message.gts';
 import RouteTemplate from 'ember-route-template';
 import window from 'ember-window-mock';
 
-import { LoadingIndicator } from '@cardstack/boxel-ui/components';
+import { cn } from '@cardstack/boxel-ui/helpers';
+
+import { landsOnWorkspaceChooser } from '@cardstack/host/lib/secure-sign-in';
 
 class Loading extends Component {
   // Use the dark auth palette only when there is no persisted session: the user
-  // is logged out and will land on the (dark) login page. A `loginToken`
+  // is logged out and will land on the (dark) signed-out page. A `loginToken`
   // alongside a persisted session is an account switch that ends in the
-  // workspace, and the logged-out SSO consume has no persisted session anyway —
-  // so "no session" is the whole condition. A returning user keeps the purple
-  // background, which blends into the operator-mode workspace.
+  // workspace, and a hand-off to a signed-out app has no persisted session
+  // anyway — so "no session" is the whole condition.
   //
   // Read the persisted-session signal straight from localStorage rather than
   // through MatrixService: instantiating that service runs its `cardAPIModule`
@@ -24,49 +27,40 @@ class Loading extends Component {
     return !window.localStorage.getItem('auth');
   }
 
+  // A returning user's load is the color of where it lands, as index.html
+  // paints it before the app renders: the dashboard's background when the page
+  // opens on the dashboard, and the operator-mode purple, which blends into
+  // the stacks, when it opens on a card or stack.
+  private get landsOnDashboard() {
+    return landsOnWorkspaceChooser();
+  }
+
   <template>
-    <div
-      id='host-loading'
-      class={{if this.isAuthBoot 'theme-dark'}}
-      data-test-host-loading
-    >
-      <div class='loading-container'>
-        <div class='loading-indicator'>
-          <LoadingIndicator @color='#00FFBA' />
-        </div>
-        <div class='loading-text'>Loading…</div>
+    {{#if this.isAuthBoot}}
+      <AuthContainer id='host-loading' data-test-host-loading>
+        <BusyMessage @title='Loading…' />
+      </AuthContainer>
+    {{else}}
+      <div
+        id='host-loading'
+        class={{cn 'session-loading' on-dashboard=this.landsOnDashboard}}
+        data-test-host-loading
+      >
+        <BusyMessage @title='Loading…' />
       </div>
-    </div>
+    {{/if}}
 
     <style scoped>
-      #host-loading {
+      .session-loading {
+        --foreground: var(--boxel-light);
         background-color: #686283;
         display: flex;
         align-items: center;
-        justify-items: center;
+        justify-content: center;
         height: 100vh;
       }
-
-      #host-loading.theme-dark {
-        background-color: #191624;
-      }
-
-      .loading-container {
-        width: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 12px;
-      }
-
-      .loading-indicator {
-        --boxel-loading-indicator-size: 20px;
-      }
-
-      .loading-text {
-        color: #fff;
-        font-size: 12px;
-        font-weight: 600;
+      .session-loading.on-dashboard {
+        background-color: var(--host-dashboard-background);
       }
     </style>
   </template>

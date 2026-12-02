@@ -26,6 +26,10 @@ import {
   type LooseSingleCardDocument,
   type SingleCardDocument,
 } from '@cardstack/runtime-common';
+import {
+  DEFINITION_RETRY_AFTER_SECONDS,
+  definitionNotReady,
+} from '@cardstack/runtime-common/card-operations';
 import { parse } from 'qs';
 import {
   setupPermissionedRealmCached,
@@ -1076,7 +1080,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept, x-boxel-link-shape',
+            'Accept, x-boxel-link-shape, Accept-Encoding',
             'caches key on the negotiated type and on the link shape, which are the two request members that select which representation of this URL is returned',
           );
         });
@@ -1100,7 +1104,7 @@ module(basename(import.meta.filename), function () {
           assert.notOk(response.text, 'the 304 carries no body');
           assert.strictEqual(
             response.get('vary'),
-            'Accept, x-boxel-link-shape',
+            'Accept, x-boxel-link-shape, Accept-Encoding',
             'a 304 has to carry the same key as the 200 it revalidates, or a cache stores the response under a narrower one',
           );
         });
@@ -1221,6 +1225,56 @@ module(basename(import.meta.filename), function () {
             undefined,
             'nothing suggests the card is on its way',
           );
+        });
+
+        // A card's type definition comes from the realm's definition cache,
+        // not from the index. A read whose definition render outlasts the
+        // request's deadline is refused over the definition alone: the card
+        // here is indexed and healthy, and the lookup refusing stands in for
+        // that render.
+        test('a card whose type definition is still being rendered answers a retryable 503, not the awaiting-index 404', async function (assert) {
+          let lookup = testRealm.operationCore.definitionLookup;
+          let original = lookup.lookupDefinition;
+          lookup.lookupDefinition = async (codeRef) => {
+            throw definitionNotReady(undefined, codeRef);
+          };
+          try {
+            let response = await request
+              .get('/person-1')
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(
+              response.status,
+              503,
+              `HTTP 503 status: ${response.text}`,
+            );
+            assert.strictEqual(
+              response.get('Retry-After'),
+              String(DEFINITION_RETRY_AFTER_SECONDS),
+              'the response says when to retry',
+            );
+            let [error] = response.body.errors;
+            assert.strictEqual(error.title, 'Definition not ready');
+            assert.true(
+              /still being rendered/.test(error.message),
+              `the detail says the definition is rendering: ${error.message}`,
+            );
+            assert.strictEqual(
+              error.awaitingIndex,
+              undefined,
+              'nothing suggests the card is waiting on the index',
+            );
+
+            let head = await request
+              .head('/person-1')
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(head.status, 503, 'a HEAD answers the same');
+            assert.strictEqual(
+              head.get('Retry-After'),
+              String(DEFINITION_RETRY_AFTER_SECONDS),
+            );
+          } finally {
+            lookup.lookupDefinition = original;
+          }
         });
       });
 
@@ -2007,6 +2061,39 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        test('stores a URL-form module in a prefix-registered realm by its prefix', async function (assert) {
+          let response = await request
+            .post('/')
+            .send({
+              data: {
+                type: 'card',
+                attributes: {},
+                meta: {
+                  adoptsFrom: {
+                    module: 'https://cardstack.com/base/card-api',
+                    name: 'CardDef',
+                  },
+                },
+              },
+            })
+            .set('Accept', 'application/vnd.card+json');
+
+          assert.strictEqual(
+            response.status,
+            201,
+            `HTTP 201: ${response.text}`,
+          );
+          let id = new URL(response.body.data.id).pathname.split('/').pop()!;
+          let card = readJSONSync(
+            join(dir.name, 'realm_server_1', 'test', 'CardDef', `${id}.json`),
+          );
+          assert.deepEqual(
+            card.data.meta.adoptsFrom,
+            { module: '@cardstack/base/card-api', name: 'CardDef' },
+            'the module is stored by the base realm prefix',
+          );
+        });
+
         test("the incremental index event echoes the write's X-Boxel-Client-Request-Id", async function (assert) {
           // The writing client recognizes its own event by this id and skips
           // reloading over its own fresher local edits, so the echo is part of
@@ -2133,7 +2220,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the response varies on Accept',
           );
         });
@@ -4127,6 +4214,81 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        test('a PATCH that empties a linksToMany clears its stored links', async function (assert) {
+          let cardFile = join(
+            dir.name,
+            'realm_server_1',
+            'test',
+            'hassan.json',
+          );
+          let patchRelationships = async (
+            relationships: Record<string, unknown>,
+          ) => {
+            let response = await request
+              .patch('/hassan')
+              .send({
+                data: {
+                  type: 'card',
+                  relationships,
+                  meta: {
+                    adoptsFrom: { module: rri('./friend.gts'), name: 'Friend' },
+                  },
+                },
+              })
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(
+              response.status,
+              200,
+              `HTTP 200 status: ${response.text}`,
+            );
+            return readJSONSync(cardFile).data.relationships;
+          };
+          let storedFriends = {
+            'friends.0': { links: { self: './jade' } },
+            'friends.1': { links: { self: './hassan' } },
+          };
+
+          for (let [form, emptied] of [
+            ['{ links: { self: null } }', { links: { self: null } }],
+            ['an empty array', []],
+            ['{ data: [] }', { data: [] }],
+          ] as const) {
+            let relationships = await patchRelationships(storedFriends);
+            assert.deepEqual(
+              [
+                relationships.friends,
+                relationships['friends.0'],
+                relationships['friends.1'],
+              ],
+              [
+                undefined,
+                storedFriends['friends.0'],
+                storedFriends['friends.1'],
+              ],
+              `${form}: the links are stored`,
+            );
+
+            relationships = await patchRelationships({ friends: emptied });
+            assert.deepEqual(
+              relationships.friends,
+              { links: { self: null } },
+              `${form}: the field is stored as empty`,
+            );
+            assert.deepEqual(
+              Object.keys(relationships).filter((key) =>
+                key.startsWith('friends.'),
+              ),
+              [],
+              `${form}: no stored links remain`,
+            );
+            assert.deepEqual(
+              relationships.friend,
+              { links: { self: './jade' } },
+              `${form}: a relationship the patch leaves out is kept`,
+            );
+          }
+        });
+
         test('no-op patch returns existing lastModified and does not rewrite file', async function (assert) {
           let cardFile = join(
             dir.name,
@@ -5656,6 +5818,198 @@ module(basename(import.meta.filename), function () {
           );
         });
 
+        // The delete counterpart of the test above. Removing `hassan` leaves
+        // `jade`'s link in place, now broken, so `jade` is not rewritten. Its
+        // card+json assembled `hassan` into `included` before the delete, so
+        // its validator must move, and neither a cached body nor a 304 may
+        // hand a client the deleted card.
+        test('a card that links a deleted card stops serving it under a new validator', async function (assert) {
+          let before = await request
+            .get('/jade')
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(before.status, 200, `HTTP 200: ${before.text}`);
+          let etag = before.get('etag') ?? '';
+          assert.ok(etag, 'the first read carries an ETag');
+          assert.ok(
+            (before.body.included ?? []).some(
+              (resource: { id: string }) =>
+                resource.id === `${testRealmHref}hassan`,
+            ),
+            'the linked card is in included before the delete',
+          );
+          let primed = await request
+            .get('/jade')
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(
+            primed.get('x-boxel-card-cache'),
+            'hit',
+            'the linking card is cached before the delete',
+          );
+
+          let deleted = await request
+            .delete('/hassan')
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(deleted.status, 204, `HTTP 204: ${deleted.text}`);
+
+          let gone = await request
+            .get('/hassan')
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(gone.status, 404, 'the deleted card is gone');
+
+          let conditional = await request
+            .get('/jade')
+            .set('Accept', 'application/vnd.card+json')
+            .set('If-None-Match', etag);
+          assert.strictEqual(
+            conditional.status,
+            200,
+            `the old validator no longer matches (x-boxel-card-cache: ${conditional.get(
+              'x-boxel-card-cache',
+            )}, etag before: ${etag}, etag after: ${conditional.get('etag')})`,
+          );
+
+          let plain = await request
+            .get('/jade')
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(plain.status, 200, `HTTP 200: ${plain.text}`);
+          assert.notOk(
+            (plain.body.included ?? []).some(
+              (resource: { id: string }) =>
+                resource.id === `${testRealmHref}hassan`,
+            ),
+            `the deleted card is not in included (x-boxel-card-cache: ${plain.get(
+              'x-boxel-card-cache',
+            )}, etag: ${plain.get('etag')})`,
+          );
+          assert.strictEqual(
+            plain.body.data.relationships?.friend?.links?.self,
+            './hassan',
+            'the broken link itself is kept',
+          );
+        });
+
+        // A linking card's rendered links reach `prerendered_html.deps` only
+        // once its `prerender_html` job has run, which can trail its index
+        // pass by seconds under load. Removing `jade`'s HTML row puts it back
+        // in that window: the delete must still move its validator, through
+        // the links its index row records itself.
+        test('a card whose HTML has not been rendered yet stops serving a deleted linked card', async function (assert) {
+          await dbAdapter.execute(
+            `DELETE FROM prerendered_html WHERE realm_url = '${testRealmHref}' AND url = '${testRealmHref}jade.json'`,
+          );
+
+          let before = await request
+            .get('/jade')
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(before.status, 200, `HTTP 200: ${before.text}`);
+          let etag = before.get('etag') ?? '';
+          assert.ok(etag, 'the first read carries an ETag');
+          assert.ok(
+            (before.body.included ?? []).some(
+              (resource: { id: string }) =>
+                resource.id === `${testRealmHref}hassan`,
+            ),
+            'the linked card is in included before the delete',
+          );
+
+          let deleted = await request
+            .delete('/hassan')
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(deleted.status, 204, `HTTP 204: ${deleted.text}`);
+
+          let after = await request
+            .get('/jade')
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(after.status, 200, `HTTP 200: ${after.text}`);
+          assert.notStrictEqual(
+            after.get('etag'),
+            etag,
+            `the linking card's validator moved (x-boxel-card-cache: ${after.get(
+              'x-boxel-card-cache',
+            )})`,
+          );
+          assert.notOk(
+            (after.body.included ?? []).some(
+              (resource: { id: string }) =>
+                resource.id === `${testRealmHref}hassan`,
+            ),
+            'the deleted card is not in included',
+          );
+        });
+
+        // The same, for cards made the way a client makes them: both created
+        // by POST, the link written as an absolute URL to the target's id.
+        test('a created card that links a deleted created card stops serving it', async function (assert) {
+          let localPathOf = (id: string) =>
+            new URL(id).pathname.replace(new URL(testRealmHref).pathname, '');
+          let createFriend = async (
+            firstName: string,
+            friendId?: string,
+          ): Promise<string> => {
+            let write = await request
+              .post('/')
+              .send({
+                data: {
+                  type: 'card',
+                  attributes: { firstName },
+                  ...(friendId
+                    ? {
+                        relationships: {
+                          friend: { links: { self: friendId } },
+                        },
+                      }
+                    : {}),
+                  meta: {
+                    adoptsFrom: {
+                      module: rri(`${testRealmHref}friend`),
+                      name: 'Friend',
+                    },
+                  },
+                },
+              })
+              .set('Accept', 'application/vnd.card+json');
+            assert.strictEqual(write.status, 201, `HTTP 201: ${write.text}`);
+            return write.body.data.id;
+          };
+          let targetId = await createFriend('Ringo');
+          let linkingId = await createFriend('Hassan', targetId);
+
+          let before = await request
+            .get(`/${localPathOf(linkingId)}`)
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(before.status, 200, `HTTP 200: ${before.text}`);
+          let etag = before.get('etag') ?? '';
+          assert.ok(
+            (before.body.included ?? []).some(
+              (resource: { id: string }) => resource.id === targetId,
+            ),
+            'the linked card is in included before the delete',
+          );
+
+          let deleted = await request
+            .delete(`/${localPathOf(targetId)}`)
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(deleted.status, 204, `HTTP 204: ${deleted.text}`);
+
+          let after = await request
+            .get(`/${localPathOf(linkingId)}`)
+            .set('Accept', 'application/vnd.card+json');
+          assert.strictEqual(after.status, 200, `HTTP 200: ${after.text}`);
+          assert.notStrictEqual(
+            after.get('etag'),
+            etag,
+            `the linking card's validator moved (x-boxel-card-cache: ${after.get(
+              'x-boxel-card-cache',
+            )})`,
+          );
+          assert.notOk(
+            (after.body.included ?? []).some(
+              (resource: { id: string }) => resource.id === targetId,
+            ),
+            'the deleted card is not in included',
+          );
+        });
+
         // `hassan-tag` reads `hassan`'s name into a computed field, so patching
         // `hassan` re-indexes `hassan-tag` in the same pass. The realm computed
         // `hassan-tag`'s new state, so nobody holds it and every client wants
@@ -5862,7 +6216,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the response varies on Accept',
           );
         });
@@ -5934,7 +6288,7 @@ module(basename(import.meta.filename), function () {
           );
           assert.strictEqual(
             response.get('vary'),
-            'Accept',
+            'Accept, Accept-Encoding',
             'the no-op response varies on Accept',
           );
         });

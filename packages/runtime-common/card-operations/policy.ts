@@ -9,7 +9,8 @@ import type { Definition } from '../definitions.ts';
 import { codeRefFromInternalKey } from '../index.ts';
 import type { IndexedInstanceSource } from '../index-query-engine.ts';
 import { logger } from '../log.ts';
-import { MODULE_SOURCE_FILE_DEF_CODE_REFS } from '../policy-file-def.ts';
+import { parsePathSpecifier, type PathSpecifier } from '../path-specifier.ts';
+import { RealmPaths } from '../paths.ts';
 import { PRERENDERED_HTML_FORMATS } from '../prerendered-html-format.ts';
 import { rri } from '../realm-identifiers.ts';
 import { chainType } from './adoption-chain.ts';
@@ -19,6 +20,24 @@ import {
   pathsFilterReads,
   readsPathAlike,
 } from './policy-filter.ts';
+import {
+  ANONYMOUS_ACTOR,
+  fixedText,
+  namesAnonymous,
+  settleActor,
+} from './anonymous-actor.ts';
+import {
+  compileGrantExpression,
+  GRANT_EXPRESSION_NAMES,
+  type CompiledGrantExpression,
+  type GrantExpressionName,
+} from './grant-expressions.ts';
+import { profileRefusals, type RequestContextCall } from './policy-profile.ts';
+import { readsNothingOfTheCard } from './policy-card-independent.ts';
+import {
+  moduleAccessIssues,
+  type ModuleAccessRule,
+} from './policy-module-access.ts';
 import { classifyPredicateTiers } from './policy-tiers.ts';
 import { elapsedMs, emitPolicyCompile, recordSafely } from './telemetry.ts';
 import {
@@ -86,6 +105,10 @@ export interface CompiledRealmPolicy {
   // Of those, the ones whose grants open a write, made as the user the grant's
   // `actingUser` names.
   anonymous?: { operations: string[]; writes: string[] };
+  // The policy card's fields as its index visit recorded them, which a grant's
+  // expressions read through `policy()`. Absent for a card that couldn't be
+  // read.
+  fields?: Record<string, unknown>;
 }
 
 export interface CompiledPolicyRule {
@@ -102,14 +125,15 @@ export interface CompiledOperationGrant {
   operation: string;
   // Where the grant is in the policy card, as `rules[2].grants[1]`.
   path: string;
+  // The realm paths the grant is limited to: it admits a target only where
+  // the target's path falls under one of these prefixes. Absent for a grant
+  // with no path limit, which is what an absent or empty `paths` means.
+  paths?: PathSpecifier;
   // Absent for a grant with no condition.
   where?: CompiledPolicyPredicate;
-  // Set on a grant that also admits callers who aren't signed in. A write
-  // grant names the key, in the governed realm's `realm.json` settings, whose
-  // value is the user its writes are made as, and no other grant carries one.
-  // The realm resolves it on every invocation, so the policy names a setting
-  // and never a user.
-  anonymous?: { actingUserKey?: string };
+  // Set on a grant whose `where` names the caller who isn't signed in
+  // (`"anonymous"`), which is the only kind of grant that admits one.
+  anonymous?: CompiledAnonymousGrant;
   // For a grant on a query, the search filter the grant admits: the cards of
   // the rule's type that its predicate holds for, as a wire filter template
   // whose `{ $ref: 'actor' }` markers a search fills in with the caller. A
@@ -120,8 +144,32 @@ export interface CompiledOperationGrant {
   // whose id you were given and enumerating every card of a type are
   // different powers. Absent too on a query grant whose predicate has no
   // filter, which is recorded as a `policy-not-filterable` issue. That grant
-  // admits no search, and its predicate is kept as it is.
+  // admits no search, and its predicate is kept as it is. And absent on a
+  // query grant whose predicate a search settles, which carries
+  // `settledFilter` instead.
   filter?: OperationQueryFilterTemplate;
+  // For a query grant whose `where` names the caller who isn't signed in, the
+  // filter it admits such a caller's search with: its predicate as it reads
+  // for that caller, with `actor()` settled as `"anonymous"` before it is
+  // compiled. `filter` is the predicate as it reads for a signed-in caller,
+  // for whom `actor() == "anonymous"` never holds. Either is absent where the
+  // predicate can never hold for that caller, and the grant admits no search by
+  // them.
+  anonymousFilter?: OperationQueryFilterTemplate;
+  // For a query grant whose `where` reads nothing of the card it judges (see
+  // `readsNothingOfTheCard`), the filter it admits a search with where that
+  // `where` holds for the search's caller: every card of the rule's type. The
+  // predicate holds or fails for every card alike, so a search settles it
+  // once, for its caller, before it composes anything, and composes this only
+  // where it holds. Such a grant carries no `filter`, so nothing that composes
+  // a grant without settling it first can widen a search with this one.
+  // `anonymousSettledFilter` is the same for a caller who isn't signed in, on
+  // a grant whose `where` names them. Either is absent where the predicate as
+  // it reads for that caller is settled when the policy compiles, as
+  // `actor() != "anonymous"` is, and the grant then carries `filter` or
+  // `anonymousFilter`, or nothing, as any grant does.
+  settledFilter?: OperationQueryFilterTemplate;
+  anonymousSettledFilter?: OperationQueryFilterTemplate;
   // For a grant carrying a filter, each path it compares that some card of
   // the governed realm reads differently from the rule's type, with the types
   // of those cards: descendants of the rule's type whose own declarations
@@ -131,6 +179,35 @@ export interface CompiledOperationGrant {
   // from judging those cards, and leaves the rest of the filter to. Absent
   // when no card of the realm reads a path differently.
   misreadingTypes?: { path: string; types: MisreadingType[] }[];
+}
+
+// How a grant treats the callers who aren't signed in that its `where` admits.
+export interface CompiledAnonymousGrant {
+  // What the realm counts such a caller's requests through the grant under.
+  // It identifies the grant's anonymous-access behavior, so moving an
+  // unchanged grant does not reset its budget while grants with different
+  // traffic or acting-user controls stay separate.
+  id: string;
+  // Whether the grant's operation writes.
+  writes: boolean;
+  // Set where the grant's operation is a `callApi`, which sends a request
+  // outside the realm and so travels in the write lane, as a write does,
+  // without writing anything.
+  sendsOutside?: true;
+  // Set where that `callApi` sends a key shared with the realm: such a
+  // caller is served only through a share whose key allows anonymous use.
+  sendsSharedKey?: true;
+  // For a grant on a write: who such a caller's writes are made as. Settled
+  // for each write, once the target is known. A write grant without one admits
+  // no write by such a caller.
+  actingUser?: CompiledGrantExpression;
+  // The addresses the grant refuses. Settled once per request, before the
+  // target is read.
+  blocklist?: CompiledGrantExpression;
+  // How many requests one address may make through the grant in a window. A
+  // half left out is the platform's.
+  rateLimitRequests?: CompiledGrantExpression;
+  rateLimitWindowSeconds?: CompiledGrantExpression;
 }
 
 // A type whose cards read a path differently from the rule's type.
@@ -155,9 +232,29 @@ export interface CompiledPolicyPredicate {
   // reads the stored source alone is judged against the stored source, and
   // pays no index read.
   snapshot: boolean;
-  // Set when the predicate calls `actor()`. The realm doesn't evaluate such a
-  // predicate for a caller who isn't signed in, so it never admits one.
+  // Set when the predicate calls `actor()`. Such a predicate is evaluated only
+  // for a caller who has one: a signed-in caller's is their user id, and one
+  // who isn't signed in has `"anonymous"`.
   readsActor?: true;
+}
+
+// Which signed-in callers a compiled predicate could ever admit: whether it
+// reads nothing of the card (see `readsNothingOfTheCard`), so it holds or
+// fails for a caller whatever the card, and whether it can never hold for a
+// signed-in caller, as `actor() == "anonymous"` can't. Kept beside the
+// compiled policy rather than in it. Undefined for a predicate this process
+// didn't compile, which a caller reads as one that could admit anyone.
+export interface PredicateReach {
+  cardIndependent: boolean;
+  neverSignedIn: boolean;
+}
+
+const predicateReaches = new WeakMap<CompiledPolicyPredicate, PredicateReach>();
+
+export function predicateReach(
+  where: CompiledPolicyPredicate,
+): PredicateReach | undefined {
+  return predicateReaches.get(where);
 }
 
 // The type every policy card adopts from. It is defined in the catalog realm,
@@ -209,6 +306,9 @@ export interface PolicyCompileEnvironment {
   // does, so while it reads the same, `instanceTypesUnder` would answer as it
   // did. An edit to a card leaves it as it was.
   instanceTypeKeys(): Promise<string[]>;
+  // Set for a published realm: the policy keeps only its grants on a
+  // `callApi` whose every credential slot takes a key shared with the realm.
+  sharedKeyCallsOnly?: boolean;
 }
 
 // The environment the cache needs beyond compiling: which card the realm's
@@ -259,23 +359,32 @@ export interface RealmPolicyCacheEnvironment extends PolicyCompileEnvironment {
 // cache as any move does, and the refresh that follows compiles what the card
 // holds now.
 // What a realm's policy opens to callers who aren't signed in: the operations
-// its live grants open to them, and which of those write, made as the user the
-// grant's `actingUser` names. A capability check asks about a write lane, which
-// a named write opens as much as a base one does.
+// its live grants open to them, which of those write, made as the user the
+// grant's `actingUser` names, and the grants that open them, whose blocklists
+// and rate limits the realm judges such a caller by. A capability check asks
+// about a write lane, which a named write opens as much as a base one does.
 export interface AnonymousOpenings {
   operations: ReadonlySet<string>;
   writes: ReadonlySet<string>;
+  // In the order the policy card holds them.
+  grants: readonly CompiledOperationGrant[];
+  // The policy card's fields, which a grant's expressions read as `policy()`.
+  fields: Record<string, unknown>;
 }
 
 const NO_OPERATIONS: AnonymousOpenings = {
   operations: new Set(),
   writes: new Set(),
+  grants: [],
+  fields: {},
 };
 
-// Whether any grant in a policy card's attributes, as stored, opts in to
-// callers who aren't signed in. A card where none does opens nothing to them
-// however it compiles, so this answers for it without compiling. One where
-// some grant does is compiled to find out what that grant opens.
+// Whether any grant in a policy card's attributes, as stored, could name the
+// caller who isn't signed in: whether its `where` holds the text `anonymous`,
+// or a string escape that could spell it. A card where none does opens
+// nothing to such callers however it compiles, so this answers for it without
+// compiling. One where some grant might is compiled to find out what that
+// grant opens.
 function opensAnythingToAnonymous(attributes: unknown): boolean {
   let rules = (attributes as { rules?: unknown } | undefined)?.rules;
   return (
@@ -283,10 +392,17 @@ function opensAnythingToAnonymous(attributes: unknown): boolean {
     rules.some(
       (rule) =>
         Array.isArray(rule?.grants) &&
-        rule.grants.some(
-          (grant: unknown) =>
-            (grant as { anonymous?: unknown } | null)?.anonymous === true,
-        ),
+        rule.grants.some((grant: unknown) => {
+          let where = (grant as { where?: unknown } | null)?.where;
+          let source =
+            typeof where === 'string'
+              ? where
+              : (where as { bxl?: unknown } | null)?.bxl;
+          return (
+            typeof source === 'string' &&
+            (source.includes(ANONYMOUS_ACTOR) || source.includes('\\'))
+          );
+        }),
     )
   );
 }
@@ -358,8 +474,9 @@ export class RealmPolicyCache {
   // Cost matters here because this runs for every request the ACL rejects
   // for missing credentials, and the realm's own renders send such requests
   // while it indexes. So before compiling anything, we read the raw policy
-  // card from the index and look for a grant with `anonymous: true`, and
-  // remember the answer as long as a compile is kept. If there isn't one, we
+  // card from the index and look for a grant whose `where` could name the
+  // caller who isn't signed in (`opensAnythingToAnonymous`), and remember the
+  // answer as long as a compile is kept. If there isn't one, we
   // return "none" without compiling. If a fresh compile is already cached, we
   // skip that check and use it directly.
   async anonymousAdmission(): Promise<AnonymousOpenings> {
@@ -393,6 +510,10 @@ export class RealmPolicyCache {
     return {
       operations: new Set(compiled.anonymous.operations),
       writes: new Set(compiled.anonymous.writes),
+      grants: compiled.rules.flatMap((rule) =>
+        rule.grants.filter(opensToAnonymous),
+      ),
+      fields: structuredClone(compiled.fields ?? {}),
     };
   }
 
@@ -680,14 +801,22 @@ interface Compilation {
   definitions: Map<string, DefinitionInput>;
   // URLs whose realm's index moving could change what this compiles to.
   inputs: string[];
-  // What the governed realm held under each rule type whose grants' filters
-  // read a field: the types a grant's `misreadingTypes` were chosen from.
+  // What the governed realm held under each rule type compiling read it for:
+  // a type whose grants' filters read a field, which a grant's
+  // `misreadingTypes` were chosen from, and a type the realm doesn't define
+  // whose `read` or `query` grants the code check judged by the realm's own
+  // types under it (`module-not-granted`).
   subtypes: { targetType: ResolvedCodeRef; keys: string[] }[];
   // The realm's `instanceTypeKeys`, read before `subtypes` was. A
   // revalidation that finds them unchanged skips reading `subtypes` again,
   // and one that reads it again and finds it unchanged records the keys it
   // read.
   heldTypes?: string;
+  // Set where the code check would have judged a rule by the realm's own
+  // types under it, and the realm's `instanceTypeKeys` held no type it
+  // defines, so nothing under the rule was read. A revalidation that finds
+  // the realm holding a card of a type it defines compiles again.
+  awaitingLocalType?: true;
 }
 
 interface DefinitionInput {
@@ -761,6 +890,14 @@ async function stillCurrent(
     if (current !== fingerprint) {
       return false;
     }
+  }
+  if (
+    compilation.awaitingLocalType &&
+    (await env.instanceTypeKeys()).some(
+      (key) => localModuleOf(key, env) !== undefined,
+    )
+  ) {
+    return false;
   }
   if (compilation.subtypes.length > 0) {
     // Read before the types under each rule, so a card of a new type landing
@@ -955,7 +1092,11 @@ async function compileDocument(
   let inputs = [card];
   let subtypes: Compilation['subtypes'] = [];
   let heldTypes: string | undefined;
+  let awaitingLocalType: true | undefined;
   let rules: CompiledPolicyRule[] = [];
+  // The paths of the grants whose `where` can never hold for a signed-in
+  // caller, as `actor() == "anonymous"` can't.
+  let neverSignedIn = new Set<string>();
   let cardURL = new URL(card);
   // An issue's message is read on the policy card and in a `validate` answer.
   // It marks identifiers as code with backticks, separates one idea from the
@@ -970,11 +1111,13 @@ async function compileDocument(
       rules,
       issues,
       ...anonymousSummary(rules),
+      ...(attributes ? { fields: structuredClone(attributes) } : {}),
     },
     definitions,
     inputs,
     subtypes,
     heldTypes,
+    ...(awaitingLocalType ? { awaitingLocalType } : {}),
   });
   // The policy as a whole did not compile, for the reason recorded. It has no
   // rules.
@@ -1068,7 +1211,10 @@ async function compileDocument(
     return read;
   };
   // A grant on a query carries the search filter its predicate compiles to,
-  // or has none and records why. No other grant carries one.
+  // or has none and records why. A grant whose predicate reads nothing of the
+  // card carries, for each kind of caller it can hold for, the filter a search
+  // composes once it has settled the predicate for its caller. No other grant
+  // carries one.
   let withFilter = async (
     grant: CompiledOperationGrant,
     base: BaseOperation,
@@ -1080,19 +1226,126 @@ async function compileDocument(
       return grant;
     }
     let parser = await loadBxl();
-    let outcome = await compilePolicyFilter(targetType, definition, predicate, {
-      lookupDefinition: readDefinition,
-      validateBxlAst: (node, options) => parser.validateBxlAst(node, options),
-    });
-    if ('problem' in outcome) {
-      issue(
-        'policy-not-filterable',
-        `${grant.path}.where`,
-        `this grant is for a search, so its \`where\` condition has to work as a search filter, and it can't.\n\n${asSentence(outcome.problem)}`,
+    let compileFor = async (body: unknown) =>
+      await compilePolicyFilter(
+        targetType,
+        definition,
+        body === true || !predicate
+          ? undefined
+          : { body, snapshot: predicate.snapshot },
+        {
+          lookupDefinition: readDefinition,
+          validateBxlAst: (node, options) =>
+            parser.validateBxlAst(node, options),
+        },
       );
-      return grant;
+    // A search knows which kind of caller it is serving before it composes
+    // the grant, and a signed-in caller is never `"anonymous"`, so what that
+    // settles is folded away before the predicate is compiled, as a guard
+    // such as `actor() != "anonymous"` is. A grant that names the caller who
+    // isn't signed in reads differently for such a caller, so that reading is
+    // settled and compiled on its own too, and a part of the predicate that
+    // can never hold for one of them is no part of that one's filter.
+    let readings: { caller: 'signed-in' | 'anonymous'; body: unknown }[] =
+      predicate
+        ? [
+            {
+              caller: 'signed-in',
+              body: settleActor(predicate.body, 'signed-in'),
+            },
+            ...(grant.anonymous
+              ? [
+                  {
+                    caller: 'anonymous' as const,
+                    body: settleActor(predicate.body, 'anonymous'),
+                  },
+                ]
+              : []),
+          ]
+        : [{ caller: 'signed-in', body: true }];
+    // A predicate that reads nothing of the card has no field to compile a
+    // filter over, and needs none: it holds or fails for every card alike. A
+    // search settles it for its caller by running the predicate as written,
+    // which for each kind of caller answers as that caller's reading does.
+    let cardIndependent =
+      predicate !== undefined && readsNothingOfTheCard(predicate.body);
+    let compiled = { ...grant };
+    for (let { caller, body } of readings) {
+      if (body === false) {
+        continue;
+      }
+      // A reading a search settles admits, where it holds, every card of the
+      // rule's type, the filter a grant with no condition compiles to.
+      let settled = cardIndependent && body !== true;
+      let outcome = await compileFor(settled ? true : body);
+      if ('problem' in outcome) {
+        issue(
+          'policy-not-filterable',
+          `${grant.path}.where`,
+          `this grant is for a search, so its \`where\` condition has to work as a search filter${
+            grant.anonymous
+              ? caller === 'anonymous'
+                ? " for a caller who isn't signed in"
+                : ' for a signed-in caller'
+              : ''
+          }, and it can't.\n\n${asSentence(outcome.problem)}`,
+        );
+        continue;
+      }
+      if (settled) {
+        if (caller === 'anonymous') {
+          compiled.anonymousSettledFilter = outcome.filter;
+        } else {
+          compiled.settledFilter = outcome.filter;
+        }
+      } else if (caller === 'anonymous') {
+        compiled.anonymousFilter = outcome.filter;
+      } else {
+        compiled.filter = outcome.filter;
+      }
     }
-    return { ...grant, filter: outcome.filter };
+    return compiled;
+  };
+  // A grant's expressions, compiled, or undefined where one can't be used,
+  // which leaves the grant out.
+  let compileExpressions = async (
+    grant: Record<string, unknown> | undefined,
+    grantPath: string,
+  ): Promise<
+    Partial<Record<GrantExpressionName, CompiledGrantExpression>> | undefined
+  > => {
+    let compiled: Partial<
+      Record<GrantExpressionName, CompiledGrantExpression>
+    > = {};
+    for (let name of GRANT_EXPRESSION_NAMES) {
+      let source = grant?.[name];
+      if (source == null || (typeof source === 'string' && !source.trim())) {
+        continue;
+      }
+      if (typeof source !== 'string') {
+        issue(
+          'invalid-grant-expression',
+          `${grantPath}.${name}`,
+          `\`${name}\` should be BXL text`,
+        );
+        return undefined;
+      }
+      let outcome = compileGrantExpression(await loadBxl(), name, source);
+      if ('problem' in outcome) {
+        issue(outcome.code, `${grantPath}.${name}`, outcome.problem);
+        if (outcome.code !== 'grant-expression-wrong-type') {
+          return undefined;
+        }
+        // An expression of the wrong kind is kept: it settles as one that
+        // produced nothing usable would.
+        if (outcome.compiled) {
+          compiled[name] = outcome.compiled;
+        }
+        continue;
+      }
+      compiled[name] = outcome;
+    }
+    return compiled;
   };
   // What in `chain`, a rule's type and the types it descends from, keeps
   // `name` out of every policy's reach, if anything does, judged as the gate
@@ -1127,12 +1380,6 @@ async function compileDocument(
   if (authored != null && !Array.isArray(authored)) {
     return uncompilable('invalid-rule', 'rules', '`rules` should be a list');
   }
-  let moduleSourceKeys = new Set(
-    MODULE_SOURCE_FILE_DEF_CODE_REFS.flatMap((ref) => {
-      let key = attempt(() => env.typeKey(ref));
-      return key ? [key] : [];
-    }),
-  );
   for (let [ruleIndex, rule] of (authored ?? []).entries()) {
     let rulePath = `rules[${ruleIndex}]`;
     let targetType = asCodeRef(rule?.targetType);
@@ -1163,16 +1410,6 @@ async function compileDocument(
       continue;
     }
     let { definition, types: chain } = entry;
-    // Module source is readable only with the realm's own read permission,
-    // so a rule on a module-source type could grant nothing at all.
-    if (chain.some((key) => moduleSourceKeys.has(key))) {
-      issue(
-        'grants-module-source',
-        `${rulePath}.targetType`,
-        `${resolved.name} is a code file, which a policy can't share.\n\nReading code needs the realm's own read permission.`,
-      );
-      continue;
-    }
     // A chain that cannot be judged counts as a policy type's, so its grants
     // are recorded rather than kept.
     let isPolicyType = attempt(() => env.isPolicyCard(chain)) ?? true;
@@ -1217,6 +1454,15 @@ async function compileDocument(
         );
         continue;
       }
+      // A published realm is a read-only snapshot, so of its policy it keeps
+      // only the grants that let a caller use a key shared with its source:
+      // each a `callApi` whose every credential slot takes a shared key. Such
+      // a call sends a request outside the realm and writes nothing in it.
+      // Every other grant is left out without an issue, since the source's
+      // own copy of the policy is where its author reads them.
+      if (env.sharedKeyCallsOnly && !sendsOnlySharedKeys(granted)) {
+        continue;
+      }
       // Authorization infrastructure is outside the grant model, and the gate
       // refuses it whatever a compiled policy holds: an operation flagged
       // non-grantable, and any operation on a policy card. So a grant of either
@@ -1253,55 +1499,9 @@ async function compileDocument(
         );
         continue;
       }
-      let anonymous: CompiledOperationGrant['anonymous'];
-      if (grant?.anonymous === true) {
-        // A named query runs a stored query on the search lane, where a
-        // grant's filter is all that scopes it, so it stays a contract for
-        // signed-in callers. Every other operation is one invocation of its
-        // base, and is eligible when its base is.
-        if (
-          (granted.base === 'query' && operation !== 'query') ||
-          !ANONYMOUS_ELIGIBLE_OPERATIONS.includes(granted.base)
-        ) {
-          issue(
-            'anonymous-not-base-operation',
-            `${grantPath}.anonymous`,
-            `\`${operation}\` can't be opened to callers who aren't signed in: only ${ANONYMOUS_ELIGIBLE_OPERATIONS.map(
-              (name) => `\`${name}\``,
-            ).join(
-              ', ',
-            )} can, and an operation a type declares on one of them, but a named query can't`,
-          );
-          continue;
-        }
-        // An operation whose program, template or output reads `actor()` is
-        // refused to a caller with no actor before it runs, so opening it to
-        // one would admit nobody. The grant still applies to signed-in
-        // callers.
-        if (granted.readsActor) {
-          issue(
-            'anonymous-grant-reads-actor',
-            `${grantPath}.operation`,
-            `this grant opens \`${operation}\` to callers who aren't signed in, but ${resolved.name}'s \`${operation}\` uses \`actor()\`, and a caller who isn't signed in has no actor, so it never admits one. It still applies to signed-in callers. To open it to anyone, declare an operation that doesn't read \`actor()\`; a write such a caller makes is made as the user \`actingUser\` names`,
-          );
-        } else {
-          // Used exactly as written, so the key the policy shows is the key the
-          // realm looks up. One that is blank names nothing.
-          let actingUserKey =
-            typeof grant.actingUser === 'string' && grant.actingUser.trim()
-              ? grant.actingUser
-              : undefined;
-          if (isWrite(granted.base) && !actingUserKey) {
-            issue(
-              'anonymous-write-without-acting-user',
-              `${grantPath}.actingUser`,
-              `\`${operation}\` writes, so a grant opening it to callers who aren't signed in has to name the setting in the realm's \`realm.json\` whose value is the user those writes are made as, in \`actingUser\``,
-            );
-            continue;
-          }
-          anonymous =
-            isWrite(granted.base) && actingUserKey ? { actingUserKey } : {};
-        }
+      let paths = readGrantPaths(grant?.paths, grantPath, issue);
+      if (paths === 'invalid') {
+        continue;
       }
       let where = readPredicate(grant?.where);
       if (where === 'malformed') {
@@ -1312,10 +1512,148 @@ async function compileDocument(
         );
         continue;
       }
-      if (!where) {
+      let outcome = where ? await compilePredicate(where.source) : undefined;
+      if (outcome && 'problem' in outcome) {
+        issue(outcome.code, `${grantPath}.where`, outcome.problem);
+        continue;
+      }
+      // Only a grant whose `where` names the caller who isn't signed in admits
+      // one, so a grant written for signed-in callers never starts admitting
+      // anyone, whatever its `where` would say for one.
+      let opensToAnonymous = outcome?.namesAnonymous ?? false;
+      // Set where the grant names such a caller but its operation can't run
+      // for one: it reads `actor()`, or it sends the invoking user's own key.
+      // The grant opens nothing to them for that reason alone, so what it
+      // says about them is reported once, against the operation.
+      let operationRefusesAnonymous = false;
+      if (opensToAnonymous) {
+        // A named query runs a stored query on the search lane, where a
+        // grant's filter is all that scopes it, so it stays a contract for
+        // signed-in callers. A `callApi` is eligible on its own terms, below.
+        // Every other operation is one invocation of its base, and is
+        // eligible when its base is.
+        if (
+          (granted.base === 'query' && operation !== 'query') ||
+          (granted.base !== 'callApi' &&
+            !ANONYMOUS_ELIGIBLE_OPERATIONS.includes(granted.base))
+        ) {
+          issue(
+            'anonymous-not-base-operation',
+            `${grantPath}.where`,
+            `\`${operation}\` can't be opened to callers who aren't signed in: only ${ANONYMOUS_ELIGIBLE_OPERATIONS.map(
+              (name) => `\`${name}\``,
+            ).join(
+              ', ',
+            )} can, and an operation a type declares on one of them, but a named query can't`,
+          );
+          continue;
+        }
+        // An operation whose program, template or output reads `actor()` is
+        // refused to a caller who isn't signed in before it runs, so this
+        // grant admits none. It still applies to signed-in callers.
+        if (granted.readsActor) {
+          issue(
+            'anonymous-grant-reads-actor',
+            `${grantPath}.operation`,
+            `this grant's \`where\` names \`"anonymous"\`, but ${resolved.name}'s \`${operation}\` uses \`actor()\`, which a caller who isn't signed in can't run, so it never admits one. It still applies to signed-in callers. To open it to anyone, declare an operation that doesn't read \`actor()\`; a write such a caller makes is made as the user \`actingUser\` names`,
+          );
+          opensToAnonymous = false;
+          operationRefusesAnonymous = true;
+        } else if (granted.sendsUserKey) {
+          // A `callApi` sends only keys whose owners approved it. A
+          // `{{userKey}}` slot is filled with the invoking user's own key, and
+          // a caller who isn't signed in has none, so the realm refuses them
+          // before anything is sent. A shared key (`{{apiKey}}`) can serve
+          // them, where its owner allowed anonymous use of it.
+          issue(
+            'anonymous-grant-user-key',
+            `${grantPath}.operation`,
+            `this grant's \`where\` names \`"anonymous"\`, but ${resolved.name}'s \`${operation}\` sends the invoking user's own key (\`{{userKey}}\`), which a caller who isn't signed in doesn't have, so it never admits one. It still applies to signed-in callers. To open it to anyone, send a key shared with the realm (\`{{apiKey}}\`), from a key whose owner allows anonymous use`,
+          );
+          opensToAnonymous = false;
+          operationRefusesAnonymous = true;
+        }
+      }
+      let expressions = await compileExpressions(grant, grantPath);
+      if (!expressions) {
+        continue;
+      }
+      let anonymous: CompiledAnonymousGrant | undefined;
+      if (opensToAnonymous) {
+        if (isWrite(granted.base) && !expressions.actingUser) {
+          issue(
+            'anonymous-write-without-acting-user',
+            `${grantPath}.actingUser`,
+            `\`${operation}\` writes, and this grant's \`where\` names \`"anonymous"\`, so it needs an \`actingUser\` saying which user those writes are made as, such as \`realmConfig("publicWriter")\`. Without one it admits no write by a caller who isn't signed in. It still applies to signed-in callers`,
+          );
+        }
+        anonymous = {
+          id: computeContentHash(
+            stableStringify([
+              card,
+              resolved,
+              operation,
+              outcome?.canonical ?? null,
+              Object.fromEntries(
+                GRANT_EXPRESSION_NAMES.map((name) => [
+                  name,
+                  expressions[name]?.canonical ?? null,
+                ]),
+              ),
+              // A grant's paths decide which requests it counts, so grants
+              // that differ only there are counted apart. One with no path
+              // limit adds nothing, so its count is the same either way.
+              ...(paths ? [paths.prefixes.map((prefix) => prefix.path)] : []),
+            ]) ?? '',
+          ),
+          writes: isWrite(granted.base),
+          ...(granted.base === 'callApi'
+            ? { sendsOutside: true as const }
+            : {}),
+          ...(granted.sendsSharedKey ? { sendsSharedKey: true as const } : {}),
+          ...(isWrite(granted.base) && expressions.actingUser
+            ? { actingUser: expressions.actingUser }
+            : {}),
+          ...(expressions.blocklist
+            ? { blocklist: expressions.blocklist }
+            : {}),
+          ...(expressions.rateLimitRequests
+            ? { rateLimitRequests: expressions.rateLimitRequests }
+            : {}),
+          ...(expressions.rateLimitWindowSeconds
+            ? { rateLimitWindowSeconds: expressions.rateLimitWindowSeconds }
+            : {}),
+        };
+      }
+      if (
+        expressions.actingUser &&
+        !operationRefusesAnonymous &&
+        !(anonymous?.actingUser && isWrite(granted.base))
+      ) {
+        issue(
+          'acting-user-never-used',
+          `${grantPath}.actingUser`,
+          isWrite(granted.base)
+            ? `\`actingUser\` is used only for a write by a caller who isn't signed in, and this grant's \`where\` never names \`"anonymous"\`, so it admits no such caller. A signed-in caller's writes are made as themselves.\n\nTo admit callers who aren't signed in, name them in \`where\`, such as \`actor() == "anonymous"\``
+            : `\`actingUser\` is used only for a write by a caller who isn't signed in, and \`${operation}\` doesn't write`,
+        );
+      }
+      if (anonymous?.actingUser?.readsInstance && granted.base === 'create') {
+        issue(
+          'acting-user-from-submitted-card',
+          `${grantPath}.actingUser`,
+          `\`actingUser\` reads \`instance()\`, and on a create that is the card the caller sends, so a caller who isn't signed in chooses who the card is created as: any user who may write the realm.\n\nTo make every such write as one user, read them from somewhere the caller can't set, such as \`realmConfig("publicWriter")\` or a field on the policy card`,
+        );
+      }
+      if (!where || !outcome) {
         grants.push(
           await withFilter(
-            { operation, path: grantPath, ...(anonymous ? { anonymous } : {}) },
+            {
+              operation,
+              path: grantPath,
+              ...(paths ? { paths } : {}),
+              ...(anonymous ? { anonymous } : {}),
+            },
             granted.base,
             undefined,
             resolved,
@@ -1323,18 +1661,6 @@ async function compileDocument(
           ),
         );
         continue;
-      }
-      let outcome = await compilePredicate(where.source);
-      if ('problem' in outcome) {
-        issue(outcome.code, `${grantPath}.where`, outcome.problem);
-        continue;
-      }
-      if (anonymous && outcome.readsActor) {
-        issue(
-          'anonymous-grant-reads-actor',
-          `${grantPath}.where`,
-          `this grant opens \`${operation}\` to callers who aren't signed in, but its \`where\` uses \`actor()\`, which isn't evaluated for a caller with no actor, so it never admits one. It still applies to signed-in callers. To open it to anyone, give the anonymous grant a \`where\` that reads only the card`,
-        );
       }
       // Which tier the predicate reads is settled here, from the rule's type,
       // and ahead of the search filter: a predicate that reads the index
@@ -1371,25 +1697,35 @@ async function compileDocument(
         );
         continue;
       }
-      grants.push(
-        await withFilter(
-          {
-            operation,
-            path: grantPath,
-            where: {
-              source: where.source,
-              canonical: outcome.canonical,
-              snapshot,
-              ...(outcome.readsActor ? { readsActor: true as const } : {}),
-            },
-            ...(anonymous ? { anonymous } : {}),
+      let closedToSignedIn = settleActor(outcome.body, 'signed-in') === false;
+      if (closedToSignedIn) {
+        neverSignedIn.add(grantPath);
+      }
+      let compiledGrant = await withFilter(
+        {
+          operation,
+          path: grantPath,
+          ...(paths ? { paths } : {}),
+          where: {
+            source: where.source,
+            canonical: outcome.canonical,
+            snapshot,
+            ...(outcome.readsActor ? { readsActor: true as const } : {}),
           },
-          granted.base,
-          { body: outcome.body, snapshot },
-          resolved,
-          definition,
-        ),
+          ...(anonymous ? { anonymous } : {}),
+        },
+        granted.base,
+        { body: outcome.body, snapshot },
+        resolved,
+        definition,
       );
+      if (compiledGrant.where) {
+        predicateReaches.set(compiledGrant.where, {
+          cardIndependent: readsNothingOfTheCard(outcome.body),
+          neverSignedIn: closedToSignedIn,
+        });
+      }
+      grants.push(compiledGrant);
     }
     rules.push({ targetType: resolved, path: rulePath, grants });
   }
@@ -1523,7 +1859,14 @@ async function compileDocument(
         reaching.push({ rule, grant, definition, ...lane });
       }
     }
-    if (rule.grants.some((grant) => letsCallerRead(definition, grant))) {
+    // A grant limited to some paths admits only the cards under them, so it
+    // doesn't make a type readable: a card of the type that a granted card
+    // links to can be anywhere (ADR 038 §1.7).
+    if (
+      rule.grants.some(
+        (grant) => !grant.paths && letsCallerRead(definition, grant),
+      )
+    ) {
       readable.push({
         codeRef: rule.targetType,
         definedAs: isResolvedCodeRef(definition.codeRef)
@@ -1539,7 +1882,84 @@ async function compileDocument(
   })) {
     issue(found.code, found.path, found.message);
   }
+
+  // Whether the callers a `read` or `query` grant admits can load the code
+  // that renders the cards. The types the realm holds cards of under a rule's
+  // type are read only where the realm's summary of its cards holds a type the
+  // realm defines, and are an input from the moment they are read, as for a
+  // filter's misreading types. A summary holding none is recorded instead, and
+  // the realm is an input either way, so the realm's first card of a type it
+  // defines compiles the policy again.
+  let localModule = (key: string) => localModuleOf(key, env);
+  let summary: Promise<string[]> | undefined;
+  let moduleRules: ModuleAccessRule[] = [];
+  for (let rule of rules) {
+    let entry = await readType(rule.targetType);
+    if (!entry) {
+      continue;
+    }
+    let { definition, types } = entry;
+    moduleRules.push({
+      rule,
+      types,
+      grants: rule.grants.map((grant) => ({
+        grant,
+        base: admittingBase(definition, grant),
+        opensToSignedIn: !neverSignedIn.has(grant.path),
+        opensToAnonymous: opensToAnonymous(grant),
+      })),
+    });
+  }
+  for (let found of await moduleAccessIssues(moduleRules, {
+    typeKey: (codeRef) => env.typeKey(codeRef),
+    heldTypesUnder: async (codeRef) => {
+      let read = subtypes.find(
+        ({ targetType }) => env.typeKey(targetType) === env.typeKey(codeRef),
+      );
+      if (read) {
+        return read.keys;
+      }
+      if (!inputs.includes(env.realmURL)) {
+        inputs.push(env.realmURL);
+        onInput(env.realmURL);
+      }
+      summary ??= env.instanceTypeKeys();
+      let held = await summary;
+      if (!held.some((key) => localModule(key) !== undefined)) {
+        awaitingLocalType = true;
+        return [];
+      }
+      heldTypes ??= held.join('\n');
+      let keys = await env.instanceTypesUnder(codeRef);
+      subtypes.push({ targetType: codeRef, keys });
+      return keys;
+    },
+    localModule,
+  })) {
+    issue(found.code, found.path, found.message);
+  }
   return compiled();
+}
+
+// The module a type key names, as a path in the governed realm, where that
+// realm defines it. Undefined for a module another realm serves.
+function localModuleOf(
+  key: string,
+  env: Pick<PolicyCompileEnvironment, 'toURL' | 'realmURL'>,
+): string | undefined {
+  let module = heldTypeModule(key);
+  let url = module ? attempt(() => env.toURL(module)) : undefined;
+  let governed = new RealmPaths(new URL(env.realmURL));
+  return url && governed.inRealm(url) ? governed.local(url) : undefined;
+}
+
+// The module a type key names: the module that defines the type, which for an
+// unexported class is the module its key names it through.
+function heldTypeModule(key: string): string | undefined {
+  let ancestor = '/ancestor';
+  return splitTypeKey(
+    key.endsWith(ancestor) ? key.slice(0, -ancestor.length) : key,
+  )?.module;
 }
 
 // How a grant hands its rows over: the document it serves under the link
@@ -1597,7 +2017,8 @@ function letsCallerRead(
 
 // The base a kept grant runs on, where the grant can admit anything at all.
 // A query grant admits only through the filter it compiled to, since the gate
-// grants no query.
+// grants no query: one a search composes as it is, or one it composes where
+// the grant's predicate holds for its caller.
 function admittingBase(
   definition: Definition,
   grant: CompiledOperationGrant,
@@ -1607,7 +2028,9 @@ function admittingBase(
     return undefined;
   }
   if (granted.base === 'query') {
-    return grant.filter ? granted.base : undefined;
+    return grant.filter !== undefined || grant.settledFilter !== undefined
+      ? granted.base
+      : undefined;
   }
   return granted.base;
 }
@@ -1663,6 +2086,10 @@ function grantedOperation(
       nonGrantable: boolean;
       invalid: boolean;
       readsActor: boolean;
+      // A `callApi` with a credential slot for the invoking user's own key.
+      sendsUserKey: boolean;
+      // A `callApi` with a credential slot for a key shared with the realm.
+      sendsSharedKey: boolean;
     }
   | undefined {
   let declared = isDefinitionFreeBaseOperation(name)
@@ -1674,6 +2101,10 @@ function grantedOperation(
       nonGrantable: declared.nonGrantable === true,
       invalid: declared.invalid === true,
       readsActor: declared.readsActor === true,
+      sendsUserKey:
+        declared.callApi?.slots.some(({ key }) => key === 'userKey') ?? false,
+      sendsSharedKey:
+        declared.callApi?.slots.some(({ key }) => key !== 'userKey') ?? false,
     };
   }
   return carriesBuiltIn(definition.type, name)
@@ -1682,8 +2113,30 @@ function grantedOperation(
         nonGrantable: false,
         invalid: false,
         readsActor: false,
+        sendsUserKey: false,
+        sendsSharedKey: false,
       }
     : undefined;
+}
+
+// Whether an operation is a `callApi` every credential slot of which takes a
+// key shared with the realm: one that sends a key and none of them the
+// invoking user's own.
+//
+// What a published realm keeps of its policy. A keyless `callApi` writes
+// nothing either, and is still left out: every request a published site sends
+// is then one a key's owner approved for the realm, counted against that
+// share's budgets and the key's caps, whereas a keyless call has no approval
+// and no budget behind it, only its grant's rate limit, on a site anyone can
+// open.
+function sendsOnlySharedKeys(
+  granted: NonNullable<ReturnType<typeof grantedOperation>>,
+): boolean {
+  return (
+    granted.base === 'callApi' &&
+    granted.sendsSharedKey &&
+    !granted.sendsUserKey
+  );
 }
 
 // The declaration a definition entry holds under `name`. The entry has been
@@ -1715,11 +2168,24 @@ function safeURL(
   return attempt(() => env.toURL(identifier).href);
 }
 
+// Whether a compiled grant admits any caller who isn't signed in: its `where`
+// names them, a search grant has a filter for them, composed as it is or once
+// its predicate holds for them, and a write grant says who their writes are
+// made as.
+export function opensToAnonymous(grant: CompiledOperationGrant): boolean {
+  let anonymous = grant.anonymous;
+  return (
+    anonymous !== undefined &&
+    (grant.operation !== 'query' ||
+      grant.anonymousFilter !== undefined ||
+      grant.anonymousSettledFilter !== undefined) &&
+    (!anonymous.writes || anonymous.actingUser !== undefined)
+  );
+}
+
 // The operations the policy's live grants open to callers who aren't signed
-// in, and which of those write, recorded on the compiled policy when there
-// are any. A query grant that has no search filter admits no search, and a
-// grant whose `where` reads the caller admits nobody without one, so neither
-// opens anything.
+// in, and which of those write, recorded on the compiled policy when there are
+// any.
 function anonymousSummary(
   rules: CompiledPolicyRule[],
 ): Pick<CompiledRealmPolicy, 'anonymous'> {
@@ -1727,13 +2193,9 @@ function anonymousSummary(
   let writes = new Set<string>();
   for (let rule of rules) {
     for (let grant of rule.grants) {
-      if (
-        grant.anonymous &&
-        !grant.where?.readsActor &&
-        (grant.operation !== 'query' || grant.filter)
-      ) {
+      if (opensToAnonymous(grant)) {
         operations.add(grant.operation);
-        if (grant.anonymous.actingUserKey) {
+        if (grant.anonymous?.writes) {
           writes.add(grant.operation);
         }
       }
@@ -1785,19 +2247,59 @@ function readPredicate(
   return 'malformed';
 }
 
-// The request-context calls a policy predicate reads: who is asking, the card
-// it asks about, and the governed realm's own settings. The `policy` profile
+// A grant's `paths` as the policy card stores it: a list of path prefixes
+// (ADR 037). Absent, null, empty, or holding a prefix that names the realm's
+// root means no path limit, which is undefined here, as the search lowering
+// of the same specifier has none. A value that isn't a list of strings, or a list holding a prefix the
+// specifier refuses, is recorded and makes the grant `'invalid'`, so the
+// caller leaves the whole grant out: a malformed value must never read as
+// absent, which would widen the grant to every path.
+function readGrantPaths(
+  value: unknown,
+  grantPath: string,
+  issue: (code: PolicyIssueCode, path: string, message: string) => void,
+): PathSpecifier | undefined | 'invalid' {
+  if (value == null) {
+    return undefined;
+  }
+  if (!Array.isArray(value) || value.some((p) => typeof p !== 'string')) {
+    issue(
+      'invalid-paths',
+      `${grantPath}.paths`,
+      '`paths` should be a list of path prefixes, such as `["blog/"]`, so this grant does nothing until it is',
+    );
+    return 'invalid';
+  }
+  let parsed = parsePathSpecifier(value as string[]);
+  if (!parsed.ok) {
+    for (let error of parsed.errors) {
+      issue(
+        'invalid-paths',
+        `${grantPath}.paths[${error.prefixIndex}]`,
+        `${error.message}\n\nOne prefix that can't be read leaves the whole grant out, so this grant does nothing until it's fixed.`,
+      );
+    }
+    return 'invalid';
+  }
+  let { prefixes } = parsed.specifier;
+  return prefixes.length > 0 &&
+    !prefixes.some((prefix) => prefix.segments.length === 0)
+    ? parsed.specifier
+    : undefined;
+}
+
+// The request-context calls a policy predicate reads. The `policy` profile
 // denies every request-context call, because a request's payload is not an
-// authorization input. A predicate is still written against its caller and its
-// target, so these three are admitted. `params()` is not admitted. It reads
-// the payload, and a caller-supplied value must not decide its own
-// authorization.
-//
-// The profile reports a denied call only in its message, so the exception is
-// matched there. If that wording changes, nothing matches. The calls are then
-// refused rather than admitted, so a drift fails closed.
-const ADMITTED_CALL_DENIAL =
-  / does not allow call (?:actor|instance|realmConfig):/;
+// authorization input. A predicate is still written against its caller, its
+// target, the governed realm's own settings and the policy card's own fields,
+// so those are admitted. `params()` is not admitted. It reads the payload, and
+// a caller-supplied value must not decide its own authorization.
+const PREDICATE_CALLS: readonly RequestContextCall[] = [
+  'actor',
+  'instance',
+  'realmConfig',
+  'policy',
+];
 
 // The builtins a predicate may not call, because each can hold for a value it
 // matches only in part. `.teacherIds | contains([actor()])` holds for the
@@ -1871,15 +2373,6 @@ const ANCHORED_BUILTINS = new Set([
   'trimstr',
 ]);
 
-function isFixedString(node: unknown): boolean {
-  let { type, valueType, interpolated } = node as {
-    type?: unknown;
-    valueType?: unknown;
-    interpolated?: unknown;
-  };
-  return type === 'literal' && valueType === 'string' && interpolated !== true;
-}
-
 // The partial-match builtins a predicate calls, each named once in the order
 // it first appears, with what makes it partial.
 function partialMatchCalls(
@@ -1906,7 +2399,11 @@ function partialMatchCalls(
       );
     } else if (
       ANCHORED_BUILTINS.has(name) &&
-      !(Array.isArray(args) && args.length === 1 && isFixedString(args[0]))
+      !(
+        Array.isArray(args) &&
+        args.length === 1 &&
+        fixedText(args[0]) !== undefined
+      )
     ) {
       calls.set(name, 'is given a prefix or suffix that is not fixed text');
     }
@@ -1919,10 +2416,14 @@ type PredicateProblem = {
   problem: string;
 };
 
-async function compilePredicate(
-  source: string,
-): Promise<
-  { canonical: string; body: unknown; readsActor: boolean } | PredicateProblem
+async function compilePredicate(source: string): Promise<
+  | {
+      canonical: string;
+      body: unknown;
+      readsActor: boolean;
+      namesAnonymous: boolean;
+    }
+  | PredicateProblem
 > {
   let bxl = await loadBxl();
   let program;
@@ -1934,14 +2435,7 @@ async function compilePredicate(
       problem: `\`where\` has a syntax error: ${e instanceof Error ? e.message : String(e)}`,
     };
   }
-  let refusals = program.profileIssues.filter(
-    (issue) =>
-      issue.severity === 'error' &&
-      !(
-        issue.code === 'policy-call-banned' &&
-        ADMITTED_CALL_DENIAL.test(issue.message)
-      ),
-  );
+  let refusals = profileRefusals(program.profileIssues, PREDICATE_CALLS);
   // A `where` with nothing in it parses to a program with no body, which the
   // profile has nothing to refuse. It is not a grant with no condition: that
   // is written by leaving `where` out, and an empty one is what an editor
@@ -1976,6 +2470,7 @@ async function compilePredicate(
     canonical: program.canonicalSource,
     body: program.body,
     readsActor: callsActor(bxl, program.body),
+    namesAnonymous: namesAnonymous(bxl, program.body),
   };
 }
 
@@ -2027,7 +2522,6 @@ let bxl: Promise<BxlPolicyParser> | undefined;
 
 function loadBxl(): Promise<BxlPolicyParser> {
   // The cast is what keeps the specifier opaque to TypeScript; see above.
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
   bxl ??= import('@cardstack/bxl' as string).then(
     (module) => module as BxlPolicyParser,
   );

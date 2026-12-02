@@ -1,4 +1,4 @@
-import type { ActingUserFailure } from './acting-users.ts';
+import type { ActingUserFailure } from './types.ts';
 import { logger } from '../log.ts';
 import type { BaseOperation, OperationErrorCode } from './types.ts';
 
@@ -334,6 +334,7 @@ export type PolicyDecisionReason =
   | 'authorization-infrastructure'
   | 'unmatchable-target'
   | 'no-grant'
+  | 'outside-paths'
   | 'reads-actor'
   | 'predicate'
   | 'target-missing'
@@ -461,6 +462,73 @@ export function emitPolicySearchScope(event: PolicySearchScopeEvent): void {
 }
 
 // ============================================================================
+// Telemetry for a named query's refusal answered as no rows.
+//
+// A caller who may not read the realm holding a named query's type is told
+// nothing a refusal would say of its declaration: an operation the type
+// doesn't declare, params it refuses, and a type that isn't there are each
+// answered as a declared query that admits nothing. That is all the response
+// may carry, so what the caller would otherwise have been told is recorded
+// here, once per refusal answered that way, with why the type's module was
+// one they may not read. A count by `code` is what shows real queries taking
+// this path, which no 4xx count does, since each is answered with a 200.
+// ============================================================================
+
+export interface NamedQueryRefusalHiddenEvent {
+  kind: 'named-query-refusal-hidden';
+  // The realm the declaration was read through.
+  realmURL: string;
+  actor: string | null;
+  operation: string;
+  // The type the request named, as `module/name`.
+  on: string;
+  // What the refusal would have told the caller.
+  status: number;
+  code: string;
+  // Why the caller was judged unable to read the type's module:
+  // - `not-readable`: a realm this server serves holds it, and doesn't let
+  //   the caller read it.
+  // - `unresolved`: the code ref doesn't resolve to a module.
+  // - `unserved`: no realm this server serves holds the module.
+  // - `lookup-failed`: asking the realm's permissions threw (see `error`).
+  // - `no-lookup`: this realm can't ask another realm's permissions.
+  unreadableBecause:
+    | 'not-readable'
+    | 'unresolved'
+    | 'unserved'
+    | 'lookup-failed'
+    | 'no-lookup';
+  // The realm holding the module, where one was found.
+  moduleRealm?: string;
+  error?: string;
+  correlationId: string | null;
+}
+
+let namedQueryRefusalHiddenSink:
+  | ((event: NamedQueryRefusalHiddenEvent) => void)
+  | undefined;
+
+export function setNamedQueryRefusalHiddenSink(
+  sink: ((event: NamedQueryRefusalHiddenEvent) => void) | undefined,
+): void {
+  namedQueryRefusalHiddenSink = sink;
+}
+
+let namedQueryRefusalHiddenLog: ReturnType<typeof logger> | undefined;
+
+export function emitNamedQueryRefusalHidden(
+  event: NamedQueryRefusalHiddenEvent,
+): void {
+  if (namedQueryRefusalHiddenSink) {
+    namedQueryRefusalHiddenSink(event);
+    return;
+  }
+  (namedQueryRefusalHiddenLog ??= logger(OPERATIONS_CHANNEL)).info(
+    JSON.stringify({ channel: OPERATIONS_CHANNEL, ...event }),
+  );
+}
+
+// ============================================================================
 // Per-compile telemetry for a realm's policy.
 //
 // One line each time a realm's policy cache reads its policy card: a compile,
@@ -528,10 +596,11 @@ export interface AnonymousRequestEvent {
   //   addresses, which is counted here but never limited or blocked.
   // - `refused`: no grant admitted it, and it was answered as an
   //   unauthenticated request is.
-  // - `blocked`: the realm refused the caller's address before any grant was
-  //   asked (see `blockReason`).
-  // - `rate-limited`: the address had used up its limit, so it was turned
-  //   away before anything ran, whatever it asked for.
+  // - `blocked`: every grant that could admit the caller refused its address
+  //   before anything about the target was read (see `blockReason`).
+  // - `rate-limited`: the address had used up its limit through every grant
+  //   that could admit it, or through the one that did, so it was turned away
+  //   whatever it asked for.
   // - `unavailable`: the realm couldn't read or update the address's count,
   //   so it was turned away rather than let through uncounted.
   outcome:
@@ -541,15 +610,27 @@ export interface AnonymousRequestEvent {
     | 'blocked'
     | 'rate-limited'
     | 'unavailable';
+  // - `blocklist`: a grant's blocklist names the address.
+  // - `ip-undetermined`: no address reached the realm.
+  // - `blocklist-invalid`: a grant's blocklist produced something that isn't
+  //   a list of addresses, which closes it to every such caller.
+  // Where grants refused the caller for different reasons, the first of them
+  // in the policy card is recorded.
   blockReason?: 'blocklist' | 'ip-undetermined' | 'blocklist-invalid';
+  // The grant the request was counted against, by its path in the policy
+  // card: the one that admitted it, or for a refusal before anything ran, the
+  // first one that could have.
+  grant?: string;
   clientIP: string | null;
   // What the caller is counted under: the address, or the /64 an IPv6
   // address is in.
   rateLimitKey?: string;
+  // The grant's limit, each half from its expression or the platform's.
   limit?: {
     requests: number;
     windowSeconds: number;
-    from: 'realm' | 'platform';
+    requestsFrom: 'grant' | 'platform';
+    windowSecondsFrom: 'grant' | 'platform';
   };
   // The window's count once this request was counted.
   count?: number;
@@ -559,9 +640,10 @@ export interface AnonymousRequestEvent {
   // For a write, the users it was made as: the acting user each admitting
   // grant names, first admitted first.
   actingUsers?: string[];
-  // For a write a grant would otherwise have admitted, why its acting-user
-  // key named no one who may write the realm.
-  actingUserFailures?: { key: string; failure: ActingUserFailure }[];
+  // For a write a grant would otherwise have admitted, why its `actingUser`
+  // named no one who may write the realm, by the grant's path in the policy
+  // card.
+  actingUserFailures?: { grant: string; failure: ActingUserFailure }[];
   retryAfterSeconds?: number;
   correlationId: string | null;
 }
@@ -584,6 +666,114 @@ export function emitAnonymousRequest(event: AnonymousRequestEvent): void {
   (anonymousRequestLog ??= logger(OPERATIONS_CHANNEL)).info(
     JSON.stringify({ channel: OPERATIONS_CHANNEL, ...event }),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Key use
+// ---------------------------------------------------------------------------
+
+// One line per `callApi` invocation: which operation sent what where, for
+// whom, and how it ended. It is the record of every use a request makes of a
+// credential, so it carries no value — not a key, not a filled request, not
+// the caller's query string. The URL is the origin and path of the request as
+// declared, before any credential is filled into it.
+export const KEY_USE_CHANNEL = 'boxel:key-use';
+
+// `sent`: the vendor answered, whatever its status. `refused`: the realm or
+// its outbound guard refused, and `code` says why. `failed`: the send broke
+// for a reason that is not a refusal.
+export type KeyUseOutcome = 'sent' | 'refused' | 'failed';
+
+export interface KeyUseEvent {
+  operation: string;
+  realm: string;
+  // The authenticated caller, or null for one who isn't signed in.
+  caller: string | null;
+  // Null when the invocation was refused before a URL was built.
+  url: string | null;
+  outcome: KeyUseOutcome;
+  code?: string;
+  // The vendor's status, for a request that was answered.
+  status?: number;
+}
+
+let keyUseSink: ((event: KeyUseEvent) => void) | undefined;
+
+export function setKeyUseSink(
+  sink: ((event: KeyUseEvent) => void) | undefined,
+): void {
+  keyUseSink = sink;
+}
+
+let keyUseLog: ReturnType<typeof logger> | undefined;
+
+export function emitKeyUse(event: KeyUseEvent): void {
+  recordSafely('key use', () => {
+    if (keyUseSink) {
+      keyUseSink(event);
+      return;
+    }
+    (keyUseLog ??= logger(KEY_USE_CHANNEL)).info(
+      JSON.stringify({ channel: KEY_USE_CHANNEL, ...event }),
+    );
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Change journal
+// ---------------------------------------------------------------------------
+
+// One record per change-journal insert a writer attempted: how long it took
+// and whether it wrote a row, wrote none because the realm records no history,
+// or failed. `withChangeEvent` and `appendStandaloneChangeEvent`, in
+// `realm-history.ts`, write them. A writer whose event commits with
+// its own write is reported once its transaction has finished, so `written`
+// means the event committed. `failed` is an append that left no event: the
+// insert failed, or it wrote the event and the writer's transaction then
+// failed to commit, which the record reports with that transaction's error.
+// An insert that fails inside a transaction rolls back to the journal's
+// savepoint, and the write's own rows still commit unless that rollback or
+// the transaction itself fails. Either way this record is what shows the
+// realm's history is missing the change's attribution.
+export const CHANGE_JOURNAL_CHANNEL = 'boxel:change-journal';
+
+export type ChangeJournalOutcome = 'written' | 'skipped' | 'failed';
+
+export interface ChangeJournalEvent {
+  realm: string;
+  outcome: ChangeJournalOutcome;
+  durationMs: number;
+  paths: number;
+  partial: boolean;
+  error?: string;
+}
+
+let changeJournalSink: ((event: ChangeJournalEvent) => void) | undefined;
+
+export function setChangeJournalSink(
+  sink: ((event: ChangeJournalEvent) => void) | undefined,
+): void {
+  changeJournalSink = sink;
+}
+
+let changeJournalLog: ReturnType<typeof logger> | undefined;
+
+export function emitChangeJournal(event: ChangeJournalEvent): void {
+  recordSafely('change journal insert', () => {
+    if (changeJournalSink) {
+      changeJournalSink(event);
+      return;
+    }
+    let log = (changeJournalLog ??= logger(CHANGE_JOURNAL_CHANNEL));
+    let line = JSON.stringify({ channel: CHANGE_JOURNAL_CHANNEL, ...event });
+    // A realm that records no history skips every write. That is the common
+    // case while recording is off, so it is logged only on request.
+    if (event.outcome === 'skipped') {
+      log.debug(line);
+    } else {
+      log.info(line);
+    }
+  });
 }
 
 // Build and write one record, logging and swallowing anything that throws on

@@ -27,13 +27,58 @@ import { modifier } from 'ember-modifier';
 
 // ── Roving focus ─────────────────────────────────────────────────────────
 
-/** Focuses the element only on the render where it BECAME the keyboard
- * target — never steals focus on a plain re-render. */
-export const focusWhen = modifier((el: HTMLElement, [should]: [boolean]) => {
-  if (should) {
-    el.focus();
+/** Focuses the element whenever the modifier runs with `should` true: when
+ * it's inserted, and whenever `should` is computed again, even when it stays
+ * true (a keyed list redrawn from new objects does this without inserting
+ * anything). Clear the flag once focus has moved on.
+ *
+ * `revealIn` names the element's own scrolling list (a menu panel) by a
+ * selector. Focus then scrolls nothing, and only that list scrolls, by the
+ * least amount that shows the element. A plain focus() scrolls every
+ * scrollable ancestor it can, which moves the page under a floating panel.
+ * An element that already has focus is left alone, as focus() leaves it, so
+ * a redraw doesn't pull a scrolled list back to it. */
+export const focusWhen = modifier(
+  (el: HTMLElement, [should]: [boolean], { revealIn }: { revealIn?: string }) => {
+    if (!should) {
+      return;
+    }
+    if (!revealIn) {
+      el.focus();
+      return;
+    }
+    // `:focus` stops matching while the window is in the background, so the
+    // active element is compared instead.
+    if ((el.getRootNode() as Document | ShadowRoot).activeElement === el) {
+      return;
+    }
+    el.focus({ preventScroll: true });
+    let list = el.closest<HTMLElement>(revealIn);
+    if (list) {
+      revealWithin(list, el);
+    }
+  },
+);
+
+/** Scrolls `list` by the least amount that shows `el` and its scroll margin
+ * inside the list's visible box. */
+function revealWithin(list: HTMLElement, el: HTMLElement) {
+  let box = list.getBoundingClientRect();
+  // Rects are measured after transforms, and a panel scales in as it opens;
+  // scrollTop and the client box are not.
+  let scale = list.offsetHeight ? box.height / list.offsetHeight : 1;
+  let viewTop = box.top + list.clientTop * scale;
+  let viewBottom = viewTop + list.clientHeight * scale;
+  let rect = el.getBoundingClientRect();
+  let style = getComputedStyle(el);
+  let top = rect.top - parseFloat(style.scrollMarginTop) * scale;
+  let bottom = rect.bottom + parseFloat(style.scrollMarginBottom) * scale;
+  if (top < viewTop) {
+    list.scrollTop -= (viewTop - top) / scale;
+  } else if (bottom > viewBottom) {
+    list.scrollTop += (bottom - viewBottom) / scale;
   }
-});
+}
 
 /** Roving tabindex, set as a property rather than an attribute: exactly one
  * member of a composite is in the tab sequence, the rest are -1. Set as a
@@ -447,6 +492,11 @@ export const tracksPointer = modifier(
   },
 );
 
+/** Anything that can hold focus: used to move focus into, or hand it back to,
+ *  a panel's first control. */
+export const FOCUSABLE =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
 /** Elements that own the keys a container would otherwise take: text entry
  *  and composite widgets. A container's keydown handler skips events whose
  *  target is inside one. */
@@ -457,3 +507,49 @@ export const OWNS_KEYS =
  *  presses that start inside one. */
 export const OWNS_PRESS =
   'a[href], button, input, select, textarea, label, summary, [role="button"], [role="link"], [contenteditable=""], [contenteditable="true"]';
+
+/** What keeps its own clicks inside a clickable container: every control the
+ * kit treats as owning a press, plus native media, embeds and inline
+ * overlays. The walk runs over the composed path, so the controls inside an
+ * open shadow root (media-chrome's buttons) count too. */
+const KEEPS_ITS_CLICK = [
+  OWNS_PRESS,
+  '[tabindex]',
+  'video',
+  'audio',
+  'iframe',
+  'object',
+  'embed',
+  'dialog',
+  '[popover]',
+  '[role="dialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="tooltip"]',
+  '[role="slider"]',
+].join(', ');
+
+/** Whether a click inside `root` is the content's own rather than a click on
+ * `root` itself: it landed on, or inside, something that keeps its click, or
+ * it ends a text selection that began in `root`. The walk stops at `root`, so
+ * a `tabindex` on `root` itself does not count. A container that acts on a
+ * click (a selectable card, an activatable row) returns early when this is
+ * true, so its content stays fully interactive. */
+export function clickIsContents(event: Event, root: HTMLElement): boolean {
+  for (let node of event.composedPath()) {
+    if (node === root) {
+      break;
+    }
+    let el = node as Element;
+    if (typeof el.matches === 'function' && el.matches(KEEPS_ITS_CLICK)) {
+      return true;
+    }
+  }
+  let selection = root.ownerDocument.getSelection();
+  return (
+    !!selection &&
+    !selection.isCollapsed &&
+    !!selection.anchorNode &&
+    root.contains(selection.anchorNode)
+  );
+}

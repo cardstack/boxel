@@ -24,7 +24,7 @@
  * inbox — the trash lives in the chrome, the list lives in the outlet, and they
  * are different regions precisely so their changesets stay apart. A region-local
  * registry could not see across that boundary, which is the whole point.
- * docs/nested-choreo.md has the reasoning.
+ * packages/choreo-gallery/realm/docs/nested-choreo.md has the reasoning.
  */
 import { measureBounds } from './measure.ts';
 import type { Bounds } from './types.ts';
@@ -44,18 +44,33 @@ export function registerBeacon(name: string, element: Element): () => void {
 }
 
 /**
- * Measure every live beacon, in the same window the region measures `final`.
+ * Measure the live beacons, in the same window the region measures `final`.
  *
  * Re-measured every pass, never cached: the trash can move without the list
  * rendering at all — a header that hides, a column that resizes, a scroll.
+ *
+ * A region passes the names its score asked for, so a pass measures only
+ * those: a page can claim hundreds of beacons (every chip a sheet may open
+ * from), and each region measuring every one on every pass would cost a
+ * layout read per beacon per region. Without `names`, every claimed beacon
+ * is measured.
  */
-export function measureBeacons(root: DOMRect): Map<string, Bounds> {
+export function measureBeacons(
+  root: DOMRect,
+  names?: Iterable<string>,
+): Map<string, Bounds> {
   const out = new Map<string, Bounds>();
-  for (const [name, el] of registry) {
-    if (!el.isConnected) {
+  const wanted = names
+    ? [...names].map((name) => [name, registry.get(name)] as const)
+    : [...registry];
+  for (const [name, el] of wanted) {
+    if (!el?.isConnected) {
       continue;
     }
-    out.set(name, measureBounds(el, root));
+    const bounds = measureBounds(el, root);
+    if (bounds) {
+      out.set(name, bounds);
+    }
   }
   return out;
 }

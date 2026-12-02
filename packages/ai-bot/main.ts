@@ -38,26 +38,44 @@ import {
 import { handleDebugCommands } from './lib/debug.ts';
 import { DelegatedUserRealmSessionManager } from './lib/user-delegated-realm-server-session.ts';
 import {
-  classifyToolCalls,
+  abandonedBotToolCalls,
+  cancelBotToolCalls,
+  fulfillBotToolCalls,
   offeredBotTools,
   startBotToolTurns,
+  type BotToolCall,
+  type BotToolCallEntry,
   type BotToolTurn,
   type ClassifiedToolCalls,
 } from './lib/bot-tools/index.ts';
 import {
+  answerDeclinedToolCalls,
+  INTERRUPTED_TOOL_CALL_REASON,
+} from './lib/bot-tools/results.ts';
+import {
   ApprovalClaims,
+  claimDeclinedToolCalls,
+  handlesRoomEvent,
   releasedToolCalls,
+  unreleasedApproval,
+  type DeclinedToolCall,
   type ReleasedToolCall,
 } from './lib/bot-tools/approval.ts';
-import { isApprovalResult } from '@cardstack/runtime-common/ai';
+import { RoomTurns, type RoomTurn } from './lib/room-turns.ts';
+import {
+  readStopState,
+  STOPPED_TOOL_CALL_REASON,
+} from '@cardstack/runtime-common/ai/stop';
+import {
+  approvalReaction,
+  isApprovalResult,
+} from '@cardstack/runtime-common/ai';
 import type { Tool } from '@cardstack/base/matrix-event';
 import { Responder } from './lib/responder.ts';
+import { MAX_SCRIPT_SYNTAX_RETRIES } from './lib/script-syntax-check.ts';
+import { collectUsedToolCallIds } from './lib/tool-call-ids.ts';
 import { buildChatCompletionRequest } from './lib/chat-completion-request.ts';
-import {
-  shouldSetRoomTitle,
-  setTitle,
-  roomTitleAlreadySet,
-} from './lib/set-title.ts';
+import { shouldSetRoomTitle, setTitle, roomHasTitle } from './lib/set-title.ts';
 import type { MatrixEvent as DiscreteMatrixEvent } from '@cardstack/base/matrix-event';
 import * as Sentry from '@sentry/node';
 
@@ -94,6 +112,10 @@ let log = logger('ai-bot');
 // The approved bot-tool calls this process has taken on running (see
 // ApprovalClaims).
 const approvalClaims = new ApprovalClaims();
+
+// The handler runs in flight per room, so a stop reaches the parts of a run
+// that come after its history was read (see RoomTurns).
+const roomTurns = new RoomTurns();
 
 let trackAiUsageCostPromises = new Map<string, Promise<void>>();
 let activeGenerations = new Map<
@@ -297,6 +319,7 @@ Common issues are:
     async function (event, room, toStartOfTimeline) {
       let eventId = event.getId()!;
       let releaseRoomTurn: (() => void) | undefined;
+      let roomTurn: RoomTurn | undefined;
 
       try {
         // Ensure that the event body we have is a string
@@ -366,6 +389,14 @@ Common issues are:
           });
         }
 
+        if (event.getType() === APP_BOXEL_STOP_GENERATING_EVENT_TYPE) {
+          roomTurns.stop(room.roomId);
+        }
+        // The run can be stopped from here on, including while it waits for
+        // an interrupted generation, its turn in the room, or the room lock.
+        let thisRoomTurn = roomTurns.begin(room.roomId);
+        roomTurn = thisRoomTurn;
+
         // Handle the case where the user stops the generation
         let activeGeneration = activeGenerations.get(room.roomId);
         if (
@@ -399,7 +430,22 @@ Common issues are:
         // newest-event-wins queue. Otherwise a later reaction or other
         // timeline event could make a user message stand down, then exit
         // without responding.
-        if (!Responder.eventMayTriggerResponse(event)) {
+        // A 👍 or 👎 on a bot message holding a call for approval answers
+        // it (see runtime-common/ai/approval-reaction.ts).
+        let reaction = approvalReaction({
+          type: event.getType(),
+          sender: event.getSender() ?? undefined,
+          event_id: event.getId(),
+          content: event.getContent(),
+        });
+        let reactedTo = reaction
+          ? room.findEventById(reaction.targetEventId)
+          : undefined;
+        if (
+          !handlesRoomEvent(reaction, reactedTo, () =>
+            Responder.eventMayTriggerResponse(event),
+          )
+        ) {
           return;
         }
 
@@ -409,7 +455,15 @@ Common issues are:
         // handlers do not race for it and lose events. Only the newest event
         // waits: an older event is covered by the newer event's history, so
         // it stands down (see RoomEventSerializer).
-        releaseRoomTurn = await roomEventSerializer.claim(room.roomId, eventId);
+        // A reaction writes no reply, so it must not make a user message
+        // that is still waiting stand down.
+        releaseRoomTurn = await roomEventSerializer.claim(
+          room.roomId,
+          eventId,
+          {
+            supersedes: !reaction,
+          },
+        );
         if (!releaseRoomTurn) {
           return;
         }
@@ -446,6 +500,23 @@ Common issues are:
         let pendingFulfillAgentId: string | undefined;
         let pendingReleasedCalls: ReleasedToolCall[] = [];
         let pendingReleasedAgentId: string | undefined;
+        // The held calls a person declined with a 👎, answered as 'invalid'
+        // after the lock is released, like the calls above.
+        let pendingDeclinedCalls: DeclinedToolCall[] = [];
+        // The bot-tool calls of an answer that was canceled mid-stream. They
+        // never run, but each is answered as canceled (after the lock is
+        // released, like the calls above), so no call is left without a
+        // result for the next prompt to trip over.
+        let pendingCanceledBotToolCalls: BotToolCall[] = [];
+        let pendingCanceledRequestEventId: string | undefined;
+        let pendingCanceledAgentId: string | undefined;
+        let pendingCanceledReason = STOPPED_TOOL_CALL_REASON;
+        // Whether the user has stopped the loop the bot-tool calls belong
+        // to: a stop already in the room when this run read it (after the
+        // approval the run picks up, say), or one that lands while the run
+        // is in flight.
+        let stopInHistory = false;
+        let stopped = () => thisRoomTurn.stopped || stopInHistory;
         // Each offered bot tool's state for this handler run, started once
         // the room history is in hand.
         let botToolTurns: Map<string, BotToolTurn> = new Map();
@@ -522,7 +593,8 @@ Common issues are:
             typeof event.getContent().data === 'string'
               ? JSON.parse(event.getContent().data)
               : event.getContent().data;
-          const agentId = contentData.context?.agentId;
+          // a reaction carries no data
+          const agentId = contentData?.context?.agentId;
 
           // The offered tools' turns are started only when a run needs them
           // (starting one can mean downloading what earlier calls read), and
@@ -540,6 +612,8 @@ Common issues are:
               onBehalfOf: senderMatrixUserId,
               delegatedUserRealmSessions: assistant.delegatedUserRealmSessions,
             }));
+          stopInHistory =
+            readStopState(eventList, aiBotUserId).inForce !== undefined;
           // Run every held bot-tool call the user has approved and the bot
           // hasn't run yet, whatever event this handler runs for: an approval
           // whose own handler was stood down for a newer event is picked up
@@ -547,21 +621,62 @@ Common issues are:
           // earlier run of the same call is in flight doesn't run it again.
           // The runs happen after the room lock is released; each result
           // starts the continuation as any bot tool result does.
-          pendingReleasedCalls = approvalClaims.claim(
+          let releasedCalls = releasedToolCalls(
             eventList,
-            releasedToolCalls(
-              eventList,
-              aiBotUserId,
-              new Set(botTools.map((tool) => tool.name)),
-            ),
+            aiBotUserId,
+            new Set(botTools.map((tool) => tool.name)),
           );
+          pendingReleasedCalls = approvalClaims.claim(eventList, releasedCalls);
           pendingReleasedAgentId = agentId;
           if (pendingReleasedCalls.length > 0) {
             botToolTurns = await startTurns();
           }
+          // The calls declined with a 👎 and not yet answered, claimed like
+          // approved ones so a call is answered once.
+          pendingDeclinedCalls = claimDeclinedToolCalls(
+            approvalClaims,
+            eventList,
+            aiBotUserId,
+            new Set(botTools.map((tool) => tool.name)),
+          );
+          // A reaction answers the held calls on its message; it is not a
+          // turn of its own, so its handler stops here.
+          if (reaction) {
+            log.debug(
+              `[${eventId}] ${reaction.sender} answered the held calls on ${reaction.targetEventId} with ${reaction.verdict}: ${pendingReleasedCalls.length} released, ${pendingDeclinedCalls.length} declined`,
+            );
+            return;
+          }
           // An approval is not a turn of its own (getShouldRespond ignores
           // it), so its handler stops here.
           if (isApprovalResult({ content: event.getContent() })) {
+            let unreleased = unreleasedApproval(
+              eventList,
+              triggerCommandRequestId,
+              releasedCalls,
+              pendingReleasedCalls,
+            );
+            if (unreleased === 'missing') {
+              log.warn(
+                `[${eventId}] approval of ${triggerCommandRequestId} matches no held call in the history of ${room.roomId}`,
+              );
+              // A constant message, so every occurrence groups as one issue.
+              Sentry.captureMessage(
+                'approval matches no held call in the history',
+                {
+                  level: 'warning',
+                  extra: {
+                    roomId: room.roomId,
+                    eventId,
+                    commandRequestId: triggerCommandRequestId,
+                  },
+                },
+              );
+            } else if (unreleased) {
+              log.debug(
+                `[${eventId}] approval of ${triggerCommandRequestId} released no call to run in ${room.roomId}: ${unreleased}`,
+              );
+            }
             return;
           }
           // Route to-device streaming previews (see AI_BOT_STREAMING_MODE
@@ -605,6 +720,7 @@ Common issues are:
             client,
             room.roomId,
             agentId,
+            collectUsedToolCallIds(eventList),
             streamPreviewTarget,
           );
 
@@ -626,6 +742,15 @@ Common issues are:
               // out.
               ...botTools.map((tool) => tool.name),
             ]);
+            // The user stopped the loop after this run read the room; that
+            // stop is not in the history, so it holds the correctness check
+            // as well as the generation here.
+            if (thisRoomTurn.stopped) {
+              if (responder.responseEventId) {
+                await responder.finalize({ isCanceled: true });
+              }
+              return;
+            }
             if (promptParts.pendingCodePatchCorrectnessChecks) {
               return await publishCodePatchCorrectnessMessage(
                 promptParts.pendingCodePatchCorrectnessChecks,
@@ -733,6 +858,9 @@ Common issues are:
                 abort: () => compactionAbort.abort(),
               };
             }
+            // A stop that landed before the compaction began found no
+            // runner to abort.
+            thisRoomTurn.whenStopped(() => compactionAbort.abort());
             try {
               let result = await profTime(
                 eventId,
@@ -780,9 +908,23 @@ Common issues are:
           // A prompt the provider rejects as too long for the model is
           // compacted once (see lib/compaction.ts) and the turn runs again.
           let compactionAttempted = false;
-          let retryAfterCompaction: boolean;
+          // A reply whose run-realm-code script doesn't parse is handed back
+          // to the model, up to MAX_SCRIPT_SYNTAX_RETRIES times, and the turn
+          // goes on with its next reply (see lib/script-syntax-check.ts).
+          let scriptSyntaxRetries = 0;
+          // A newer message that lands between two replies finds no runner
+          // to abort; it marks the turn interrupted instead.
+          let interruptedBetweenReplies = false;
+          let retryGeneration = false;
           do {
-            retryAfterCompaction = false;
+            if (retryGeneration && interruptedBetweenReplies) {
+              log.info(
+                `[${eventId}] Generation was interrupted between two replies`,
+              );
+              await responder.finalize({ isCanceled: true });
+              break;
+            }
+            retryGeneration = false;
             log.info(
               `[${eventId}] Starting generation with model %s`,
               promptParts.model,
@@ -856,6 +998,10 @@ Common issues are:
                 lastGeneratedChunkId: generationId,
                 completionPromise: generationCompletionPromise,
               });
+              // A stop that landed while the request was being prepared, or
+              // while the history was being compacted, found no runner to
+              // abort.
+              thisRoomTurn.whenStopped(() => runner.abort());
 
               let completion = await profTime(
                 eventId,
@@ -867,6 +1013,36 @@ Common issues are:
               }
 
               log.info(`[${eventId}] Generation complete`);
+
+              let completedMessage = completion.choices?.[0]?.message;
+              let scriptSyntaxRetryMessages =
+                completedMessage &&
+                scriptSyntaxRetries < MAX_SCRIPT_SYNTAX_RETRIES &&
+                !stopped()
+                  ? responder.scriptSyntaxRetryMessages(completedMessage)
+                  : undefined;
+              if (scriptSyntaxRetryMessages) {
+                scriptSyntaxRetries++;
+                log.info(
+                  `[${eventId}] A run-realm-code script does not parse; handing it back to the model (${scriptSyntaxRetries} of ${MAX_SCRIPT_SYNTAX_RETRIES})`,
+                );
+                promptParts = {
+                  ...promptParts,
+                  messages: [
+                    ...(promptParts.messages ?? []),
+                    ...scriptSyntaxRetryMessages,
+                  ],
+                };
+                responder.startNewReply();
+                let activeGeneration = activeGenerations.get(room.roomId);
+                if (activeGeneration) {
+                  activeGeneration.runner = {
+                    abort: () => (interruptedBetweenReplies = true),
+                  };
+                }
+                retryGeneration = true;
+                continue;
+              }
               await profTime(eventId, 'response:finalize', async () =>
                 responder.finalize(),
               );
@@ -883,9 +1059,9 @@ Common issues are:
               // fulfills its commands, we fulfill ours, and getShouldRespond
               // waits for all of them before generating again.
               let message = completion.choices?.[0]?.message;
-              let { botToolCalls } = message
-                ? classifyToolCalls(message)
-                : { botToolCalls: [] };
+              let botToolCalls = message
+                ? responder.postedBotToolCalls(message)
+                : [];
               // Only the bot tools this room was offered are run, and a call
               // held for the user's approval waits for it.
               botToolCalls = botToolCalls.filter(
@@ -955,7 +1131,7 @@ Common issues are:
                 } else if (compactedEventList && compactedPromptParts) {
                   eventList = compactedEventList;
                   promptParts = compactedPromptParts;
-                  retryAfterCompaction = true;
+                  retryGeneration = true;
                 } else {
                   await responder.onError(
                     nothingToCompact
@@ -966,6 +1142,20 @@ Common issues are:
               } else if (error instanceof APIUserAbortError) {
                 log.info(`[${eventId}] Generation was canceled by user`);
                 await responder.finalize({ isCanceled: true });
+                // The canceled answer keeps the calls it had streamed, the
+                // last one possibly cut off mid-arguments. A stop or a newer
+                // message aborts the runner, and in neither case does a call
+                // run.
+                if (responder.responseEventId) {
+                  pendingCanceledBotToolCalls = abandonedBotToolCalls(
+                    responder.responseState.toolCalls,
+                  );
+                  pendingCanceledRequestEventId = responder.responseEventId;
+                  pendingCanceledAgentId = agentId;
+                  pendingCanceledReason = stopped()
+                    ? STOPPED_TOOL_CALL_REASON
+                    : INTERRUPTED_TOOL_CALL_REASON;
+                }
               } else {
                 log.error(
                   `[${eventId}] Error during generation or finalization`,
@@ -1000,9 +1190,16 @@ Common issues are:
                   extra: { roomId: room.roomId, eventId },
                 });
               }
-              activeGenerations.delete(room.roomId);
+              // Each reply's cost is debited once, after that reply. Its
+              // generation id goes too, so a next reply that fails before
+              // its first chunk can't schedule a fallback debit for this one.
+              costInUsd = undefined;
+              generationId = undefined;
+              if (!retryGeneration) {
+                activeGenerations.delete(room.roomId);
+              }
             }
-          } while (retryAfterCompaction);
+          } while (retryGeneration);
           generationCompleted = true;
 
           if (
@@ -1047,41 +1244,75 @@ Common issues are:
           // posts a command-result event that re-triggers the bot for the
           // continuation turn; that re-trigger acquires the room lock this
           // handler just released. Fulfilling here (rather than inside the
-          // lock) is what lets the continuation proceed.
+          // lock) is what lets the continuation proceed. The approved calls
+          // go first, then the response's own; one loop runs them all and
+          // checks for a stop before each (see fulfillBotToolCalls).
+          let entries: BotToolCallEntry[] = [];
           for (let released of pendingReleasedCalls) {
-            let [outcome] =
-              (await botToolTurns
-                .get(released.toolName)
-                ?.fulfill([released.call], {
+            let turn = botToolTurns.get(released.toolName);
+            if (turn) {
+              entries.push({
+                call: released.call,
+                turn,
+                target: {
                   client,
                   roomId: room.roomId,
                   requestEventId: released.requestEventId,
-                  agentId: pendingReleasedAgentId,
-                })) ?? [];
-            // A result that never reached the room leaves the call to be
-            // run on a later handler run.
-            if (!outcome?.published) {
-              approvalClaims.release(released.call.id);
+                  agentId: released.agentId ?? pendingReleasedAgentId,
+                },
+              });
             }
           }
-          if (
-            pendingFulfillRequestEventId &&
-            pendingFulfillBotToolCalls.length > 0
-          ) {
+          if (pendingFulfillRequestEventId) {
             // Each tool runs its own calls, in the registry's order.
             for (let [toolName, turn] of botToolTurns) {
-              let calls = pendingFulfillBotToolCalls.filter(
-                (call) =>
-                  call.type === 'function' && call.function.name === toolName,
-              );
-              if (calls.length > 0) {
-                await turn.fulfill(calls, {
-                  client,
-                  roomId: room.roomId,
-                  requestEventId: pendingFulfillRequestEventId,
-                  agentId: pendingFulfillAgentId,
-                });
+              for (let call of pendingFulfillBotToolCalls) {
+                if (
+                  call.type === 'function' &&
+                  call.function.name === toolName
+                ) {
+                  entries.push({
+                    call,
+                    turn,
+                    target: {
+                      client,
+                      roomId: room.roomId,
+                      requestEventId: pendingFulfillRequestEventId,
+                      agentId: pendingFulfillAgentId,
+                    },
+                  });
+                }
               }
+            }
+          }
+          if (pendingCanceledRequestEventId) {
+            await cancelBotToolCalls(
+              pendingCanceledBotToolCalls,
+              {
+                client,
+                roomId: room.roomId,
+                requestEventId: pendingCanceledRequestEventId,
+                agentId: pendingCanceledAgentId,
+              },
+              pendingCanceledReason,
+            );
+          }
+          await answerDeclinedToolCalls(
+            pendingDeclinedCalls,
+            approvalClaims,
+            {
+              client,
+              roomId: room.roomId,
+              agentId: pendingReleasedAgentId,
+            },
+            (userId) => room.getMember(userId)?.name,
+          );
+          let outcomes = await fulfillBotToolCalls(entries, stopped);
+          // An approved call whose result never reached the room (or whose
+          // tool this run was not offered) is left to a later handler run.
+          for (let released of pendingReleasedCalls) {
+            if (!outcomes.get(released.call.id)?.published) {
+              approvalClaims.release(released.call.id);
             }
           }
         }
@@ -1097,6 +1328,9 @@ Common issues are:
         return;
       } finally {
         releaseRoomTurn?.();
+        if (room && roomTurn) {
+          roomTurns.end(room.roomId, roomTurn);
+        }
       }
     },
   );
@@ -1120,15 +1354,20 @@ Common issues are:
       undefined,
     );
     try {
-      //TODO: optimise this so we don't need to sync room events within a reaction event
+      // Most rooms already have their title by now, and the name events
+      // alone settle that, so check them before fetching any history.
+      if (
+        await profTime(event.getId()!, 'title:roomHasTitle', async () =>
+          roomHasTitle(room.roomId, client),
+        )
+      ) {
+        return;
+      }
       let eventList = await profTime(
         event.getId()!,
         'title:getRoomEvents',
         async () => getRoomEvents(room.roomId, client, event.getId()),
       );
-      if (roomTitleAlreadySet(eventList)) {
-        return;
-      }
       let history: DiscreteMatrixEvent[] = await profTime(
         event.getId()!,
         'title:constructHistory',

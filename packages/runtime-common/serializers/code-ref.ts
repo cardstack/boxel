@@ -10,7 +10,12 @@ import {
   executableExtensions,
   resolveRRIReference,
 } from '../index.ts';
-import { rri, type RealmResourceIdentifier } from '../realm-identifiers.ts';
+import {
+  isAbsoluteIdentifier,
+  isPrefixForm,
+  rri,
+  type RealmResourceIdentifier,
+} from '../realm-identifiers.ts';
 // We only use a subset of SerializeOpts here; accept any to align with the
 // serializer interface without surfacing unused properties.
 import type { SerializeOpts } from '@cardstack/base/card-api';
@@ -51,17 +56,13 @@ export function serialize(
     base = opts.relativeTo;
   } else if (
     typeof opts.relativeTo === 'string' &&
-    (opts.relativeTo.startsWith('http://') ||
-      opts.relativeTo.startsWith('https://') ||
-      opts.relativeTo.startsWith('@'))
+    isAbsoluteIdentifier(opts.relativeTo)
   ) {
     base = rri(opts.relativeTo);
   } else if (
     doc?.data?.id &&
     typeof doc.data.id === 'string' &&
-    (doc.data.id.startsWith('http://') ||
-      doc.data.id.startsWith('https://') ||
-      doc.data.id.startsWith('@'))
+    isAbsoluteIdentifier(doc.data.id)
   ) {
     base = rri(doc.data.id);
   }
@@ -122,12 +123,12 @@ function codeRefAdjustments(
   // math — no VirtualNetwork. `resolveRRIReference` joins a relative module
   // against either a URL-form base or a prefix-form RRI base, and returns
   // absolute (URL- or prefix-form) references unchanged.
-  let finalize = (module: string) => {
+  let finalize = (module: RealmResourceIdentifier) => {
     if (opts?.trimExecutableExtension) {
-      module = trimExecutableExtension(rri(module));
+      module = rri(trimExecutableExtension(module));
     }
     if (opts?.allowRelative && opts?.maybeRelativeReference) {
-      module = opts.maybeRelativeReference(module);
+      module = rri(opts.maybeRelativeReference(module));
     }
     return { module };
   };
@@ -138,10 +139,10 @@ function codeRefAdjustments(
     // environment-specific (and possibly cross-origin) URL into the stored
     // card and defeat the portability the RRI exists to provide. (No
     // `maybeRelativeReference` — a scoped RRI is already portable.)
-    if (codeRef.module.startsWith('@')) {
-      let module: string = codeRef.module;
+    if (isPrefixForm(codeRef.module)) {
+      let module = codeRef.module;
       if (opts?.trimExecutableExtension) {
-        module = trimExecutableExtension(rri(module));
+        module = rri(trimExecutableExtension(module));
       }
       return { module };
     }
@@ -153,7 +154,7 @@ function codeRefAdjustments(
     // URL-form or `./`/`../`/`/`-relative module. Resolve in RRI space so a
     // relative module resolves against a prefix-form RRI base (e.g. `./person`
     // relative to `@cardstack/catalog/specs/foo`) as well as a URL base.
-    return finalize(resolveRRIReference(codeRef.module, relativeTo));
+    return finalize(rri(resolveRRIReference(codeRef.module, relativeTo)));
   }
   return {};
 }
@@ -166,16 +167,14 @@ function maybeSerializeCodeRef(
     let base =
       stack.length > 0 ? stack.find((i) => (i as any).id)?.id : undefined;
     // `queryableValue` / `formatQuery` don't receive a VirtualNetwork, so
-    // we can't resolve registered prefixes here. URL-like refs join
-    // against the base; bare specifiers and absolute URLs pass through.
+    // the join stays in RRI space: a relative module resolves against a
+    // URL-form or prefix-form base and keeps the base's form. Bare specifiers
+    // and absolute identifiers pass through.
     if (isUrlLike(codeRef.module) && typeof base === 'string') {
       try {
-        // Guarded by `isUrlLike` above — a prefix form takes the as-is branch
-        // instead — and wrapped in a catch for a malformed URL.
-        // eslint-disable-next-line @cardstack/boxel/no-url-from-realm-identifier
-        return `${new URL(codeRef.module, base).href}/${codeRef.name}`;
+        return `${resolveRRIReference(codeRef.module, rri(base))}/${codeRef.name}`;
       } catch {
-        // fall through to the as-is shape below
+        // a malformed URL-form base falls through to the as-is shape below
       }
     }
     return `${codeRef.module}/${codeRef.name}`;

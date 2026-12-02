@@ -37,6 +37,9 @@ interface OpenRouterApiModel {
     request?: string;
     image?: string;
     web_search?: string;
+    input_cache_write?: string;
+    input_cache_write_1h?: string;
+    overrides?: OpenRouterApiPricingOverride[];
   };
   top_provider?: {
     is_moderated?: boolean;
@@ -58,6 +61,20 @@ interface OpenRouterApiModel {
     repetition_penalty?: number | null;
   };
   expiration_date?: string | null;
+}
+
+interface OpenRouterApiPricingOverride {
+  min_prompt_tokens?: number;
+  utc_days?: string[];
+  utc_start?: number;
+  utc_end?: number;
+  prompt?: string;
+  completion?: string;
+  request?: string;
+  image?: string;
+  web_search?: string;
+  input_cache_write?: string;
+  input_cache_write_1h?: string;
 }
 
 function buildSlug(modelId: string): string {
@@ -86,6 +103,21 @@ function buildCardJson(model: OpenRouterApiModel) {
               request: model.pricing.request ?? null,
               image: model.pricing.image ?? null,
               webSearch: model.pricing.web_search ?? null,
+              inputCacheWrite: model.pricing.input_cache_write ?? null,
+              inputCacheWrite1h: model.pricing.input_cache_write_1h ?? null,
+              overrides: (model.pricing.overrides ?? []).map((override) => ({
+                minPromptTokens: override.min_prompt_tokens ?? null,
+                utcDays: override.utc_days ?? [],
+                utcStart: override.utc_start ?? null,
+                utcEnd: override.utc_end ?? null,
+                prompt: override.prompt ?? null,
+                completion: override.completion ?? null,
+                request: override.request ?? null,
+                image: override.image ?? null,
+                webSearch: override.web_search ?? null,
+                inputCacheWrite: override.input_cache_write ?? null,
+                inputCacheWrite1h: override.input_cache_write_1h ?? null,
+              })),
             }
           : null,
         architecture: model.architecture
@@ -162,13 +194,16 @@ export default class SyncOpenRouterModelsTool extends HostBaseTool<
     input: BaseToolModule.RealmIdentifierCard,
   ): Promise<BaseToolModule.SyncOpenRouterModelsResult> {
     let commandModule = await this.loadToolModule();
-    let realmURL = input.realmIdentifier;
-    if (!realmURL) {
+    let realmIdentifier = input.realmIdentifier;
+    if (!realmIdentifier) {
       throw new Error('realmIdentifier is required');
     }
-    if (!realmURL.endsWith('/')) {
-      realmURL += '/';
+    if (!realmIdentifier.endsWith('/')) {
+      realmIdentifier += '/';
     }
+    // The realm may be named by its registered prefix or by its URL. Requests
+    // go to its URL; references written into its cards use its prefix.
+    let realmURL = this.network.virtualNetwork.toURL(realmIdentifier);
 
     // Step 1: Fetch all models from OpenRouter API (public endpoint, no auth needed)
     let response = await fetch(OPENROUTER_MODELS_URL, {
@@ -246,7 +281,7 @@ export default class SyncOpenRouterModelsTool extends HostBaseTool<
     let processed = 0;
     for (let i = 0; i < batches.length; i++) {
       let batch = batches[i];
-      let result = await this.executeBatchWithRetry(batch, new URL(realmURL));
+      let result = await this.executeBatchWithRetry(batch, realmURL);
       if (result.ok) {
         processed += batch.length;
       } else {
@@ -268,6 +303,8 @@ export default class SyncOpenRouterModelsTool extends HostBaseTool<
     });
   }
 
+  // The sync is a scheduled refresh of a public realm that no reader asked
+  // for, so its writes announce nothing to the realm's subscribers.
   private async executeBatchWithRetry(
     batch: AtomicOperation[],
     realmURL: URL,
@@ -275,6 +312,7 @@ export default class SyncOpenRouterModelsTool extends HostBaseTool<
     let result = await this.cardService.executeAtomicOperations(
       batch,
       realmURL,
+      { realmEvents: false },
     );
 
     if (!result.errors) {
@@ -322,6 +360,7 @@ export default class SyncOpenRouterModelsTool extends HostBaseTool<
     let retryResult = await this.cardService.executeAtomicOperations(
       retryBatch,
       realmURL,
+      { realmEvents: false },
     );
 
     if (retryResult.errors) {
@@ -333,7 +372,7 @@ export default class SyncOpenRouterModelsTool extends HostBaseTool<
     return { ok: true };
   }
 
-  private async fetchExistingSlugs(realmURL: string): Promise<Set<string>> {
+  private async fetchExistingSlugs(realmURL: URL): Promise<Set<string>> {
     let slugs = new Set<string>();
     try {
       // Listing existing cards only needs each one's id, so ask the
@@ -344,7 +383,9 @@ export default class SyncOpenRouterModelsTool extends HostBaseTool<
         {
           filter: {
             type: {
-              module: rri(new URL('openrouter-model', realmURL).href),
+              module: this.network.virtualNetwork.unresolveURL(
+                new URL('openrouter-model', realmURL).href,
+              ),
               name: 'OpenRouterModel',
             },
           },

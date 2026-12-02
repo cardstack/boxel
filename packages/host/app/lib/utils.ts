@@ -102,7 +102,7 @@ export const skillsRealmURL: string = ensureTrailingSlash(
 );
 
 /**
- * The URL of a `.md` skill file (`skills/<name>/SKILL.md`) in the skills
+ * The URL of a `.md` skill file (`<name>/SKILL.md`) in the skills
  * realm — the markdown skill form, resolved as a `MarkdownDef` whose
  * `boxel.kind: skill` frontmatter makes it a skill source. Spelled as a
  * resolved absolute URL for the same reason as `skillsIndexId`: a skill body
@@ -110,10 +110,10 @@ export const skillsRealmURL: string = ensureTrailingSlash(
  * id can anchor that resolution.
  *
  * @example
- * skillFileURL('source-code-editing')  // `${skillsRealmURL}skills/source-code-editing/SKILL.md`
+ * skillFileURL('source-code-editing')  // `${skillsRealmURL}source-code-editing/SKILL.md`
  */
 export function skillFileURL(skillName: string): string {
-  return `${skillsRealmURL}skills/${skillName}/SKILL.md`;
+  return `${skillsRealmURL}${skillName}/SKILL.md`;
 }
 
 // The skills index, the default skill for every new AI room. Spelled as a
@@ -122,3 +122,16 @@ export function skillFileURL(skillName: string): string {
 // links: the prompt resolves those against the skill's own id, and only an
 // absolute id can anchor that resolution.
 export const skillsIndexId = `${skillsRealmURL}${skillsIndexLocalPath}`;
+
+// Moves `first` to the front of `urls` when it's there, keeping the rest in
+// order.
+export function leadWith<T extends string>(
+  urls: T[],
+  first: string | null,
+): T[] {
+  let index = first ? urls.indexOf(first as T) : -1;
+  if (index <= 0) {
+    return urls;
+  }
+  return [urls[index], ...urls.slice(0, index), ...urls.slice(index + 1)];
+}

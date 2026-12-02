@@ -5,13 +5,19 @@ import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import { fn } from '@ember/helper';
 import { guidFor } from '@ember/object/internals';
+import type { ComponentLike } from '@glint/template';
 import { slidingHighlight, SlidingHighlight } from './sliding-highlight';
 import { emit, firstDefined } from '../pretui-primitives';
 
 export interface SegmentOption {
   value: string;
   label: string;
+  /** shown before the label; @display 'selected-text' and 'icon' need it */
+  icon?: ComponentLike<{ Element: SVGSVGElement }>;
 }
+
+export const SEGMENTED_DISPLAYS = ['text', 'selected-text', 'icon'] as const;
+export type SegmentedDisplay = (typeof SEGMENTED_DISPLAYS)[number];
 
 export interface SegmentedControlSignature {
   Args: {
@@ -28,6 +34,10 @@ export interface SegmentedControlSignature {
      * the control. */
     label?: string;
     disabled?: boolean;
+    /** how much each segment shows: 'text' (default) every label, with its
+     * icon if it has one; 'selected-text' the label on the selected segment
+     * only; 'icon' icons only. A hidden label still names its radio. */
+    display?: SegmentedDisplay;
   };
   Element: HTMLDivElement;
 }
@@ -51,27 +61,39 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
   get value() {
     return this.args.value ?? this.internal;
   }
-  pick = (option: SegmentOption) => {
+  pick = (option: SegmentOption, event: Event) => {
     if (this.args.value === undefined) {
       this.internal = option.value;
     }
     emit([this.args.onValueChange, this.args.onChange], option.value);
     // controlled: the browser already moved the radio; move it back unless the
-    // owner took the new value
+    // owner took the new value. The radios are found inside this control, so
+    // the lookup holds in a shadow root or another document too.
     if (this.args.value !== undefined && this.args.value !== option.value) {
-      for (let radio of document.getElementsByName(
-        this.name,
-      ) as NodeListOf<HTMLInputElement>) {
+      let group = (event.target as HTMLElement).closest('[data-pretui-seg]');
+      for (let radio of group?.querySelectorAll<HTMLInputElement>(
+        '[data-pretui-seg-radio]',
+      ) ?? []) {
         radio.checked = radio.value === this.args.value;
       }
     }
   };
   isActive = (option: SegmentOption) => this.value === option.value;
+  // an option without an icon always shows its label
+  hidesText = (option: SegmentOption) => {
+    let display = this.args.display;
+    return (
+      option.icon !== undefined &&
+      (display === 'icon' ||
+        (display === 'selected-text' && !this.isActive(option)))
+    );
+  };
   <template>
     <div
       class='pretui-seg'
       role='radiogroup'
       aria-label={{@label}}
+      data-pretui-seg
       {{slidingHighlight}}
       data-test-pretui-segmented
       ...attributes
@@ -81,6 +103,7 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
         <label
           class='pretui-seg-item'
           data-state={{if (this.isActive option) 'active'}}
+          title={{if (this.hidesText option) option.label}}
         >
           <input
             type='radio'
@@ -89,12 +112,22 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
             value={{option.value}}
             checked={{this.isActive option}}
             disabled={{@disabled}}
+            data-pretui-seg-radio
             {{on 'change' (fn this.pick option)}}
             data-test-pretui-segmented-option={{option.value}}
           />
+          {{#if option.icon}}
+            <option.icon
+              class='pretui-seg-icon'
+              width='1em'
+              height='1em'
+              aria-hidden='true'
+            />
+          {{/if}}
           <span
             class='pretui-seg-text'
             data-text={{option.label}}
+            data-hidden={{if (this.hidesText option) 'true'}}
           >{{option.label}}</span>
         </label>
       {{/each}}
@@ -109,7 +142,7 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           --pretui-seg-active-weight: 600;
           /* Button's corner, shared by the segments and the pill; the rail
              adds the inset so the pill's corner stays concentric */
-          --pretui-seg-radius: calc(var(--radius) - 2px);
+          --pretui-seg-radius: calc(var(--radius) - 0.125rem);
           --pretui-highlight-radius: var(--pretui-seg-radius);
 
           position: relative;
@@ -118,7 +151,9 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           padding: var(--pretui-seg-inset);
           background-color: var(--inset);
           color: var(--foreground);
-          border-radius: calc(var(--pretui-seg-radius) + var(--pretui-seg-inset));
+          border-radius: calc(
+            var(--pretui-seg-radius) + var(--pretui-seg-inset)
+          );
           box-shadow: 0 0 0 1px var(--border);
         }
         .pretui-seg:has(.pretui-seg-input:disabled) {
@@ -131,8 +166,17 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           z-index: var(--pretui-z-raised, 1);
           display: inline-flex;
           align-items: center;
-          height: 1.5rem;
-          padding: 0 var(--boxel-sp-sm);
+          /* --pretui-seg-h: opt-in knob for the whole control; a segment is
+             that less the inset on both sides */
+          height: calc(
+            var(
+              --pretui-row-h,
+              var(--pretui-seg-h, calc(1.5rem + 2 * var(--pretui-seg-inset)))
+            ) -
+              2 * var(--pretui-seg-inset)
+          );
+          /* --pretui-seg-px: opt-in knob for a segment's side padding */
+          padding: 0 var(--pretui-seg-px, var(--boxel-sp-sm));
           border-radius: var(--pretui-seg-radius);
           font-size: var(--boxel-ui-label-font-size);
           font-weight: var(--boxel-ui-label-font-weight);
@@ -164,13 +208,31 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
         }
         /* the label sits on the pill's --card face */
         .pretui-seg-item[data-state='active'] {
-          color: var(--card-foreground);
+          color: var(--pretui-seg-active-ink, var(--card-foreground));
           font-weight: var(--pretui-seg-active-weight);
         }
         /* a hidden bold copy under the label holds every segment at its bold
            width, so selecting one never shifts its neighbors or the pill */
         .pretui-seg-text {
           display: inline-grid;
+        }
+        .pretui-seg-icon {
+          flex: none;
+        }
+        .pretui-seg-icon + .pretui-seg-text:not([data-hidden]) {
+          margin-inline-start: var(--boxel-sp-4xs);
+        }
+        /* hidden from sight, still the radio's name */
+        .pretui-seg-text[data-hidden] {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+          white-space: nowrap;
+        }
+        .pretui-seg-item:has(.pretui-seg-text[data-hidden]) {
+          padding: 0 var(--boxel-sp-xs);
         }
         .pretui-seg-text::after {
           content: attr(data-text);
@@ -179,11 +241,20 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
           visibility: hidden;
           font-weight: var(--pretui-seg-active-weight);
         }
-        /* coarse pointers get a real hit target without moving the fine one */
+        /* coarse pointers get a real hit target without moving the fine one;
+           a control sized by its knobs or a LayoutControl row keeps that size */
         @media (any-pointer: coarse) {
           .pretui-seg-item {
-            min-height: 2.125rem;
-            padding: 0 var(--boxel-sp);
+            height: calc(
+              var(
+                  --pretui-row-h,
+                  var(
+                    --pretui-seg-h,
+                    calc(2.125rem + 2 * var(--pretui-seg-inset))
+                  )
+                ) - 2 * var(--pretui-seg-inset)
+            );
+            padding: 0 var(--pretui-seg-px, var(--boxel-sp));
           }
         }
         @media (prefers-reduced-motion: reduce) {
@@ -195,4 +266,3 @@ export class SegmentedControl extends Component<SegmentedControlSignature> {
     </style>
   </template>
 }
-

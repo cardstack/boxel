@@ -6,7 +6,7 @@ description: >-
   indicator, thumbnail-to-lightbox), LayoutGroup for grids and filtered lists.
   Use when things move because the layout changed, in glimmer-motion / Choreo
   code in this repo (packages/glimmer-motion, packages/choreo, the Choreo
-  gallery and test app, host UI that animates with them).
+  gallery, host UI that animates with them).
 ---
 
 # Layout moved: `layout`, `layoutId`, `<LayoutGroup>`
@@ -36,6 +36,34 @@ while their content keeps running).
 
 ## Rules
 
+- **`layout=true` needs a render detector above it.** The box an animation
+  starts from is measured at the start of a render pass, before Glimmer
+  patches the DOM, and only `<LayoutGroup>`, `<Presence>`, `<ReorderGroup>`
+  and `<Choreo>` do that measuring (`layoutChange(fn)` does it by hand).
+  A keyed `{{#each}}` of `layout=true` rows with none of them above it moves
+  its DOM nodes unmeasured, and the rows jump. A `layoutId` hand-off needs
+  one too: the outgoing element's box is only known if something measured it
+  before it left. `<Presence>` measures only on a pass where its `@items`
+  change: a row inside one that grows for any other reason still needs a
+  `<LayoutGroup>`. In development the first such element logs a console
+  warning with the element attached. The group goes around the `{{#each}}`,
+  never inside each row: Glimmer moves a keyed row's DOM before it re-renders
+  anything inside the row, so a group inside the row measures too late.
+  ```gts
+  <LayoutGroup>
+    <ul>
+      {{#each this.sorted key='id' as |row|}}
+        <li {{motion layout=true}}>{{row.name}}</li>
+      {{/each}}
+    </ul>
+  </LayoutGroup>
+  ```
+- **Key moving rows by a stable id, never by position.** `key='@index'`
+  keeps every element where it is and swaps its content, so nothing moves at
+  all. A key built from a position, such as `${index}-${id}`, changes when
+  the rows before it shift (a removal, a sort), and Glimmer replaces a row
+  whose key changed with a new element, which has no old box to animate
+  from.
 - **Radius and shadow must go through the modifier.** Layout animation
   scales the element, corners included. The engine corrects `borderRadius`
   and `boxShadow` per frame — but only values it holds:
@@ -60,6 +88,6 @@ while their content keeps running).
 - Whole-page navigation morph → `motion-page-transition` (but NOT if the
   content is live — layout animation keeps it running; snapshots freeze it).
 
-Canonical demos, in `packages/choreo-test-app/app/components/examples/`: `lightbox.gts`,
-`shared-tabs.gts`, `layout-toggle.gts` (Curves — radius/shadow correction);
+Canonical demos, in `packages/choreo-gallery/realm/stages/`: `lightbox.gts`,
+`tabs.gts`, `layout.gts` (Curves — radius/shadow correction);
 and `packages/choreo-gallery/realm/shell/gallery-grid.gts` (the filter grid).

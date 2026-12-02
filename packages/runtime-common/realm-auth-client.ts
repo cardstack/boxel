@@ -1,6 +1,7 @@
 import { unixTime, delay, isBrowserTestEnv } from './index.ts';
 
 import type { TokenClaims } from './realm.ts';
+import { inMemorySessions } from './in-memory-sessions.ts';
 
 // iat - issued at (seconds since epoch)
 // exp - expires at (seconds since epoch)
@@ -30,7 +31,6 @@ export interface RealmAuthMatrixClientInterface {
 
 interface Options {
   authWithRealmServer?: true;
-  registrationToken?: string;
 }
 
 const realmSessionRequests = new WeakMap<
@@ -73,7 +73,6 @@ function realmSessionCacheKey(realmURL: URL, sessionEndpoint: string) {
 export class RealmAuthClient {
   private _jwt: string | undefined;
   private isRealmServerAuth: boolean;
-  private registrationToken: string | undefined;
   private realmURL: URL;
   private matrixClient: RealmAuthMatrixClientInterface;
   private fetch: typeof globalThis.fetch;
@@ -88,7 +87,6 @@ export class RealmAuthClient {
     this.matrixClient = matrixClient;
     this.fetch = fetch;
     this.isRealmServerAuth = Boolean(options?.authWithRealmServer);
-    this.registrationToken = options?.registrationToken;
   }
 
   get jwt(): string | undefined {
@@ -99,19 +97,24 @@ export class RealmAuthClient {
     let tokenRefreshLeadTimeSeconds = 60;
     let jwt: string;
 
-    // the prerenderer relies solely on the JWT's in local storage
+    // the prerenderer relies solely on the JWTs it hands the tab: in memory
+    // for an automation run, in local storage for everything else
     if ((globalThis as any).__boxelRenderContext) {
-      let sessionStr = globalThis.localStorage.getItem('boxel-session') ?? '{}';
-      let session: { [realmURL: string]: string } = JSON.parse(sessionStr);
+      let inMemory = inMemorySessions();
+      let session: { [realmURL: string]: string } =
+        inMemory ??
+        JSON.parse(globalThis.localStorage.getItem('boxel-session') ?? '{}');
       let jwt = session[this.realmURL.href];
       if (!jwt) {
         if (isBrowserTestEnv()) {
           jwt = await this.createRealmSession();
           session[this.realmURL.href] = jwt;
-          globalThis.localStorage.setItem(
-            'boxel-session',
-            JSON.stringify(session),
-          );
+          if (!inMemory) {
+            globalThis.localStorage.setItem(
+              'boxel-session',
+              JSON.stringify(session),
+            );
+          }
         } else {
           throw new Error(
             `Error: Prerenderer did not set a JWT for realm ${this.realmURL.href}`,
@@ -153,6 +156,11 @@ export class RealmAuthClient {
       }
 
       let initialResponse = await this.initiateSessionRequest();
+      if (!initialResponse.ok) {
+        throw new Error(
+          `POST ${this.sessionEndpoint} for ${this.realmURL.href} failed with ${initialResponse.status}: ${await initialResponse.text()}`,
+        );
+      }
 
       let jwt = initialResponse.headers.get('Authorization');
 
@@ -186,9 +194,6 @@ export class RealmAuthClient {
       throw new Error('failed to fetch OpenID token from matrix');
     }
     let body: Record<string, unknown> = { ...openAccessToken };
-    if (this.registrationToken) {
-      body.registration_token = this.registrationToken;
-    }
     return this.withRetries(() =>
       this.fetch(`${this.realmURL.href}${this.sessionEndpoint}`, {
         method: 'POST',

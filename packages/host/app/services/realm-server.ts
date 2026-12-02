@@ -7,7 +7,7 @@ import { isTesting } from '@embroider/macros';
 
 import { cached } from '@glimmer/tracking';
 
-import { restartableTask, rawTimeout, task } from 'ember-concurrency';
+import { dropTask, restartableTask, rawTimeout, task } from 'ember-concurrency';
 
 import window from 'ember-window-mock';
 
@@ -22,7 +22,7 @@ import {
   fetcher,
   realmServerAuthorizationMiddleware,
   ri,
-  testRealmURL,
+  testRealmOrigin,
   unpublishRealm as unpublishRealmOperation,
   waitForReady as waitForReadyOperation,
   type FetcherMiddlewareHandler,
@@ -32,8 +32,10 @@ import {
   type RealmIndexCounts,
   type RealmInfo,
   type JWTPayload,
+  type PublicRealmSummary,
   type RealmServerTokenSource,
 } from '@cardstack/runtime-common';
+import { REALMS_LIST_UPDATED_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 import {
   joinDMRoom,
   RealmAuthClient,
@@ -41,20 +43,31 @@ import {
 
 import ENV from '@cardstack/host/config/environment';
 import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
+import { TokenRefreshSchedule } from '@cardstack/host/lib/token-refresh-schedule';
+import { RealmServerSessionLocalStorageKey } from '@cardstack/host/utils/local-storage-keys';
 import {
-  RealmServerSessionLocalStorageKey,
-  SessionLocalStorageKey,
-} from '@cardstack/host/utils/local-storage-keys';
+  heldOAuthTabTokens,
+  readRealmSessions,
+} from '@cardstack/host/utils/realm-sessions';
 
 import { createServerRequestTimingMiddleware } from './client-telemetry';
 
 import type { ExtendedClient } from './matrix-sdk-loader';
+import type MessageService from './message-service';
 import type NetworkService from './network';
 import type RealmService from './realm';
 import type SessionService from './session';
 import type { IEvent } from 'matrix-js-sdk';
 
 const { hostsOwnAssets, resolvedBaseRealmURL } = ENV;
+
+const REALM_EVENT_ROOMS_FIRST_RETRY_MS = 2_000;
+const REALM_EVENT_ROOMS_MAX_RETRY_MS = 60_000;
+// The most realms `/_realm-event-rooms` answers for in one request.
+const REALM_EVENT_ROOMS_PER_REQUEST = 100;
+// How often a watched realm's watch is renewed, well inside the ten minutes
+// the realm server keeps one.
+const REALM_EVENT_WATCH_RENEW_MS = 4 * 60_000;
 
 export interface RealmServerTokenClaims {
   user: string;
@@ -76,6 +89,45 @@ export interface ClaimedDomain {
   sourceRealmURL: string;
 }
 
+// An address a realm is mounted at besides its own URL: a `host-url`
+// resource from `/_host-urls`.
+export type HostURLKind = 'boxel-space' | 'site-name' | 'custom-domain';
+
+export interface HostURL {
+  id: string;
+  url: string;
+  kind: HostURLKind;
+  isCanonical: boolean;
+}
+
+export interface HostURLList {
+  hostURLs: HostURL[];
+  // Missing when the realm has no owner, or the deployment has no Boxel Space.
+  boxelSpaceURL?: string;
+}
+
+// Whether a visitor who isn't signed in can view a realm's home page. A realm
+// can be mounted only when `anonymousCanView` is true.
+export interface HomePageCheck {
+  homeCardId?: string;
+  redirectTo?: string;
+  homeCardReadable: boolean;
+  homeCardStatus?: number;
+  unloadableModules: { url: string; status: number }[];
+  anonymousCanView: boolean;
+}
+
+// A request to `/_host-urls` or `/_boxel-claimed-domains` that the server
+// refused. `message` is the server's reason, which is written for the user.
+export class HostURLRequestError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 interface RealmServerEvent {
   eventType: string;
   data: any;
@@ -94,10 +146,15 @@ type AuthStatus =
 
 interface AvailableRealm {
   url: string;
-  type: 'base' | 'catalog' | 'user';
+  // `catalog` realms are the ones the realm server lists for every user;
+  // `user-catalog` realms are public realms this user added to their own
+  // Catalogs section.
+  type: 'base' | 'catalog' | 'user' | 'user-catalog';
 }
 
-// Display metadata for an archived realm, as returned by the owner-only
+export type { PublicRealmSummary };
+
+// Display metadata for an archived realm, as returned by the administrator-only
 // `GET /_archived-realms` endpoint. Archived realms are sealed (their `_info`
 // / session endpoints answer 403), so the chooser renders their tiles from
 // this metadata rather than mounting each realm.
@@ -115,6 +172,7 @@ export default class RealmServerService
   extends Service
   implements RealmServerTokenSource
 {
+  @service declare private messageService: MessageService;
   @service declare private network: NetworkService;
   @service declare private session: SessionService;
   @service declare private realm: RealmService;
@@ -124,6 +182,11 @@ export default class RealmServerService
   private availableRealms = new TrackedArray<AvailableRealm>([
     { type: 'base', url: baseRealm.url },
   ]);
+  // The public realms this user added to their Catalogs section, as stored.
+  // `availableRealms` lists each as a `user-catalog` entry unless another list
+  // already shows it, and the entries are rebuilt from here whenever those
+  // lists change, so a pick hidden by an overlap comes back when it ends.
+  private userCatalogPickList = new TrackedArray<string>([]);
   private archivedRealmsList = new TrackedArray<ArchivedRealmInfo>([]);
   private archivedRealmsFetched = false;
   // Trusted servers whose `_realm-auth` call failed at boot assembly (network
@@ -134,11 +197,37 @@ export default class RealmServerService
   private _ready = new Deferred<void>();
   private eventSubscribers: Map<string, RealmServerEventSubscriber[]> =
     new Map();
+  // A private realm sends its realm events into a room of its own, whose
+  // members are the users its grants name; the host joins it when something
+  // first subscribes to the realm (see
+  // `joinRealmEventRoom`). The realms still to be asked about, and every realm
+  // asked about this session.
+  private realmEventRoomsPending = new Set<string>();
+  private realmEventRoomsRequested = new Set<string>();
+  // How long to wait before asking again about realms whose rooms could not
+  // be provided. Doubles on each failure up to a minute; reset on success.
+  private realmEventRoomsRetryMs = REALM_EVENT_ROOMS_FIRST_RETRY_MS;
+  // Realms the user reaches only through their policy, whose events the
+  // realm server sends to the session room while the user watches them, and
+  // those a watch was refused for only because a limit was reached. A watch
+  // lapses on the server unless renewed, so these are asked about again
+  // while they stay open (see `renewRealmEventWatchesTask`).
+  private watchedRealms = new Set<string>();
 
   constructor(owner: Owner) {
     super(owner);
     this.session.register(this);
     this.fetchCatalogRealms();
+    this.messageService.onFirstSubscription((realm) =>
+      this.joinRealmEventRoom(realm),
+    );
+    // A change to which realms the user can read can also change whether a
+    // realm they have open names them, or is world-readable, and so which
+    // room its events arrive in. Ask again about every realm that has a
+    // subscriber.
+    this.subscribeEvent(REALMS_LIST_UPDATED_EVENT_TYPE, async () => {
+      this.reaskRealmEventRooms();
+    });
   }
 
   get ready() {
@@ -167,6 +256,15 @@ export default class RealmServerService
       0,
       this.unreachableRealmServersList.length,
     );
+    // A run in flight belongs to the session that is ending; it must not put
+    // that session's realms back in line for the next one.
+    this.joinRealmEventRoomsTask.cancelAll();
+    this.retryRealmEventRoomsTask.cancelAll();
+    this.renewRealmEventWatchesTask.cancelAll();
+    this.watchedRealms.clear();
+    this.realmEventRoomsPending.clear();
+    this.realmEventRoomsRequested.clear();
+    this.realmEventRoomsRetryMs = REALM_EVENT_ROOMS_FIRST_RETRY_MS;
     // Do NOT clear eventSubscribers here: subscriber *wiring* is app-scoped.
     // Services (e.g. BillingService) call subscribeEvent() once in their
     // constructor, for the app's lifetime. Logout is an in-app reset, not a
@@ -185,10 +283,19 @@ export default class RealmServerService
     return Boolean(this.client);
   }
 
+  // The stored session is the browser's, not the account's: one minted for a
+  // different Matrix user than `client` is discarded, so the next login mints
+  // a session for this user instead of acting as the previous one.
   setClient(client: ExtendedClient) {
     this.client = client;
-    this.token =
-      window.localStorage.getItem(sessionLocalStorageKey) ?? undefined;
+    let stored =
+      window.localStorage.getItem(sessionLocalStorageKey) || undefined;
+    let storedUser = stored ? realmClaimsFromRawToken(stored)?.user : undefined;
+    let userId = client.getUserId();
+    if (stored && userId && storedUser !== userId) {
+      stored = undefined;
+    }
+    this.token = stored;
   }
 
   async createStripeSession(email: string) {
@@ -245,6 +352,56 @@ export default class RealmServerService
     return new URL(realmURL);
   }
 
+  // Asks this realm server to add realms to the user's workspace list
+  // (`app.boxel.realms`) and remove realms from it. The server makes the edit
+  // holding the user's account-data lock, so it never overlaps an edit the
+  // server makes itself, as a write of the list straight to Matrix could.
+  // True when the server made the edit. False when the caller should write
+  // the list itself: the server keeps no list for this user (404, a user of
+  // another homeserver), or the request failed. A failed request may still
+  // have made the edit, so a caller that writes the list after one adds a
+  // realm only when it's missing.
+  async editWorkspaceList(edit: {
+    add?: string[];
+    remove?: string[];
+  }): Promise<boolean> {
+    // With no session and no matrix client to mint one, a login can't
+    // succeed, and attempting it reports its failure as uncaught.
+    if (!this.canFetch) {
+      return false;
+    }
+    try {
+      await this.login();
+      let response = await this.network.fetch(`${this.url.href}_user-realms`, {
+        method: 'PATCH',
+        headers: {
+          Accept: SupportedMimeType.JSONAPI,
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.token}`,
+        },
+        body: JSON.stringify({
+          data: { type: 'user-realms', attributes: edit },
+        }),
+      });
+      if (response.ok) {
+        return true;
+      }
+      if (response.status !== 404) {
+        console.warn(
+          `The realm server could not edit the workspace list, so the app writes it itself: ${
+            response.status
+          } - ${await response.text()}`,
+        );
+      }
+    } catch (e) {
+      console.warn(
+        'The realm server could not be asked to edit the workspace list, so the app writes it itself',
+        e,
+      );
+    }
+    return false;
+  }
+
   async deleteRealm(realmURL: string) {
     await this.login();
 
@@ -272,7 +429,7 @@ export default class RealmServerService
     }
   }
 
-  // Archive a realm via the owner-only `POST /_archive-realm` endpoint. On
+  // Archive a realm via the administrator-only `POST /_archive-realm` endpoint. On
   // success the realm leaves the active "Your Workspaces" list and joins the
   // archived list, so the chooser reflects the new state without a reload.
   async archiveRealm(realmURL: string) {
@@ -305,10 +462,16 @@ export default class RealmServerService
     await this.setAvailableRealmIdentifiers(
       this.userRealmIdentifiers.filter((url) => url !== identifier),
     );
-    await this.fetchArchivedRealms({ force: true });
+    // The realm is archived by now, so a failed refresh of the archived list
+    // doesn't fail the archive: callers still have to leave the sealed realm.
+    try {
+      await this.fetchArchivedRealms({ force: true });
+    } catch (err) {
+      console.error(`Failed to refresh archived realms after archiving`, err);
+    }
   }
 
-  // Restore an archived realm via the owner-only `POST /_unarchive-realm`
+  // Restore an archived realm via the administrator-only `POST /_unarchive-realm`
   // endpoint. On success the realm leaves the archived list and returns to the
   // active "Your Workspaces" list.
   async unarchiveRealm(realmURL: string) {
@@ -356,9 +519,49 @@ export default class RealmServerService
     ]);
   }
 
+  // Signs the user's secure windows out, as part of signing out of the app.
+  // The app page can neither read the window's storage nor reach the window,
+  // so the realm server ends its session. `deviceId` is the Matrix device the
+  // outgoing session signed in as. The windows bound to it end (the ones that
+  // handed their sign-in to this app session), and so do the windows bound to
+  // no device, in any browser; the user's windows bound to the app sessions of
+  // other browsers, which stay signed in, are left.
+  // Best effort, under the session held when it's called: it is never
+  // awaited, so a failing or slow server can't hold sign-out up, and a
+  // failure is only logged.
+  endSecureWindowSessions(deviceId: string | undefined): void {
+    let token = this.token;
+    if (!token) {
+      return;
+    }
+    let url = new URL('_secure-sessions', this.url);
+    url.searchParams.set('client', 'window');
+    if (deviceId) {
+      url.searchParams.set('device', deviceId);
+    }
+    this.network
+      .fetch(url.href, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+        keepalive: true,
+        signal: AbortSignal.timeout(secureWindowSignOutTimeoutMs),
+      })
+      .then((response) => {
+        if (!response.ok) {
+          console.warn(
+            `Could not sign the secure window out: ${response.status}`,
+          );
+        }
+      })
+      .catch((e) => {
+        console.warn(`Could not sign the secure window out: ${e}`);
+      });
+  }
+
   logout(): void {
     this.loginTask.cancelAll();
     this.tokenRefresher.cancelAll();
+    this.refreshSchedule.reset();
     this.token = undefined;
     this.client = undefined;
     this.loggingIn = undefined;
@@ -370,6 +573,7 @@ export default class RealmServerService
       type: 'base',
       url: baseRealm.url,
     });
+    this.userCatalogPickList.splice(0, this.userCatalogPickList.length);
     this.unreachableRealmServersList.splice(
       0,
       this.unreachableRealmServersList.length,
@@ -379,14 +583,17 @@ export default class RealmServerService
 
   async fetchTokensForAccessibleRealms() {
     await this.login();
-    let response = await this.network.fetch(`${this.url.href}_realm-auth`, {
-      method: 'POST',
-      headers: {
-        Accept: SupportedMimeType.JSONAPI,
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${this.token}`,
+    let response = await this.network.fetch(
+      `${this.url.href}_realm-auth?include-public=true`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: SupportedMimeType.JSONAPI,
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.token}`,
+        },
       },
-    });
+    );
 
     if (!response.ok) {
       let responseText = await response.text();
@@ -454,8 +661,10 @@ export default class RealmServerService
     serverURL: string,
   ): Promise<string[]> {
     let normalizedServerURL = ensureTrailingSlash(serverURL);
+    // Only the realms the user has a permission row of their own for: public
+    // realms reach the dashboard through the Catalogs section instead.
     let response = await this.network.fetch(
-      `${normalizedServerURL}_realm-auth`,
+      `${normalizedServerURL}_realm-auth?include-public=false`,
       {
         method: 'POST',
         headers: {
@@ -521,41 +730,29 @@ export default class RealmServerService
   }
 
   getRealmServersForRealms(realms: string[]) {
-    // `testRealmURL` is a URL-form literal, so it has an origin to read.
-    let testRealmOrigin = isTesting()
-      ? new URL(testRealmURL).origin // eslint-disable-line @cardstack/boxel/no-url-from-realm-identifier
-      : undefined;
     let sessionTokens = this.readSessionTokens();
 
     let realmServerURLs = new Set<string>();
 
     for (let realmURL of realms) {
       let normalizedRealmURL = ensureTrailingSlash(realmURL);
-      // A realm identifier may be a registered prefix, which neither carries an
-      // origin to compare nor matches the URL a session token is filed under.
-      // Resolve once and let both questions below ask in URL form, so the
-      // function is form-agnostic end to end rather than only at the skip.
+      // A realm identifier may be a registered prefix, which carries no origin
+      // to compare, so the skip below asks in resolved URL form.
       let resolvedRealmURL = resolvedRealmURLHref(
         this.network.virtualNetwork,
         normalizedRealmURL,
       );
       // Anything resolving to the test realm's origin is served by the test
       // realm server and skipped.
-      if (
-        testRealmOrigin &&
-        new URL(resolvedRealmURL).origin === testRealmOrigin
-      ) {
+      if (isTesting() && new URL(resolvedRealmURL).origin === testRealmOrigin) {
         continue;
       }
-      // A token is filed under the realm resource's own url, which is whatever
-      // spelling created the resource — so try the identifier as given and its
-      // resolved form. Missing the token does not fail loudly: the loop would
-      // `continue`, and a realm that is the only entry would leave the set
-      // empty and answer with this realm server instead of the realm's.
-      let token =
-        sessionTokens[normalizedRealmURL] ??
-        sessionTokens[realmURL] ??
-        sessionTokens[resolvedRealmURL];
+      // Missing the token does not fail loudly: the loop would `continue`,
+      // and a realm that is the only entry would leave the set empty and
+      // answer with this realm server instead of the realm's.
+      // An expired token still names the realm server that issued it, which
+      // is all this reads, so the first one found will do.
+      let [token] = this.sessionTokensFor(sessionTokens, realmURL);
       if (!token) {
         continue;
       }
@@ -576,10 +773,8 @@ export default class RealmServerService
   }
 
   private readSessionTokens(): Record<string, string> {
-    let sessionStr =
-      window.localStorage.getItem(SessionLocalStorageKey) ?? '{}';
     try {
-      return JSON.parse(sessionStr) as Record<string, string>;
+      return readRealmSessions() ?? {};
     } catch {
       return {};
     }
@@ -588,9 +783,6 @@ export default class RealmServerService
   private normalizeRealmServerURL(url: string): string {
     let normalizedURL = ensureTrailingSlash(url);
     if (isTesting()) {
-      // `testRealmURL` is a URL-form literal, so it has an origin to read.
-      // eslint-disable-next-line @cardstack/boxel/no-url-from-realm-identifier
-      let testRealmOrigin = new URL(testRealmURL).origin;
       // In tests, realm URLs are often rooted at the test realm origin but
       // are served by the base realm server; remap to the base origin so
       // federated requests hit the active test server.
@@ -615,9 +807,27 @@ export default class RealmServerService
       .map((r) => ri(r.url));
   }
 
+  // Every public realm the user added to their Catalogs section, including
+  // any that another list shows instead.
+  get userCatalogPicks(): string[] {
+    return [...this.userCatalogPickList];
+  }
+
+  @cached
+  get userCatalogRealmIdentifiers(): RealmIdentifier[] {
+    return this.availableRealms
+      .filter((r) => r.type === 'user-catalog')
+      .map((r) => ri(r.url));
+  }
+
+  // The realms the dashboard's Catalogs section shows: the server's catalogs,
+  // then the ones this user added.
   @cached
   get displayedCatalogRealmIdentifiers(): RealmIdentifier[] {
-    return this.catalogRealmIdentifiers;
+    return [
+      ...this.catalogRealmIdentifiers,
+      ...this.userCatalogRealmIdentifiers,
+    ];
   }
 
   @cached
@@ -647,7 +857,157 @@ export default class RealmServerService
     for (let [realmURL, token] of Object.entries(tokens)) {
       this.realm.getOrCreateRealmResource(realmURL, token);
     }
+    // Realms subscribed to before there was a session to join with.
+    void this.joinRealmEventRoomsTask.perform();
   }
+
+  // Joins the room the given realm sends its realm events into, when it is a
+  // private realm on this realm server whose grants name the user; the realm
+  // server invites the user before it answers. Other realms' events arrive in
+  // the user's session room. Joining once is enough: the host stays in the
+  // room until a revoked grant removes it, and catches up on what it missed
+  // through sync. Realms asked for in the same turn are asked about together.
+  private joinRealmEventRoom(realmIdentifier: string) {
+    let realmURL = this.realmEventRoomKey(realmIdentifier);
+    if (this.realmEventRoomsRequested.has(realmURL)) {
+      return;
+    }
+    this.realmEventRoomsRequested.add(realmURL);
+    this.realmEventRoomsPending.add(realmURL);
+    void this.joinRealmEventRoomsTask.perform();
+  }
+
+  private realmEventRoomKey(realmIdentifier: string): string {
+    return ensureTrailingSlash(
+      resolvedRealmURLHref(this.network.virtualNetwork, realmIdentifier),
+    );
+  }
+
+  private reaskRealmEventRooms() {
+    this.realmEventRoomsRequested.clear();
+    for (let realm of this.messageService.subscribedRealms()) {
+      this.joinRealmEventRoom(realm);
+    }
+  }
+
+  private joinRealmEventRoomsTask = task({ keepLatest: true }, async () => {
+    await rawTimeout(0);
+    // Without a matrix client there's no session to join with. Signing in
+    // runs this again (see `authenticateToAllAccessibleRealms`).
+    let client = this.client;
+    if (!client || this.realmEventRoomsPending.size === 0) {
+      return;
+    }
+    // Asked about a request's worth at a time; the rest wait for the next run,
+    // started below once this one succeeds.
+    let realms = [...this.realmEventRoomsPending].slice(
+      0,
+      REALM_EVENT_ROOMS_PER_REQUEST,
+    );
+    for (let realm of realms) {
+      this.realmEventRoomsPending.delete(realm);
+    }
+    try {
+      await this.login();
+      // TODO(ADR 004 §1.7–1.9): every realm is asked about at the home realm
+      // server, which answers only for its own realms. That holds while the
+      // host serves realms from its home server alone (see
+      // `assertOwnRealmServer`). Once realms come from several servers, ask
+      // each server about its own realms with that server's session, and
+      // join the rooms through that server's homeserver.
+      let response = await this.network.fetch(
+        `${this.url.href}_realm-event-rooms`,
+        {
+          method: 'POST',
+          headers: {
+            Accept: SupportedMimeType.JSON,
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.token}`,
+          },
+          body: JSON.stringify({ realms }),
+        },
+      );
+      // A 503 still carries the rooms the server could provide; the rest are
+      // asked about again below.
+      let { rooms, watched, capped } = (
+        response.ok || response.status === 503 ? await response.json() : {}
+      ) as {
+        rooms?: Record<string, string>;
+        watched?: string[];
+        capped?: string[];
+      };
+      // A watched realm's events arrive in the session room, which the host
+      // has joined already; all that is left is keeping the watch alive. A
+      // realm refused only because a limit was reached is asked about again
+      // on the same interval, by when a place may have come free.
+      if (response.ok || response.status === 503) {
+        let watchedNow = new Set([...(watched ?? []), ...(capped ?? [])]);
+        for (let realm of realms) {
+          if (watchedNow.has(realm)) {
+            this.watchedRealms.add(realm);
+          } else {
+            this.watchedRealms.delete(realm);
+          }
+        }
+        if (this.watchedRealms.size > 0) {
+          void this.renewRealmEventWatchesTask.perform();
+        }
+      }
+      // Joining a room the user is already in changes nothing, and the SDK
+      // answers it locally once sync has the room.
+      for (let roomId of new Set(Object.values(rooms ?? {}))) {
+        await client.joinRoom(roomId);
+      }
+      if (!response.ok) {
+        throw new Error(`${response.status} from _realm-event-rooms`);
+      }
+      this.realmEventRoomsRetryMs = REALM_EVENT_ROOMS_FIRST_RETRY_MS;
+      if (this.realmEventRoomsPending.size > 0) {
+        void this.joinRealmEventRoomsTask.perform();
+      }
+    } catch (e) {
+      // Asked about again after a pause, and again on the next subscription.
+      for (let realm of realms) {
+        this.realmEventRoomsPending.add(realm);
+      }
+      console.warn(`Unable to join the realm event rooms of ${realms}`, e);
+      let retryMs = this.realmEventRoomsRetryMs;
+      this.realmEventRoomsRetryMs = Math.min(
+        retryMs * 2,
+        REALM_EVENT_ROOMS_MAX_RETRY_MS,
+      );
+      void this.retryRealmEventRoomsTask.perform(retryMs);
+    }
+  });
+
+  private retryRealmEventRoomsTask = restartableTask(async (ms: number) => {
+    await rawTimeout(ms);
+    void this.joinRealmEventRoomsTask.perform();
+  });
+
+  // Asks about each watched realm again while it has a subscriber, which
+  // renews its watch, and forgets one that no longer does, whose watch then
+  // lapses on the server, so opening it again asks about it afresh. Ends once
+  // nothing is watched.
+  private renewRealmEventWatchesTask = dropTask(async () => {
+    while (this.watchedRealms.size > 0) {
+      await rawTimeout(REALM_EVENT_WATCH_RENEW_MS);
+      let open = new Set(
+        this.messageService
+          .subscribedRealms()
+          .map((realm) => this.realmEventRoomKey(realm)),
+      );
+      for (let realm of [...this.watchedRealms]) {
+        if (open.has(realm)) {
+          this.realmEventRoomsPending.add(realm);
+        } else {
+          this.watchedRealms.delete(realm);
+          this.realmEventRoomsRequested.delete(realm);
+        }
+      }
+      void this.joinRealmEventRoomsTask.perform();
+    }
+  });
 
   private async ensureJoinedSessionRoom(tokens: {
     [realmUrl: string]: string;
@@ -673,11 +1033,9 @@ export default class RealmServerService
     // newest-created-first. Non-user entries (base, catalog) keep their
     // positions; a url already present as a non-user entry is not added
     // again as a user entry.
-    for (let i = this.availableRealms.length - 1; i >= 0; i--) {
-      if (this.availableRealms[i].type === 'user') {
-        this.availableRealms.splice(i, 1);
-      }
-    }
+    // A realm the user added as a catalog that is also one of their own
+    // realms is listed with their own realms.
+    this.removeEntries('user', 'user-catalog');
     userRealmIdentifiers.forEach((userRealmIdentifier) => {
       if (!this.availableRealms.find((r) => r.url === userRealmIdentifier)) {
         this.availableRealms.push({
@@ -686,6 +1044,60 @@ export default class RealmServerService
         });
       }
     });
+    this.addUserCatalogEntries();
+  }
+
+  // Replaces the public realms this user added to their Catalogs section. A
+  // realm already listed some other way (a server catalog, one of the user's
+  // own realms) isn't added a second time.
+  setUserCatalogRealmIdentifiers(userCatalogRealmIdentifiers: string[]) {
+    this.userCatalogPickList.splice(
+      0,
+      this.userCatalogPickList.length,
+      ...userCatalogRealmIdentifiers,
+    );
+    this.removeEntries('user-catalog');
+    this.addUserCatalogEntries();
+  }
+
+  private removeEntries(...types: AvailableRealm['type'][]) {
+    for (let i = this.availableRealms.length - 1; i >= 0; i--) {
+      if (types.includes(this.availableRealms[i].type)) {
+        this.availableRealms.splice(i, 1);
+      }
+    }
+  }
+
+  private addUserCatalogEntries() {
+    for (let url of this.userCatalogPickList) {
+      if (!this.availableRealms.find((r) => r.url === url)) {
+        this.availableRealms.push({ type: 'user-catalog', url });
+      }
+    }
+  }
+
+  // The public realms on this realm server that the user can add to their
+  // Catalogs section.
+  async fetchPublicRealms(): Promise<PublicRealmSummary[]> {
+    await this.login();
+    let response = await this.network.fetch(`${this.url.href}_public-realms`, {
+      headers: {
+        Accept: SupportedMimeType.JSONAPI,
+        Authorization: `Bearer ${this.token}`,
+      },
+    });
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch public realms for realm server ${this.url.origin}: ${response.status}`,
+      );
+    }
+    let { data } = (await response.json()) as {
+      data: {
+        id: string;
+        attributes: Omit<PublicRealmSummary, 'url'>;
+      }[];
+    };
+    return data.map(({ id, attributes }) => ({ url: id, ...attributes }));
   }
 
   async fetchCatalogRealms() {
@@ -703,6 +1115,8 @@ export default class RealmServerService
 
     let { data } = await response.json();
 
+    // A server catalog that the user also added is listed as the server's.
+    this.removeEntries('user-catalog');
     data.forEach((publicRealm: { id: string }) => {
       if (!this.availableRealms.find((r) => r.url === publicRealm.id)) {
         this.availableRealms.push({
@@ -711,13 +1125,14 @@ export default class RealmServerService
         });
       }
     });
+    this.addUserCatalogEntries();
 
     this._ready.fulfill();
   }
 
-  // Fetch the caller's archived realms from the owner-only
+  // Fetch the caller's archived realms from the administrator-only
   // `GET /_archived-realms` endpoint. The endpoint is scoped server-side to
-  // realms the caller owns, so non-owners receive an empty list. Cached after
+  // realms the caller administers, so anyone else receives an empty list. Cached after
   // the first fetch; pass `{ force: true }` to refresh after an
   // archive/restore.
   async fetchArchivedRealms(opts?: { force?: boolean }) {
@@ -826,8 +1241,8 @@ export default class RealmServerService
     return { data: json.data ?? [], publicReadableRealms };
   }
 
-  // Cards / files / definitions per realm, for the workspace chooser's favorite
-  // tiles. Deliberately separate from `fetchRealmInfos`: the counts are an
+  // Cards / files / definitions per realm, for the dashboard's favorite
+  // desks. Deliberately separate from `fetchRealmInfos`: the counts are an
   // aggregate over every index row in a realm, and only a favorited realm's
   // tile renders them, so callers ask for the handful they need instead of
   // paying it for every realm at boot.
@@ -1042,33 +1457,44 @@ export default class RealmServerService
     this.tokenRefresher.perform();
   }
 
+  // Re-mints the session on the `TokenRefreshSchedule`, which reports a fresh
+  // session that arrives too close to expiry to be scheduled from its `exp`.
   private tokenRefresher = restartableTask(async () => {
-    if (!this.claims) {
+    if (!this.claims || !this.token) {
       return;
     }
 
-    // token expiration is unix time (seconds)
-    let expirationMs = this.claims.exp * 1000;
-
-    let refreshMs = Math.max(
-      expirationMs - Date.now() - tokenRefreshPeriodSec * 1000,
-      0,
+    let { exp } = this.claims;
+    let refreshMs = this.refreshSchedule.refreshDelayMs(
+      this.token,
+      exp,
+      (delayMs) =>
+        console.error(
+          `RealmServerService - the session minted by ${this.url.href} expires at ${new Date(
+            exp * 1000,
+          ).toISOString()}, too soon to schedule a refresh; minting again in ${
+            delayMs / 1000
+          }s`,
+        ),
     );
 
-    await rawTimeout(refreshMs);
+    await this.waitForTokenRefresh(refreshMs);
     if (!this.loggingIn) {
       this.loggingIn = this.loginTask.perform();
       await this.loggingIn;
     }
   });
 
-  private loggingIn: Promise<void> | undefined;
-  private pendingRegistrationToken: string | undefined;
+  // How the token refresher waits for its next mint. Tests replace it to run
+  // the refresher against a virtual clock. Not `async`, for the reason given on
+  // `RealmService.waitForTokenRefresh`.
+  waitForTokenRefresh(ms: number): PromiseLike<void> {
+    return rawTimeout(ms);
+  }
 
-  async login(registrationToken?: string): Promise<void> {
-    if (registrationToken) {
-      this.pendingRegistrationToken = registrationToken;
-    }
+  private refreshSchedule = new TokenRefreshSchedule();
+  private loggingIn: Promise<void> | undefined;
+  async login(): Promise<void> {
     if (this.auth.type === 'logged-in') {
       return;
     }
@@ -1093,11 +1519,10 @@ export default class RealmServerService
         this.network.authedFetch.bind(this.network),
         {
           authWithRealmServer: true,
-          registrationToken: this.pendingRegistrationToken,
         },
       );
-      this.pendingRegistrationToken = undefined;
       let token = await realmAuthClient.getJWT();
+      this.refreshSchedule.minted(token);
       this.token = token;
     } catch (e: any) {
       if (!this.client) {
@@ -1165,8 +1590,6 @@ export default class RealmServerService
   // one of its realms is unreadable, so routing that through the event would
   // abort a whole render over a single query field the card can render without.
   private fetcherForRealms(realms: string[]): typeof globalThis.fetch {
-    let timingMiddleware = (this.serverRequestTimingMiddleware ??=
-      createServerRequestTimingMiddleware(getOwner(this)!));
     return fetcher(
       this.network.fetch,
       [
@@ -1174,13 +1597,32 @@ export default class RealmServerService
         // Innermost, so it wraps each real network attempt: an auth-retry is
         // recorded as its own retried-flagged attempt rather than folded into
         // the first attempt's duration.
-        timingMiddleware,
+        this.timingMiddleware(),
       ],
       this.network.virtualNetwork,
     );
   }
 
+  private timingMiddleware(): FetcherMiddlewareHandler {
+    return (this.serverRequestTimingMiddleware ??=
+      createServerRequestTimingMiddleware(getOwner(this)!));
+  }
+
   private serverRequestTimingMiddleware: FetcherMiddlewareHandler | undefined;
+
+  // A request-forward call carries its own bearer token, so it needs no
+  // authorization middleware, only the timing one: the call is recorded as a
+  // `server-request` event for `_request-forward`, and its correlation id
+  // reaches the realm server's `realm:requests` line and its `billable call`
+  // line, which splits the server's time into waiting for the user's cost
+  // lock and in-flight slots, the upstream call, and the server's own work.
+  private get timedFetch(): typeof globalThis.fetch {
+    return fetcher(
+      this.network.fetch,
+      [this.timingMiddleware()],
+      this.network.virtualNetwork,
+    );
+  }
 
   // `RealmServerTokenSource`. The realm-server session token is what the
   // federated endpoints validate. The per-realm token is the fallback for a
@@ -1254,6 +1696,29 @@ export default class RealmServerService
 
   private reauthenticating: Promise<string | undefined> | undefined;
 
+  // In the tab of a command an OAuth app runs, which holds tab tokens in
+  // memory and no realm-server session, the call carries the tab token this
+  // realm server minted: the realm server judges it as the app's OAuth
+  // grant, and admits it only where that grant may spend AI credits. Such a
+  // tab never sends anything else, so it can't fall back to a session it
+  // might find in storage, and it never hands one server's tab token to
+  // another. Undefined in every other tab.
+  private oauthTabTokenForThisServer(): string | undefined {
+    let tokens = heldOAuthTabTokens();
+    if (!tokens) {
+      return undefined;
+    }
+    let forThisServer = Object.values(tokens).find(
+      (token) => tabTokenRealmServerURL(token) === this.url.href,
+    );
+    if (!forThisServer) {
+      throw new Error(
+        `This tab holds no tab token for ${this.url.href}, so it can't call it.`,
+      );
+    }
+    return forThisServer;
+  }
+
   // The forwarded fields are `RequestForwardBody` in
   // realm-server/handlers/handle-request-forward. `timeoutMs` is not one of
   // them — it is the caller's budget for the call, spent here rather than
@@ -1264,7 +1729,8 @@ export default class RealmServerService
   // call, so a model call nobody is reading any more still delays that user's
   // next one. Aborting the request is what releases it, hence a real signal on
   // the fetch rather than a race against a timer. Omitting `timeoutMs` sends
-  // no signal at all and waits indefinitely.
+  // no deadline and waits indefinitely. A caller's `signal` aborts the request
+  // too, including the read of the response body.
   async requestForward(args: {
     url: string;
     method: string;
@@ -1272,30 +1738,39 @@ export default class RealmServerService
     headers?: Record<string, string>;
     multipart?: boolean;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }) {
-    await this.login();
+    let bearer = this.oauthTabTokenForThisServer();
+    if (!bearer) {
+      await this.login();
+      bearer = this.token;
+    }
 
-    let { timeoutMs, ...forwardedRequest } = args;
+    let { timeoutMs, signal: callerSignal, ...forwardedRequest } = args;
     let deadline: AbortController | undefined;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     if (timeoutMs != null && timeoutMs > 0) {
       deadline = new AbortController();
       deadlineTimer = setTimeout(() => deadline!.abort(), timeoutMs);
     }
+    let signal =
+      deadline && callerSignal
+        ? AbortSignal.any([deadline.signal, callerSignal])
+        : (deadline?.signal ?? callerSignal);
 
     let responded = false;
     try {
-      const response = await this.network.fetch(
+      const response = await this.timedFetch(
         `${this.url.href}_request-forward`,
         {
           method: 'POST',
           headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.token}`,
+            Authorization: `Bearer ${bearer}`,
           },
           body: JSON.stringify(forwardedRequest),
-          signal: deadline?.signal,
+          signal,
         },
       );
       // The budget covers time-to-response, so it stops the moment a response
@@ -1526,6 +2001,85 @@ export default class RealmServerService
     return (await response.json()) as SubdomainAvailabilityResult;
   }
 
+  // The realm's host URLs, and the Boxel Space URL it can be mounted at,
+  // which is in the realm owner's Space, not the signed-in user's.
+  async listHostURLs(realmURL: string): Promise<HostURLList> {
+    let url = new URL(`${this.url.href}_host-urls`);
+    url.searchParams.set('realm', realmURL);
+    let json = await this.hostURLRequest(url.href, { method: 'GET' });
+    let meta = json.meta as { boxelSpaceURL?: unknown } | undefined;
+    return {
+      hostURLs: (json.data as HostURLResource[]).map(hostURLFromResource),
+      boxelSpaceURL:
+        typeof meta?.boxelSpaceURL === 'string'
+          ? meta.boxelSpaceURL
+          : undefined,
+    };
+  }
+
+  async mountHostURL(realmURL: string, hostURL: string): Promise<HostURL> {
+    let json = await this.hostURLRequest(`${this.url.href}_host-urls`, {
+      method: 'POST',
+      body: JSON.stringify({
+        data: {
+          type: 'host-url',
+          attributes: { realmURL, url: hostURL },
+        },
+      }),
+    });
+    return hostURLFromResource(json.data as HostURLResource);
+  }
+
+  async setCanonicalHostURL(id: string): Promise<void> {
+    await this.hostURLRequest(
+      `${this.url.href}_host-urls/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          data: { type: 'host-url', id, attributes: { isCanonical: true } },
+        }),
+      },
+    );
+  }
+
+  async unmountHostURL(id: string): Promise<void> {
+    await this.hostURLRequest(
+      `${this.url.href}_host-urls/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async checkHomePage(realmURL: string): Promise<HomePageCheck> {
+    let url = new URL(`${this.url.href}_host-urls/home-page-check`);
+    url.searchParams.set('realm', realmURL);
+    let json = await this.hostURLRequest(url.href, { method: 'GET' });
+    return (json.data as { attributes: HomePageCheck }).attributes;
+  }
+
+  // Sends a request to `/_host-urls`. A refusal throws a
+  // `HostURLRequestError` with the server's reason.
+  private async hostURLRequest(
+    url: string,
+    init: RequestInit,
+  ): Promise<{ data?: unknown; meta?: unknown }> {
+    await this.login();
+    let response = await this.authedFetch(url, {
+      ...init,
+      headers: {
+        Accept: SupportedMimeType.JSONAPI,
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+    });
+    if (response.status === 204) {
+      return {};
+    }
+    let text = await response.text();
+    if (!response.ok) {
+      throw new HostURLRequestError(response.status, refusalReason(text));
+    }
+    return JSON.parse(text);
+  }
+
   async fetchBoxelClaimedDomain(
     sourceRealmURL: string,
   ): Promise<ClaimedDomain | null> {
@@ -1658,71 +2212,13 @@ export default class RealmServerService
     );
 
     if (!response.ok) {
-      throw new Error(await response.text());
-    }
-
-    return response.json();
-  }
-
-  async createGitHubPR(params: {
-    listingName: string;
-    listingId?: string;
-    snapshotId: string;
-    branch: string;
-    baseBranch?: string;
-    files: Array<{ path: string; content: string }>;
-  }): Promise<{
-    prUrl: string;
-    prNumber: number;
-    branch: string;
-    sha: string;
-    status: 'open' | 'merged' | 'closed' | 'failed';
-  }> {
-    await this.login();
-
-    const response = await this.authedFetch(`${this.url.href}_github-pr`, {
-      method: 'POST',
-      headers: {
-        Accept: SupportedMimeType.JSONAPI,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        data: {
-          type: 'github-pr',
-          attributes: params,
-        },
-      }),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      let errorMessage: string;
-      try {
-        const errorJson = JSON.parse(errorText);
-        errorMessage = errorJson.errors?.[0]?.detail || errorText;
-      } catch {
-        errorMessage = errorText;
-      }
-      throw new Error(
-        `GitHub PR creation failed: ${response.status} - ${errorMessage}`,
+      throw new HostURLRequestError(
+        response.status,
+        refusalReason(await response.text()),
       );
     }
 
-    const { data } = (await response.json()) as {
-      data: {
-        type: string;
-        id: string;
-        attributes: {
-          prUrl: string;
-          prNumber: number;
-          branch: string;
-          sha: string;
-          status: 'open' | 'merged' | 'closed' | 'failed';
-        };
-      };
-    };
-
-    return data.attributes;
+    return response.json();
   }
 
   private async getToken() {
@@ -1737,16 +2233,46 @@ export default class RealmServerService
     return this.token;
   }
 
+  // Every token filed for a realm, in the order its spellings are tried. A
+  // token is filed under the realm resource's own url, which is whatever
+  // spelling created the resource: a registered prefix, the URL it is served
+  // from, or its alias (`equivalentURLForms` yields all three). A realm
+  // reached under two spellings across visits can hold a token under each,
+  // and a refresh rewrites only one of them, so one may be stale.
+  private sessionTokensFor(
+    sessionTokens: Record<string, string>,
+    realm: string,
+  ): string[] {
+    let { virtualNetwork } = this.network;
+    let normalized = ensureTrailingSlash(realm);
+    let spellings = new Set([
+      normalized,
+      realm,
+      ...virtualNetwork.equivalentURLForms(
+        resolvedRealmURLHref(virtualNetwork, normalized),
+      ),
+    ]);
+    return [
+      ...new Set(
+        [...spellings]
+          .map((spelling) => sessionTokens[spelling])
+          .filter((token): token is string => Boolean(token)),
+      ),
+    ];
+  }
+
   private getRealmTokenForRealms(realms: string[]): string | undefined {
     let sessionTokens = this.readSessionTokens();
     for (let realmURL of realms) {
-      let normalizedRealmURL = ensureTrailingSlash(realmURL);
-      let token = sessionTokens[normalizedRealmURL] ?? sessionTokens[realmURL];
       // An expired token buys nothing: the server rejects it, so sending it
       // spends a round trip to learn what its own `exp` claim already says.
       // Skipping it lets a publicly-readable realm answer the unauthenticated
-      // request, and leaves the 401 path to mint a realm-server session.
-      if (token && !isTokenExpired(token)) {
+      // request, and leaves the 401 path to mint a realm-server session. A
+      // stale token under one spelling does not hide a live one under another.
+      let token = this.sessionTokensFor(sessionTokens, realmURL).find(
+        (candidate) => !isTokenExpired(candidate),
+      );
+      if (token) {
         return token;
       }
     }
@@ -1754,8 +2280,48 @@ export default class RealmServerService
   }
 }
 
-const tokenRefreshPeriodSec = 5 * 60; // 5 minutes
 const sessionLocalStorageKey = RealmServerSessionLocalStorageKey;
+// How long signing the secure window out may take before it is abandoned.
+const secureWindowSignOutTimeoutMs = 10_000;
+
+interface HostURLResource {
+  id: string;
+  attributes: { url: string; kind: HostURLKind; isCanonical: boolean };
+}
+
+function hostURLFromResource({ id, attributes }: HostURLResource): HostURL {
+  return {
+    id,
+    url: attributes.url,
+    kind: attributes.kind,
+    isCanonical: attributes.isCanonical,
+  };
+}
+
+// The reason in a realm-server error body, or the body itself when it has
+// none. Each entry of `errors` is a string, or a JSON:API error object whose
+// `detail` or `title` says what went wrong.
+export function refusalReason(body: string): string {
+  try {
+    let errors: unknown = JSON.parse(body)?.errors;
+    if (Array.isArray(errors)) {
+      let reasons = errors
+        .map((error) =>
+          typeof error === 'string' ? error : (error?.detail ?? error?.title),
+        )
+        .filter(
+          (reason): reason is string =>
+            typeof reason === 'string' && reason.length > 0,
+        );
+      if (reasons.length > 0) {
+        return reasons.join(' ');
+      }
+    }
+  } catch {
+    // not JSON; the body is the reason
+  }
+  return body || 'The request failed';
+}
 
 function claimsFromRawToken(rawToken: string): RealmServerJWTPayload {
   let [_header, payload] = rawToken.split('.');
@@ -1772,7 +2338,26 @@ function isTokenExpired(rawToken: string): boolean {
   return !Number.isFinite(exp) || (exp as number) * 1000 <= Date.now();
 }
 
-function realmClaimsFromRawToken(rawToken: string): JWTPayload | undefined {
+// The `realmServerURL` claim of a tab token, read without verifying it: it
+// only chooses which server a token is sent to. A JWT's payload is base64url,
+// which `atob` doesn't read as it stands.
+function tabTokenRealmServerURL(token: string): string | undefined {
+  try {
+    let payload = token.split('.')[1] ?? '';
+    let claims = JSON.parse(
+      atob(payload.replace(/-/g, '+').replace(/_/g, '/')),
+    ) as { realmServerURL?: unknown };
+    return typeof claims.realmServerURL === 'string'
+      ? claims.realmServerURL
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function realmClaimsFromRawToken(
+  rawToken: string,
+): JWTPayload | undefined {
   try {
     let [_header, payload] = rawToken.split('.');
     return JSON.parse(atob(payload)) as JWTPayload;

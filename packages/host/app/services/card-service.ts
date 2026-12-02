@@ -1,17 +1,23 @@
 import type Owner from '@ember/owner';
 import Service, { service } from '@ember/service';
 
+import { timeout } from 'ember-concurrency';
 import { v4 as uuidv4 } from 'uuid';
 
 import {
   formattedError,
   isJsonContentType,
+  POLICY_AUDIT_CONFIRMATION_HEADER,
+  policyShareAuditFromErrorBody,
+  REALM_EVENTS_HEADER,
   SupportedMimeType,
+  X_BOXEL_UNCOMPRESSED_LENGTH_HEADER,
   type CardDocument,
   type SingleCardDocument,
   type LooseSingleCardDocument,
   type RealmInfo,
   type Loader,
+  type RealmIdentifier,
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import type { AtomicOperation } from '@cardstack/runtime-common/atomic-document';
@@ -19,14 +25,17 @@ import { createAtomicDocument } from '@cardstack/runtime-common/atomic-document'
 import {
   fileSizeLimitFor,
   validateWriteSize,
+  writeSizeTypeOf,
 } from '@cardstack/runtime-common/write-size-validation';
 
 import LimitedSet from '../lib/limited-set';
+import { unavailableReadRetryDelayMs } from '../lib/retry-after';
 
 import type EnvironmentService from './environment-service';
 import type LoaderService from './loader-service';
 import type MessageService from './message-service';
 import type NetworkService from './network';
+import type PolicyAuditConfirmationService from './policy-audit-confirmation';
 import type Realm from './realm';
 import type SessionService from './session';
 import type * as CardAPI from '@cardstack/base/card-api';
@@ -63,6 +72,8 @@ export default class CardService extends Service {
   @service declare private loaderService: LoaderService;
   @service declare private messageService: MessageService;
   @service declare private network: NetworkService;
+  @service
+  declare private policyAuditConfirmation: PolicyAuditConfirmationService;
   @service declare private environmentService: EnvironmentService;
   @service declare private realm: Realm;
   @service declare private session: SessionService;
@@ -188,7 +199,9 @@ export default class CardService extends Service {
       this.validateCardWriteSize(urlString, jsonString);
     }
 
-    let response = await this.network.authedFetch(url, requestInit);
+    let response = isReadOperation
+      ? await this.#readWithRetries(url, requestInit)
+      : await this.sendWrite(url, requestInit);
     if (!response.ok) {
       let responseText = await response.text();
       let err = new Error(
@@ -217,13 +230,19 @@ export default class CardService extends Service {
         throw err;
       }
       let doc = await response.json();
-      // Stamp the transferred body size (O(1)) so the client-telemetry
-      // deserialize hook can report it without re-serializing the whole
-      // document to measure it. Non-enumerable so it never reaches the wire.
-      let contentLength = Number(response.headers.get('content-length') ?? '');
-      if (Number.isFinite(contentLength) && doc && typeof doc === 'object') {
+      // Stamp the document's size (O(1)) so the client-telemetry deserialize
+      // hook can report it without re-serializing the whole document to
+      // measure it. A compressed response's Content-Length is the compressed
+      // length, so its uncompressed length is read instead. Non-enumerable so
+      // it never reaches the wire.
+      let docBytes = Number(
+        response.headers.get(X_BOXEL_UNCOMPRESSED_LENGTH_HEADER) ??
+          response.headers.get('content-length') ??
+          '',
+      );
+      if (Number.isFinite(docBytes) && doc && typeof doc === 'object') {
         Object.defineProperty(doc, Symbol.for('boxel-doc-response-bytes'), {
-          value: contentLength,
+          value: docBytes,
           enumerable: false,
           configurable: true,
         });
@@ -307,21 +326,93 @@ export default class CardService extends Service {
     };
   }
 
+  // Sends a read. A GET the realm turns away for now — a 503 that says when to
+  // come back — is sent again after the interval it names, within the bounds
+  // `unavailableReadRetryDelayMs` sets. The realm answers a card read that way
+  // while the card's type definition is still being rendered, and the render
+  // keeps going, so the retry usually finds the definition ready.
+  //
+  // A render tab does not wait. It holds a prerender slot, which the
+  // definition render it would be waiting on may need, so the refusal reaches
+  // it at once.
+  async #readWithRetries(
+    url: string | URL,
+    init: RequestInit,
+  ): Promise<Response> {
+    let isGet = (init.method?.toUpperCase?.() ?? 'GET') === 'GET';
+    let inRender =
+      (globalThis as unknown as { __boxelRenderContext?: boolean })
+        .__boxelRenderContext === true;
+    let firstSentAt = Date.now();
+    for (let retriesSent = 0; ; retriesSent++) {
+      let response = await this.network.authedFetch(url, init);
+      if (!isGet || inRender || response.status !== 503) {
+        return response;
+      }
+      let delayMs = unavailableReadRetryDelayMs(
+        response.headers.get('Retry-After'),
+        retriesSent,
+        Date.now() - firstSentAt,
+      );
+      if (delayMs === undefined) {
+        return response;
+      }
+      await timeout(delayMs);
+    }
+  }
+
+  // Sends a write. One the realm refuses because it saves a policy change
+  // that opens shared keys to people who aren't signed in is shown to the
+  // person, and sent again carrying the confirmation once they agree; one
+  // they decline answers with the refusal, which the caller reports as it
+  // reports any failed save.
+  private async sendWrite(
+    url: string | URL,
+    init: RequestInit,
+  ): Promise<Response> {
+    let response = await this.network.authedFetch(url, init);
+    if (response.status !== 409) {
+      return response;
+    }
+    let audit = policyShareAuditFromErrorBody(
+      await response
+        .clone()
+        .json()
+        .catch(() => undefined),
+    );
+    if (!audit || !(await this.policyAuditConfirmation.confirm(audit))) {
+      return response;
+    }
+    let headers = new Headers(init.headers);
+    headers.set(POLICY_AUDIT_CONFIRMATION_HEADER, audit.confirmation);
+    return await this.network.authedFetch(url, { ...init, headers });
+  }
+
+  // Identifiers stay in the form the caller holds them in until a request is
+  // made; a prefix-form identifier resolves through the virtual network here.
+  private toURL(id: RealmResourceIdentifier | RealmIdentifier | URL): URL {
+    return id instanceof URL ? id : this.network.virtualNetwork.toURL(id);
+  }
+
   async saveSource(
-    url: URL,
+    id: RealmResourceIdentifier | URL,
     content: string,
     type: SaveType,
     options?: SaveSourceOptions,
   ) {
     try {
-      let sizeType: 'card' | 'file' = url.href.endsWith('.json')
-        ? 'card'
-        : 'file';
-      this.validateSizeLimit(url.href, content, sizeType);
+      // Resolved inside the try so an identifier that resolves nowhere is
+      // reported like any other failed write.
+      let url = this.toURL(id);
+      this.validateSizeLimit(
+        url.href,
+        content,
+        writeSizeTypeOf(url.href, content),
+      );
       let clientRequestId = options?.clientRequestId ?? `${type}:${uuidv4()}`;
       this.clientRequestIds.add(clientRequestId);
 
-      let response = await this.network.authedFetch(url, {
+      let response = await this.sendWrite(url, {
         method: 'POST',
         headers: {
           Accept: 'application/vnd.card+source',
@@ -359,7 +450,11 @@ export default class CardService extends Service {
     }
   }
 
-  async copySource(fromUrl: URL, toUrl: URL) {
+  async copySource(
+    from: RealmResourceIdentifier | URL,
+    to: RealmResourceIdentifier | URL,
+  ) {
+    let fromUrl = this.toURL(from);
     let response = await this.network.authedFetch(fromUrl, {
       method: 'GET',
       headers: {
@@ -377,10 +472,11 @@ export default class CardService extends Service {
     }
 
     const content = await response.text();
-    return await this.saveSource(toUrl, content, 'copy');
+    return await this.saveSource(to, content, 'copy');
   }
 
-  async deleteSource(url: URL) {
+  async deleteSource(id: RealmResourceIdentifier | URL) {
+    let url = this.toURL(id);
     let response = await this.network.authedFetch(url, {
       method: 'DELETE',
       headers: {
@@ -420,7 +516,19 @@ export default class CardService extends Service {
     await api.flushLogs();
   }
 
-  async executeAtomicOperations(operations: AtomicOperation[], realmURL: URL) {
+  async executeAtomicOperations(
+    operations: AtomicOperation[],
+    realm: RealmIdentifier | URL,
+    opts?: {
+      clientRequestId?: string;
+      // False for a write the system makes on its own, such as a scheduled
+      // sync of a public realm's content. The realm indexes it as usual but
+      // announces nothing to its subscribers, so no open tab resets its loader
+      // for a change its user did not ask for (see `REALM_EVENTS_HEADER`).
+      realmEvents?: boolean;
+    },
+  ) {
+    let realmURL = this.toURL(realm);
     for (let operation of operations) {
       if (operation.data?.type === 'source') {
         let content = operation.data.attributes?.content;
@@ -433,10 +541,19 @@ export default class CardService extends Service {
       }
     }
     let doc = createAtomicDocument(operations);
-    let response = await this.network.authedFetch(`${realmURL.href}_atomic`, {
+    if (opts?.clientRequestId) {
+      this.clientRequestIds.add(opts.clientRequestId);
+    }
+    let response = await this.sendWrite(`${realmURL.href}_atomic`, {
       method: 'POST',
       headers: {
         Accept: SupportedMimeType.JSONAPI,
+        ...(opts?.clientRequestId
+          ? { 'X-Boxel-Client-Request-Id': opts.clientRequestId }
+          : {}),
+        ...(opts?.realmEvents === false
+          ? { [REALM_EVENTS_HEADER]: 'none' }
+          : {}),
       },
       body: JSON.stringify(doc),
     });

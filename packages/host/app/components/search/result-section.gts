@@ -12,16 +12,15 @@ import pluralize from 'pluralize';
 import { Button, GridContainer } from '@cardstack/boxel-ui/components';
 import { cn, eq, type FittedFormatId } from '@cardstack/boxel-ui/helpers';
 
-import type {
-  CodeRef,
-  RenderableSearchEntryLike,
-} from '@cardstack/runtime-common';
+import type { RenderableSearchEntryLike } from '@cardstack/runtime-common';
 
+import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import { urlForRealmLookup } from '@cardstack/host/lib/utils';
 import type RealmService from '@cardstack/host/services/realm';
 import { UNKNOWN_REALM_NAME } from '@cardstack/host/services/realm';
 
 import type {
+  OfferToCreate,
   RealmSection,
   RecentsSection,
   SearchSheetSection,
@@ -90,10 +89,7 @@ interface Signature {
     pager?: RealmSectionPager;
     selectedCards?: (string | NewCardArgs)[];
     multiSelect?: boolean;
-    offerToCreate?: {
-      ref: CodeRef;
-      relativeTo: URL | undefined;
-    };
+    offerToCreate?: OfferToCreate;
     onSubmit?: (
       selection: string | NewCardArgs,
       kind?: SearchResultKind,
@@ -382,6 +378,8 @@ export default class ResultSection extends Component<Signature> {
         <SearchSheetSectionHeader
           @realmInfo={{this.realmSection.realmInfo}}
           @title={{this.realmSection.realmInfo.name}}
+          @isCurrent={{this.realmSection.isCurrent}}
+          @realmURL={{this.sectionRealmUrl}}
           @totalCount={{this.realmSection.totalCount}}
           @showOnlyLabel={{unless this.isMini this.realmSection.realmInfo.name}}
           @showOnlyChecked={{@isFocused}}
@@ -396,6 +394,7 @@ export default class ResultSection extends Component<Signature> {
           {{#if (this.showCreateForRealm this.realmSection.realmUrl)}}
             <ResultTile
               @newCard={{this.newCardArgs this.realmSection.realmUrl}}
+              @newCardRealmName={{this.realmSection.realmInfo.name}}
               @isSelected={{this.isCreateNewSelected}}
               @multiSelect={{@multiSelect}}
               @onSelect={{@handleSelect}}
@@ -450,6 +449,7 @@ export default class ResultSection extends Component<Signature> {
         <SearchSheetSectionHeader
           @realmInfo={{this.urlSection.realmInfo}}
           @title={{this.urlSection.realmInfo.name}}
+          @urlInRealm={{urlForRealmLookup this.urlSection.card}}
           @totalCount={{1}}
         />
         <GridContainer
@@ -518,17 +518,23 @@ export default class ResultSection extends Component<Signature> {
               </:default>
               <:after>
                 {{#let (this.realm.info card.realmUrl) as |realmInfo|}}
-                  <div
-                    class={{cn
-                      'realm-name'
-                      realm-name--compact=@isCompact
-                      boxel-ellipsize=@isCompact
-                    }}
-                    data-test-realm-name
+                  <RealmURLTooltip
+                    class='realm-name-tooltip'
+                    @realmURL={{card.realmUrl}}
+                    @announce={{true}}
                   >
-                    in
-                    {{realmInfo.name}}
-                  </div>
+                    <div
+                      class={{cn
+                        'realm-name'
+                        realm-name--compact=@isCompact
+                        boxel-ellipsize=@isCompact
+                      }}
+                      data-test-realm-name
+                    >
+                      in
+                      {{realmInfo.name}}
+                    </div>
+                  </RealmURLTooltip>
                 {{/let}}
               </:after>
             </GridItem>
@@ -563,17 +569,23 @@ export default class ResultSection extends Component<Signature> {
                     (this.realm.info (urlForRealmLookup card))
                     as |realmInfo|
                   }}
-                    <div
-                      class={{cn
-                        'realm-name'
-                        realm-name--compact=@isCompact
-                        boxel-ellipsize=@isCompact
-                      }}
-                      data-test-realm-name
+                    <RealmURLTooltip
+                      class='realm-name-tooltip'
+                      @urlInRealm={{urlForRealmLookup card}}
+                      @announce={{true}}
                     >
-                      in
-                      {{realmInfo.name}}
-                    </div>
+                      <div
+                        class={{cn
+                          'realm-name'
+                          realm-name--compact=@isCompact
+                          boxel-ellipsize=@isCompact
+                        }}
+                        data-test-realm-name
+                      >
+                        in
+                        {{realmInfo.name}}
+                      </div>
+                    </RealmURLTooltip>
                   {{/let}}
                 {{/if}}
               </:after>
@@ -642,6 +654,7 @@ export default class ResultSection extends Component<Signature> {
          + name only. The Spec card type also renders a `spec-tag-pill`
          badge inside its prerendered body; suppress it for the same
          single-line reason. */
+      .search-result-block--mini .realm-name-tooltip,
       .search-result-block--mini .realm-name,
       .search-result-block--mini :deep(.spec-tag-pill) {
         display: none;
@@ -715,6 +728,9 @@ export default class ResultSection extends Component<Signature> {
       }
       .realm-name--compact {
         max-width: 15rem;
+      }
+      .realm-name-tooltip {
+        max-width: 100%;
       }
     </style>
   </template>

@@ -72,20 +72,34 @@ module(basename(import.meta.filename), function (hooks) {
     let rules = (doc?.type === 'doc' ? doc.doc.data.attributes?.rules : []) as {
       grants: {
         operation: string;
+        paths: unknown;
         where: unknown;
-        anonymous: unknown;
         actingUser: unknown;
+        blocklist: unknown;
+        rateLimitRequests: unknown;
+        rateLimitWindowSeconds: unknown;
       }[];
     }[];
     assert.deepEqual(
       rules[0]?.grants,
       [
-        { operation: 'read', where: null, anonymous: false, actingUser: null },
+        {
+          operation: 'read',
+          paths: null,
+          where: null,
+          actingUser: null,
+          blocklist: null,
+          rateLimitRequests: null,
+          rateLimitWindowSeconds: null,
+        },
         {
           operation: 'appendActivity',
+          paths: null,
           where: { bxl: 'actor() in .teacherIds', snapshot: true },
-          anonymous: false,
           actingUser: null,
+          blocklist: null,
+          rateLimitRequests: null,
+          rateLimitWindowSeconds: null,
         },
       ],
       "the catalog definition's fields, including its serializer-backed predicate, round-trip",

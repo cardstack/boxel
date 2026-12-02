@@ -18,11 +18,20 @@ import { Submodes } from '@cardstack/host/components/submode-switcher';
 import ENV from '@cardstack/host/config/environment';
 import type IndexController from '@cardstack/host/controllers';
 import { resolvedRealmURLHref } from '@cardstack/host/lib/realm-utils';
+import {
+  clearRedirectGuard,
+  framing,
+  holdSignInAs,
+  peekSignInAs,
+  redirectedRecently,
+  stripSignInAs,
+} from '@cardstack/host/lib/secure-sign-in';
 import type { StackItemType } from '@cardstack/host/lib/stack-item';
 
 import type BillingService from '@cardstack/host/services/billing-service';
 import type CardService from '@cardstack/host/services/card-service';
 import type HostModeService from '@cardstack/host/services/host-mode-service';
+import type { DynamicRoutedPath } from '@cardstack/host/services/host-mode-service';
 import type HostModeStateService from '@cardstack/host/services/host-mode-state-service';
 import { AccountSwitchError } from '@cardstack/host/services/matrix-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
@@ -44,6 +53,20 @@ export type ErrorModel = {
   loadType: 'index' | 'card' | 'stack';
   operatorModeState: string;
 };
+
+// A dynamic route whose lookup failed or was refused. The index route's
+// error state shows it, so the visitor sees that the page could not be
+// loaded rather than that it does not exist. The message is for a site
+// visitor: the lookup's detail (its URL and status) goes to the console
+// and the host-mode log only.
+class HostRouteResolutionError extends Error implements ErrorModel {
+  loadType = 'card' as const;
+  operatorModeState = '';
+  constructor() {
+    super('This page could not be loaded. Try again in a moment.');
+    this.name = 'HostRouteResolutionError';
+  }
+}
 
 export default class Card extends Route {
   queryParams = {
@@ -111,6 +134,11 @@ export default class Card extends Route {
       let routed = this.hostModeService.resolveRoutedPath(
         normalizedPath || '/',
       );
+      if (routed) {
+        // Leaving through a fixed route leaves no dynamic page behind to
+        // keep: coming back to one runs its lookup again.
+        this.hostModeService.rememberDynamicRoutedPath(normalizedPath);
+      }
       if (routed && isRedirectRoutingRule(routed)) {
         this.hostModeService.redirectTo(
           routed.redirectTo,
@@ -118,14 +146,76 @@ export default class Card extends Route {
         );
         return;
       }
+      // A path no fixed rule matches goes through the realm's dynamic
+      // routes, as a full page load of it does on the server: a card id
+      // template, a field match, a nested or a dynamic redirect route. A
+      // lookup that fails shows an error state, not the not-found page.
+      // When no route resolves the path, it loads as a card URL.
+      let dynamic: DynamicRoutedPath | undefined;
+      if (!routed) {
+        dynamic =
+          await this.hostModeService.resolveDynamicRoutedPath(normalizedPath);
+        // The visitor may have moved on while the lookup ran. A result for
+        // a transition that was aborted is neither rendered nor followed,
+        // so a late redirect cannot replace the page they went to.
+        if (transition.isAborted) {
+          return;
+        }
+        // Only now is this the page the visitor is on, so only now may the
+        // result be kept for it.
+        this.hostModeService.rememberDynamicRoutedPath(normalizedPath, dynamic);
+        if (dynamic?.kind === 'redirect') {
+          this.hostModeService.redirectTo(
+            dynamic.redirectTo,
+            this.forwardableQueryParams(transition),
+          );
+          return;
+        }
+        if (dynamic?.kind === 'error') {
+          console.error(
+            `host route lookup for /${normalizedPath} failed`,
+            dynamic.error,
+          );
+          throw new HostRouteResolutionError();
+        }
+        if (dynamic?.kind === 'card') {
+          return this.store.get(dynamic.cardHref);
+        }
+      }
       let cardUrl =
         routed?.id ??
         `${this.hostModeService.hostModeOrigin}/${normalizedPath}`;
 
-      return this.store.get(cardUrl);
+      return await this.store.get(cardUrl);
     }
 
     let { operatorModeState, cardPath } = params;
+
+    // A link that names the account to sign in as (`?signInAs=`, from
+    // `boxel browse` on a profile with no Matrix token). Signed in as another
+    // account, the stored session isn't booted: <SecureSignIn> sends the user
+    // to the secure origin to sign in as the named account, and the login
+    // token it hands back switches accounts below. Signed out, or holding a
+    // session for that account, the app boots as usual and drops the
+    // parameter once that session is up; should the stored session be dead,
+    // <SecureSignIn> names the account it holds. A frame is never navigated,
+    // and a page back from the secure origin without switching boots the
+    // stored account rather than going round again.
+    let signInAs = peekLoginToken() ? undefined : peekSignInAs();
+    if (signInAs && !this.didMatrixServiceStart) {
+      await this.matrixService.ready;
+      let storedUser = this.matrixService.persistedUserId;
+      if (storedUser && storedUser !== signInAs) {
+        if (!framing.isFramed() && !redirectedRecently()) {
+          return;
+        }
+        stripSignInAs();
+      } else {
+        holdSignInAs(signInAs);
+      }
+    } else if (signInAs) {
+      stripSignInAs();
+    }
 
     // Account switch: a loginToken next to a session stored in this browser
     // means "switch to the token's account" (`boxel browse --profile B` against
@@ -133,7 +223,8 @@ export default class Card extends Route {
     // days-old session may be revoked server-side, and booting it first would
     // fail, drop the unregistered token in logout()'s transition, and skip the
     // switch entirely. When there is no stored session the browser is logged
-    // out, so <Login> consumes the token instead; we don't handle that here.
+    // out, so <SecureSignIn> consumes the token instead; we don't handle that
+    // here.
     let loginToken = peekLoginToken();
     if (loginToken) {
       // `persistedUserId` reads the storage handle that `loadState` assigns
@@ -143,7 +234,8 @@ export default class Card extends Route {
       await this.matrixService.ready;
     }
     if (loginToken && this.matrixService.persistedUserId) {
-      consumeLoginTokenFromUrl(); // single-use: strip up front so a refresh can't retry
+      // single-use: strip up front so a refresh can't retry
+      let handoff = consumeLoginTokenFromUrl() ?? { token: loginToken };
       let didStart = this.didMatrixServiceStart;
       let controller = this.operatorModeStateService.operatorModeController;
       controller.accountSwitchFailed = false;
@@ -152,7 +244,10 @@ export default class Card extends Route {
         // re-enters this hook; set the one-shot flag first so that re-run skips
         // the boot below (the new session is already up).
         this.didMatrixServiceStart = true;
-        await this.matrixService.switchAccount(loginToken);
+        await this.matrixService.switchAccount(handoff);
+        // Signed in: the next signed-out arrival is a new one, which
+        // redirects, as after <SecureSignIn>'s own sign-in.
+        clearRedirectGuard();
         return;
       } catch (e) {
         this.didMatrixServiceStart = didStart;
@@ -178,6 +273,9 @@ export default class Card extends Route {
       await this.matrixService.ready;
       await this.matrixService.start();
       this.didMatrixServiceStart = true;
+      if (signInAs && this.matrixService.isLoggedIn) {
+        stripSignInAs();
+      }
     } else if (this.matrixService.needsPostLoginRecovery) {
       // `start()` above is a one-shot (guarded by `didMatrixServiceStart`). If
       // `postLoginCompleted` was cleared after that first start while there's

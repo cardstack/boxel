@@ -14,6 +14,16 @@ interface EnqueueReindexRealmJobOptions {
   // prerenderHtmlPriority). Surfaced in the from-scratch args, and carried
   // only when true so ordinary index args keep their existing shape.
   awaitedByPublish?: boolean;
+  // False for a pass the system starts on its own, such as a deploy or an
+  // operator's reindex, so it announces nothing to the realm's subscribers
+  // (see `fromScratchAnnounces`). Carried only when false so ordinary
+  // index args keep their existing shape.
+  realmEvents?: boolean;
+  // True when the caller changed something a pass reads only when it starts,
+  // such as a row's modified time or whether the realm has a host URL, so a
+  // pass that is already running can't stand in for this one (see
+  // `chooseFromScratchCoalesceDecision`). Carried only when true.
+  freshPass?: boolean;
 }
 
 export async function enqueueReindexRealmJob(
@@ -33,6 +43,8 @@ export async function enqueueReindexRealmJob(
     realmUsername,
     clearLastModified,
     ...(opts?.awaitedByPublish ? { awaitedByPublish: true } : {}),
+    ...(opts?.realmEvents === false ? { realmEvents: false } : {}),
+    ...(opts?.freshPass ? { freshPass: true } : {}),
   };
   if (clearLastModified) {
     await query(dbAdapter, [

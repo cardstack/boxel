@@ -1,17 +1,23 @@
 import {
   assertQuery,
   buildOperations,
+  CALL_API_BODY_KINDS,
+  CALL_API_KEY_KINDS,
+  type CallApiKeyKind,
   codeRefForDef,
+  type CallApiResponse,
   getOperationsTransport,
   identifyCard,
   InvalidQueryError,
   localId,
+  operationLabelProblem,
   PRERENDERED_HTML_FORMATS,
   realmURL,
   type CarriedOperationInfo,
   type CarriedQueryDeclaration,
   type CodeRef,
   type InvokeOptions,
+  type OperationsOptions,
   type OperationDocument,
   type OperationHandle,
   type OperationResultTree,
@@ -111,6 +117,7 @@ export const BASE_OPERATIONS = [
   'appendLine',
   'explain',
   'validate',
+  'callApi',
 ] as const;
 
 export type BaseOperationName = (typeof BASE_OPERATIONS)[number];
@@ -146,6 +153,7 @@ const CARRIED_BY: Record<BaseOperationName, readonly DefFamily[]> = {
   // Carried by nothing on its own. See `DECLARATION_ONLY`.
   explain: [],
   validate: [],
+  callApi: [],
 };
 
 // The behaviors a def reaches only by declaring an operation built on them.
@@ -157,11 +165,15 @@ const CARRIED_BY: Record<BaseOperationName, readonly DefFamily[]> = {
 // means something on a policy card, or for `validate` on the realm's config
 // card that names one. Implied on every card, either would be a member on
 // every card whose every invocation is refused.
+//
+// A `callApi` is a request to a service outside the realm, and only a card
+// that declares one has a request to send.
 const DECLARATION_ONLY: Partial<
   Record<BaseOperationName, readonly DefFamily[]>
 > = {
   explain: ['card'],
   validate: ['card'],
+  callApi: ['card'],
 };
 
 function operationsCarriedBy(family: DefFamily): readonly BaseOperationName[] {
@@ -192,6 +204,18 @@ const BASE_DEF_OPERATIONS = operationsCarriedBy('base');
 // what stops the behavior being reached under some other name. Lowering
 // refuses the name too, so no stored definition can carry one either.
 const NOT_DECLARABLE: readonly BaseOperationName[] = ['readSource'];
+
+// The operations a card's write routes carry out: a card+json `POST`, `PATCH`
+// or `DELETE` runs the one its verb is named for, and an `/_atomic` or
+// card+source write of a card document runs its `create`, `update` or
+// `delete`. Each route answers as it always does, so a card declares no
+// `output` under these names: it would reshape an `/_operations` call's answer
+// and no other route's. Lowering refuses the same projection in a stored entry.
+const CARD_ROUTE_OPERATION_NAMES: readonly string[] = [
+  'create',
+  'update',
+  'delete',
+];
 
 function isNotDeclarable(name: string): boolean {
   return NOT_DECLARABLE.includes(name as BaseOperationName);
@@ -519,6 +543,13 @@ export type OperationQueryValue =
   | { readonly [key: string]: OperationQueryValue };
 
 interface OperationCommon {
+  // A short, plain-text phrase for people, written as what a person is
+  // agreeing to or about to do: "List your open pull requests". It is shown
+  // beside the operation's request wherever the operation is presented, never
+  // in place of it, and takes no part in what the operation does. At most
+  // `OPERATION_LABEL_MAX_LENGTH` characters on one line, without markup.
+  // Without one, the operation is shown under its name split into words.
+  readonly label?: string;
   readonly params?: ParamsSchema;
   // The author's override of the automatically-detected eligibility for the
   // client's optimistic path.
@@ -751,6 +782,126 @@ export interface ValidateOperationDeclaration extends OperationCommon {
   readonly nonGrantable: true;
 }
 
+// The HTTP methods a declared request may use.
+export const CALL_API_METHODS = [
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+] as const;
+export type CallApiMethod = (typeof CALL_API_METHODS)[number];
+
+// The kinds of key a credential slot can be filled with
+// (`call-api-key-kind.ts` in runtime-common).
+export { CALL_API_KEY_KINDS, type CallApiKeyKind };
+
+// A request to a service outside the realm, declared as data and sent by the
+// realm server. Nothing of the card runs when it is invoked: the realm builds
+// the request from this declaration as it was lowered when the card's module
+// was indexed, fills in the invocation's values, and sends it through the
+// server's guarded outbound client.
+//
+//   @operation static openIssues = {
+//     base: 'callApi',
+//     label: 'List the open issues in a repository',
+//     params: { owner: StringField, repo: StringField },
+//     url: 'https://api.github.com/repos/{owner}/{repo}/issues',
+//     path: { owner: params('owner'), repo: params('repo') },
+//     query: { state: 'open' },
+//     headers: { authorization: 'Bearer {{userKey}}' },
+//   } satisfies OperationDeclaration;
+//
+// Invoked on an instance, a value may read the card's indexed fields with
+// `instance('field')`; invoked on the type, it reads only the payload, and the
+// realm the request is made for is the one the invocation names. Either way
+// the answer is the vendor's response — its status, the headers that are safe
+// to carry, and its body with every credential removed — whatever the status
+// is. A 404 from the vendor is an answer, not a refusal. An `output` maps that
+// response to an object of the card's choosing.
+//
+// A credential is written as a slot in a string where it goes:
+//
+//   * `{{userKey}}` — the invoking user's own key for the service;
+//   * `{{apiKey}}` — a key the realm holds for the service;
+//   * `{{apiKey:token}}` — a slot with a name, for a request that carries more
+//     than one credential;
+//   * `{{apiKey|basic}}` — the value transformed before it is sent; `basic`
+//     is the base64 of `user:password` that HTTP Basic authentication takes.
+//
+// A slot may appear in a header value, a query value, a path value or a string
+// in the body, and once in the request. It is filled at send time, after
+// the destination has been checked against the request as declared, and it is
+// never carried across a redirect to another destination. Nothing that
+// records the request — logs, errors, telemetry — ever sees a filled one.
+//
+// `keyKind` says what kind of key fills a slot. Only a key of that kind is
+// approved for it, and the window where the user adds a key asks for that
+// kind without making them choose:
+//
+//   keyKind: 'google-service-account',          // every slot
+//   keyKind: { token: 'oauth', id: 'static' },  // by slot name
+//
+// An unnamed slot's name is its key's, `userKey` or `apiKey`. Left out, any
+// kind of key may fill the slot, and the window offers the kinds that can
+// work there: a `|basic` slot takes only a key sent as it is, and a Google
+// service account only a request to Google's services.
+export interface CallApiOperationDeclaration extends OperationCommon {
+  readonly base: 'callApi';
+  // Absent, `GET` for a request with no body and `POST` for one with a body.
+  readonly method?: CallApiMethod;
+  // An absolute URL. A path segment written `{name}` is filled from `path`,
+  // and nothing else in the URL is filled at all — its host, port and query
+  // string are what the declaration says.
+  readonly url: string;
+  // The value for each `{name}` segment in `url`. Each value fills exactly one
+  // segment: it is percent-encoded whole, so a `/` or a `..` in it stays
+  // inside the segment.
+  readonly path?: { readonly [name: string]: OperationValue };
+  readonly headers?: { readonly [name: string]: OperationValue };
+  // Query-string parameters, appended to `url` and encoded.
+  readonly query?: { readonly [name: string]: OperationValue };
+  // A JSON body, sent as `application/json`.
+  readonly json?: OperationValue;
+  // A form body, sent as `application/x-www-form-urlencoded`, for an API that
+  // takes only that, such as Twilio's or Stripe's:
+  //
+  //   form: {
+  //     To: params('to'),
+  //     Body: params('message'),
+  //     MediaUrl: params('images'),        // MediaUrl=a&MediaUrl=b
+  //     metadata: { order: params('id') }, // metadata[order]=…
+  //     line_items: params('lines'),       // line_items[0][price]=…
+  //   },
+  //
+  // Text, a number or a boolean is one field. An object's members are named
+  // with brackets, `name[member]`. A field whose value is a list repeats its
+  // name for each item that is text, a number or a boolean (name the field
+  // `expand[]` for an API that wants the brackets), and numbers each item
+  // that is an object or a list, `name[0][member]`. A list nested in an
+  // object or another list is numbered item by item, `name[0][tags][1]`,
+  // unless its member's name ends in `[]`. A value that is null, and an empty
+  // list or object, is left out, since a form has no way to send one. Fields,
+  // and an object's members, are sent in the order of their names rather
+  // than the order they are written in; a list keeps its order.
+  readonly form?: { readonly [name: string]: OperationValue };
+  // A GraphQL request, sent as a JSON body. The document is a fixed string,
+  // and every value it takes is passed as a variable, never written into it.
+  readonly graphql?: {
+    readonly document: string;
+    readonly variables?: { readonly [name: string]: OperationValue };
+  };
+  // True when each card needs its own key, such as one webhook per channel
+  // card: a key's owner approves the operation for each instance, and it is
+  // invoked only on an instance. Absent, one approval in a realm serves every
+  // invocation there.
+  readonly perInstance?: boolean;
+  // The kind of key every slot takes, or each slot's by its name.
+  readonly keyKind?:
+    | CallApiKeyKind
+    | { readonly [slot: string]: CallApiKeyKind };
+}
+
 export type OperationDeclaration =
   | TransformOperationDeclaration
   | CreateOperationDeclaration
@@ -761,7 +912,8 @@ export type OperationDeclaration =
   | AppendLineOperationDeclaration
   | AppendContainsManyOperationDeclaration
   | ExplainOperationDeclaration
-  | ValidateOperationDeclaration;
+  | ValidateOperationDeclaration
+  | CallApiOperationDeclaration;
 
 // A base operation a def carries with nothing declared on it. It is not a
 // declaration and the union above deliberately cannot express one: an author
@@ -824,6 +976,7 @@ const operationDeclarations = Symbol.for('cardstack-operation-declarations');
 // `transformations` and `output` are the raw program's stages.
 const COMMON_DECLARATION_KEYS = [
   'base',
+  'label',
   'params',
   'optimistic',
   'nonGrantable',
@@ -855,6 +1008,15 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
   explain: [],
   // Nor a validate: the card it is invoked on is the whole question.
   validate: [],
+  // The parts of the request it sends.
+  callApi: [
+    'method',
+    'url',
+    'path',
+    'headers',
+    'query',
+    ...CALL_API_BODY_KINDS,
+  ],
 };
 
 // Keys that shape how a base operation answers rather than describing work for
@@ -866,6 +1028,7 @@ const CLAUSE_KEYS: Record<BaseOperationName, readonly string[]> = {
 const MODIFIER_KEYS: Partial<Record<BaseOperationName, readonly string[]>> = {
   read: ['links', 'html'],
   query: ['links', 'html'],
+  callApi: ['perInstance', 'keyKind'],
 };
 
 // Clauses without which an authored declaration names no work at all: a
@@ -882,6 +1045,7 @@ const MODIFIER_KEYS: Partial<Record<BaseOperationName, readonly string[]>> = {
 const REQUIRED_CLAUSE: Partial<Record<BaseOperationName, string>> = {
   create: 'of',
   query: 'query',
+  callApi: 'url',
 };
 
 // Clauses that name a type rather than describe work. A raw program replaces
@@ -1176,6 +1340,9 @@ function noProgramReason(
   if (base === 'validate') {
     return `a "validate" operation reports what the policy card compiles to rather than running a program over a document`;
   }
+  if (base === 'callApi') {
+    return `a "callApi" operation sends the request it declares rather than running a program over a document`;
+  }
   return undefined;
 }
 
@@ -1329,6 +1496,12 @@ function assertValidDeclaration(
   ) {
     throw new Error(`${label}: \`nonGrantable\` must be a boolean`);
   }
+  if (declaration.label !== undefined) {
+    let problem = operationLabelProblem(declaration.label);
+    if (problem) {
+      throw new Error(`${label}: ${problem}`);
+    }
+  }
   if (declaration.links !== undefined) {
     let strategies: readonly string[] =
       base === 'query' ? LINK_STRATEGIES : READ_LINK_STRATEGIES;
@@ -1411,6 +1584,15 @@ function assertValidDeclaration(
   if (base === 'validate' && declaration.output !== undefined) {
     throw new Error(
       `${label}: a "validate" operation answers with what the policy card compiles to, as compiling reports it, so it carries no \`output\` to reshape it`,
+    );
+  }
+  if (
+    declaration.output !== undefined &&
+    defFamily(owner) === 'card' &&
+    CARD_ROUTE_OPERATION_NAMES.includes(key)
+  ) {
+    throw new Error(
+      `${label}: "${key}" is the operation a card's write routes carry out, and each of them answers as it always does, so it carries no \`output\` to reshape its answer`,
     );
   }
   assertReferencesResolve(label, declaration, paramNames);
@@ -1576,6 +1758,9 @@ function assertValidClauses(
       );
     }
   }
+  if (base === 'callApi') {
+    assertDeclaresARequest(label, declaration);
+  }
   if (base === 'appendLine') {
     assertAppendsALine(label, declaration);
   }
@@ -1646,6 +1831,69 @@ function assertValidClauses(
         );
       }
     }
+  }
+}
+
+// The shape of a declared request. What its values may hold — where a slot
+// may stand, how a path segment is filled, what a GraphQL document may be
+// built from — is lowering's to judge, since a stored entry outlives the
+// module that declared it and is judged there either way.
+function assertDeclaresARequest(
+  label: string,
+  declaration: Record<string, unknown>,
+) {
+  let { method, url, graphql, form } = declaration;
+  let bodies = CALL_API_BODY_KINDS.filter(
+    (body) => declaration[body] !== undefined,
+  );
+  if (typeof url !== 'string' || url.length === 0) {
+    throw new Error(
+      `${label}: \`url\` must be the absolute URL the request is sent to, with each path segment the payload fills written \`{name}\``,
+    );
+  }
+  if (
+    method !== undefined &&
+    !CALL_API_METHODS.includes(method as CallApiMethod)
+  ) {
+    throw new Error(
+      `${label}: \`method\` must be one of ${quoteList(CALL_API_METHODS)}`,
+    );
+  }
+  for (let part of ['path', 'headers', 'query'] as const) {
+    let value = declaration[part];
+    if (value !== undefined && !isPlainObject(value)) {
+      throw new Error(
+        `${label}: \`${part}\` must be an object mapping each name to its value`,
+      );
+    }
+  }
+  if (bodies.length > 1) {
+    throw new Error(
+      `${label}: a request carries one body — \`json\`, \`graphql\` or \`form\` — and this one gives ${bodies.map((body) => `\`${body}\``).join(' and ')}`,
+    );
+  }
+  if (form !== undefined && !isPlainObject(form)) {
+    throw new Error(
+      `${label}: \`form\` must be an object mapping each field name to its value`,
+    );
+  }
+  if (graphql !== undefined) {
+    if (!isPlainObject(graphql)) {
+      throw new Error(
+        `${label}: \`graphql\` must be an object with the \`document\` to send and its \`variables\``,
+      );
+    }
+    assertOnlyKeys(label, 'graphql', graphql, ['document', 'variables']);
+    if (graphql.variables !== undefined && !isPlainObject(graphql.variables)) {
+      throw new Error(
+        `${label}: \`graphql.variables\` must be an object mapping each variable to its value`,
+      );
+    }
+  }
+  if (method === 'GET' && bodies.length > 0) {
+    throw new Error(
+      `${label}: a GET request carries no body, so it takes no \`${bodies[0]}\``,
+    );
   }
 }
 
@@ -1904,7 +2152,13 @@ function assertReferencesResolve(
         walk(
           value,
           path === '' ? key : `${path}.${key}`,
-          positionUnder(position, key),
+          // A request's `query` is its query string, which is data; only a
+          // saved search's is the realm's query grammar.
+          position === 'declaration' &&
+            key === 'query' &&
+            declaration.base !== 'query'
+            ? 'value'
+            : positionUnder(position, key),
         );
       }
     }
@@ -2227,6 +2481,7 @@ function quoteList(values: readonly string[]): string {
 // wire that a caller reads back.
 export type {
   InvokeOptions,
+  OperationsOptions,
   OperationDocument,
   OperationResultTree,
   OperationValueResult,
@@ -2238,6 +2493,10 @@ export type {
   SearchInvokeOptions,
 } from '@cardstack/runtime-common';
 export { OperationsError } from '@cardstack/runtime-common';
+export type {
+  CredentialRejectedReason,
+  OperationsErrorMeta,
+} from '@cardstack/runtime-common';
 
 // The payload an operation takes, as an argument list. A declaration's own
 // `params` schema is the single source for it, so an operation that declares
@@ -2253,8 +2512,9 @@ type PayloadArgs<Declaration> = Declaration extends {
 // reports the identity and version of what it wrote, a delete reports that
 // there is nothing left to describe, a read reports its document, an explain
 // reports what the policy decided and why — or, for one whose params ask for a
-// `list`, one page of explanations — and a validate reports what the policy
-// compiles to.
+// `list`, one page of explanations — a validate reports what the policy
+// compiles to, and a callApi reports the vendor's response, or what its
+// `output` maps that response to.
 type ResultOf<Declaration> = Declaration extends { base: 'delete' }
   ? null
   : Declaration extends { base: 'read' }
@@ -2265,7 +2525,11 @@ type ResultOf<Declaration> = Declaration extends { base: 'delete' }
         ? PolicyExplanation
         : Declaration extends { base: 'validate' }
           ? PolicyValidation
-          : OperationWriteResult;
+          : Declaration extends { base: 'callApi'; output: unknown }
+            ? unknown
+            : Declaration extends { base: 'callApi' }
+              ? CallApiResponse
+              : OperationWriteResult;
 
 // The behaviors invocable on an instance, and the one invocable on a class.
 // A declared `create` appears in both: invoked on the class it mints a card
@@ -2280,8 +2544,9 @@ type InstanceScopedBase =
   | 'appendContainsMany'
   | 'explain'
   | 'validate'
-  | 'create';
-type TypeScopedBase = 'create' | 'query';
+  | 'create'
+  | 'callApi';
+type TypeScopedBase = 'create' | 'query' | 'callApi';
 
 type ScopedBase<Scope extends 'instance' | 'type'> = Scope extends 'instance'
   ? InstanceScopedBase
@@ -2337,10 +2602,11 @@ export interface QueryOperation<Declaration> {
     ...args: [...PayloadArgs<Declaration>, opts?: SearchInvokeOptions]
   ): SearchEntries;
   // Answers no query when the session cannot say who the caller is — nobody
-  // signed in, or a render, which authenticates as itself rather than as a
-  // viewer. The search component reads that as an idle search, so a card hands
-  // the result over either way and an actor-scoped search renders its rows
-  // when a viewer is there to have them.
+  // signed in, or a realm's render of its own cards, which authenticates as
+  // the realm rather than as a viewer. The search component reads that as an
+  // idle search, so a card hands the result over either way and an
+  // actor-scoped search renders its rows when a viewer is there to have them.
+  // A render a user asks for, such as a capture, has that user as its caller.
   query(
     ...args: [...PayloadArgs<Declaration>, opts?: SearchInvokeOptions]
   ): SearchEntryWireQuery | undefined;
@@ -2673,24 +2939,35 @@ export type OperationFilter = Record<string, unknown>;
 // The entry point
 // ---------------------------------------------------------------------------
 
+// The second argument says how the bucket's writes are sent, and covers every
+// write it makes — a single call and an `atomic` batch alike. Its one member,
+// `skipIndexWait`, trades reading a write back through the index for an
+// answer that does not wait on indexing: `operations(card, { skipIndexWait:
+// true }).delete()` answers once the removal is durable. See
+// `OperationsOptions` for what a caller gives up.
 export function operations<Type extends CardDefConstructor>(
   instance: InstanceType<Type>,
+  opts?: OperationsOptions,
 ): CardInstanceOperations<Type>;
 export function operations<Type extends FileDefConstructor>(
   instance: InstanceType<Type>,
+  opts?: OperationsOptions,
 ): FileInstanceOperations<Type>;
 export function operations<Type extends BaseDefConstructor>(
   instance: InstanceType<Type>,
+  opts?: OperationsOptions,
 ): BaseInstanceOperations;
 export function operations<Type extends CardDefConstructor>(
   type: Type,
+  opts?: OperationsOptions,
 ): CardTypeOperations<Type>;
 // The implementation answers a bucket whose shape the overloads above pin: the
 // members it carries are decided at run time from what the def carries, so
 // there is no one return type the four scopes share.
-export function operations(target: unknown): any {
+export function operations(target: unknown, opts?: OperationsOptions): any {
   return buildOperations(subjectFor(target), {
     transport: getOperationsTransport(),
+    ...(opts ? { options: opts } : {}),
     subject: (other: unknown) => subjectFor(other),
     codeRef: (value: unknown) => identifyDef(value),
     resourceFor: (instance: unknown) => adoptedResource(instance),

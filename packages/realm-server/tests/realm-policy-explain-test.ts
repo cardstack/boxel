@@ -226,6 +226,35 @@ const ORG_RULES: Rule[] = [
   },
 ];
 
+// An answer with the `module-not-granted` warning set aside. The types here
+// are defined in the realm the policy governs, and no policy here grants their
+// code, so compiling records that warning against each `read` or `query`
+// grant, and an explanation lists it among a grant's issues and a draft's.
+// `realm-policy-module-access-test` covers it. A grant left with no issue
+// carries none, as one that never had any does.
+function settingAsideModuleWarnings<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map(settingAsideModuleWarnings) as T;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  let kept: [string, unknown][] = [];
+  for (let [key, entry] of Object.entries(value)) {
+    if (key === 'issues' && Array.isArray(entry)) {
+      let issues = entry.filter(
+        (issue: { code?: string }) => issue?.code !== 'module-not-granted',
+      );
+      if (issues.length > 0 || !('outcome' in value)) {
+        kept.push([key, issues]);
+      }
+      continue;
+    }
+    kept.push([key, settingAsideModuleWarnings(entry)]);
+  }
+  return Object.fromEntries(kept) as T;
+}
+
 function policyCard(rules: Rule[]) {
   return JSON.stringify({
     data: {
@@ -494,9 +523,11 @@ module(basename(import.meta.filename), function (hooks) {
         `explain(${actor}, ${target}, ${operation}) answered ${response.status}: ${response.text}`,
       );
     }
-    return (response.body as { 'atomic:results': PolicyExplanation[] })[
-      'atomic:results'
-    ][0];
+    return settingAsideModuleWarnings(
+      (response.body as { 'atomic:results': PolicyExplanation[] })[
+        'atomic:results'
+      ][0],
+    );
   }
 
   // The answer to a question as the IT admin, who reads both realms, is given
@@ -508,7 +539,9 @@ module(basename(import.meta.filename), function (hooks) {
         `explain(${JSON.stringify(question)}) answered ${response.status}: ${response.text}`,
       );
     }
-    return (response.body as { 'atomic:results': T[] })['atomic:results'][0];
+    return settingAsideModuleWarnings(
+      (response.body as { 'atomic:results': T[] })['atomic:results'][0],
+    );
   }
 
   function errorOf(response: Response) {
@@ -883,6 +916,91 @@ module(basename(import.meta.filename), function (hooks) {
           );
         }
       }
+    });
+  });
+
+  module('a realm that cannot read its settings', function () {
+    test('an explanation fails as the gate does, and does not blame the predicate that reads them', async function (assert) {
+      const CONFIGURED = `${ORG}policies/configured`;
+      // The first rule's grant reads the realm's settings, and names a
+      // colleague as the approver. Every other grant is the education
+      // policy's own.
+      await org.write(
+        'policies/configured.json',
+        policyCard([
+          {
+            targetType: CLASSROOM,
+            grants: [
+              {
+                operation: 'read',
+                where: 'realmConfig("approver") == actor()',
+              },
+            ],
+          },
+          ...EDUCATION_RULES,
+        ]),
+      );
+      await org.indexing();
+      await education.write(
+        'realm.json',
+        realmConfigCardJSON({
+          name: 'Education',
+          policy: CONFIGURED,
+          config: { approver: COLLEAGUE },
+        }),
+      );
+      await education.indexing();
+      let outcomeOf = (explanation: PolicyExplanation) =>
+        explanation.rules
+          ?.flatMap(({ grants }) => grants)
+          .find((grant) => grant.path === 'rules[0].grants[0]')?.outcome;
+      let ask204 = async () =>
+        (
+          (
+            await ask(
+              ASKER.itAdmin(),
+              { actor: TEACHER, target: ROOM_204, operation: 'read' },
+              { policy: CONFIGURED },
+            )
+          ).body as { 'atomic:results': PolicyExplanation[] }
+        )['atomic:results'][0];
+      assert.strictEqual(
+        outcomeOf(await ask204()),
+        'did-not-hold',
+        'the grant is evaluated while the settings can be read',
+      );
+
+      let readSettings = education.getRealmConfig;
+      education.getRealmConfig = async () => {
+        throw new Error('the realm’s settings could not be read');
+      };
+      let admitted: PolicyExplanation;
+      let unadmitted: Response;
+      try {
+        admitted = await ask204();
+        unadmitted = await ask(
+          ASKER.itAdmin(),
+          { actor: TEACHER, target: ROOM_205, operation: 'read' },
+          { policy: CONFIGURED },
+        );
+      } finally {
+        education.getRealmConfig = readSettings;
+      }
+      assert.strictEqual(
+        admitted.decision,
+        'allowed',
+        'a later grant that holds admits, as it does at the gate',
+      );
+      assert.strictEqual(
+        outcomeOf(admitted),
+        'not-evaluated',
+        'and the grant the realm could not evaluate is reported as not evaluated, not as having thrown',
+      );
+      assert.strictEqual(
+        unadmitted.status,
+        500,
+        'where no grant holds, the explain fails as the gate does',
+      );
     });
   });
 
@@ -1440,6 +1558,63 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a draft naming a type in an archived realm is refused as a validate of the same rules is', async function (assert) {
+      await stageHR();
+      await insertPermissions(db, new URL(HR), { [IT_ADMIN]: ['read'] });
+      let rules = [
+        {
+          targetType: { module: `${HR}salary`, name: 'Salary' },
+          grants: [{ operation: 'query', where: '.band == actor()' }],
+        },
+      ];
+      let question = {
+        actor: TEACHER,
+        target: ROOM_204,
+        operation: 'read',
+        draft: { rules },
+      };
+      await org.write('policies/salary.json', policyCard(rules));
+      await org.indexing();
+      let validate = () =>
+        send(
+          ORG,
+          ASKER.itAdmin(),
+          'query',
+          invoke('validate', { href: `${ORG}policies/salary` }),
+        );
+      assert.strictEqual(
+        (await validate()).status,
+        200,
+        'a validate of the rules is answered while their realm is live',
+      );
+      assert.ok((await answer(question)).draft, 'and so is a draft of them');
+
+      // An archived realm refuses everything, so no one may read it.
+      await archiveRealm(db, new URL(HR));
+      let validated = await validate();
+      assert.strictEqual(
+        validated.status,
+        403,
+        'a validate reading a definition from the archived realm is refused',
+      );
+      assert.strictEqual(errorOf(validated)?.code, 'operation-not-permitted');
+      let refused = await ask(ASKER.itAdmin(), question);
+      assert.strictEqual(
+        refused.status,
+        validated.status,
+        'a draft reading the same definition is refused the same way',
+      );
+      assert.strictEqual(
+        errorOf(refused)?.code,
+        errorOf(validated)?.code,
+        'with the same code',
+      );
+      assert.false(
+        refused.text.includes('band'),
+        'nothing compiling recorded about the type reaches them',
+      );
+    });
+
     test('a draft is refused to a caller missing read on either realm, as the live form is', async function (assert) {
       let question = { actor: TEACHER, operation: 'read', draft: WIDER_READ };
       let missing = await ask(ASKER.itAdmin(), {
@@ -1615,6 +1790,31 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a named query is explained only to a caller who may read the realm holding its type', async function (assert) {
+      // The org reader reads the Org realm, and not Education, where the
+      // Classroom type is declared.
+      let question = {
+        actor: IT_ADMIN,
+        target: ORG,
+        operation: 'listNothing',
+        search: { on: CLASSROOM },
+      };
+      let hidden = await ask(ASKER.orgReader(), question, {
+        policy: ORG_POLICY_CARD,
+      });
+      assert.strictEqual(hidden.status, 403, 'HTTP 403 status');
+      assert.strictEqual(errorOf(hidden)?.code, 'operation-not-permitted');
+
+      let shown = await ask(ASKER.itAdmin(), question, {
+        policy: ORG_POLICY_CARD,
+      });
+      assert.strictEqual(
+        shown.status,
+        200,
+        'a caller who reads Education is answered',
+      );
+    });
+
     test('a search nothing grants has no rows, a reader searches unscoped, and a query kept out of reach is non-grantable', async function (assert) {
       let bulletins = { 'item.on': BULLETIN };
       let ungranted = await answer({
@@ -1667,18 +1867,44 @@ module(basename(import.meta.filename), function (hooks) {
         operation: 'listNothing',
         search: { on: CLASSROOM },
       });
-      assert.strictEqual(unknown.reason, 'not-resolved');
-      let refused = await request
+      assert.strictEqual(unknown.decision, 'denied');
+      assert.strictEqual(
+        unknown.reason,
+        'not-resolved',
+        'the teacher may not read the realm holding the type’s module',
+      );
+      assert.false(
+        'refusal' in unknown,
+        'the search answers no rows rather than refusing',
+      );
+      let unrefused = await request
         .post(`${path(EDUCATION)}_search`)
         .set('Accept', SupportedMimeType.CardJson)
         .set('Content-Type', 'application/json')
         .set('X-HTTP-Method-Override', 'QUERY')
         .set('Authorization', AS_TEACHER())
         .send({ operation: 'listNothing', on: CLASSROOM });
+      assert.strictEqual(unrefused.status, 200);
+      assert.deepEqual(unrefused.body.data, []);
+
+      let refusedReader = await answer({
+        actor: READER,
+        target: EDUCATION,
+        operation: 'listNothing',
+        search: { on: CLASSROOM },
+      });
+      assert.strictEqual(refusedReader.reason, 'not-resolved');
+      let refused = await request
+        .post(`${path(EDUCATION)}_search`)
+        .set('Accept', SupportedMimeType.CardJson)
+        .set('Content-Type', 'application/json')
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Authorization', AS_READER())
+        .send({ operation: 'listNothing', on: CLASSROOM });
       assert.deepEqual(
-        unknown.refusal,
+        refusedReader.refusal,
         { status: refused.status, code: errorOf(refused)?.code },
-        'refused as the search itself refuses',
+        'a reader of the module is refused as the search itself refuses',
       );
 
       let unparsed = { 'item.on': CLASSROOM, nonsense: true };

@@ -57,7 +57,7 @@ The **Cardstack Catalog** (served from [cardstack/boxel-catalog](https://github.
 | --------------------- | --------------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | **Cardstack Catalog** | `packages/catalog` (clones [boxel-catalog](https://github.com/cardstack/boxel-catalog)) | `/catalog/` | Official catalog. New listings and community submissions land here via `pr-listing-create` PRs to `cardstack/boxel-catalog`. |
 
-The catalog appears in the workspace chooser by default; setting `SKIP_CATALOG=true` skips its setup and startup.
+The catalog appears on the dashboard by default; setting `SKIP_CATALOG=true` skips its setup and startup.
 
 To learn more about Boxel and Cards, see our [documentation](./docs/README.md)
 
@@ -155,13 +155,13 @@ In order to run the realm server hosted app:
 1. `mise run services:host-build` to re-build the host app (this step can be omitted if you do not want host app re-builds)
 2. `mise run dev` to serve the base and experiments realms
 
-The recommended way to view a realm's app is the host vite dev server at `https://localhost:4200` — open it and navigate via the workspace chooser. Both the host (vite) on `:4200` and the realm-server on `:4201` terminate HTTPS+HTTP/2 using the same mkcert leaf (see "Local HTTPS dev access" below for the one-time cert setup), so the in-browser host's realm fetches multiplex per Chrome's HTTP/2 connection rules without any mixed-content concerns. Visiting `https://localhost:4201/<realm>` directly also works.
+The recommended way to view a realm's app is the host vite dev server at `https://localhost:4200` — open it and navigate from the dashboard. Both the host (vite) on `:4200` and the realm-server on `:4201` terminate HTTPS+HTTP/2 using the same mkcert leaf (see "Local HTTPS dev access" below for the one-time cert setup), so the in-browser host's realm fetches multiplex per Chrome's HTTP/2 connection rules without any mixed-content concerns. Visiting `https://localhost:4201/<realm>` directly also works.
 
 Live reloads are not available in this mode, however, if you use start the server with the environment variable `DISABLE_MODULE_CACHING=true` you can just refresh the page to grab the latest code changes if you are running rebuilds (step #1 and #2 above).
 
 #### Using `mise run dev`
 
-Instead of running `mise run services:realm-server-base`, you can alternatively use `mise run dev` which also serves a few other realms on other ports--this is convenient if you wish to switch between the app and the tests without having to restart servers. For faster startup, `mise run dev-minimal` skips experiments, catalog, homepage, and submission realms. `dev-minimal` does not start the host app — run it in a second terminal with `mise exec -- pnpm -C packages/host start` (the `mise exec` prefix loads the HTTPS dev cert env so host comes up on `https://localhost:4200`). Use the environment variable `WORKER_HIGH_PRIORITY_COUNT` to add additional workers that service only user initiated requests and `WORKER_ALL_PRIORITY_COUNT` to add workers that service all jobs regardless of priority. By default there is 1 all priority worker for each realm server.
+Instead of running `mise run services:realm-server-base`, you can alternatively use `mise run dev` which also serves a few other realms on other ports--this is convenient if you wish to switch between the app and the tests without having to restart servers. For faster startup, `mise run dev-minimal` skips experiments, catalog, homepage, and submission realms. `dev-minimal` does not start the host app — run it in a second terminal with `mise exec -- pnpm -C packages/host start` (the `mise exec` prefix loads the HTTPS dev cert env so host comes up on `https://localhost:4200`). Use the environment variable `WORKER_HIGH_PRIORITY_COUNT` to add additional workers that service only user initiated requests, `WORKER_AUTOMATION_PRIORITY_COUNT` to add workers that service automation runs and user initiated requests (default 0), `WORKER_SYSTEM_INDEX_COUNT` to set the workers that service only index jobs (default 1), and `WORKER_ALL_PRIORITY_COUNT` to add workers that service all jobs regardless of priority. By default the development worker manager starts 1 system-index worker and 1 all priority worker.
 
 ##### Turbo mode
 
@@ -179,7 +179,12 @@ This sets the following defaults (all individually overridable):
 | `PRERENDER_PAGE_POOL_MIN`    | 4      | 4     |
 | `PRERENDER_PAGE_POOL_MAX`    | 4      | 4     |
 | `WORKER_HIGH_PRIORITY_COUNT` | 0      | 4     |
+| `WORKER_SYSTEM_INDEX_COUNT`  | 1      | 1     |
 | `WORKER_ALL_PRIORITY_COUNT`  | 1      | 4     |
+
+The system-index worker takes only index jobs, so a realm's readiness and its
+writes never wait behind the HTML rendering of a large realm such as the
+catalog.
 
 To use turbo mode but override a specific value:
 
@@ -219,6 +224,7 @@ Here's what is spun up with `mise run dev`:
 | :4211 | Test Worker Manager (spins up 1 worker by default)                                            | ✅             | 🚫                                    |
 | :4212 | Worker Manager for matrix client tests (playwright controlled - 1 worker)                     | ✅             | 🚫                                    |
 | :4213 | Worker Manager for matrix client tests - base realm server (playwright controlled - 1 worker) | ✅             | 🚫                                    |
+| :4214 | realm-historian health check (see `packages/realm-historian/README.md`)                       | ✅             | 🚫                                    |
 | :4221 | Prerender server                                                                              | ✅             | 🚫                                    |
 | :4222 | Prerender manager                                                                             | ✅             | 🚫                                    |
 | :5001 | Mail user interface for viewing emails sent to local SMTP                                     | ✅             | 🚫                                    |
@@ -336,7 +342,7 @@ In environment mode, this is at `http://worker.environment-name.localhost/_index
 Boxel supports server-side rendering of cards via a lightweight prerender service and an optional manager that coordinates multiple services.
 
 - Prerender server: Handles POST `/prerender-card` (cards) and `/prerender-module` (modules) requests that include user/session permissions and a target URL. It launches a headless browser and maintains a small pool of per-realm pages (LRU-evicted) to speed up subsequent renders. Each page keeps a logged-in session for its realm and reuses the page for repeated renders of that realm.
-- Pooling: Each prerender server maintains a dynamic page pool sized between `PRERENDER_PAGE_POOL_MIN` and `PRERENDER_PAGE_POOL_MAX` (both default 4 in dev). When the pool is full, the least-recently-used realm is evicted (its browser context is closed). When a page becomes unusable (timeout or explicit unusable signal), the realm is evicted proactively. A page that has already served a render is probed for main-thread liveness before being handed back out — if its JS thread can't answer a trivial `evaluate` within `PRERENDER_TAB_HEALTH_PROBE_MS`, that page is retired (and with it the realm, when it was the realm's only page) and the caller is given a live page instead of stalling until the render timeout. When the pool has no page to swap in, it keeps the one it has and lets the render timeout handle it, rather than leaving the caller with no page at all.
+- Pooling: Each prerender server maintains a dynamic page pool sized between `PRERENDER_PAGE_POOL_MIN` and `PRERENDER_PAGE_POOL_MAX` (both default 4 in dev). When the pool is full, the least-recently-used realm is evicted (its browser context is closed). When a page becomes unusable (timeout or explicit unusable signal), the realm is evicted proactively. A page that has already served a render is probed for main-thread liveness before being handed back out — if its JS thread can't answer a trivial `evaluate` within `PRERENDER_TAB_HEALTH_PROBE_MS`, that page is retired (and with it the realm, when it was the realm's only page) and the caller is given a live page instead of stalling until the render timeout. When the pool has no page to swap in, it keeps the one it has and lets the render timeout handle it, rather than leaving the caller with no page at all. A render timeout hands its page back on a Node timer: the hang diagnostics it gathers first are capped by `RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS`, however long Chrome takes to answer. When timeouts point at the browser rather than one page — CDP session attaches timing out, or pages of several realms going unresponsive within a few minutes — the prerender server kills and restarts its Chrome, at most once every fifteen minutes.
 - Prerender manager: When multiple prerender servers are running, a central manager receives `/prerender-card` and `/prerender-module` requests and routes them to a suitable server. The manager tracks which servers are registered and which realms they actively handle. It supports realm affinity, multiplexing the same realm across multiple servers to handle high prerender throughput, capacity-aware selection, and health-based eviction of unreachable servers.
 
 #### Pre-rendering start scripts
@@ -368,6 +374,7 @@ Prerender server:
 - PRERENDER_PAGE_POOL_MAX (optional): Burst ceiling for the dynamic page pool. The pool expands up to this size under saturation. Default 4 in dev. Setting MIN === MAX disables expansion/contraction (fixed-size pool).
 - PRERENDER_AFFINITY_TAB_MAX (optional): Max number of tabs a single realm can use within a prerender server. Defaults to 5, clamped to the effective pool max (`PRERENDER_PAGE_POOL_MAX` when set, otherwise the fixed `maxPages` pool size).
 - PRERENDER_TAB_HEALTH_PROBE_MS (optional): Budget for the main-thread liveness probe that runs before a page that has already rendered is handed back out. A healthy page answers in about a millisecond, so this is only spent in full on a page that can't run script at all. Must be an integer ≥ 0, and is clamped to the render timeout. Default 3000; `0` disables the probe and hands warm pages straight back out.
+- RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS (optional): Cap on the hang diagnostics a timed-out render gathers before returning its error, during which it still holds its page. Values below 1000 are raised to 1000. Default 20000; below about 17000 a hard CPU peg loses its debugger-pause capture.
 - BOXEL_SHOW_PRERENDER (optional): If set to 'true', opens a visible browser (useful for debugging locally). Headless otherwise.
 
 Prerender manager:
@@ -504,38 +511,25 @@ mise run infra:stop-admin
 
 #### Google Sign-In (local dev)
 
-The dev Synapse template ships with a Google OIDC block and a custom `user_mapping_provider` (`packages/matrix/support/synapse/modules/boxel_oidc_mapping_provider.py`) that auto-links Google sign-ins to existing Matrix accounts by verified email. The whole block is **gated on env vars** — without them, `packages/matrix/support/synapse/index.ts` strips the OIDC block from the generated `homeserver.yaml` so Synapse boots cleanly for unrelated work. The host's "Sign in with Google" button appears whenever the homeserver's login flows advertise the `oidc-google` IdP, so it shows up automatically once the OIDC block is in place.
+Users sign in with Google on the secure origin's sign-in page, and the realm server is its own OpenID Connect client (`packages/realm-server/lib/google-sign-in.ts`). It resolves a Google identity to a Matrix account itself: by the Google subject already linked to an account, then by verified email, and otherwise it makes a new account. The page offers Google only when the realm server has a Google client.
 
 To enable Google sign-in locally:
 
-1. **Create a Google Cloud OAuth 2.0 client** (Web application) in the [Google Cloud Console](https://console.cloud.google.com/apis/credentials). Add `http://localhost:8008/_synapse/client/oidc/callback` as an authorized redirect URI (exact match — `http`, no trailing slash, port `8008`). If you haven't configured an OAuth consent screen, create one in **Testing** mode and add your own Google account as a test user.
+1. **Create a Google Cloud OAuth 2.0 client** (Web application) in the [Google Cloud Console](https://console.cloud.google.com/apis/credentials). Add `https://localhost:4208/secure/google-callback` as an authorized redirect URI (exact match). If you haven't configured an OAuth consent screen, create one in **Testing** mode and add your own Google account as a test user.
 
-2. **Export the client ID and secret** in the same shell that runs `mise`:
+2. **Export the client ID and secret** in the same shell that runs `mise`, so the realm server reads them:
 
    ```sh
    export GOOGLE_OAUTH_CLIENT_ID='<your-id>.apps.googleusercontent.com'
    export GOOGLE_OAUTH_CLIENT_SECRET='<your-secret>'
    ```
 
-3. **Restart Synapse** so the OIDC block is interpolated into the generated `homeserver.yaml`:
-
-   ```sh
-   pnpm stop:synapse
-   mise run infra:start-synapse
-   ```
-
-4. **Verify** Synapse advertises the Google IDP:
-
-   ```sh
-   curl -s http://localhost:8008/_matrix/client/v3/login | jq
-   ```
-
-   You should see a flow with `type: "m.login.sso"` and an `identity_providers` entry whose `id` is `"oidc-google"`. The "Sign in with Google" button will now appear on the host login screen.
+3. **Restart the realm server.** The secure origin's sign-in page now shows "Sign in with Google".
 
 Notes:
 
 - Each developer uses their own Google OAuth client locally. The shared client used for staging/prod is provisioned separately.
-- To reset the link and see Google's consent screen again, revoke the OAuth client at [https://myaccount.google.com/permissions](https://myaccount.google.com/permissions). To also re-trigger Synapse's username picker, wipe the dev Synapse DB: `pnpm stop:synapse && rm -rf packages/matrix/synapse-data && mise run infra:start-synapse`.
+- To see Google's consent screen again, revoke the OAuth client at [https://myaccount.google.com/permissions](https://myaccount.google.com/permissions).
 
 #### SMTP Server
 
@@ -583,60 +577,35 @@ You should be able to subscribe successfully after you perform the steps above.
 
 ## External API Proxy Setup
 
-The realm server provides a proxy endpoint that allows applications to make requests to external APIs through the realm server. This is useful for features like AI model calls, external service integrations, and other API interactions. To use any host features that depend on the proxy endpoint, you need to configure your api key inside the `proxy_endpoints` db.
+The realm server provides a proxy endpoint that allows applications to make requests to external APIs through the realm server. This is useful for features like AI model calls, external service integrations, and other API interactions. To use any host features that depend on the proxy endpoint, the realm server needs a **system key** (a row in `proxy_endpoints`) for each destination.
 
-#### Setup api key in DB locally
+#### Add a system key
 
-```sql
-INSERT INTO proxy_endpoints (
-  id, url, api_key, credit_strategy, supports_streaming,
-  auth_method, auth_parameter_name, created_at, updated_at
-) VALUES (
-  gen_random_uuid(),
-  'https://openrouter.ai/api/v1/chat/completions',
-  '<your-openrouter-api-key>',
-  'openrouter',
-  true,
-  'header',
-  'Authorization',
-  NOW(), NOW()
-);
+System keys are managed with `boxel realm-server keys`, authorized with the realm secret seed. The command signs a short-lived operator token locally, so the seed never leaves your machine, and the value is typed at a masked prompt rather than passed as an argument. Locally the seed is `shhh! it's a secret`:
+
+```sh
+export BOXEL_REALM_SECRET_SEED="shhh! it's a secret"
+boxel realm-server keys add --realm-server https://localhost:4201 \
+  --destination https://openrouter.ai/api/v1/chat/completions \
+  --credit-strategy openrouter --streaming \
+  --note "local OpenRouter key for <your name>"
 ```
+
+It prompts for the key value (each character shows as `*`, and only the last few are shown after Enter). Without a terminal, pipe the value in with `--stdin` or point at a file with `--key-file <path>`. The server seals the value at rest and records the change and the note, never the value, in the key's history, along with the caller's address and when the operator token was signed. A name in the note is recorded as typed, not verified. `--realm-server` must be `https:` except on this machine, and its origin must be the one the realm server knows itself by, since the token is signed for that origin alone.
+
+`boxel realm-server keys list | show | replace | delete` list the keys, show one with its history, replace a key's value, and delete a key. No command ever prints a value.
 
 Typically, it is needed for our openrouter setup which is used widely throughout our codebase. But, additionally you can add in your own proxy.
 
-#### Configuration Options
+#### Options for `keys add`
 
-- **url**: The base URL of the external API endpoint
-- **apiKey**: The API key to use for authentication (will be automatically added to requests)
-- **creditStrategy**: The credit strategy to use for this endpoint
-  - `"openrouter"`: Uses OpenRouter credit system (for paid AI APIs)
-  - `"no-credit"`: No credit system (for free APIs or APIs with their own billing)
-- **supportsStreaming**: Whether this endpoint supports streaming responses
-
-#### Examples
-
-**OpenRouter (AI API with credit system):**
-
-```json
-{
-  "url": "https://openrouter.ai/api/v1/chat/completions",
-  "apiKey": "your-openrouter-api-key",
-  "creditStrategy": "openrouter",
-  "supportsStreaming": true
-}
-```
-
-**Free API (no credit system):**
-
-```json
-{
-  "url": "https://api.example.com",
-  "apiKey": "your-example-api-key",
-  "creditStrategy": "no-credit",
-  "supportsStreaming": false
-}
-```
+- **`--destination <url>`**: The URL the key is sent to. Requests to that origin, under that path, get the key. A destination that overlaps an existing one (same origin, one path under the other) is refused.
+- **`--credit-strategy <strategy>`**: How calls are charged
+  - `openrouter`: Uses OpenRouter credit system (for paid AI APIs)
+  - `none`: No credit system (for free APIs or APIs with their own billing)
+- **`--auth <method>`**: `header` (the default) sends the key as a Bearer token in the `Authorization` header; `url-parameter` sends it as a query parameter
+- **`--param-name <name>`**: The header or query parameter that carries the key (default `Authorization` for `header`, `key` for `url-parameter`). A header always carries it as `Bearer <key>`, whatever its name
+- **`--streaming`**: The destination supports streaming responses
 
 #### Security Notes
 

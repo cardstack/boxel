@@ -1,16 +1,12 @@
-import { concat, fn } from '@ember/helper';
+import type { BoxComponent } from '@cardstack/base/card-api';
+import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { LayoutGroup, motion, Presence } from 'glimmer-motion';
 
 import { type GalleryDemo, GROUPS } from '../demo';
-import type { Crossing } from '../lib/crossing';
 import { highlightSample } from '../lib/highlight';
-import type { GalleryNavigation } from '../lib/navigation';
-import { restWhenOff } from '../lib/onstage';
-import { DemoStage } from './demo-stage';
-import { GalleryLink } from './gallery-link';
 
 const ALL = 'All';
 const DEEP_DIVE = 'Deep Dive';
@@ -21,9 +17,19 @@ const NO_PANEL: { id: string }[] = [];
 const reducedMotion = () =>
   typeof matchMedia === 'function' &&
   matchMedia('(prefers-reduced-motion: reduce)').matches;
-const demoKey = (demo: GalleryDemo) => demo.slug;
+const tileKey = (tile: GalleryTile) => tile.demo.slug;
 const hasNotes = (demo: GalleryDemo) =>
   Boolean((demo.constructor as typeof GalleryDemo).notes);
+
+/**
+ * One tile of the grid: the demo, and the gallery's field component for it,
+ * which renders the demo card in a format of its own. The host owns that
+ * component, so a click on the tile opens the demo card through the host.
+ */
+export interface GalleryTile {
+  Card: BoxComponent;
+  demo: GalleryDemo;
+}
 
 /** a tile that was not in the old list arrives; one that survives just moves */
 const cardIn = { opacity: 0, scale: 0.96 };
@@ -66,8 +72,8 @@ const SAMPLE = `{{! Filtering this list is a layout animation, not a page transi
     tiles fly to new seats. }}
 <LayoutGroup>
   <div class='grid'>
-    <Presence @items={{this.demos}} @key={{demoKey}} @mode='popLayout'
-      as |demo h|>
+    <Presence @items={{this.tiles}} @key={{tileKey}} @mode='popLayout'
+      as |tile h|>
       <article
         class='card'
         {{motion
@@ -78,7 +84,7 @@ const SAMPLE = `{{! Filtering this list is a layout animation, not a page transi
           exit=cardOut
           transition=cardSpring
         }}
-      >…</article>
+      ><tile.Card @format='fitted' /></article>
     </Presence>
   </div>
 </LayoutGroup>
@@ -90,14 +96,16 @@ select = (filter) => {
 
 interface Signature {
   Args: {
-    crossing: Crossing;
-    demos: GalleryDemo[];
-    nav: GalleryNavigation;
+    /** opens a demo card through the host */
+    onOpen: (demo: GalleryDemo) => void;
+    tiles: GalleryTile[];
   };
 }
 
 export class GalleryGrid extends Component<Signature> {
   @tracked filter: string = ALL;
+  /** whether a filter has been chosen yet, which starts the announcements */
+  @tracked private filtered = false;
 
   /**
    * Whether the grid still moves tiles to their new seats on a filter.
@@ -114,40 +122,21 @@ export class GalleryGrid extends Component<Signature> {
   private static readonly SLOW_MS = 34;
   @tracked code = false;
 
-  /**
-   * Mounted mid-crossing — the return trip — the stages wait for the
-   * landing: booting every live demo is the heaviest render in the gallery,
-   * and paying it inside the pass stutters the very flight the eye is
-   * following. Released ONCE, permanently: a later opening crossing must fly
-   * real pixels out of the tile.
-   */
-  @tracked private stagesReleased: boolean;
-
-  constructor(owner: unknown, args: Signature['Args']) {
-    super(owner as never, args);
-    this.stagesReleased = !args.crossing.isCrossing;
-    if (!this.stagesReleased) {
-      void args.crossing.settled().then(() => {
-        if (!this.isDestroying) {
-          this.stagesReleased = true;
-        }
-      });
-    }
-  }
-
   get filters(): string[] {
     let filters = [ALL, ...GROUPS];
-    return this.args.demos.some(hasNotes) ? [...filters, DEEP_DIVE] : filters;
+    return this.args.tiles.some(({ demo }) => hasNotes(demo))
+      ? [...filters, DEEP_DIVE]
+      : filters;
   }
 
-  get demos(): GalleryDemo[] {
+  get tiles(): GalleryTile[] {
     if (this.filter === ALL) {
-      return this.args.demos;
+      return this.args.tiles;
     }
     if (this.filter === DEEP_DIVE) {
-      return this.args.demos.filter(hasNotes);
+      return this.args.tiles.filter(({ demo }) => hasNotes(demo));
     }
-    return this.args.demos.filter((demo) => demo.group === this.filter);
+    return this.args.tiles.filter(({ demo }) => demo.group === this.filter);
   }
 
   get sample() {
@@ -158,33 +147,22 @@ export class GalleryGrid extends Component<Signature> {
     return this.code ? [{ id: 'filter-code' }] : NO_PANEL;
   }
 
-  /**
-   * …with ONE exception: the counterpart's own stage boards DURING the
-   * crossing. The old skin dissolves over the receiving tile, and a dissolve
-   * needs something real underneath.
-   */
-  stageLive = (slug: string) =>
-    this.stagesReleased || slug === this.args.crossing.counterpart;
-
-  /**
-   * The unmatched tiles are not the crossing's to fade. During the trip home
-   * only ONE tile is part of the Magic Move — the one the flight lands on; it
-   * stands ready from the first frame. Every other tile holds dark for the
-   * span and springs in once the crossing settles.
-   */
-  cardInitial = (slug: string) =>
-    this.args.crossing.isCrossing && slug === this.args.crossing.counterpart
-      ? this.herePose
-      : this.enterPose;
-
-  cardAnimate = (slug: string) =>
-    this.stageLive(slug) ? this.herePose : this.enterPose;
-
-  /** the counterpart's shell hides while its contents are the flight */
-  veiled = (slug: string) =>
-    this.args.crossing.active && slug === this.args.crossing.counterpart;
-
   isOn = (filter: string) => filter === this.filter;
+
+  /**
+   * What the grid shows, for a status a screen reader announces when a
+   * filter changes it. It stays empty until the first filter, so demos
+   * arriving as the page loads are not counted aloud.
+   */
+  get shown(): string {
+    if (!this.filtered) {
+      return '';
+    }
+    let total = this.args.tiles.length;
+    return this.filter === ALL
+      ? `All ${total} demos`
+      : `${this.filter}: ${this.tiles.length} of ${total} demos`;
+  }
 
   /**
    * Watch the frames a filter pass actually got: sampled rather than
@@ -218,6 +196,7 @@ export class GalleryGrid extends Component<Signature> {
       return;
     }
     this.filter = filter;
+    this.filtered = true;
     if (!this.heavy) {
       this.measure();
     }
@@ -247,10 +226,16 @@ export class GalleryGrid extends Component<Signature> {
     this.code = !this.code;
   };
 
+  /**
+   * A click on a tile that nothing inside it kept: where the host has an
+   * overlay, the overlay has already opened the card and kept the click.
+   */
+  open = (demo: GalleryDemo) => {
+    this.args.onOpen(demo);
+  };
+
   <template>
-    {{! role='scene': the crossing gives the hero its own exit — it rises
-      out — and fades it back in on the way home }}
-    <section class='hero' {{motion role='scene'}}>
+    <section class='hero'>
       {{! the repo is Choreo; the thing you install is still glimmer-motion,
         so the eyebrow credits the package by name }}
       <p class='kicker'>Includes glimmer-motion</p>
@@ -261,7 +246,7 @@ export class GalleryGrid extends Component<Signature> {
           href='https://motion.dev'
           target='_blank'
           rel='noopener noreferrer'
-        >Motion</a>
+        >Motion<span class='sr-only'> (opens in a new tab)</span></a>
         engine for Ember — and a timeline for the scene.
       </p>
       <div class='filter-row'>
@@ -285,6 +270,7 @@ export class GalleryGrid extends Component<Signature> {
           How this filters
         </button>
       </div>
+      <p class='sr-only' role='status'>{{this.shown}}</p>
       <Presence @items={{this.panel}} @key={{panelKey}} as |_panel h|>
         <section
           class='filter-code'
@@ -308,85 +294,53 @@ export class GalleryGrid extends Component<Signature> {
     <LayoutGroup>
       <div class='grid'>
         <Presence
-          @items={{this.demos}}
-          @key={{demoKey}}
+          @items={{this.tiles}}
+          @key={{tileKey}}
           {{! popLayout, so the grid closes up WHILE the leavers fade rather
             than after them }}
           @mode='popLayout'
           {{! no initial=false: the presence context is INHERITED, so blocking
             the first entrance would block it for every motion node inside
             every demo as well }}
-          as |demo h|
+          as |tile h|
         >
-          {{! The tile and its pieces are the crossing's participants. The ids
-            pair with the demo page's own stage and type lines; on a filter
-            pass the timeline is not rendered, so <Presence> keeps owning
-            these same elements' exits. }}
+          {{! The tile is the demo card itself, in its fitted format: the host
+            renders it, so a click anywhere on it opens the demo card. The
+            card's title is its link, and the keyboard's way in; the click
+            here is the mouse's, for a host with no overlay to take it. }}
           <article
-            class={{if (this.veiled demo.slug) 'card is-veiled' 'card'}}
-            {{! the crossing finds the tile it lands on by this attribute }}
-            data-gallery-tile={{demo.slug}}
+            {{! template-lint-disable no-invalid-interactive }}
+            class='card'
+            data-gallery-tile={{tile.demo.slug}}
+            {{on 'click' (fn this.open tile.demo)}}
             {{! a leaving tile is on its way out: it takes no pointer, focus or
               screen reader, so nothing reaches a tile that is fading away }}
             inert={{unless h.isPresent true}}
             {{motion
-              role='card'
               presence=h
               layout=this.cardMoves
-              initial=(this.cardInitial demo.slug)
-              animate=(this.cardAnimate demo.slug)
+              initial=this.enterPose
+              animate=this.herePose
               exit=this.exitPose
               transition=this.cardTransition
             }}
           >
-            {{! Scrolled away, a tile stops animating — see restWhenOff }}
-            <div
-              class='card-stage'
-              {{restWhenOff}}
-              {{motion id=(concat 'stage-' demo.slug) role='stage'}}
-            >
-              {{#if (this.stageLive demo.slug)}}
-                <DemoStage
-                  @demo={{demo}}
-                  @face='tile'
-                  @open={{fn @nav.openInTheater demo.slug}}
-                />
-              {{/if}}
-            </div>
-            <GalleryLink
-              @href={{@nav.hrefFor demo.slug}}
-              @onFollow={{fn @nav.go demo.slug}}
-              class='card-meta'
-              data-test-gallery-tile-link={{demo.slug}}
-            >
-              <span
-                class='card-group'
-                {{motion id=(concat 'group-' demo.slug) role='type'}}
-              >
-                {{demo.group}}
-                {{#if (hasNotes demo)}}
-                  <span class='card-badge'>Deep Dive</span>
-                {{/if}}
-              </span>
-              <span
-                class='card-title'
-                {{motion id=(concat 'title-' demo.slug) role='type'}}
-              >{{demo.title}}</span>
-              <span
-                class='card-lede'
-                {{motion id=(concat 'lede-' demo.slug) role='type'}}
-              >{{demo.lede}}</span>
-            </GalleryLink>
+            <tile.Card @format='fitted' @displayContainer={{false}} />
           </article>
         </Presence>
       </div>
     </LayoutGroup>
     <style scoped>
+      /* the hero is a container, so the headline can size against the
+         hero's own width rather than the window's: in a host stack the
+         two differ */
       .hero {
+        container-type: inline-size;
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 28px;
         padding-bottom: 56px;
-        border-bottom: 1px solid var(--line);
+        border-bottom: 1px solid var(--border);
         margin-bottom: 40px;
       }
 
@@ -397,22 +351,20 @@ export class GalleryGrid extends Component<Signature> {
         align-items: center;
         gap: 10px;
         margin: 0;
-        font-family: var(--font-mono);
-        font-size: 11px;
-        letter-spacing: 0.18em;
+        font-family: var(--boxel-eyebrow-font-family);
+        font-weight: var(--boxel-eyebrow-font-weight);
+        font-size: var(--boxel-eyebrow-font-size);
+        line-height: var(--boxel-eyebrow-line-height);
+        letter-spacing: var(--boxel-eyebrow-letter-spacing);
         text-transform: uppercase;
-        color: var(--copper-ink);
-      }
-
-      .choreo-site[data-theme='light'] .kicker {
-        color: var(--ember);
+        color: var(--primary-ink);
       }
 
       .kicker::before {
         content: '';
         width: 18px;
         height: 1px;
-        background: var(--ember);
+        background: var(--primary);
         box-shadow: 0 0 12px var(--glow);
         /* drawn, not just present: the rule runs out from the left as the
            page arrives */
@@ -430,12 +382,23 @@ export class GalleryGrid extends Component<Signature> {
         }
       }
 
+      /* for a viewer who asked for less movement, the rule is simply there */
+      @media (prefers-reduced-motion: reduce) {
+        .kicker::before {
+          animation: none;
+        }
+      }
+
       h1 {
         margin: 0;
         max-width: 14ch;
         font-family: var(--font-display);
         font-weight: 800;
-        font-size: clamp(3.4rem, 9vw, 7.2rem);
+        /* 'Choreographed.' is one word, about 5.5em wide in the condensed
+           face, and can't wrap: 17.5cqi keeps it inside the hero however
+           narrow the hero is, and only binds where the window-sized type
+           would not fit */
+        font-size: min(clamp(3.4rem, 9vw, 7.2rem), 17.5cqi);
         letter-spacing: -0.055em;
         line-height: 0.95;
       }
@@ -452,8 +415,16 @@ export class GalleryGrid extends Component<Signature> {
         letter-spacing: -0.02em;
         font-style: normal;
         color: transparent;
-        /* the tail fades toward --gradient-tail, which is --ink in dark mode
-           and copper in light, where fading to --ink would turn muddy */
+        /* the tail fades toward --gradient-tail, which is --foreground in dark mode
+           and copper in light, where fading to --foreground would turn muddy.
+           The bright accents are a deliberate brand treatment in both
+           themes. On light cream they fall under the 3:1 large-text
+           minimum (ember-hot 2.4:1, copper about 1.8:1, lower under the
+           page's ember glow). That is a brand choice, not a WCAG pass:
+           the word is display-size heading text, and forced-colors modes
+           repaint it in CanvasText without the gradient.
+           The -ink stops (--primary-ink to --copper-ink) would clear 3:1
+           in light but read too dull for the hero. */
         background: linear-gradient(
           120deg,
           var(--ember-hot) 10%,
@@ -467,21 +438,21 @@ export class GalleryGrid extends Component<Signature> {
       .lede {
         max-width: 38rem;
         margin: 0;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
         font-size: 1.125rem;
       }
 
       .lede a {
-        color: var(--ink);
+        color: var(--foreground);
         text-decoration: underline;
-        text-decoration-color: var(--line-strong);
+        text-decoration-color: var(--border-strong);
         text-underline-offset: 3px;
       }
 
       @media (hover: hover) {
         .lede a:hover {
-          color: var(--ember-hot);
-          text-decoration-color: var(--ember-hot);
+          color: var(--primary-ink);
+          text-decoration-color: var(--primary-ink);
         }
       }
 
@@ -499,9 +470,9 @@ export class GalleryGrid extends Component<Signature> {
       }
 
       .chip {
-        border: 1px solid var(--line);
+        border: 1px solid var(--border);
         background: transparent;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
         border-radius: 999px;
         padding: 7px 12px;
         font-family: var(--font-mono);
@@ -512,17 +483,20 @@ export class GalleryGrid extends Component<Signature> {
 
       @media (hover: hover) {
         .chip:hover {
-          color: var(--ink);
-          border-color: var(--line-strong);
+          color: var(--foreground);
+          border-color: var(--border-strong);
           background: var(--bg-spot);
         }
       }
 
       .chip.is-on {
-        border-color: var(--line-strong);
+        border-color: var(--border-strong);
         background: var(--bg-spot);
-        box-shadow: inset 0 0 0 1px rgba(255, 59, 31, 0.35);
-        color: var(--ember-hot);
+        box-shadow: inset 0 0 0 1px
+          color-mix(in srgb, var(--primary) 35%, transparent);
+        /* full ink: the raised ground and the ember ring say selected, and
+           --primary-ink falls under 4.5:1 on --bg-spot in the dark palette */
+        color: var(--foreground);
       }
 
       /* the tell waits until the row is under the pointer, then says what
@@ -535,7 +509,7 @@ export class GalleryGrid extends Component<Signature> {
         border: 1px solid transparent;
         border-radius: 999px;
         background: none;
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
         font-family: var(--font-mono);
         font-size: 10px;
         letter-spacing: 0.14em;
@@ -564,7 +538,7 @@ export class GalleryGrid extends Component<Signature> {
 
         .filter-tell:hover {
           color: var(--copper-ink);
-          border-color: var(--line-strong);
+          border-color: var(--border-strong);
         }
       }
 
@@ -578,30 +552,32 @@ export class GalleryGrid extends Component<Signature> {
 
       .filter-tell.is-on {
         color: var(--copper-ink);
-        border-color: var(--line-strong);
+        border-color: var(--border-strong);
       }
 
       .filter-tell-mark {
         font-size: 11px;
         letter-spacing: 0;
-        color: var(--ember-hot);
+        color: var(--primary-ink);
       }
 
       .filter-code {
-        border: 1px solid var(--line);
+        border: 1px solid var(--border);
         border-radius: 16px;
-        background: rgba(var(--surface-tint-rgb), 0.03);
+        background: color-mix(in srgb, var(--surface-tint) 3%, transparent);
         overflow: hidden;
       }
 
       .sample-label {
         margin: 0;
         padding: 14px 18px 0;
-        font-family: var(--font-mono);
-        font-size: 10px;
-        letter-spacing: 0.14em;
+        font-family: var(--boxel-eyebrow-font-family);
+        font-weight: var(--boxel-eyebrow-font-weight);
+        font-size: calc(var(--boxel-eyebrow-font-size) * 10 / 11);
+        line-height: var(--boxel-eyebrow-line-height);
+        letter-spacing: calc(var(--boxel-eyebrow-letter-spacing) * 14 / 18);
         text-transform: uppercase;
-        color: var(--copper-ink);
+        color: var(--primary-ink);
       }
 
       .filter-code pre {
@@ -614,7 +590,7 @@ export class GalleryGrid extends Component<Signature> {
         font-family: var(--font-mono);
         font-size: 12px;
         line-height: 1.55;
-        color: var(--ink);
+        color: var(--foreground);
         white-space: pre;
         -webkit-user-select: text;
         user-select: text;
@@ -629,111 +605,25 @@ export class GalleryGrid extends Component<Signature> {
         gap: 16px;
       }
 
-      /* NOT content-visibility: auto — a skipped tile is not painted, so the
-         tile the crossing travels to would have nothing in it to fly */
+      /* the tile's box: the demo card's fitted format fills it */
       .card {
-        display: flex;
-        flex-direction: column;
+        position: relative;
         min-width: 0;
-        min-height: 100%;
-        border: 1px solid var(--line);
-        background:
-          linear-gradient(
-            180deg,
-            rgba(var(--surface-tint-rgb), 0.02),
-            transparent 40%
-          ),
-          var(--bg-elev);
+        height: 540px;
+        border: 1px solid var(--border);
         border-radius: 18px;
+        /* the tile inside rounds its focus ring to this box's inner edge */
+        --tile-radius: 17px;
         overflow: hidden;
+        background: var(--card);
+        cursor: pointer;
         transition: border-color 180ms var(--ease);
       }
 
       @media (hover: hover) {
         .card:hover {
-          border-color: var(--line-strong);
+          border-color: var(--border-strong);
         }
-      }
-
-      /* the counterpart tile of a return crossing: its contents ARE the
-         flight, so its own ground hides for exactly that long */
-      .card.is-veiled {
-        background: transparent;
-        border-color: transparent;
-        transition: none;
-      }
-
-      .card-stage {
-        position: relative;
-        height: 400px;
-        /* a NAMED size container, so a stage can ask about the platter
-           specifically rather than whichever container is nearest */
-        container-name: platter;
-        container-type: size;
-        background:
-          radial-gradient(
-            80% 70% at 50% 40%,
-            rgba(255, 59, 31, 0.08),
-            transparent 62%
-          ),
-          var(--bg);
-      }
-
-      /* A tile nobody can see holds its animations where they stand —
-         paused, so coming back does not restart every loop */
-      .card-stage.is-resting,
-      .card-stage.is-resting :deep(*) {
-        animation-play-state: paused !important;
-      }
-
-      .card-meta {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 16px 18px 18px;
-        border-top: 1px solid var(--line);
-        background: rgba(var(--surface-tint-rgb), 0.015);
-      }
-
-      @media (hover: hover) {
-        .card-meta:hover .card-title {
-          color: var(--ember-hot);
-        }
-      }
-
-      .card-group {
-        font-family: var(--font-mono);
-        font-size: 10px;
-        letter-spacing: 0.16em;
-        text-transform: uppercase;
-        color: var(--ember-hot);
-      }
-
-      .card-badge {
-        display: inline-block;
-        margin-left: 6px;
-        padding: 1px 6px;
-        font-size: 9px;
-        font-family: var(--font-mono);
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--ember);
-        border: 1px solid var(--ember);
-        border-radius: 3px;
-        opacity: 0.7;
-        vertical-align: middle;
-      }
-
-      .card-title {
-        font-family: var(--font-display);
-        font-weight: 700;
-        font-size: 1.2rem;
-        letter-spacing: -0.03em;
-      }
-
-      .card-lede {
-        color: var(--ink-dim);
-        font-size: 0.92rem;
       }
 
       @media (max-width: 720px) {
@@ -744,7 +634,7 @@ export class GalleryGrid extends Component<Signature> {
         }
 
         h1 {
-          font-size: clamp(2.6rem, 14vw, 4.4rem);
+          font-size: min(clamp(2.6rem, 14vw, 4.4rem), 17.5cqi);
         }
 
         .chip {
@@ -755,8 +645,8 @@ export class GalleryGrid extends Component<Signature> {
           font-size: 11px;
         }
 
-        .card-stage {
-          height: min(380px, 68vh);
+        .card {
+          height: min(520px, 82vh);
         }
       }
     </style>

@@ -1,8 +1,12 @@
 import { logger } from '@cardstack/runtime-common';
+import {
+  CHROME_NO_SANDBOX_ARGS,
+  chromeSandboxEnabled,
+} from '@cardstack/runtime-common/chrome-sandbox';
 import { promises as fs } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import puppeteer, { type Browser } from 'puppeteer';
+import puppeteer, { type Browser, type LaunchOptions } from 'puppeteer';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
@@ -12,33 +16,71 @@ import {
   v8ProfJsFlags,
   prepareV8ProfForLaunch,
 } from './v8-prof.ts';
+import { BROWSER_PROTOCOL_TIMEOUT_MS } from './prerender-constants.ts';
 
 const log = logger('prerenderer');
 const PUPPETEER_PROFILE_PREFIX = 'puppeteer_dev_chrome_profile-';
 const USER_DATA_MAX_AGE_MS = 60 * 60 * 1000;
 const execFileAsync = promisify(execFile);
+// How long `puppeteer.launch` may take to start Chrome. This is Puppeteer's
+// own default, passed explicitly because a standby creation that launches
+// the browser includes it in its deadline.
+export const BROWSER_LAUNCH_TIMEOUT_MS = 30_000;
+
+// Browser-UI WebUI surfaces a headless prerender browser never shows. See the
+// launch args below.
+const CHROME_DISABLED_UI_FEATURES = [
+  'WebUIOmniboxPopup',
+  'WebUIOmniboxAimPopup',
+].join(',');
 
 export class BrowserManager {
   #browser: Browser | null = null;
   #browserUserDataDir: string | undefined;
+  // A launch that has not finished. Concurrent callers share it, so only one
+  // Chrome starts, and a close waits for it so that the Chrome it starts is
+  // the one that gets closed. Without this, a close that runs during a launch
+  // finds no browser, and the next caller starts a second Chrome that nothing
+  // tracks.
+  #launching: Promise<Browser> | undefined;
+  #launchChrome: (options: LaunchOptions) => Promise<Browser>;
+
+  constructor(options?: {
+    // Replaces `puppeteer.launch`. Tests use it to control when a launch
+    // finishes.
+    launchChrome?: (options: LaunchOptions) => Promise<Browser>;
+  }) {
+    this.#launchChrome =
+      options?.launchChrome ??
+      ((launchOptions) => puppeteer.launch(launchOptions));
+  }
 
   async getBrowser(): Promise<Browser> {
     if (this.#browser) {
       return this.#browser;
     }
+    if (!this.#launching) {
+      this.#launching = this.#launch().finally(() => {
+        this.#launching = undefined;
+      });
+    }
+    return await this.#launching;
+  }
+
+  async #launch(): Promise<Browser> {
     await this.cleanupUserDataDirs();
 
     let launchArgs: string[] = [];
-    // Always launch the prerender renderer with the Chromium sandbox off — it
-    // always has, and we require it to. This task runs only in a container
-    // where the sandbox can't initialize, so Chrome won't start with it on
-    // (and the V8 `--prof` diagnostic needs the renderer able to write its log
-    // to disk, which the sandbox blocks). The security boundary is the task
-    // itself: the prerenderer is a separate, segregated ECS task, isolated
-    // from the realm-server. Forced unconditionally rather than gated on CI /
-    // PUPPETEER_DISABLE_SANDBOX so a missing env var can't silently break the
-    // launch.
-    launchArgs.push('--no-sandbox', '--disable-setuid-sandbox');
+    // The renderer runs card code from any realm, so the sandbox stays on
+    // except in two cases:
+    // - On Linux, for the reasons `chromeSandboxEnabled` gives. The deployed
+    //   prerenderer is a Linux ECS task, and there the boundary is the task
+    //   itself: a separate ECS task, isolated from the realm-server.
+    // - Whenever the V8 `--prof` diagnostic is on. The renderer has to write its
+    //   log to disk, which the sandbox blocks.
+    if (!chromeSandboxEnabled() || v8ProfEnabled()) {
+      launchArgs.push(...CHROME_NO_SANDBOX_ARGS);
+    }
 
     // When the realm-server speaks HTTPS (local dev with a mkcert leaf
     // cert), Chromium needs to be told to accept it. mkcert's root CA
@@ -63,6 +105,15 @@ export class BrowserManager {
         '--allow-insecure-localhost',
       );
     }
+
+    // Chrome 157 hosts each window's omnibox popup in its own WebUI renderer
+    // (`--type=renderer --top-chrome-webui`, target
+    // `chrome://omnibox-popup.top-chrome/`), one per BrowserContext window,
+    // so every pooled context carries a renderer that serves no page.
+    // Puppeteer adds both features to its default `--disable-features` from
+    // 25.5.0 on; below that, this flag is what turns them off. Puppeteer
+    // merges it into its own `--disable-features` list.
+    launchArgs.push(`--disable-features=${CHROME_DISABLED_UI_FEATURES}`);
 
     let extraArgs =
       process.env.PUPPETEER_CHROME_ARGS?.split(/\s+/).filter(Boolean);
@@ -89,7 +140,9 @@ export class BrowserManager {
       launchArgs.push(`--js-flags=${v8ProfJsFlags()}`);
     }
 
-    this.#browser = await puppeteer.launch({
+    this.#browser = await this.#launchChrome({
+      timeout: BROWSER_LAUNCH_TIMEOUT_MS,
+      protocolTimeout: BROWSER_PROTOCOL_TIMEOUT_MS,
       headless: process.env.BOXEL_SHOW_PRERENDER !== 'true',
       ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
       ...(process.env.PUPPETEER_EXECUTABLE_PATH
@@ -98,7 +151,46 @@ export class BrowserManager {
     });
 
     this.#browserUserDataDir = this.#extractUserDataDir(this.#browser);
+    await this.#logBrowserVersion(this.#browser);
     return this.#browser;
+  }
+
+  // Records which browser binary, at which version, a running prerenderer
+  // actually launched. The installed Chrome can differ from both the Puppeteer
+  // release and the Dockerfile (a cached image layer keeps an older browser),
+  // so this log line is the record of what a deployment runs.
+  async #logBrowserVersion(browser: Browser): Promise<void> {
+    let executable = browser.process()?.spawnfile ?? 'unknown executable';
+    try {
+      log.info(`Launched browser ${await browser.version()} (${executable})`);
+    } catch (e) {
+      log.warn(
+        `Launched browser (${executable}) but could not read its version:`,
+        e,
+      );
+    }
+  }
+
+  // The running Chrome's browser-process pid, without launching one. Undefined
+  // before the first launch, between a close and the relaunch, and when
+  // Puppeteer connected to a browser it didn't spawn.
+  browserPid(): number | undefined {
+    return this.#browser?.process()?.pid;
+  }
+
+  // SIGKILLs the running Chrome without waiting on it. Used when Chrome has
+  // stopped answering CDP, where a graceful close would wait out the protocol
+  // timeout. The browser handle stays until `restartBrowser` replaces it, and
+  // its close then has no live process to wait on.
+  killBrowserProcess(): void {
+    let proc = this.#browser?.process();
+    if (proc && proc.exitCode === null && !proc.killed) {
+      try {
+        proc.kill('SIGKILL');
+      } catch (e) {
+        log.warn('Error killing browser process:', e);
+      }
+    }
   }
 
   async restartBrowser(): Promise<void> {
@@ -389,6 +481,13 @@ export class BrowserManager {
   }
 
   async #closeBrowser(): Promise<void> {
+    if (this.#launching) {
+      try {
+        await this.#launching;
+      } catch (_e) {
+        // A launch that failed left no browser to close.
+      }
+    }
     if (!this.#browser) {
       return;
     }

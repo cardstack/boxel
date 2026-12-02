@@ -32,12 +32,28 @@ export interface Config {
   directRooms?: string[];
   systemCardAccountData?: { id?: string };
   uploadContentInterceptor?: () => Promise<void>;
-  sendEventInterceptor?: () => Promise<void>;
+  // Called after a sent event's local echo, before the event reaches the
+  // server; the send waits for the returned promise.
+  sendEventInterceptor?: (event: {
+    type: string;
+    content: Record<string, any>;
+  }) => Promise<void>;
   workspaceFavorites?: string[];
-  loginFlowsResponse?: { flows: import('matrix-js-sdk').LoginFlow[] };
-  ssoLoginUrl?: string;
+  // Public realms the user added to their dashboard's Catalogs section.
+  catalogRealms?: string[];
+  // The user's `app.boxel.dashboard` account data, as stored on the server.
+  dashboardState?: unknown;
+  // Thrown by the server's read of `app.boxel.dashboard`.
+  dashboardStateReadError?: Error;
+  // Thrown by the server's write of `app.boxel.dashboard`.
+  dashboardStateWriteError?: Error;
+  // While set, sync echoes of raw dashboard writes are held here, in write
+  // order, until a test releases them.
+  heldDashboardEchoes?: (() => void)[];
+  // `deviceId` is the device a hand-off from the secure origin names.
   loginWithTokenInterceptor?: (
     token: string,
+    deviceId?: string,
   ) => Promise<import('matrix-js-sdk').LoginResponse>;
 }
 
@@ -65,6 +81,9 @@ export function setupMockMatrix(
       ) as MatrixService;
       await matrixService.ready;
       await matrixService.start();
+      // The boot leaves the system card loading. A test starts once it has
+      // loaded, so a card the test sets isn't replaced by the boot's.
+      await matrixService.systemCardReady();
     } else {
       console.warn(`auto starting of mock matrix is disabled`);
     }

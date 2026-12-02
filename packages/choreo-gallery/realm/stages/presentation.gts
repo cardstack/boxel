@@ -290,11 +290,13 @@ class InnerScene extends Component<{
  *
  * Click the plate to open the next gate on this slide. Mash mid-build and the
  * segment completes rather than skipping. When the slide is done, the same
- * click turns the page. The arrows in the imprint change slides outright; they
- * do not play builds. Back shows the previous slide already built.
+ * click turns the page. ‹ › in the imprint step one build back or forward,
+ * turning the page past a slide's last build; the segments change slides
+ * outright. Back shows the previous slide already built.
  *
- * Keys (once the deck is focused — the copper hairline): Space is a click,
- * < / > (and the arrow keys) turn the page.
+ * Keys (once the deck itself is focused — the copper hairline): Space is a
+ * click, < / > and the arrow keys step a build. Every control in the imprint
+ * is a tab stop, and a key on one is that control's own.
  *
  * Slides crossfade through Presence (sync — leaver and newcomer together).
  * The fade kind is a control on the imprint. Slides 02 and 04 keep a nested
@@ -441,9 +443,8 @@ export class Presentation extends Component {
       : `pres-slide ${ground}`;
   };
 
-  tap = () => {
-    this.setHot(true);
-    this.deck?.focus({ preventScroll: true });
+  tap = (event?: Event) => {
+    this.take(event);
     if (!this.live) {
       this.live = true;
       return;
@@ -465,7 +466,7 @@ export class Presentation extends Component {
   /** `>` — the same verb the plate has: open the next gate, or turn the page */
   stepFwd = (event?: Event) => {
     event?.stopPropagation();
-    this.tap();
+    this.tap(event);
   };
 
   /**
@@ -475,8 +476,7 @@ export class Presentation extends Component {
    */
   stepBack = (event?: Event) => {
     event?.stopPropagation();
-    this.setHot(true);
-    this.deck?.focus({ preventScroll: true });
+    this.take(event);
     const plate = this.plate();
     const inner = plate?.innerCtx?.run ?? this.inner?.run ?? null;
     // retreat() is the engine's Keynote rule: land parked at the previous
@@ -496,10 +496,12 @@ export class Presentation extends Component {
     this.back(event);
   };
 
-  // `{{on}}` types every handler in a realm as taking a plain `Event`
+  // The deck's keys are the deck's own: a control in the bar keeps its
+  // Space and arrows, so a select still opens and a button still presses.
+  // `{{on}}` types every handler in a realm as taking a plain `Event`.
   keys = (e: Event) => {
     const event = e as KeyboardEvent;
-    if (event.repeat) {
+    if (event.repeat || event.target !== event.currentTarget) {
       return;
     }
     switch (event.key) {
@@ -528,13 +530,26 @@ export class Presentation extends Component {
     this.deck?.classList.toggle('is-hot', on);
   }
 
+  /** A press hands focus to the deck, where Space and the arrows work. A bar
+   *  control activated from the keyboard (a click with no pointer count)
+   *  keeps focus, so Tab carries on from where the visitor is. */
+  private take(event?: Event) {
+    if (event instanceof MouseEvent && event.detail === 0) {
+      return;
+    }
+    this.setHot(true);
+    this.deck?.focus({ preventScroll: true });
+  }
+
   grab = (event: Event) => {
     this.setHot(true);
     (event.currentTarget as HTMLElement).focus({ preventScroll: true });
   };
 
-  onFocus = () => {
-    this.setHot(true);
+  /** the key cue lights only while the deck itself holds focus: a bar
+   *  control keeps its keys, so focus on one leaves the cue dark */
+  onFocus = (event: Event) => {
+    this.setHot(event.target === event.currentTarget);
   };
 
   onBlur = (e: Event) => {
@@ -566,8 +581,7 @@ export class Presentation extends Component {
 
   go = (n: number, event?: Event) => {
     event?.stopPropagation();
-    this.setHot(true);
-    this.deck?.focus({ preventScroll: true });
+    this.take(event);
     if (n === this.slide || n < 0 || n > LAST) {
       return;
     }
@@ -582,8 +596,7 @@ export class Presentation extends Component {
   /** back to slide 01, unbuilt — a new pass through the same deck */
   restart = (event?: Event) => {
     event?.stopPropagation();
-    this.setHot(true);
-    this.deck?.focus({ preventScroll: true });
+    this.take(event);
     this.arrive = 'fwd';
     this.inner = null;
     this.slide = 0;
@@ -612,7 +625,7 @@ export class Presentation extends Component {
         class='pres'
         tabindex='0'
         role='region'
-        aria-label='Presentation. Space advances a build. Less-than and greater-than change slides.'
+        aria-label='Presentation. Space advances a build; the arrow keys step a build back or forward.'
         data-test-pres
         {{this.boot}}
         {{on 'keydown' this.keys}}
@@ -649,7 +662,6 @@ export class Presentation extends Component {
                     data-arrive={{this.arrive}}
                     data-slide={{page.id}}
                     data-test-pres-slide
-                    aria-label='Advance the presentation'
                     {{on 'click' this.tap}}
                     as |c|
                   >
@@ -1447,7 +1459,6 @@ export class Presentation extends Component {
                 aria-label={{this.segLabel n}}
                 aria-current={{if (this.is n) 'true'}}
                 data-test-pres-seg={{n}}
-                tabindex='-1'
                 {{on 'click' (fn this.go n)}}
               ></button>
             {{/each}}
@@ -1464,7 +1475,6 @@ export class Presentation extends Component {
               <span class='pres-xfade-tag'>Transition</span>
               <select
                 data-test-pres-xfade
-                tabindex='-1'
                 {{on 'click' this.stop}}
                 {{on 'change' this.pickFade}}
               >
@@ -1489,7 +1499,6 @@ export class Presentation extends Component {
               class='pres-restart'
               aria-label='Start over'
               data-test-pres-restart
-              tabindex='-1'
               {{on 'click' this.restart}}
             >Start over</button>
             <button
@@ -1497,7 +1506,6 @@ export class Presentation extends Component {
               class='pres-arr'
               aria-label='Previous build'
               data-test-pres-back
-              tabindex='-1'
               {{on 'click' this.stepBack}}
             >‹</button>
             <button
@@ -1505,7 +1513,6 @@ export class Presentation extends Component {
               class='pres-arr'
               aria-label='Next build'
               data-test-pres-fwd
-              tabindex='-1'
               {{on 'click' this.stepFwd}}
             >›</button>
           </div>
@@ -1568,11 +1575,15 @@ export class Presentation extends Component {
            way a deck actually presents itself. The bar is not chrome floating near
            the slide, it is the bottom 46px of the same object. */
         width: min(94cqw, calc((92cqh - 46px) * 1.7778), 560px);
-        border: 1px solid var(--line-strong);
+        border: 1px solid var(--border-strong);
         border-radius: 16px;
-        background: var(--bg-well);
+        background: var(--inset);
         box-shadow: 0 12px 30px
-          rgba(var(--shadow-rgb), calc(0.32 * var(--shadow-a)));
+          color-mix(
+            in srgb,
+            var(--shadow-ink) calc(0.32 * var(--shadow-a) * 100%),
+            transparent
+          );
         container-type: inline-size;
       }
 
@@ -1636,8 +1647,8 @@ export class Presentation extends Component {
         overflow: hidden;
         /* top corners only: the bottom two belong to the bar below it */
         border-radius: 15px 15px 0 0;
-        border-bottom: 1px solid var(--line-strong);
-        background: var(--bg-well);
+        border-bottom: 1px solid var(--border-strong);
+        background: var(--inset);
       }
 
       /* ---- the four grounds ----
@@ -1662,11 +1673,11 @@ export class Presentation extends Component {
         cursor: pointer;
         touch-action: pan-y;
         color: var(--sl-ink);
-        --sl-ink: var(--ink);
-        --sl-dim: var(--ink-dim);
-        --sl-faint: var(--ink-faint);
+        --sl-ink: var(--foreground);
+        --sl-dim: var(--muted-foreground);
+        --sl-faint: var(--subtle-foreground);
         --sl-accent: #edce9e;
-        --sl-rule: rgba(var(--ink-rgb), 0.16);
+        --sl-rule: color-mix(in srgb, var(--foreground) 16%, transparent);
         background: var(--bg-spot);
       }
 
@@ -1816,7 +1827,7 @@ export class Presentation extends Component {
         height: 2px;
         margin-top: -1px;
         border-radius: 1px;
-        background: color-mix(in srgb, var(--ink) 14%, transparent);
+        background: color-mix(in srgb, var(--foreground) 14%, transparent);
         transition: background 140ms var(--ease);
       }
 
@@ -1830,7 +1841,7 @@ export class Presentation extends Component {
 
       @media (hover: hover) {
         .pres-seg:hover::before {
-          background: var(--ink-dim);
+          background: var(--muted-foreground);
         }
       }
 
@@ -1866,7 +1877,7 @@ export class Presentation extends Component {
         font-size: 10px;
         letter-spacing: 0.1em;
         text-transform: uppercase;
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
       }
 
       .pres.is-hot .pres-keys {
@@ -1886,7 +1897,7 @@ export class Presentation extends Component {
       .pres-keys kbd {
         display: inline-block;
         padding: 1px 4px;
-        border: 1px solid var(--line-strong);
+        border: 1px solid var(--border-strong);
         border-radius: 3px;
         font: inherit;
         letter-spacing: 0.08em;
@@ -1898,7 +1909,7 @@ export class Presentation extends Component {
         font-size: 10px;
         letter-spacing: 0.14em;
         text-transform: uppercase;
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
       }
       /* the transition picker: a real <select>, so the four kinds are a list you
          read rather than a word you have to press four times to see */
@@ -1916,13 +1927,13 @@ export class Presentation extends Component {
         font-size: 10px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
       }
 
       .pres-xfade select {
         appearance: none;
         padding: 4px 20px 4px 9px;
-        border: 1px solid var(--line-strong);
+        border: 1px solid var(--border-strong);
         border-radius: 999px;
         background:
           /* the chevron, drawn rather than typed */
@@ -1934,13 +1945,13 @@ export class Presentation extends Component {
         font-size: 10px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
         cursor: pointer;
       }
 
       @media (hover: hover) {
         .pres-xfade:hover select {
-          color: var(--ink);
+          color: var(--foreground);
           border-color: var(--copper);
         }
       }
@@ -1951,19 +1962,19 @@ export class Presentation extends Component {
         flex-shrink: 0;
         margin: 0;
         padding: 4px 9px;
-        border: 1px solid var(--line-strong);
+        border: 1px solid var(--border-strong);
         border-radius: 999px;
         background: transparent;
         font-family: var(--font-mono);
         font-size: 10px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
       }
 
       @media (hover: hover) {
         .pres-restart:hover {
-          color: var(--ink);
+          color: var(--foreground);
           border-color: var(--copper);
         }
       }
@@ -1981,17 +1992,17 @@ export class Presentation extends Component {
         width: 21px;
         height: 21px;
         padding: 0;
-        border: 1px solid var(--line-strong);
+        border: 1px solid var(--border-strong);
         border-radius: 999px;
         background: transparent;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
         font-size: 10px;
         line-height: 1;
       }
 
       @media (hover: hover) {
         .pres-arr:hover:not(:disabled) {
-          color: var(--ink);
+          color: var(--foreground);
           border-color: var(--copper);
         }
       }
@@ -2182,7 +2193,7 @@ export class Presentation extends Component {
         font-size: 17cqw;
         line-height: 0.8;
         letter-spacing: -0.06em;
-        color: color-mix(in srgb, var(--ink) 10%, transparent);
+        color: color-mix(in srgb, var(--foreground) 10%, transparent);
         pointer-events: none;
       }
 
@@ -2198,7 +2209,11 @@ export class Presentation extends Component {
           #2a0c08 100%
         );
         box-shadow: -8px 0 24px
-          rgba(var(--shadow-rgb), calc(0.3 * var(--shadow-a)));
+          color-mix(
+            in srgb,
+            var(--shadow-ink) calc(0.3 * var(--shadow-a) * 100%),
+            transparent
+          );
       }
 
       .pres-hed,
@@ -2228,7 +2243,7 @@ export class Presentation extends Component {
       .pres-hed em,
       .pres-close em {
         display: block;
-        font-family: var(--font);
+        font-family: var(--font-sans);
         font-weight: 400;
         font-style: italic;
         font-size: 0.88em;

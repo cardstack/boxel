@@ -7,17 +7,21 @@ import {
 } from './profile-manager.ts';
 import { SeedAuthenticator, mintRealmServerToken } from './seed-auth.ts';
 
-// A realm-server endpoint is a single underscore-prefixed segment directly
-// under the server root (`_publish-realm`, `_unpublish-realm`, …). A per-realm
-// endpoint like `<realm>/_readiness-check` carries a realm path before the
-// segment — and a realm shares the realm server's origin, so a bare
+// A realm-server endpoint is a path whose first segment under the server root
+// starts with an underscore: `_publish-realm`, `_host-urls`, or a resource
+// under one, such as `_host-urls/<id>`. A per-realm endpoint like
+// `<realm>/_readiness-check` carries a realm path before the underscore
+// segment. A realm shares the realm server's origin, so a bare
 // `startsWith(realmServerURL)` prefix can't tell the two apart.
-function isRealmServerEndpoint(url: string, realmServerURL: string): boolean {
+export function isRealmServerEndpoint(
+  url: string,
+  realmServerURL: string,
+): boolean {
   if (!url.startsWith(realmServerURL)) {
     return false;
   }
   let rest = url.slice(realmServerURL.length);
-  return /^_[^/?#]+\/?(?:[?#].*)?$/.test(rest);
+  return /^_[^/?#]+(?:[/?#].*)?$/.test(rest);
 }
 
 // Strips a trailing `_<endpoint>` segment (e.g. `_readiness-check`) to recover
@@ -42,11 +46,16 @@ export interface SeedRealmClientConfig {
   /** Realm-server origin (trailing slash), e.g. `https://host/`. */
   realmServerURL: string;
   /**
-   * Matrix user id to put in the realm-server token. Owner-gated admin
-   * endpoints (realm publish) require the realm owner, so callers pass the
-   * source realm's owner.
+   * Matrix user id to put in the realm-server token. Admin endpoints (realm
+   * publish) require a user who administers the source realm, one whose own
+   * permission row grants write, so callers pass such a user.
    */
   asUser: string;
+  /**
+   * The name of the Matrix server the realm server's own account is on, for
+   * the per-realm token. Read from `MATRIX_SERVER_NAME` when absent.
+   */
+  matrixServerName?: string;
 }
 
 function isSeedConfig(
@@ -58,13 +67,16 @@ function isSeedConfig(
 export function buildCliRealmClient(
   auth: ProfileManager | SeedRealmClientConfig = getProfileManager(),
 ): RealmClient {
-  // Seed mode: mint an owner-scoped realm-server token locally for realm-server
+  // Seed mode: mint a realm-server token for `asUser` locally for realm-server
   // endpoints, and use a seed-minted realm token for per-realm endpoints — no
   // Matrix profile required.
   if (isSeedConfig(auth)) {
     let realmServerURL = ensureTrailingSlash(auth.realmServerURL);
     let serverToken = mintRealmServerToken(auth.realmSecretSeed, auth.asUser);
-    let seedAuth = new SeedAuthenticator({ seed: auth.realmSecretSeed });
+    let seedAuth = new SeedAuthenticator({
+      seed: auth.realmSecretSeed,
+      matrixServerName: auth.matrixServerName,
+    });
     return {
       realmServerURL,
       config: { spaceDomain: '', siteDomain: '' },
@@ -116,6 +128,10 @@ export function buildCliRealmClient(
     authedFetch: async (url, init) => {
       if (isRealmServerEndpoint(url, realmServerURL)) {
         return profileManager.authedRealmServerFetch(url, init);
+      }
+      // An OAuth profile's access token reaches every realm itself.
+      if (active.profile.oauth) {
+        return profileManager.authedRealmFetch(url, init);
       }
       let token = await realmTokenFor(realmURLForEndpoint(url));
       let headers = new Headers(init?.headers);

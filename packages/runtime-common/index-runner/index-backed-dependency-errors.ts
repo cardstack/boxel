@@ -1,6 +1,6 @@
 import type { DependencyIndexRow, SearchIndexErrorEntry } from '../index.ts';
 import type { DefinitionCacheEntries } from '../definition-lookup.ts';
-import type { SerializedError } from '../error.ts';
+import { isTransientRenderError, type SerializedError } from '../error.ts';
 import type { VirtualNetwork } from '../virtual-network.ts';
 import { canonicalURL, type CanonicalURLMemo } from './dependency-url.ts';
 import {
@@ -49,6 +49,37 @@ export class IndexBackedDependencyErrors {
 
   reset(): void {
     this.#relationshipDependencyRows.clear();
+    this.#pendingInvalidations = new Set();
+    this.#pendingInvalidationsSeen = 0;
+  }
+
+  // The pass's invalidations, normalized as stored dependencies. A pass's
+  // invalidation list only grows, and keeps its order as it does (a
+  // from-scratch pass adds each URL as its visit writes it), so the set is
+  // extended with the new entries rather than rebuilt for every card: rebuilt
+  // per card, a realm's whole list was normalized once for each card with a
+  // relationship, which for a 79,136-file realm took seconds per card. A list
+  // that is somehow shorter than what was seen is rebuilt from the start.
+  #pendingInvalidations = new Set<string>();
+  #pendingInvalidationsSeen = 0;
+  #normalizedPendingInvalidations(): Set<string> {
+    let all = this.#getInvalidations();
+    if (all.length < this.#pendingInvalidationsSeen) {
+      this.#pendingInvalidations = new Set();
+      this.#pendingInvalidationsSeen = 0;
+    }
+    for (let i = this.#pendingInvalidationsSeen; i < all.length; i++) {
+      this.#pendingInvalidations.add(
+        normalizeStoredDependency(
+          all[i],
+          this.#realmURL,
+          this.#virtualNetwork,
+          this.#canonicalURLMemo,
+        ),
+      );
+    }
+    this.#pendingInvalidationsSeen = all.length;
+    return this.#pendingInvalidations;
   }
 
   invalidateRelationshipDependencyRowCache(url: URL): void {
@@ -338,10 +369,16 @@ export class IndexBackedDependencyErrors {
         // upstream instance's error_doc into the consumer's additionalErrors
         // would duplicate diagnostics rather than add to them. Module-deps
         // reachable through this instance still resolve below.
+        // A dependency whose render did not finish (a timeout, an aborted
+        // prerender request) is not broken, so its error is not passed on,
+        // with or without a good row of its own (`noGoodRowToKeep`): the
+        // consumer's own render succeeded, and the dependency's row shows its
+        // failure itself.
         if (
           selected.hasError &&
           selected.errorDoc &&
-          selected.type !== 'instance'
+          selected.type !== 'instance' &&
+          !isTransientRenderError(selected.errorDoc)
         ) {
           let normalized = {
             ...selected.errorDoc,
@@ -390,16 +427,7 @@ export class IndexBackedDependencyErrors {
     let rowsByUrl = await this.getRelationshipDependencyRows(urls);
     let collected: SerializedError[] = [];
     let seenErrors = new Set<string>();
-    let pendingInvalidations = new Set(
-      this.#getInvalidations().map((href) =>
-        normalizeStoredDependency(
-          href,
-          this.#realmURL,
-          this.#virtualNetwork,
-          this.#canonicalURLMemo,
-        ),
-      ),
-    );
+    let pendingInvalidations = this.#normalizedPendingInvalidations();
     for (let dep of urls) {
       if (pendingInvalidations.has(dep)) {
         // This dependency is actively being reindexed in this batch; avoid
@@ -419,6 +447,13 @@ export class IndexBackedDependencyErrors {
       // placeholder's own `getRelationshipMembershipState(...)` read — its
       // `membership[i].reference` / `.errorDoc`.
       if (selected.type === 'instance') {
+        continue;
+      }
+      // A transient failure of the dependency (its render timed out, its
+      // prerender request aborted) says nothing about it, so the consumer
+      // does not inherit it as its own error, even when the dependency had no
+      // good row to keep (`noGoodRowToKeep`) and shows as errored itself.
+      if (isTransientRenderError(selected.errorDoc)) {
         continue;
       }
       let normalized = {

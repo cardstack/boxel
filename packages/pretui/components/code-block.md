@@ -19,6 +19,8 @@ A highlighted source block with a header, a gutter, a copy control and a scroll 
 @maxLines?   — scroll ceiling, in lines
 @noCopy?     — hide the copy button
 @label?      — the region's accessible name; defaults to the filename or language
+@labelledBy? — the id of an element that names the region (aria-labelledby); wins over @label
+@describedBy? — the id of an element that describes the region (aria-describedby)
 @binary?     — the content is not text; renders an explanation instead of mojibake
 @maxHighlightBytes? — above this, highlighting switches itself off
 ```
@@ -56,6 +58,6 @@ Where it is thinner: no diff view — that is **DiffBlock** — no editable mode
 
 `--pretui-code-size`, `--pretui-code-leading` and `--pretui-code-tab` (type metrics), `--pretui-code-gutter`, `--pretui-code-max` (the scroll ceiling), `--pretui-shadow-card`, `--pretui-ease-snap`, plus the syntax channel: `--pretui-code-keyword`, `--pretui-code-string`, `--pretui-code-number`, `--pretui-code-comment`, `--pretui-code-name`, `--pretui-code-digits`.
 
-The syntax colours being tokens rather than a bundled stylesheet is what lets a season own its own code palette — and it is the reason a code block in a dark season is a dark code block rather than a light one embedded in the page.
+The syntax colors being tokens rather than a bundled stylesheet is what lets a theme own its own code palette — and it is the reason a code block in dark mode is a dark code block rather than a light one embedded in the page.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.

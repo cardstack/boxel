@@ -3,6 +3,7 @@ import * as Sentry from '@sentry/node';
 
 import {
   fetchEffectiveRealmPermissions,
+  readRealmLoaderEpoch,
   type DBAdapter,
   type RealmAction,
   type RealmPermissions,
@@ -23,15 +24,15 @@ export default function handlePrerenderProxy({
   kind,
   prerenderer,
   dbAdapter,
-  matrixURL,
+  matrixServerName,
   createPrerenderAuth,
 }: {
   kind: 'card' | 'module' | 'file-extract';
   prerenderer?: Prerenderer;
   dbAdapter: DBAdapter;
-  // Resolves the realm's `users` grant, which is keyed on whether the caller
-  // has a matrix account.
-  matrixURL: string;
+  // Names the paired homeserver, whose users a realm's `users` grant
+  // admits (ADR 004 §1.4).
+  matrixServerName: string;
   createPrerenderAuth: (
     userId: string,
     permissions: RealmPermissions,
@@ -92,17 +93,16 @@ export default function handlePrerenderProxy({
     // realm that carries a shared grant the caller's row alone is not a
     // mintable set.
     //
-    // Resolving a `users` grant reaches the homeserver, so this can fail on
-    // something other than the database — answer through the JSON:API error
-    // envelope like every other failure here rather than letting it fall
-    // through to Koa's bare 500.
+    // A lookup that fails is answered through the JSON:API error envelope like
+    // every other failure here, rather than falling through to Koa's bare 500
+    // or minting a token missing the `users` grant.
     let userPermissions: RealmAction[];
     try {
       userPermissions = await fetchEffectiveRealmPermissions(
         dbAdapter,
         new URL(attrs.realm),
         token.user,
-        matrixURL,
+        matrixServerName,
       );
     } catch (err) {
       console.error(
@@ -138,11 +138,34 @@ export default function handlePrerenderProxy({
     // server-side batch-ownership gate also strips this, but scrubbing at
     // the HTTP boundary means no path from user traffic can reach a
     // warm-loader wipe regardless of whether a batch currently owns the
-    // affinity.
+    // affinity. A caller's `loaderEpoch` is scrubbed for the same reason: the
+    // render and module routes reset the warm loader whenever the epoch they
+    // are given differs from the one they hold, so alternating epochs would
+    // wipe it on every request.
     let userRenderOptions: typeof attrs.renderOptions = attrs.renderOptions
-      ? { ...attrs.renderOptions, clearCache: undefined }
+      ? {
+          ...attrs.renderOptions,
+          clearCache: undefined,
+          loaderEpoch: undefined,
+        }
       : undefined;
+    // Every kind lands on a warm tab of this realm's affinity under the
+    // caller's session, which keeps every module it has already evaluated. The
+    // realm's loader epoch changes whenever one of its modules is written or
+    // reindexed, and the module and render routes reset the tab's loader when
+    // the epoch they are given differs from the one they last cleared for.
+    // Without the epoch, a module that was checked or rendered, then
+    // rewritten, keeps its first evaluation for as long as the tab is reused.
+    // The epoch comes from the database, never from the caller (see the scrub
+    // above).
+    //
+    // This is the committed epoch, the one capture renders also send. The
+    // uncommitted epochs an index pass sends go to tabs under the realm's
+    // authority session, a different affinity from this caller's, so the two
+    // series do not alternate on one tab. A tab the pool moves from one
+    // affinity to the other resets at most once, then follows its new series.
     try {
+      let loaderEpoch = await readRealmLoaderEpoch(dbAdapter, attrs.realm);
       if (kind === 'module') {
         prerenderResponse = await prerenderer.prerenderModule({
           affinityType: 'realm',
@@ -150,7 +173,7 @@ export default function handlePrerenderProxy({
           realm: attrs.realm,
           url: attrs.url,
           auth,
-          renderOptions: userRenderOptions,
+          renderOptions: { ...(userRenderOptions ?? {}), loaderEpoch },
         });
       } else {
         let passFlag =
@@ -166,6 +189,7 @@ export default function handlePrerenderProxy({
           renderOptions: {
             ...(userRenderOptions ?? {}),
             ...passFlag,
+            loaderEpoch,
           },
         });
         prerenderResponse =

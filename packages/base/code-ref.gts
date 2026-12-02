@@ -9,11 +9,12 @@ import {
   CardURLContextName,
   fieldSerializer,
   CodeRefSerializer,
-  loaderForModule,
-  type Loader,
+  resolveRRIReference,
+  rri,
 } from '@cardstack/runtime-common';
 import { not } from '@cardstack/boxel-ui/helpers';
 import { BoxelInput } from '@cardstack/boxel-ui/components';
+import { ignoredByPasswordManagers } from './components/password-managers';
 import CodeIcon from '@cardstack/boxel-icons/code';
 
 class BaseView extends Component<typeof CodeRefField> {
@@ -40,6 +41,7 @@ class EditView extends Component<typeof CodeRefField> {
       @state={{this.validationState}}
       @onInput={{this.onInput}}
       @disabled={{not @canEdit}}
+      {{ignoredByPasswordManagers}}
     />
   </template>
 
@@ -73,8 +75,10 @@ class EditView extends Component<typeof CodeRefField> {
 
       let name = parts.pop()!;
       let module = parts.join('/');
+      // The card's id is canonical RRI (prefix form for a mapped realm), so a
+      // relative module resolves against it in RRI space and is stored that way.
       if (isUrlLike(module) && this.cardURL) {
-        module = new URL(module, new URL(this.cardURL)).href;
+        module = resolveRRIReference(module, rri(this.cardURL));
       }
       try {
         // Through the loader, not a bare `import()`: the specifier is a realm
@@ -82,7 +86,9 @@ class EditView extends Component<typeof CodeRefField> {
         // rewritten to the loader when the realm transpiles this file, but when
         // this module is compiled into the host bundle the bundler owns that
         // call instead and the specifier reaches the platform unresolved.
-        let code = (await myLoader().import<Record<string, any>>(module))[name];
+        // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+        let loader = import.meta.loader;
+        let code = (await loader.import<Record<string, any>>(module))[name];
         if (code) {
           this.validationState = 'valid';
           if (!opts?.checkOnly) {
@@ -135,13 +141,6 @@ export default class CodeRefField extends FieldDef {
     }
     <template>{{this.text}}</template>
   };
-}
-
-function myLoader(): Loader {
-  // tsc checks this file as CommonJS output when it checks realm-server, and
-  // so rejects the `import.meta` read; the read is all that is suppressed.
-  // @ts-ignore
-  return loaderForModule(import.meta);
 }
 
 export class AbsoluteCodeRefField extends CodeRefField {

@@ -159,12 +159,21 @@ export const BUNDLED_BASE_MODULES: Record<
   'components/countdown': () => import('@cardstack/base/components/countdown'),
   'components/expiration-warning': () =>
     import('@cardstack/base/components/expiration-warning'),
+  'components/icon-button': () =>
+    import('@cardstack/base/components/icon-button'),
   'components/markdown-editor-mode-select': () =>
     import('@cardstack/base/components/markdown-editor-mode-select'),
+  'components/password-managers': () =>
+    import('@cardstack/base/components/password-managers'),
+  'components/resize-handle': () =>
+    import('@cardstack/base/components/resize-handle'),
+  'components/sidebar': () => import('@cardstack/base/components/sidebar'),
   'components/time-ago': () => import('@cardstack/base/components/time-ago'),
   'components/time-slots': () =>
     import('@cardstack/base/components/time-slots'),
   'components/timeline': () => import('@cardstack/base/components/timeline'),
+  'components/tooltip': () => import('@cardstack/base/components/tooltip'),
+  'computed-turn-memo': () => import('@cardstack/base/computed-turn-memo'),
   'contains-many-component': () =>
     import('@cardstack/base/contains-many-component'),
   coordinate: () => import('@cardstack/base/coordinate'),
@@ -296,10 +305,13 @@ export const BUNDLED_BASE_MODULES: Record<
   'gts-file-def': () => import('@cardstack/base/gts-file-def'),
   'helpers/clock': () => import('@cardstack/base/helpers/clock'),
   'helpers/country': () => import('@cardstack/base/helpers/country'),
+  'helpers/currency-symbols': () =>
+    import('@cardstack/base/helpers/currency-symbols'),
   'helpers/sanitized-html': () =>
     import('@cardstack/base/helpers/sanitized-html'),
   'helpers/set-background-image': () =>
     import('@cardstack/base/helpers/set-background-image'),
+  'href-to': () => import('@cardstack/base/href-to'),
   'html-file-def': () => import('@cardstack/base/html-file-def'),
   'html-meta-extractor': () => import('@cardstack/base/html-meta-extractor'),
   'id3v2-parser': () => import('@cardstack/base/id3v2-parser'),
@@ -322,6 +334,7 @@ export const BUNDLED_BASE_MODULES: Record<
   'log-file-def': () => import('@cardstack/base/log-file-def'),
   'm4a-audio-def': () => import('@cardstack/base/m4a-audio-def'),
   'm4a-meta-extractor': () => import('@cardstack/base/m4a-meta-extractor'),
+  'mark-definition': () => import('@cardstack/base/mark-definition'),
   markdown: () => import('@cardstack/base/markdown'),
   'markdown-file-def': () => import('@cardstack/base/markdown-file-def'),
   'markdown-helpers': () => import('@cardstack/base/markdown-helpers'),
@@ -360,6 +373,7 @@ export const BUNDLED_BASE_MODULES: Record<
   ooxml: () => import('@cardstack/base/ooxml'),
   operations: () => import('@cardstack/base/operations'),
   'otf-font-def': () => import('@cardstack/base/otf-font-def'),
+  'path-specifier': () => import('@cardstack/base/path-specifier'),
   'pdf-file-def': () => import('@cardstack/base/pdf-file-def'),
   'pdf-meta-extractor': () => import('@cardstack/base/pdf-meta-extractor'),
   percentage: () => import('@cardstack/base/percentage'),
@@ -372,6 +386,8 @@ export const BUNDLED_BASE_MODULES: Record<
   'process-card': () => import('@cardstack/base/process-card'),
   'query-field-support': () => import('@cardstack/base/query-field-support'),
   realm: () => import('@cardstack/base/realm'),
+  'realm-api-keys': () => import('@cardstack/base/realm-api-keys'),
+  'realm-automations': () => import('@cardstack/base/realm-automations'),
   'realm-config': () => import('@cardstack/base/realm-config'),
   'remix-card': () => import('@cardstack/base/remix-card'),
   'render-context': () => import('@cardstack/base/render-context'),
@@ -388,10 +404,10 @@ export const BUNDLED_BASE_MODULES: Record<
   'skill-reference': () => import('@cardstack/base/skill-reference'),
   'skill-set': () => import('@cardstack/base/skill-set'),
   spec: () => import('@cardstack/base/spec'),
-  string: () => import('@cardstack/base/string'),
   'stl-meta-extractor': () => import('@cardstack/base/stl-meta-extractor'),
   'stl-model-def': () => import('@cardstack/base/stl-model-def'),
   'streaming-envelope': () => import('@cardstack/base/streaming-envelope'),
+  string: () => import('@cardstack/base/string'),
   'structured-theme': () => import('@cardstack/base/structured-theme'),
   'structured-theme-variables': () =>
     import('@cardstack/base/structured-theme-variables'),

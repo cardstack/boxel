@@ -759,7 +759,12 @@ export class Autocomplete extends Component<AutocompleteSignature> {
             aria-label={{this.clearLabel}}
             {{on 'click' this.clear}}
             data-test-pretui-autocomplete-clear
-          ><XIcon width='12' height='12' aria-hidden='true' /></Button>
+          ><XIcon
+              class='pretui-ac-clear-icon'
+              width='12'
+              height='12'
+              aria-hidden='true'
+            /></Button>
         {{/if}}
       </div>
 
@@ -840,6 +845,7 @@ export class Autocomplete extends Component<AutocompleteSignature> {
           display: block;
           min-width: 0;
           font-size: var(--pretui-size-m, var(--boxel-font-size-xs));
+          letter-spacing: var(--boxel-lsp-xs);
         }
         /* the ladder has no step under 11px, so xs and s share it */
         .pretui-ac[data-size='xs'] {
@@ -897,10 +903,16 @@ export class Autocomplete extends Component<AutocompleteSignature> {
           align-items: center;
           gap: 0.3em;
           min-width: 0;
-          min-height: var(--pretui-ac-h, 2.24em);
-          padding-inline: 0.5em;
-          border-radius: var(--boxel-border-radius);
-          box-shadow: 0 0 0 1px var(--pretui-ac-edge);
+          /* other sizes keep size m's height-to-text ratio */
+          min-height: var(--pretui-ac-h, calc(7em / 3));
+          padding-inline: calc(0.5em - 1px);
+          border: 1px solid var(--pretui-ac-edge);
+          border-radius: calc(var(--radius) - 0.125rem);
+        }
+        /* Select's trigger height and inset, whatever --pretui-size-m is */
+        .pretui-ac[data-size='m'] .pretui-ac-field {
+          min-height: var(--pretui-ac-h, var(--boxel-form-control-height-sm));
+          padding-inline: calc(0.625rem - 1px);
         }
         /* edges are drawn in the tone's -ink: the fill hue misses the 3:1 a
            field boundary needs */
@@ -919,6 +931,12 @@ export class Autocomplete extends Component<AutocompleteSignature> {
             var(--field)
           );
           color: var(--foreground);
+        }
+        /* the default neutral field is the plain --field face, as on Input
+           and Select */
+        .pretui-ac[data-tone='neutral'][data-appearance='filled-outlined']
+          .pretui-ac-field {
+          background-color: var(--field);
         }
         .pretui-ac[data-appearance='outlined'] .pretui-ac-field {
           background-color: var(--card);
@@ -940,26 +958,44 @@ export class Autocomplete extends Component<AutocompleteSignature> {
           color: var(--foreground);
         }
         /* hover strengthens a neutral field's gray edge; a toned or inked
-           edge is already strong */
-        .pretui-ac[data-tone='neutral']:not([data-appearance='outlined'], [data-appearance='accent'], [data-invalid='true'])
-          .pretui-ac-field:hover {
-          --pretui-ac-edge: var(--border-strong);
+           edge is already strong. Pointer-only, so the edge doesn't stick
+           after a tap. */
+        @media (hover: hover) {
+          .pretui-ac[data-tone='neutral']:not([data-appearance='outlined'], [data-appearance='accent'])
+            .pretui-ac-field:hover {
+            /* Select's hover edge: toward --foreground, in both schemes */
+            --pretui-ac-edge: color-mix(in oklch, var(--foreground) 30%, var(--input));
+          }
         }
-        .pretui-ac[data-invalid='true'] .pretui-ac-field {
+        /* as on Input: an invalid field keeps its error edge on hover,
+           darkened, and focus draws the ring over it. A disabled field can't
+           be fixed, so it drops the error edge. */
+        .pretui-ac[data-invalid='true']:not([data-disabled='true']) {
           --pretui-ac-edge: var(--destructive-ink);
         }
-        /* focus draws the box-shadow itself, so it wins over hover and the
-           invalid edge: a reader must always see where they are */
+        @media (hover: hover) {
+          .pretui-ac[data-invalid='true']:not([data-disabled='true'])
+            .pretui-ac-field:hover {
+            --pretui-ac-edge: color-mix(
+              in oklch,
+              var(--foreground) 30%,
+              var(--destructive-ink)
+            );
+          }
+        }
         .pretui-ac-field:focus-within {
-          box-shadow: 0 0 0 2px var(--ring);
+          outline: 2px solid var(--ring);
+          outline-offset: -1px;
         }
         .pretui-ac[data-disabled='true'] {
-          opacity: 0.5;
+          opacity: var(--boxel-disabled-opacity);
         }
         .pretui-ac-input {
           flex: 1 1 auto;
           min-width: 0;
-          height: 2em;
+          /* fills the field's height, so a larger touch-screen font never
+             makes the field taller */
+          align-self: stretch;
           border: 0;
           background-color: transparent;
           color: inherit;
@@ -973,10 +1009,18 @@ export class Autocomplete extends Component<AutocompleteSignature> {
         }
         /* a square 1.5rem target: Button's xs height, with no inline padding */
         .pretui-ac-clear {
+          /* the field doesn't take the row height, so its clear button
+             doesn't either */
+          --pretui-row-h: initial;
           --pretui-button-px: 0;
           --pretui-button-min-w: 1.5rem;
 
           flex: none;
+        }
+        /* Button's label is a line box, which sits an inline icon on the
+           text baseline, above center */
+        .pretui-ac-clear-icon {
+          display: block;
         }
         @keyframes pretui-ac-spin {
           to {
@@ -994,17 +1038,21 @@ export class Autocomplete extends Component<AutocompleteSignature> {
         }
         /* The layer renders IN PLACE: a portaled surface cannot
            inherit the theme's tokens, which is the whole theming contract. */
+        /* a row's corner is the list's corner less the list's padding, so the
+           two stay concentric */
         .pretui-ac-list {
+          --_ac-list-radius: calc(var(--radius) - 0.125rem);
+          --_ac-list-inset: 0.25em;
           position: absolute;
           z-index: var(--pretui-z-dropdown, 60);
           inset-inline: 0;
           inset-block-start: calc(100% + var(--boxel-sp-4xs));
           margin: 0;
-          padding: 0.25em;
+          padding: var(--_ac-list-inset);
           max-height: 16em;
           overflow-y: auto;
           list-style: none;
-          border-radius: var(--boxel-border-radius);
+          border-radius: var(--_ac-list-radius);
           background-color: var(--popover);
           color: var(--popover-foreground);
           box-shadow:
@@ -1026,7 +1074,9 @@ export class Autocomplete extends Component<AutocompleteSignature> {
           gap: 0.5em;
           min-width: 0;
           padding: 0.34em 0.5em;
-          border-radius: var(--boxel-border-radius-sm);
+          border-radius: calc(
+            var(--_ac-list-radius) - var(--_ac-list-inset)
+          );
           cursor: pointer;
         }
         .pretui-ac-row[data-active='true'] {
@@ -1052,7 +1102,7 @@ export class Autocomplete extends Component<AutocompleteSignature> {
           cursor: default;
         }
         .pretui-ac-row:has(.pretui-ac-option[aria-disabled='true']) {
-          opacity: 0.45;
+          opacity: var(--boxel-disabled-opacity);
           cursor: default;
         }
         /* the truncation triple, never min-width alone */
@@ -1097,6 +1147,16 @@ export class Autocomplete extends Component<AutocompleteSignature> {
           color: var(--muted-foreground);
         }
         @media (pointer: coarse) {
+          /* iOS zooms into inputs under 16px on focus; the suggestions
+             follow the input, as Select's options follow its trigger.
+             Input's line-height keeps the rows as tall as Select's options.
+             The list takes the size, not the rows, so the list's em inset
+             and the rows' corners resolve against the same font. */
+          .pretui-ac-input,
+          .pretui-ac-list {
+            font-size: var(--boxel-form-control-touch-font-size);
+            line-height: var(--boxel-form-control-line-height-sm);
+          }
           .pretui-ac-row {
             padding-block: 0.6em;
           }

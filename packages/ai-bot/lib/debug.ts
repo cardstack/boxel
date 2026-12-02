@@ -20,16 +20,17 @@ import {
 import type { MatrixClient } from 'matrix-js-sdk';
 
 function helpMessage() {
-  let features = Object.entries(SKILL_FEATURES)
-    .map(([name, description]) => `- \`${name}\` — ${description}`)
-    .join('\n');
+  let features =
+    Object.entries(SKILL_FEATURES)
+      .map(([name, description]) => `- \`${name}\` — ${description}`)
+      .join('\n') || 'No features are available.';
   return `**Debug commands.** Send one as its own message. The assistant does not see it.
 
 ### Dumps
 Each reply attaches a JSON file.
 
-- \`boxel-debug:eventlist\` — every event in this room, as the model sees it: streamed messages show their final text, with edits applied and split messages joined.
-- \`boxel-debug:eventlist:raw\` — every event in this room as Matrix stores it: streamed messages show their first placeholder, with the edits nested under it.
+- \`boxel-debug:eventlist\` — the room history the bot loads (from the latest summary of earlier messages onwards), as the model sees it: streamed messages show their final text, with edits applied and split messages joined.
+- \`boxel-debug:eventlist:raw\` — the same history as Matrix stores it: streamed messages show their first placeholder, with the edits nested under it.
 - \`boxel-debug:prompt\` — the full request the bot would send to the model for the last user message: the system prompt, skills, tools, and message history.
 - \`boxel-debug:prompt:(number)\` — the same request, built as if the last (number) events had not happened.
 
@@ -141,12 +142,14 @@ export async function handleDebugCommands(
     let features = sessionSkillFeatures(eventList, userId);
     let code = (name: string) => `\`${name}\``;
     let available = Object.keys(SKILL_FEATURES).map(code).join(', ');
+    let availableLine = available
+      ? `Available features: ${available}.`
+      : 'No features are available.';
     let status =
       (features.length
         ? `Features enabled in this room: ${features.map(code).join(', ')}.`
-        : 'No features are enabled in this room.') +
-      `\n\nAvailable features: ${available}.`;
-    if (command && !(command.feature in SKILL_FEATURES)) {
+        : 'No features are enabled in this room.') + `\n\n${availableLine}`;
+    if (command && !Object.hasOwn(SKILL_FEATURES, command.feature)) {
       status = `There is no feature named ${code(command.feature)}.\n\n${status}`;
     } else if (command) {
       status = `**${code(command.feature)} is now ${command.enable ? 'enabled' : 'disabled'}** for this room, from your next message.\n\n${status}`;

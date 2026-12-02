@@ -41,12 +41,9 @@ writeSync(
 
 import {
   logger,
-  userInitiatedPriority,
-  userInitiatedPrerenderHtmlPriority,
-  systemInitiatedPrerenderHtmlPriority,
   query as _query,
   IndexWriter,
-  isUrlLike,
+  isPrefixForm,
   VirtualNetwork,
   type Expression,
   type StatusArgs,
@@ -60,7 +57,7 @@ import pluralize from 'pluralize';
 import Koa from 'koa';
 import Router from '@koa/router';
 import {
-  ecsMetadata,
+  instanceIdHeader,
   fullRequestURL,
   livenessCheck,
 } from './middleware/index.ts';
@@ -78,8 +75,17 @@ import {
   type PendingJob,
 } from './handlers/handle-indexing-dashboard.ts';
 import { writeRuntimeMetadataFile } from './lib/runtime-metadata-file.ts';
-import { finalizeOrphanedReservations } from './lib/finalize-orphan-reservations.ts';
+import {
+  finalizeOrphanedReservations,
+  orphanedReservationReason,
+} from './lib/finalize-orphan-reservations.ts';
+import { StderrLines, classifyStderrLine } from './lib/fatal-stderr.ts';
 import { findStuckReservations } from './lib/stuck-reservations.ts';
+import {
+  taskMemoryLimitMb,
+  workerHeapLimitMb,
+} from './lib/worker-heap-limit.ts';
+import { workerSpecs } from './lib/worker-lanes.ts';
 import {
   markFailedJob,
   type MarkFailedJobResult,
@@ -89,6 +95,14 @@ import {
   dispatchWorkerRequest,
   WORKER_REQUEST_IPC_PREFIX,
 } from './lib/worker-request-forwarder.ts';
+import { isDeployedServerURL } from './lib/outbound/client.ts';
+import { withCredentialHeadersMasked } from './lib/request-telemetry.ts';
+import { getInstanceId, INHERITED_INSTANCE_ID_ENV } from './lib/instance-id.ts';
+import {
+  encodeSecretsKeyringIpc,
+  SECRETS_KEYRING_REQUEST,
+  unwrapDataKeys,
+} from './lib/secrets-at-rest/index.ts';
 
 /* About the Worker Manager
  *
@@ -113,12 +127,6 @@ const WORKER_START_TIMEOUT_MS = (() => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 30_000;
 })();
 
-// This is an ENV var we get from ECS that looks like:
-// http://169.254.170.2/v3/a1de500d004f49bea02ace30cefb0f01-3236013547 where the
-// last segment is the "container runtime ID", where the value on the left of
-// the '-' is the task ID.
-const ECS_CONTAINER_METADATA_URI = process.env.ECS_CONTAINER_METADATA_URI;
-
 const REALM_SECRET_SEED = process.env.REALM_SECRET_SEED;
 if (!REALM_SECRET_SEED) {
   log.error(
@@ -133,9 +141,13 @@ let {
   allPriorityCount = 1,
   highPriorityCount = 0,
   userIndexCount = 0,
+  automationCount = 0,
+  systemIndexCount = 0,
+  taskMemoryMb: configuredTaskMemoryMb,
   fromUrl: fromUrls,
   toUrl: toUrls,
   migrateDB,
+  indexingDashboard,
   prerendererUrl,
   serviceName = 'worker',
   skipPrerenderHtmlRealm: skipPrerenderHtmlRealms = [],
@@ -157,14 +169,34 @@ let {
         'The number of workers that claim only indexing job types at the user-initiated priority — a dedicated index lane that can never be occupied by prerender-html or other job types (default 0)',
       type: 'number',
     },
+    automationCount: {
+      description:
+        'The number of workers that service automation runs and user-initiated jobs, and nothing below the automation tier (default 0)',
+      type: 'number',
+    },
+    systemIndexCount: {
+      description:
+        'The number of workers that claim only indexing job types at or above the system indexing priority — an index lane that a system prerender-html sweep can never occupy, so no index job waits behind HTML rendering (default 0)',
+      type: 'number',
+    },
     allPriorityCount: {
       description:
         'The number of workers that service all jobs regardless of priority to start (default 1)',
       type: 'number',
     },
+    taskMemoryMb: {
+      description:
+        "The memory limit, in MiB, of the task or container the worker manager and its workers share. Each worker's heap limit is sized from it. Without it the container's own cgroup limit is used, and where there is none, workers inherit the manager's heap limit.",
+      type: 'number',
+    },
     migrateDB: {
       description:
         'When this flag is set the database will automatically migrate when server is started',
+      type: 'boolean',
+    },
+    indexingDashboard: {
+      description:
+        'Serve the indexing dashboard at /_indexing-dashboard. It shows pending jobs, their realms and their args, so only the development worker manager passes this flag.',
       type: 'boolean',
     },
     fromUrl: {
@@ -202,9 +234,15 @@ let {
 
 let isReady = false;
 let isExiting = false;
+// Each worker child's V8 old-generation limit, derived from the task's memory
+// limit; undefined where there is no limit to divide, so children inherit
+// the manager's.
+let workerHeapMb: number | undefined;
 let workers: ChildProcess[] = [];
+// The indexing dashboard is for development, so it is off unless the start
+// command asks for it.
 function isIndexingDashboardEnabled(): boolean {
-  return !ECS_CONTAINER_METADATA_URI;
+  return indexingDashboard === true;
 }
 
 // Always create the sink — its in-memory state is small, and the
@@ -240,6 +278,8 @@ if (port != null) {
       result = {
         ...result,
         highPriorityWorkers: highPriorityCount,
+        automationWorkers: automationCount,
+        systemIndexWorkers: systemIndexCount,
         allPriorityWorkers: allPriorityCount,
       };
     }
@@ -310,11 +350,13 @@ if (port != null) {
             fullRequestURL(ctxt).href
           }: ${ctxt.status}`,
         );
-        log.debug(JSON.stringify(ctxt.req.headers));
+        log.debug(
+          JSON.stringify(withCredentialHeadersMasked(ctxt.req.headers)),
+        );
       });
       return next();
     })
-    .use(ecsMetadata);
+    .use(instanceIdHeader);
 
   webServer.on('error', (err: any) => {
     log.error(`worker manager HTTP server error: ${err.message}`);
@@ -654,6 +696,9 @@ process.on('message', (message) => {
 });
 
 let adapter: PgAdapter;
+// The answer to a worker's request for its keyring: the data keys this
+// manager unwrapped at startup. Never logged.
+let secretsKeyringMessage: string | undefined;
 
 (async () => {
   log.info(
@@ -663,6 +708,12 @@ let adapter: PgAdapter;
     )}, ${highPriorityCount} high-priority ${pluralize(
       'worker',
       highPriorityCount,
+    )}, ${automationCount} automation ${pluralize(
+      'worker',
+      automationCount,
+    )}, ${systemIndexCount} system-index ${pluralize(
+      'worker',
+      systemIndexCount,
     )} and ${allPriorityCount} all-priority ${pluralize(
       'worker',
       allPriorityCount,
@@ -671,8 +722,27 @@ let adapter: PgAdapter;
   let urlMappings = fromUrls.map((fromUrl, i) => {
     let from = String(fromUrl);
     let to = new URL(String(toUrls[i]));
-    return [isUrlLike(from) ? new URL(from) : from, to] as [URL | string, URL];
+    return [isPrefixForm(from) ? from : new URL(from), to] as [
+      URL | string,
+      URL,
+    ];
   });
+  // Refuse to start a deployed worker task without its KMS-wrapped data key,
+  // and unwrap it once here for every worker this manager starts or respawns.
+  // A worker manager is deployed when any realm it serves is mapped to a
+  // deployed origin.
+  try {
+    let unwrapped = await unwrapDataKeys({
+      deployed: urlMappings.some(([, to]) => isDeployedServerURL(to.href)),
+    });
+    secretsKeyringMessage = encodeSecretsKeyringIpc(unwrapped);
+    for (let { key } of unwrapped.keys) {
+      key.fill(0);
+    }
+  } catch (e: any) {
+    log.error(`Secrets-at-rest self-check failed: ${e.message}`);
+    process.exit(-1);
+  }
   adapter = new PgAdapter({ autoMigrate });
   // Wire the indexing-progress write-through. The sink was constructed
   // at module load (above) so that log lines and event handling work
@@ -680,35 +750,36 @@ let adapter: PgAdapter;
   // is set.
   eventSink.setAdapter(adapter);
 
-  // Each pool's minimum priority is a dequeue floor: its workers only claim
-  // jobs at or above it, oldest-first among those. The user-index pool is
-  // opt-in — it exists only when `--userIndexCount` > 0 (0 by default). When
-  // run, it floors at the user-initiated indexing tier and registers only the
-  // indexing job types (`--indexJobsOnly`), giving index jobs a lane no
-  // prerender-html sweep can hold; both guards carry weight there — the floor
-  // keeps out ordinary user prerender-html (one tier below), and the job-type
-  // filter keeps out a publish-awaited render (co-equal at the indexing tier,
-  // which the floor alone would admit). The contended matrix test stack runs
-  // this lane to keep realm provisioning responsive under indexing
+  // Each lane's floor and job-type filter is described in
+  // lib/worker-lanes.ts. The user-index, automation and system-index lanes
+  // are opt-in (0 workers by default). The local development worker manager
+  // (`mise-tasks/services/worker`) runs a system-index worker
+  // (`WORKER_SYSTEM_INDEX_COUNT`), so the readiness of the realms it serves
+  // never waits on their HTML rendering. The contended matrix test stack runs the
+  // user-index lane to keep realm provisioning responsive under indexing
   // back-pressure; deployments that leave `--userIndexCount` at 0 rely on
   // high-priority-pool capacity, plus the render-tier gap that keeps HTML
   // rendering behind indexing in the prerender server's own admission queue.
-  //
-  // The high-priority pool floors at the user-initiated prerender-html tier
-  // (one below indexing), so it serves all user-initiated work — user
-  // indexing, publish-awaited renders, and ordinary user renders alike — and
-  // never system-tier jobs. The all-priority pool floors at the lowest tier
-  // and serves everything, including system-initiated prerender-html.
-  for (let i = 0; i < userIndexCount; i++) {
-    await startWorker(userInitiatedPriority, urlMappings, {
-      indexJobsOnly: true,
-    });
+  let specs = workerSpecs({
+    userIndexCount,
+    highPriorityCount,
+    automationCount,
+    systemIndexCount,
+    allPriorityCount,
+  });
+  let taskMemoryMb = await taskMemoryLimitMb(configuredTaskMemoryMb);
+  if (taskMemoryMb !== undefined) {
+    workerHeapMb = workerHeapLimitMb(taskMemoryMb, specs.length);
+    log.info(
+      `task memory limit is ${taskMemoryMb} MB; limiting each worker's heap to ${workerHeapMb} MB`,
+    );
   }
-  for (let i = 0; i < highPriorityCount; i++) {
-    await startWorker(userInitiatedPrerenderHtmlPriority, urlMappings);
-  }
-  for (let i = 0; i < allPriorityCount; i++) {
-    await startWorker(systemInitiatedPrerenderHtmlPriority, urlMappings);
+  for (let { priority, indexJobsOnly } of specs) {
+    await startWorker(
+      priority,
+      urlMappings,
+      indexJobsOnly ? { indexJobsOnly } : undefined,
+    );
   }
   isReady = true;
   log.info('All workers have been started');
@@ -813,6 +884,11 @@ async function startWorker(
   let worker = spawn(
     'node',
     [
+      // A command-line flag wins over the heap limit the child would
+      // otherwise inherit through NODE_OPTIONS.
+      ...(workerHeapMb !== undefined
+        ? [`--max-old-space-size=${workerHeapMb}`]
+        : []),
       'worker.ts',
       `--matrixURL='${matrixURL}'`,
       `--prerendererUrl=${prerendererUrl}`,
@@ -830,17 +906,23 @@ async function startWorker(
     ],
     {
       stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+      env: { ...process.env, [INHERITED_INSTANCE_ID_ENV]: getInstanceId() },
     },
   );
-  let name = String(
-    (ECS_CONTAINER_METADATA_URI
-      ? `${ECS_CONTAINER_METADATA_URI.split('/').pop()!}-pid-${worker.pid}`
-      : worker.pid)!,
-  );
+  let name = `${getInstanceId()}-pid-${worker.pid}`;
 
   let watchdog: NodeJS.Timeout;
   let workerId: string | undefined;
   let currentState: IndexState | undefined;
+  // Set when the child reports that its V8 heap ran out, so the close that
+  // follows closes its reservation as that rather than as an interruption.
+  let heapExhausted = false;
+  // A child reports a fatal error once; later lines of the same report are
+  // not a second failure to act on.
+  let fatalHandled = false;
+  // The child's recent stderr, for the message a fatal error is recorded
+  // with: the diagnostic line alone drops the stack V8 prints around it.
+  let recentStderr = '';
 
   workers.push(worker);
 
@@ -866,23 +948,37 @@ async function startWorker(
       );
       startWorker(priority, urlMappings, opts);
     }
+  });
 
-    // Free orphan reservations in the background. The new worker won't be
-    // able to claim the dead worker's reservation until completed_at is
-    // set, so this still races to be useful — but if it stalls, the
-    // existing 60s monitorWorker / 7200s lease-expiry path is the
-    // backstop, not this exit handler. A child exit while still holding
-    // a reservation is by definition an interruption, so the row is
-    // marked 'interrupted' and does not count toward the per-job cap.
-    finalizeOrphanedReservations(adapter, workerId, 'interrupted').catch(
-      (e) => {
-        Sentry.captureException(e);
-        log.error(
-          `worker: finalizeOrphanedReservations threw for worker ${workerId}`,
-          e,
-        );
-      },
-    );
+  // Free orphan reservations once the child's stdio has closed, which is
+  // after `exit` and after the last of its stderr has been read. `exit` can
+  // come first, and a heap exhaustion reported in stderr that has not been
+  // read yet would then close the reservation as an interruption, which the
+  // cap does not count. The new worker won't be able to claim the dead
+  // worker's reservation until completed_at is set, so this still races to
+  // be useful — but if it stalls, the existing 60s monitorWorker / 7200s
+  // lease-expiry path is the backstop, not this handler.
+  //
+  // A child that exits while still holding a reservation never finished
+  // the work, so the row is normally marked 'interrupted' and does not
+  // count toward the per-job cap. A SIGKILL from outside our own shutdown
+  // is marked 'killed', which the cap counts, so a job that exhausts the
+  // container's memory is abandoned after a bounded number of attempts
+  // instead of killing workers on every task it is retried on.
+  worker.on('close', (_code, signal) => {
+    finalizeOrphanedReservations(
+      adapter,
+      workerId,
+      heapExhausted
+        ? 'heap-exhausted'
+        : orphanedReservationReason(signal, isExiting),
+    ).catch((e) => {
+      Sentry.captureException(e);
+      log.error(
+        `worker: finalizeOrphanedReservations threw for worker ${workerId}`,
+        e,
+      );
+    });
   });
 
   if (worker.stdout) {
@@ -891,13 +987,38 @@ async function startWorker(
     );
   }
   if (worker.stderr) {
-    worker.stderr.on('data', (data: Buffer) => {
-      let message = data.toString();
+    let stderrLines = new StderrLines();
+    let classify = (line: string) => {
+      let kind = classifyStderrLine(line);
+      if (!kind || fatalHandled) {
+        return;
+      }
+      fatalHandled = true;
       let maybeLogUrl = currentState?.url ? ` (for ${currentState.url})` : '';
-      log.error(
-        `[worker ${name} priority ${priority}]${maybeLogUrl}: ${message}`,
-      );
-      if (message.includes('FATAL ERROR')) {
+      let message = recentStderr;
+      if (kind === 'heap-exhausted') {
+        // The child's heap ran out. That is not a verdict on the job: an
+        // index job stages its rows as it goes, and a retry of the same job
+        // resumes from them, so rejecting it here would throw away every
+        // file this attempt finished. Close the reservation as
+        // 'heap-exhausted' instead, which leaves the job unfulfilled for the
+        // next worker and counts toward the queue's own cap for heap
+        // exhaustion. No error doc either: the retry owns the job's rows, and
+        // it re-visits the file this attempt died on.
+        heapExhausted = true;
+        log.error(
+          `worker ${name} ran its heap out${maybeLogUrl}; leaving job ${currentState?.jobId ?? '(none)'} for a retry`,
+        );
+        finalizeOrphanedReservations(adapter, workerId, 'heap-exhausted').catch(
+          (e) => {
+            Sentry.captureException(e);
+            log.error(
+              `worker: finalizeOrphanedReservations threw for worker ${workerId}`,
+              e,
+            );
+          },
+        );
+      } else {
         // Snapshot the render state before any await: a `status|…` message
         // from the child can replace `currentState` mid-flight, and this error
         // belongs to whatever the child was rendering when it died.
@@ -919,7 +1040,7 @@ async function startWorker(
           // `not-ours` is the only case that yields those rows to someone
           // else. With no reservation to attribute the failure to, nothing
           // else owns them, so the error doc is still worth writing — the
-          // child's own exit handler closing the reservation first is a race
+          // child's own close handler closing the reservation first is a race
           // this path can lose.
           if (outcome !== 'not-ours' && url && realm) {
             await markFailedIndexEntry({ url, realm, deps, message });
@@ -932,13 +1053,38 @@ async function startWorker(
           );
         });
       }
+    };
+    worker.stderr.on('data', (data: Buffer) => {
+      let chunk = data.toString();
+      recentStderr = `${recentStderr}${chunk}`.slice(-4000);
+      let maybeLogUrl = currentState?.url ? ` (for ${currentState.url})` : '';
+      log.error(
+        `[worker ${name} priority ${priority}]${maybeLogUrl}: ${chunk}`,
+      );
+      for (let line of stderrLines.push(chunk)) {
+        classify(line);
+      }
+    });
+    // The last line may have no newline: it is read once the stream ends,
+    // which is before the child's `close`.
+    worker.stderr.on('end', () => {
+      for (let line of stderrLines.flush()) {
+        classify(line);
+      }
     });
   }
 
   let timeout = await Promise.race([
     new Promise<void>((r) => {
       worker.on('message', (message) => {
-        if (typeof message === 'string' && message.startsWith('ready:')) {
+        if (message === SECRETS_KEYRING_REQUEST) {
+          if (secretsKeyringMessage) {
+            worker.send(secretsKeyringMessage);
+          }
+        } else if (
+          typeof message === 'string' &&
+          message.startsWith('ready:')
+        ) {
           let id = message.substring('ready:'.length);
           workerId = id;
           // Expose the workerId so the manager-level SIGTERM drain

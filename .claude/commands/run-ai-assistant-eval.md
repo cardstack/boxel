@@ -11,6 +11,8 @@ optional, token is a comma-separated list of models as the picker names them
 
 Every model run spends real money and takes minutes. Run each model once per
 session. Never rerun a model whose result you have not read, and never loop.
+A plan that repeats runs, as the `skill-change-eval` skill's does, runs each
+repeat as its own session once the previous one is judged.
 
 ## 1. Ask what to run
 
@@ -144,6 +146,11 @@ stops such a run itself; do not stop a run for being slow or expensive.
 
 ## 4. Judge every result
 
+A conversation-only evaluation (`expectsNoWrites`, such as the `concierge-*`
+ones) is judged as below, but there is nothing built to check: judge the assistant's
+replies in the room against each criterion, and the snapshot only to confirm
+nothing was written.
+
 The runner cannot tell whether the work was right. That is your job, per
 model, from four sources:
 
@@ -161,6 +168,10 @@ model, from four sources:
      were asked for is a duplicated link, and it shows here as four.
    - a computed value is arithmetically right: check it against the fields it
      derives from, in the same card document.
+   - a card in the evaluation's `expectedChangedCards` is the target of the
+     change: compare it with its seed bytes in the run's `evaluation.json`
+     (base64 under `files[].content`, keyed by `path`). The
+     result JSON's `changedCards` lists the ones whose data differs.
 2. The screenshot next to it (open it with the Read tool): what the user would
    have seen, and whether it rendered at all.
 3. The result JSON in `eval-results/<session-id>/<model>.json`: verdict,
@@ -182,9 +193,17 @@ evidence, whether each holds. Then score:
   number of criteria), rounded to a whole number. A criterion that is half met
   (the field exists but is not shown, the edit landed but broke another view)
   counts as failed.
-- **0**: the verdict is not `pass`, or no card of the asked-for kind exists
-  in the test workspace. A pass with the wrong card (a placeholder, an
+- **0**: the verdict is `model-failure`, or no card of the asked-for kind exists
+  in the test workspace (an evaluation with `expectsNoWrites` asks for no
+  card). A pass with the wrong card (a placeholder, an
   unrelated card, only the pre-copied card untouched) is also 0.
+- An evaluation whose notes name a **known gap** is scored the same way, but
+  the analysis says which failed criteria are the gap and which are the model.
+- **Not scored**: the verdict is `host-failure`, `bot-failure` or
+  `runner-failure`. The run says nothing about the model, so the result card
+  leaves it out of the scores (tier `unscored`) whatever score is recorded.
+  Record `--score 0` with an analysis that names the failure, and judge what
+  the model did up to that point in the analysis.
 
 Write the analysis as markdown: a checklist of the criteria with ✓ or ✗ and
 one line of evidence each; then, for anything that failed or looked rough,

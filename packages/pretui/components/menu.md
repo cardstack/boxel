@@ -20,7 +20,7 @@ The same node tree drives **CommandPalette** (⌘K) and **Menubar**. That is del
 
 Open state is **controllable**: pass `@open` and `@onOpenChange` to drive it, or omit both and the component owns it. The `:trigger` block is yielded `(open, toggle)` either way. `@onSelect` fires after any item activates, alongside that node's own handler; `select` closes the panel _before_ invoking the handler, so a handler that opens a Dialog does not race the menu's teardown.
 
-Placement is `@align` (`'start' | 'end'`) for the common case, or `@placement` for full control. `@anchorElement` anchors the panel to something other than the trigger — that one argument is what lets a selection menu, a toolbar menu, and a context menu all be this same component.
+Placement is `@align` (`'start' | 'end'`) for the common case, or `@placement` for full control. `@anchorElement` anchors the panel to something other than the trigger — that one argument is what lets a selection menu, a toolbar menu, and a context menu all be this same component. Each open panel is a manual popover in the top layer, so no container's stacking, `z-index` or clipping can hide it, and a caller needs no stacking rule of its own; it stays where it was rendered in the DOM, so it keeps the theme around its trigger. Because nothing clips it, the menu closes once its trigger (or `@anchorElement`) scrolls out of view, and when a list moves it, since the browser hides a moved popover. If focus was in the menu, it goes back to the trigger without scrolling the page to it. A caller that drives `@open` and keeps it open gets the panel shown again beside the trigger, with any submenu closed.
 
 `@hoverDelay` (default 110ms) and `@safeDelay` (default 300ms) tune the pointer behaviour described below. `@label` names the root panel; `@platform` forces shortcut rendering, which the docs pages use.
 
@@ -40,7 +40,7 @@ Where Pretui improves on all of them:
 
 - **The safe triangle.** Moving the pointer diagonally from a submenu trigger toward the open submenu crosses sibling items on the way. Naïve implementations close the submenu the moment a sibling is hovered. Pretui defers a sibling's hover while the pointer is inside the triangle formed by the cursor and the submenu's near edge — the technique Amazon's mega-menu made famous. `@safeDelay` bounds it so a genuinely idle pointer still resolves.
 - **Platform-correct shortcuts.** `parseShortcut` / `formatShortcut` / `ariaKeyShortcuts` render ⌘⌥⇧ on Apple and Ctrl+Alt+Shift elsewhere, and emit a correct `aria-keyshortcuts` string. The `Kbd` component is exported so the same rendering is reachable outside a menu.
-- **Dismissal is a real focusable backdrop element**, not a `document` click listener — so focus containment and Escape behave under nested surfaces.
+- **Dismissal is a capture-phase `document` `pointerdown` listener**: a press outside the menu closes it. A press inside an ember-basic-dropdown portal counts as inside, so choosing an option from a Select hosted in the menu leaves the menu open.
 - **Timers are modifier-owned and one-shot.** The hover-intent and typeahead timers run through `OwnedTimers`, which clears every handle in its destructor. No re-arming timer, which is what keeps the component compatible with `await settled()` and therefore testable at all.
 
 ## Accessibility
@@ -49,7 +49,7 @@ Where Pretui improves on all of them:
 
 ## Theming
 
-Panel surface, border, and shadow come from the popover tokens; rows from the control tokens; the destructive tone from the season's destructive ramp. Check and submenu indicators are glyph-plus-position, not colour alone, so state survives greyscale and the screenshot test. No fixed dimensions — the panel sizes to its widest row with shortcuts right-aligned in their own column, so keyboard hints line up down the panel regardless of label length.
+Panel surface, border, and shadow come from the popover tokens; rows from the control tokens; the destructive tone from the theme's destructive ramp. Check and submenu indicators are glyph-plus-position, not color alone, so state survives grayscale and the screenshot test. No fixed dimensions — the panel sizes to its widest row with shortcuts right-aligned in their own column, so keyboard hints line up down the panel regardless of label length.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 

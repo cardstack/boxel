@@ -1,9 +1,12 @@
 import type * as JSONTypes from 'json-typescript';
-import type { Task, WorkerArgs } from './index.ts';
+import type { Task, TaskArgs, WorkerArgs } from './index.ts';
 import {
   jobIdentity,
   notifyAllFileChanges,
   notifyRealmIndexUpdated,
+  FOLLOW_AUTOMATION_KEY_APPROVALS_PATH,
+  type FollowAutomationKeyApprovalsRequest,
+  incrementalCompletionThatFits,
   userIdFromUsername,
   fetchUserPermissions,
   type RealmPermissions,
@@ -15,6 +18,7 @@ import {
   type QueueCoalesceDecision,
   registerQueueJobDefinition,
 } from '../queue.ts';
+import { SupportedMimeType } from '../supported-mime-type.ts';
 import { IndexRunner } from '../index-runner.ts';
 import {
   INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
@@ -29,6 +33,21 @@ import {
 } from '../jobs/prerender-html.ts';
 import type { JobInfo, Stats, IndexPhaseTimings } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
+import {
+  addRunIndexingUsage,
+  chargeRunIndexing,
+  meteredPrerenderer,
+  parseRunIndexing,
+  sameRunIndexing,
+  withRunIndexingRetries,
+  type RunIndexing,
+} from '../run-indexing.ts';
+import {
+  syncAutomationsAfterIndex,
+  type AutomationSyncOutcome,
+} from '../automation-index-hook.ts';
+import { taskAutomationChangeReporter } from '../automation-change-events.ts';
+import { taskRunChangeReporter } from '../automation-run-events.ts';
 
 export { fromScratchIndex, incrementalIndex };
 const DEFAULT_FROM_SCRATCH_JOB_TIMEOUT_SEC = 60 * 60;
@@ -68,6 +87,9 @@ export interface CoalescedCaller extends JSONTypes.Object {
   // supplied verbatim (see the event's `clientAuthored`). Null when the
   // request made no such report.
   clientAuthored: string[] | null;
+  // The matrix user whose write this is, when known, so a policy watcher hears
+  // only of their own writes. No event carries it.
+  initiatedBy: string | null;
   // Whether this caller announces the pass to subscribers the moment it
   // lands. False for a pass that is only a step in a larger write (the
   // module→instance flush), whose caller announces later, once its closing
@@ -110,6 +132,19 @@ export interface IncrementalArgs extends WorkerArgs {
   // `chooseIncrementalCoalesceDecision`. Non-optional for the same reason
   // `deferPrerenderHtml` is.
   readsOwnWrite: boolean;
+  // Whether anything this pass does is announced to the realm's subscribers
+  // on behalf of the writes behind it: the `prerender_html` event of the
+  // render job it spawns, and its own `incremental` event when no publisher
+  // waits on it (a follow-up pass). False only when every write behind the
+  // job asked for no realm events, so OR-merged. Read as true when absent, as
+  // on a job enqueued by a realm server predating the field.
+  realmEvents: boolean;
+  // The automation run whose commit this pass indexes, with the usage earlier
+  // passes of the same commit measured, or null for any other write (see
+  // `RunIndexing`). A pass carrying a run indexes nothing but that run's
+  // commit: it neither joins another publish's job nor is joined. Read as null
+  // when absent, as on a job enqueued by a realm server predating the field.
+  runIndexing: RunIndexing | null;
 }
 
 // An invalidation set an index pass computed but deliberately did not enqueue
@@ -125,6 +160,12 @@ export interface DeferredPrerenderHtml extends JSONTypes.Object {
   // predating the field.
   spawningIndexPass: SpawningIndexPass | null;
   generation: number;
+  // The run's indexing so far, when the deferring pass indexed an automation
+  // run's commit, including what that pass measured. Whoever takes the set on
+  // takes this on too, so the run is charged once, by the last job its commit
+  // causes. Null for any other write, and on a set from a worker predating
+  // the field.
+  runIndexing: RunIndexing | null;
 }
 
 export interface IncrementalResult {
@@ -161,6 +202,11 @@ export interface IncrementalResult {
   // named them. Optional so a result produced by an older worker mid-deploy
   // still parses; its absence leaves each caller announcing the pass itself.
   coalescedCallers?: CoalescedCaller[];
+  // Present only when the pass was the last job an automation run's commit
+  // caused: the run's indexing it charged, every earlier job's usage
+  // included. Kept on the job so a charge that could not be written can be
+  // priced again from it.
+  chargedRunIndexing?: RunIndexing;
 }
 
 // A pass that indexed more than one publish, as one of its callers sees it.
@@ -295,6 +341,8 @@ function parseIncrementalArgsForCoalesce(
     deferPrerenderHtml,
     carriedPrerenderHtmlChanges,
     readsOwnWrite,
+    realmEvents,
+    runIndexing,
   } = args;
   if (
     typeof realmURL !== 'string' ||
@@ -319,6 +367,8 @@ function parseIncrementalArgsForCoalesce(
       ? (carriedPrerenderHtmlChanges as IncrementalChange[])
       : [],
     readsOwnWrite: readsOwnWrite === true,
+    realmEvents: realmEvents !== false,
+    runIndexing: parseRunIndexing(runIndexing),
   };
 }
 
@@ -343,8 +393,14 @@ function chooseIncrementalCoalesceDecision(
   context: QueueCoalesceContext,
 ): QueueCoalesceDecision {
   let { incoming, candidates, inFlightCandidates } = context;
+  // A pending job indexing an automation run's commit indexes nothing else,
+  // and a run's publish joins nothing (see `RunIndexing`), so the candidate
+  // is the first pending job neither of them rules out. With none, the
+  // publish is inserted and runs after the lane's pending jobs.
   let sameTypeCandidate = candidates.find(
-    (candidate) => candidate.jobType === incoming.jobType,
+    (candidate) =>
+      candidate.jobType === incoming.jobType &&
+      sameRunIndexing(candidate.args, incoming.args),
   );
   if (sameTypeCandidate) {
     let existingArgs = parseIncrementalArgsForCoalesce(sameTypeCandidate.args);
@@ -398,6 +454,9 @@ function chooseIncrementalCoalesceDecision(
           // enough to make that true of the merged job.
           readsOwnWrite:
             existingArgs.readsOwnWrite || incomingArgs.readsOwnWrite,
+          // OR, because one write that announces is enough for the pass to
+          // announce what it does.
+          realmEvents: existingArgs.realmEvents || incomingArgs.realmEvents,
         },
       },
     };
@@ -432,7 +491,13 @@ function chooseIncrementalCoalesceDecision(
       if (!existingArgs) {
         continue;
       }
-      if (incrementalChangesCover(existingArgs.changes, incomingArgs.changes)) {
+      if (
+        incrementalChangesCover(existingArgs.changes, incomingArgs.changes) &&
+        // A running job's args can no longer change, so a publish that
+        // announces cannot ride on one whose render job won't.
+        (existingArgs.realmEvents || !incomingArgs.realmEvents) &&
+        sameRunIndexing(candidate.args, incoming.args)
+      ) {
         return { type: 'join', jobId: candidate.id };
       }
     }
@@ -484,16 +549,20 @@ function chooseFromScratchCoalesceDecision(
         // indexing of bytes it wrote. A publish naming nobody adds nobody,
         // which leaves an all-untagged job still reading as the realm owner.
         initiatedBy: mergeInitiators(sameTypeCandidate, incoming),
-        args: {
-          ...(isObjectLike(sameTypeCandidate.args)
-            ? sameTypeCandidate.args
-            : {}),
-          ...(isObjectLike(incoming.args) ? incoming.args : {}),
-          coalescedCallers: mergeCoalescedCallers(
-            getCoalescedCallers(sameTypeCandidate.args),
-            getCoalescedCallers(incoming.args),
-          ),
-        },
+        args: withFromScratchRealmEvents(
+          {
+            ...(isObjectLike(sameTypeCandidate.args)
+              ? sameTypeCandidate.args
+              : {}),
+            ...(isObjectLike(incoming.args) ? incoming.args : {}),
+            coalescedCallers: mergeCoalescedCallers(
+              getCoalescedCallers(sameTypeCandidate.args),
+              getCoalescedCallers(incoming.args),
+            ),
+          },
+          fromScratchAnnounces(sameTypeCandidate.args) ||
+            fromScratchAnnounces(incoming.args),
+        ),
       },
     };
   }
@@ -516,19 +585,53 @@ function chooseFromScratchCoalesceDecision(
   // the swapped files. Force a fresh row instead. The same holds for every
   // pass a realm publish enqueues (`awaitedByPublish`), with or without the
   // clear: the publish has just swapped in new files, and an already-running
-  // pass may have read the file mtimes before that swap.
+  // pass may have read the file mtimes before that swap. And the same holds
+  // for a pass whose caller asks for a fresh one (`freshPass`): the caller
+  // changed something a pass reads only when it starts, such as one row's
+  // modified time or whether the realm has a host URL.
+  //
+  // A pass that announces never rides on a running one that doesn't: a
+  // running job's args can no longer change, so its subscribers would never
+  // hear of a pass someone asked to announce.
   if (
     !incomingClearsLastModified(incoming.args) &&
-    !argsAwaitedByPublish(incoming.args)
+    !argsAwaitedByPublish(incoming.args) &&
+    !argsAskForFreshPass(incoming.args)
   ) {
     for (let candidate of inFlightCandidates) {
-      if (candidate.jobType === incoming.jobType) {
+      if (
+        candidate.jobType === incoming.jobType &&
+        (fromScratchAnnounces(candidate.args) ||
+          !fromScratchAnnounces(incoming.args))
+      ) {
         return { type: 'join', jobId: candidate.id };
       }
     }
   }
 
   return { type: 'insert' };
+}
+
+// Whether a from-scratch pass announces anything to the realm's subscribers,
+// read from the `realmEvents` key of its args. The key is false for a pass the
+// system starts on its own: a deploy of a realm's content, the post-deploy
+// reindex of every realm, an operator's reindex. Indexing that a user's own
+// session did not ask for must not reset that session's loader mid-use, so
+// such a pass announces nothing: its render job sends no `prerender_html`
+// event and its follow-up passes send no `incremental` event. Open tabs pick
+// the result up on their next load. Peer replicas are still told through
+// NOTIFY. The key is carried only when false, so an absent key announces, and
+// it is OR-merged on coalesce like `IncrementalArgs.realmEvents`.
+export function fromScratchAnnounces(args: unknown): boolean {
+  return !(isObjectLike(args) && args.realmEvents === false);
+}
+
+function withFromScratchRealmEvents(
+  args: JSONTypes.Object,
+  announces: boolean,
+): JSONTypes.Object {
+  let { realmEvents: _realmEvents, ...rest } = args;
+  return announces ? rest : { ...rest, realmEvents: false };
 }
 
 function incomingClearsLastModified(args: unknown): boolean {
@@ -541,6 +644,12 @@ function incomingClearsLastModified(args: unknown): boolean {
 // so a job enqueued before this field existed reads as false.
 function argsAwaitedByPublish(args: unknown): boolean {
   return isObjectLike(args) && args.awaitedByPublish === true;
+}
+
+// Set by a caller that changed what a pass reads when it starts, so a pass
+// already running can't serve it. Absent on every other index path.
+function argsAskForFreshPass(args: unknown): boolean {
+  return isObjectLike(args) && args.freshPass === true;
 }
 
 // The index pass a spawned prerender_html job waits on: this one. A pass run
@@ -557,10 +666,12 @@ function spawningIndexPassFor(
 // The args of the follow-up job a pass's commit enqueues when peer commits
 // keep leaving its rows stale (see `CommitValidation.followUpJobArgs`). No
 // publisher waits on it, so it carries no callers, and it announces its own
-// pass when it lands (see `incrementalIndex`).
+// pass when it lands (see `incrementalIndex`) — unless the writes behind the
+// pass it follows asked for no realm events, which it inherits.
 function followUpIncrementalArgs(
   realmURL: string,
   realmUsername: string,
+  realmEvents: boolean,
 ): (
   changes: IncrementalChange[],
   ignoreData: Record<string, string>,
@@ -574,6 +685,8 @@ function followUpIncrementalArgs(
     deferPrerenderHtml: false,
     carriedPrerenderHtmlChanges: [],
     readsOwnWrite: false,
+    realmEvents,
+    runIndexing: null,
   });
 }
 
@@ -591,7 +704,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   reportStatus,
   reportProgress,
   dbAdapter,
-  matrixURL,
+  matrixServerName,
   indexWriter,
   getReader,
   getAuthedFetch,
@@ -601,6 +714,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
   queuePublisher,
   createPrerenderAuth,
   skipPrerenderHtmlRealms,
+  reportRealmEvent,
 }) =>
   async function (args) {
     let { jobInfo, realmUsername, realmURL } = args;
@@ -608,8 +722,11 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       `${jobIdentity(args.jobInfo)} starting from-scratch indexing for job: ${JSON.stringify(args)}`,
     );
     reportStatus(jobInfo, 'start');
-    let userId = userIdFromUsername(realmUsername, matrixURL);
-    let permissions = await fetchUserPermissions(dbAdapter, { userId });
+    let userId = userIdFromUsername(realmUsername, matrixServerName);
+    let permissions = await fetchUserPermissions(dbAdapter, {
+      userId,
+      includePublicRealms: true,
+    });
     let prerenderPermissions = ensureRealmOwnerPermissions(
       permissions,
       realmURL,
@@ -672,6 +789,7 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
           // From-scratch: the prerender job runs the realm-wide module
           // pre-warm sweep before its format renders.
           preWarm: true,
+          announce: fromScratchAnnounces(args),
           // The pass is its family's exclusive work, so the render is too.
           lane: prerenderHtmlLaneFollowing(realmURL, jobInfo),
         }).catch((e) => {
@@ -680,7 +798,11 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
           );
         });
       },
-      followUpJobArgs: followUpIncrementalArgs(realmURL, realmUsername),
+      followUpJobArgs: followUpIncrementalArgs(
+        realmURL,
+        realmUsername,
+        fromScratchAnnounces(args),
+      ),
       auth,
       fetch: _fetch,
       prerenderer,
@@ -723,6 +845,40 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
     // Grafana variants, direct `enqueueReindexRealmJob`) don't otherwise run
     // `clearRealmIndexCachesAndBroadcast()`. Best-effort, same as above.
     await notifyRealmIndexUpdated(dbAdapter, args.realmURL);
+    // The pass rebuilt the whole realm, so every automation in it follows
+    // its card.
+    let synced = await syncAutomationsAfterPass(log, jobInfo, {
+      dbAdapter,
+      definitionLookup,
+      virtualNetwork,
+      realmURL,
+      readFile: realmFileReader(_fetch),
+      reportRunChange: taskRunChangeReporter({
+        dbAdapter,
+        virtualNetwork,
+        reportRealmEvent,
+        log,
+      }),
+      reportAutomationChange: taskAutomationChangeReporter({
+        virtualNetwork,
+        reportRealmEvent,
+        log,
+      }),
+    });
+    // The realm checks the automations' key approvals in full, which the
+    // hook can't, as the worker reads no operation definitions. It hears of
+    // the pass from here whoever started it, a reindex no realm awaits
+    // included. It isn't asked when the hook left nothing to check (every
+    // automation paused or just removed), since asking mounts the realm. A
+    // failed sync still asks, as the hook can't say what state its row is in.
+    let followable = [...synced.values()].some(
+      (outcome) =>
+        outcome.kind === 'failed' ||
+        (outcome.kind !== 'removed' && outcome.automation.state !== 'paused'),
+    );
+    if (followable) {
+      await followAutomationKeyApprovalsInRealm(log, jobInfo, _fetch, realmURL);
+    }
     reportStatus(args.jobInfo, 'finish');
     let queueClaim = queueClaimOf(jobInfo);
     return {
@@ -741,7 +897,7 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
   reportStatus,
   reportProgress,
   dbAdapter,
-  matrixURL,
+  matrixServerName,
   indexWriter,
   getReader,
   getAuthedFetch,
@@ -751,16 +907,25 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
   queuePublisher,
   createPrerenderAuth,
   reportRealmEvent,
+  meteredCharges,
 }) =>
   async function (args) {
+    let startedAt = Date.now();
     let { jobInfo, realmUsername, changes, realmURL } = args;
+    let runIndexing = parseRunIndexing(args.runIndexing);
+    // A pass indexing a run's commit measures the tab time of every render it
+    // makes, for the charge (see `RunIndexing`).
+    let meter = runIndexing ? meteredPrerenderer(prerenderer) : undefined;
 
     log.debug(
       `${jobIdentity(jobInfo)} starting incremental indexing for job: ${JSON.stringify(args)}`,
     );
     reportStatus(jobInfo, 'start');
-    let userId = userIdFromUsername(realmUsername, matrixURL);
-    let permissions = await fetchUserPermissions(dbAdapter, { userId });
+    let userId = userIdFromUsername(realmUsername, matrixServerName);
+    let permissions = await fetchUserPermissions(dbAdapter, {
+      userId,
+      includePublicRealms: true,
+    });
     let prerenderPermissions = ensureRealmOwnerPermissions(
       permissions,
       realmURL,
@@ -776,6 +941,43 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       ? args.carriedPrerenderHtmlChanges
       : [];
     let deferredPrerenderHtml: DeferredPrerenderHtml | undefined;
+    // A pass indexing a run's commit holds its render set until the pass is
+    // done, as a deferring pass does, and enqueues the render then: the job
+    // that renders it charges the run, so it has to carry what this pass
+    // measured, which is known only once the pass ends.
+    let holdsPrerenderHtml = deferPrerenderHtml || runIndexing !== null;
+    let enqueueRender = (
+      set: Pick<
+        DeferredPrerenderHtml,
+        'changes' | 'loaderEpoch' | 'spawningIndexPass' | 'generation'
+      >,
+      renderRunIndexing: RunIndexing | null,
+    ) =>
+      enqueuePrerenderHtmlJob(queuePublisher, {
+        realmURL,
+        realmUsername,
+        changes: set.changes,
+        spawningIndexPasses: set.spawningIndexPass
+          ? [set.spawningIndexPass]
+          : [],
+        generation: set.generation,
+        loaderEpoch: set.loaderEpoch,
+        spawningJobId: jobInfo?.jobId ?? null,
+        spawningPriority: prerenderSpawnedPriority({
+          realmURL,
+          indexPriority: jobInfo?.priority ?? systemInitiatedPriority,
+        }),
+        timeoutSec: INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
+        // Incremental: no realm-wide sweep — its cost is O(realm module
+        // count), deliberately not paid on incrementals.
+        preWarm: false,
+        announce: args.realmEvents !== false,
+        // The writer's own render lane, the one the bulk-write render hold
+        // names, so another writer's render work neither waits behind this
+        // one nor merges into it.
+        lane: prerenderHtmlLaneFollowing(realmURL, jobInfo),
+        runIndexing: renderRunIndexing,
+      });
 
     let _fetch = await getAuthedFetch(args);
     let reader = getReader(_fetch, realmURL);
@@ -800,14 +1002,15 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
           url,
           operation,
         }));
-        if (deferPrerenderHtml) {
-          // The caller owns this set now — either it carries it into a later
-          // pass of the same write, or it enqueues the job itself. Anything
-          // an earlier pass handed us rides along rather than being dropped
-          // on the floor by a pass that enqueues nothing. A pass announces
-          // more than once when its commit re-visits for a peer, so each
-          // announcement adds to what the earlier ones deferred, and the
-          // latest loader epoch is the one the set renders under.
+        if (holdsPrerenderHtml) {
+          // For a deferring pass, the caller owns this set now — either it
+          // carries it into a later pass of the same write, or it enqueues
+          // the job itself. Anything an earlier pass handed us rides along
+          // rather than being dropped on the floor by a pass that enqueues
+          // nothing. A pass announces more than once when its commit
+          // re-visits for a peer, so each announcement adds to what the
+          // earlier ones deferred, and the latest loader epoch is the one the
+          // set renders under.
           deferredPrerenderHtml = {
             changes: mergePrerenderHtmlChanges(
               deferredPrerenderHtml?.changes ?? carriedPrerenderHtmlChanges,
@@ -816,44 +1019,36 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
             loaderEpoch,
             spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
             generation: provisionalGeneration,
+            runIndexing: null,
           };
           return;
         }
-        enqueuePrerenderHtmlJob(queuePublisher, {
-          realmURL,
-          realmUsername,
-          changes: mergePrerenderHtmlChanges(
-            carriedPrerenderHtmlChanges,
-            changes,
-          ),
-          spawningIndexPasses: [spawningIndexPassFor(jobInfo, passId)].filter(
-            (pass) => pass !== null,
-          ),
-          generation: provisionalGeneration,
-          loaderEpoch,
-          spawningJobId: jobInfo?.jobId ?? null,
-          spawningPriority: prerenderSpawnedPriority({
-            realmURL,
-            indexPriority: jobInfo?.priority ?? systemInitiatedPriority,
-          }),
-          timeoutSec: INCREMENTAL_INDEX_JOB_TIMEOUT_SEC,
-          // Incremental: no realm-wide sweep — its cost is O(realm module
-          // count), deliberately not paid on incrementals.
-          preWarm: false,
-          // The writer's own render lane, the one the bulk-write render hold
-          // names, so another writer's render work neither waits behind this
-          // one nor merges into it.
-          lane: prerenderHtmlLaneFollowing(realmURL, jobInfo),
-        }).catch((e) => {
+        enqueueRender(
+          {
+            changes: mergePrerenderHtmlChanges(
+              carriedPrerenderHtmlChanges,
+              changes,
+            ),
+            loaderEpoch,
+            spawningIndexPass: spawningIndexPassFor(jobInfo, passId),
+            generation: provisionalGeneration,
+          },
+          null,
+        ).catch((e) => {
           log.warn(
             `${jobIdentity(jobInfo)} failed to enqueue prerender_html job for ${realmURL}: ${(e as Error)?.message}`,
           );
         });
       },
-      followUpJobArgs: followUpIncrementalArgs(realmURL, realmUsername),
+      followUpJobArgs: followUpIncrementalArgs(
+        realmURL,
+        realmUsername,
+        args.realmEvents !== false,
+      ),
       auth,
       fetch: _fetch,
-      prerenderer,
+      prerenderer: meter?.prerenderer ?? prerenderer,
+      ...(meter ? { aroundPeerRevisit: meter.excluding } : {}),
       ignoreData: args.ignoreData,
       realmOwnerUserId: userId,
     });
@@ -885,14 +1080,132 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       // replica drops the index-derived caches a publisher's realm would have
       // dropped after its own pass. The event names no types, so every live
       // query re-runs rather than trusting a set nothing bounded.
-      reportRealmEvent?.({
-        eventName: 'index',
-        indexType: 'incremental',
-        invalidations: invalidations.map((href) => href.replace(/\.json$/, '')),
-        ...(generation !== undefined ? { generation } : {}),
-        realmURL,
-      });
+      // The replicas drop their caches whatever the writes asked; only the
+      // announcement to hosts is withheld from a pass following writes that
+      // asked for no realm events.
+      if (args.realmEvents !== false) {
+        let { event, warning } = incrementalCompletionThatFits({
+          eventName: 'index',
+          indexType: 'incremental',
+          invalidations: invalidations.map((href) =>
+            href.replace(/\.json$/, ''),
+          ),
+          ...(generation !== undefined ? { generation } : {}),
+          realmURL,
+        });
+        if (warning) {
+          log.warn(
+            `${jobIdentity(jobInfo)} index event for ${realmURL} ${warning}`,
+          );
+        }
+        reportRealmEvent?.(event);
+      }
       await notifyRealmIndexUpdated(dbAdapter, realmURL);
+    }
+    // A deleted card's row is gone from the index, so the pass's changes are
+    // named alongside what it visited.
+    let synced = await syncAutomationsAfterPass(log, jobInfo, {
+      dbAdapter,
+      definitionLookup,
+      virtualNetwork,
+      realmURL,
+      touched: [...invalidations, ...changes.map(({ url }) => url)],
+      readFile: realmFileReader(_fetch),
+      reportRunChange: taskRunChangeReporter({
+        dbAdapter,
+        virtualNetwork,
+        reportRealmEvent,
+        log,
+      }),
+      reportAutomationChange: taskAutomationChangeReporter({
+        virtualNetwork,
+        reportRealmEvent,
+        log,
+      }),
+    });
+    // The hook can't check the automations' key approvals in full, as the
+    // worker reads no operation definitions, so the pass asks the realm to,
+    // whoever started it: a pass no realm awaits (the prerender reconcile's
+    // retry, a commit's follow-up) has nobody else to check it, and a realm
+    // awaiting the pass may have stopped before it landed. The realm answers
+    // at once and checks beside the pass. A paused automation, or one the
+    // pass removed, has nothing to check.
+    let touchedAutomations = [...synced]
+      .filter(
+        ([, outcome]) =>
+          outcome.kind === 'failed' ||
+          (outcome.kind !== 'removed' && outcome.automation.state !== 'paused'),
+      )
+      .map(([automationId]) => automationId);
+    if (touchedAutomations.length > 0) {
+      await followAutomationKeyApprovalsInRealm(
+        log,
+        jobInfo,
+        _fetch,
+        realmURL,
+        {
+          automationIds: touchedAutomations,
+          reportChanges: args.realmEvents !== false,
+        },
+      );
+    }
+    let chargedRunIndexing: RunIndexing | undefined;
+    if (runIndexing) {
+      // The run's indexing so far, with this pass's: the worker process was
+      // this job's from the start of the task, and the tabs for the renders
+      // it made through the meter.
+      // Commit validation that another writer's commit caused is left out
+      // (see `RunIndexing`).
+      let measured = addRunIndexingUsage(runIndexing, {
+        workerProcessSeconds: Math.max(
+          0,
+          (Date.now() - startedAt - (phaseTimings?.validationMs ?? 0)) / 1000,
+        ),
+        prerenderTabSeconds: meter!.tabSeconds(),
+      });
+      if (deferPrerenderHtml) {
+        // The write's later pass takes this on with the render set. A pass
+        // that announced no render set still hands the run's indexing over,
+        // with nothing to render.
+        deferredPrerenderHtml = deferredPrerenderHtml
+          ? { ...deferredPrerenderHtml, runIndexing: measured }
+          : {
+              changes: [],
+              loaderEpoch: '',
+              spawningIndexPass: null,
+              generation: generation ?? 0,
+              runIndexing: measured,
+            };
+      } else {
+        let set = deferredPrerenderHtml;
+        // Held for this pass's own render, not the caller's to carry.
+        deferredPrerenderHtml = undefined;
+        let enqueued = false;
+        if (set && set.changes.length > 0) {
+          try {
+            await withRunIndexingRetries(() => enqueueRender(set, measured));
+            enqueued = true;
+          } catch (e) {
+            log.warn(
+              `${jobIdentity(jobInfo)} failed to enqueue prerender_html job for ${realmURL}: ${(e as Error)?.message}`,
+            );
+          }
+        }
+        if (!enqueued) {
+          // Nothing left to render, or the render could not be queued, so
+          // this pass is the last job the run's commit causes. A render that
+          // was never queued never ran for the run, so the run is charged for
+          // the indexing that did.
+          chargedRunIndexing = measured;
+          await chargeRunIndexing({
+            dbAdapter,
+            meteredCharges,
+            runIndexing: measured,
+            indexJob: jobInfo?.jobId,
+            log,
+          });
+        }
+      }
     }
     reportStatus(jobInfo, 'finish');
     let queueClaim = queueClaimOf(jobInfo);
@@ -907,8 +1220,108 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       ...(queueClaim ? { queueClaim } : {}),
       ...(deferredPrerenderHtml !== undefined ? { deferredPrerenderHtml } : {}),
       coalescedCallers,
+      ...(chargedRunIndexing ? { chargedRunIndexing } : {}),
     };
   };
+
+// Reads a realm file's source as text with the pass's authorized fetch, for
+// the automation hook to compare an automation's script with its key
+// approvals; undefined when it can't be read.
+function realmFileReader(
+  _fetch: typeof globalThis.fetch,
+): (url: string) => Promise<string | undefined> {
+  return async (url) => {
+    try {
+      let response = await _fetch(url, {
+        headers: { Accept: SupportedMimeType.CardSource },
+      });
+      return response.ok ? await response.text() : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+// The automation card's index hook, run once the pass has committed. The index
+// is already committed, so a failure here is logged, naming the automation
+// when one automation's sync failed, and leaves the job a success: the next
+// pass over the card syncs its automation again. Returns what it did to each
+// automation it synced: nothing when the whole sync failed.
+async function syncAutomationsAfterPass(
+  log: TaskArgs['log'],
+  jobInfo: JobInfo | undefined,
+  args: Parameters<typeof syncAutomationsAfterIndex>[0],
+): Promise<Map<string, AutomationSyncOutcome>> {
+  try {
+    let synced = await syncAutomationsAfterIndex(args);
+    for (let [automationId, result] of synced) {
+      if (result.kind === 'failed') {
+        log.warn(
+          `${jobIdentity(jobInfo)} failed to sync automation ${automationId} with its card: ${(result.error as Error)?.message}`,
+        );
+      } else if (result.kind !== 'unchanged') {
+        log.debug(
+          `${jobIdentity(jobInfo)} automation ${automationId} ${result.kind}${
+            result.kind === 'removed' ? ` (${result.reason})` : ''
+          } after indexing its card`,
+        );
+      }
+    }
+    return synced;
+  } catch (e) {
+    log.warn(
+      `${jobIdentity(jobInfo)} failed to sync automations with their cards in ${args.realmURL}: ${(e as Error)?.message}`,
+    );
+    return new Map();
+  }
+}
+
+// How long an index pass waits for the realm to take its request to check
+// the automations' key approvals. The realm answers once the check has
+// started, so this covers reaching a realm server and its mounting the realm;
+// the job holds the realm's index lane while it waits.
+const FOLLOW_AUTOMATION_KEY_APPROVALS_TIMEOUT_MS = 10_000;
+
+// Asks the realm to check the key approvals of its automations in full
+// (`FOLLOW_AUTOMATION_KEY_APPROVALS_PATH`): every one in it, or only those
+// `touched` names, as the realm's own user, through
+// the pass's fetch. The request reaches one realm server, which mounts the
+// realm if it hasn't. The index is already committed, so a refusal or failure
+// is logged and leaves the job a success: an automation then stays as the
+// hook left it until the next pass over it, an approval landing, or its next
+// run's admission.
+async function followAutomationKeyApprovalsInRealm(
+  log: TaskArgs['log'],
+  jobInfo: JobInfo | undefined,
+  _fetch: typeof globalThis.fetch,
+  realmURL: string,
+  touched?: FollowAutomationKeyApprovalsRequest,
+): Promise<void> {
+  let url = new URL(
+    FOLLOW_AUTOMATION_KEY_APPROVALS_PATH.replace(/^\//, ''),
+    realmURL,
+  ).href;
+  try {
+    let response = await _fetch(url, {
+      method: 'POST',
+      headers: {
+        Accept: SupportedMimeType.JSONAPI,
+        ...(touched ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(touched ? { body: JSON.stringify(touched) } : {}),
+      signal: AbortSignal.timeout(FOLLOW_AUTOMATION_KEY_APPROVALS_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      log.warn(
+        `${jobIdentity(jobInfo)} the realm ${realmURL} refused to check its automations' key approvals: ${response.status} ${await response.text()}`,
+      );
+    }
+  } catch (e) {
+    log.warn(
+      `${jobIdentity(jobInfo)} couldn't ask the realm ${realmURL} to check its automations' key approvals: ${(e as Error)?.message}`,
+    );
+  }
+}
 
 export function ensureRealmOwnerPermissions(
   permissions: RealmPermissions,

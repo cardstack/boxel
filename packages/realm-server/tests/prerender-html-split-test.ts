@@ -6,6 +6,7 @@ import {
   IndexWriter,
   VirtualNetwork,
   getQueueJobCoalesceHandler,
+  markVisitRequestFailure,
   renderScopeFor,
   systemInitiatedPrerenderHtmlPriority,
   systemInitiatedPriority,
@@ -34,6 +35,7 @@ import type { PrerenderHtmlArgs } from '@cardstack/runtime-common/tasks/prerende
 import type { SpawningIndexPass } from '@cardstack/runtime-common/jobs/prerender-html';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  closeTestPgAdapter,
   createTestPgAdapter,
   prepareTestDB,
   testRealm,
@@ -73,6 +75,8 @@ function prerenderHtmlArgs(
     spawningJobId: 100,
     coalescedPublishes: null,
     preWarm: false,
+    announce: true,
+    runIndexing: null,
     ...overrides,
   };
 }
@@ -356,6 +360,77 @@ module(basename(import.meta.filename), function () {
         }),
       );
       assert.deepEqual(decision, { type: 'join', jobId: 9 });
+    });
+
+    test('a merged job announces when either publish does', function (assert) {
+      for (let [existingAnnounces, incomingAnnounces, merged] of [
+        [true, false, true],
+        [false, true, true],
+        [false, false, false],
+      ]) {
+        let decision = coalesce(
+          context({
+            incoming: spec(prerenderHtmlArgs({ announce: incomingAnnounces })),
+            candidates: [
+              candidate(42, prerenderHtmlArgs({ announce: existingAnnounces })),
+            ],
+          }),
+        );
+        if (decision.type !== 'join') {
+          throw new Error('expected a join decision');
+        }
+        assert.strictEqual(
+          (decision.update?.args as PrerenderHtmlArgs).announce,
+          merged,
+          `existing ${existingAnnounces}, incoming ${incomingAnnounces}`,
+        );
+      }
+    });
+
+    test('a job enqueued without the announce flag announces', function (assert) {
+      let { announce: _announce, ...withoutFlag } = prerenderHtmlArgs();
+      let decision = coalesce(
+        context({
+          incoming: spec(prerenderHtmlArgs({ announce: false })),
+          candidates: [candidate(42, withoutFlag)],
+        }),
+      );
+      if (decision.type !== 'join') {
+        throw new Error('expected a join decision');
+      }
+      assert.true((decision.update?.args as PrerenderHtmlArgs).announce);
+    });
+
+    test('an announcing publish does not ride on an in-flight job that announces nothing', function (assert) {
+      let inFlight = prerenderHtmlArgs({
+        spawningIndexPasses: passes(100, 200),
+        announce: false,
+      });
+      let announcing = coalesce(
+        context({
+          incoming: spec(
+            prerenderHtmlArgs({ spawningIndexPasses: passes(200) }),
+          ),
+          inFlightCandidates: [candidate(9, inFlight)],
+        }),
+      );
+      assert.deepEqual(announcing, { type: 'insert' });
+      let silent = coalesce(
+        context({
+          incoming: spec(
+            prerenderHtmlArgs({
+              spawningIndexPasses: passes(200),
+              announce: false,
+            }),
+          ),
+          inFlightCandidates: [candidate(9, inFlight)],
+        }),
+      );
+      assert.deepEqual(
+        silent,
+        { type: 'join', jobId: 9 },
+        'a publish that announces nothing still rides on it',
+      );
     });
 
     test('inserts rather than joining an in-flight job that does not wait on the incoming spawning pass', function (assert) {
@@ -723,7 +798,7 @@ module(basename(import.meta.filename), function () {
     });
 
     hooks.afterEach(async function () {
-      await adapter.close();
+      await closeTestPgAdapter(adapter);
     });
 
     const url = (name: string) => `${testRealm}${name}.json`;
@@ -936,7 +1011,7 @@ module(basename(import.meta.filename), function () {
     });
 
     hooks.afterEach(async function () {
-      await adapter.close();
+      await closeTestPgAdapter(adapter);
     });
 
     function jobInfo() {
@@ -1077,6 +1152,53 @@ module(basename(import.meta.filename), function () {
       };
     }
 
+    test('a render records the URL it was made against, and a failed render keeps the URL of the HTML it keeps', async function (assert) {
+      let url = `${testRealm}rendered-against.json`;
+      let renderedAgainst = async () =>
+        (
+          (await adapter.execute(
+            `SELECT rendered_against_url FROM prerendered_html WHERE url = $1 AND type = 'instance'`,
+            { bind: [url] },
+          )) as { rendered_against_url: string | null }[]
+        )[0]?.rendered_against_url;
+
+      await writeInstance(1, url, '<div>good</div>');
+      assert.strictEqual(
+        await renderedAgainst(),
+        testRealm,
+        "a render records the realm's URL",
+      );
+
+      // The kept render was made against another URL, as it is once renders
+      // are made against a canonical host URL.
+      let hostURL = 'https://site.example.test/';
+      await adapter.execute(
+        `UPDATE prerendered_html SET rendered_against_url = $1 WHERE url = $2`,
+        { bind: [hostURL, url] },
+      );
+      let batch = await makeBatch(2);
+      await batch.seedPrerenderedHtmlInvalidations([
+        { url, operation: 'update' },
+      ]);
+      await batch.updatePrerenderedHtmlEntry(new URL(url), {
+        type: 'instance-error',
+        error: { message: 'boom', status: 500, additionalErrors: null },
+      } as any);
+      await batch.done();
+
+      let row = await productionRow(url);
+      assert.strictEqual(
+        row.isolated_html,
+        '<div>good</div>',
+        'the failed render keeps the earlier HTML',
+      );
+      assert.strictEqual(
+        await renderedAgainst(),
+        hostURL,
+        'and the URL that HTML was rendered against',
+      );
+    });
+
     // Withholding a stale-shell failure has to happen on THIS channel as well
     // as on `boxel_index`, because `effectiveHasError()` is
     // `COALESCE(i.has_error, FALSE) OR (ph.error_doc IS NOT NULL AND
@@ -1182,7 +1304,12 @@ module(basename(import.meta.filename), function () {
       async function writeError(
         generation: number,
         url: string,
-        opts: { diagnostics?: Diagnostics; message?: string } = {},
+        opts: {
+          diagnostics?: Diagnostics;
+          message?: string;
+          // The marker the fetch boundary stamps on the error itself.
+          gatewayFailureMarker?: boolean;
+        } = {},
       ) {
         let batch = await makeBatch(generation);
         await batch.seedPrerenderedHtmlInvalidations([
@@ -1194,11 +1321,56 @@ module(basename(import.meta.filename), function () {
             message: opts.message ?? 'Gateway or network failure',
             status: 502,
             additionalErrors: null,
+            ...(opts.gatewayFailureMarker ? { gatewayFailure: true } : {}),
           },
           ...(opts.diagnostics ? { diagnostics: opts.diagnostics } : {}),
         } as any);
         await batch.done();
       }
+
+      test('a withheld gateway failure takes its own lane alone, not the transient one beside it', async function (assert) {
+        let url = `${testRealm}gateway-one-lane.json`;
+        await writeInstance(1, url, '<div>good</div>');
+
+        await writeError(2, url, {
+          diagnostics: { gatewayFailure: ['instance'] } as Diagnostics,
+          gatewayFailureMarker: true,
+        });
+
+        let row = await productionRow(url);
+        let diagnostics = row.diagnostics as Diagnostics | null;
+        assert.strictEqual(row.error_doc, null, 'withheld');
+        assert.strictEqual(
+          diagnostics?.gatewayFailureRenders,
+          1,
+          'the gateway lane counts it',
+        );
+        assert.notOk(
+          diagnostics?.transientRenderFailure,
+          'the transient verdict is not stamped beside it',
+        );
+      });
+
+      test('a gateway failure with no render to keep is the row’s error, retried by the transient lane', async function (assert) {
+        let url = `${testRealm}gateway-nothing-kept.json`;
+
+        await writeError(1, url, {
+          diagnostics: { gatewayFailure: ['instance'] } as Diagnostics,
+          gatewayFailureMarker: true,
+        });
+
+        let row = await productionRow(url);
+        assert.ok(row.error_doc, 'with nothing to keep, the failure surfaces');
+        assert.true(
+          (row.error_doc as Record<string, unknown> | null)?.noGoodRowToKeep,
+          'and counts as the row’s error',
+        );
+        assert.deepEqual(
+          (row.diagnostics as Diagnostics | null)?.transientRenderFailure,
+          ['instance'],
+          'the transient lane, which retries error rows, takes it',
+        );
+      });
 
       test('a covered verdict keeps the published render and writes no error', async function (assert) {
         let url = `${testRealm}gateway-withheld.json`;
@@ -1757,6 +1929,126 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test('the write buffer drains once the rows it holds reach its size budget, before the row-count threshold', async function (assert) {
+      // A row is as large as what it carries, and a large text file's row
+      // carries the file's whole text. The buffer drains on the size of what
+      // it holds as well as on its row count, so a run of such rows is written
+      // as it goes instead of piling up in the worker until the pass ends.
+      let batch = await indexWriter.createBatch(
+        new URL(testRealm),
+        virtualNetwork,
+        jobInfo(),
+      );
+      let text = 'x'.repeat(5 * 1024 * 1024);
+      let file = (name: string) => ({
+        type: 'file' as const,
+        lastModified: 1,
+        resourceCreatedAt: 1,
+        deps: new Set<string>(),
+        searchData: { name, content: text },
+      });
+      let pendingCount = async () =>
+        Number(
+          (
+            (await adapter.execute(
+              `SELECT COUNT(*) AS count FROM boxel_index_pending WHERE realm_url = $1`,
+              { bind: [testRealm] },
+            )) as { count: string | number }[]
+          )[0]?.count,
+        );
+
+      await batch.bufferEntry(new URL(`${testRealm}a.txt`), file('a.txt'));
+      assert.strictEqual(
+        await pendingCount(),
+        0,
+        'a row under the size budget stays buffered',
+      );
+
+      await batch.bufferEntry(new URL(`${testRealm}b.txt`), file('b.txt'));
+      assert.strictEqual(
+        await pendingCount(),
+        2,
+        'the row that takes the buffer past its size budget drains both buffered rows, far short of the row-count threshold',
+      );
+    });
+
+    test('a flush upserts error rows in slices bounded by their size once they take on their last-known-good rows', async function (assert) {
+      // An error row is small in the buffer, but preparing it folds in the
+      // row's last-known-good production version, which for a large text file
+      // carries the file's whole text. Each upsert the flush sends is bounded
+      // by the prepared rows' size, so error rows over large files are not
+      // sent as one statement.
+      let text = 'x'.repeat(9 * 1024 * 1024);
+      let urls = [new URL(`${testRealm}a.txt`), new URL(`${testRealm}b.txt`)];
+      let published = await indexWriter.createBatch(
+        new URL(testRealm),
+        virtualNetwork,
+        jobInfo(),
+      );
+      await published.invalidate(urls);
+      for (let url of urls) {
+        await published.bufferEntry(url, {
+          type: 'file',
+          lastModified: 1,
+          resourceCreatedAt: 1,
+          deps: new Set<string>(),
+          searchData: { content: text },
+        });
+      }
+      await published.done();
+
+      let failing = await indexWriter.createBatch(
+        new URL(testRealm),
+        virtualNetwork,
+        jobInfo(),
+      );
+      for (let url of urls) {
+        await failing.bufferEntry(url, {
+          type: 'file-error',
+          error: {
+            message: 'render failed',
+            status: 500,
+            additionalErrors: null,
+          },
+        });
+      }
+
+      let upserts = 0;
+      let execute = adapter.execute.bind(adapter);
+      adapter.execute = (async (sql: string, opts?: unknown) => {
+        if (/^INSERT INTO boxel_index_pending\b/.test(sql)) {
+          upserts++;
+        }
+        return await execute(sql, opts as any);
+      }) as typeof adapter.execute;
+      try {
+        await failing.flushWriteBuffer();
+      } finally {
+        adapter.execute = execute;
+      }
+
+      assert.strictEqual(
+        upserts,
+        2,
+        'each error row, prepared to the size of its last-known-good row, is upserted on its own',
+      );
+      let rows = (await adapter.execute(
+        `SELECT url, has_error, octet_length(search_doc::text) AS search_doc_bytes
+           FROM boxel_index_pending WHERE realm_url = $1 AND has_error
+          ORDER BY url`,
+        { bind: [testRealm] },
+      )) as { url: string; has_error: boolean; search_doc_bytes: number }[];
+      assert.deepEqual(
+        rows.map((row) => [row.url, row.has_error]),
+        urls.map((url) => [url.href, true]),
+        'both error rows landed',
+      );
+      assert.true(
+        rows.every((row) => Number(row.search_doc_bytes) > text.length),
+        'each error row carries its last-known-good search doc',
+      );
+    });
+
     test('a retry resumes rows the prior attempt rendered instead of tombstoning them', async function (assert) {
       let url = `${testRealm}1.json`;
       let info = jobInfo();
@@ -2296,8 +2588,12 @@ module(basename(import.meta.filename), function () {
         return {
           async prerenderVisit(args) {
             if (args.url.includes(failUrlSubstring)) {
-              throw new Error(
-                'Prerender request to http://prerender-manager/prerender-visit aborted after 120000ms (requestId=test-abort)',
+              // As the prerender client throws it: marked a transient
+              // request failure.
+              throw markVisitRequestFailure(
+                new Error(
+                  'Prerender request to http://prerender-manager/prerender-visit aborted after 120000ms (requestId=test-abort)',
+                ),
               );
             }
             return renderedVisitResponse('rendered');
@@ -2356,14 +2652,23 @@ module(basename(import.meta.filename), function () {
           2,
           'the error row carries the batch generation, so the reconcile sweep reads the failure as this generation’s recorded outcome',
         );
+        // A request failure is transient: with a good render to keep, it is
+        // withheld rather than published as the card's render error.
+        assert.strictEqual(
+          instanceRow.error_doc,
+          null,
+          'the request failure is not the card’s current render error',
+        );
         assert.ok(
-          instanceRow.error_doc?.message?.includes('aborted after 120000ms'),
-          'the instance error doc carries the underlying request failure',
+          (
+            instanceRow.diagnostics as Diagnostics | null
+          )?.transientRenderError?.message?.includes('aborted after 120000ms'),
+          'its diagnostics carry the underlying request failure',
         );
         assert.strictEqual(
           instanceRow.isolated_html,
           '<h1>good</h1>',
-          'the last-known-good HTML is preserved beneath the error',
+          'the last-known-good HTML is kept',
         );
         assert.false(Boolean(instanceRow.is_deleted));
 
@@ -2463,8 +2768,15 @@ module(basename(import.meta.filename), function () {
         });
 
         let instanceRow = await productionRow(url);
+        assert.strictEqual(
+          instanceRow.error_doc,
+          null,
+          'the request failure is withheld over the kept render',
+        );
         assert.ok(
-          instanceRow.error_doc?.message?.includes('aborted after'),
+          (
+            instanceRow.diagnostics as Diagnostics | null
+          )?.transientRenderError?.message?.includes('aborted after'),
           'the previously-live instance row records the failure instead of staying tombstoned',
         );
         assert.false(Boolean(instanceRow.is_deleted));
@@ -2548,6 +2860,169 @@ module(basename(import.meta.filename), function () {
           attempt2.resumedRows.has(url),
           'an error row is not resumed — the retry gives the URL a second chance to render',
         );
+      });
+    });
+
+    module('a file that reads as missing', function () {
+      const notesURL = `${testRealm}notes.txt`;
+
+      async function indexFileRow(url: string, isDeleted: boolean) {
+        await adapter.execute(
+          `INSERT INTO boxel_index (url, file_alias, realm_url, type, generation, is_deleted)
+           VALUES ($1, $1, $2, 'file', 1, $3)`,
+          { bind: [url, testRealm, isDeleted] },
+        );
+      }
+
+      // Reads of `url` come back missing `misses` times before the file is
+      // served, the way a realm-server instance with a stale view of the
+      // directory answers until its view catches up.
+      function readerMissing(url: string, misses: number) {
+        let reads = 0;
+        let reader: Reader = {
+          async readFile(fileURL: URL) {
+            if (fileURL.href !== url) {
+              return undefined;
+            }
+            reads++;
+            if (reads <= misses) {
+              return undefined;
+            }
+            return { content: 'plain text', lastModified: 0, path: url };
+          },
+          async readStream() {
+            return undefined;
+          },
+          async mtimes() {
+            return {};
+          },
+        };
+        return { reader, reads: () => reads };
+      }
+
+      const fileRenderingPrerenderer: Prerenderer = {
+        async prerenderVisit() {
+          return {
+            fileRender: {
+              isolatedHTML: '<pre>notes</pre>',
+              headHTML: null,
+              atomHTML: null,
+              embeddedHTML: null,
+              fittedHTML: null,
+              iconHTML: null,
+              markdown: null,
+            },
+          };
+        },
+        async prerenderModule() {
+          throw new Error('not used by the prerender-html pass');
+        },
+        async runCommand() {
+          throw new Error('not used by the prerender-html pass');
+        },
+      };
+
+      function passArgs(reader: Reader, rereadDelaysMs: number[]): PassAtArgs {
+        return {
+          realmURL: new URL(testRealm),
+          changes: [{ url: notesURL, operation: 'update' }],
+          generation: 2,
+          loaderEpoch: 'epoch-a',
+          spawningJobId: null,
+          ...noPreWarmDeps,
+          indexWriter,
+          virtualNetwork,
+          reader,
+          prerenderer: fileRenderingPrerenderer,
+          auth: 'test-auth',
+          jobInfo: jobInfo(),
+          writtenFileRereadDelaysMs: rereadDelaysMs,
+        };
+      }
+
+      // The record the realm keeps of a file it just created, which it
+      // removes when it removes the file.
+      async function realmCreatedFile(localPath: string) {
+        await adapter.execute(
+          `INSERT INTO realm_file_meta (realm_url, file_path, created_at) VALUES ($1, $2, $3)`,
+          { bind: [testRealm, localPath, Math.floor(Date.now() / 1000)] },
+        );
+      }
+
+      test('is re-read and rendered when the committed index holds it', async function (assert) {
+        await indexFileRow(notesURL, false);
+        await realmCreatedFile('notes.txt');
+        // The visit reads the file under both of its URL forms before it
+        // gives up, so two misses are one failed attempt.
+        let { reader, reads } = readerMissing(notesURL, 2);
+
+        await runPassAt(passArgs(reader, [5, 5, 5]));
+
+        let row = await productionRow(notesURL, 'file');
+        assert.strictEqual(
+          row?.isolated_html,
+          '<pre>notes</pre>',
+          'the file the index pass read gets its HTML',
+        );
+        assert.false(Boolean(row?.is_deleted));
+        assert.strictEqual(reads(), 3, 'the file was read again once');
+      });
+
+      test('is re-read and rendered when the index holds no row for it yet', async function (assert) {
+        // The spawning pass had not committed by the time the visits began.
+        await realmCreatedFile('notes.txt');
+        let { reader, reads } = readerMissing(notesURL, 2);
+
+        await runPassAt(passArgs(reader, [5, 5, 5]));
+
+        let row = await productionRow(notesURL, 'file');
+        assert.strictEqual(
+          row?.isolated_html,
+          '<pre>notes</pre>',
+          'the file the realm just created gets its HTML',
+        );
+        assert.false(Boolean(row?.is_deleted));
+        assert.strictEqual(reads(), 3, 'the file was read again once');
+      });
+
+      test('is taken as removed at once when the realm no longer records it', async function (assert) {
+        // The index still holds the file, but the realm removed it after the
+        // index pass committed.
+        await indexFileRow(notesURL, false);
+        let { reader, reads } = readerMissing(notesURL, Infinity);
+        let start = Date.now();
+
+        // Any re-read would hold the pass for a minute.
+        await runPassAt(passArgs(reader, [60_000]));
+
+        assert.true(
+          Date.now() - start < 30_000,
+          'the pass finishes without sleeping through a re-read delay',
+        );
+        assert.strictEqual(reads(), 2, 'one attempt, under both URL forms');
+      });
+
+      test('is taken as removed at once when the index holds it as a tombstone', async function (assert) {
+        // A card delete that names the extensionless URL tombstones the
+        // `.json` row while the fan-out still carries that form as an update.
+        await indexFileRow(notesURL, true);
+        // The realm records the file as just created, so the tombstone is the
+        // only thing that can keep the pass from re-reading it.
+        await realmCreatedFile('notes.txt');
+        let { reader, reads } = readerMissing(notesURL, Infinity);
+        let start = Date.now();
+
+        // Any re-read would hold the pass for a minute.
+        await runPassAt(passArgs(reader, [60_000]));
+
+        assert.true(
+          Date.now() - start < 30_000,
+          'the pass finishes without sleeping through a re-read delay',
+        );
+        assert.strictEqual(reads(), 2, 'one attempt, under both URL forms');
+        let row = await productionRow(notesURL, 'file');
+        let live = Boolean(row) && !row?.is_deleted;
+        assert.false(live, 'the file gets no live rendering');
       });
     });
 

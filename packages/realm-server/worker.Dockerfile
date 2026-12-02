@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24.17.0-slim
+FROM node:24.22.1-slim
 ARG worker_script
 ENV worker_script=$worker_script
 
@@ -18,6 +18,9 @@ RUN npm install -g pnpm@12.7.0
 COPY pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./
 COPY patches/ ./patches
 RUN CI=1 pnpm fetch
+
+# This image never launches a browser, so skip Puppeteer's Chrome download.
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 
 COPY . ./
 RUN CI=1 pnpm install -r --offline

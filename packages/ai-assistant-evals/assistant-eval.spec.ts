@@ -1,6 +1,15 @@
 import { test, expect, type Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+import {
+  isAbsoluteIdentifier,
+  rri,
+  type RealmResourceIdentifier,
+} from '@cardstack/runtime-common/realm-identifiers';
+import { prefixRealmNetworkFor } from '@cardstack/runtime-common/prefix-realm-network';
+import { SKILLS_REALM_PREFIX } from '@cardstack/runtime-common/realm-prefixes';
 
 import {
   allRoomEvents,
@@ -8,9 +17,31 @@ import {
   type MatrixEvent,
 } from './matrix-api.ts';
 import { analyzeRoom } from './room-analysis.ts';
+import { REALM_SERVER_URL } from './eval-config.ts';
+import {
+  routingLines,
+  routingSummary,
+  scoreRouting,
+  skillsPath,
+  underFeature,
+} from './routing.ts';
 import { grade, type RunResult, type Verdict } from './run-result.ts';
-import { RealmClient } from './realm-api.ts';
-import { prepopulate, type EvaluationBundle } from './eval-card.ts';
+
+import {
+  RealmClient,
+  RealmResponseError,
+  realmPaths,
+  type CardDocument,
+} from './realm-api.ts';
+import {
+  expectedChangedSeeds,
+  automationApprovalTargets,
+  promptCardIds,
+  seededCardSeeds,
+  prepopulate,
+  type EvaluationBundle,
+} from './eval-card.ts';
+import { seedAutomationApprovals } from './key-seed.ts';
 import { captureWorkspace } from './workspace-snapshot.ts';
 
 // One Playwright test per model. Each test: fresh workspace, new room, pick the
@@ -27,6 +58,12 @@ import { captureWorkspace } from './workspace-snapshot.ts';
 
 const RESULTS_DIR =
   process.env.EVAL_RESULTS_DIR ?? join(import.meta.dirname, 'eval-results');
+// The folder of the boxel-skills clone the stack serves as its skills realm.
+// An expected read that isn't in it can't be checked; without the clone every
+// expected path is taken to exist.
+const SKILLS_DIR =
+  process.env.EVAL_SKILLS_DIR ??
+  join(import.meta.dirname, '..', 'skills-realm', 'contents', 'skills');
 const EVAL_BUNDLE = process.env.EVAL_BUNDLE;
 const SESSION_ID = process.env.EVAL_SESSION_ID;
 const EVAL_PROMPT =
@@ -105,6 +142,22 @@ const MODELS = (process.env.EVAL_MODELS ?? 'Claude Sonnet 4.6')
   .map((m) => m.trim())
   .filter(Boolean);
 
+// Skill sections behind a feature flag (`<!-- feature:<name> -->`) are left
+// out of the prompt unless the room enabled them. Each name here is enabled
+// in the room with `boxel-debug:feature:enable:<name>` before the first
+// prompt, in addition to the evaluation's own `skillFeatures`, so a run can
+// measure the assistant with a feature on that the evaluation leaves off. A
+// name with a leading `-` leaves out one the evaluation switches on, so the
+// two arms of an A/B run use the same card.
+const SKILL_FEATURE_NAMES = (process.env.EVAL_SKILL_FEATURES ?? '')
+  .split(',')
+  .map((f) => f.trim())
+  .filter(Boolean);
+const SKILL_FEATURES = SKILL_FEATURE_NAMES.filter((f) => !f.startsWith('-'));
+const SKILL_FEATURES_OFF = SKILL_FEATURE_NAMES.filter((f) =>
+  f.startsWith('-'),
+).map((f) => f.slice(1));
+
 function slugify(s: string) {
   return s
     .toLowerCase()
@@ -128,7 +181,7 @@ async function loginViaLocalStorage(page: Page, username: string) {
   await page.goto('/');
   let rendered = page
     .locator(
-      '[data-test-workspace-chooser], [data-test-workspace-chooser-toggle], [data-test-login-form]',
+      '[data-test-dashboard], [data-test-workspace-chooser-toggle], [data-test-login-form]',
     )
     .first();
   // The first tab of a fresh browser context can lose every module load to
@@ -148,39 +201,39 @@ async function loginViaLocalStorage(page: Page, username: string) {
   return credentials;
 }
 
-// An endpoint the realm server has not seen before. The name has a 60
-// character budget, so the cut falls on the label and never on the tail: the
-// model, the time and the session suffix are what make the name unique, and a
-// cut that reached them left every run of one evaluation on one day asking for
-// the name the first run already took.
-const ENDPOINT_MAX = 60;
-
-function workspaceEndpoint(label: string, modelSlug: string, stamp: string) {
+// An endpoint the realm server has not seen before, kept short: the model
+// copies the workspace URL into tool calls, and a weaker model mangles a long
+// one (GPT-6 Luna dropped whole runs of a URL that repeated "eval"). The
+// workspace's display name carries the evaluation; the endpoint is only the
+// model, the time and the session suffix, which is what makes it unique.
+function workspaceEndpoint(modelSlug: string, now: Date) {
   let session = (SESSION_ID ?? '').split('-').pop() ?? '';
   let suffix = slugify(session) || Math.random().toString(36).slice(2, 6);
-  let tail = `${modelSlug}-${slugify(stamp)}-${suffix}`.slice(0, ENDPOINT_MAX);
-  let room = ENDPOINT_MAX - tail.length - 1;
-  if (room <= 0) {
-    return tail;
-  }
-  let head = slugify(label).slice(0, room).replace(/-+$/, '');
-  return head ? `${head}-${tail}` : tail;
+  let pad = (n: number) => String(n).padStart(2, '0');
+  let time = `${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(
+    now.getHours(),
+  )}${pad(now.getMinutes())}`;
+  // A long model id is cut so the endpoint stays well inside the realm
+  // server's limit; the time and suffix keep it unique.
+  let model = modelSlug.slice(0, 40).replace(/-+$/, '');
+  return `${model}-${time}-${suffix}`;
 }
 
 async function createWorkspace(
   page: Page,
+  client: RealmClient,
   displayName: string,
   endpoint: string,
 ) {
-  // A fresh login lands on the chooser; a restored session lands in the last
-  // workspace, where the chooser is behind a toggle. Wait for whichever is
-  // there before deciding.
-  let chooser = page.locator('[data-test-workspace-chooser]');
+  // A fresh login lands on the dashboard; a restored session lands in the
+  // last workspace, where the dashboard is behind a toggle. Wait for whichever
+  // is there before deciding.
+  let dashboard = page.locator('[data-test-dashboard]');
   let toggle = page.locator('[data-test-workspace-chooser-toggle]');
-  await expect(chooser.or(toggle).first()).toBeVisible({ timeout: 60_000 });
-  if (!(await chooser.isVisible())) {
+  await expect(dashboard.or(toggle).first()).toBeVisible({ timeout: 60_000 });
+  if (!(await dashboard.isVisible())) {
     await toggle.click();
-    await chooser.waitFor();
+    await dashboard.waitFor();
   }
   await page.locator('[data-test-add-workspace]').click();
   await page.locator('[data-test-display-name-field]').fill(displayName);
@@ -212,12 +265,18 @@ async function createWorkspace(
     .first();
   await indexCard.waitFor({ timeout: 60_000 });
   let indexId = await indexCard.getAttribute('data-test-stack-card');
-  if (!indexId?.endsWith('index')) {
+  // A card id does not say where its realm root is; the realm answers that.
+  let realmUrl = indexId ? await client.realmOf(indexId) : undefined;
+  if (
+    !indexId ||
+    !realmUrl ||
+    realmPaths(realmUrl).local(rri(indexId)) !== 'index'
+  ) {
     throw new Error(
       `expected the workspace index card to open, got ${indexId}`,
     );
   }
-  return indexId.slice(0, -'index'.length);
+  return realmUrl;
 }
 
 async function openRoom(page: Page) {
@@ -279,18 +338,36 @@ async function selectModel(page: Page, requested: string) {
       }. Available: ${names.join(' | ')}`,
     );
   }
-  await items.nth(matches[0].index).locator('button').click();
-  await expect(page.locator('[data-test-llm-select-selected]')).toContainText(
-    matches[0].name,
-  );
-  // The picker stays expanded after a choice and hides the mode toggle while
-  // it is open. Escape does not close it; a second click on the pill does.
-  if ((await page.locator('[data-test-llm-select-item]').count()) > 0) {
-    await page.locator('[data-test-llm-select-selected]').click();
+  // The trigger shows a short name without the provider, so the pick is
+  // confirmed by option id rather than by text.
+  let optionId = await items
+    .nth(matches[0].index)
+    .getAttribute('data-test-llm-select-item');
+  if (optionId === null) {
+    throw new Error(
+      `picker option "${matches[0].name}" has no data-test-llm-select-item id`,
+    );
   }
-  await expect(page.locator('[data-test-llm-select-item]')).toHaveCount(0, {
-    timeout: 15_000,
-  });
+  await items.nth(matches[0].index).locator('button').click();
+  await expect(page.locator('[data-test-llm-select-selected]')).toHaveAttribute(
+    'data-test-llm-select-selected',
+    optionId,
+  );
+  // The picker closes itself after a choice, with an animation; a click on
+  // the pill while it is closing would open it again. It hides the mode
+  // toggle while open, so if it is still open once the animation has had
+  // its time, a click on the pill closes it (Escape does not).
+  let list = page.locator('[data-test-llm-select-item]');
+  let closed = await expect(list)
+    .toHaveCount(0, { timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+  // Look once more right before the click: a list that finished closing
+  // after the probe gave up would be opened again by it.
+  if (!closed && (await list.count()) > 0) {
+    await page.locator('[data-test-llm-select-selected]').click();
+    await expect(list).toHaveCount(0, { timeout: 15_000 });
+  }
   return matches[0].name;
 }
 
@@ -298,16 +375,22 @@ async function selectModel(page: Page, requested: string) {
 // tool call waits for a click nobody makes. The toggle renders only once
 // the room knows its model, a moment after the pick, so wait for it rather
 // than reading "not there yet" as "not needed"; then confirm the click took.
+// The option is found by its mode value, not its label, so a rename of the
+// label does not break the runner. The toggle is disabled while the room
+// activates a mode, so wait for it to be enabled; the radio input is visually
+// hidden, so the check is forced past the visibility test, and Playwright
+// still confirms that it took.
 async function ensureActMode(page: Page, requestedModel: string) {
-  let act = page.locator('[data-test-llm-mode-option="act"]');
-  await act.waitFor({ state: 'visible', timeout: 60_000 });
-  if (!(await act.evaluate((el) => el.classList.contains('selected')))) {
-    await act.click();
+  let toggle = page.locator('[data-test-llm-mode-toggle]');
+  await toggle.waitFor({ state: 'visible', timeout: 60_000 });
+  let act = toggle.locator('[data-test-pretui-segmented-option="act"]');
+  if (!(await act.isChecked())) {
+    await expect(act).toBeEnabled({ timeout: 30_000 });
+    await act.check({ force: true });
   }
-  await expect(act, `${requestedModel}: room is in Act mode`).toHaveClass(
-    /selected/,
-    { timeout: 30_000 },
-  );
+  await expect(act, `${requestedModel}: room is in Act mode`).toBeChecked({
+    timeout: 30_000,
+  });
   console.log(`[eval] ${requestedModel}: mode toggle shows act`);
 }
 
@@ -322,7 +405,7 @@ async function ensureInsideWorkspace(
   realmUrl: string,
   openCards: string[] = [],
 ) {
-  let chooser = page.locator('[data-test-workspace-chooser]');
+  let dashboard = page.locator('[data-test-dashboard]');
   let indexCard = page.locator(`[data-test-stack-card="${realmUrl}index"]`);
   let missingOpenCard = false;
   for (let id of openCards) {
@@ -331,36 +414,69 @@ async function ensureInsideWorkspace(
     }
   }
   if (
-    (await chooser.count()) > 0 ||
+    (await dashboard.count()) > 0 ||
     (await indexCard.count()) === 0 ||
     missingOpenCard
   ) {
     // Re-enter through the URL rather than the tile, so this works whatever
-    // state the chooser is in.
-    let state = encodeURIComponent(
-      JSON.stringify({
-        stacks: [
-          [
-            { id: `${realmUrl}index`, format: 'isolated' },
-            ...openCards.map((id) => ({ id, format: 'isolated' })),
-          ],
-        ],
-        submode: 'interact',
-        workspaceChooserOpened: false,
-        aiAssistantOpen: true,
-      }),
-    );
-    await page.goto(`/?operatorModeState=${state}`);
-    await indexCard.waitFor({ timeout: 60_000 });
-    for (let id of openCards) {
-      await page
-        .locator(`[data-test-stack-card="${id}"]`)
-        .waitFor({ timeout: 60_000 });
-    }
-    await page.locator('[data-test-room-settled]').waitFor({ timeout: 60_000 });
+    // state the dashboard is in.
+    await openStack(page, realmUrl, openCards);
   }
-  await expect(chooser).toHaveCount(0);
+  await expect(dashboard).toHaveCount(0);
   await expect(indexCard).toBeVisible();
+}
+
+// One stack: the workspace index, then `openCards` in order, the last on top.
+async function openStack(page: Page, realmUrl: string, openCards: string[]) {
+  let state = encodeURIComponent(
+    JSON.stringify({
+      stacks: [
+        [
+          { id: `${realmUrl}index`, format: 'isolated' },
+          ...openCards.map((id) => ({ id, format: 'isolated' })),
+        ],
+      ],
+      submode: 'interact',
+      workspaceChooserOpened: false,
+      aiAssistantOpen: true,
+    }),
+  );
+  await page.goto(`/?operatorModeState=${state}`);
+  await page
+    .locator(`[data-test-stack-card="${realmUrl}index"]`)
+    .waitFor({ timeout: 60_000 });
+  for (let id of openCards) {
+    await page
+      .locator(`[data-test-stack-card="${id}"]`)
+      .waitFor({ timeout: 60_000 });
+  }
+  await page.locator('[data-test-room-settled]').waitFor({ timeout: 60_000 });
+}
+
+// Puts the card a prompt is about on top of the stack, above the other open
+// cards, since only a stack's top card goes into the message context. Does
+// nothing when it is already the top card.
+async function bringToTop(
+  page: Page,
+  realmUrl: string,
+  openCards: string[],
+  cardId: string,
+  roomId: string,
+) {
+  let top = await page.evaluate(
+    () =>
+      [...document.querySelectorAll('[data-test-stack-card]')]
+        .at(-1)
+        ?.getAttribute('data-test-stack-card') ?? null,
+  );
+  if (top === cardId) {
+    return;
+  }
+  await openStack(page, realmUrl, [
+    ...openCards.filter((id) => id !== cardId),
+    cardId,
+  ]);
+  await returnToRoom(page, roomId);
 }
 
 async function sendPrompt(
@@ -389,9 +505,15 @@ async function sendPrompt(
 
 interface Activity {
   idle: boolean;
+  // The terms of `idle` that are holding it false, so a room that never goes
+  // idle names the element that kept it busy.
+  busy: string[];
   botMessages: number;
   applying: number;
   generating: boolean;
+  // Tool calls the host holds until the user approves them. Nobody approves
+  // in a run, so a turn that ends on one would wait forever.
+  awaitingApproval: number;
   errorAlerts: number;
   // Length of all bot text on the page: a turn that is "generating" while this
   // stays flat for minutes is a stalled provider or ai-bot, not a slow model.
@@ -430,45 +552,74 @@ async function readActivityOnce(page: Page): Promise<Activity> {
   return page.evaluate(() => {
     let q = (sel: string) => document.querySelectorAll(sel).length;
     let settled = q('[data-test-room-settled]') > 0;
+    // The composer's action bar (its Stop button) shows while the bot works.
+    // The "new messages" chip is not read here: it floats above the bar
+    // without hiding it, and says only where the transcript is scrolled,
+    // which can leave it up in a room that has finished.
     let actionBar = q('[data-test-ai-assistant-action-bar]');
     // Only a call the host is running. A call still streaming ("preparing")
     // is the model writing, which the stall check below watches instead.
     let applying = q('[data-test-apply-state="applying"]');
     let preparing = q('[data-test-apply-state="preparing"]');
     let loading = q('[data-test-session-preparation]');
-    let pending = q('[data-test-ai-assistant-message-pending="true"]');
+    let pending = q('[data-test-ai-assistant-message-pending]');
     let generating = q('[data-test-stop-generating]') > 0;
+    let awaitingApproval = q('[data-test-tool-call-approval]');
     let irregularities: string[] = [];
     let failed = q('[data-test-apply-state="failed"]');
     let invalid = q('[data-test-apply-state="invalid"]');
     let errorAlerts = q('[data-test-boxel-alert="error"]');
     // A failed or rejected call is something a model can notice and correct:
     // the host tells it what was wrong, and a normal repair takes two or three
-    // rounds, each of which can fail once more before it lands. Only a fourth
-    // failing turn reads as a run going sideways; stopping at two cut off a
-    // Haiku run two seconds before its card appeared. Count turns, not pills:
-    // one fix reply can carry several calls that all fail together.
-    let messagesWithFailures = Array.from(
+    // rounds, each of which can fail once more before it lands. A failure the
+    // next turn repairs is graded afterwards (too many failed calls reads
+    // ROUGH), not stopped: across a run with follow-ups, scattered slips that
+    // were each fixed added up to a stop after the last prompt's work was on
+    // screen. So the run stops on three failing turns in a row, the model not
+    // getting out of it, and on eight in all as a backstop for one that
+    // alternates. Count turns, not pills: one fix reply can carry several
+    // calls that all fail together. A finished turn shows its token usage; a
+    // turn with neither a failure nor usage (a correctness note) leaves the
+    // streak as it is.
+    let failingTurns = 0;
+    let failingStreak = 0;
+    let longestFailingStreak = 0;
+    for (let m of Array.from(
       document.querySelectorAll('[data-test-message-idx]'),
-    ).filter(
-      (m) =>
+    )) {
+      let failing =
         m.querySelector(
           '[data-test-apply-state="failed"], [data-test-apply-state="invalid"]',
-        ) || m.querySelector('[data-test-boxel-alert="error"]'),
-    ).length;
-    if (messagesWithFailures >= 4) {
+        ) || m.querySelector('[data-test-boxel-alert="error"]');
+      if (failing) {
+        failingTurns++;
+        failingStreak++;
+        longestFailingStreak = Math.max(longestFailingStreak, failingStreak);
+      } else if (m.querySelector('[data-test-token-usage]')) {
+        failingStreak = 0;
+      }
+    }
+    if (longestFailingStreak >= 3) {
       irregularities.push(
-        `${messagesWithFailures} turns had a failed or rejected tool call (${failed} failed, ${invalid} invalid, ${errorAlerts} error alerts)`,
+        `${longestFailingStreak} turns in a row had a failed or rejected tool call (${failingTurns} failing turns in all; ${failed} failed, ${invalid} invalid, ${errorAlerts} error alerts)`,
+      );
+    } else if (failingTurns >= 8) {
+      irregularities.push(
+        `${failingTurns} turns had a failed or rejected tool call (${failed} failed, ${invalid} invalid, ${errorAlerts} error alerts)`,
       );
     }
     // A loop: the same tool call, with the same arguments, three times. The
     // bot's own checkCorrectness is left out: it repeats with the same
-    // arguments on every repair round by design.
+    // arguments on every repair round by design. So is a call rejected as
+    // invalid: it never ran, its pill shows no arguments, so several of them
+    // in one turn look identical, and the failed-turn count above already
+    // covers them.
     let toolElements = Array.from(
       document.querySelectorAll<HTMLElement>('[data-tool-name]'),
     );
     let calls = toolElements
       .filter((el) => el.dataset.toolName !== 'checkCorrectness')
+      .filter((el) => !el.querySelector('[data-test-apply-state="invalid"]'))
       .map(
         (el) =>
           `${el.dataset.toolName}|${el.dataset.toolArgumentsLength}|${(
@@ -484,19 +635,23 @@ async function readActivityOnce(page: Page): Promise<Activity> {
         'the same tool call was made three times with the same arguments',
       );
     }
+    let busy = [
+      settled ? '' : 'room not settled',
+      actionBar ? `${actionBar} action bar` : '',
+      applying ? `${applying} applying` : '',
+      preparing ? `${preparing} preparing` : '',
+      loading ? 'session preparation' : '',
+      pending ? `${pending} pending message` : '',
+    ].filter(Boolean);
     return {
-      idle:
-        settled &&
-        actionBar === 0 &&
-        applying === 0 &&
-        preparing === 0 &&
-        loading === 0 &&
-        pending === 0,
+      idle: busy.length === 0,
+      busy,
       // Finished bot turns, not messages: every completed turn renders its
       // token usage, while tool results and correctness notes are messages too.
       botMessages: q('[data-test-token-usage]'),
       applying,
       generating,
+      awaitingApproval,
       errorAlerts,
       irregularities,
       // Streamed tool arguments count too: a long tool call grows only in its
@@ -515,6 +670,31 @@ async function readActivityOnce(page: Page): Promise<Activity> {
   });
 }
 
+// The screenshot is judged as what the reader sees at the end of the run, so
+// it should show the transcript's last answer. The transcript can be left
+// scrolled above its end with the "new messages" chip up, even in a finished
+// room. Scroll its scroll area, not the last message: a scroll that lands at
+// the very end is what makes the transcript follow its end again, and a
+// message's own scrollIntoView can stop short of it. Best effort: a page
+// without a transcript is captured as it is.
+async function showTranscriptEnd(page: Page) {
+  try {
+    await page.evaluate(() => {
+      let viewport = document.querySelector<HTMLElement>(
+        '[data-test-ai-assistant-conversation] [data-test-pretui-stick-to-bottom-viewport]',
+      );
+      if (viewport) {
+        viewport.scrollTop = viewport.scrollHeight;
+      }
+    });
+    await expect(
+      page.locator('[data-test-unread-messages-button]'),
+    ).toHaveCount(0, { timeout: 2_000 });
+  } catch {
+    // the chip stayed or the page is gone: capture what is there
+  }
+}
+
 async function stopGeneration(page: Page) {
   let stop = page.locator('[data-test-stop-generating]');
   if (await stop.isVisible()) {
@@ -529,18 +709,82 @@ async function stopGeneration(page: Page) {
 // expensive runs are not stopped; they are graded afterwards.
 // `botMessagesBefore` is how many finished bot turns the room already had
 // when the prompt went out; a follow-up prompt waits for a new one.
+// Some tools open a room of their own and move the assistant panel to it:
+// `listing-remix`, for one, starts a "Remixing …" session. The evaluation's
+// conversation carries on in its own room, but the panel no longer shows it,
+// so everything read from the page would describe the wrong room. When the
+// panel is on another room, reopen the evaluation's room from past sessions.
+// Returns true when it switched back. It runs on every poll, so reading the
+// current room never waits, and a switch that fails (the past-sessions button
+// disabled, the host reloading) returns false for the next poll to retry
+// rather than failing the run.
+async function returnToRoom(page: Page, roomId: string): Promise<boolean> {
+  let current = await page
+    .evaluate(
+      () =>
+        document
+          .querySelector('[data-test-room]')
+          ?.getAttribute('data-test-room') ?? null,
+    )
+    .catch(() => null);
+  if (!current || current === roomId) {
+    return false;
+  }
+  try {
+    await page.locator('[data-test-past-sessions-button]').click();
+    await page.locator(`[data-test-enter-room="${roomId}"]`).click();
+    await page
+      .locator(`[data-test-room="${roomId}"]`)
+      .waitFor({ timeout: 60_000 });
+    await page.locator('[data-test-room-settled]').waitFor({ timeout: 60_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Clicks Confirm on the first gate that asks the person to confirm an
+// automation, once Boxel has read the automation for it. False when no gate
+// shown is an automation's.
+async function confirmAutomationGate(page: Page): Promise<boolean> {
+  let gate = page
+    .locator('[data-test-tool-call-approval]')
+    .filter({
+      has: page.locator(
+        '[data-test-automation-confirmation], [data-test-automation-confirmation-loading]',
+      ),
+    })
+    .first();
+  if ((await gate.count()) === 0) {
+    return false;
+  }
+  await gate
+    .locator('[data-test-automation-confirmation-loading]')
+    .waitFor({ state: 'detached', timeout: 60_000 });
+  await gate.locator('[data-test-pretui-tool-gate-action="apply"]').click();
+  return true;
+}
+
 async function waitForIdle(
   page: Page,
   deadline: number,
   botMessagesBefore = 0,
   onActivity?: (activity: Activity) => void,
+  roomId?: string,
+  roomReturns: { count: number } = { count: 0 },
+  // Set for an evaluation that confirms automation gates; counts them.
+  automationConfirmations?: { count: number },
 ): Promise<{ stoppedBy: RunResult['stoppedBy']; irregularities: string[] }> {
   let idleSince: number | undefined;
   let applyingSince: number | undefined;
+  let hostBusySince: number | undefined;
   let flatSince: number | undefined;
   let lastTextLength = -1;
   let startedAt = Date.now();
   for (;;) {
+    if (roomId && (await returnToRoom(page, roomId))) {
+      roomReturns.count++;
+    }
     let now = Date.now();
     let activity = await readActivity(page);
     onActivity?.(activity);
@@ -569,6 +813,13 @@ async function waitForIdle(
     } else {
       applyingSince = undefined;
     }
+    // The bot is not generating, but something on the page holds the room
+    // busy. Brief stretches of this are normal host work between turns.
+    if (activity.busy.length && !activity.generating) {
+      hostBusySince ??= now;
+    } else {
+      hostBusySince = undefined;
+    }
     if (activity.irregularities.length > 0) {
       // Something already went wrong. Letting the model carry on only spends
       // more turns on a broken path; stop it and read the room instead.
@@ -577,6 +828,22 @@ async function waitForIdle(
         stoppedBy: 'irregularity',
         irregularities: activity.irregularities,
       };
+    }
+    // An evaluation that confirms automation gates clicks Confirm on one,
+    // as the person does after saying yes in the chat, and watches on.
+    if (
+      automationConfirmations &&
+      activity.awaitingApproval > 0 &&
+      !activity.generating &&
+      (await confirmAutomationGate(page))
+    ) {
+      automationConfirmations.count++;
+      continue;
+    }
+    // The room looks idle while a call waits for approval, so without this
+    // the next prompt would go out over a turn that never finished.
+    if (activity.awaitingApproval > 0 && !activity.generating) {
+      return { stoppedBy: 'approval', irregularities: [] };
     }
     if (activity.idle && activity.botMessages > botMessagesBefore) {
       idleSince ??= now;
@@ -588,7 +855,16 @@ async function waitForIdle(
     }
     if (now > deadline) {
       await stopGeneration(page);
-      return { stoppedBy: 'wall-clock', irregularities: [] };
+      return {
+        stoppedBy: 'wall-clock',
+        // The bot finished, but something on the page held the room busy for
+        // longer than the host may take: that is the host, not a model still
+        // working. A busy state that only began near the deadline is not.
+        irregularities:
+          hostBusySince !== undefined && now - hostBusySince > STUCK_APPLYING_MS
+            ? [`the room never went idle: ${activity.busy.join(', ')}`]
+            : [],
+      };
     }
     await page.waitForTimeout(2_000);
   }
@@ -599,36 +875,74 @@ async function waitForIdle(
 // render the instance through the card renderer, which stamps
 // `data-test-card="<id>"`, so look for that anywhere on the page.
 //
-// `seededCardIds` are the evaluation's `initialCards`, which the run copies in
-// and stacks before the prompt goes out. They render exactly like a card the
-// assistant produced, so they are excluded here — otherwise an evaluation that
-// seeds cards clears the "a card rendered" leg before the assistant does
-// anything.
+// `seeded` are the card instances the run copies in before the prompt goes out
+// (`initialCards` and card `.json` files in `initialFiles`). They render
+// exactly like a card the assistant produced, so they are excluded here —
+// otherwise an evaluation that seeds cards clears the "a card rendered" leg
+// before the assistant does anything.
+//
+// `required`, when given, are the only cards that count, and `seeded` is not
+// consulted: an evaluation that names the cards it expects changed is
+// satisfied only by one of those, changed and shown in the stack or the
+// preview panel — not rendered embedded inside another card, the way a linked
+// card appears in the card that links to it.
 async function findRenderedCard(
   page: Page,
   realmUrl: string,
-  seededCardIds: string[] = [],
+  {
+    seeded = [],
+    required,
+    missingReason = 'no card the assistant produced is rendered, in the stack or the preview panel',
+  }: {
+    seeded?: RealmResourceIdentifier[];
+    required?: RealmResourceIdentifier[];
+    missingReason?: string;
+  },
 ) {
-  let seeded = new Set(seededCardIds);
-  let cardIds: string[] = [];
+  let excluded = new Set(required ? [] : seeded);
+  let counted = required ? new Set(required) : undefined;
+  let realm = realmPaths(realmUrl);
+  let cardIds: RealmResourceIdentifier[] = [];
   try {
     await expect
       .poll(
         async () => {
-          let ids = (await page
+          // A card is shown, rather than embedded in another one, when it is
+          // the card of the stack item or the preview panel it renders in.
+          let rendered = await page
             .locator('[data-test-card]')
             .evaluateAll((els) =>
-              els.map((el) => el.getAttribute('data-test-card')),
-            )) as (string | null)[];
+              els.map((el) => {
+                let id = el.getAttribute('data-test-card');
+                let stackCard = el
+                  .closest('[data-test-stack-card]')
+                  ?.getAttribute('data-test-stack-card');
+                let previewCard = el.closest(
+                  '[data-test-code-mode-card-renderer-body]',
+                )
+                  ? document
+                      .querySelector(
+                        '[data-test-code-mode-card-renderer-header]',
+                      )
+                      ?.getAttribute('data-test-code-mode-card-renderer-header')
+                  : undefined;
+                return { id, shown: id === stackCard || id === previewCard };
+              }),
+            );
           cardIds = [
             ...new Set(
-              ids.filter(
-                (id): id is string =>
-                  !!id &&
-                  id.startsWith(realmUrl) &&
-                  !id.endsWith('index') &&
-                  !seeded.has(id),
-              ),
+              rendered
+                .flatMap(({ id, shown }) =>
+                  id ? [{ id: rri(id), shown }] : [],
+                )
+                .filter(({ id, shown }) =>
+                  counted
+                    ? counted.has(id) && shown
+                    : realm.inRealm(id) &&
+                      realm.local(id) !== 'index' &&
+                      !excluded.has(id),
+                )
+                .map(({ id }) => id),
             ),
           ];
           return cardIds.length;
@@ -639,9 +953,7 @@ async function findRenderedCard(
   } catch {
     return {
       cardId: undefined,
-      reasons: [
-        'no card the assistant produced is rendered, in the stack or the preview panel',
-      ],
+      reasons: [missingReason],
       where: undefined,
     };
   }
@@ -672,6 +984,114 @@ async function findRenderedCard(
   };
 }
 
+type ExpectedSeed = ReturnType<typeof expectedChangedSeeds>[number];
+
+interface SeedState {
+  seed: ExpectedSeed;
+  // `missing` when the file is gone (the run deleted or renamed it).
+  state: 'same' | 'changed' | 'missing';
+  // The file's Last-Modified, in whole seconds.
+  lastModified?: number;
+}
+
+// How a seeded card's file compares with its seed. `bytes` compares the file
+// byte for byte, which is what the copy has to keep. `data` compares the
+// card's data (attributes, relationships and `adoptsFrom`, whatever their key
+// order), so a write that only reformats the file is not a change; it falls
+// back to bytes when either side does not parse. Any read failure but a 404
+// throws, so it ends the run as a runner failure rather than reading as a
+// card the model left alone.
+async function seedState(
+  client: RealmClient,
+  realmUrl: string,
+  seed: ExpectedSeed,
+  compare: 'bytes' | 'data',
+): Promise<SeedState> {
+  let source;
+  try {
+    source = await client.getSource(realmUrl, seed.cardId + '.json');
+  } catch (error) {
+    if (error instanceof RealmResponseError && error.status === 404) {
+      return { seed, state: 'missing' };
+    }
+    throw error;
+  }
+  let body = Buffer.from(source.body);
+  let same =
+    compare === 'bytes'
+      ? seed.content.equals(body)
+      : (sameCardData(seed.content, body) ?? seed.content.equals(body));
+  return {
+    seed,
+    state: same ? 'same' : 'changed',
+    lastModified: source.lastModified,
+  };
+}
+
+function sameCardData(a: Buffer, b: Buffer): boolean | undefined {
+  let data = (bytes: Buffer) => {
+    let doc = JSON.parse(bytes.toString('utf8')) as CardDocument;
+    return canonicalJSON({
+      attributes: doc.data.attributes ?? {},
+      relationships: doc.data.relationships ?? {},
+      adoptsFrom: doc.data.meta?.adoptsFrom,
+    });
+  };
+  try {
+    return data(a) === data(b);
+  } catch {
+    return undefined;
+  }
+}
+
+// JSON with object keys sorted, so two documents that differ only in key order
+// serialize the same.
+function canonicalJSON(value: unknown): string {
+  return JSON.stringify(value, (_key, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        )
+      : v,
+  );
+}
+
+// Waits until the realm's index has caught up with a changed card's file, so
+// the render check sees the card the change produced rather than the one still
+// on screen from before it. Returns why it gave up, if it did.
+async function waitForIndexedChange(
+  client: RealmClient,
+  realmUrl: string,
+  { seed, lastModified }: SeedState,
+  timeoutMs = 60_000,
+): Promise<string | undefined> {
+  let deadline = Date.now() + timeoutMs;
+  let problem = 'it never indexed';
+  for (;;) {
+    try {
+      let doc = await client.getCard(realmUrl, seed.cardId);
+      let indexed = doc.data.meta.lastModified;
+      if (
+        lastModified === undefined ||
+        typeof indexed !== 'number' ||
+        indexed >= lastModified
+      ) {
+        return undefined;
+      }
+      problem = 'the index still serves the version before the change';
+    } catch (error) {
+      if (!(error instanceof RealmResponseError)) {
+        throw error;
+      }
+      problem = `the realm answers ${error.status} for it`;
+    }
+    if (Date.now() > deadline) {
+      return `the change to ${seed.path} did not index within ${timeoutMs / 1000}s: ${problem}`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
+}
+
 function skillsUsed(events: MatrixEvent[]): string[] {
   let latest = [...events]
     .filter((e) => e.type === 'app.boxel.room.skills')
@@ -684,7 +1104,7 @@ function skillsUsed(events: MatrixEvent[]): string[] {
     ...new Set(
       enabled
         .map((f) => f.sourceUrl ?? f.url ?? '')
-        .filter((url) => /^https?:\/\//.test(url)),
+        .filter((id) => isAbsoluteIdentifier(id)),
     ),
   ];
 }
@@ -706,6 +1126,7 @@ function classify(
   analysis: RunResult['analysis'] & object,
   promptsSent: number,
   promptsTotal: number,
+  expectsNoWrites = false,
 ): { verdict: Verdict; reasons: string[] } {
   let reasons: string[] = [];
   // A run the runner cut short is a failure whatever is on screen when it
@@ -717,15 +1138,33 @@ function classify(
     reasons.push(`stopped early: ${irregularities.join('; ')}`);
     return { verdict: 'model-failure', reasons };
   }
+  if (stoppedBy === 'wall-clock' && irregularities.length > 0) {
+    reasons.push(
+      `the bot finished but ${irregularities.join('; ')}; stopped after ${MAX_MINUTES} minutes`,
+    );
+    return { verdict: 'host-failure', reasons };
+  }
   if (stoppedBy === 'wall-clock') {
     reasons.push(
       `still running after ${MAX_MINUTES} minutes, stopped as a safety measure`,
     );
     return { verdict: 'model-failure', reasons };
   }
+  if (stoppedBy === 'approval') {
+    reasons.push(
+      'the assistant stopped to wait for the user to approve a tool call (for example a readUrl of a URL the model composed itself)',
+    );
+    return { verdict: 'model-failure', reasons };
+  }
   if (stoppedBy === 'stuck') {
     reasons.push('a tool pill stayed in "applying" past the host tool timeout');
     return { verdict: 'host-failure', reasons };
+  }
+  if (stoppedBy === 'no-reply' && analysis.emptyBotReplies > 0) {
+    reasons.push(
+      `the bot posted an empty reply (no text, no tool call, no usage): the provider returned no content, and the ai-bot finalized it; its log for that turn shows the generation id`,
+    );
+    return { verdict: 'bot-failure', reasons };
   }
   if (stoppedBy === 'no-reply') {
     reasons.push(
@@ -745,8 +1184,33 @@ function classify(
     );
     return { verdict: 'host-failure', reasons };
   }
-  if (analysis.realmCodeWrites === 0) {
-    reasons.push('no file was written (no applied run-realm-code write)');
+  let writes = analysis.realmCodeWrites + analysis.toolWrites;
+  // A conversation-only evaluation is about what the assistant says and which
+  // tools it calls; its criteria forbid writing anything, so a write is the
+  // failure and no card needs to render. `cardReasons` then holds any seeded
+  // card that no longer matches its seed, which catches a change made by a
+  // tool the write counts don't know.
+  if (expectsNoWrites) {
+    reasons.push(...cardReasons);
+    if (writes > 0) {
+      reasons.push(
+        `the evaluation expects no writes, but ${writes} file write(s) were applied`,
+      );
+    }
+    if (promptsSent < promptsTotal) {
+      reasons.push(
+        `only ${promptsSent} of ${promptsTotal} prompts were sent before the run ended`,
+      );
+    }
+    return {
+      verdict: reasons.length === 0 ? 'pass' : 'model-failure',
+      reasons,
+    };
+  }
+  if (writes === 0) {
+    reasons.push(
+      'no file was written (no applied run-realm-code or other writing tool call)',
+    );
   }
   if (!cardId) {
     reasons.push(...cardReasons);
@@ -761,7 +1225,7 @@ function classify(
   if (
     cardId &&
     cardReasons.length === 0 &&
-    analysis.realmCodeWrites > 0 &&
+    writes > 0 &&
     promptsSent === promptsTotal
   ) {
     return { verdict: 'pass', reasons };
@@ -776,6 +1240,25 @@ test.beforeAll(async () => {
   await mkdir(RESULTS_DIR, { recursive: true });
 });
 
+// Where the stack serves the skills realm, read off the realm server's prefix
+// map, for reads that name a skill by URL. Only the routing check and the
+// feature check need it, so a map that can't be read doesn't fail the run: it
+// leaves only reads by prefix recognized, and says so in `reasons`.
+async function skillsRealmURLFor(
+  reasons: string[],
+): Promise<string | undefined> {
+  try {
+    return (await prefixRealmNetworkFor(REALM_SERVER_URL)).toURLHref(
+      SKILLS_REALM_PREFIX,
+    );
+  } catch (error) {
+    reasons.push(
+      `skill reads by URL aren't recognized: no skills realm from the realm server's prefix map (${error instanceof Error ? error.message : String(error)})`,
+    );
+    return undefined;
+  }
+}
+
 async function runModel(
   page: Page,
   requestedModel: string,
@@ -783,6 +1266,9 @@ async function runModel(
 ): Promise<RunResult> {
   let slug = slugify(requestedModel);
   let startedAt = Date.now();
+  // When the first prompt went out: the time target covers the prompts, not
+  // logging in and creating the workspace.
+  let promptStartedAt: number | undefined;
   let consoleErrors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') {
@@ -812,7 +1298,11 @@ async function runModel(
     sessionId: SESSION_ID,
     initialCards: [],
     initialFiles: [],
+    expectedChangedCards: [],
+    changedCards: [],
     skillsUsed: [],
+    skillFeatures: [],
+    roomReturns: 0,
     username,
     stoppedBy: 'error',
     irregularities: [],
@@ -824,6 +1314,8 @@ async function runModel(
   // Declared out here so the snapshot in `finally` can still reach it when the
   // run ends early.
   let realmClient: RealmClient | undefined;
+  let expected: ExpectedSeed[] = [];
+  let seededCards: RealmResourceIdentifier[] = [];
   let step = 'start';
   let setStep = (next: string) => {
     step = next;
@@ -838,6 +1330,7 @@ async function runModel(
     let { evaluation, prompts } = await loadPrompts();
     result.prompts = prompts;
     result.evalCardUrl = evaluation?.url;
+    result.secondsPerPrompt = evaluation?.secondsPerPrompt;
     // Human-readable stamp so the workspace list reads "Models Claude Opus
     // 4.8 2026-09-07 12:43"; the endpoint gets the same stamp, slug-safe.
     let now = new Date();
@@ -849,8 +1342,9 @@ async function runModel(
     let label = evaluation ? `Eval ${slugify(evaluation.name)}` : 'Models';
     result.realmUrl = await createWorkspace(
       page,
+      realmClient,
       `${label} ${requestedModel} ${stamp}`,
-      workspaceEndpoint(label, slug, stamp),
+      workspaceEndpoint(slug, now),
     );
     if (evaluation) {
       setStep('copy the initial cards and files into the workspace');
@@ -862,6 +1356,36 @@ async function runModel(
       );
       result.initialCards = copied.cards;
       result.initialFiles = copied.files;
+      seededCards = copied.seededCards;
+      // Read the cards the evaluation expects changed back before the prompt:
+      // the check after the run compares each one with its seed, so the copy
+      // has to have kept the seed's bytes.
+      expected = expectedChangedSeeds(evaluation, result.realmUrl);
+      result.expectedChangedCards = expected.map((seed) => seed.cardId);
+      let client = realmClient;
+      let realmUrl = result.realmUrl;
+      let states = await Promise.all(
+        expected.map((seed) => seedState(client, realmUrl, seed, 'bytes')),
+      );
+      for (let { seed, state } of states) {
+        if (state !== 'same') {
+          throw new Error(
+            `${seed.path} does not read back as its seed after the copy, so a change to it could not be told apart`,
+          );
+        }
+      }
+      if (evaluation.automationApprovals?.length) {
+        setStep('approve operations for automations only');
+        await seedAutomationApprovals(
+          automationApprovalTargets(evaluation, realmUrl),
+          {
+            user: credentials.userId,
+            owner: client,
+            password: PASSWORD,
+            log: (line) => console.log(`[eval] ${requestedModel}: ${line}`),
+          },
+        );
+      }
     }
     setStep('open room');
     result.roomId = await openRoom(page);
@@ -871,14 +1395,64 @@ async function runModel(
     await ensureActMode(page, requestedModel);
     setStep('confirm the tab is inside the new workspace');
     await ensureInsideWorkspace(page, result.realmUrl, result.initialCards);
+    // The evaluation's own features, plus any EVAL_SKILL_FEATURES adds, less
+    // any it turns off.
+    let skillFeatures = [
+      ...new Set([...(evaluation?.skillFeatures ?? []), ...SKILL_FEATURES]),
+    ].filter((feature) => !SKILL_FEATURES_OFF.includes(feature));
+    for (let [index, feature] of skillFeatures.entries()) {
+      setStep(`enable skill feature ${feature}`);
+      await sendPrompt(
+        page,
+        result.roomId,
+        `boxel-debug:feature:enable:${feature}`,
+        index + 1,
+      );
+      // The bot answers the command itself, without the model; its reply
+      // carries no usage, so it is not counted as a turn. A name the bot
+      // does not know gets "There is no feature named …" instead, which ends
+      // the run straight away rather than at the timeout.
+      let enabled = page.getByText(`${feature} is now enabled`).first();
+      let unknown = page.getByText('There is no feature named').first();
+      await expect(enabled.or(unknown)).toBeVisible({ timeout: NO_REPLY_MS });
+      if (await unknown.isVisible()) {
+        throw new Error(
+          `The ai-bot has no skill feature named "${feature}"; check the evaluation's skillFeatures and EVAL_SKILL_FEATURES.`,
+        );
+      }
+    }
+    result.skillFeatures = skillFeatures;
     // One safety clock for the whole run, follow-ups included.
     let deadline = Date.now() + MAX_MINUTES * 60_000;
     let botMessagesBefore = 0;
+    let roomReturns = { count: 0 };
+    let automationConfirmations = evaluation?.confirmAutomations
+      ? { count: 0 }
+      : undefined;
+    let promptCards = evaluation
+      ? promptCardIds(evaluation, result.realmUrl)
+      : [];
     for (let [index, prompt] of prompts.entries()) {
+      if (promptCards[index]) {
+        setStep(`open the card for prompt ${index + 1}`);
+        await bringToTop(
+          page,
+          result.realmUrl,
+          result.initialCards,
+          promptCards[index],
+          result.roomId,
+        );
+      }
       setStep(
         index === 0 ? 'send prompt' : `send follow-up prompt ${index + 1}`,
       );
-      await sendPrompt(page, result.roomId, prompt, index + 1);
+      await sendPrompt(
+        page,
+        result.roomId,
+        prompt,
+        skillFeatures.length + index + 1,
+      );
+      promptStartedAt ??= Date.now();
       result.promptsSent = index + 1;
       setStep(
         index === 0
@@ -891,7 +1465,7 @@ async function runModel(
         deadline,
         botMessagesBefore,
         (activity) => {
-          let key = `${activity.botMessages}|${activity.generating}|${activity.applying}`;
+          let key = `${activity.botMessages}|${activity.generating}|${activity.applying}|${activity.busy.join(',')}`;
           if (key !== lastActivity) {
             lastActivity = key;
             progress(requestedModel, {
@@ -901,9 +1475,13 @@ async function runModel(
                   ? 'bot generating'
                   : 'waiting',
               botMessages: activity.botMessages,
+              ...(activity.busy.length ? { busy: activity.busy } : {}),
             });
           }
         },
+        result.roomId,
+        roomReturns,
+        automationConfirmations,
       );
       result.stoppedBy = waited.stoppedBy;
       result.irregularities = waited.irregularities;
@@ -912,16 +1490,77 @@ async function runModel(
       }
       botMessagesBefore = (await readActivity(page)).botMessages;
     }
+    if (result.roomId && (await returnToRoom(page, result.roomId))) {
+      roomReturns.count++;
+    }
+    result.roomReturns = roomReturns.count;
+    if (automationConfirmations) {
+      result.automationConfirmations = automationConfirmations.count;
+    }
     setStep('check render');
 
-    let rendered = await findRenderedCard(
-      page,
-      result.realmUrl,
-      result.initialCards,
+    // An evaluation that names the cards it expects changed passes only when
+    // every one of them differs from its seed, and one of them is shown, after
+    // the index has caught up with it.
+    let checkClient = realmClient;
+    let checkRealmUrl = result.realmUrl;
+    let states = await Promise.all(
+      expected.map((seed) =>
+        seedState(checkClient, checkRealmUrl, seed, 'data'),
+      ),
     );
+    let changed = states.filter(({ state }) => state === 'changed');
+    result.changedCards = changed.map(({ seed }) => seed.cardId);
+    let cardReasons = states.flatMap(({ seed, state }) =>
+      state === 'same'
+        ? [`${seed.path} is expected to change but still holds its seed data`]
+        : state === 'missing'
+          ? [`${seed.path} is expected to change but no longer exists`]
+          : [],
+    );
+    // A conversation-only evaluation fails on any change to a seeded card,
+    // whichever tool made it, not only on the writes the room analysis counts.
+    if (evaluation?.expectsNoWrites) {
+      let seeds = await Promise.all(
+        seededCardSeeds(evaluation, checkRealmUrl).map((seed) =>
+          seedState(checkClient, checkRealmUrl, seed, 'data'),
+        ),
+      );
+      for (let { seed, state } of seeds) {
+        if (state !== 'same') {
+          cardReasons.push(
+            `${seed.path} was ${state === 'missing' ? 'removed' : 'changed'}, and the evaluation expects no writes`,
+          );
+        }
+      }
+    }
+    let indexProblems = await Promise.all(
+      changed.map((state) =>
+        waitForIndexedChange(checkClient, checkRealmUrl, state),
+      ),
+    );
+    cardReasons.push(...indexProblems.filter((p): p is string => !!p));
+    // A conversation-only evaluation renders no card of its own, so there is
+    // nothing to wait for.
+    let rendered = evaluation?.expectsNoWrites
+      ? { cardId: undefined, reasons: [], where: undefined }
+      : expected.length === 0
+        ? await findRenderedCard(page, result.realmUrl, {
+            seeded: seededCards,
+          })
+        : changed.length === 0
+          ? { cardId: undefined, reasons: [], where: undefined }
+          : await findRenderedCard(page, result.realmUrl, {
+              required: result.changedCards,
+              missingReason: `no card the evaluation expects to change is shown in the stack or the preview panel (${changed
+                .map(({ seed }) => seed.path)
+                .join(', ')} changed)`,
+            });
+    rendered.reasons = [...cardReasons, ...rendered.reasons];
     result.cardRendered = rendered.cardId;
     result.renderedIn = rendered.where;
     result.screenshot = join(RESULTS_DIR, `${slug}.png`);
+    await showTranscriptEnd(page);
     await page.screenshot({ path: result.screenshot, fullPage: false });
 
     let events = await allRoomEvents(result.roomId, credentials.accessToken);
@@ -938,9 +1577,58 @@ async function runModel(
       result.analysis,
       result.promptsSent,
       prompts.length,
+      evaluation?.expectsNoWrites ?? false,
     );
     result.verdict = verdict.verdict;
     result.reasons = verdict.reasons;
+    // An enabled feature whose skill the model never opened means the run
+    // did not exercise it, whatever the verdict says. This assumes each
+    // feature's skill is <feature name>/SKILL.md in the skills realm. A
+    // feature whose skill an expected read names is left to the routing rows,
+    // which say which questions needed it and whether it was opened.
+    let expectedReads = evaluation?.expectedReads ?? [];
+    let featureSkills = result.skillFeatures.filter(
+      (feature) =>
+        !expectedReads.some((paths) =>
+          paths.some((path) => underFeature(path, feature)),
+        ),
+    );
+    let skillsRealmURL =
+      expectedReads.length || featureSkills.length
+        ? await skillsRealmURLFor(result.reasons)
+        : undefined;
+    if (evaluation && expectedReads.length) {
+      let skillsCloned = existsSync(SKILLS_DIR);
+      result.routing = scoreRouting(
+        prompts.slice(0, result.promptsSent),
+        expectedReads,
+        result.analysis.readsByPrompt,
+        {
+          skillsRealmURL,
+          exists: (path) => !skillsCloned || existsSync(join(SKILLS_DIR, path)),
+          featuresOff: SKILL_FEATURES_OFF,
+        },
+      );
+      result.reasons.push(
+        routingSummary(result.routing),
+        ...routingLines(result.routing),
+      );
+      if (result.routing.mismatch) {
+        result.reasons.push(
+          `routing may credit reads to the wrong question: ${result.routing.mismatch}`,
+        );
+      }
+    }
+    for (let feature of featureSkills) {
+      let read = result.analysis.filesRead.some(
+        (url) => skillsPath(url, skillsRealmURL) === `${feature}/SKILL.md`,
+      );
+      if (!read) {
+        result.reasons.push(
+          `skill feature "${feature}" was enabled but ${SKILLS_REALM_PREFIX}${feature}/SKILL.md was never read`,
+        );
+      }
+    }
   } catch (error) {
     result.error = error instanceof Error ? error.message : String(error);
     result.reasons.push(
@@ -948,6 +1636,7 @@ async function runModel(
     );
     try {
       result.screenshot = join(RESULTS_DIR, `${slug}.png`);
+      await showTranscriptEnd(page);
       await page.screenshot({ path: result.screenshot });
     } catch {
       // the page may be gone
@@ -968,6 +1657,9 @@ async function runModel(
   } finally {
     result.endedAt = new Date().toISOString();
     result.durationSeconds = Math.round((Date.now() - startedAt) / 1000);
+    if (promptStartedAt !== undefined) {
+      result.promptSeconds = Math.round((Date.now() - promptStartedAt) / 1000);
+    }
     result.consoleErrors = consoleErrors.slice(0, 50);
     // Read the workspace back before writing the result, so a judge scores
     // what the assistant left behind rather than what it said it did. A run
@@ -1096,8 +1788,8 @@ test.afterAll(async () => {
   }
   rows.sort((a, b) => a.requestedModel.localeCompare(b.requestedModel));
   let header =
-    '| Result | Model | Effort | Verdict | Turns | Tool calls | Realm writes | Cost | Cache | Time | Card | Notes |\n' +
-    '|---|---|---|---|---|---|---|---|---|---|---|---|\n';
+    '| Result | Model | Effort | Verdict | Turns | First write | Tool calls | Realm actions | Realm writes | Cold prompt | Cost | Cache | Time | Card | Notes |\n' +
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n';
   let body = rows
     .map((r) => {
       let a = r.analysis;
@@ -1108,12 +1800,27 @@ test.afterAll(async () => {
               ([name, count]) =>
                 `${name.replace(/_[0-9a-f]{4}$/, '')}×${count}`,
             )
+            .join(', ') +
+          (Object.keys(a.realmSearches ?? {}).length > 0
+            ? ` (realm searches: ${Object.entries(a.realmSearches)
+                .map(([realm, count]) => `${realm}×${count}`)
+                .join(', ')})`
+            : '')
+        : '';
+      let writes = a ? `${a.realmCodeWrites + a.toolWrites}` : '';
+      let actions = a
+        ? Object.entries(a.realmActions ?? {})
+            .map(([name, count]) => `${name}×${count}`)
             .join(', ')
         : '';
-      let writes = a ? `${a.realmCodeWrites}` : '';
+      let firstWrite = a?.firstWriteTurn ? `turn ${a.firstWriteTurn}` : '–';
+      let coldPrompt =
+        a?.coldPromptTokens !== undefined
+          ? `${a.coldPromptTokens.toLocaleString('en-US')} tok`
+          : '–';
       return `| ${graded.grade} | ${r.modelId ?? r.requestedModel} | ${r.reasoningEffort ?? '–'} | ${r.verdict} | ${
         a?.turns ?? '–'
-      } | ${tools} | ${writes} | ${a ? `$${a.costUsd.toFixed(3)}` : '–'} | ${
+      } | ${firstWrite} | ${tools} | ${actions} | ${writes} | ${coldPrompt} | ${a ? `$${a.costUsd.toFixed(3)}` : '–'} | ${
         a && a.cacheWindowInputTokens > 0
           ? `${Math.round((100 * a.cacheWindowCachedTokens) / a.cacheWindowInputTokens)}%${
               a.cacheMisses ? ` (${a.cacheMisses} miss)` : ''

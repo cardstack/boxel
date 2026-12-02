@@ -64,6 +64,7 @@ function environmentDefaults() {
       realmServerURL: 'https://localhost:4201/',
       realmHost: 'localhost:4201',
       iconsURL: 'http://localhost:4206',
+      secureOriginURL: 'https://localhost:4208/secure',
       matrixURL: 'http://localhost:8008',
       baseRealmURL: 'https://localhost:4201/base/',
       catalogRealmURL: 'https://localhost:4201/catalog/',
@@ -86,6 +87,7 @@ function environmentDefaults() {
     realmServerURL: `https://${realmHost}/`,
     realmHost,
     iconsURL: `https://icons.${slug}.localhost`,
+    secureOriginURL: `https://realm-server-secure.${slug}.localhost/secure`,
     matrixURL: `https://matrix.${slug}.localhost`,
     baseRealmURL: `https://${realmHost}/base/`,
     catalogRealmURL: `https://${realmHost}/catalog/`,
@@ -141,9 +143,12 @@ module.exports = function (environment) {
       : process.env.MATRIX_URL || defaults.matrixURL,
     matrixServerName: process.env.MATRIX_SERVER_NAME || 'localhost',
     autoSaveDelayMs: 500,
+    // A card edit is saved once typing pauses for this long, and at least this
+    // often while typing goes on without a pause.
+    autoSaveQuietPeriodMs: 1500,
+    autoSaveMaxWaitMs: 10000,
     monacoDebounceMs: 500,
     monacoCursorDebounceMs: 200,
-    serverEchoDebounceMs: 5000,
     loginMessageTimeoutMs: 1000,
     minSaveTaskDurationMs: 1000,
     cardRenderTimeout: Number(
@@ -166,10 +171,20 @@ module.exports = function (environment) {
     iconsURL: process.env.BOXEL_ENVIRONMENT
       ? defaults.iconsURL
       : process.env.ICONS_URL || defaults.iconsURL,
+    // The secure origin's page shell, where credentials are typed (see
+    // packages/realm-server/lib/secure-origin.ts). Same env-mode rule as
+    // iconsURL above.
+    secureOriginURL: process.env.BOXEL_ENVIRONMENT
+      ? defaults.secureOriginURL
+      : process.env.SECURE_ORIGIN_URL || defaults.secureOriginURL,
     publishedRealmBoxelSpaceDomain:
       process.env.PUBLISHED_REALM_BOXEL_SPACE_DOMAIN || defaults.realmHost,
     publishedRealmBoxelSiteDomain:
       process.env.PUBLISHED_REALM_BOXEL_SITE_DOMAIN || defaults.realmHost,
+    // A realm server serving the host puts its own value here; a host served
+    // on its own, as in development, reads the same variable.
+    publishedRealmDomainOverrides:
+      process.env.PUBLISHED_REALM_DOMAIN_OVERRIDES || '',
 
     // the fields below may be rewritten by the realm server
     hostsOwnAssets: true,
@@ -206,7 +221,14 @@ module.exports = function (environment) {
         ? `${normalized}/`
         : `${normalized}/test/`;
     })(),
-    featureFlags: {},
+    featureFlags: {
+      // On in the staging build only (`config/staging.env`). Set
+      // HOST_MODE_V2=true to turn it on in a local build.
+      hostModeV2: process.env.HOST_MODE_V2 === 'true',
+      // Holds a tab's requests to one origin to a fixed number in flight, and
+      // sends writes and auth ahead of reads (lib/request-limiter.ts).
+      LIMIT_REQUESTS_IN_FLIGHT: process.env.LIMIT_REQUESTS_IN_FLIGHT === 'true',
+    },
   };
 
   // Where each `@cardstack/…` prefix realm is served. This answers a different
@@ -244,10 +266,10 @@ module.exports = function (environment) {
     ENV.APP.rootElement = '#ember-testing';
     ENV.APP.autoboot = false;
     ENV.autoSaveDelayMs = 0;
+    ENV.autoSaveQuietPeriodMs = 0;
     ENV.monacoDebounceMs = 0;
     ENV.monacoCursorDebounceMs = 0;
     ENV.realmServerURL = 'http://test-realm';
-    ENV.serverEchoDebounceMs = 0;
     ENV.loginMessageTimeoutMs = 0;
     ENV.minSaveTaskDurationMs = 0;
     ENV.sqlSchema = sqlSchema;
@@ -275,15 +297,11 @@ module.exports = function (environment) {
   // A test build is never such an environment — `resolvedCatalogRealmURL` is
   // cleared above — so the test-realm ids assigned there survive, and a test's
   // definitions never depend on what a running catalog holds.
+  // They name the catalog by its prefix, so the ids are the same in every
+  // environment and the realm-server serves them unchanged.
   if (ENV.resolvedCatalogRealmURL) {
-    ENV.defaultSystemCardId = new URL(
-      'SystemCard/default',
-      withTrailingSlash(ENV.resolvedCatalogRealmURL),
-    ).href;
-    ENV.defaultFieldSpecId = new URL(
-      'Spec/fields/field',
-      withTrailingSlash(ENV.resolvedCatalogRealmURL),
-    ).href;
+    ENV.defaultSystemCardId = '@cardstack/catalog/SystemCard/default';
+    ENV.defaultFieldSpecId = '@cardstack/catalog/Spec/fields/field';
   }
 
   return ENV;
@@ -323,8 +341,4 @@ function getLatestSchemaFile() {
     );
   }
   return path.join(schemaDir, latestSchemaFile);
-}
-
-function withTrailingSlash(url) {
-  return url.endsWith('/') ? url : `${url}/`;
 }

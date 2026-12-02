@@ -4,7 +4,7 @@ import { service } from '@ember/service';
 import Service from '@ember/service';
 import { tracked } from '@glimmer/tracking';
 
-import { allSettled, restartableTask } from 'ember-concurrency';
+import { allSettled, didCancel, restartableTask } from 'ember-concurrency';
 import { timeout } from 'ember-concurrency';
 
 import window from 'ember-window-mock';
@@ -32,6 +32,7 @@ import { titleize } from '../utils/titleize';
 
 import { DEFAULT_MODULE_INSPECTOR_VIEW } from './operator-mode-state-service';
 
+import type { Message } from '../lib/matrix-classes/message';
 import type CodeSemanticsService from './code-semantics-service';
 import type LocalPersistenceService from './local-persistence-service';
 import type MatrixService from './matrix-service';
@@ -40,10 +41,13 @@ import type OperatorModeStateService from './operator-mode-state-service';
 import type SessionService from './session';
 import type StoreService from './store';
 import type ToolService from './tool-service';
-import type { Message } from '../lib/matrix-classes/message';
 import type { CardDef, Format } from '@cardstack/base/card-api';
 import type * as CommandModule from '@cardstack/base/command';
 import type { FileDef } from '@cardstack/base/file-api';
+
+// The name a session is created with. The bot renames a session once it has
+// answered in it.
+export const NEW_SESSION_NAME = 'New AI Assistant Chat';
 
 export interface SessionRoomData {
   roomId: string;
@@ -72,6 +76,10 @@ export default class AiAssistantPanelService extends Service {
   @tracked roomToRename: SessionRoomData | undefined = undefined;
   @tracked roomToDelete: { id: string; name: string } | undefined = undefined;
   @tracked roomDeleteError: string | undefined = undefined;
+  // The room whose prompt box should take the focus once it renders. A new
+  // object per request, so the room can tell a request it has handled from a
+  // new one for the same room.
+  @tracked promptFocusRequest: { roomId: string } | undefined = undefined;
 
   constructor(owner: Owner) {
     super(owner);
@@ -89,10 +97,12 @@ export default class AiAssistantPanelService extends Service {
   }
 
   // Enter a room if the panel is open and nothing is loaded/loading yet. Used
-  // by the session-start hook (re-arm after re-login, and boot replay); leaves
-  // an already-current room untouched so a passive broadcast never clobbers it.
-  private ensureRoomsLoaded() {
-    if (!this.isOpen) {
+  // by the session-start hook (re-arm after re-login, and boot replay), and by
+  // the panel once it renders, for a panel left open while host submode hid
+  // it; leaves an already-current room untouched so a passive call never
+  // clobbers it. A failed session leaves the retry to the user.
+  ensureRoomsLoaded() {
+    if (!this.isOpen || this.displayRoomError) {
       return;
     }
     if (!this.matrixService.currentRoomId && !this.loadRoomsTask.isRunning) {
@@ -107,6 +117,7 @@ export default class AiAssistantPanelService extends Service {
     this.roomToRename = undefined;
     this.roomToDelete = undefined;
     this.roomDeleteError = undefined;
+    this.promptFocusRequest = undefined;
     this.deletedRoomIds.clear();
     window.localStorage.removeItem(NewSessionIdPersistenceKey);
     this.loadRoomsTask.cancelAll();
@@ -118,7 +129,7 @@ export default class AiAssistantPanelService extends Service {
 
   private commandModuleResource = importResource(
     this,
-    () => 'https://cardstack.com/base/command',
+    () => '@cardstack/base/command',
   );
 
   get commandModule() {
@@ -135,8 +146,13 @@ export default class AiAssistantPanelService extends Service {
     return this.commandModuleResource.module as typeof CommandModule;
   }
 
+  // Host submode previews the site, so it hides the assistant. The dashboard
+  // opened over it has actions that open the panel, so it shows it.
   get isAiAssistantHidden() {
-    return this.operatorModeStateService.state.submode === Submodes.Host;
+    return (
+      this.operatorModeStateService.state.submode === Submodes.Host &&
+      !this.operatorModeStateService.workspaceChooserOpened
+    );
   }
 
   get isOpen() {
@@ -236,11 +252,19 @@ export default class AiAssistantPanelService extends Service {
     // user may have switched or the persisted room may have changed while
     // closed. (ensureRoomsLoaded()'s "leave the current room alone" guard is
     // only for the passive session-start hook.)
+    //
+    // The panel opens with the past-sessions list closed. The room that
+    // loadRoomsTask then selects leaves the list as it is, so a list the user
+    // opens while the rooms load stays open.
+    this.hidePastSessions();
+    // A focus request belongs to the open that made it.
+    this.promptFocusRequest = undefined;
     return this.loadRoomsTask.perform();
   }
 
   @action
   closePanel() {
+    this.promptFocusRequest = undefined;
     this.operatorModeStateService.closeAiAssistant();
   }
 
@@ -256,6 +280,9 @@ export default class AiAssistantPanelService extends Service {
 
   @action
   enterRoom(roomId: string, hidePastSessionsList = true) {
+    if (this.promptFocusRequest?.roomId !== roomId) {
+      this.promptFocusRequest = undefined;
+    }
     this.matrixService.currentRoomId = roomId;
 
     this.localPersistenceService.setCurrentRoomId(roomId);
@@ -264,6 +291,56 @@ export default class AiAssistantPanelService extends Service {
     }
   }
 
+  // Opens the panel on a new session, and resolves to its room, or to nothing
+  // when it couldn't be created. A second press while the first is still
+  // opening restarts the panel's tasks and cancels the first, which is
+  // superseded rather than failed and resolves to nothing.
+  async openNewSession(): Promise<string | undefined> {
+    try {
+      await this.openPanel();
+      return await this.createNewSession();
+    } catch (error) {
+      if (!didCancel(error)) {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
+  // Opens a new session with `prompt` in its prompt box, unsent, and focuses
+  // the box. The new session may be an empty one opened before, so a draft
+  // the user typed there stays instead. The prompt is saved as the session's
+  // draft, marked as the panel's, so after a reload or in another tab it is
+  // still told apart from text the user typed.
+  async openNewSessionWithPrompt(prompt: string) {
+    let roomId = await this.openNewSession();
+    if (!roomId) {
+      return;
+    }
+    if (!this.matrixService.getMessageToSend(roomId)) {
+      this.matrixService.setMessageToSend(roomId, prompt);
+      this.localPersistenceService.setFilledPrompt(roomId, prompt);
+    }
+    this.promptFocusRequest = { roomId };
+  }
+
+  // Puts a session's saved draft in its prompt box, less a prompt the panel
+  // filled in and the user left as it was. The saved draft is what every tab
+  // shares, while the box can still hold what this tab showed before another
+  // tab changed the draft. Between tabs the last saved text wins, as it does
+  // for any draft, and only the text is taken, not the attachments.
+  private showSavedDraft(roomId: string) {
+    let saved = this.localPersistenceService.getMessageDraft(roomId);
+    let filled = this.localPersistenceService.getFilledPrompt(roomId);
+    let draft = saved === filled ? undefined : saved;
+    if ((this.matrixService.getMessageToSend(roomId) || undefined) !== draft) {
+      this.matrixService.setMessageToSend(roomId, draft);
+    }
+  }
+
+  // Enters a new session, and resolves to its room, or to nothing when it
+  // couldn't be created. A reused empty session shows its saved draft, less a
+  // prompt the panel filled in and the user left as it was.
   @action
   async createNewSession(
     opts: {
@@ -276,19 +353,21 @@ export default class AiAssistantPanelService extends Service {
       shouldCopyFileHistory: false,
       shouldSummarizeSession: false,
     },
-  ) {
+  ): Promise<string | undefined> {
     this.displayRoomError = false;
+    let newSessionId = this.newSessionId;
     if (
-      this.newSessionId &&
+      newSessionId &&
       !opts.addSameSkills &&
       !opts.shouldSummarizeSession &&
       !opts.shouldCopyFileHistory
     ) {
-      this.enterRoom(this.newSessionId);
-      return;
+      this.showSavedDraft(newSessionId);
+      this.enterRoom(newSessionId);
+      return newSessionId;
     }
 
-    await this.doCreateRoom.perform('New AI Assistant Chat', opts);
+    return await this.doCreateRoom.perform(NEW_SESSION_NAME, opts);
   }
 
   private get newSessionId() {
@@ -399,7 +478,7 @@ export default class AiAssistantPanelService extends Service {
 
   private doCreateRoom = restartableTask(
     async (
-      name: string = 'New AI Assistant Chat',
+      name: string = NEW_SESSION_NAME,
       opts: {
         addSameSkills: boolean;
         shouldCopyFileHistory: boolean;
@@ -469,12 +548,12 @@ export default class AiAssistantPanelService extends Service {
             shouldCopyFileHistory,
           });
         }
+        return roomId;
       } catch (e) {
         console.error(e);
         this.displayRoomError = true;
+        return undefined;
       }
-
-      return undefined;
     },
   );
 
@@ -485,7 +564,7 @@ export default class AiAssistantPanelService extends Service {
     }
     let aiBotFullId = this.matrixService.aiBotUserId;
     let llmMode = this.getPreferredLLMMode();
-    let systemCard = this.matrixService.systemCard;
+    let systemCard = await this.matrixService.systemCardReady();
     let configuration =
       systemCard?.defaultModelConfiguration ??
       systemCard?.modelConfigurations?.[0];
@@ -655,17 +734,32 @@ export default class AiAssistantPanelService extends Service {
     return this.loadRoomsTask.isRunning;
   }
 
-  private loadRoomsTask = restartableTask(async () => {
+  // Resolves once the sync's first pass is processed, so aiSessionRooms lists
+  // every session the user has.
+  async waitForSessionRooms() {
     await this.matrixService.waitForInitialSync();
     await this.matrixService.flushAll;
     await allSettled(
       [...this.matrixService.roomResources.values()].map((r) => r.processing),
     );
-    await this.enterRoomInitially();
+  }
+
+  private loadRoomsTask = restartableTask(async () => {
+    let persistedRoomId = this.localPersistenceService.getCurrentRoomId();
+    await this.waitForSessionRooms();
+    await this.enterRoomInitially(persistedRoomId);
   });
 
-  private async enterRoomInitially() {
-    let persistedRoomId = this.localPersistenceService.getCurrentRoomId();
+  // persistedRoomId is the persisted room when the rooms started to load.
+  private async enterRoomInitially(persistedRoomId: string | null) {
+    // Entering a room persists it. If the persisted room changed while the
+    // rooms loaded, the user entered a room from the past-sessions list, and
+    // the panel stays in that room.
+    let roomEnteredDuringLoad = () =>
+      this.localPersistenceService.getCurrentRoomId() !== persistedRoomId;
+    if (roomEnteredDuringLoad()) {
+      return;
+    }
     if (persistedRoomId) {
       let roomToEnter = this.aiSessionRooms.find(
         (r) => r.roomId === persistedRoomId,
@@ -700,15 +794,20 @@ export default class AiAssistantPanelService extends Service {
           }
         }
       }
+      if (roomEnteredDuringLoad()) {
+        return;
+      }
+      // The panel selects this room on its own, so it doesn't close a
+      // past-sessions list the user opened while the rooms were loading.
       if (roomToEnter) {
-        this.enterRoom(roomToEnter.roomId);
+        this.enterRoom(roomToEnter.roomId, false);
         return;
       }
     }
 
     let latestRoom = this.latestRoom;
     if (latestRoom) {
-      this.enterRoom(latestRoom.roomId);
+      this.enterRoom(latestRoom.roomId, false);
       return;
     }
 

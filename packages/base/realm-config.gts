@@ -7,7 +7,9 @@ import {
   containsMany,
   getComponent,
   getRelationshipMembershipState,
+  instanceRealmId,
   linksTo,
+  queryableValue,
   realmURL,
   type CardContext,
   type CardCrudFunctions,
@@ -17,6 +19,7 @@ import BooleanField from './boolean';
 import NumberField from './number';
 import StringField from './string';
 import { JsonField } from './json-field';
+import CodeRefField from './code-ref';
 import {
   operation,
   operations,
@@ -35,8 +38,10 @@ import {
   findRedirectCycles,
   getField,
   getFieldIcon,
+  isAbsoluteIdentifier,
   isCardInstance,
   isLocalId,
+  isPrefixForm,
   RealmPaths,
   REDIRECT_STATUS_CODES,
   realmPolicyRef,
@@ -67,6 +72,7 @@ import {
   IconPlus,
   IconTrash,
 } from '@cardstack/boxel-ui/icons';
+import { ignoredByPasswordManagers } from './components/password-managers';
 import AlertTriangleIcon from '@cardstack/boxel-icons/alert-triangle';
 import CircleCheckIcon from '@cardstack/boxel-icons/circle-check';
 import FileSettingsIcon from '@cardstack/boxel-icons/file-settings';
@@ -86,6 +92,8 @@ import { consume } from 'ember-provide-consume-context';
 import { startCase } from 'lodash-es';
 import type { FieldsTypeFor } from './card-api';
 import { isLiveRender } from './render-context';
+import RealmApiKeys from './realm-api-keys';
+import RealmAutomations, { RealmAutomationNotices } from './realm-automations';
 
 class RoutingRuleAtom extends Component<typeof RoutingRuleField> {
   <template>
@@ -270,6 +278,7 @@ class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
           <BoxelInputGroup
             @value={{this.pathInputValue}}
             @onInput={{this.setPathFromInput}}
+            {{ignoredByPasswordManagers}}
             data-test-path-input
           >
             <:before as |Accessories|>
@@ -284,6 +293,7 @@ class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
               @value={{this.redirectToValue}}
               @onInput={{this.setRedirectTo}}
               @placeholder='/path or https://example.com/page'
+              {{ignoredByPasswordManagers}}
               data-test-redirect-input
             />
             <div class='status-code-cell'>
@@ -384,6 +394,17 @@ class RoutingRuleEdit extends Component<typeof RoutingRuleField> {
   </template>
 }
 
+// A JSON object kept as written: a route's `where` filter and `match` map.
+// Unlike its `JsonField` parent, its value goes into the search document
+// whole, because the server reads routing rules from the indexed realm.json
+// and nowhere else. Extending `JsonField` gives it the same generated schema.
+export class RouteJsonField extends JsonField {
+  static displayName = 'Route JSON';
+  static [queryableValue](value: any): any {
+    return value;
+  }
+}
+
 export class RoutingRuleField extends FieldDef {
   static displayName = 'Routing Rule';
   static icon = LinkIcon;
@@ -407,36 +428,48 @@ export class RoutingRuleField extends FieldDef {
       'HTTP status for a redirect rule: 301 (permanent) or 302 (temporary, the default)',
   });
 
+  @field name = contains(StringField, {
+    description:
+      'Optional name of the route, unique in the realm. Card templates use it to link to the route by name',
+  });
+
+  @field card = contains(StringField, {
+    description:
+      'Card id pattern the path resolves to, e.g. `./Person/:person_id`; each `:name` takes the value of the path parameter with that name',
+  });
+
+  @field type = contains(CodeRefField, {
+    description:
+      'Card type the route serves (module and name). A field-match route searches cards of this type',
+  });
+
+  @field where = contains(RouteJsonField, {
+    description:
+      'Boxel query filter that narrows the cards a field-match route searches',
+  });
+
+  @field match = contains(RouteJsonField, {
+    description:
+      'Field-match map: card field name to a path parameter, e.g. { "slug": ":slug" }',
+  });
+
+  @field parent = contains(StringField, {
+    description:
+      "Name of the link field that connects a child route's card type and its parent route's card type: a linksTo on the child or a linksToMany on the parent. Optional when exactly one such link exists",
+  });
+
+  // A thunk, because the field contains itself. `containsMany` resolves a
+  // thunk at runtime but its type accepts only the class, hence the cast.
+  @field routes: RoutingRuleField[] = containsMany(
+    (() => RoutingRuleField) as unknown as typeof RoutingRuleField,
+    {
+      description:
+        "Child routes. Each child's path is relative to this route's path",
+    },
+  );
+
   static atom = RoutingRuleAtom;
   static edit = RoutingRuleEdit;
-}
-
-class AnonymousRateLimitAtom extends Component<typeof AnonymousRateLimitField> {
-  <template>
-    {{#if @model.requests}}
-      {{@model.requests}}
-      per
-      {{@model.windowSeconds}}s
-    {{/if}}
-  </template>
-}
-
-// How many invocations a caller who is not signed in may make against the
-// realm per window, counted per caller address.
-export class AnonymousRateLimitField extends FieldDef {
-  static displayName = 'Anonymous Rate Limit';
-
-  @field requests = contains(NumberField, {
-    description:
-      'Invocations a caller who is not signed in may make against this realm in one window, counted per caller address',
-  });
-
-  @field windowSeconds = contains(NumberField, {
-    description: 'The length of the window, in seconds',
-  });
-
-  static atom = AnonymousRateLimitAtom;
-  static embedded = AnonymousRateLimitAtom;
 }
 
 // The JSON spelling of one setting's value, which is what the table shows and
@@ -676,6 +709,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
                     @onChange={{this.commitKeys}}
                     @disabled={{not @canEdit}}
                     @placeholder='approver'
+                    {{ignoredByPasswordManagers}}
                     data-test-setting-key={{row.index}}
                   />
                 </td>
@@ -685,6 +719,7 @@ class RealmSettingsEdit extends Component<typeof RealmSettingsField> {
                     @onInput={{fn this.setText row.index}}
                     @disabled={{not @canEdit}}
                     @placeholder={{this.valuePlaceholder}}
+                    {{ignoredByPasswordManagers}}
                     data-test-setting-value={{row.index}}
                   />
                   {{#if row.typeNote}}
@@ -933,16 +968,35 @@ export class RealmSettingsField extends JsonField {
   static edit = RealmSettingsEdit;
 }
 
-// A pointer written as an absolute http(s) URL, as the realm resolves one.
-function httpURL(pointer: string): string | undefined {
-  try {
-    let url = new URL(pointer);
-    return url.protocol === 'http:' || url.protocol === 'https:'
-      ? url.href
-      : undefined;
-  } catch {
+// A pointer written as a URL-form id, returned as written. The realm answers
+// with the URL it resolves the pointer to, in the spelling a URL parser
+// prints, so the two are equal when the pointer is spelled that way, as the
+// policy chooser writes it. A pointer edited by hand into another spelling of
+// the same URL (an uppercase host, an explicit default port) matches no
+// answer. A link can navigate to it either way. A prefix-form pointer is
+// absolute too, but which URL it stands for is known only to the realm's
+// mappings, so it is neither matched against an answer nor linked.
+function urlFormPointer(pointer: string): string | undefined {
+  return isAbsoluteIdentifier(pointer) && !isPrefixForm(pointer)
+    ? pointer
+    : undefined;
+}
+
+// The realm a config card configures: its own realm, when the card is that
+// realm's `realm.json`. A RealmConfig stored anywhere else configures nothing.
+// The id is canonical RRI, so the realm is compared in the id's own form.
+function configuredRealm(config: RealmConfig): string | undefined {
+  let realm = config[realmURL];
+  let realmId = instanceRealmId(config);
+  let id = config.id;
+  if (!realm || !realmId || !id) {
     return undefined;
   }
+  let paths = new RealmPaths(realmId);
+  if (!paths.inRealm(rri(id)) || paths.local(rri(id)) !== 'realm') {
+    return undefined;
+  }
+  return realm.href;
 }
 
 interface PolicyStandingSignature {
@@ -988,15 +1042,9 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
     });
   }
 
-  // Only the realm's own config card names the realm's policy. A RealmConfig
-  // stored anywhere else governs nothing.
+  // Only the realm's own config card names the realm's policy.
   private get realm(): string | undefined {
-    let realm = this.args.config[realmURL];
-    let id = this.args.config.id;
-    if (!realm || !id || id !== new URL('realm', realm).href) {
-      return undefined;
-    }
-    return realm.href;
+    return configuredRealm(this.args.config);
   }
 
   private get pointer(): string {
@@ -1008,8 +1056,8 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
   // hold an edit the save has not reached, so an answer about another
   // pointer is kept back until one about this pointer arrives.
   //
-  // An answer that names a card by its URL is about a field that resolves to
-  // that URL, whenever the field came to hold it. Every other answer is about
+  // An answer that names a card by its URL is about a field spelled as that
+  // URL, whenever the field came to hold it. Every other answer is about
   // the field as it stood when the answer landed: a pointer written as a
   // realm-prefixed id cannot be resolved here, and a refusal names no card.
   // An answer that the realm names no policy is also about an empty field.
@@ -1020,7 +1068,7 @@ class PolicyStanding extends GlimmerComponent<PolicyStandingSignature> {
     }
     let shown = this.pointer;
     let card = answer.validation?.card;
-    let shownURL = httpURL(shown);
+    let shownURL = urlFormPointer(shown);
     let about: boolean;
     if (answer.validation && !card && !shown) {
       about = true;
@@ -1373,7 +1421,7 @@ class PolicyCard extends GlimmerComponent<PolicyCardSignature> {
   }
 
   private get href(): string | undefined {
-    return httpURL(this.pointer);
+    return urlFormPointer(this.pointer);
   }
 
   <template>
@@ -1485,7 +1533,7 @@ const NEW_POLICY_SAVE_WAIT_MS = 30_000;
 // it yet, so the pointer can name the card before it is there.
 function newCardIdOf(localId: string, ref: CodeRef, realm: URL): string {
   let paths = new RealmPaths(realm);
-  return `${paths.url}${getCardDirectoryName(ref, paths)}/${localId}`;
+  return `${paths.url}${getCardDirectoryName(ref)}/${localId}`;
 }
 
 interface PolicyPointerEditorSignature {
@@ -1819,6 +1867,10 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
     return this.args.model as unknown as RealmConfig;
   }
 
+  get realm(): string | undefined {
+    return configuredRealm(this.config);
+  }
+
   // The policy field holds a string, but what it names is a policy card, so
   // its row carries the policy card's icon rather than a string's.
   policyIcon = ShieldCheckIcon;
@@ -1828,6 +1880,7 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
       <Header @hasBottomBorder={{true}} class='card-info-header'>
         <CardInfoTemplates.edit @fields={{@fields}} @model={{this.baseModel}} />
       </Header>
+      <RealmAutomationNotices @realm={{this.realm}} @context={{@context}} />
       {{#if this.displayFields}}
         <section class='own-display-fields'>
           {{#each-in this.displayFields as |key Field|}}
@@ -1889,6 +1942,11 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
               {{/if}}
             </FieldContainer>
           {{/each-in}}
+          <RealmApiKeys
+            @realm={{this.realm}}
+            @context={{@context}}
+            @format='edit'
+          />
         </section>
       {{/if}}
       <footer class='notes-footer'>
@@ -1954,6 +2012,10 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
     return this.args.model.policy?.trim() ?? '';
   }
 
+  get realm(): string | undefined {
+    return configuredRealm(this.config);
+  }
+
   <template>
     <article class='realm-config-isolated' data-test-realm-config-isolated>
       <header class='header'>
@@ -2001,25 +2063,17 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
         <PolicyStanding @config={{this.config}} />
       </section>
 
-      <section class='section' data-test-realm-config-anonymous>
-        <h2 class='section-title'>Callers who aren't signed in</h2>
-        <p class='anonymous-limit' data-test-realm-config-anonymous-limit>
-          {{#if @model.anonymousRateLimit.requests}}
-            Limited to
-            <@fields.anonymousRateLimit @format='atom' />
-            per address.
-          {{else}}
-            Limited by the platform's default rate.
-          {{/if}}
-        </p>
-        {{#if @model.anonymousBlocklist.length}}
-          <ul class='rules' data-test-realm-config-anonymous-blocklist>
-            {{#each @model.anonymousBlocklist as |entry|}}
-              <li class='rule'>{{entry}}</li>
-            {{/each}}
-          </ul>
-        {{/if}}
-      </section>
+      <RealmApiKeys
+        @realm={{this.realm}}
+        @context={{@context}}
+        @format='isolated'
+      />
+
+      <RealmAutomations
+        @realm={{this.realm}}
+        @context={{@context}}
+        @createCard={{@createCard}}
+      />
     </article>
     <style scoped>
       .realm-config-isolated {
@@ -2058,9 +2112,6 @@ class RealmConfigIsolated extends Component<typeof RealmConfig> {
       }
       .empty {
         color: var(--boxel-450);
-      }
-      .anonymous-limit {
-        margin: 0 0 var(--boxel-sp-xs);
       }
       .policy {
         display: grid;
@@ -2131,21 +2182,6 @@ export class RealmConfig extends CardDef {
   @field policy = contains(StringField, {
     description:
       'The RealmPolicy card that governs this realm, by its URL or realm-prefixed id. Absent for a realm with no policy. Only the pointer lives here; the rules live on the card it names',
-  });
-
-  // How hard callers this realm's policy admits without a session may use it,
-  // and which of them it keeps out. They live here, on the realm, rather than
-  // on the policy, because the policy can live in another realm, and the
-  // writers of that card must not decide how this realm is protected. Writing
-  // this card takes the realm's own write permission, which no policy grants.
-  @field anonymousRateLimit = contains(AnonymousRateLimitField, {
-    description:
-      "Overrides the platform's rate limit for callers this realm's policy admits without signing in. Counted per caller address, for this realm alone. Absent, the platform's limit applies",
-  });
-
-  @field anonymousBlocklist = containsMany(StringField, {
-    description:
-      "IP addresses and CIDR ranges (192.0.2.7, 198.51.100.0/24, 2001:db8::/32) this realm refuses to admit without signing in, whatever its policy grants. An entry that is neither closes the realm to every caller who isn't signed in until it is fixed",
   });
 
   // What the policy this realm names compiles to, as the realm compiles it:

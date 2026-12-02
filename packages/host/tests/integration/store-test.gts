@@ -27,7 +27,9 @@ import { getService } from '@universal-ember/test-support';
 import { module, test } from 'qunit';
 
 import {
+  CardError,
   isCardInstance,
+  isFileDefInstance,
   localId,
   baseCardRef,
   realmURL,
@@ -37,6 +39,7 @@ import {
   type Realm,
   type SingleCardDocument,
   type LooseSingleCardDocument,
+  type StoreReadType,
 } from '@cardstack/runtime-common';
 import { APP_BOXEL_REALM_EVENT_TYPE } from '@cardstack/runtime-common/matrix-constants';
 
@@ -68,6 +71,7 @@ import { setupMockMatrix } from '../helpers/mock-matrix';
 import {
   registerDefaultRoutes,
   registerRealmServerRoute,
+  unregisterRealmServerRoute,
 } from '../helpers/realm-server-mock/routes';
 import { renderComponent } from '../helpers/render-component';
 import { setupRenderingTest } from '../helpers/setup';
@@ -76,6 +80,7 @@ import type { TestRealmAdapter } from '../helpers/adapter';
 import type * as CardAPI from '@cardstack/base/card-api';
 import type {
   IncrementalIndexEventContent,
+  RealmWideIncrementalIndexEventContent,
   RealmEventContent,
 } from '@cardstack/base/matrix-event';
 
@@ -158,6 +163,9 @@ module('Integration | Store', function (hooks) {
         (event): event is IncrementalIndexEventContent =>
           event.eventName === 'index' &&
           (event as IncrementalIndexEventContent).indexType === 'incremental' &&
+          Array.isArray(
+            (event as IncrementalIndexEventContent).invalidations,
+          ) &&
           (event as IncrementalIndexEventContent).invalidations.includes(url),
       );
     }
@@ -171,7 +179,7 @@ module('Integration | Store', function (hooks) {
       async nextEventFor(url: string): Promise<IncrementalIndexEventContent> {
         await waitUntil(() => find(url) !== undefined, {
           timeout: 10_000,
-          timeoutMessage: `the realm broadcast no incremental index event naming ${url}`,
+          timeoutMessage: `the realm broadcast no incremental index event naming ${url}; observed events: ${JSON.stringify(captured)}`,
         });
         let event = find(url)!;
         captured.length = 0;
@@ -208,6 +216,70 @@ module('Integration | Store', function (hooks) {
         delete cardService.fetchJSON;
       },
     };
+  }
+
+  // Make the store's read of a card's stored source fail, as it does when the
+  // file is gone or unreadable. A card the realm has not indexed is built from
+  // that source, so this is what leaves the awaiting-index placeholder as the
+  // store's answer.
+  function withholdSource(pathFragment: string) {
+    let loadCardDocument = cardStore.loadCardDocument.bind(cardStore);
+    (cardStore as any).loadCardDocument = async (url: string, opts?: any) => {
+      if (url.includes(pathFragment)) {
+        return new CardError(`${url} is withheld by this test`, {
+          status: 404,
+        });
+      }
+      return loadCardDocument(url, opts);
+    };
+  }
+
+  hooks.afterEach(function () {
+    // Undo any test's stub of the source read; the method lives on the class.
+    if (cardStore) {
+      delete (cardStore as any).loadCardDocument;
+    }
+  });
+
+  // Wait for a resource's card or file to load and render. The resource's read
+  // is a realm round trip whose length has no bound on a loaded runner, and it
+  // holds a store test waiter for its whole length (for both read types), so
+  // `settled()` covers it where a selector poll with a fixed timeout does not.
+  // When the item is still not in the DOM after the store settles, log what the
+  // store holds for it, so a failure tells a read that ended as an error or
+  // never landed in the identity map apart from a slow one.
+  async function settleCardRender(
+    assert: Assert,
+    id: string,
+    selector: string,
+    opts?: { type?: StoreReadType },
+  ) {
+    let start = performance.now();
+    await settled();
+    let elapsedMs = Math.round(performance.now() - start);
+    if (!find(selector)) {
+      let held = storeService.peek(id, { type: opts?.type });
+      let error = storeService.peekError(id, { type: opts?.type });
+      console.error(
+        [
+          `[card-render-diag] ${selector} is not rendered after settled() (${elapsedMs}ms)`,
+          `reference count: ${storeService.getReferenceCount(id)}`,
+          `peek: ${
+            held === undefined
+              ? '<nothing>'
+              : isCardInstance(held) || isFileDefInstance(held)
+                ? `instance ${held.id}`
+                : `error ${JSON.stringify(held)}`
+          }`,
+          `peekError: ${error ? JSON.stringify(error) : '<none>'}`,
+        ].join('\n'),
+      );
+    } else if (elapsedMs > 1000) {
+      console.warn(
+        `[card-render-diag] ${selector} took ${elapsedMs}ms to load and render`,
+      );
+    }
+    assert.dom(selector).exists(`${id} is rendered`);
   }
 
   hooks.beforeEach(async function (this: RenderingTestContext) {
@@ -421,26 +493,45 @@ module('Integration | Store', function (hooks) {
       'dropping a prefix reference clears the resolved URL reference count',
     );
 
-    let saveFinished = new Deferred<void>();
+    // A running save holds a reference to its card until it lands, so the
+    // counts are read while the save is in flight and again once it settles.
+    let countsDuringSave: { url: number; prefix: number } | undefined;
     this.onSave((url) => {
       if (url.href === `${testRealmURL}Person/hassan`) {
-        assert.strictEqual(url.href, `${testRealmURL}Person/hassan`);
-        assert.strictEqual(
-          storeService.getReferenceCount(`${testRealmURL}Person/hassan`),
-          0,
-          'save() does not create a separate resolved-url reference count',
-        );
-        assert.strictEqual(
-          storeService.getReferenceCount('@test-prefix/Person/hassan'),
-          0,
-          'save() does not create a separate prefix reference count',
-        );
-        saveFinished.fulfill();
+        countsDuringSave = {
+          url: storeService.getReferenceCount(`${testRealmURL}Person/hassan`),
+          prefix: storeService.getReferenceCount('@test-prefix/Person/hassan'),
+        };
       }
     });
 
     storeService.save('@test-prefix/Person/hassan');
-    await saveFinished;
+    // The save's test waiters span it from the call until its hold is
+    // released.
+    await settled();
+
+    let saveError = storeService.getSaveState(
+      (byPrefix as CardDef)[localId],
+    )?.lastSaveError;
+    assert.strictEqual(
+      saveError,
+      undefined,
+      `save() persists the card${
+        saveError
+          ? `: ${saveError instanceof Error ? saveError.message : JSON.stringify(saveError)}`
+          : ''
+      }`,
+    );
+    assert.deepEqual(
+      countsDuringSave,
+      { url: 1, prefix: 1 },
+      'save() holds exactly one reference while it runs, read the same through the prefix id and the resolved URL',
+    );
+    assert.strictEqual(
+      storeService.getReferenceCount('@test-prefix/Person/hassan'),
+      0,
+      'save() releases its hold once it lands',
+    );
 
     storeService.addReference('@test-prefix/Person/boris');
     await storeService.flush();
@@ -1740,9 +1831,11 @@ module('Integration | Store', function (hooks) {
             keystrokes,
             // waitUntil budgets in polls rather than milliseconds — it charges
             // each poll the interval it asked for, capped at 10ms — so this is
-            // thousands of polls, not seconds. It stays well inside testem's
-            // browser_no_activity_timeout, which would take the whole shard
-            // rather than fail this test with the message below.
+            // thousands of polls, not seconds. Nothing else bounds the wait:
+            // testem has no per-test or no-activity timeout and QUnit's
+            // testTimeout is unset, so without this budget a lost keystroke
+            // would hold the shard until the CI job's own timeout rather than
+            // fail this test with the message below.
             waitUntil(() => typedSoFar() === 'Hassan Paper', {
               timeout: 3_000,
             }),
@@ -1816,8 +1909,12 @@ module('Integration | Store', function (hooks) {
     (instance as any).name = 'Air';
 
     assert.true(
-      storeService.getSaveState(instance[localId])?.isSaving,
-      'isSaving state is correct',
+      storeService.getSaveState(instance[localId])?.hasUnsavedChanges,
+      'hasUnsavedChanges state is correct',
+    );
+    await waitUntil(
+      () => storeService.getSaveState(instance[localId])?.isSaving,
+      { timeout: 10000 },
     );
 
     await waitUntil(
@@ -1858,6 +1955,513 @@ module('Integration | Store', function (hooks) {
     } finally {
       delete (globalThis as any).__emulateServerPatchFailure;
     }
+  });
+
+  module('auto save waits for edits to pause', function (hooks) {
+    let saves: { url: string; name: unknown }[];
+    let originalQuietPeriodMs: number;
+    let originalMaxWaitMs: number;
+
+    function recordSave(url: URL, doc: SingleCardDocument | string) {
+      saves.push({
+        url: url.href,
+        name: (doc as SingleCardDocument).data?.attributes?.name,
+      });
+    }
+
+    hooks.beforeEach(function (this: TestContextWithSave) {
+      saves = [];
+      this.onSave(recordSave);
+      let environment = getService('environment-service');
+      originalQuietPeriodMs = environment.autoSaveQuietPeriodMs;
+      originalMaxWaitMs = environment.autoSaveMaxWaitMs;
+      // The suite runs with no quiet period, which would let a save sent by
+      // its timer pass for one sent by the trigger under test. Every test here
+      // starts from a quiet period nothing in it can outlast.
+      setAutoSaveTiming(NEVER, NEVER);
+    });
+
+    hooks.afterEach(function () {
+      let environment = getService('environment-service');
+      environment.autoSaveQuietPeriodMs = originalQuietPeriodMs;
+      environment.autoSaveMaxWaitMs = originalMaxWaitMs;
+    });
+
+    function setAutoSaveTiming(quietPeriodMs: number, maxWaitMs: number) {
+      let environment = getService('environment-service');
+      environment.autoSaveQuietPeriodMs = quietPeriodMs;
+      environment.autoSaveMaxWaitMs = maxWaitMs;
+    }
+
+    // Long enough that a save which arrives inside a test's few-second budget
+    // was sent by something other than the timer.
+    const NEVER = 10 * 60_000;
+
+    function pause(ms: number) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    async function waitForSaves(count: number, message: string) {
+      try {
+        await waitUntil(() => saves.length >= count, { timeout: 5_000 });
+      } catch (err) {
+        throw new Error(
+          `${message}: expected ${count} save(s), saw ${JSON.stringify(saves)}`,
+          { cause: err },
+        );
+      }
+    }
+
+    // Records the URL of every card write the store sends, and whether it was
+    // sent with keepalive, without consuming the request.
+    function recordWrites(onWrite?: (url: string) => void) {
+      let virtualNetwork = getService('network').virtualNetwork;
+      let originalFetch = virtualNetwork.fetch;
+      let writes: { url: string; keepalive: boolean }[] = [];
+      virtualNetwork.fetch = (async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+      ) => {
+        let request = input instanceof Request ? input : undefined;
+        let method = init?.method ?? request?.method ?? 'GET';
+        if (method === 'PATCH' || method === 'POST') {
+          let url = request?.url ?? String(input);
+          writes.push({
+            url,
+            keepalive: init?.keepalive ?? request?.keepalive ?? false,
+          });
+          onWrite?.(url);
+        }
+        return await originalFetch.call(virtualNetwork, input, init);
+      }) as typeof virtualNetwork.fetch;
+      return {
+        writes,
+        restore: () => (virtualNetwork.fetch = originalFetch),
+      };
+    }
+
+    function hidePage() {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      });
+      try {
+        document.dispatchEvent(new Event('visibilitychange'));
+      } finally {
+        delete (document as any).visibilityState;
+      }
+    }
+
+    test('edits are saved once, after they pause', async function (assert) {
+      setAutoSaveTiming(300, NEVER);
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+
+      for (let name of ['H', 'Ha', 'Has', 'Hass', 'Hassa']) {
+        (instance as any).name = name;
+        await pause(50);
+      }
+      assert.strictEqual(saves.length, 0, 'nothing is saved while editing');
+      let saveState = storeService.getSaveState(id)!;
+      assert.true(saveState.hasUnsavedChanges, 'the card has unsaved changes');
+      assert.false(saveState.isSaving, 'the card is not saving yet');
+      assert.strictEqual(
+        saveState.lastSavedErrorMsg,
+        'Unsaved changes',
+        'the indicator reports unsaved changes',
+      );
+
+      await waitForSaves(1, 'the edits are saved once they pause');
+      await storeService.flushSaves();
+      assert.deepEqual(
+        saves,
+        [{ url: id, name: 'Hassa' }],
+        'one save carries the last edit',
+      );
+      assert.false(
+        storeService.getSaveState(id)!.hasUnsavedChanges,
+        'nothing is left unsaved',
+      );
+      assert.ok(
+        storeService.getSaveState(id)!.lastSavedErrorMsg?.startsWith('Saved'),
+        'the indicator reports the save',
+      );
+    });
+
+    test('editing without a pause is saved at the maximum wait', async function (this: TestContextWithSave, assert) {
+      setAutoSaveTiming(300, 600);
+
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+
+      let maxWaitMs = 600;
+      let edits = 30;
+      let startedAt = Date.now();
+      // When each save left the store and when the realm answered it, in ms
+      // from the first edit, so a failure shows whether the timer was late or
+      // the realm was slow.
+      let timeline: string[] = [];
+      this.onSave((url, doc) => {
+        recordSave(url, doc);
+        timeline.push(`saved@${Date.now() - startedAt}`);
+      });
+      let { writes, restore } = recordWrites((url) =>
+        timeline.push(
+          `${url === id ? 'sent' : `sent ${url}`}@${Date.now() - startedAt}`,
+        ),
+      );
+      let editingMs: number;
+      let sentWhileEditing: number;
+      try {
+        for (let i = 1; i <= edits; i++) {
+          (instance as any).name = `Hassan ${i}`;
+          await pause(100);
+        }
+        editingMs = Date.now() - startedAt;
+        // The maximum wait governs when a save is sent. When the realm
+        // answers depends on how busy the runner is, so a save sent on time
+        // can still be in flight when editing stops.
+        sentWhileEditing = writes.filter((w) => w.url === id).length;
+        timeline.push(`editing-ended@${editingMs}`);
+        await storeService.flushSaves();
+      } finally {
+        restore();
+      }
+
+      assert.ok(
+        sentWhileEditing >= 1,
+        `edits are saved while editing goes on (${sentWhileEditing} sent; ${timeline.join(', ')})`,
+      );
+      // At most one save per maximum wait while editing, plus the one that
+      // carries the last edit.
+      let bound = Math.ceil(editingMs / maxWaitMs) + 1;
+      assert.ok(
+        saves.length <= bound,
+        `${edits} edits over ${editingMs}ms take at most ${bound} saves (${saves.length} saved; ${timeline.join(', ')})`,
+      );
+      assert.ok(
+        saves.length < edits / 3,
+        `${edits} edits take far fewer saves than edits (${saves.length} saved; ${timeline.join(', ')})`,
+      );
+      assert.strictEqual(
+        saves[saves.length - 1]?.name,
+        `Hassan ${edits}`,
+        'the last save carries the last edit',
+      );
+    });
+
+    test('an edit made while its save runs stays unsaved until the next save', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+
+      await withSavesHeldOpen(async (release) => {
+        (instance as any).name = 'Paper';
+        // Sends only the save pending now; `flushSaves` would go on to send
+        // the next edit's save as soon as this one lands.
+        document.body.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true }),
+        );
+        await waitUntil(() => storeService.getSaveState(id)?.isSaving);
+        (instance as any).name = 'Paper Hassan';
+        release();
+        await waitUntil(() => !storeService.getSaveState(id)?.isSaving);
+        let saveState = storeService.getSaveState(id)!;
+        assert.true(
+          saveState.hasUnsavedChanges,
+          'the edit made during the save is still unsaved',
+        );
+        assert.strictEqual(
+          saveState.lastSavedErrorMsg,
+          'Unsaved changes',
+          'the indicator does not report the edit as saved',
+        );
+      });
+      await storeService.flushSaves();
+      assert.deepEqual(
+        saves.map((s) => s.name),
+        ['Paper', 'Paper Hassan'],
+        'both edits are saved, in order',
+      );
+      assert.false(storeService.getSaveState(id)!.hasUnsavedChanges);
+    });
+
+    test('a pending save is sent when the last reference to its card is dropped', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      storeService.addReference(id);
+      await storeService.flush();
+      let instance = storeService.peek(id) as CardDef;
+      (instance as any).name = 'Paper';
+
+      storeService.dropReference(id);
+      await waitForSaves(1, 'dropping the last reference sends the save');
+      assert.deepEqual(saves, [{ url: id, name: 'Paper' }]);
+      await storeService.flushSaves();
+      assert.strictEqual(
+        storeService.getReferenceCount(id),
+        0,
+        "the save's hold on the card is released once it lands",
+      );
+    });
+
+    test('a pending save is not sent early while something still shows its card', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      storeService.addReference(id);
+      storeService.addReference(id);
+      await storeService.flush();
+      let instance = storeService.peek(id) as CardDef;
+      (instance as any).name = 'Paper';
+
+      storeService.dropReference(id);
+      await pause(1_000);
+      assert.strictEqual(saves.length, 0, 'the save keeps waiting');
+
+      storeService.dropReference(id);
+      await waitForSaves(1, 'dropping the last reference sends the save');
+      assert.deepEqual(saves, [{ url: id, name: 'Paper' }]);
+    });
+
+    test('garbage collection keeps a card whose save is pending', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let controlId = `${testRealmURL}Person/jade`;
+      let instance = (await storeService.get(id)) as CardDef;
+      let control = await storeService.get(controlId);
+      assert.strictEqual(storeService.getReferenceCount(id), 0);
+      assert.strictEqual(storeService.getReferenceCount(controlId), 0);
+      (instance as any).name = 'Paper';
+
+      forceGC();
+
+      assert.strictEqual(
+        storeService.peek(controlId),
+        undefined,
+        'an unreferenced card without a pending save is collected',
+      );
+      assert.notStrictEqual(control, undefined);
+      assert.strictEqual(
+        storeService.peek(id),
+        instance,
+        'the card with a pending save is kept',
+      );
+      await storeService.flushSaves();
+      assert.deepEqual(saves, [{ url: id, name: 'Paper' }]);
+    });
+
+    test('flushSaves sends pending saves and waits for them', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+      (instance as any).name = 'Paper';
+
+      await storeService.flushSaves();
+      assert.deepEqual(saves, [{ url: id, name: 'Paper' }]);
+      assert.false(storeService.hasUnsavedEdits);
+    });
+
+    test('ending the session drops saves still waiting for typing to pause', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+      (instance as any).name = 'Paper';
+
+      storeService.resetState();
+      storeService._onSave(recordSave);
+      await pause(1_000);
+      assert.deepEqual(saves, [], 'nothing is written after the session ends');
+      assert.false(storeService.hasUnsavedEdits, 'nothing is left pending');
+    });
+
+    test('a save queued behind a running one does not write once the session ends', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+
+      await withSavesHeldOpen(async (release) => {
+        (instance as any).name = 'Paper';
+        storeService.flushSaves();
+        await waitUntil(() => storeService.getSaveState(id)?.isSaving);
+        // Sent, but waiting for the running save to settle.
+        (instance as any).name = 'Paper Hassan';
+        storeService.flushSaves();
+
+        storeService.resetState();
+        storeService._onSave(recordSave);
+        release();
+        await waitUntil(() => !storeService.hasUnsavedEdits, {
+          timeout: 5_000,
+        });
+      });
+      assert.deepEqual(
+        saves.map((s) => s.name),
+        ['Paper'],
+        'only the save that started before the session ended is written',
+      );
+    });
+
+    test('logout saves pending edits before the session ends', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+      (instance as any).name = 'Paper';
+
+      // Logout stops at clearing auth, recording what had been saved by then;
+      // the rest of a logout would tear down the session the test runs in.
+      let matrixService = getService('matrix-service') as any;
+      let originalClearAuth = matrixService.clearAuth;
+      let originalResetState = matrixService.resetState;
+      let savedWhenAuthCleared: typeof saves | undefined;
+      matrixService.clearAuth = () => {
+        savedWhenAuthCleared = [...saves];
+        throw new Error('stop logout here');
+      };
+      matrixService.resetState = () => {};
+      try {
+        await matrixService.logout({ skipIndexTransition: true });
+      } finally {
+        matrixService.clearAuth = originalClearAuth;
+        matrixService.resetState = originalResetState;
+      }
+      assert.deepEqual(
+        savedWhenAuthCleared,
+        [{ url: id, name: 'Paper' }],
+        'the edit is saved before auth is cleared',
+      );
+    });
+
+    test('resetting the store cache sends pending saves', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+      (instance as any).name = 'Paper';
+
+      storeService.resetCache();
+      await waitForSaves(1, 'the reset sends the save');
+      assert.deepEqual(saves, [{ url: id, name: 'Paper' }]);
+      await storeService.flushSaves();
+    });
+
+    test('hiding the page sends pending saves as requests that outlive the page', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+      (instance as any).name = 'Paper';
+
+      let { writes, restore } = recordWrites();
+      try {
+        hidePage();
+        await waitForSaves(1, 'hiding the page sends the save');
+      } finally {
+        restore();
+      }
+      assert.deepEqual(saves, [{ url: id, name: 'Paper' }]);
+      assert.deepEqual(writes, [{ url: id, keepalive: true }]);
+    });
+
+    test('pagehide sends pending saves as requests that outlive the page', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+      (instance as any).name = 'Paper';
+
+      let { writes, restore } = recordWrites();
+      try {
+        window.dispatchEvent(new PageTransitionEvent('pagehide'));
+        await waitForSaves(1, 'pagehide sends the save');
+        await storeService.flushSaves();
+      } finally {
+        restore();
+      }
+      assert.deepEqual(saves, [{ url: id, name: 'Paper' }]);
+      assert.deepEqual(writes, [{ url: id, keepalive: true }]);
+    });
+
+    test('saves past the keepalive budget are still sent, without keepalive', async function (assert) {
+      let ids = [`${testRealmURL}Person/hassan`, `${testRealmURL}Person/jade`];
+      // Each body fits the browser's 64 KiB keepalive limit; both together
+      // do not.
+      let longName = 'x'.repeat(40_000);
+      for (let id of ids) {
+        let instance = (await storeService.get(id)) as CardDef;
+        (instance as any).name = longName;
+      }
+
+      let { writes, restore } = recordWrites();
+      try {
+        window.dispatchEvent(new PageTransitionEvent('pagehide'));
+        await waitForSaves(2, 'pagehide sends both saves');
+        await storeService.flushSaves();
+      } finally {
+        restore();
+      }
+      assert.deepEqual(
+        saves.map((s) => s.url).sort(),
+        [...ids].sort(),
+        'both cards are saved',
+      );
+      assert.deepEqual(
+        writes.map((w) => w.keepalive).sort(),
+        [false, true],
+        'one save fits the budget and the other is sent as an ordinary request',
+      );
+    });
+
+    test('an edit after a flush gives up still waits for typing to pause', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let jade = `${testRealmURL}Person/jade`;
+      let instance = (await storeService.get(id)) as CardDef;
+      let other = (await storeService.get(jade)) as CardDef;
+
+      await withSavesHeldOpen(async (release) => {
+        (instance as any).name = 'Paper';
+        await storeService.flushSaves({ timeoutMs: 100 });
+        assert.true(storeService.hasUnsavedEdits, 'the held save is running');
+
+        (other as any).name = 'Jade Paper';
+        release();
+        await waitUntil(() => saves.length === 1, { timeout: 5_000 });
+        await pause(500);
+      });
+      assert.deepEqual(
+        saves.map((s) => s.name),
+        ['Paper'],
+        "the later edit is not sent when the flush's save lands",
+      );
+      await storeService.flushSaves();
+      assert.deepEqual(
+        saves.map((s) => s.name),
+        ['Paper', 'Jade Paper'],
+      );
+    });
+
+    test('focus leaving a field sends pending saves', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      let instance = (await storeService.get(id)) as CardDef;
+      (instance as any).name = 'Paper';
+
+      document.body.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true }),
+      );
+      await waitForSaves(1, 'focus leaving sends the save');
+      assert.deepEqual(saves, [{ url: id, name: 'Paper' }]);
+    });
+
+    test('closing a card in the stack sends the save its edit is waiting on', async function (assert) {
+      let id = `${testRealmURL}Person/hassan`;
+      setCardInOperatorModeState(id, 'edit');
+      await renderComponent(
+        class TestDriver extends GlimmerComponent {
+          <template><OperatorMode @onClose={{noop}} /></template>
+        },
+      );
+
+      // Typed without the test helpers, which wait for settled — and settled
+      // includes the save waiting for typing to pause.
+      let input = find(
+        `[data-test-stack-card="${id}"] [data-test-field="name"] input`,
+      ) as HTMLInputElement;
+      input.value = 'Hassan Paper';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      assert.strictEqual(saves.length, 0, 'the edit waits to be saved');
+
+      let closed = click(
+        `[data-test-stack-card="${id}"] [data-test-close-button]`,
+      );
+      await waitForSaves(1, 'closing the card sends the save');
+      await closed;
+      assert.deepEqual(saves, [{ url: id, name: 'Hassan Paper' }]);
+    });
   });
 
   test('can delete card from the store', async function (assert) {
@@ -2084,6 +2688,87 @@ module('Integration | Store', function (hooks) {
     );
   });
 
+  test('a patch that empties a linksToMany clears its links', async function (assert) {
+    await testRealm.write(
+      'Person/hassan.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Hassan' },
+          relationships: {
+            bestFriend: { links: { self: `${testRealmURL}Person/jade` } },
+            'friends.0': { links: { self: `${testRealmURL}Person/germaine` } },
+          },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+
+    let instance = (await storeService.patch(`${testRealmURL}Person/hassan`, {
+      relationships: { friends: { links: { self: null } } },
+    })) as any;
+
+    assert.deepEqual(instance.friends, [], 'the instance has no friends');
+    assert.strictEqual(
+      instance.bestFriend?.name,
+      'Jade',
+      'a relationship the patch left out is kept',
+    );
+    let file = await testRealmAdapter.openFile('Person/hassan.json');
+    let { relationships } = JSON.parse(file!.content as string).data;
+    assert.deepEqual(
+      relationships.friends,
+      { links: { self: null } },
+      'the saved file stores the linksToMany as empty',
+    );
+    assert.strictEqual(
+      relationships['friends.0'],
+      undefined,
+      'the saved file drops the old link',
+    );
+  });
+
+  test('a patch that clears a linksTo clears its link', async function (assert) {
+    await testRealm.write(
+      'Person/hassan.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Hassan' },
+          relationships: {
+            bestFriend: { links: { self: `${testRealmURL}Person/jade` } },
+            'friends.0': { links: { self: `${testRealmURL}Person/germaine` } },
+          },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+
+    let instance = (await storeService.patch(`${testRealmURL}Person/hassan`, {
+      relationships: { bestFriend: { links: { self: null } } },
+    })) as any;
+
+    assert.strictEqual(
+      instance.bestFriend,
+      undefined,
+      'the instance has no link',
+    );
+    assert.deepEqual(
+      instance.friends.map((friend: any) => friend.name),
+      ['Germaine'],
+      'a relationship the patch left out is kept',
+    );
+    let file = await testRealmAdapter.openFile('Person/hassan.json');
+    let { relationships } = JSON.parse(file!.content as string).data;
+    assert.deepEqual(
+      relationships.bestFriend,
+      { links: { self: null } },
+      'the saved file stores the linksTo as empty',
+    );
+  });
+
   test('a patch that gives a primitive field an object replaces its value', async function (assert) {
     // A JSON-valued primitive is one value: a key the patch leaves out is a
     // key the field no longer has, while a compound field beside it still
@@ -2099,7 +2784,7 @@ module('Integration | Store', function (hooks) {
           },
           meta: {
             adoptsFrom: {
-              module: 'https://cardstack.com/base/realm-config',
+              module: '@cardstack/base/realm-config',
               name: 'RealmConfig',
             },
           },
@@ -3411,38 +4096,42 @@ module('Integration | Store', function (hooks) {
 
   test<TestContextWithSave>('an instance live updates from indexing events for an instance update', async function (assert) {
     assert.expect(2);
+    let url = `${testRealmURL}Person/hassan`;
     let didSave = false;
     this.onSave(() => {
       didSave = true;
     });
-    setCardInOperatorModeState(`${testRealmURL}Person/hassan`);
+    setCardInOperatorModeState(url);
     await renderComponent(
       class TestDriver extends GlimmerComponent {
         <template><OperatorMode @onClose={{noop}} /></template>
       },
     );
 
-    await testRealm.write(
-      'Person/hassan.json',
-      JSON.stringify({
-        data: {
-          attributes: {
-            name: 'Hassan updated',
-          },
-          meta: {
-            adoptsFrom: {
-              module: testRRI('person'),
-              name: 'Person',
+    let events = interceptRealmEvents();
+    try {
+      await testRealm.write(
+        'Person/hassan.json',
+        JSON.stringify({
+          data: {
+            attributes: {
+              name: 'Hassan updated',
+            },
+            meta: {
+              adoptsFrom: {
+                module: testRRI('person'),
+                name: 'Person',
+              },
             },
           },
-        },
-      } as LooseSingleCardDocument),
-    );
-    await waitUntil(
-      () =>
-        (storeService.peek(`${testRealmURL}Person/hassan`) as any)?.name ===
-        'Hassan updated',
-    );
+        } as LooseSingleCardDocument),
+      );
+      let event = await events.nextEventFor(url);
+      events.deliver(event);
+      await settled();
+    } finally {
+      events.restore();
+    }
     await storeService.flushSaves();
     assert
       .dom('[data-test-stack-card] [data-test-field="name"]')
@@ -3662,7 +4351,470 @@ module('Integration | Store', function (hooks) {
       .containsText('Hassan', 'card is still rendered');
   });
 
-  test('a card the realm holds but has not indexed yet shows as being prepared, then renders once indexing lands', async function (assert) {
+  test('a card the realm has not indexed renders from its source, with its computed fields, and takes the indexed state once indexing lands', async function (assert) {
+    let url = `${testRealmURL}Person/unindexed`;
+    // Writing through the adapter puts the source on the realm without
+    // enqueuing an indexing pass — the state a card+json read sees between a
+    // write landing and the index catching up with it.
+    await testRealmAdapter.write(
+      'Person/unindexed.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Unindexed' },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+
+    setCardInOperatorModeState(url);
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template><OperatorMode @onClose={{noop}} /></template>
+      },
+    );
+    await settleCardRender(
+      assert,
+      url,
+      `[data-stack-card="${url}"] [data-test-field="name"]`,
+    );
+
+    assert
+      .dom('[data-test-card-awaiting-index]')
+      .doesNotExist(
+        'no placeholder stands in for a card whose source is there',
+      );
+    assert
+      .dom(`[data-stack-card="${url}"] [data-test-field="name"]`)
+      .containsText('Unindexed', 'the card renders from its source');
+    let instance = storeService.peek(url);
+    assert.true(isCardInstance(instance), 'the store holds a running card');
+    assert.strictEqual(
+      (instance as any).boom,
+      'boom',
+      'its computed field evaluates in the tab',
+    );
+
+    await writePerson('Person/unindexed.json', 'Indexed Person');
+    await settled();
+
+    assert
+      .dom(`[data-stack-card="${url}"] [data-test-field="name"]`)
+      .containsText(
+        'Indexed Person',
+        'the index event brings the indexed state',
+      );
+    assert.strictEqual(
+      storeService.peek(url),
+      instance,
+      'into the same instance, so nothing the user holds is swapped out',
+    );
+  });
+
+  test('a full reindex re-reads a card built from its source in place', async function (assert) {
+    // A realm building a brand-new index announces it with a bare `full`
+    // event, which names no cards. A card built from its source is running
+    // rather than held as an error, so it needs its own way to be found.
+    storeService.addReference(`${testRealmURL}Person/hassan`);
+    await storeService.flush();
+
+    let url = `${testRealmURL}Person/from-source`;
+    await testRealmAdapter.write(
+      'Person/from-source.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'From Source' },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+
+    let instance = await storeService.get(url);
+    assert.true(
+      isCardInstance(instance),
+      'the read returns a running card rather than a placeholder',
+    );
+    assert.strictEqual(
+      storeService.peekError(url),
+      undefined,
+      'and records no error for it',
+    );
+
+    let events = interceptRealmEvents();
+    try {
+      await writePerson('Person/from-source.json', 'From Source Indexed');
+      events.deliver({
+        eventName: 'index',
+        indexType: 'full',
+        realmURL: testRealmURL,
+      });
+      await settled();
+    } finally {
+      events.restore();
+    }
+
+    assert.strictEqual(
+      storeService.peek(url),
+      instance,
+      'the same instance is still the one the store hands out',
+    );
+    assert.strictEqual(
+      (instance as any).name,
+      'From Source Indexed',
+      'and it now holds the indexed state',
+    );
+  });
+
+  // Count the loader resets a test causes. The coalesced rebuild starts with
+  // one, so the count tells a rebuild from a per-card re-read even where both
+  // leave the card holding the same state.
+  function countLoaderResets() {
+    let loaderService = getService('loader-service');
+    let original = loaderService.resetLoader.bind(loaderService);
+    let count = 0;
+    loaderService.resetLoader = ((...args: Parameters<typeof original>) => {
+      count++;
+      return original(...args);
+    }) as typeof original;
+    return {
+      get count() {
+        return count;
+      },
+      stop() {
+        loaderService.resetLoader = original;
+      },
+    };
+  }
+
+  // What a realm sends when a pass invalidated more than one event can list.
+  function realmWideEvent(
+    extra: Partial<RealmWideIncrementalIndexEventContent> = {},
+  ): RealmWideIncrementalIndexEventContent {
+    return {
+      eventName: 'index',
+      indexType: 'incremental',
+      realmWide: true,
+      invalidatedModules: [],
+      realmURL: testRealmURL,
+      ...extra,
+    };
+  }
+
+  test('a realm-wide index event re-reads every card the store holds from the realm', async function (assert) {
+    let url = `${testRealmURL}Person/hassan`;
+    storeService.addReference(url);
+    await storeService.flush();
+    let instance = storeService.peek(url);
+    assert.true(isCardInstance(instance), 'the card is loaded');
+
+    let events = interceptRealmEvents();
+    try {
+      // The realm's own event names the card; the store is shown the
+      // realm-wide one in its place.
+      await writePerson('Person/hassan.json', 'Hassan Realm Wide');
+      await events.nextEventFor(url);
+      events.deliver({
+        eventName: 'index',
+        indexType: 'incremental-index-initiation',
+        updatedFile: `${testRealmURL}Person/hassan.json`,
+        realmURL: testRealmURL,
+      });
+      // Read before settling: the initiation holds the indexing waiter open
+      // until a completion arrives.
+      assert.true(
+        getService('realm').info(testRealmURL).isIndexing,
+        'the realm reads as indexing once the pass starts',
+      );
+      let resets = countLoaderResets();
+      try {
+        events.deliver(realmWideEvent());
+        await settled();
+      } finally {
+        resets.stop();
+      }
+      assert.false(
+        getService('realm').info(testRealmURL).isIndexing,
+        'and as done once its realm-wide completion arrives',
+      );
+      assert.strictEqual(
+        resets.count,
+        0,
+        'an event naming no changed module re-reads cards rather than rebuilding',
+      );
+    } finally {
+      events.restore();
+    }
+
+    assert.strictEqual(
+      storeService.peek(url),
+      instance,
+      'the same instance is still the one the store hands out',
+    );
+    assert.strictEqual(
+      (instance as any).name,
+      'Hassan Realm Wide',
+      'and it holds the indexed state',
+    );
+  });
+
+  test("a realm-wide index event leaves a writer's own verbatim cards alone", async function (assert) {
+    let url = `${testRealmURL}Person/hassan`;
+    storeService.addReference(url);
+    await storeService.flush();
+    let instance = storeService.peek(url);
+    let clientRequestId = 'instance:realm-wide-own-write';
+    getService('card-service').clientRequestIds.add(clientRequestId);
+    let reads = countCardReads('Person/hassan');
+    let events = interceptRealmEvents();
+    try {
+      await writePerson('Person/hassan.json', 'Hassan Elsewhere');
+      await events.nextEventFor(url);
+      events.deliver(
+        realmWideEvent({ clientRequestId, clientAuthored: [url] }),
+      );
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        0,
+        'a card the writer sent verbatim is not re-read',
+      );
+
+      events.deliver(realmWideEvent({ clientRequestId, clientAuthored: [] }));
+      await settled();
+      assert.strictEqual(
+        reads.count,
+        1,
+        'an emptied authorship list re-reads it',
+      );
+    } finally {
+      events.restore();
+      reads.stop();
+    }
+    assert.strictEqual(
+      (instance as any).name,
+      'Hassan Elsewhere',
+      'the re-read brought the indexed state',
+    );
+  });
+
+  test('a realm-wide index event that cannot name its modules rebuilds a tab that loaded code from the realm', async function (assert) {
+    let url = `${testRealmURL}Person/hassan`;
+    storeService.addReference(url);
+    await storeService.flush();
+    let events = interceptRealmEvents();
+    try {
+      await writePerson('Person/hassan.json', 'Hassan Rebuilt');
+      await events.nextEventFor(url);
+      let resets = countLoaderResets();
+      try {
+        events.deliver(realmWideEvent({ invalidatedModules: undefined }));
+        await settled();
+      } finally {
+        resets.stop();
+      }
+      assert.ok(
+        resets.count > 0,
+        'the tab rebuilds, since a module it loaded from the realm may have changed',
+      );
+    } finally {
+      events.restore();
+    }
+    let current = storeService.peek(url);
+    assert.true(isCardInstance(current), 'the card is held after the rebuild');
+    assert.strictEqual(
+      (current as any).name,
+      'Hassan Rebuilt',
+      'and it holds the indexed state',
+    );
+  });
+
+  test('a read that reports the index state answers awaiting-index without changing what other reads of the card get', async function (assert) {
+    async function writeUnindexed(path: string, name: string) {
+      await testRealmAdapter.write(
+        path,
+        JSON.stringify({
+          data: {
+            attributes: { name },
+            meta: {
+              adoptsFrom: { module: testRRI('person'), name: 'Person' },
+            },
+          },
+        } as LooseSingleCardDocument),
+      );
+    }
+
+    // Read for the index state first, then as the user opening the card.
+    let readFirst = `${testRealmURL}Person/report-first`;
+    await writeUnindexed('Person/report-first.json', 'Report First');
+    let reported = await storeService.getWithoutCache(readFirst);
+    assert.true(
+      (reported as CardErrorJSONAPI).awaitingIndex,
+      'the index-state read reports the card as awaiting index',
+    );
+    assert.strictEqual(
+      storeService.peekError(readFirst),
+      undefined,
+      'and records nothing in the store',
+    );
+    assert.true(
+      isCardInstance(await storeService.get(readFirst)),
+      'so opening the card afterwards still builds it from its source',
+    );
+
+    // Opened first, then read for the index state.
+    let openedFirst = `${testRealmURL}Person/opened-first`;
+    await writeUnindexed('Person/opened-first.json', 'Opened First');
+    let opened = await storeService.get(openedFirst);
+    assert.true(isCardInstance(opened), 'the opened card is running');
+    reported = await storeService.getWithoutCache(openedFirst);
+    assert.true(
+      (reported as CardErrorJSONAPI).awaitingIndex,
+      'the index-state read is not handed the card built from source',
+    );
+    assert.strictEqual(
+      storeService.peek(openedFirst),
+      opened,
+      'and the running card stays in place',
+    );
+
+    // Both at once: neither read is handed the other's answer.
+    let concurrent = `${testRealmURL}Person/concurrent`;
+    await writeUnindexed('Person/concurrent.json', 'Concurrent');
+    let [got, reportedConcurrently] = await Promise.all([
+      storeService.get(concurrent),
+      storeService.getWithoutCache(concurrent),
+    ]);
+    assert.true(isCardInstance(got), 'the plain read gets the card');
+    assert.true(
+      (reportedConcurrently as CardErrorJSONAPI).awaitingIndex,
+      'the index-state read gets the awaiting-index answer',
+    );
+  });
+
+  test('a read that reports the index state is not handed a card still being built from its source', async function (assert) {
+    let url = `${testRealmURL}Person/half-built`;
+    await testRealmAdapter.write(
+      'Person/half-built.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Half Built' },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+
+    // Hold the build of the card from its source once deserialization has
+    // put the instance in the identity map, before the read that is building
+    // it gets to finish.
+    let reachedBuilt = new Deferred<void>();
+    let releaseBuilt = new Deferred<void>();
+    let service = storeService as any;
+    let createFromSerialized = service.createFromSerialized.bind(service);
+    service.createFromSerialized = async (resource: any, ...rest: any[]) => {
+      let instance = await createFromSerialized(resource, ...rest);
+      if (String(resource?.id ?? '').includes('Person/half-built')) {
+        reachedBuilt.fulfill();
+        await releaseBuilt.promise;
+      }
+      return instance;
+    };
+
+    let reported: CardDef | CardErrorJSONAPI | undefined;
+    let opening: Promise<CardDef | CardErrorJSONAPI> | undefined;
+    try {
+      opening = storeService.get(url);
+      await reachedBuilt.promise;
+      assert.true(
+        isCardInstance(storeService.peek(url)),
+        'the card being built is already in the identity map',
+      );
+      reported = await storeService.getWithoutCache(url);
+    } finally {
+      releaseBuilt.fulfill();
+      delete service.createFromSerialized;
+    }
+
+    assert.true(
+      (reported as CardErrorJSONAPI)?.awaitingIndex,
+      'the index-state read gets the awaiting-index answer, not the card being built',
+    );
+    assert.true(
+      isCardInstance(await opening),
+      'and the read that was building the card still gets it',
+    );
+  });
+
+  test('an index event that lands while a card is being built from its source re-reads it once it is built', async function (assert) {
+    storeService.addReference(`${testRealmURL}Person/hassan`);
+    await storeService.flush();
+
+    let url = `${testRealmURL}Person/source-racing`;
+    await testRealmAdapter.write(
+      'Person/source-racing.json',
+      JSON.stringify({
+        data: {
+          attributes: { name: 'Source Racing' },
+          meta: {
+            adoptsFrom: { module: testRRI('person'), name: 'Person' },
+          },
+        },
+      } as LooseSingleCardDocument),
+    );
+
+    // Hold the source read after it has the document but before the store
+    // builds from it, so the write below lands after the source was read and
+    // its event arrives while the read is still in flight.
+    let reachedSource = new Deferred<void>();
+    let releaseSource = new Deferred<void>();
+    let loadCardDocument = cardStore.loadCardDocument.bind(cardStore);
+    (cardStore as any).loadCardDocument = async (
+      sourceURL: string,
+      opts?: any,
+    ) => {
+      let doc = await loadCardDocument(sourceURL, opts);
+      if (sourceURL.includes('Person/source-racing')) {
+        reachedSource.fulfill();
+        await releaseSource.promise;
+      }
+      return doc;
+    };
+    let events = interceptRealmEvents();
+
+    try {
+      let reading = storeService.get(url);
+      await reachedSource.promise;
+
+      await writePerson('Person/source-racing.json', 'Source Racing Person');
+      events.deliver({
+        eventName: 'index',
+        indexType: 'incremental',
+        invalidations: [url],
+        realmURL: testRealmURL,
+      });
+
+      releaseSource.fulfill();
+      await reading;
+      await settled();
+    } finally {
+      releaseSource.fulfill();
+      delete (cardStore as any).loadCardDocument;
+      events.restore();
+    }
+
+    assert.strictEqual(
+      (storeService.peek(url) as any)?.name,
+      'Source Racing Person',
+      'the store re-reads the card rather than keeping the source it read before the write',
+    );
+  });
+
+  test('a card the realm has not indexed and whose source cannot be read shows as being prepared, then renders once indexing lands', async function (assert) {
+    withholdSource('Person/pending');
     // Writing through the adapter puts the source on the realm without
     // enqueuing an indexing pass — the state a card+json read sees between a
     // write landing and the index catching up with it.
@@ -3746,6 +4898,7 @@ module('Integration | Store', function (hooks) {
   });
 
   test('an index event that lands while the first read is in flight still resolves the placeholder', async function (assert) {
+    withholdSource('Person/racing');
     // The store subscribes to a realm's index events when something first
     // references a card in it, so give it the same footing the app has by the
     // time it reads a brand-new card.
@@ -3843,6 +4996,7 @@ module('Integration | Store', function (hooks) {
   });
 
   test('a full reindex resolves a placeholder even though it names no cards', async function (assert) {
+    withholdSource('Person/swept');
     // A realm reindexing at startup announces itself with a bare `full` event
     // and no per-card invalidations, so this is the only word the store gets
     // that the awaited row now exists.
@@ -4039,7 +5193,283 @@ module('Integration | Store', function (hooks) {
     );
   });
 
+  // The realm turns a card+json read away while the card's type definition is
+  // still being rendered: a 503 carrying `Retry-After`, with an error that
+  // says nothing about the card. This stands in for that answer to the first
+  // `times` reads of `path`, and lets every other request through to the
+  // realm.
+  function turnAwayCardReads(path: string, times: number) {
+    let routePath = `${new URL(testRealmURL).pathname}${path}`;
+    let turnedAway = 0;
+    registerRealmServerRoute({
+      path: routePath,
+      handler: async (req) => {
+        if (
+          req.method !== 'GET' ||
+          !req.headers.get('Accept')?.includes(SupportedMimeType.CardJson) ||
+          turnedAway >= times
+        ) {
+          return null;
+        }
+        turnedAway++;
+        return new Response(
+          JSON.stringify({
+            errors: [
+              {
+                id: req.url,
+                status: 503,
+                title: 'Definition not ready',
+                message: `the definition of {"module":"${testRealmURL}person","name":"Person"} is still being rendered after 20000 ms; retry shortly`,
+                isCardError: true,
+                additionalErrors: null,
+                meta: { retryAfterSeconds: 0 },
+              },
+            ],
+          }),
+          {
+            status: 503,
+            headers: { 'content-type': 'application/json', 'Retry-After': '0' },
+          },
+        );
+      },
+    });
+    return {
+      get turnedAway() {
+        return turnedAway;
+      },
+      restore() {
+        unregisterRealmServerRoute(routePath);
+      },
+    };
+  }
+
+  test('a card read the realm turns away for now is sent again after the interval it names', async function (assert) {
+    await writePerson('Person/turned-away.json', 'Turned Away');
+    let url = `${testRealmURL}Person/turned-away`;
+    let realm = turnAwayCardReads('Person/turned-away', 2);
+    let card: CardDef | CardErrorJSONAPI;
+    try {
+      card = await storeService.get(url);
+    } finally {
+      realm.restore();
+    }
+    assert.strictEqual(realm.turnedAway, 2, 'the realm turned two reads away');
+    assert.true(isCardInstance(card), 'and the read after them got the card');
+    assert.strictEqual(
+      storeService.peekError(url),
+      undefined,
+      'with no error recorded for it',
+    );
+  });
+
+  test('a card read the realm keeps turning away surfaces its refusal after a bounded number of tries', async function (assert) {
+    await writePerson('Person/still-rendering.json', 'Still Rendering');
+    let url = `${testRealmURL}Person/still-rendering`;
+    let realm = turnAwayCardReads('Person/still-rendering', Infinity);
+    let refusal: any;
+    try {
+      await getService('card-service').fetchJSON(url);
+    } catch (err) {
+      refusal = err;
+    } finally {
+      realm.restore();
+    }
+    assert.strictEqual(
+      realm.turnedAway,
+      4,
+      'the read was sent four times: once, and three retries',
+    );
+    assert.strictEqual(refusal?.status, 503, 'the refusal is the 503 it was');
+    assert.strictEqual(
+      refusal?.responseHeaders?.get('Retry-After'),
+      '0',
+      'with the interval the realm named',
+    );
+  });
+
+  test('a card the realm keeps turning away is built from its source', async function (assert) {
+    await writePerson('Person/built-while-rendering.json', 'From Source');
+    let url = `${testRealmURL}Person/built-while-rendering`;
+    let realm = turnAwayCardReads('Person/built-while-rendering', Infinity);
+    let card: CardDef | CardErrorJSONAPI;
+    try {
+      card = await storeService.get(url);
+    } finally {
+      realm.restore();
+    }
+    assert.strictEqual(
+      realm.turnedAway,
+      4,
+      'the card+json read was turned away on every try',
+    );
+    assert.true(isCardInstance(card), 'the card is served');
+    assert.strictEqual(
+      (card as CardDef & { name?: string }).name,
+      'From Source',
+      'built from its stored source',
+    );
+    assert.strictEqual(
+      storeService.peekError(url),
+      undefined,
+      'with no error recorded for it',
+    );
+  });
+
+  test('a cache-bypassing read the realm turns away records nothing over a card built from its source', async function (assert) {
+    await writePerson('Person/bypass-turned-away.json', 'Bypassed');
+    let url = `${testRealmURL}Person/bypass-turned-away`;
+    let realm = turnAwayCardReads('Person/bypass-turned-away', Infinity);
+    let card: CardDef | CardErrorJSONAPI;
+    let bypassing: CardDef | CardErrorJSONAPI;
+    try {
+      card = await storeService.get(url);
+      bypassing = await storeService.getWithoutCache(url);
+    } finally {
+      realm.restore();
+    }
+    assert.true(isCardInstance(card), 'the card was built from its source');
+    assert.false(
+      isCardInstance(bypassing),
+      "the cache-bypassing read gets the realm's answer",
+    );
+    assert.strictEqual(
+      (bypassing as CardErrorJSONAPI).status,
+      503,
+      'which is the refusal',
+    );
+    assert.strictEqual(
+      storeService.peekError(url),
+      undefined,
+      'no error card stands in front of the running card',
+    );
+    assert.strictEqual(
+      storeService.peek(url),
+      card,
+      'which is still the one the store hands out',
+    );
+  });
+
+  test('a read in a render tab is not sent again when the realm turns it away', async function (assert) {
+    await writePerson('Person/render-tab-read.json', 'Render Tab');
+    let url = `${testRealmURL}Person/render-tab-read`;
+    let realm = turnAwayCardReads('Person/render-tab-read', Infinity);
+    let renderContext = globalThis as unknown as {
+      __boxelRenderContext?: boolean;
+    };
+    let hadRenderContext = '__boxelRenderContext' in renderContext;
+    let previousRenderContext = renderContext.__boxelRenderContext;
+    renderContext.__boxelRenderContext = true;
+    let refusal: any;
+    try {
+      await getService('card-service').fetchJSON(url);
+    } catch (err) {
+      refusal = err;
+    } finally {
+      if (hadRenderContext) {
+        renderContext.__boxelRenderContext = previousRenderContext;
+      } else {
+        delete renderContext.__boxelRenderContext;
+      }
+      realm.restore();
+    }
+    assert.strictEqual(realm.turnedAway, 1, 'the read was sent once');
+    assert.strictEqual(refusal?.status, 503, 'and the refusal reached it');
+  });
+
+  test('a running card stays in place when the realm turns its reload away for now', async function (assert) {
+    await writePerson('Person/reload-turned-away.json', 'Running');
+    let url = `${testRealmURL}Person/reload-turned-away`;
+    storeService.addReference(url);
+    await storeService.flush();
+    let instance = storeService.peek(url);
+    assert.true(isCardInstance(instance), 'the card is running');
+
+    let messageService = getService('message-service');
+    let deliverRealmEvents =
+      messageService.relayRealmEvent.bind(messageService);
+    messageService.relayRealmEvent = () => {};
+    let realm = turnAwayCardReads('Person/reload-turned-away', Infinity);
+    try {
+      deliverRealmEvents({
+        eventName: 'index',
+        indexType: 'incremental',
+        invalidations: [url],
+        realmURL: testRealmURL,
+      });
+      await settled();
+    } finally {
+      realm.restore();
+      messageService.relayRealmEvent = deliverRealmEvents;
+    }
+
+    assert.true(
+      realm.turnedAway >= 4,
+      `the reload was turned away on every try (${realm.turnedAway})`,
+    );
+    assert.strictEqual(
+      storeService.peek(url),
+      instance,
+      'the running instance is still the one the store hands out',
+    );
+    assert.strictEqual(
+      storeService.peekError(url),
+      undefined,
+      'no error card stands in front of it',
+    );
+  });
+
+  test('a running card is read again after the interval the realm named, once its reload is turned away', async function (assert) {
+    await writePerson('Person/reread-after-turn-away.json', 'Before');
+    let url = `${testRealmURL}Person/reread-after-turn-away`;
+    storeService.addReference(url);
+    await storeService.flush();
+    let instance = storeService.peek(url) as CardDef & { name?: string };
+    assert.true(isCardInstance(instance), 'the card is running');
+
+    // The realm's own broadcasts are held back, so the event below is the
+    // only one the store sees for the write.
+    let events = interceptRealmEvents();
+    let realm: ReturnType<typeof turnAwayCardReads> | undefined;
+    try {
+      await writePerson('Person/reread-after-turn-away.json', 'After');
+      // Every try of the reload the event starts is turned away, and the read
+      // after them is answered.
+      realm = turnAwayCardReads('Person/reread-after-turn-away', 4);
+      events.deliver({
+        eventName: 'index',
+        indexType: 'incremental',
+        invalidations: [url],
+        realmURL: testRealmURL,
+      });
+      await waitUntil(() => instance.name === 'After', {
+        timeout: 10_000,
+        timeoutMessage: `the running card never took the state the event announced (turned away ${realm?.turnedAway} times)`,
+      });
+      await settled();
+    } finally {
+      realm?.restore();
+      events.restore();
+    }
+
+    assert.strictEqual(
+      realm!.turnedAway,
+      4,
+      'the reload was turned away on each of its tries',
+    );
+    assert.strictEqual(
+      storeService.peek(url),
+      instance,
+      'the running instance took the new state in place',
+    );
+    assert.strictEqual(
+      storeService.peekError(url),
+      undefined,
+      'with no error recorded for it',
+    );
+  });
+
   test('a full reindex resolves a placeholder whose read was still in flight when it landed', async function (assert) {
+    withholdSource('Person/swept-inflight');
     // The sweep a bare `full` event triggers can only find placeholders the
     // store has already recorded. A read still in flight has recorded nothing
     // yet, and the placeholder it goes on to install is stale the moment it
@@ -4470,11 +5900,19 @@ module('Integration | Store', function (hooks) {
       await readHeld.promise;
 
       storeService.refreshReferencesForCodeChange('test code change');
-      await waitUntil(() => {
-        let current = storeService.peek(url) as CardDef | undefined;
-        return current !== undefined && current[localId] !== preReset[localId];
-      });
-      let reestablished = storeService.peek(url) as CardDef;
+      // Joins the re-establishing read rather than polling for its result: that
+      // read is a realm round trip, with no bound on how long it takes under load.
+      let reestablished = (await storeService.get(url)) as CardDef;
+      assert.strictEqual(
+        storeService.peek(url),
+        reestablished,
+        'the store holds the instance the code change re-established',
+      );
+      assert.notStrictEqual(
+        reestablished[localId],
+        preReset[localId],
+        'the code change re-establishes the card as a fresh instance',
+      );
 
       releaseRead.fulfill();
       await settled();
@@ -4520,7 +5958,7 @@ module('Integration | Store', function (hooks) {
       args: null,
     });
     await started.promise;
-    let pendingCallers = () =>
+    let pendingCallers = (): (string | null)[] =>
       ((queue as any).jobs as { jobType: string; args: any }[])
         .filter((job) => job.jobType === 'incremental-index')
         .flatMap((job) =>
@@ -4529,7 +5967,56 @@ module('Integration | Store', function (hooks) {
               caller.clientRequestId,
           ),
         );
-    return { holder, release, pendingCallers };
+    // A writer reaches the held pass when its publish lands on the queue, and
+    // how long its write takes to get there varies with the machine. So a
+    // test waits on the publish itself rather than polling against a clock.
+    let published: { jobType: string; at: number }[] = [];
+    let arrivals: { ready: () => boolean; deferred: Deferred<void> }[] = [];
+    let heldAt = performance.now();
+    let publish = queue.publish.bind(queue);
+    queue.publish = (async (args: Parameters<typeof queue.publish>[0]) => {
+      let job = await publish(args);
+      published.push({
+        jobType: args.jobType,
+        at: Math.round(performance.now() - heldAt),
+      });
+      for (let arrival of [...arrivals]) {
+        if (arrival.ready()) {
+          arrivals.splice(arrivals.indexOf(arrival), 1);
+          arrival.deferred.fulfill();
+        }
+      }
+      return job;
+    }) as typeof queue.publish;
+    let callersArrive = async (
+      description: string,
+      ready: (callers: (string | null)[]) => boolean,
+    ) => {
+      if (ready(pendingCallers())) {
+        return;
+      }
+      let deferred = new Deferred<void>();
+      let arrival = { ready: () => ready(pendingCallers()), deferred };
+      arrivals.push(arrival);
+      // Only a guard, so a lost publish fails with what the hold saw instead
+      // of hanging until the test times out.
+      let guard = setTimeout(() => {
+        arrivals.splice(arrivals.indexOf(arrival), 1);
+        deferred.reject(
+          new Error(
+            `the held index pass never had ${description}: ` +
+              `callers=${JSON.stringify(pendingCallers())} ` +
+              `publishes=${JSON.stringify(published)}`,
+          ),
+        );
+      }, 20_000);
+      try {
+        await deferred.promise;
+      } finally {
+        clearTimeout(guard);
+      }
+    };
+    return { holder, release, pendingCallers, callersArrive };
   }
 
   test("this client's own write, announced under another writer's id in a pass they shared, is not read back", async function (assert) {
@@ -4564,13 +6051,16 @@ module('Integration | Store', function (hooks) {
         } as LooseSingleCardDocument),
         { clientRequestId: 'instance:another-tab' },
       );
-      await waitUntil(() =>
-        hold!.pendingCallers().includes('instance:another-tab'),
+      await hold.callersArrive("the other writer's write", (callers) =>
+        callers.includes('instance:another-tab'),
       );
       let instance = storeService.peek(mine) as CardDef;
       (instance as any).name = 'Mine Edited';
       let ownSave = storeService.save(mine);
-      await waitUntil(() => hold!.pendingCallers().length === 2);
+      await hold.callersArrive(
+        "this client's save",
+        (callers) => callers.length === 2,
+      );
       hold.release.fulfill();
       await Promise.all([theirWrite, ownSave, hold.holder.done]);
       await settled();
@@ -4793,7 +6283,11 @@ module('Integration | Store', function (hooks) {
     let hassan = `${testRealmURL}Person/hassan`;
 
     driver.id = hassan;
-    await waitFor(`[data-test-rendered-card="${hassan}"]`);
+    await settleCardRender(
+      assert,
+      hassan,
+      `[data-test-rendered-card="${hassan}"]`,
+    );
     assert.strictEqual(
       storeService.getReferenceCount(jade),
       0,
@@ -4806,7 +6300,7 @@ module('Integration | Store', function (hooks) {
     );
 
     driver.id = jade;
-    await waitFor(`[data-test-rendered-card="${jade}"]`);
+    await settleCardRender(assert, jade, `[data-test-rendered-card="${jade}"]`);
     assert.strictEqual(
       storeService.getReferenceCount(jade),
       1,
@@ -4865,7 +6359,12 @@ module('Integration | Store', function (hooks) {
 
     driver.showComponent = true;
     driver.id = firstFile;
-    await waitFor(`[data-test-rendered-file="${firstFile}"]`);
+    await settleCardRender(
+      assert,
+      firstFile,
+      `[data-test-rendered-file="${firstFile}"]`,
+      { type: 'file-meta' },
+    );
     assert.strictEqual(
       storeService.getReferenceCount(firstFile),
       1,
@@ -4878,7 +6377,12 @@ module('Integration | Store', function (hooks) {
     );
 
     driver.id = secondFile;
-    await waitFor(`[data-test-rendered-file="${secondFile}"]`);
+    await settleCardRender(
+      assert,
+      secondFile,
+      `[data-test-rendered-file="${secondFile}"]`,
+      { type: 'file-meta' },
+    );
     assert.strictEqual(
       storeService.getReferenceCount(firstFile),
       0,
@@ -4914,10 +6418,12 @@ module('Integration | Store', function (hooks) {
       },
     );
 
+    // the stack holds one reference, and the opened card is in Recents, whose
+    // cards interact mode loads for its New menu
     assert.strictEqual(
       storeService.getReferenceCount(hassan),
-      1,
-      `reference count for ${hassan} is 1`,
+      2,
+      `reference count for ${hassan} is 2`,
     );
     // slow down the save so we can get deterministic results
     await withSlowSave(1000, async () => {
@@ -4928,14 +6434,14 @@ module('Integration | Store', function (hooks) {
       );
       assert.strictEqual(
         storeService.getReferenceCount(hassan),
-        1,
-        `reference count for ${hassan} is 1`,
+        2,
+        `reference count for ${hassan} is 2`,
       );
     });
     assert.strictEqual(
       storeService.getReferenceCount(hassan),
-      1,
-      `reference count for ${hassan} is 1`,
+      2,
+      `reference count for ${hassan} is 2`,
     );
   });
 
@@ -4977,7 +6483,11 @@ module('Integration | Store', function (hooks) {
     let hassan = `${testRealmURL}Person/hassan`;
 
     driver.id = hassan;
-    await waitFor(`[data-test-rendered-card="${hassan}"]`);
+    await settleCardRender(
+      assert,
+      hassan,
+      `[data-test-rendered-card="${hassan}"]`,
+    );
     assert.strictEqual(
       storeService.getReferenceCount(jade),
       0,
@@ -4990,7 +6500,7 @@ module('Integration | Store', function (hooks) {
     );
 
     driver.id = jade;
-    await waitFor(`[data-test-rendered-card="${jade}"]`);
+    await settleCardRender(assert, jade, `[data-test-rendered-card="${jade}"]`);
     assert.strictEqual(
       storeService.getReferenceCount(jade),
       1,

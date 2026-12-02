@@ -17,6 +17,7 @@ import {
   mapIncrementalDoneResult,
   type IncrementalIndexEnqueueArgs,
 } from './jobs/indexing.ts';
+import type { RunIndexing } from './run-indexing.ts';
 import { enqueueReindexRealmJob } from './jobs/reindex-realm.ts';
 import type {
   DeferredPrerenderHtml,
@@ -86,10 +87,18 @@ export interface IncrementalIndexOptions {
   // Whether the caller announces the pass the moment it lands, rather than
   // after later passes of the same write. See CoalescedCaller.
   announcesPass?: boolean;
+  // False when the write asked for no realm events, so neither the pass's
+  // render job nor a follow-up pass announces anything on its behalf. See
+  // `IncrementalArgs.realmEvents`.
+  realmEvents?: boolean;
   // Matrix user whose HTTP write produced this job, when known. Scopes
   // the read endpoints' read-your-writes drain — see
   // #incrementalIndexingDeferreds.
   initiatedBy?: string | null;
+  // The signed-in user whose request this pass indexes, recorded on its
+  // caller entry for policy watchers (see `WriteOptions.requestActor`).
+  // Absent, it is `initiatedBy`.
+  requestActor?: string | null;
   // See IncrementalArgs. `onDeferredPrerenderHtml` receives the set the pass
   // declined to enqueue; it runs inside the deferred lifecycle, alongside
   // onInvalidation, so a caller can carry the set forward before
@@ -105,6 +114,16 @@ export interface IncrementalIndexOptions {
   // file watcher announcing a change somebody else made, a reindex answering
   // 204 — are the ones the in-flight join exists to serve.
   readsOwnWrite?: boolean;
+  // The modules in this change set whose write left their schema as it was,
+  // by the writer's reading of the source before and after (see
+  // `moduleSchemaChanged`). Such a module does not put the pass in the
+  // write-path gate, since the type a staging write resolves from it is the
+  // one it already had. A module the writer did not read — a removal, a
+  // change the file watcher picked up — is not listed, and holds the gate.
+  modulesWithoutSchemaChange?: string[];
+  // The automation run whose commit this pass indexes, with what earlier
+  // passes of the commit measured. See `IncrementalArgs.runIndexing`.
+  runIndexing?: RunIndexing | null;
 }
 
 // What names a pass this process is waiting on in a diagnostic: its job type,
@@ -140,6 +159,7 @@ export class RealmIndexUpdater {
   // alongside an in-flight from-scratch (no gate a write waits on covers
   // from-scratch jobs).
   #ignoreDataVersion = 0;
+  #ignoreRulesLoad: Promise<void> | undefined;
   #stats: Stats = {
     instancesIndexed: 0,
     filesIndexed: 0,
@@ -175,8 +195,8 @@ export class RealmIndexUpdater {
   // System-originated jobs (the file watcher) carry no tag.
   //
   // `affectsStaging` is whether the pass touched one of the two things a
-  // staging write resolves out of shared state: an executable module, or the
-  // realm's own config document. The write path uses it
+  // staging write resolves out of shared state: the schema of an executable
+  // module, or the realm's own config document. The write path uses it
   // (`incrementalIndexingAffectingStaging`) to wait for those passes alone —
   // an instance-only fan-out, however wide, moves neither and so gates no
   // writer.
@@ -222,6 +242,31 @@ export class RealmIndexUpdater {
     return ignoreMap;
   }
 
+  // Applies the realm-root ignore rules read from disk. The rules otherwise
+  // arrive only with a from-scratch result, so a realm that boots on an
+  // existing index would ignore nothing, and a replica that didn't run the pass
+  // after an ignore file changed would keep applying the old rules. `read`
+  // returns undefined when the files are unchanged since the last load. The
+  // load is registered before `read` starts, so a pass enqueued meanwhile
+  // waits for it before it snapshots the rules.
+  loadIgnoreRules(read: () => Promise<string[] | undefined>): Promise<void> {
+    let load = (async () => {
+      let rules = await read();
+      if (rules === undefined) {
+        return;
+      }
+      this.#ignoreData =
+        rules.length > 0 ? { [this.realmURL.href]: rules.join('\n') } : {};
+    })();
+    this.#ignoreRulesLoad = load.catch(() => {});
+    return load;
+  }
+
+  // Settles once any in-flight `loadIgnoreRules` has applied its rules.
+  async ignoreRulesLoaded(): Promise<void> {
+    await this.#ignoreRulesLoad;
+  }
+
   async isNewIndex(): Promise<boolean> {
     return await this.#indexWriter.isNewIndex(this.realmURL);
   }
@@ -232,17 +277,23 @@ export class RealmIndexUpdater {
   // wide: blocking one on from-scratch is unsafe under reindex storms, where
   // a queued from-scratch can sit behind hundreds of jobs and stall every
   // PATCH for hours.
+  // A pass can start another while it settles (a changed ignore file starts a
+  // from-scratch pass), so the wait repeats until nothing is pending.
   indexing() {
-    let pending = [
+    let pendingPasses = () => [
       ...this.#incrementalIndexingDeferreds.keys(),
       ...this.#fullIndexingDeferreds.keys(),
     ];
-    if (pending.length === 0) {
+    if (pendingPasses().length === 0) {
       return undefined;
     }
-    return Promise.all(pending.map((deferred) => deferred.promise)).then(
-      () => undefined,
-    );
+    return (async () => {
+      let pending = pendingPasses();
+      while (pending.length > 0) {
+        await Promise.all(pending.map((deferred) => deferred.promise));
+        pending = pendingPasses();
+      }
+    })();
   }
 
   // Names each pass `indexing()` is waiting on: its queue job, job type, the
@@ -362,7 +413,13 @@ export class RealmIndexUpdater {
   // Two kinds of change qualify, because a staging write resolves two things
   // out of shared state rather than one:
   //
-  //   - an executable module, which is what a card's type is built from;
+  //   - an executable module, which is what a card's type is built from,
+  //     unless its writer read that the write left the module's schema as it
+  //     was (`IncrementalIndexOptions.modulesWithoutSchemaChange`). That pass
+  //     still re-indexes every dependent, but the fields, field options,
+  //     serialization hooks and operation declarations a staging write
+  //     resolves are the same before and after it, so another writer has
+  //     nothing to wait for;
   //   - the realm's config document, whose indexed row overlays — and wins
   //     over — the settings read off disk, so a program reading a setting
   //     would otherwise see one the realm has already replaced.
@@ -405,9 +462,40 @@ export class RealmIndexUpdater {
     return url.href === realmConfigHrefFor(this.realmURL);
   }
 
+  #isRealmIgnoreFile(url: URL): boolean {
+    return REALM_IGNORE_FILES.some(
+      (name) => url.href === `${this.realmURL.href}${name}`,
+    );
+  }
+
+  // Set by the realm, which runs the pass through its own reindex so the
+  // pass's invalidations reach its subscribers and its peer replicas. The
+  // pass announces only if the write that changed the rules did (see
+  // `IncrementalIndexOptions.realmEvents`).
+  onIgnoreRulesChanged: ((opts: { realmEvents?: boolean }) => void) | undefined;
+
+  // Not awaited by the write that changed the rules: the gates a request
+  // waits on never cover a from-scratch pass (see `indexing`).
+  #rereadIgnoreRules(opts: { realmEvents?: boolean }) {
+    if (this.onIgnoreRulesChanged) {
+      this.onIgnoreRulesChanged(opts);
+      return;
+    }
+    this.publishFullIndex(undefined, opts).completed.catch((e: any) => {
+      this.#log.warn(
+        `Rereading the ignore rules of ${this.realmURL.href} failed: ${e?.message}`,
+      );
+    });
+  }
+
   publishFullIndex(
     priority = systemInitiatedPriority,
-    opts?: { clearLastModified?: boolean; awaitedByPublish?: boolean },
+    opts?: {
+      clearLastModified?: boolean;
+      awaitedByPublish?: boolean;
+      // See `fromScratchAnnounces`.
+      realmEvents?: boolean;
+    },
   ): {
     published: Promise<Job<FromScratchResult>>;
     completed: Promise<FromScratchResult>;
@@ -431,6 +519,7 @@ export class RealmIndexUpdater {
         {
           clearLastModified: opts?.clearLastModified,
           awaitedByPublish: opts?.awaitedByPublish,
+          realmEvents: opts?.realmEvents,
         },
       );
       pendingPass.jobId = job.id;
@@ -468,8 +557,11 @@ export class RealmIndexUpdater {
     };
   }
 
-  async fullIndex(priority = systemInitiatedPriority) {
-    let { completed } = this.publishFullIndex(priority);
+  async fullIndex(
+    priority = systemInitiatedPriority,
+    opts?: { realmEvents?: boolean },
+  ) {
+    let { completed } = this.publishFullIndex(priority, opts);
     try {
       await completed;
     } catch (e: any) {
@@ -522,11 +614,17 @@ export class RealmIndexUpdater {
       // A removal counts the same as a write: a module that is gone changes
       // what resolves just as surely as one whose bytes moved.
       affectsStaging: changes.some(
-        ({ url }) =>
-          hasExecutableExtension(url.href) || this.#isRealmConfigDocument(url),
+        ({ url, operation }) =>
+          (hasExecutableExtension(url.href) &&
+            !(
+              operation === 'update' &&
+              opts?.modulesWithoutSchemaChange?.includes(url.href)
+            )) ||
+          this.#isRealmConfigDocument(url),
       ),
     };
     this.#incrementalIndexingDeferreds.set(indexingDeferred, pendingPass);
+    await this.#ignoreRulesLoad;
     let snapshotVersion = this.#ignoreDataVersion;
     let job: Job<IncrementalDoneResult>;
     try {
@@ -543,6 +641,7 @@ export class RealmIndexUpdater {
           ? { carriedPrerenderHtmlChanges: opts.carriedPrerenderHtmlChanges }
           : {}),
         ...(opts?.readsOwnWrite ? { readsOwnWrite: true } : {}),
+        ...(opts?.runIndexing ? { runIndexing: opts.runIndexing } : {}),
       };
       let clientRequestId = opts?.clientRequestId ?? null;
       let jobArgs = makeIncrementalArgsWithCallerMetadata(
@@ -551,6 +650,11 @@ export class RealmIndexUpdater {
         {
           clientAuthored: opts?.clientAuthored ?? null,
           announcesPass: opts?.announcesPass === true,
+          realmEvents: opts?.realmEvents !== false,
+          initiatedBy:
+            opts?.requestActor !== undefined
+              ? opts.requestActor
+              : (opts?.initiatedBy ?? null),
         },
       );
       job = await this.#queue.publish<IncrementalDoneResult>({
@@ -598,6 +702,12 @@ export class RealmIndexUpdater {
         // the fresher full-index data.
         if (snapshotVersion === this.#ignoreDataVersion) {
           this.#ignoreData = ignoreData;
+        }
+        // A pass carries the ignore rules forward unchanged, so an edit to the
+        // root ignore files takes a from-scratch pass: it rereads the rules,
+        // tombstones what they now hide and indexes what they now reveal.
+        if (changes.some(({ url }) => this.#isRealmIgnoreFile(url))) {
+          this.#rereadIgnoreRules({ realmEvents: opts?.realmEvents });
         }
         if (opts?.onInvalidation) {
           await opts.onInvalidation(
@@ -661,11 +771,15 @@ export class RealmIndexUpdater {
       | 'clientRequestId'
       | 'clientAuthored'
       | 'announcesPass'
+      | 'realmEvents'
       | 'initiatedBy'
+      | 'requestActor'
       | 'deferPrerenderHtml'
       | 'carriedPrerenderHtmlChanges'
       | 'onDeferredPrerenderHtml'
       | 'readsOwnWrite'
+      | 'modulesWithoutSchemaChange'
+      | 'runIndexing'
     >,
   ): Promise<void> {
     let { settled } = await this.enqueueChanges(changes, opts);

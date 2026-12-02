@@ -25,6 +25,7 @@ import {
   createPrerenderAuth,
   withCachedRealmSetup,
 } from '../helpers';
+import { shimTestModule } from '../helpers/identity-tags';
 import { setupMockMatrix } from '../helpers/mock-matrix';
 import { setupApplicationTest } from '../helpers/setup';
 
@@ -131,6 +132,7 @@ module('Acceptance | prerender | module', function (hooks) {
 
       @operation static addTag = {
         base: 'transform',
+        label: 'Tag this note',
         params: { tag: StringField },
         append: { to: 'tags', value: params('tag') },
       };
@@ -154,6 +156,7 @@ module('Acceptance | prerender | module', function (hooks) {
 
       @operation static record = {
         base: 'appendLine',
+        label: 'Add a line to the log',
         params: { line: StringField },
       };
 
@@ -220,6 +223,23 @@ module('Acceptance | prerender | module', function (hooks) {
     assert.ok(
       personEntry.types.includes(`${baseRealmRRI}card-api/CardDef`),
       'types include base card',
+    );
+  });
+
+  // The index runner's canary names its module by prefix, so the route has to
+  // render a prefix-form id and report it back unchanged: the render runner
+  // checks the id the route reports against the one it sent.
+  test('renders a base-realm module named by prefix and reports the same id', async function (assert) {
+    let moduleId = `${baseRealmRRI}card-api`;
+
+    await visit(modulePath(moduleId));
+    let { status, model } = captureModuleResult();
+
+    assert.strictEqual(status, 'ready', 'route reports ready status');
+    assert.strictEqual(
+      model.id,
+      moduleId,
+      'returns the prefix-form id unchanged',
     );
   });
 
@@ -372,7 +392,7 @@ module('Acceptance | prerender | module', function (hooks) {
     }
 
     let shimURL = `${testRealmURL}shimmed.gts`;
-    loader.shimModule(shimURL, { Shimmed });
+    shimTestModule(loader, shimURL, { Shimmed });
 
     await visit(modulePath(shimURL));
     let { status, model } = captureModuleResult();
@@ -586,6 +606,15 @@ module('Acceptance | prerender | module', function (hooks) {
       'the convenience clause reaches the entry as canonical BXL',
     );
     assert.true(operations?.addNote.invalid, 'the bad declaration is flagged');
+    assert.strictEqual(
+      operations?.addTag.label,
+      'Tag this note',
+      'the label reaches the entry as data',
+    );
+    assert.false(
+      'label' in (operations?.logTag ?? {}),
+      'a declaration without one carries none',
+    );
     assert.deepEqual(
       operations?.logTag.items,
       { tags: { $ref: 'params', key: 'tag' } },
@@ -633,6 +662,11 @@ module('Acceptance | prerender | module', function (hooks) {
       'a realm setting lowers to the builtin of the same name',
     );
     assert.notOk(operations?.record.invalid, 'the appendLine has no findings');
+    assert.strictEqual(
+      operations?.record.label,
+      'Add a line to the log',
+      "a file def's declaration carries its label too",
+    );
     assert.notOk(
       operations?.readRedacted.invalid,
       'and neither does the read that reads a realm setting',

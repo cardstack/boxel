@@ -228,6 +228,114 @@ module(basename(import.meta.filename), function () {
         );
       });
 
+      test('POST /_publish-realm applies the owner space path rule to the space host of a dotted username', async function (assert) {
+        // `first.last`'s own space is `first-last.localhost`: the dot becomes a
+        // hyphen so the space stays one label under the space domain. The
+        // user owns the source realm, so the only thing that can reject this
+        // hand-picked path is the owner-space path rule.
+        await dbAdapter.execute(`
+          INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+          VALUES ('${sourceRealmUrlString}', '@first.last:localhost', true, true, true)
+        `);
+        let response = await request
+          .post('/_publish-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set(
+            'Authorization',
+            `Bearer ${createRealmServerJWT(
+              {
+                user: '@first.last:localhost',
+                sessionRoom: 'session-room-test',
+              },
+              realmSecretSeed,
+            )}`,
+          )
+          .send(
+            JSON.stringify({
+              sourceRealmURL: sourceRealmUrlString,
+              publishedRealmURL:
+                'http://first-last.localhost:4445/hand-picked-path/',
+            }),
+          );
+
+        assert.strictEqual(response.status, 400, 'HTTP 400 status');
+        assert.ok(
+          response.text.includes(
+            'must be the realm name or the server-issued unlisted link',
+          ),
+          'error explains the path restriction',
+        );
+      });
+
+      test('POST /_publish-realm refuses a URL already published from another source realm', async function (assert) {
+        let otherSourceResponse = await request
+          .post('/_create-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set(
+            'Authorization',
+            `Bearer ${createRealmServerJWT(
+              { user: ownerUserId, sessionRoom: 'session-room-test' },
+              realmSecretSeed,
+            )}`,
+          )
+          .send(
+            JSON.stringify({
+              data: {
+                type: 'realm',
+                attributes: {
+                  name: 'Other Realm',
+                  endpoint: `other-realm-${uuidv4()}`,
+                },
+              },
+            }),
+          );
+        let otherSourceRealmURL = otherSourceResponse.body.data.id;
+        await dbAdapter.execute(`
+          INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+          VALUES ('${otherSourceRealmURL}', '*', true, true, true)
+        `);
+
+        let publish = (sourceRealmURL: string) =>
+          request
+            .post('/_publish-realm')
+            .set('Accept', 'application/vnd.api+json')
+            .set('Content-Type', 'application/json')
+            .set(
+              'Authorization',
+              `Bearer ${createRealmServerJWT(
+                { user: ownerUserId, sessionRoom: 'session-room-test' },
+                realmSecretSeed,
+              )}`,
+            )
+            .send(
+              JSON.stringify({
+                sourceRealmURL,
+                publishedRealmURL: 'http://shared-site.localhost:4445/',
+              }),
+            );
+
+        let first = await publish(sourceRealmUrlString);
+        assert.strictEqual(first.status, 202, 'first publish is accepted');
+
+        let second = await publish(otherSourceRealmURL);
+        assert.strictEqual(second.status, 409, 'HTTP 409 status');
+        assert.ok(
+          second.text.includes('is already published from another realm'),
+          'error explains the URL is taken',
+        );
+
+        let rows = (await dbAdapter.execute(
+          `SELECT source_url FROM realm_registry WHERE kind = 'published' AND url = 'http://shared-site.localhost:4445/'`,
+        )) as { source_url: string }[];
+        assert.deepEqual(
+          rows.map((row) => row.source_url),
+          [sourceRealmUrlString],
+          'the publication still belongs to the first source realm',
+        );
+      });
+
       test('POST /_publish-realm can publish realm successfully', async function (assert) {
         let response = await request
           .post('/_publish-realm')
@@ -2212,7 +2320,154 @@ module(basename(import.meta.filename), function () {
         );
       });
 
-      test('POST /_unpublish-realm returns forbidden for user without realm-owner permission', async function (assert) {
+      test('POST /_publish-realm lets an administrator who does not own the source realm publish it, and the same user unpublish it', async function (assert) {
+        let administratorUserId = '@kiwi:localhost';
+        await dbAdapter.execute(`
+          INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+          VALUES ('${sourceRealmUrlString}', '${administratorUserId}', true, true, false)
+        `);
+        let auth = `Bearer ${createRealmServerJWT(
+          { user: administratorUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`;
+        let publishResponse = await request
+          .post('/_publish-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', auth)
+          .send(
+            JSON.stringify({
+              sourceRealmURL: sourceRealmUrlString,
+              publishedRealmURL: 'http://testuser.localhost:4445/test-realm/',
+            }),
+          );
+        assert.strictEqual(publishResponse.status, 202, 'publish is accepted');
+        let publishedRealmURL =
+          publishResponse.body.data.attributes.publishedRealmURL;
+
+        let unpublishResponse = await request
+          .post('/_unpublish-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', auth)
+          .send(JSON.stringify({ publishedRealmURL }));
+        assert.strictEqual(unpublishResponse.status, 200, 'unpublish succeeds');
+      });
+
+      test('POST /_publish-realm refuses a user who may only read the source realm', async function (assert) {
+        let readerUserId = '@kiwi:localhost';
+        await dbAdapter.execute(`
+          INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+          VALUES ('${sourceRealmUrlString}', '${readerUserId}', true, false, false)
+        `);
+        let response = await request
+          .post('/_publish-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set(
+            'Authorization',
+            `Bearer ${createRealmServerJWT(
+              { user: readerUserId, sessionRoom: 'session-room-test' },
+              realmSecretSeed,
+            )}`,
+          )
+          .send(
+            JSON.stringify({
+              sourceRealmURL: sourceRealmUrlString,
+              publishedRealmURL: 'http://testuser.localhost:4445/test-realm/',
+            }),
+          );
+        assert.strictEqual(response.status, 403, 'HTTP 403 status');
+        assert.strictEqual(
+          response.text,
+          `{"errors":["${readerUserId} does not have enough permission to publish this realm"]}`,
+        );
+      });
+
+      test('a platform service account publishes a realm it created under its own name, reads its progress and unpublishes it', async function (assert) {
+        let serviceAccountUserId = '@submissionbot:localhost';
+        let auth = `Bearer ${createRealmServerJWT(
+          { user: serviceAccountUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`;
+        let endpoint = `preview-${uuidv4()}`;
+        let createResponse = await request
+          .post('/_create-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', auth)
+          .send(
+            JSON.stringify({
+              data: {
+                type: 'realm',
+                attributes: { name: 'Preview Realm', endpoint },
+              },
+            }),
+          );
+        assert.strictEqual(createResponse.status, 202, 'realm is created');
+        let botRealmURL = createResponse.body.data.id;
+
+        let publishResponse = await request
+          .post('/_publish-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', auth)
+          .send(
+            JSON.stringify({
+              sourceRealmURL: botRealmURL,
+              publishedRealmURL: `http://submissionbot.localhost:4445/${endpoint}/`,
+            }),
+          );
+        assert.strictEqual(publishResponse.status, 202, 'publish is accepted');
+        let publishedRealmURL =
+          publishResponse.body.data.attributes.publishedRealmURL;
+
+        let progressResponse = await request
+          .get(
+            `/_publish-progress?published_realm_url=${encodeURIComponent(
+              publishedRealmURL,
+            )}`,
+          )
+          .set('Accept', 'application/vnd.api+json')
+          .set('Authorization', auth);
+        assert.strictEqual(progressResponse.status, 200, 'progress is read');
+
+        let unpublishResponse = await request
+          .post('/_unpublish-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set('Authorization', auth)
+          .send(JSON.stringify({ publishedRealmURL }));
+        assert.strictEqual(unpublishResponse.status, 200, 'unpublish succeeds');
+      });
+
+      test('POST /_publish-realm refuses a platform service account with write on a realm another user created', async function (assert) {
+        let serviceAccountUserId = '@submissionbot:localhost';
+        await dbAdapter.execute(`
+          INSERT INTO realm_user_permissions (realm_url, username, read, write, realm_owner)
+          VALUES ('${sourceRealmUrlString}', '${serviceAccountUserId}', true, true, false)
+        `);
+        let response = await request
+          .post('/_publish-realm')
+          .set('Accept', 'application/vnd.api+json')
+          .set('Content-Type', 'application/json')
+          .set(
+            'Authorization',
+            `Bearer ${createRealmServerJWT(
+              { user: serviceAccountUserId, sessionRoom: 'session-room-test' },
+              realmSecretSeed,
+            )}`,
+          )
+          .send(
+            JSON.stringify({
+              sourceRealmURL: sourceRealmUrlString,
+              publishedRealmURL: 'http://testuser.localhost:4445/test-realm/',
+            }),
+          );
+        assert.strictEqual(response.status, 403, 'HTTP 403 status');
+      });
+
+      test('POST /_unpublish-realm returns forbidden for a user who does not administer the source realm', async function (assert) {
         // First publish a realm as the owner
         let publishResponse = await request
           .post('/_publish-realm')
@@ -2236,7 +2491,7 @@ module(basename(import.meta.filename), function () {
         let publishedRealmURL =
           publishResponse.body.data.attributes.publishedRealmURL;
 
-        // Now try to unpublish as a non-owner
+        // Now try to unpublish as a user with no permission on the source realm
         let nonOwnerUserId = '@non-realm-owner:localhost';
         let response = await request
           .post('/_unpublish-realm')

@@ -26,6 +26,7 @@ import { validationRoundAnnouncement } from '@cardstack/runtime-common/index-run
 import type { RealmEventContent } from '@cardstack/base/matrix-event';
 import type { PgAdapter } from '@cardstack/postgres';
 import {
+  closeTestPgAdapter,
   createTestPgAdapter,
   prepareTestDB,
   testRealm,
@@ -50,7 +51,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   hooks.afterEach(async function () {
-    await adapter.close();
+    await closeTestPgAdapter(adapter);
   });
 
   const url = (name: string) => `${testRealm}${name}.json`;
@@ -74,11 +75,16 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   // The write an index visit makes for one card. `deps` are the URLs its
-  // render read, and `label` records which visit wrote the row.
+  // render read, `relationshipDeps` the cards it links, and `label` records
+  // which visit wrote the row.
   async function writeCard(
     batch: Batch,
     name: string,
-    { deps = [], label = name }: { deps?: string[]; label?: string } = {},
+    {
+      deps = [],
+      relationshipDeps,
+      label = name,
+    }: { deps?: string[]; relationshipDeps?: string[]; label?: string } = {},
   ) {
     let cardURL = new URL(url(name));
     await batch.updateEntry(cardURL, {
@@ -95,6 +101,9 @@ module(basename(import.meta.filename), function (hooks) {
       resourceCreatedAt: Date.now(),
       searchData: { name, label },
       deps: new Set(deps),
+      ...(relationshipDeps
+        ? { relationshipDeps: new Set(relationshipDeps) }
+        : {}),
       displayNames: [name],
       types: [personKey, cardDefKey],
       isolatedHtml: `<div>${label}</div>`,
@@ -105,7 +114,7 @@ module(basename(import.meta.filename), function (hooks) {
   async function stageCard(
     batch: Batch,
     name: string,
-    opts?: { deps?: string[]; label?: string },
+    opts?: { deps?: string[]; relationshipDeps?: string[]; label?: string },
   ) {
     await batch.invalidate([new URL(url(name))]);
     await writeCard(batch, name, opts);
@@ -346,6 +355,58 @@ module(basename(import.meta.filename), function (hooks) {
       (await production('student'))?.label,
       'student (b)',
       "the student stays as B published it, since A's pass never touched it",
+    );
+  });
+
+  // A row that only links a card reads nothing from it, so a peer-committed
+  // one is a render-only dependent, like those the fan-out finds through
+  // `relationship_deps`: the commit stamps it and its HTML job re-renders it,
+  // and nothing re-visits it.
+  test('a peer-committed row that only links the pass is added as render-only, not extended to', async function (assert) {
+    let a = await createBatch();
+    let b = await createBatch();
+    await stageCard(a, 'student', { label: 'student (a)' });
+    await stageCard(b, 'roster', {
+      relationshipDeps: [url('student')],
+      label: 'roster (b)',
+    });
+    await b.done();
+
+    let { validation, rounds } = recordingValidation(a);
+    let result = await a.done({ validation });
+
+    assert.deepEqual(
+      rounds.map(({ round, urls, addedURLs, addedRenderOnlyURLs }) => ({
+        round,
+        urls,
+        addedURLs,
+        addedRenderOnlyURLs,
+      })),
+      [
+        {
+          round: 1,
+          urls: [],
+          addedURLs: [],
+          addedRenderOnlyURLs: [url('roster')],
+        },
+      ],
+      "A adds B's roster as render-only and re-visits nothing",
+    );
+    assert.deepEqual(
+      { revisitCount: result.revisitCount, extendCount: result.extendCount },
+      { revisitCount: 0, extendCount: 0 },
+      'nothing was extended to or re-visited',
+    );
+    let roster = await production('roster');
+    assert.strictEqual(
+      roster?.label,
+      'roster (b)',
+      'the roster keeps the row B published',
+    );
+    assert.strictEqual(
+      roster?.generation,
+      a.committedGeneration,
+      "A's commit stamped the roster with its generation, which moves its validator",
     );
   });
 
@@ -688,8 +749,15 @@ module(basename(import.meta.filename), function (hooks) {
     // Runs the `incremental-index` task over `args` with every collaborator
     // but the database stubbed, and returns what it announced. The reader
     // holds no files, so the pass visits nothing and commits what it
-    // invalidated.
-    async function runIncrementalTask(args: IncrementalArgs) {
+    // invalidated, unless the test hands it a reader of its own.
+    async function runIncrementalTask(
+      args: IncrementalArgs,
+      reader: Reader = {
+        readFile: async () => undefined,
+        readStream: async () => undefined,
+        mtimes: async () => ({}),
+      },
+    ) {
       let realmEvents: RealmEventContent[] = [];
       let notified: { channel: string; payload: string }[] = [];
       let dbAdapter = new Proxy(adapter, {
@@ -703,11 +771,6 @@ module(basename(import.meta.filename), function (hooks) {
           return typeof value === 'function' ? value.bind(target) : value;
         },
       }) as unknown as DBAdapter;
-      let reader: Reader = {
-        readFile: async () => undefined,
-        readStream: async () => undefined,
-        mtimes: async () => ({}),
-      };
       let task = incrementalIndex({
         dbAdapter,
         queuePublisher: {
@@ -724,6 +787,7 @@ module(basename(import.meta.filename), function (hooks) {
         virtualNetwork,
         log: logger('index-commit-validation-test'),
         matrixURL: 'http://localhost:8008',
+        matrixServerName: 'localhost',
         getReader: () => reader,
         getAuthedFetch: async () => {
           return (async () => {
@@ -758,6 +822,7 @@ module(basename(import.meta.filename), function (hooks) {
 
     function incrementalArgs(
       coalescedCallers: IncrementalArgs['coalescedCallers'],
+      realmEvents = true,
     ): IncrementalArgs {
       return {
         realmURL: testRealm,
@@ -768,6 +833,8 @@ module(basename(import.meta.filename), function (hooks) {
         deferPrerenderHtml: false,
         carriedPrerenderHtmlChanges: [],
         readsOwnWrite: false,
+        realmEvents,
+        runIndexing: null,
       };
     }
 
@@ -795,6 +862,18 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('which follows writes that asked for no realm events, tells the replicas but not the hosts', async function (assert) {
+      let { realmEvents, indexUpdates } = await runIncrementalTask(
+        incrementalArgs([], false),
+      );
+      assert.deepEqual(realmEvents, [], 'hosts hear nothing');
+      assert.deepEqual(
+        indexUpdates,
+        [{ channel: REALM_INDEX_UPDATED_CHANNEL, payload: testRealm }],
+        "every replica is still told to drop the realm's index-derived caches",
+      );
+    });
+
     test('a pass a write waits on leaves the announcement to that write', async function (assert) {
       let { realmEvents, indexUpdates } = await runIncrementalTask(
         incrementalArgs([
@@ -803,12 +882,76 @@ module(basename(import.meta.filename), function (hooks) {
             clientRequestId: null,
             urls: [`${testRealm}x`],
             clientAuthored: null,
+            initiatedBy: null,
             announcesPass: true,
           },
         ]),
       );
       assert.deepEqual(realmEvents, [], 'the task broadcasts nothing');
       assert.deepEqual(indexUpdates, [], 'and notifies nothing');
+    });
+
+    test('a removal whose file cannot be read stays a removal, and the rest of the pass commits', async function (assert) {
+      // A folder's worth of removals, so the reads queue behind each other,
+      // and one of them fails the way a stalled realm read does.
+      let removed = Array.from({ length: 40 }, (_, i) => url(`gone-${i}`));
+      let unreadable = removed[7];
+      let inFlight = 0;
+      let mostInFlight = 0;
+      let removalReads = 0;
+      let reader: Reader = {
+        readFile: async (fileURL: URL) => {
+          if (removed.includes(fileURL.href)) {
+            removalReads++;
+          }
+          inFlight++;
+          mostInFlight = Math.max(mostInFlight, inFlight);
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            if (fileURL.href === unreadable) {
+              throw new Error('no progress while awaiting the headers');
+            }
+            return undefined;
+          } finally {
+            inFlight--;
+          }
+        },
+        readStream: async () => undefined,
+        mtimes: async () => ({}),
+      };
+
+      let { realmEvents } = await runIncrementalTask(
+        {
+          ...incrementalArgs([]),
+          changes: [
+            { url: url('x'), operation: 'update' },
+            ...removed.map((href) => ({
+              url: href,
+              operation: 'delete' as const,
+            })),
+          ],
+        },
+        reader,
+      );
+
+      let [event] = realmEvents as { invalidations?: string[] }[];
+      assert.true(
+        event?.invalidations?.includes(`${testRealm}x`),
+        'the pass commits and announces the update it carried',
+      );
+      assert.strictEqual(
+        removalReads,
+        removed.length,
+        'every removal was checked against the realm',
+      );
+      assert.true(
+        mostInFlight > 1,
+        `the removals are read side by side (${mostInFlight} at once)`,
+      );
+      assert.true(
+        mostInFlight <= 8,
+        `but only a few at a time (${mostInFlight} at once)`,
+      );
     });
   });
 });

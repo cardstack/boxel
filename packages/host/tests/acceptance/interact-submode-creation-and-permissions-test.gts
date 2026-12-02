@@ -14,7 +14,7 @@ import window from 'ember-window-mock';
 import { module, test } from 'qunit';
 
 import type { SingleCardDocument } from '@cardstack/runtime-common';
-import { Deferred, isLocalId } from '@cardstack/runtime-common';
+import { baseRealm, Deferred, isLocalId } from '@cardstack/runtime-common';
 
 import { claimsFromRawToken } from '@cardstack/host/services/realm';
 import { RecentCards } from '@cardstack/host/utils/local-storage-keys';
@@ -33,6 +33,33 @@ import {
   testRealm2URL,
   testRealm3URL,
 } from '../helpers/interact-submode-setup';
+
+// These test realms judge no request by permissions, so they would tell a user
+// who may only read one that a delete is allowed. A deployed realm with no
+// policy refuses such a user every write, so the realm answers its delete
+// checks here as a deployed one would.
+function refuseDeleteChecksIn(realmURL: string) {
+  getService('network').mount(
+    async (req) => {
+      if (req.method !== 'POST' || req.url !== `${realmURL}_capabilities`) {
+        return null;
+      }
+      let { checks } = (await req.json()) as {
+        checks: { operation: string }[];
+      };
+      return new Response(
+        JSON.stringify({
+          checks: checks.map((check) => ({
+            ...check,
+            allowed: check.operation !== 'delete',
+          })),
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    },
+    { prepend: true },
+  );
+}
 
 module(
   'Acceptance | interact submode creation & permissions',
@@ -191,9 +218,7 @@ module(
         await click('[data-test-create-new-card-button]');
         await fillIn('[data-test-search-field]', 'Skill');
         // Select a card from catalog entries
-        await click(
-          `[data-test-item-button="https://cardstack.com/base/cards/skill"]`,
-        );
+        await click(`[data-test-item-button="${baseRealm.url}cards/skill"]`);
 
         await click(`[data-test-card-chooser-go-button]`);
 
@@ -216,9 +241,7 @@ module(
         await click('[data-test-boxel-filter-list-button="All Cards"]');
         await click('[data-test-create-new-card-button]');
         await fillIn('[data-test-search-field]', 'Skill');
-        await click(
-          `[data-test-item-button="https://cardstack.com/base/cards/skill"]`,
-        );
+        await click(`[data-test-item-button="${baseRealm.url}cards/skill"]`);
 
         let id: string | undefined;
         this.onSave((url) => {
@@ -300,9 +323,7 @@ module(
         await click('[data-test-boxel-filter-list-button="All Cards"]');
         await click('[data-test-create-new-card-button]');
         await fillIn('[data-test-search-field]', 'Skill');
-        await click(
-          `[data-test-item-button="https://cardstack.com/base/cards/skill"]`,
-        );
+        await click(`[data-test-item-button="${baseRealm.url}cards/skill"]`);
 
         let id: string | undefined;
         this.onSave((url) => {
@@ -437,6 +458,7 @@ module(
           [testRealmURL]: ['read'],
           [testRealm2URL]: ['read', 'write'],
         });
+        refuseDeleteChecksIn(testRealmURL);
       });
 
       test('the edit button is hidden when the user lacks permissions', async function (assert) {
@@ -701,6 +723,7 @@ module(
           [testRealmURL]: ['read'],
           [testRealm2URL]: ['read', 'write'],
         });
+        refuseDeleteChecksIn(testRealmURL);
       });
 
       test('the edit button respects the realm permissions of the cards in differing realms', async function (assert) {
@@ -855,7 +878,7 @@ module(
         assert.dom('[data-test-boxel-menu-item-text="Delete"]').doesNotExist();
       });
 
-      test('opens index card when non-index card is closed and workspace chooser opens when index card is closed', async function (assert) {
+      test('opens index card when non-index card is closed and dashboard opens when index card is closed', async function (assert) {
         // Start with a non-index card in the stack
         await visitOperatorMode({
           stacks: [
@@ -870,7 +893,7 @@ module(
 
         // Verify the non-index card is displayed
         assert.dom('[data-test-stack-card-index="0"]').includesText('Fadhlan');
-        assert.dom('[data-test-workspace-chooser]').doesNotExist();
+        assert.dom('[data-test-dashboard]').doesNotExist();
 
         // Close the non-index card
         await click(
@@ -884,16 +907,16 @@ module(
             '[data-test-stack-card-index="0"] [data-test-boxel-card-header-title]',
           )
           .hasText('Workspace - Test Workspace B');
-        assert.dom('[data-test-workspace-chooser]').doesNotExist();
+        assert.dom('[data-test-dashboard]').doesNotExist();
 
         // Close the index card
         await click(
           '[data-test-stack-card-index="0"] [data-test-close-button]',
         );
 
-        // Verify that the workspace chooser opens
-        await waitFor('[data-test-workspace-chooser]');
-        assert.dom('[data-test-workspace-chooser]').exists();
+        // Verify that the dashboard opens
+        await waitFor('[data-test-dashboard]');
+        assert.dom('[data-test-dashboard]').exists();
         assert.dom('[data-test-operator-mode-stack]').doesNotExist();
       });
 
@@ -958,8 +981,10 @@ module(
           },
         ]);
         assert
-          .dom('[data-test-llm-mode-option="act"]')
-          .hasClass('selected', 'LLM mode starts in act mode');
+          .dom(
+            '[data-test-llm-mode-toggle] [data-test-pretui-segmented-option="act"]',
+          )
+          .isChecked('LLM mode starts in act mode');
 
         // Verify the GETTING STARTED section with Welcome to Boxel
         assert

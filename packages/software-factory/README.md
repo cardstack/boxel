@@ -37,7 +37,7 @@ The run works phases front to back and stops after the target phase (inclusive).
 
 ## Prerequisites
 
-- Node >= 24 (the repo pins `24.17.0` via `.nvmrc` / Volta — run `nvm use` or let Volta pick it up)
+- Node >= 24 (the repo pins `24.22.1` via `.nvmrc` / Volta — run `nvm use` or let Volta pick it up)
 - **One-time build/setup** — on a fresh `pnpm install`-only checkout, run:
 
   ```bash
@@ -67,8 +67,10 @@ Make sure the prerequisites above are met, and that you have a brief card publis
 Set up your profile:
 
 ```bash
-boxel profile add     # Interactive wizard — choose your environment, enter credentials
+boxel profile add --staging --allow-ai-credits   # signs in through the browser
 ```
+
+`--allow-ai-credits` lets a profile signed in with OAuth spend your AI credits, which `--agent openrouter` needs; without it the factory refuses before it starts. Pass the environment the target realm lives in (`--staging`, `--local`, or `--realm-server-url` with `--matrix-url`).
 
 Then run the factory (default backend is Claude via the Agent SDK):
 

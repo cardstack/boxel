@@ -20,11 +20,19 @@ import {
   frame,
   type FrameData,
   generateLinearEasing,
+  mix,
   spring as springGenerator,
+  time,
 } from 'motion-dom';
 import { easingDefinitionToFunction } from 'motion-utils';
 
-import { cssEasing, deliver, type Delivery, keyframesOf } from './deliver.ts';
+import {
+  cssEasing,
+  deliver,
+  type Delivery,
+  keyframesOf,
+  withoutMovement,
+} from './deliver.ts';
 import { sampleThrough, settleThrough } from './path.ts';
 import { choreoHostById } from './registry.ts';
 import type {
@@ -58,6 +66,37 @@ const MIDFLIGHT_KEYS = [
 /** how fast each value was moving, in units per second, keyed by element then property */
 export type Velocities = Map<HTMLElement, Map<string, number>>;
 
+/**
+ * Where each ambient loop stood in its cycle, from 0 to 1, keyed by sprite
+ * then by the loop's properties (see loopKey).
+ */
+export type LoopPhases = Map<ChoreoNode, Map<string, number>>;
+
+/** a loop's properties, which tell it apart from another loop on its sprite */
+const loopKey = (cue: Cue) =>
+  Object.keys(cue.target ?? {})
+    .sort()
+    .join(',');
+
+/** where releaseForMeasure stands a transform a tween is carrying */
+const TRANSFORM_REST: Record<string, PropValue> = {
+  scale: 1,
+  scaleX: 1,
+  scaleY: 1,
+  x: 0,
+  y: 0,
+};
+
+/** a tween a replacement pass carries on: see Run.midfade */
+export interface Fade {
+  /** score ms until it starts (0 when it is already running) */
+  delay: number;
+  /** score ms it has left once started */
+  remaining: number;
+  /** where its values were going */
+  to: Record<string, unknown>;
+}
+
 export interface Run {
   /** open the gate the run is parked at; mid-segment, complete the segment and park (§4.1) */
   advance(): void;
@@ -69,6 +108,28 @@ export interface Run {
   finished: Promise<void>;
   /** nothing left to play: the run completed or was cancelled */
   isDone(): boolean;
+  /**
+   * The run completed and every cue it has is an ambient loop, still going
+   * round. Such a run is done but not over: its loops play on until a pass
+   * replaces it.
+   */
+  isLooping(): boolean;
+  /**
+   * Where each of this run's ambient loops is in its cycle. A replacement
+   * run starts the same loop on the same sprite from there, so an edited
+   * timeline retimes a loop rather than sending it back to the top.
+   */
+  loopPhases(): LoopPhases;
+  /**
+   * The values other than geometry this run is still TWEENING, or has yet
+   * to tween — a fade cut short or not begun — one entry per tween, with
+   * where its values were going, the delay left before it starts and the
+   * time it had left, in score milliseconds. A tween's value is neither
+   * moved nor borrowed, so a cancel stops it where it stands and nothing
+   * gives it back: a replacement pass reads this to carry each one on to
+   * its end (§3.1). Tweens behind a closed gate are not listed.
+   */
+  midfade(): Map<ChoreoNode, Fade[]>;
   /**
    * The sprites this run is DRIVING through space right now — an
    * unfinished move/spring/tween writing geometry — with each cue's
@@ -95,6 +156,8 @@ export interface Run {
   reassert(): void;
   /** put every element this run has touched back to its resting layout NOW */
   releaseForMeasure(): void;
+  /** stand back up rested tween values the replacement drives itself (see ChoreoRun.restoreRested) */
+  restoreRested(drives: (ve: VisualElement, key: string) => boolean): void;
   /**
    * One build backwards — Keynote's rule. Land PARKED at the previous
    * gate with everything ahead re-closed, and HOLD: a retreat never
@@ -131,12 +194,27 @@ interface RunOptions {
   /** the element the camera transform drives (the region's scene wrapper) */
   cameraFrame?: HTMLElement;
   /**
+   * The run replaces one in flight (`ChoreoRun.inFlight`). What it moves is
+   * already moving on screen, so its first frame advances like any other
+   * instead of standing still.
+   */
+  continuing?: boolean;
+  /**
    * Nothing in this region is staying — every participant it can see is a
    * leaver. See the note in `park`: it decides whether a gate this run stops
    * at is a gate anybody could still open.
    */
   doomed?: boolean;
   inherit?: Velocities;
+  /** where the prior run's ambient loops stood, to carry them on from */
+  loops?: LoopPhases;
+  /**
+   * The most animation time, in ms, one painted frame may advance. Unset,
+   * a frame advances by the time since the last one (the frame loop caps
+   * that at 40 ms). Set, a run behind a long frame slows down rather than
+   * skipping: it lands later, and no frame jumps.
+   */
+  maxFrameStep?: number;
   /** a camera step landed or the run ended: the frame's new resting state */
   onCamera?(state: CameraState): void;
   /**
@@ -160,6 +238,16 @@ interface RunOptions {
   onSpriteDone(sprite: Sprite): void;
   /** the region's elevated layer, where c.Raise promotes the living */
   raisedLayer?: HTMLElement;
+  /**
+   * Motion is reduced for this run (`prefers-reduced-motion`, through the
+   * region's MotionConfig). The score keeps its timing, but nothing it drives
+   * travels: a positional value lands at its step's start — through the
+   * engine, a loop, a text delivery, a path flight, the camera or a scroll —
+   * while
+   * opacity and colour still animate. It is the policy glimmer-motion applies
+   * to a `{{motion}}` node, held to on the paths Choreo drives itself.
+   */
+  reduced?: boolean;
   removed: Sprite[];
   /** the svg the tethers draw into */
   tetherLayer?: SVGSVGElement;
@@ -181,11 +269,18 @@ function isSpring(transition: Record<string, unknown> | undefined): boolean {
 }
 
 /**
+ * Controls that wrap a platform Animation rather than a motion-dom one: the
+ * frame clock's hold-back has no tween to move in them, and no private
+ * fields to find.
+ */
+const platformControlled = new WeakSet<AnimationPlaybackControls>();
+
+/**
  * A platform Animation in the controls shape the transport speaks, so
  * setPaused / speed / stopTrack drive it exactly like an engine animation.
  */
 function platformControls(animation: Animation): AnimationPlaybackControls {
-  return {
+  const controls = {
     cancel: () => animation.cancel(),
     pause: () => animation.pause(),
     play: () => animation.play(),
@@ -206,6 +301,8 @@ function platformControls(animation: Animation): AnimationPlaybackControls {
       animation.currentTime = seconds * 1000;
     },
   } as unknown as AnimationPlaybackControls;
+  platformControlled.add(controls);
+  return controls;
 }
 
 function carryVelocity(
@@ -309,6 +406,8 @@ interface Track {
   from3d?: Camera3DState;
   held?: HeldValue[];
   loopAnimation?: Animation;
+  /** how far into its cycle a loop began, in scaled ms: carried from the prior run's loop */
+  loopOffset?: number;
   /** where each value stood when this track first started — the scrub-back frame */
   origin?: Record<string, PropValue>;
   /** completed while playing (finals landed / hold released) */
@@ -337,6 +436,24 @@ interface Track {
   wire?: SVGPathElement;
 }
 
+let warnedPrivateFields = false;
+
+/** let the next run that misses motion-dom's private fields say so again (a test's reset) */
+export function resetRunWarnings() {
+  warnedPrivateFields = false;
+}
+
+/** the run's frame clock reads motion-dom's private animation fields; say once when they are gone */
+function warnPrivateFieldsMoved() {
+  if (warnedPrivateFields) {
+    return;
+  }
+  warnedPrivateFields = true;
+  console.warn(
+    "@cardstack/choreo: motion-dom no longer exposes the animation fields a run's frame clock reads (_animation, startTime, holdTime); a run compiled in a long task will open its tweens that far in, and with @maxFrameStep a long frame will skip them ahead instead of slowing them",
+  );
+}
+
 export class ChoreoRun implements Run {
   cues: Cue[];
   velocities: Velocities = new Map();
@@ -351,6 +468,7 @@ export class ChoreoRun implements Run {
   private rate = 1;
 
   private readonly scale = motionSpeed();
+  private readonly reduced: boolean;
   readonly standing: boolean;
   private readonly total: number;
   private readonly gates: (GateMark & { opened: boolean })[];
@@ -388,16 +506,48 @@ export class ChoreoRun implements Run {
       value: unknown;
       ve: VisualElement;
     }[];
-  } = { borrowed: [], moved: [] };
+    /** transforms in-flight tweens carry, rested for the measure */
+    tweened: { key: string; value: unknown; ve: VisualElement }[];
+  } = { borrowed: [], moved: [], tweened: [] };
   private owned: { el: HTMLElement; key: string; ve: VisualElement }[] = [];
   private cancelled = false;
   private ended = false;
   private resolveFinished!: () => void;
   private ticking = false;
+  /**
+   * The next tick is the first since the clock started (or resumed): it
+   * paints the run where it stands and advances nothing. The frame loop's
+   * delta on that tick is the time since ITS last frame, up to 40 ms, so a
+   * run started by a render pass would otherwise open with that whole step
+   * on its own clock: every cue the clock starts, gates, or drives frame by
+   * frame (a camera, a wire, a later cue's start) would begin that far in.
+   * The tweens the run started get the same fresh start from holdBack. A
+   * run that opens `continuing` skips it.
+   */
+  private freshClock = false;
+  /**
+   * The run replaces one in flight and has not painted yet. Its first frame
+   * continues a motion already on screen, so it advances like any other
+   * frame, the clock and its tweens alike: standing still there would draw
+   * the last frame twice. A later start (a resume, a gate) is from rest.
+   */
+  private continuing = false;
+  /** the frame timestamp holdBack saw last; undefined before its first frame */
+  private lastStamp: number | undefined;
+  /**
+   * motion-dom's clock as the run (re)started ticking. That clock holds one
+   * reading until the microtask queue next drains, and startTicking reads it
+   * in the same synchronous call that started or resumed the run's tweens,
+   * so this is the time they were dated from, however long the task ran
+   * before it.
+   */
+  private startedAt = 0;
   private autoTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(compiled: Compiled, options: RunOptions) {
     this.options = options;
+    this.continuing = options.continuing ?? false;
+    this.reduced = options.reduced ?? false;
     this.camera = options.camera ?? { x: 0, y: 0, zoom: 1 };
     this.camera3d = options.camera3d ?? {
       dolly: 1,
@@ -482,6 +632,21 @@ export class ChoreoRun implements Run {
 
   get time(): number {
     return this.master / this.scale / 1000;
+  }
+
+  /**
+   * The run's motion is under way on screen: it is playing, its clock has
+   * not reached its end, and it has painted a frame since it started or
+   * resumed, or carries on a run that had. A run compiled and replaced
+   * before any frame was never seen moving, so its replacement starts from
+   * rest.
+   */
+  get inFlight(): boolean {
+    return (
+      this.ticking &&
+      this.master < this.total &&
+      (this.lastStamp !== undefined || this.continuing)
+    );
   }
 
   set time(seconds: number) {
@@ -626,6 +791,53 @@ export class ChoreoRun implements Run {
   isDone(): boolean {
     return this.ended || this.cancelled;
   }
+  isLooping(): boolean {
+    return (
+      this.ended &&
+      !this.cancelled &&
+      this.tracks.length > 0 &&
+      this.tracks.every(
+        (t) =>
+          t.cue.loop &&
+          t.loopAnimation !== undefined &&
+          t.loopAnimation.playState !== 'idle',
+      )
+    );
+  }
+  /**
+   * A text delivery is still standing in for its sprite's text. The clock
+   * can end first: a delivery lands on its own platform animations, and the
+   * run leaves it to finish its tail rather than cutting it short.
+   */
+  get delivering(): boolean {
+    return (
+      !this.cancelled && this.tracks.some((t) => t.delivery?.inFlight === true)
+    );
+  }
+
+  loopPhases(): LoopPhases {
+    const out: LoopPhases = new Map();
+    for (const t of this.tracks) {
+      const animation = t.loopAnimation;
+      if (!animation || animation.playState === 'idle') {
+        continue;
+      }
+      const cycle = Number(animation.effect?.getComputedTiming().duration);
+      if (!(cycle > 0)) {
+        continue;
+      }
+      const node = t.cue.sprite.node;
+      let phases = out.get(node);
+      if (!phases) {
+        out.set(node, (phases = new Map()));
+      }
+      phases.set(
+        loopKey(t.cue),
+        (Number(animation.currentTime ?? 0) % cycle) / cycle,
+      );
+    }
+    return out;
+  }
 
   midflight(): Map<ChoreoNode, Record<string, unknown> | undefined> {
     const out = new Map<ChoreoNode, Record<string, unknown> | undefined>();
@@ -644,6 +856,64 @@ export class ChoreoRun implements Run {
       if (geometry) {
         out.set(cue.sprite.node, cue.transition);
       }
+    }
+    return out;
+  }
+
+  midfade(): Map<ChoreoNode, Fade[]> {
+    const out = new Map<ChoreoNode, Fade[]>();
+    if (this.isDone()) {
+      return out;
+    }
+    const now = this.master;
+    // the score past a closed gate waits for its advance(): not carried
+    const gate = this.gates.find((g) => !g.opened && g.at >= now)?.at;
+    // the tracks are timed in scaled ms; a cue's times are score ms
+    const scale = this.scale || 1;
+    for (const t of this.tracks) {
+      const { cue } = t;
+      if (
+        t.passed ||
+        t.end <= now ||
+        (gate !== undefined && t.start >= gate && !t.started) ||
+        cue.kind !== 'tween' ||
+        cue.loop ||
+        cue.borrow ||
+        !cue.target
+      ) {
+        continue;
+      }
+      // Motion ends a tween that repeats an odd number of times, other than
+      // as a loop, on its FIRST keyframe (motion-dom's getFinalKeyframe)
+      const { repeat, repeatType } = (cue.transition ?? {}) as {
+        repeat?: number;
+        repeatType?: string;
+      };
+      const first =
+        typeof repeat === 'number' && repeat % 2 === 1 && repeatType !== 'loop';
+      const to: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(cue.target)) {
+        if (MIDFLIGHT_KEYS.includes(key)) {
+          continue;
+        }
+        const end = Array.isArray(value)
+          ? value[first ? 0 : value.length - 1]
+          : value;
+        if (end !== undefined && end !== null) {
+          to[key] = end;
+        }
+      }
+      if (!Object.keys(to).length) {
+        continue;
+      }
+      const begins = Math.max(now, t.start);
+      const fades = out.get(cue.sprite.node) ?? [];
+      fades.push({
+        delay: (begins - now) / scale,
+        remaining: (t.end - begins) / scale,
+        to,
+      });
+      out.set(cue.sprite.node, fades);
     }
     return out;
   }
@@ -742,22 +1012,112 @@ export class ChoreoRun implements Run {
       return;
     }
     this.ticking = true;
+    this.freshClock = !this.continuing;
+    this.lastStamp = undefined;
+    this.startedAt = time.now();
+    // read runs before update: the animations tick after the hold-back.
+    // Without a cap, the fresh start is its only business: one frame.
+    frame.read(this.holdBack, !!this.options.maxFrameStep);
     frame.update(this.tick, true);
   }
 
   private stopTicking() {
     if (this.ticking) {
       this.ticking = false;
+      this.continuing = false;
       cancelFrame(this.tick);
+      cancelFrame(this.holdBack);
     }
   }
+
+  /** what one painted frame advances a running clock: the frame loop's delta, capped */
+  private frameStep(data: FrameData) {
+    const step = this.options.maxFrameStep;
+    return step ? Math.min(data.delta, step) : data.delta;
+  }
+
+  /**
+   * The fresh start and maxFrameStep for the animations themselves. The
+   * run's own clock gets both in tick; the tweens and springs it started
+   * run on motion-dom's frame clock, which takes the real time since their
+   * start, so they would open and skip on their own. Before they update,
+   * each one driven on the main thread has its start moved:
+   *
+   * - on the first frame the run paints, to this frame, less the progress
+   *   it had as the run started. A tween the pass began was dated from
+   *   motion-dom's clock, which holds one reading through a synchronous
+   *   stretch of work, so a pass late in a long one would date it back to
+   *   that reading and its first frame would show that much of it gone; it
+   *   opens at zero instead. A tween resuming with the run is dated from
+   *   the same reading less its held time, and keeps it. Every way the
+   *   clock stops (a pause, a gate, a seek) holds the run's tweens first,
+   *   and no gate stands inside a parallel, so no tween is still running
+   *   when the clock starts again. A `continuing` run moves them one
+   *   ordinary frame further, as its clock moves;
+   * - after that, with a cap, on by the time past the cap since the last
+   *   frame: it resumes from where the last frame left it, plus one step.
+   *   Without a cap this runs on the first frame only.
+   *
+   * Animations on the compositor (WAAPI) start on the frame that commits
+   * them and kept playing through a long frame; they are left alone.
+   */
+  private holdBack = (data: FrameData) => {
+    const step = this.options.maxFrameStep;
+    const last = this.lastStamp;
+    this.lastStamp = data.timestamp;
+    // the first frame of a run continuing one in flight is an ordinary one
+    const opening =
+      last === undefined && this.continuing ? this.frameStep(data) : 0;
+    if (last === undefined) {
+      this.continuing = false;
+    }
+    for (const t of this.tracks) {
+      for (const c of t.controls ?? []) {
+        if (platformControlled.has(c)) {
+          continue;
+        }
+        // the wrapper's resolved animation, read without the getter that
+        // flushes pending keyframes. These are motion-dom's private fields
+        // (VENDORED.md lists them for a bump to check). Setting a control's
+        // speed as the run starts it resolves it, so from the first frame a
+        // control without them means the fields moved, and neither the fresh
+        // start nor the cap reaches the tweens.
+        const inner = (c as unknown as { _animation?: object })._animation as
+          | { holdTime?: number | null; startTime?: number | null }
+          | undefined;
+        if (
+          !inner ||
+          (!('animation' in inner) &&
+            !('startTime' in inner && 'holdTime' in inner))
+        ) {
+          warnPrivateFieldsMoved();
+        }
+        if (
+          !inner ||
+          'animation' in inner ||
+          typeof inner.startTime !== 'number' ||
+          inner.holdTime !== null
+        ) {
+          continue;
+        }
+        if (last === undefined) {
+          const progress = Math.max(0, this.startedAt - inner.startTime);
+          inner.startTime = data.timestamp - progress - opening;
+        } else if (step && data.timestamp - last > step) {
+          inner.startTime += data.timestamp - last - step;
+        }
+      }
+    }
+  };
 
   private tick = (data: FrameData) => {
     if (!this.playing || this.cancelled || this.ended) {
       this.stopTicking();
       return;
     }
-    const next = this.master + data.delta * this.rate;
+    const delta = this.freshClock ? 0 : this.frameStep(data);
+    this.freshClock = false;
+    const next = this.master + delta * this.rate;
     const gate = this.gates.find(
       (g) => !g.opened && g.at >= this.master && g.at <= next,
     );
@@ -913,7 +1273,14 @@ export class ChoreoRun implements Run {
         }
       });
       if (t.delivery) {
-        (run ? t.delivery.play : t.delivery.pause)();
+        if (paused && now >= t.end) {
+          // a tail still playing behind the clock: a still past the cue's
+          // window is one in which it has landed, and nothing would resume
+          // a held tail, which would leave its stand-in spans up for good
+          t.delivery.complete();
+        } else {
+          (run ? t.delivery.play : t.delivery.pause)();
+        }
       }
       if (t.loopAnimation) {
         if (run) {
@@ -1361,7 +1728,9 @@ export class ChoreoRun implements Run {
         } else if (t.loopAnimation) {
           t.loopAnimation.pause();
           const cycle = t.end - t.start;
-          t.loopAnimation.currentTime = cycle ? (now - t.start) % cycle : 0;
+          t.loopAnimation.currentTime = cycle
+            ? (now - t.start + (t.loopOffset ?? 0)) % cycle
+            : 0;
         } else if (cue.target || cue.flight) {
           // a still frame is COMPUTED, not driven: the live animation (if
           // any) is retired and every value jumped to its sampled position —
@@ -1505,6 +1874,10 @@ export class ChoreoRun implements Run {
 
   /** the eased progress of a plain clock-driven track */
   private flightlessProgress(t: Track, ms: number): number {
+    if (this.reduced) {
+      // the track lands at its end as its window opens
+      return ms > 0 ? 1 : 0;
+    }
     const span = t.end - t.start;
     const raw = span > 0 ? Math.min(1, Math.max(0, ms / span)) : 1;
     return easingDefinitionToFunction('easeInOut')(raw);
@@ -1556,6 +1929,10 @@ export class ChoreoRun implements Run {
   }
 
   private cameraProgress(t: Track, ms: number): number {
+    if (this.reduced) {
+      // the shot cuts at the step's start rather than travelling
+      return ms > 0 ? 1 : 0;
+    }
     const span = t.end - t.start;
     const raw = span > 0 ? Math.min(1, Math.max(0, ms / span)) : 1;
     const transition = t.cue.transition as
@@ -1586,7 +1963,7 @@ export class ChoreoRun implements Run {
 
   /**
    * Rebuild the camera fold from the score prefix before a seek's still
-   * (notes/external-clock-camera-seek-handoff.md). Forward playback folds
+   * (packages/choreo-gallery/realm/design/external-clock-camera-seek-handoff.md). Forward playback folds
    * each camera cue's landing into the run's cumulative camera as the
    * clock crosses it — but a random-access seek can jump clean over a
    * window, and a cue that never starts never folds: the clock reads `t`
@@ -1809,7 +2186,7 @@ export class ChoreoRun implements Run {
    * comes back.
    *
    * Nothing here touches the DOM — that is the design, not an
-   * optimisation (docs/postmortem-follow.md). The resting boxes were
+   * optimisation (packages/choreo-gallery/realm/docs/postmortem-follow.md). The resting boxes were
    * measured by the pass with every moved value released, and a source's
    * `now` is its resting box composed with the motion values driving it
    * this frame: JS-side numbers, not a measurement. So a follower is pure
@@ -2160,7 +2537,7 @@ export class ChoreoRun implements Run {
         }
       }
       ve.render();
-      t.delivery = deliver(cue, this.scale);
+      t.delivery = deliver(cue, this.scale, this.reduced);
       if (!this.playing) {
         t.delivery.pause();
       }
@@ -2168,22 +2545,37 @@ export class ChoreoRun implements Run {
     }
     if (cue.loop) {
       // an ambient loop rides the platform: the engine's probes stay quiet,
-      // and its phase is the run clock's remainder (§4.5)
+      // and its phase is the run clock's remainder (§4.5), carried on from
+      // where the prior run's same loop stood. Reduced, it keeps only what
+      // does not travel — possibly nothing: an empty effect that still holds
+      // the loop's place on the clock
+      const target = this.reduced ? withoutMovement(cue.target) : cue.target;
       const el = cue.sprite.element;
       const cycle = t.end - t.start;
+      const phase = this.options.loops?.get(cue.sprite.node)?.get(loopKey(cue));
+      t.loopOffset = phase === undefined ? undefined : phase * cycle;
       const times = cue.transition?.times as number[] | undefined;
       const segmentEase = cssEasing(
         cue.transition?.ease as Easing | undefined,
         cycle,
       );
       t.loopAnimation = el.animate(
-        keyframesOf(cue.target ?? {}, times, segmentEase),
+        keyframesOf(
+          target ?? {},
+          Object.keys(target ?? {}).length ? times : undefined,
+          segmentEase,
+        ),
         {
           duration: Math.max(1, cycle),
           easing: times ? 'linear' : segmentEase,
           iterations: Infinity,
         },
       );
+      // where the run clock says the loop is, as a still seeks it: a loop
+      // that starts a tick after its cue is already that far round
+      t.loopAnimation.currentTime =
+        (Math.max(0, this.master - t.start) + (t.loopOffset ?? 0)) %
+        Math.max(1, cycle);
       t.loopAnimation.playbackRate = this.rate;
       if (!this.playing) {
         t.loopAnimation.pause();
@@ -2205,10 +2597,13 @@ export class ChoreoRun implements Run {
       return;
     }
     const transition = carryVelocity(
-      scaleTransition({ ...cue.transition } as never, this.scale) as Record<
-        string,
-        unknown
-      >,
+      scaleTransition(
+        // the run's decision, not each node's: a node settles its own as it
+        // mounts, and one mounted before the policy changed would otherwise
+        // go on travelling, or go on jumping, against the rest of the run
+        { ...cue.transition, reduceMotion: this.reduced } as never,
+        this.scale,
+      ) as Record<string, unknown>,
       cue,
       this.options.inherit,
     );
@@ -2259,6 +2654,10 @@ export class ChoreoRun implements Run {
 
   /** the eased progress a flight sits at, `ms` into its window */
   private flightProgress(t: Track, ms: number): number {
+    if (this.reduced) {
+      // the sprite lands at the path's end as its window opens
+      return ms > 0 ? 1 : 0;
+    }
     const span = t.end - t.start;
     const raw = span > 0 ? Math.min(1, Math.max(0, ms / span)) : 1;
     const transition = t.cue.transition as
@@ -2379,12 +2778,31 @@ export class ChoreoRun implements Run {
         : [t.origin?.[key] ?? 0, raw as PropValue];
       const numeric = frames.map((f) => parseFloat(String(f)));
       if (numeric.some((n) => Number.isNaN(n))) {
-        // non-numeric values snap to the nearest keyframe
-        const index = Math.min(
-          frames.length - 1,
-          Math.floor(p * frames.length),
-        );
-        ve.getValue(key, frames[index]!)!.jump(frames[index]!);
+        // colors and complex strings mix as playback mixes them (motion's
+        // own mixer), so a still matches the frame a live run would draw;
+        // values with no common shape fall back to the mixer's snap
+        const segments = frames.length - 1;
+        if (segments < 1) {
+          ve.getValue(key, frames[0]!)!.jump(frames[0]!);
+          continue;
+        }
+        let at: number;
+        if (sprung) {
+          const generator = springGenerator({
+            keyframes: [0, segments],
+            ...(transition ?? {}),
+          } as never);
+          at = generator.next(now - t.start).value;
+        } else {
+          at = (ease ? ease(p) : p) * segments;
+        }
+        at = Math.min(segments - 1e-9, Math.max(0, at));
+        const index = Math.floor(at);
+        const value = mix(
+          frames[index]! as never,
+          frames[index + 1]! as never,
+        )(at - index) as PropValue;
+        ve.getValue(key, value)!.jump(value);
         continue;
       }
       let value: number;
@@ -2560,7 +2978,7 @@ export class ChoreoRun implements Run {
       this.dropCameraAnimation(t);
     }
     const touched = new Set<VisualElement>();
-    this.retired = { borrowed: [], moved: [] };
+    this.retired = { borrowed: [], moved: [], tweened: [] };
     for (const { ve, el, key, prior } of this.borrowedValues.splice(0)) {
       this.retired.borrowed.push({
         el,
@@ -2587,6 +3005,63 @@ export class ChoreoRun implements Run {
       ve.getValue(key)?.jump(rest ?? 0);
       touched.add(ve);
     }
+    // A transform a tween or spring is still carrying (an entrance's scale,
+    // a slide's y) is part of the picture, not of the layout: measured with
+    // it on, the final box would be the one it paints mid-way, and a move
+    // the next score plays from it would land short and snap. So it rests
+    // for the measurement too. A kept run stands it back up (reassert); a
+    // replacement either moves the sprite from its painted box, carries it
+    // on to rest (the region's continuity cues), or, when a new tween drives
+    // the same value, stands it back up for that tween to carry on from
+    // (restoreRested). A cancelled run is past measuring: its values stay
+    // where they are painted for whatever takes them over.
+    const now = this.master;
+    const rested = new Set<string>();
+    for (const t of this.cancelled ? [] : this.tracks) {
+      const { cue } = t;
+      const ve = cue.sprite.node.visualElement;
+      if (
+        !ve ||
+        t.passed ||
+        t.end <= now ||
+        cue.loop ||
+        (cue.kind !== 'tween' && cue.kind !== 'spring') ||
+        !cue.target
+      ) {
+        continue;
+      }
+      for (const key of Object.keys(cue.target)) {
+        const rest = TRANSFORM_REST[key];
+        const seen = `${cue.sprite.node.layoutKey}:${key}`;
+        if (rest === undefined || rested.has(seen) || !ve.hasValue(key)) {
+          continue;
+        }
+        rested.add(seen);
+        const value = ve.getValue(key)!;
+        this.retired.tweened.push({ key, value: value.get(), ve });
+        value.jump(rest);
+        touched.add(ve);
+      }
+    }
+    touched.forEach((ve) => ve.render());
+  }
+
+  /**
+   * Stand back up the in-flight tween values the last measure rested, where
+   * the replacement score drives the same value with a tween or spring of
+   * its own: that tween starts from the value on the element, which has to
+   * be the one painted, not its rest. Values nothing new drives stay
+   * rested, for a continuation to carry on (restoring those too would
+   * compound a continuation's scaleX/scaleY with a restored scale).
+   */
+  restoreRested(drives: (ve: VisualElement, key: string) => boolean) {
+    const touched = new Set<VisualElement>();
+    for (const { key, value, ve } of this.retired.tweened) {
+      if (value !== undefined && drives(ve, key)) {
+        ve.getValue(key)?.jump(value as PropValue);
+        touched.add(ve);
+      }
+    }
     touched.forEach((ve) => ve.render());
   }
 
@@ -2606,8 +3081,14 @@ export class ChoreoRun implements Run {
    * run's own clock, so a keep is invisible rather than a restart.
    */
   reassert() {
-    const { borrowed, moved } = this.retired;
-    this.retired = { borrowed: [], moved: [] };
+    const { borrowed, moved, tweened } = this.retired;
+    this.retired = { borrowed: [], moved: [], tweened: [] };
+    // first, so a value a move also writes ends on the move's own
+    for (const { key, value, ve } of tweened) {
+      if (value !== undefined) {
+        ve.getValue(key)?.jump(value as PropValue);
+      }
+    }
     for (const { el, key, prior, value, ve } of borrowed) {
       if (value !== undefined) {
         ve.getValue(key, value as PropValue)!.jump(value as PropValue);

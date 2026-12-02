@@ -6,7 +6,18 @@ import type { Realm } from '@cardstack/runtime-common';
 import {
   encodeLintFilename,
   LINT_FILENAME_HEADER,
+  LINT_NOT_RUN_RULE_IDS,
+  MAX_LINT_SOURCE_BYTES,
+  registerJobHeartbeat,
+  unregisterJobHeartbeat,
 } from '@cardstack/runtime-common';
+import type { TaskArgs } from '@cardstack/runtime-common/tasks';
+import {
+  lintArgs,
+  lintSource,
+  LintThread,
+  type LintProgress,
+} from '@cardstack/runtime-common/tasks/lint';
 import { setupPermissionedRealmCached, createJWT } from '../helpers/index.ts';
 import {
   benchmarkOperation,
@@ -473,7 +484,7 @@ export class MyCard extends CardDef {
       let responseJson = JSON.parse(response.text);
       assert.strictEqual(
         responseJson.output,
-        `import { eq } from '@cardstack/boxel-ui/helpers';
+        `import { eq } from '@cardstack/pretui/helpers';
 import MyComponent from 'somewhere';
 <template><MyComponent @flag={{eq 1 1}} /></template>
 `,
@@ -506,7 +517,7 @@ export class MyCard extends CardDef {
       let responseJson = JSON.parse(response.text);
       assert.strictEqual(
         responseJson.output,
-        `import { eq } from '@cardstack/boxel-ui/helpers';
+        `import { eq } from '@cardstack/pretui/helpers';
 import StringField from '@cardstack/base/string';
 import { CardDef, field, contains } from '@cardstack/base/card-api';
 import MyComponent from 'somewhere';
@@ -655,6 +666,34 @@ export class MyCard extends CardDef {}
         `unused variable is still reported: ${JSON.stringify(
           responseJson.messages,
         )}`,
+      );
+    });
+
+    test('keeps an eslint-disable comment for a rule that is off', async function (assert) {
+      let response = await request
+        .post('/_lint')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+        )
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', 'application/json')
+        .set('X-Filename', 'disable-directive.gts')
+        .send(`import { CardDef } from '@cardstack/base/card-api';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const anything: any = 1;
+
+export class MyCard extends CardDef {}
+`);
+
+      assert.strictEqual(response.status, 200, 'HTTP 200 status');
+      let responseJson = JSON.parse(response.text);
+      assert.ok(
+        responseJson.output.includes(
+          '// eslint-disable-next-line @typescript-eslint/no-explicit-any',
+        ),
+        `the directive is kept: ${responseJson.output}`,
       );
     });
 
@@ -938,7 +977,7 @@ export class MyCard extends CardDef {
       let responseJson = JSON.parse(response.text);
       assert.strictEqual(
         responseJson.output,
-        `import { eq } from '@cardstack/boxel-ui/helpers';
+        `import { eq } from '@cardstack/pretui/helpers';
 import MyComponent from 'somewhere';
 <template>
   <div>
@@ -1492,6 +1531,344 @@ export class MyCard${i} extends CardDef {
         responseJson.output.includes('  @field name0 = contains(StringField);'),
         'Prettier formatting is applied to large files',
       );
+    });
+
+    test('a source over the lint size limit passes through unchanged with a warning', async function (assert) {
+      let source = `import { CardDef } from '@cardstack/base/card-api';\n`;
+      for (let i = 0; Buffer.byteLength(source) <= MAX_LINT_SOURCE_BYTES; i++) {
+        // Unformatted on purpose: a linted result would reformat this.
+        source += `export class MyCard${i} extends CardDef {   @field name${i} = contains(StringField) }\n`;
+      }
+
+      let startTime = Date.now();
+      let response = await request
+        .post('/_lint')
+        .set(
+          'Authorization',
+          `Bearer ${createJWT(testRealm, 'john', ['read', 'write'])}`,
+        )
+        .set('X-HTTP-Method-Override', 'QUERY')
+        .set('Accept', 'application/json')
+        .send(source);
+      let duration = Date.now() - startTime;
+
+      assert.strictEqual(response.status, 200, 'HTTP 200 status');
+      let body = JSON.parse(response.text);
+      assert.true(body.passed, 'an unlinted source does not fail lint');
+      assert.false(body.fixed, 'nothing was fixed');
+      assert.strictEqual(
+        body.output,
+        source,
+        'the source comes back unchanged',
+      );
+      assert.deepEqual(
+        body.messages.map((m: { severity: number }) => m.severity),
+        [1],
+        'one warning, no errors',
+      );
+      assert.ok(
+        body.messages[0].message.includes(
+          `over the ${MAX_LINT_SOURCE_BYTES}-byte limit. Split it into smaller modules to lint it.`,
+        ),
+        `the warning names the limit: ${body.messages[0].message}`,
+      );
+      assert.strictEqual(
+        body.messages[0].ruleId,
+        LINT_NOT_RUN_RULE_IDS.tooLarge,
+        'the warning carries a rule id a lint gate can check for',
+      );
+      assert.ok(
+        duration < 5000,
+        `answered without running the engines (${duration}ms)`,
+      );
+    });
+  });
+
+  module('no-nested-interactive', function (hooks) {
+    let thread: LintThread;
+
+    hooks.before(function () {
+      thread = new LintThread();
+    });
+
+    hooks.after(async function () {
+      await thread.terminate();
+    });
+
+    async function lintTemplate(
+      filename: string,
+      template: string,
+    ): Promise<{ passed: boolean | undefined; messages: string[] }> {
+      let result = await lintArgs(
+        { source: `<template>\n${template}\n</template>\n`, filename },
+        thread,
+      );
+      return {
+        passed: result.passed,
+        messages: result.messages
+          .filter((m) => m.ruleId === 'no-nested-interactive')
+          .map((m) => m.message),
+      };
+    }
+
+    test('passes controls in the body of a <details> element', async function (assert) {
+      let result = await lintTemplate(
+        'disclosure.gts',
+        `  <details class='status-picker'>
+    <summary class='status-pill'>Status</summary>
+    <div class='options'>
+      <button type='button'>Open</button>
+      <button type='button'>Closed</button>
+    </div>
+  </details>`,
+      );
+      assert.deepEqual(
+        result.messages,
+        [],
+        'no no-nested-interactive message for buttons in the open panel',
+      );
+      assert.true(result.passed, 'lint passes');
+    });
+
+    test('reports a control inside a <summary>', async function (assert) {
+      let result = await lintTemplate(
+        'summary-button.gts',
+        `  <details>
+    <summary>Status <button type='button'>Clear</button></summary>
+    <p>Body</p>
+  </details>`,
+      );
+      assert.deepEqual(result.messages, [
+        'Do not use <button> inside <summary>',
+      ]);
+      assert.false(result.passed, 'lint fails');
+    });
+
+    test('reports a control inside another control', async function (assert) {
+      let result = await lintTemplate(
+        'button-button.gts',
+        `  <button type='button'>Outer <button type='button'>Inner</button></button>`,
+      );
+      assert.deepEqual(result.messages, [
+        'Do not use <button> inside <button>',
+      ]);
+      assert.false(result.passed, 'lint fails');
+    });
+
+    test('reports a <details> inside a control through its <summary>', async function (assert) {
+      let result = await lintTemplate(
+        'button-details.gts',
+        `  <button type='button'>
+    <details><summary>More</summary><p>Body</p></details>
+  </button>`,
+      );
+      assert.deepEqual(result.messages, [
+        'Do not use <summary> inside <button>',
+      ]);
+      assert.false(result.passed, 'lint fails');
+    });
+  });
+
+  module('lint thread', function () {
+    test('a starting thread loads every engine first, and counts as progress for each lint waiting on it', async function (assert) {
+      let thread = new LintThread(undefined, undefined, {
+        startHeartbeatMs: 50,
+      });
+      try {
+        let gts: LintProgress[] = [];
+        let ts: LintProgress[] = [];
+        await Promise.all([
+          lintArgs(
+            {
+              source: `import MyComponent from 'somewhere';\n<template>\n  <MyComponent @flag={{eq 1 1}} />\n</template>`,
+              filename: 'a.gts',
+            },
+            thread,
+            (p) => gts.push(p),
+          ),
+          lintArgs({ source: `let x = 1\n`, filename: 'b.ts' }, thread, (p) =>
+            ts.push(p),
+          ),
+        ]);
+        let startup = thread.startup!;
+        assert.deepEqual(
+          startup.stages.map((s) => s.stage),
+          [
+            'eslint-module',
+            'call-api-plugin',
+            'eslint-config',
+            'prettier-module',
+            'template-lint-engine',
+          ],
+          'the thread loads every engine, in order',
+        );
+        assert.true(
+          startup.stages.every(
+            (s, i) =>
+              s.at >=
+                (i === 0 ? startup.startedAt : startup.stages[i - 1].at) &&
+              (i === 0 || s.cpuMs >= startup.stages[i - 1].cpuMs),
+          ),
+          `step times only move forward: ${JSON.stringify(startup)}`,
+        );
+        let lastLoadedAt = startup.stages[startup.stages.length - 1].at;
+        assert.true(
+          (startup.readyAt ?? -1) >= lastLoadedAt,
+          'the thread is ready once the last engine has loaded',
+        );
+        for (let [name, progress] of [
+          ['.gts', gts],
+          ['.ts', ts],
+        ] as const) {
+          assert.ok(
+            progress.includes('starting'),
+            `the ${name} lint hears the thread starting: ${progress}`,
+          );
+        }
+        assert.deepEqual(
+          gts.filter((p) => p !== 'starting'),
+          ['eslint-fix', 'prettier', 'eslint-settle', 'template-lint'],
+          'the .gts lint hears its own passes',
+        );
+        assert.deepEqual(
+          ts.filter((p) => p !== 'starting'),
+          ['eslint-fix', 'prettier', 'eslint-settle'],
+          'the .ts lint hears its own passes, and no template-lint pass',
+        );
+
+        let warm: LintProgress[] = [];
+        await lintArgs(
+          { source: `let y = 1\n`, filename: 'c.ts' },
+          thread,
+          (p) => warm.push(p),
+        );
+        assert.deepEqual(
+          warm,
+          ['eslint-fix', 'prettier', 'eslint-settle'],
+          'a lint on a ready thread hears only its own passes',
+        );
+      } finally {
+        await thread.terminate();
+      }
+    });
+
+    test('a thread that does not load its engines in time is stopped, and the lints waiting on it fail', async function (assert) {
+      let thread = new LintThread(undefined, undefined, { startTimeoutMs: 1 });
+      try {
+        let source = `let x = 1\n`;
+        let result = await lintArgs({ source, filename: 'a.ts' }, thread);
+        assert.false(result.passed, 'the lint fails');
+        assert.strictEqual(
+          result.output,
+          source,
+          'the source comes back unchanged',
+        );
+        assert.ok(
+          result.messages[0].message.includes(
+            'did not finish loading its engines within',
+          ),
+          `the error says why: ${result.messages[0].message}`,
+        );
+        assert.false(thread.isRunning, 'the thread is stopped');
+      } finally {
+        await thread.terminate();
+      }
+    });
+
+    test('a lint-source job heartbeats its reservation for each completed pass', async function (assert) {
+      let reservationId = 987_654;
+      let heartbeats = 0;
+      registerJobHeartbeat(reservationId, () => heartbeats++);
+      try {
+        let run = lintSource({
+          reportStatus() {},
+          log: { debug() {}, info() {}, warn() {} },
+        } as unknown as TaskArgs);
+        let result = await run({
+          source: `let x = 1\n`,
+          filename: 'a.ts',
+          jobInfo: {
+            jobId: 1,
+            reservationId,
+            priority: 10,
+            queueWaitMs: 0,
+            concurrencyGroup: null,
+            laneFamily: null,
+          },
+        });
+        assert.strictEqual(result.output, `let x = 1;\n`, 'the lint ran');
+        // Three passes, plus one per heartbeat interval if this lint is the
+        // one that starts the shared thread.
+        assert.true(heartbeats >= 3, `a heartbeat per pass (${heartbeats})`);
+      } finally {
+        unregisterJobHeartbeat(reservationId);
+      }
+    });
+
+    test('an idle thread exits, and the next lint starts a fresh one', async function (assert) {
+      let thread = new LintThread(undefined, 200);
+      try {
+        await lintArgs({ source: `let x = 1\n`, filename: 'a.ts' }, thread);
+        assert.true(thread.isRunning, 'the thread is kept between lints');
+        await new Promise((r) => setTimeout(r, 1000));
+        assert.false(thread.isRunning, 'an idle thread exits');
+        let next = await lintArgs(
+          { source: `let y = 1\n`, filename: 'b.ts' },
+          thread,
+        );
+        assert.strictEqual(next.output, `let y = 1;\n`, 'lint still runs');
+      } finally {
+        await thread.terminate();
+      }
+    });
+
+    test('a lint that runs out of the thread heap limit fails only itself, with a warning', async function (assert) {
+      // The loaded engines alone need far more than 64 MB, so this thread
+      // runs out of memory on any source.
+      let tinyThread = new LintThread(64);
+      let thread = new LintThread();
+      try {
+        let source = `export const a = 1;\n`;
+        let result = await lintArgs({ source, filename: 'a.gts' }, tinyThread);
+        assert.true(result.passed, 'an unlinted source does not fail lint');
+        assert.strictEqual(
+          result.output,
+          source,
+          'the source comes back unchanged',
+        );
+        assert.deepEqual(
+          result.messages.map((m) => m.severity),
+          [1],
+          'one warning, no errors',
+        );
+        assert.ok(
+          result.messages[0].message.includes(
+            'needed more than the 64 MB lint memory limit',
+          ),
+          `the warning names the limit: ${result.messages[0].message}`,
+        );
+        assert.strictEqual(
+          result.messages[0].ruleId,
+          LINT_NOT_RUN_RULE_IDS.outOfMemory,
+        );
+
+        // The process that hosted the dead thread keeps linting.
+        let next = await lintArgs(
+          { source: `let x = 1\n`, filename: 'b.ts' },
+          thread,
+        );
+        assert.strictEqual(next.output, `let x = 1;\n`, 'lint still runs');
+
+        // The dead thread is replaced on its next use.
+        let retried = await lintArgs({ source, filename: 'a.gts' }, tinyThread);
+        assert.ok(
+          retried.messages[0].message.includes('needed more than'),
+          'a fresh thread is started, and is held to the same limit',
+        );
+      } finally {
+        await tinyThread.terminate();
+        await thread.terminate();
+      }
     });
   });
 });

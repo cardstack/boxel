@@ -3,12 +3,7 @@ import { hash } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import type Owner from '@ember/owner';
-import { scheduleOnce } from '@ember/runloop';
 import { service } from '@ember/service';
-import type { SafeString } from '@ember/template';
-import { htmlSafe } from '@ember/template';
-
-import { isTesting } from '@embroider/macros';
 
 import Component from '@glimmer/component';
 
@@ -17,9 +12,8 @@ import { tracked, cached } from '@glimmer/tracking';
 import DeselectIcon from '@cardstack/boxel-icons/deselect';
 import Maximize from '@cardstack/boxel-icons/maximize';
 import SelectAllIcon from '@cardstack/boxel-icons/select-all';
-import { dropTask } from 'ember-concurrency';
-import Modifier from 'ember-modifier';
 import { provide, consume } from 'ember-provide-consume-context';
+import { motion } from 'glimmer-motion';
 
 import pluralize from 'pluralize';
 import { TrackedSet } from 'tracked-built-ins';
@@ -33,7 +27,6 @@ import {
 import {
   MenuDivider,
   MenuItem,
-  copyCardURLToClipboard,
   getContrastColor,
   toMenuItems,
 } from '@cardstack/boxel-ui/helpers';
@@ -57,6 +50,7 @@ import {
   cardTypeIcon,
   isRealmIndexCardId,
   realmURL,
+  rri,
   localId as localIdSymbol,
   CardContextName,
   CardCrudFunctionsContextName,
@@ -67,27 +61,33 @@ import {
 import {
   stackItemTypeToStoreReadType,
   type StackItem,
+  type StackItemOpening,
 } from '@cardstack/host/lib/stack-item';
 import { urlForRealmLookup } from '@cardstack/host/lib/utils';
 
 import consumeContext from '../../helpers/consume-context';
+import keepScrollWhileBuried from '../../modifiers/keep-scroll-while-buried';
 import ElementTracker, {
   type RenderedCardForOverlayActions,
 } from '../../resources/element-tracker';
+import { copyOpenableURLToClipboard } from '../../utils/clipboard';
 import { removeCardJsonExtension } from '../../utils/search/types';
 import CardRenderer from '../card-renderer';
 
 import ArchivedRealmState from './archived-realm-state';
 import CardError from './card-error';
 import DeleteModal from './delete-modal';
+import { STACK_ITEM_ROLE } from './motion/stack-motion';
 
 import OperatorModeOverlays from './operator-mode-overlays';
+import FollowFocus from './stack-focus';
 
 import type CardService from '../../services/card-service';
 import type NetworkService from '../../services/network';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type RealmService from '../../services/realm';
 import type StoreService from '../../services/store';
+import type WorkspacePinsService from '../../services/workspace-pins';
 import type {
   CardContext,
   CardCrudFunctions,
@@ -96,7 +96,21 @@ import type {
 
 export interface StackItemComponentAPI {
   deselectCard: (cardId: string) => void;
-  startAnimation: (type: 'closing' | 'movingForward') => Promise<void>;
+}
+
+// A card's identity for its stack's motion region (motion/stack-motion.gts).
+// An item and its clones share an opening, so a card that takes its saved id
+// or moves stacks keeps its identity: the region sees it kept, not entering
+// again. This module, not the state, holds the name (ADR 007 §1.1).
+const participantIds = new WeakMap<StackItemOpening, string>();
+let nextParticipantId = 0;
+function participantIdFor(item: StackItem): string {
+  let id = participantIds.get(item.opening);
+  if (!id) {
+    id = `stack-card-${++nextParticipantId}`;
+    participantIds.set(item.opening, id);
+  }
+  return id;
 }
 
 interface Signature {
@@ -107,7 +121,7 @@ interface Signature {
     requestDeleteCard?: (card: CardDef | URL | string) => Promise<void>;
     toolContext: ToolContext;
     close: (item: StackItem) => void;
-    dismissStackedCardsAbove: (stackIndex: number) => Promise<void>;
+    dismissStackedCardsAbove: (stackIndex: number) => void;
     setupStackItem: (
       model: StackItem,
       componentAPI: StackItemComponentAPI,
@@ -135,6 +149,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private store: StoreService;
+  @service declare private workspacePins: WorkspacePinsService;
 
   @tracked private selectedCards = new TrackedSet<string>();
 
@@ -149,13 +164,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
   @tracked private numberOfCardsToDelete = 0;
   @tracked private isDeletingCards = false;
   @tracked private deleteError: string | undefined;
-  @tracked private animationType:
-    | 'opening'
-    | 'closing'
-    | 'movingForward'
-    | undefined = 'opening';
   @tracked private cardResource: ReturnType<getCard> | undefined;
-  private itemEl: HTMLElement | undefined;
 
   @provide(PermissionsContextName)
   get permissions(): Permissions | undefined {
@@ -178,8 +187,11 @@ export default class OperatorModeStackItem extends Component<Signature> {
     super(owner, args);
     this.args.setupStackItem(this.args.item, {
       deselectCard: this.deselectCard,
-      startAnimation: this.startAnimation.perform,
     });
+  }
+
+  private get participantId() {
+    return participantIdFor(this.args.item);
   }
 
   private makeCardResource = () => {
@@ -221,7 +233,10 @@ export default class OperatorModeStackItem extends Component<Signature> {
     return !this.isBuried && this.isWideFormat;
   }
 
-  private get styleForStackedCard(): SafeString {
+  // The card's place in the stacked layout. It goes to the element through
+  // the motion modifier, which owns the inline style: a bound style
+  // attribute would wipe a transform the engine wrote mid-flight.
+  private get stackedCardStyle(): Record<string, string | number> {
     const stackItemMaxWidth = 50; // unit: rem, 800px for 16px base
     const RATIO = 1.2;
     //  top card: 800px / (1.2 ^ 0) = 800px;
@@ -237,8 +252,8 @@ export default class OperatorModeStackItem extends Component<Signature> {
     // flow size the card so .item.expanded CSS rules apply cleanly
     // without fighting inline !important overrides. Mirrors host-mode
     // pattern: parent constrains height, children inherit.
-    if (this.isExpanded) {
-      return htmlSafe(`z-index: calc(${this.args.index} + 1);`);
+    if (this.isExpanded || this.isPhoneLayout) {
+      return { zIndex: this.args.index + 1 };
     }
 
     let marginTopPx = 0;
@@ -260,18 +275,23 @@ export default class OperatorModeStackItem extends Component<Signature> {
       ? '100%'
       : `${stackItemMaxWidth / Math.pow(RATIO, invertedIndex)}rem`;
 
-    let styles = `
-      height: calc(100% - ${marginTopPx}px);
-      width: ${width};
-      max-width: ${maxWidthPercent}%;
-      z-index: calc(${this.args.index} + 1);
-      margin-top: ${marginTopPx}px;
-    `; // using margin-top instead of padding-top to hide scrolled content from view
-    // Transition (280ms ease-out, all geometric props) is on the .item
-    // CSS rule below — no inline override here, so expand/collapse
-    // morph + stacked-layout shifts all use the same curve.
-
-    return htmlSafe(styles);
+    // margin-top rather than padding-top, to hide scrolled content from view.
+    // A change of place or size is shown by the stack's motion region, which
+    // measures the card before and after the render.
+    //
+    // Width and height go through custom properties that the stylesheet
+    // reads, not inline width and height. A move borrows the inline width
+    // and height for its flight and hands back what they held when it began,
+    // so a size that changed mid-flight would be lost; with them empty, the
+    // stylesheet's size, read from these properties, stands when the move
+    // lets go.
+    return {
+      '--stacked-card-height': `calc(100% - ${marginTopPx}px)`,
+      '--stacked-card-width': width,
+      maxWidth: `${maxWidthPercent}%`,
+      zIndex: this.args.index + 1,
+      marginTop: `${marginTopPx}px`,
+    };
   }
 
   private get isBuried() {
@@ -284,7 +304,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
 
   private get isIndexCard() {
     return isRealmIndexCardId(
-      this.url,
+      this.url ? rri(this.url) : undefined,
       this.realmURL,
       this.network.virtualNetwork,
     );
@@ -309,7 +329,14 @@ export default class OperatorModeStackItem extends Component<Signature> {
     };
   }
 
-  private closeItem = () => this._closeItem.perform();
+  private closeItem = () => {
+    // Clear any persisted expand intent for this item — the item is
+    // about to be removed from the stack, so the entry on the
+    // service map should not linger (would re-apply if a card with
+    // the same id ever returned).
+    this.operatorModeStateService.setStackItemExpanded(this.args.item, false);
+    this.args.dismissStackedCardsAbove(this.args.index - 1);
+  };
 
   // Per-card expanded state. Persisted on operatorModeStateService
   // (keyed by stack-item instance) so the user's expand intent survives:
@@ -318,134 +345,44 @@ export default class OperatorModeStackItem extends Component<Signature> {
   //     stored intent is preserved.
   //   - When the card pops back to the top, isExpanded reads true
   //     again from storage and the card re-expands.
-  private get itemExpandKey(): string {
-    return this.args.item.instanceId;
-  }
   private get isExpandedIntent(): boolean {
-    return this.operatorModeStateService.isStackItemExpanded(
-      this.itemExpandKey,
-    );
+    return this.operatorModeStateService.isStackItemExpanded(this.args.item);
   }
   private get isExpanded(): boolean {
     return this.isTopCard && this.isExpandedIntent;
   }
+  // On a phone every card in the stack keeps the full-width geometry,
+  // buried or not, so pushing and popping slides cards over each other
+  // instead of morphing them between stacked and expanded sizes.
+  private get isPhoneLayout(): boolean {
+    return (
+      this.operatorModeStateService.isMobileViewport && this.isExpandedIntent
+    );
+  }
+  // A phone card under another is only seen mid-slide, looking as it
+  // did on top, so cards never get the `buried` hook that strips their
+  // chrome.
+  private get showsAsBuried(): boolean {
+    return this.isBuried && !this.isPhoneLayout;
+  }
+  // Phone-width cards are always expanded, so there is nothing to toggle.
+  private get canToggleExpanded(): boolean {
+    return this.isTopCard && !this.operatorModeStateService.isMobileViewport;
+  }
+  private get onToggleExpanded() {
+    return this.isExpanded && this.canToggleExpanded
+      ? this.toggleExpanded
+      : undefined;
+  }
+  // The card's change of size is shown by the stack's motion region, as a
+  // move of the card it measured before and after the render.
   private toggleExpanded = () => {
-    if (!this.isTopCard) return;
-    const cardEl = this.itemEl;
-    const cardFrom = cardEl?.getBoundingClientRect();
-
+    if (!this.canToggleExpanded) return;
     this.operatorModeStateService.setStackItemExpanded(
-      this.itemExpandKey,
+      this.args.item,
       !this.isExpandedIntent,
     );
-
-    // FLIP via Web Animations on the card body: measure rect before
-    // state change, animate inverse transform back to identity after
-    // re-render. Works around CSS transitions not firing when changing
-    // properties cross from inline-style to CSS-rule sources mid-frame.
-    if (!cardEl || !cardFrom) return;
-    this.pendingFlipEl = cardEl;
-    this.pendingFlipFrom = cardFrom;
-    scheduleOnce('afterRender', this, this.runExpandAnimation);
   };
-
-  private pendingFlipEl: HTMLElement | null = null;
-  private pendingFlipFrom: DOMRect | null = null;
-
-  private runExpandAnimation() {
-    const cardEl = this.pendingFlipEl;
-    const cardFrom = this.pendingFlipFrom;
-    this.pendingFlipEl = null;
-    this.pendingFlipFrom = null;
-    if (!cardEl || !cardFrom) return;
-    this.playFlip(cardEl, cardFrom, {
-      duration: 280,
-      easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
-    });
-    // Header gets a lightweight fade + small Y slide — suggests
-    // direction without the full FLIP's visual noise. Expand: pill
-    // slides UP into the bar (starts 10px below). Restore: header
-    // slides DOWN onto the card (starts 10px above). A second afterRender
-    // pass lets {{#in-element}} settle before measuring.
-    scheduleOnce('afterRender', this, this.animateHeaderTransition);
-  }
-
-  private animateHeaderTransition() {
-    const headerTo = this.findHeaderEl();
-    if (!headerTo) return;
-    const fromOffsetY = this.isExpandedIntent ? 28 : -28;
-    headerTo.animate(
-      [
-        { opacity: 0, transform: `translateY(${fromOffsetY}px)` },
-        { opacity: 1, transform: 'translateY(0)' },
-      ],
-      {
-        duration: 280,
-        easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
-        fill: 'none',
-      },
-    );
-  }
-
-  private findHeaderEl(): HTMLElement | null {
-    // After expand: the portaled .expanded-card-header-pill in the bar.
-    // Before expand (or after restore): the inline .stack-item-header
-    // inside this stack-item's DOM.
-    const slot = this.operatorModeStateService.expandedCardHeaderElement;
-    const portaled = slot?.querySelector(
-      '.expanded-card-header-pill',
-    ) as HTMLElement | null;
-    if (portaled) return portaled;
-    return (
-      (this.itemEl?.querySelector(
-        '.stack-item-header',
-      ) as HTMLElement | null) ?? null
-    );
-  }
-
-  private playFlip(
-    el: HTMLElement,
-    fromRect: DOMRect,
-    opts: { duration: number; easing: string },
-  ) {
-    const toRect = el.getBoundingClientRect();
-    const dx = fromRect.left - toRect.left;
-    const dy = fromRect.top - toRect.top;
-    // Guard against zero target dimensions (e.g., during unmount or
-    // before layout settles) — Web Animations would NaN out otherwise.
-    if (toRect.width === 0 || toRect.height === 0) return;
-    const sx = fromRect.width / toRect.width;
-    const sy = fromRect.height / toRect.height;
-    el.animate(
-      [
-        {
-          transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`,
-          transformOrigin: 'top left',
-        },
-        {
-          transform: 'translate(0, 0) scale(1, 1)',
-          transformOrigin: 'top left',
-        },
-      ],
-      {
-        duration: opts.duration,
-        easing: opts.easing,
-        fill: 'none',
-      },
-    );
-  }
-
-  private _closeItem = dropTask(async () => {
-    // Clear any persisted expand intent for this item — the item is
-    // about to be removed from the stack, so the entry on the
-    // service map should not linger (would re-apply if a card with
-    // the same id ever returned).
-    this.operatorModeStateService.setStackItemExpanded(
-      this.itemExpandKey,
-      false,
-    );
-    await this.args.dismissStackedCardsAbove(this.args.index - 1);
-  });
 
   @action private toggleSelect(cardDefOrId: CardDefOrId) {
     const cardId = this.normalizeCardId(cardDefOrId);
@@ -536,7 +473,7 @@ export default class OperatorModeStackItem extends Component<Signature> {
         // Keep modal open for retry option
       } else {
         // All deletions failed
-        this.deleteError = `Failed to delete ${selectedIds.length} items. Please try again.`;
+        this.deleteError = `Failed to delete ${pluralize('item', selectedIds.length, true)}. Please try again.`;
       }
     } catch (error) {
       console.error('Bulk delete operation failed:', error);
@@ -590,24 +527,29 @@ export default class OperatorModeStackItem extends Component<Signature> {
       }),
     );
 
-    menuItems.push(new MenuDivider());
-
-    // Add "Delete N items" option
-    menuItems.push(
-      new MenuItem({
-        label: `Delete ${selectedCount} item${selectedCount > 1 ? 's' : ''}`,
-        action: this.confirmAndDeleteSelected,
-        icon: IconTrash,
-        dangerous: true,
-      }),
+    // Bulk delete is offered only when the user may delete every selected
+    // card, the same check that gates each card's own Delete. Every id is
+    // read before any answer is used, so the cards still to be asked about
+    // go to the realm together rather than one per answer.
+    let deletable = [...this.selectedCards].map((id) =>
+      this.operatorModeStateService.canDeleteCard(id),
     );
+    if (deletable.every(Boolean)) {
+      menuItems.push(new MenuDivider());
+      menuItems.push(
+        new MenuItem({
+          label: `Delete ${pluralize('item', selectedCount, true)}`,
+          action: this.confirmAndDeleteSelected,
+          icon: IconTrash,
+          dangerous: true,
+        }),
+      );
+    }
 
     return {
       selectedCount,
       menuItems,
-      label: `Selection menu, ${selectedCount} card${
-        selectedCount === 1 ? '' : 's'
-      } selected`,
+      label: `Selection menu, ${pluralize('item', selectedCount, true)} selected`,
     };
   }
 
@@ -640,28 +582,44 @@ export default class OperatorModeStackItem extends Component<Signature> {
     return this.card ? this.card.cardTitle : undefined;
   }
 
+  // The name a screen reader gives the card's region, which has one while
+  // the card loads or fails to load too.
+  private get regionLabel() {
+    return (
+      this.headerTitle ||
+      this.headerType ||
+      (this.cardResource?.isLoaded ? 'Card' : 'Loading card')
+    );
+  }
+
   private get moreOptionsMenuItemsForErrorCard() {
     if (this.isBuried) {
       return undefined;
     }
-    return [
+    let cardId = this.cardIdentifier;
+    let items = [
       new MenuItem({
         label: 'Copy Card URL',
         action: () =>
-          this.cardIdentifier && copyCardURLToClipboard(this.cardIdentifier),
+          cardId &&
+          copyOpenableURLToClipboard(cardId, this.network.virtualNetwork),
         icon: IconLink,
-        disabled: !this.cardIdentifier,
-      }),
-      new MenuItem({
-        label: 'Delete Card',
-        action: () =>
-          this.cardIdentifier &&
-          this.cardCrudFunctions.deleteCard?.(this.cardIdentifier),
-        icon: IconTrash,
-        dangerous: true,
-        disabled: !this.cardCrudFunctions.deleteCard,
+        disabled: !cardId,
       }),
     ];
+    // A card that failed to load is deleted on the same check as any other.
+    if (cardId && this.operatorModeStateService.canDeleteCard(cardId)) {
+      items.push(
+        new MenuItem({
+          label: 'Delete Card',
+          action: () => this.cardCrudFunctions.deleteCard?.(cardId),
+          icon: IconTrash,
+          dangerous: true,
+          disabled: !this.cardCrudFunctions.deleteCard,
+        }),
+      );
+    }
+    return items;
   }
 
   private get moreOptionsMenuItems() {
@@ -672,15 +630,21 @@ export default class OperatorModeStackItem extends Component<Signature> {
     const items = toMenuItems(
       this.card?.[getMenuItems]?.({
         canEdit: this.url ? this.realm.canWrite(this.url as string) : false,
+        canDelete: this.url
+          ? this.operatorModeStateService.canDeleteCard(this.url as string)
+          : false,
         cardCrudFunctions: this.cardCrudFunctions,
         menuContext: 'interact',
         toolContext: this.args.toolContext,
         format: this.cardFormat,
         useBaseTemplate: this.args.item.useBaseTemplate,
+        workspacePin: this.url
+          ? this.workspacePins.pinStateFor(rri(this.url))
+          : undefined,
       }) ?? [],
     );
 
-    if (this.isTopCard) {
+    if (this.canToggleExpanded) {
       let expandItem = new MenuItem({
         label: this.isExpanded ? 'Restore Width' : 'Expand to Full Width',
         icon: Maximize,
@@ -770,75 +734,6 @@ export default class OperatorModeStackItem extends Component<Signature> {
     this.operatorModeStateService.setItemFormat(item, 'isolated', { request });
   };
 
-  private startAnimation = dropTask(
-    async (animationType: 'closing' | 'movingForward') => {
-      this.animationType = animationType;
-      await new Promise<void>((resolve) => {
-        scheduleOnce(
-          'afterRender',
-          this,
-          this.handleAnimationCompletion,
-          animationType,
-          resolve,
-        );
-      });
-    },
-  );
-
-  private handleAnimationCompletion(
-    animationName: 'opening' | 'closing' | 'movingForward',
-    resolve?: () => void,
-  ) {
-    if (!this.itemEl) {
-      this.clearAnimationType(animationName);
-      resolve?.();
-      return;
-    }
-    const animations = this.itemEl.getAnimations?.() ?? [];
-    if (animations.length === 0) {
-      this.clearAnimationType(animationName);
-      resolve?.();
-      return;
-    }
-    Promise.all(animations.map((animation) => animation.finished))
-      .then(() => {
-        this.clearAnimationType(animationName);
-        resolve?.();
-      })
-      .catch((e) => {
-        // AbortError is expected in two scenarios:
-        // 1. Multiple stack items are animating in parallel (eg. closing and moving forward)
-        //    and some elements get removed before their animations complete
-        // 2. Tests running with animation-duration: 0s can cause
-        //    animations to abort before they're properly tracked
-        if (e.name === 'AbortError') {
-          this.clearAnimationType(animationName);
-          resolve?.();
-        } else {
-          console.error(e);
-        }
-      });
-  }
-
-  private clearAnimationType(
-    animationName: 'opening' | 'closing' | 'movingForward',
-  ) {
-    if (this.animationType === animationName) {
-      this.animationType = undefined;
-    }
-  }
-
-  private trackOpeningAnimation = () => {
-    if (this.animationType !== 'opening') {
-      return;
-    }
-    scheduleOnce('afterRender', this, this.finishOpeningAnimation);
-  };
-
-  private finishOpeningAnimation = () => {
-    this.handleAnimationCompletion('opening');
-  };
-
   private get canEdit() {
     return (
       this.card &&
@@ -884,6 +779,12 @@ export default class OperatorModeStackItem extends Component<Signature> {
     return this.args.item.useBaseTemplate ? baseCardRef : undefined;
   }
 
+  // Loading and error states have no body of their own to paint a
+  // background, so an expanded card keeps its container's.
+  private get isShowingCard() {
+    return Boolean(this.cardResource?.isLoaded) && !this.showError;
+  }
+
   private get showError() {
     // in edit format, prefer showing the stale card if possible so user can
     // attempt to fix the card error
@@ -893,31 +794,13 @@ export default class OperatorModeStackItem extends Component<Signature> {
     return Boolean(this.cardError);
   }
 
-  private setupItemEl = (el: HTMLElement) => {
-    this.itemEl = el;
-    this.trackOpeningAnimation();
+  // Focus entering a card makes it the one keyboard shortcuts such as Escape
+  // act on, so they follow the card the user is in.
+  private markInteracted = () => {
+    this.args.item.markInteracted();
   };
 
-  private get doOpeningAnimation() {
-    return (
-      this.isTopCard &&
-      this.animationType === 'opening' &&
-      !this.isEditing &&
-      !(this.args.item.format === 'isolated' && this.args.item.request) // Skip animation if we have a request and we're in isolated format, it means we're completing an edit operation
-    );
-  }
-
-  private get doClosingAnimation() {
-    return this.animationType === 'closing';
-  }
-
-  private get doMovingForwardAnimation() {
-    return this.animationType === 'movingForward';
-  }
-
-  private get isTesting() {
-    return isTesting();
-  }
+  private isTopCardNow = () => this.isTopCard;
 
   private setWindowTitle = () => {
     if (this.url && this.cardTitle) {
@@ -941,23 +824,36 @@ export default class OperatorModeStackItem extends Component<Signature> {
     <div
       class={{cn
         'item'
-        buried=this.isBuried
+        buried=this.showsAsBuried
         expanded=this.isExpanded
-        opening-animation=this.doOpeningAnimation
-        closing-animation=this.doClosingAnimation
-        move-forward-animation=this.doMovingForwardAnimation
-        testing=this.isTesting
+        phone-layout=this.isPhoneLayout
       }}
       data-test-stack-card-index={{@index}}
       data-test-stack-card={{this.cardIdentifier}}
       {{! In order to support scrolling cards into view
       we use a selector that is not pruned out in production builds }}
       data-stack-card={{this.cardIdentifier}}
-      style={{this.styleForStackedCard}}
-      {{ContentElement onSetup=this.setupItemEl}}
+      {{! present while the card loads too, so the item can take focus as it opens }}
+      data-stack-item={{@item.instanceId}}
+      {{! focusable, though no Tab stop: the card takes focus as it opens, and a
+      click anywhere in it makes it the card Escape acts on }}
+      tabindex='-1'
+      role='region'
+      aria-label={{this.regionLabel}}
+      {{on 'focusin' this.markInteracted}}
+      {{! the card takes focus as it opens and hands it back as it closes }}
+      {{FollowFocus item=@item stack=@stackItems isTopCard=this.isTopCardNow}}
+      {{! a participant of the stack's motion region (motion/stack-motion.gts),
+      which shows the card opening, closing and moving; its stacked-layout
+      geometry goes through the modifier, which owns the inline style }}
+      {{motion
+        id=this.participantId
+        role=STACK_ITEM_ROLE
+        style=this.stackedCardStyle
+      }}
     >
       <CardContainer
-        class='stack-item-card'
+        class={{cn 'stack-item-card' showing-card=this.isShowingCard}}
         style={{cssVar
           card-error-header-height='var(--stack-item-header-height)'
         }}
@@ -1045,12 +941,15 @@ export default class OperatorModeStackItem extends Component<Signature> {
                   @lastSavedMessage={{this.cardResource.autoSaveState.lastSavedErrorMsg}}
                   @moreOptionsMenuItems={{this.moreOptionsMenuItems}}
                   @realmInfo={{realmInfo}}
+                  @realmURLText={{this.realm.realmURLTextOf
+                    this.urlForRealmLookup
+                  }}
                   @utilityMenu={{this.utilityMenu}}
                   @onEdit={{if
                     this.canEdit
                     (fn this.cardCrudFunctions.editCard this.card)
                   }}
-                  @onExpand={{if this.isExpanded this.toggleExpanded}}
+                  @onExpand={{this.onToggleExpanded}}
                   @isExpanded={{this.isExpanded}}
                   @onFinishEditing={{if this.isEditing this.doneEditing}}
                   @onClose={{unless this.isBuried this.closeItem}}
@@ -1068,12 +967,15 @@ export default class OperatorModeStackItem extends Component<Signature> {
                 @lastSavedMessage={{this.cardResource.autoSaveState.lastSavedErrorMsg}}
                 @moreOptionsMenuItems={{this.moreOptionsMenuItems}}
                 @realmInfo={{realmInfo}}
+                @realmURLText={{this.realm.realmURLTextOf
+                  this.urlForRealmLookup
+                }}
                 @utilityMenu={{this.utilityMenu}}
                 @onEdit={{if
                   this.canEdit
                   (fn this.cardCrudFunctions.editCard this.card)
                 }}
-                @onExpand={{if this.isExpanded this.toggleExpanded}}
+                @onExpand={{this.onToggleExpanded}}
                 @isExpanded={{this.isExpanded}}
                 @onFinishEditing={{if this.isEditing this.doneEditing}}
                 @onClose={{unless this.isBuried this.closeItem}}
@@ -1110,7 +1012,15 @@ export default class OperatorModeStackItem extends Component<Signature> {
               />
             {{/if}}
           {{/let}}
-          <div class='stack-item-content' data-test-stack-item-content>
+          {{! A buried card's content is covered: inert keeps focus and Tab out
+          of it, while its header stays the control that closes the cards
+          above it. }}
+          <div
+            class='stack-item-content'
+            inert={{this.isBuried}}
+            {{keepScrollWhileBuried buried=this.isBuried}}
+            data-test-stack-item-content
+          >
             <CardRenderer
               class='stack-item-preview'
               @card={{this.card}}
@@ -1133,79 +1043,59 @@ export default class OperatorModeStackItem extends Component<Signature> {
         --stack-card-footer-height: 6rem;
       }
 
-      @keyframes scaleIn {
-        from {
-          transform: scale(0.1);
-          opacity: 0;
-        }
-        to {
-          transform: scale(1);
-          opacity: 1;
-        }
-      }
-      @keyframes fadeOut {
-        from {
-          opacity: 1;
-          transform: translateY(0);
-        }
-        to {
-          opacity: 0;
-          transform: translateY(100%);
-        }
-      }
-
-      @keyframes moveForward {
-        from {
-          transform: translateY(0);
-          opacity: 0.8;
-        }
-        to {
-          transform: translateY(25px);
-          opacity: 1;
-        }
-      }
-
       .item {
         --stack-item-header-height: 3rem;
         justify-self: center;
         position: absolute;
         width: 89%;
-        height: inherit;
+        height: 100%;
         z-index: 0;
         pointer-events: none;
-        transition:
-          margin-top var(--boxel-transition),
-          width var(--boxel-transition);
       }
-      .item.opening-animation {
-        animation: scaleIn 0.2s forwards;
+      /* A stacked card's size, from the custom properties stackedCardStyle
+         sets (expanded and phone cards set none and take the rules below) */
+      .item:not(.expanded, .phone-layout) {
+        width: var(--stacked-card-width);
+        height: var(--stacked-card-height);
       }
-      .item.closing-animation {
-        animation: fadeOut 0.2s forwards;
+      /* the card takes focus as it opens, as focus is handed back to it, and
+         as it is clicked. A ring shows where the keyboard brought focus, so a
+         keyboard user can see where it is; a click draws none */
+      .item:focus {
+        outline: none;
       }
-      .item.move-forward-animation {
-        animation: moveForward 0.2s none;
+      .item:focus-visible {
+        outline: 2px solid var(--ring, var(--boxel-highlight));
+        outline-offset: -2px;
       }
-      .item.opening-animation.testing {
-        animation-duration: 0s;
-      }
-      .item.closing-animation.testing {
-        animation-duration: 0s;
-      }
-      .item.move-forward-animation.testing {
-        animation-duration: 0s;
-      }
-
       .item.buried {
         --stack-item-header-height: 2.5rem;
         --realm-icon-border-radius: 4px;
       }
 
-      .item.expanded {
+      .item.expanded,
+      .item.phone-layout {
         top: 0;
         left: 0;
         width: 100%;
+      }
+      .item.expanded {
         pointer-events: auto;
+      }
+      /* A buried phone card is covered by the top card, so it is hidden,
+         after a delay that keeps it in view under a card sliding over it.
+         The stack's motion region sets the delay to outlast the slide
+         (motion/stack-motion.gts); with motion off it is 0. A card that
+         closes leaves as a picture kept by the region, so the card it
+         uncovers shows at once. */
+      .item.phone-layout:not(.expanded) {
+        visibility: hidden;
+        transition: visibility 0s linear var(--stack-item-covered-delay, 0s);
+      }
+      /* Its header moves to the top bar once it is the top card, so it
+         is left out while buried to keep the content from jumping. */
+      .item.phone-layout:not(.expanded) .showing-card .stack-item-header {
+        display: none;
       }
       /* Propagate height through the chain so bottom-docked chrome
          lands at the viewport's bottom edge. .stack-item-content
@@ -1214,16 +1104,18 @@ export default class OperatorModeStackItem extends Component<Signature> {
          studio's flex: 1 has no defined parent height. Keep
          overflow: auto (matches host-mode pattern) so isolated
          content longer than the viewport can scroll. */
-      .item.expanded .stack-item-content,
-      .item.expanded .stack-item-preview {
+      .item:is(.expanded, .phone-layout) .stack-item-content,
+      .item:is(.expanded, .phone-layout) .stack-item-preview {
         min-height: 0;
       }
-      .item.expanded .stack-item-card {
+      .item:is(.expanded, .phone-layout) .stack-item-card {
         border-radius: 0;
         box-shadow: none;
-        /* Tray "chrome" (rounded corners, shadow, white background)
-           all dissolve at end of morph — the tray becomes a
-           positioning anchor only. Body content (.stack-item-content)
+      }
+      .item:is(.expanded, .phone-layout) .stack-item-card.showing-card {
+        /* With the corners and shadow gone, the tray's background
+           dissolves too — the tray becomes a positioning anchor
+           only. Body content (.stack-item-content)
            inside renders normally without inheriting transparency
            because background, not opacity, is what's faded. */
         background: transparent;
@@ -1237,10 +1129,10 @@ export default class OperatorModeStackItem extends Component<Signature> {
       /* When the top card is expanded, fade out the underlying
          buried cards so the user isn't visually distracted by the
          stack history behind the expanded surface. Sibling selector
-         within .operator-mode-stack > .inner; uses :has() to match
+         within the stack's cards wrapper (.stack-cards); uses :has() to match
          buried items that have an expanded sibling AFTER them in the
          DOM (top card = last in DOM order). */
-      .item:not(.expanded):has(~ .item.expanded) {
+      .item:not(.expanded, .phone-layout):has(~ .item.expanded) {
         opacity: 0;
         transition: opacity 380ms ease;
       }
@@ -1362,26 +1254,9 @@ export default class OperatorModeStackItem extends Component<Signature> {
         <:content>
           Delete
           {{this.numberOfCardsToDelete}}
-          {{pluralize 'card' this.numberOfCardsToDelete}}?
+          {{pluralize 'item' this.numberOfCardsToDelete}}?
         </:content>
       </DeleteModal>
     {{/if}}
   </template>
-}
-
-interface ContentElementSignature {
-  Args: {
-    Named: {
-      onSetup: (element: HTMLElement) => void;
-    };
-  };
-}
-class ContentElement extends Modifier<ContentElementSignature> {
-  modify(
-    element: HTMLElement,
-    _positional: [],
-    { onSetup }: ContentElementSignature['Args']['Named'],
-  ) {
-    onSetup(element);
-  }
 }

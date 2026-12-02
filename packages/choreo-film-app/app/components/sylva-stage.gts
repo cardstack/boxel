@@ -4,6 +4,7 @@ import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { cameraCss, objectCss, perspective } from 'choreo-film-app/lib/css3d';
+import { announceFirstFrame } from 'choreo-film-app/lib/first-frame';
 import { tuneNumber } from 'choreo-film-app/lib/tuning';
 import { modifier } from 'ember-modifier';
 import { motion } from 'glimmer-motion';
@@ -449,8 +450,8 @@ export class SylvaStage extends Component {
         /**
          * `?poster` arms the tile-photograph hook: freeze a frame, scale
          * it down, hand back a webp data URL. A dev tool, not a feature —
-         * it is how `public/sylva-poster.webp` gets refreshed when the
-         * world changes.
+         * it is how `choreo-gallery/realm/asset/sylva-poster.webp` gets
+         * refreshed when the world changes.
          */
         if (/[?&]poster\b/.test(location.search)) {
           (window as unknown as { __poster?: () => string }).__poster = () => {
@@ -491,6 +492,8 @@ export class SylvaStage extends Component {
           };
         }
         this.loop();
+        /* the loop draws its first frame on the next animation frame */
+        announceFirstFrame();
       } catch (err) {
         this.status = `the scene did not come up: ${String(err)}`;
 

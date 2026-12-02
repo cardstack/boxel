@@ -1,3 +1,6 @@
+import { MAX_RUN_SECONDS } from '@cardstack/runtime-common/automation-declaration';
+import { AUTOMATION_TAB_GRACE_MS } from '@cardstack/runtime-common/automation-run-command';
+
 export const PRERENDER_SERVER_STATUS_HEADER = 'X-Boxel-Prerender-Server-Status';
 export const PRERENDER_SERVER_STATUS_DRAINING = 'draining';
 export const PRERENDER_SERVER_DRAINING_STATUS_CODE = 410;
@@ -169,6 +172,14 @@ function parseTimeoutMs(raw: string | undefined, fallback: number): number {
   return Math.max(MIN_TIMEOUT_MS, parsed);
 }
 
+// How long Puppeteer waits for Chrome to answer any one DevTools protocol call
+// before failing it. This is Puppeteer's own default, passed explicitly
+// because a wait in a tab is bounded by it too: `waitForFunction` holds a
+// single protocol call open until its predicate passes, so one wait can never
+// outlast this, whatever `timeout` it is given. A wait that may run longer
+// goes through `waitForFunctionUntil` (utils.ts).
+export const BROWSER_PROTOCOL_TIMEOUT_MS = 180_000;
+
 // Primary knob for prerender timeout behavior across layers.
 export const prerenderRenderTimeoutMs = parseTimeoutMs(
   process.env.RENDER_TIMEOUT_MS,
@@ -182,6 +193,26 @@ export const prerenderRequestTimeoutMs = parseTimeoutMs(
   process.env.PRERENDER_REQUEST_TIMEOUT_MS,
   defaultPrerenderRequestTimeoutMs,
 );
+
+// Ceiling on the hang diagnostics a timed-out render gathers before it hands
+// back its RenderError, counted from the moment the render timer fires. The
+// render holds its tab lease for that whole window, and every capture in it
+// talks to Chrome, so a renderer that has stopped answering CDP must not be
+// able to stretch it: whatever has been captured when the budget runs out is
+// what the error reports. Well inside the request-timeout overhead above, so
+// the caller still gets the RenderError rather than a request-level abort.
+// A hard CPU peg reports its debugger-pause outcome (and with it whether the
+// browser answered a CDP session attach) about 17 s in, so a budget below
+// that loses those signals on exactly the renders they exist for.
+const DEFAULT_RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS = 20_000;
+
+// Read on every timeout rather than once at load, so a test can shrink it.
+export function resolveRenderTimeoutDiagnosticsBudgetMs(): number {
+  return parseTimeoutMs(
+    process.env.RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS,
+    DEFAULT_RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS,
+  );
+}
 
 // How long an indexing batch on an affinity may go without starting a visit,
 // with nothing of its in flight there, before the prerender server takes it
@@ -204,6 +235,35 @@ export function resolvePrerenderServerProxyTimeoutMs(): number {
     process.env.PRERENDER_SERVER_TIMEOUT_MS,
     prerenderRequestTimeoutMs,
   );
+}
+
+// The longest a command may be given to run (`RunCommandArgs.timeoutMs`): an
+// automation run's longest time limit, plus the time its tab is given past
+// it to answer.
+export const MAX_COMMAND_TIMEOUT_MS =
+  MAX_RUN_SECONDS * 1000 + AUTOMATION_TAB_GRACE_MS;
+
+// A command's own time limit, when it was given a valid one, held to
+// `MAX_COMMAND_TIMEOUT_MS`.
+export function commandTimeoutMs(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return undefined;
+  }
+  return Math.min(Math.ceil(raw), MAX_COMMAND_TIMEOUT_MS);
+}
+
+// The timeout a layer that carries a command request uses: its own, or the
+// command's time limit plus the same overhead every request timeout carries
+// past its render timeout, whichever is longer. So the tab's own timer fires
+// first, and the layers around it hand back its answer.
+export function commandRequestTimeoutMs(
+  layerTimeoutMs: number,
+  rawCommandTimeoutMs: unknown,
+): number {
+  let commandMs = commandTimeoutMs(rawCommandTimeoutMs);
+  return commandMs === undefined
+    ? layerTimeoutMs
+    : Math.max(layerTimeoutMs, commandMs + DEFAULT_RENDER_TIMEOUT_OVERHEAD_MS);
 }
 
 // Whether any prerender server received this request before the manager

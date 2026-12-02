@@ -49,14 +49,14 @@ Don't copy a catalog definition into this repo, whether as a base module, a test
 ## Authoring the definition in boxel-catalog
 
 - Follow the catalog's conventions:
-  - base imports use the `https://cardstack.com/base/<module>` form;
+  - base imports use the `@cardstack/base/<module>` form. Some catalog files, including the policy definitions in `realm-policy/` and `fields/policy-predicate/`, still import from the `https://cardstack.com/base/<module>` alias; don't copy it into new or edited code;
   - sibling catalog definitions are imported with `@cardstack/catalog/<path>`;
   - fields live at `fields/<name>/<name>.gts`.
 - **Only import what a subset-only stack can serve.** Every import must be one of:
   - another subset file;
   - a base module;
-  - `@cardstack/boxel-ui/*` or `@cardstack/boxel-icons/*`;
-  - a module the host shims (`packages/host/app/lib/externals.ts`).
+  - `@cardstack/pretui/*`, `@cardstack/boxel-ui/*` or `@cardstack/boxel-icons/*` (base imports Pret UI, so every stack that serves base serves it);
+  - a module the host shims (`packages/host/app/lib/externals.ts`), or a host tool (`@cardstack/boxel-host/tools/*`, as `packages/host/app/tools/index.ts` shims them).
 
   The sync's closure check fails otherwise. Adding a file to the subset means adding its catalog imports too.
 

@@ -57,6 +57,7 @@ import {
   CardError,
   coerceErrorMessage,
   isCardError,
+  isVisitRequestFailure,
   serializableError,
 } from '../error.ts';
 import { resolveFileDefCodeRef } from '../file-def-code-ref.ts';
@@ -69,6 +70,11 @@ import type { SpawningIndexPass } from '../jobs/prerender-html.ts';
 // ceiling sits at the same scale as the passes themselves.
 const SPAWNING_PASS_WAIT_MS = 10 * 60_000;
 import { uniqueDeps } from './dependency-collections.ts';
+import {
+  readServedFile,
+  WRITTEN_FILE_REREAD_DELAYS_MS,
+  WrittenFileRereads,
+} from './written-file-rereads.ts';
 import {
   preWarmModulesTable,
   realmCardModulesToWarm,
@@ -126,6 +132,9 @@ export interface PrerenderHtmlPassArgs {
   // null manifests.
   dbAdapter?: DBAdapter;
   mediaCacheAdapter?: MediaCacheAdapter;
+  // The delays a visit re-reads a file the realm just created through when it
+  // reads as missing; see WRITTEN_FILE_REREAD_DELAYS_MS.
+  writtenFileRereadDelaysMs?: readonly number[];
 }
 
 export interface PrerenderHtmlPassResult {
@@ -187,10 +196,14 @@ export async function runPrerenderHtmlPass({
   onProgress,
   dbAdapter,
   mediaCacheAdapter,
+  writtenFileRereadDelaysMs = WRITTEN_FILE_REREAD_DELAYS_MS,
 }: PrerenderHtmlPassArgs): Promise<PrerenderHtmlPassResult> {
   let log = logger('prerender-html-runner');
   let perfLog = logger('index-perf');
   let start = Date.now();
+  let writtenFileRereads = new WrittenFileRereads({
+    delaysMs: writtenFileRereadDelaysMs,
+  });
   // realm + spawning index jobs ride on every log line so the render channel
   // can be correlated back to the index passes that spawned it.
   let jobTag = `${jobIdentity(jobInfo)} [realm: ${realmURL.href}] [spawning index jobs: ${[...new Set(spawningIndexPasses.map((pass) => pass.jobId))].join(', ') || 'none'}]`;
@@ -428,6 +441,7 @@ export async function runPrerenderHtmlPass({
             log,
             dbAdapter,
             mediaCacheAdapter,
+            writtenFileRereads,
           });
         } catch (err) {
           await handleVisitFailure({
@@ -999,6 +1013,7 @@ async function visitForPrerenderedHtml({
   log,
   dbAdapter,
   mediaCacheAdapter,
+  writtenFileRereads,
 }: {
   url: URL;
   realmURL: URL;
@@ -1019,6 +1034,7 @@ async function visitForPrerenderedHtml({
   log: ReturnType<typeof logger>;
   dbAdapter?: DBAdapter;
   mediaCacheAdapter?: MediaCacheAdapter;
+  writtenFileRereads: WrittenFileRereads;
 }): Promise<void> {
   let localPath: string;
   try {
@@ -1030,10 +1046,25 @@ async function visitForPrerenderedHtml({
     return;
   }
 
-  let fileRef = await reader.readFile(url);
-  if (!fileRef) {
-    fileRef = await reader.readFile(new URL(encodeURI(localPath), url));
-  }
+  let readFile = readServedFile(reader, [
+    url,
+    new URL(encodeURI(localPath), url),
+  ]);
+  // While the realm records a file as just created, a miss here is this read
+  // landing on a stale view of the realm (see WrittenFileRereads), not a
+  // removal. That holds whether the committed index holds the file live or
+  // has no row for it yet, as when the spawning pass had not committed by the
+  // time the visits began. A URL the index holds as a tombstone is one the
+  // index pass took as removed, and this pass takes it as removed too, so the
+  // two channels agree.
+  let fileRef = batch.indexHoldsTombstone(url.href)
+    ? (await readFile()).file
+    : await writtenFileRereads.readVisitedFile(readFile, {
+        recordedCreatedAt: () => batch.recordedCreatedAt(localPath),
+        label: `${jobIdentity(jobInfo)} file ${url.href}`,
+        ifMissing: 'rendering nothing for it',
+        log: { info: (m) => log.info(m), warn: (m) => log.warn(m) },
+      });
   if (!fileRef) {
     // Unreadable file — the same outcome as the index visit's
     // missing-file handling: write nothing, so the up-front tombstone
@@ -1060,7 +1091,7 @@ async function visitForPrerenderedHtml({
   }
 
   let fileURL = url.href;
-  let fileDefCodeRef = resolveFileDefCodeRef(new URL(fileURL), virtualNetwork);
+  let fileDefCodeRef = resolveFileDefCodeRef(new URL(fileURL));
 
   // Floored once and used by both consumers below, so the modified time the
   // render stamps onto the card's document and the one the file's HTML bakes
@@ -1088,6 +1119,10 @@ async function visitForPrerenderedHtml({
   let renderOptions: RenderRouteOptions = {
     fileDefCodeRef,
     ...(parsedCardResource ? { cardRender: true } : {}),
+    // A realm with a host URL stores its default index card in full.
+    ...(parsedCardResource && batch.prerenderDefaultIndex
+      ? { prerenderDefaultIndex: true }
+      : {}),
     fileRender: true,
     // The standalone visit resolves the file's resource + types from source
     // via the extract pass — no chaining off a prior index visit, no
@@ -1338,16 +1373,23 @@ async function visitForPrerenderedHtml({
 // batch's generation and the last-known-good HTML is preserved beneath the
 // error like any other render failure's row.
 //
-// The error is marked `visitRequestFailure` because this failure describes
-// the request, not the content — the render never returned a verdict, so a
-// retry can legitimately succeed (e.g. an abort under temporary prerender
-// congestion). The reconcile sweep gives such rows a bounded retry lane:
-// re-rendered at most `PRERENDER_HTML_VISIT_FAILURE_RETRY_CAP` consecutive
-// times, spaced by the sweep cadence, then terminal exactly like a
-// deterministic render error. The bound is what protects the fleet — each
-// retry of a genuinely pathological visit burns its realm's prerender
-// affinity lane for the full request timeout, so retries must converge to
-// "recorded error, move on" rather than repeat indefinitely.
+// A rejection the prerender client marked transient (`markVisitRequestFailure`:
+// the request aborted, met a 5xx on the prerender path or lost its connection)
+// is recorded as `visitRequestFailure`, because it describes the request, not
+// the content: the render never returned a verdict, so a retry can
+// legitimately succeed (e.g. an abort under temporary prerender congestion).
+// The marker makes the failure transient (`isTransientRenderError`): the
+// writer keeps a prior good render in place of the error, and the reconcile
+// sweep's transient lane retries the row with backoff up to
+// `TRANSIENT_RENDER_FAILURE_RETRY_CAP` times, with no render to keep as well.
+// The visit-failure lane (`PRERENDER_HTML_VISIT_FAILURE_RETRY_CAP`) retries
+// only a row recorded without the transient verdict. The bounds are
+// what protect the fleet — each retry of a genuinely pathological visit burns
+// its realm's prerender affinity lane for the full request timeout, so retries
+// must converge to "recorded outcome, move on" rather than repeat
+// indefinitely. A rejection without the marker (a request the prerender path
+// refused, a response it could not read) is a deterministic failure, recorded
+// like any render error.
 async function handleVisitFailure({
   url,
   err,
@@ -1386,7 +1428,9 @@ async function handleVisitFailure({
         }),
       );
   error.message = message;
-  error.visitRequestFailure = true;
+  if (isVisitRequestFailure(err)) {
+    error.visitRequestFailure = true;
+  }
   await batch.updatePrerenderedHtmlEntry(url, { type: 'file-error', error });
   stats.fileErrors++;
   // The up-front seeding tombstoned every type this URL previously had in

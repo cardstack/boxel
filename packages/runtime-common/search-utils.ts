@@ -3,6 +3,7 @@ import { ensureTrailingSlash } from './paths.ts';
 import type { Query } from './query.ts';
 import type { RequestTimings } from './request-timings.ts';
 import { SupportedMimeType } from './router.ts';
+import { isDefinitionNotReadyError } from './search-bounds.ts';
 import type { PrerenderedHtmlFormat } from './prerendered-html-format.ts';
 import type { LinkStrategy } from '@cardstack/base/operations';
 
@@ -51,7 +52,44 @@ export async function parseSearchRequestPayload(
   }
 }
 
-export function parseRealmsFromPayload(payload: unknown): string[] {
+// The parts of a VirtualNetwork `registeredRealmURL` reads.
+interface RealmURLNetwork {
+  isRegisteredPrefix(reference: string): boolean;
+  toURL(reference: string): URL;
+  mapURL(
+    url: string,
+    direction: 'virtual-to-real' | 'real-to-virtual',
+  ): URL | undefined;
+}
+
+// The URL a realm server registers a realm under, for a realm a federated
+// request names. A federated request may name a realm by its registered
+// prefix (`@cardstack/catalog/`), by the URL it is registered under, or by the
+// URL it is served from: the server's URL mappings run from each realm's
+// registered `--fromUrl` to the URL it is served at, so mapping a served URL
+// back names the realm it registered (the base realm is registered under
+// `https://cardstack.com/base/` and served elsewhere). Anything else comes
+// back unchanged, so an unknown realm is still reported as the caller named it.
+export function registeredRealmURL(
+  virtualNetwork: RealmURLNetwork,
+  realm: string,
+): string {
+  let href = virtualNetwork.isRegisteredPrefix(realm)
+    ? virtualNetwork.toURL(realm).href
+    : realm;
+  if (!href.startsWith('http://') && !href.startsWith('https://')) {
+    return href;
+  }
+  return virtualNetwork.mapURL(href, 'real-to-virtual')?.href ?? href;
+}
+
+// `canonicalize`, when given, rewrites each realm to the form the caller keys
+// realms by (see `registeredRealmURL`); the list is then deduped, first
+// spelling first, so a realm named twice is searched once.
+export function parseRealmsFromPayload(
+  payload: unknown,
+  canonicalize?: (realm: string) => string,
+): string[] {
   let payloadRecord =
     payload && typeof payload === 'object'
       ? (payload as Record<string, unknown>)
@@ -59,8 +97,9 @@ export function parseRealmsFromPayload(payload: unknown): string[] {
   if (
     !('realms' in payloadRecord) ||
     (Array.isArray(payloadRecord.realms) &&
-      payloadRecord.realms.map((realm) => realm.trim()).filter(Boolean)
-        .length == 0)
+      payloadRecord.realms
+        .map((realm) => (typeof realm === 'string' ? realm.trim() : realm))
+        .filter(Boolean).length == 0)
   ) {
     throw new SearchRequestError(
       'missing-realms',
@@ -81,7 +120,10 @@ export function parseRealmsFromPayload(payload: unknown): string[] {
     .map((realm) => realm.trim())
     .filter(Boolean)
     .map((realm) => ensureTrailingSlash(realm));
-  return realmList;
+  if (!canonicalize) {
+    return realmList;
+  }
+  return [...new Set(realmList.map((realm) => canonicalize(realm)))];
 }
 
 export async function parseRealmsFromRequest(
@@ -150,7 +192,7 @@ export type SearchOpts = {
   // opts — not only the cache key — for the subset to actually narrow results.
   cardUrls?: string[];
   // Cooperative-cancellation signal for the per-request time budget. When the
-  // search handler cuts an over-budget item-leg search off, this aborts so the
+  // search handler cuts an over-budget live search off, this aborts so the
   // engine's `loadLinks` fan-out stops promptly instead of running to
   // completion. Threaded the same way as `timings`.
   signal?: AbortSignal;
@@ -217,36 +259,64 @@ export async function fanOutRealmSearch<R extends { url?: string }, Doc>(
       console.error(describeFailure(label, queryLabel), result.reason);
     }
   });
+  // No realm answered and a definition is what stopped them: the request as a
+  // whole is the retryable refusal, not an empty merge.
+  if (results.length > 0 && results.every((r) => r.status === 'rejected')) {
+    let unavailable = results.find(
+      (r) => r.status === 'rejected' && isDefinitionNotReadyError(r.reason),
+    ) as PromiseRejectedResult | undefined;
+    if (unavailable) {
+      throw unavailable.reason;
+    }
+  }
   return results.flatMap((result) =>
     result.status === 'fulfilled' ? [result.value] : [],
   );
 }
 
 export type SearchErrorBody = {
-  errors: { status: string; title: string; message: string }[];
+  errors: { status: string; title: string; message: string; code?: string }[];
 };
 
+// `code` and `title` name a refusal the client acts on rather than a query it
+// should fix (a 503 `definition-not-ready`); a query error leaves both unset.
 export function buildSearchErrorBody(
   message: string,
   status = 400,
+  opts: { code?: string; title?: string } = {},
 ): SearchErrorBody {
   return {
     errors: [
       {
         status: String(status),
-        title: 'Invalid Query',
+        title: opts.title ?? 'Invalid Query',
         message,
+        ...(opts.code ? { code: opts.code } : {}),
       },
     ],
+  };
+}
+
+// The headers of a search refusal. `retryAfterSeconds` sets `Retry-After`, for
+// a refusal the caller should retry (a 503 `definition-not-ready`).
+export function searchErrorHeaders(
+  retryAfterSeconds?: number,
+): Record<string, string> {
+  return {
+    'content-type': SupportedMimeType.CardJson,
+    ...(retryAfterSeconds !== undefined
+      ? { 'Retry-After': String(retryAfterSeconds) }
+      : {}),
   };
 }
 
 export function buildSearchErrorResponse(
   message: string,
   status = 400,
+  opts: { code?: string; title?: string; retryAfterSeconds?: number } = {},
 ): Response {
-  return new Response(JSON.stringify(buildSearchErrorBody(message, status)), {
-    status,
-    headers: { 'content-type': SupportedMimeType.CardJson },
-  });
+  return new Response(
+    JSON.stringify(buildSearchErrorBody(message, status, opts)),
+    { status, headers: searchErrorHeaders(opts.retryAfterSeconds) },
+  );
 }

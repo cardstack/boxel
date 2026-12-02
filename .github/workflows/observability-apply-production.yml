@@ -58,11 +58,9 @@ jobs:
       # in cardstack/infra. Permissions are ssm:GetParameter on:
       #   /production/grafana/grafanactl_token  (added in cardstack/infra#666)
       #   /production/loki/internal_url         (added in cardstack/infra#674, CS-10968)
-      #   /production/boxel/GRAFANA_SECRET      (CS-10929 — used by operator-action
-      #                                         button panels for `Authorization:
-      #                                         Bearer ${grafana_secret}`; matches
-      #                                         the realm-server task's existing
-      #                                         shared secret)
+      #   /production/boxel/GRAFANA_SECRET      (the realm-server's shared secret;
+      #                                         the realm-server-operator datasource
+      #                                         attaches it to operator actions)
       AWS_ROLE_ARN: arn:aws:iam::120317779495:role/boxel-observability-apply
       # Server URL is NOT set here — single source of truth is
       # packages/observability/grafanactl/config.yaml (see staging workflow
@@ -90,6 +88,15 @@ jobs:
       #                 (TargetGroupArn's trailing `targetgroup/<name>/<hash>` segment)
       REALM_SERVER_LOG_GROUP_NAME: ecs-boxel-realm-server-production
       REALM_SERVER_LOG_GROUP_ACCOUNT_ID: "120317779495"
+      # The secrets key's Decrypt log group (keys-group.json), which
+      # cardstack/infra:configs/boxel-secrets-kms names `/aws/events/<env>-boxel-secrets-decrypts`.
+      SECRETS_DECRYPTS_LOG_GROUP_NAME: /aws/events/production-boxel-secrets-decrypts
+      SECRETS_DECRYPTS_LOG_GROUP_ACCOUNT_ID: "120317779495"
+      # The environment in its task role names, `boxel-<service>-<env>-ecs-task`.
+      SECRETS_DECRYPTS_ENV: production
+      # The environment the response size cap alerts (keys-group.json) name in
+      # their notifications.
+      ALERT_ENVIRONMENT: production
       REALM_SERVER_ALB_FULL_NAME: app/boxel-realm-server-production/e1d83dcf1a10d92f
       REALM_SERVER_TARGET_GROUP_FULL_NAME: targetgroup/boxel-realm-server-production/f5582cefd78674e5
 
@@ -176,6 +183,8 @@ jobs:
           fetch BOXEL_DB_USER          /production/boxel/GRAFANA_DB_USER
           fetch BOXEL_DB_PASSWORD      /production/boxel/GRAFANA_DB_PASSWORD  --with-decryption
           fetch GRAFANA_SECRET         /production/boxel/GRAFANA_SECRET       --with-decryption
+          # provisioning/alerting-hosted/production/contact-points/discord-alarms.json
+          fetch DISCORD_ALARMS_WEBHOOK /production/boxel-grafana/discord_alarms_webhook --with-decryption
 
       - name: Lint
         # Belt-and-suspenders: ci-lint.yaml runs the same lint at PR time

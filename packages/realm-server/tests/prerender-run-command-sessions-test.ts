@@ -1,0 +1,369 @@
+import QUnit from 'qunit';
+const { module, test } = QUnit;
+import { basename } from 'path';
+import { inMemorySessionsGlobal } from '@cardstack/runtime-common/in-memory-sessions';
+import {
+  COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+  COMMAND_REQUEST_TTL_MS,
+  commandRequestId,
+} from '@cardstack/runtime-common/command-request-storage';
+import { PagePool } from '../prerender/page-pool.ts';
+import { RenderRunner } from '../prerender/render-runner.ts';
+
+// How a run-command attempt hands its tab the command's sessions, and what
+// becomes of a tab whose command never answers. An automation run's token
+// goes to the tab in the page's memory only, and the host drops it as the run
+// answers; a run that doesn't answer may still be running its script with the
+// token, so its tab is closed rather than returned to the pool. Any other
+// command's tab holds only storage-based sessions and goes back to the pool.
+//
+// The stub tab records every evaluate and never settles the command runner's
+// wait, so every command here times out.
+
+type StubTab = {
+  closed: boolean;
+  evaluates: unknown[][];
+  evaluateFns: unknown[];
+};
+
+function makeBrowserStub() {
+  let tabs: StubTab[] = [];
+  let browser = {
+    async createBrowserContext() {
+      let contextTabs: StubTab[] = [];
+      let context: any = {
+        async close() {
+          for (let tab of contextTabs) {
+            tab.closed = true;
+          }
+        },
+        async newPage() {
+          let tab: StubTab = {
+            closed: false,
+            evaluates: [],
+            evaluateFns: [],
+          };
+          let page: any = {
+            async goto() {
+              return undefined;
+            },
+            url() {
+              return 'http://localhost:4200/';
+            },
+            async waitForFunction(_fn: unknown, opts?: { timeout?: number }) {
+              // The pool's own readiness waits pass no timeout; the command
+              // runner's wait passes one and never sees its container.
+              if (opts?.timeout === undefined) {
+                return true;
+              }
+              return new Promise<never>(() => {});
+            },
+            async evaluate(fn: unknown, ...args: unknown[]) {
+              // As a real page does, a closed tab evaluates nothing, so an
+              // evaluate recorded here ran before the tab closed.
+              if (tab.closed) {
+                throw new Error('Protocol error: Target closed');
+              }
+              tab.evaluates.push(args);
+              tab.evaluateFns.push(fn);
+              return undefined;
+            },
+            async createCDPSession() {
+              return {
+                send: async () => ({}),
+                once() {},
+                on() {},
+                off() {},
+                async detach() {},
+              };
+            },
+            isClosed() {
+              return tab.closed;
+            },
+            async close() {
+              tab.closed = true;
+            },
+            browserContext() {
+              return context;
+            },
+            on() {},
+            off() {},
+            removeAllListeners() {},
+          };
+          tabs.push(tab);
+          contextTabs.push(tab);
+          return page;
+        },
+      };
+      return context;
+    },
+  };
+  return {
+    manager: {
+      async getBrowser() {
+        return browser as any;
+      },
+      async cleanupUserDataDirs() {},
+    },
+    tabs,
+  };
+}
+
+// A token is read here only for its claims, never verified.
+function token(claims: Record<string, unknown>): string {
+  let encode = (value: unknown) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'HS256' })}.${encode(claims)}.signature`;
+}
+
+const REALM = 'http://localhost:4201/run-sessions/';
+const USER = '@run-sessions-user:localhost';
+
+const ENV_KEYS = [
+  'PRERENDER_PAGE_POOL_MIN',
+  'PRERENDER_PAGE_POOL_MAX',
+  'PRERENDER_PAGE_POOL_INITIAL',
+  'PRERENDER_AFFINITY_TAB_MAX',
+  'PRERENDER_PAGE_POOL_HIGH_PRIORITY_MAX',
+  'PRERENDER_HIGH_PRIORITY_THRESHOLD',
+  'PRERENDER_POOL_IDLE_CONTRACTION_MS',
+  'PRERENDER_SHARED_CONTEXT_CAP',
+  'PRERENDER_TAB_HEALTH_PROBE_MS',
+  'RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS',
+];
+
+const COMMAND_TIMEOUT_MS = 200;
+
+module(basename(import.meta.filename), function (hooks) {
+  let pools: PagePool[] = [];
+  let savedEnv: Record<string, string | undefined> = {};
+
+  hooks.beforeEach(() => {
+    for (let key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.PRERENDER_PAGE_POOL_MIN = '1';
+    process.env.PRERENDER_PAGE_POOL_MAX = '2';
+    process.env.PRERENDER_AFFINITY_TAB_MAX = '1';
+    process.env.RENDER_TIMEOUT_DIAGNOSTICS_BUDGET_MS = '200';
+  });
+
+  hooks.afterEach(async () => {
+    for (let pool of pools.splice(0)) {
+      try {
+        await pool.closeAll();
+      } catch {
+        // best-effort
+      }
+    }
+    for (let key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedEnv[key];
+      }
+    }
+    savedEnv = {};
+  });
+
+  async function setup() {
+    let { manager, tabs } = makeBrowserStub();
+    let pool = new PagePool({
+      maxPages: 2,
+      serverURL: 'http://localhost',
+      browserManager: manager as any,
+      boxelHostURL: 'http://localhost:4200',
+      standbyTimeoutMs: 500,
+      disableFileAdmission: true,
+      tabHealthProbeMs: 50,
+    });
+    pools.push(pool);
+    let runner = new RenderRunner({
+      pagePool: pool,
+      boxelHostURL: 'http://localhost:4200',
+      // The stub tab has no standby route to reset to, so a reset would
+      // always fail and retire the tab. The post-render reset has its own
+      // browser tests; these are about which tabs a timeout closes.
+      postRenderResetMs: 0,
+    });
+    await pool.warmStandbys();
+    return { runner, tabs };
+  }
+
+  async function waitFor(condition: () => boolean, label: string) {
+    let deadline = Date.now() + 2000;
+    while (!condition()) {
+      if (Date.now() > deadline) {
+        throw new Error(`timed out waiting for: ${label}`);
+      }
+      await new Promise<void>((r) => setTimeout(r, 5));
+    }
+  }
+
+  // The evaluate that hands the tab its sessions: the first one whose first
+  // argument is the command's auth.
+  function sessionsHandoff(tabs: StubTab[], auth: string) {
+    for (let tab of tabs) {
+      let args = tab.evaluates.find((evaluateArgs) => evaluateArgs[0] === auth);
+      if (args) {
+        return {
+          tab,
+          inMemory: args[1],
+          sessionsGlobal: args[2],
+          args,
+          fn: tab.evaluateFns[tab.evaluates.indexOf(args)] as (
+            ...args: unknown[]
+          ) => void,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  test("an automation run's sessions go to its tab in memory, and a run that never answers loses its tab", async function (assert) {
+    let { runner, tabs } = await setup();
+    let auth = JSON.stringify({
+      [REALM]: token({ user: USER, realm: REALM, run: 'run-1' }),
+    });
+
+    let { response, pool } = await runner.runCommandAttempt({
+      affinityType: 'realm',
+      affinityValue: REALM,
+      auth,
+      command: '@cardstack/boxel-host/tools/run-automation/default',
+      opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+    });
+
+    assert.strictEqual(response.status, 'unusable', 'the run never answered');
+    let handoff = sessionsHandoff(tabs, auth);
+    assert.true(handoff?.inMemory, 'the sessions went to the tab in memory');
+    assert.strictEqual(
+      handoff?.sessionsGlobal,
+      inMemorySessionsGlobal,
+      'on the global the host reads them from',
+    );
+    assert.true(pool.evicted, "the run's tab was evicted");
+    await waitFor(() => handoff?.tab.closed === true, "the run's tab to close");
+    assert.true(handoff?.tab.closed, "the run's tab was closed");
+    // The run's request holds its script, so the attempt removes it before
+    // the tab closes: the tab's browser context outlives the tab.
+    let requestKey = handoff?.args[4];
+    assert.true(
+      handoff?.tab.evaluates.some(
+        (args) => args.length === 1 && args[0] === requestKey,
+      ),
+      "the attempt removed the run's request before its tab closed",
+    );
+  });
+
+  test('a stored request is cleared only once it is too old to read, and an attempt whose command never answered removes its own', async function (assert) {
+    let { runner, tabs } = await setup();
+    let auth = JSON.stringify({
+      [REALM]: token({ user: USER, realm: REALM }),
+    });
+    await runner.runCommandAttempt({
+      affinityType: 'user',
+      affinityValue: USER,
+      auth,
+      command: '@cardstack/boxel-host/tools/some-command/default',
+      commandInput: { json: { code: 'x'.repeat(10) } },
+      opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+    });
+    let handoff = sessionsHandoff(tabs, auth)!;
+
+    // Run the handoff as the tab does, against a storage this context's
+    // tabs share: a request a closed tab left behind, a request another tab
+    // stored a moment ago and hasn't read yet, and the tab's own storage.
+    let now = Date.now();
+    let abandoned = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${commandRequestId(
+      now - COMMAND_REQUEST_TTL_MS - 60_000,
+      'closed-tab',
+    )}`;
+    let otherTabs = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${commandRequestId(
+      now,
+      'other-tab',
+    )}`;
+    let stored = new Map<string, string>([
+      [abandoned, 'x'.repeat(1000)],
+      [otherTabs, '{"command":"other"}'],
+      ['boxel-recent-files', '[]'],
+    ]);
+    let storage = {
+      get length() {
+        return stored.size;
+      },
+      key: (index: number) => [...stored.keys()][index] ?? null,
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
+    };
+    let global = globalThis as Record<string, unknown>;
+    let saved = global.localStorage;
+    global.localStorage = storage;
+    try {
+      handoff.fn(...handoff.args);
+    } finally {
+      global.localStorage = saved;
+      delete global.__boxelRenderActor;
+    }
+
+    let ownKey = [...stored.keys()].find(
+      (key) =>
+        key.startsWith(COMMAND_REQUEST_STORAGE_KEY_PREFIX) &&
+        key !== otherTabs &&
+        key !== abandoned,
+    );
+    assert.false(stored.has(abandoned), 'the abandoned request is cleared');
+    assert.strictEqual(
+      stored.get(otherTabs),
+      '{"command":"other"}',
+      'the request another tab hasn’t read yet stays',
+    );
+    assert.deepEqual(
+      JSON.parse(stored.get(ownKey!)!).input,
+      { json: { code: 'x'.repeat(10) } },
+      'this command’s request is stored',
+    );
+    assert.strictEqual(
+      stored.get('boxel-recent-files'),
+      '[]',
+      'the tab’s other storage stays',
+    );
+
+    // The command never answered, so the attempt removed its own request.
+    assert.true(
+      handoff.tab.evaluates.some(
+        (args) => args.length === 1 && args[0] === ownKey,
+      ),
+      'the attempt removed the request it stored',
+    );
+  });
+
+  test("another command's sessions go through storage, and its tab outlives a timeout", async function (assert) {
+    let { runner, tabs } = await setup();
+    let auth = JSON.stringify({
+      [REALM]: token({ user: USER, realm: REALM }),
+    });
+
+    let { response, pool } = await runner.runCommandAttempt({
+      affinityType: 'user',
+      affinityValue: USER,
+      auth,
+      command: '@cardstack/boxel-host/tools/some-command/default',
+      opts: { timeoutMs: COMMAND_TIMEOUT_MS },
+    });
+
+    assert.strictEqual(
+      response.status,
+      'unusable',
+      'the command never answered',
+    );
+    let handoff = sessionsHandoff(tabs, auth);
+    assert.false(handoff?.inMemory, 'the sessions went through storage');
+    assert.false(pool.evicted, "the command's tab was not evicted");
+    // Long enough for an eviction's close to have landed.
+    await new Promise<void>((r) => setTimeout(r, 100));
+    assert.false(handoff?.tab.closed, "the command's tab is still open");
+  });
+});

@@ -1,6 +1,13 @@
+import { withholdsErrorStacks } from './create-response.ts';
+import {
+  transientDefinitionRefusal,
+  isOperationFailure,
+} from './card-operations/types.ts';
 import { CardError, responseWithError } from './error.ts';
 import type { RequestContext } from './index.ts';
 import { RealmPaths, logger } from './index.ts';
+import { isTransientDefinitionLookupError } from './definition-lookup.ts';
+import { isDefinitionNotReadyError } from './search-bounds.ts';
 
 export class AuthenticationError extends Error {}
 export class AuthorizationError extends Error {}
@@ -48,9 +55,12 @@ type Handler = (
   requestContext: RequestContext,
 ) => Promise<Response>;
 
-function formatUnknownError(error: unknown): string {
+function formatUnknownError(
+  error: unknown,
+  { withStack = true }: { withStack?: boolean } = {},
+): string {
   if (error instanceof Error) {
-    return error.stack?.trim() || error.message;
+    return (withStack && error.stack?.trim()) || error.message;
   }
 
   if (
@@ -267,9 +277,9 @@ export interface RouteOptions {
   // which is the one place anything may admit it. Every other route is
   // refused with the ACL's own refusal before its handler runs.
   consumesCoarseOutcome?: true;
-  // No policy grant reaches what the route serves: module source, the file
-  // tree, and a file's stored bytes wherever `grantableBytes` does not hand
-  // them to the gate. Only the realm ACL admits a caller to it. In
+  // No policy grant reaches what the route serves: the file tree, and a
+  // file's stored bytes wherever `grantableBytes` does not hand them to the
+  // gate. Only the realm ACL admits a caller to it. In
   // a realm with a policy, a caller the ACL does not let read the realm is
   // told nothing is there, as they are told of every card no grant admits
   // them to, rather than that they may not look. A `HEAD`, which the ACL
@@ -285,9 +295,20 @@ export interface RouteOptions {
   // ACL's outcome can take this. Every other route that does meets such a
   // caller with the seal as soon as it admits them.
   appliesArchivedSeal?: true;
-  // The route serves a path's stored bytes, and for a path that names a data
-  // file or a card's document those bytes are a `readSource` a policy grant
-  // can reach. A request for one consumes the ACL's outcome and is resolved
+  // The route admits every verified user the realm ACL refused, whether or
+  // not the realm names a policy, and answers one the policy has nothing for
+  // as a realm whose grants admit nothing would. A realm's search is the one:
+  // a federated search answers such a user with no rows from a realm with no
+  // policy, so the realm's own search does too, and it doesn't tell a caller
+  // who may not read the realm whether the realm names a policy. Only a route
+  // that consumes the ACL's outcome can take this. Every other consuming route
+  // admits a refused user only in a realm that names a policy, and a realm
+  // with none answers them with the ACL's refusal. A request that
+  // authenticated nobody is told to authenticate either way.
+  admitsVerifiedNonReaders?: true;
+  // The route serves a path's stored bytes, and for a path that names a file
+  // or a card's document those bytes are a `readSource` a policy grant can
+  // reach. A request for one consumes the ACL's outcome and is resolved
   // through the gate, `HEAD` included. Every other path the route serves stays
   // `coarseReadOnly`.
   grantableBytes?: true;
@@ -308,6 +329,11 @@ export interface RouteOptions {
   // anyway. It records that the route was weighed and left to the ACL, so
   // that a route that says nothing about the policy is one nobody decided.
   aclOnly?: true;
+  // The route answers an automation run's write itself, and writes nothing
+  // of the run's to the realm before the run commits (ADR 027 §1.2): it
+  // stages the write in the run's overlay, or refuses what it can't stage.
+  // A run's write to a route without it is refused before the route runs.
+  takesRunWrites?: true;
   // What the route would run for a caller who isn't signed in, where a grant
   // could admit one: the operations any one of which the realm's policy has to
   // open to such callers (`any` for any at all, `any-write` for any write),
@@ -322,14 +348,25 @@ export interface AnonymousRouteOptions {
   counted: 'once-served' | 'by-handler' | 'never';
 }
 
+// A route as its router registered it, which an OAuth controller matches a
+// scope's route map against (ADR 021 §1.3).
+export interface RegisteredRoute {
+  method: Method;
+  mimeType: SupportedMimeType;
+  path: string;
+}
+
 export interface Route {
   handler: Handler;
+  registered: RegisteredRoute;
   consumesCoarseOutcome: boolean;
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
+  admitsVerifiedNonReaders: boolean;
   grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
+  takesRunWrites: boolean;
   anonymous?: AnonymousRouteOptions;
 }
 
@@ -340,6 +377,7 @@ export interface RouteDescription {
   consumesCoarseOutcome: boolean;
   coarseReadOnly: boolean;
   appliesArchivedSeal: boolean;
+  admitsVerifiedNonReaders: boolean;
   grantableBytes: boolean;
   operationalEndpoint: boolean;
   aclOnly: boolean;
@@ -430,12 +468,15 @@ export class Router {
     }
     routes.set(path, {
       handler,
+      registered: { method, mimeType, path },
       consumesCoarseOutcome: opts.consumesCoarseOutcome === true,
       coarseReadOnly: opts.coarseReadOnly === true,
       appliesArchivedSeal: opts.appliesArchivedSeal === true,
+      admitsVerifiedNonReaders: opts.admitsVerifiedNonReaders === true,
       grantableBytes: opts.grantableBytes === true,
       operationalEndpoint: opts.operationalEndpoint === true,
       aclOnly: opts.aclOnly === true,
+      takesRunWrites: opts.takesRunWrites === true,
       ...(opts.anonymous ? { anonymous: opts.anonymous } : {}),
     });
   }
@@ -455,6 +496,7 @@ export class Router {
             consumesCoarseOutcome: route.consumesCoarseOutcome,
             coarseReadOnly: route.coarseReadOnly,
             appliesArchivedSeal: route.appliesArchivedSeal,
+            admitsVerifiedNonReaders: route.admitsVerifiedNonReaders,
             grantableBytes: route.grantableBytes,
             operationalEndpoint: route.operationalEndpoint,
             aclOnly: route.aclOnly,
@@ -496,15 +538,49 @@ export class Router {
         );
         return responseWithError(err, requestContext);
       }
+      // A definition the request needed could not be read just now: its
+      // module's prerender timed out or its server was unavailable. That says
+      // nothing about the card, so it is answered as the card operations
+      // answer a definition still being rendered, by the branch below: a
+      // `definition-not-ready` 503 with `Retry-After`.
+      let refusal =
+        isTransientDefinitionLookupError(err) || isDefinitionNotReadyError(err)
+          ? transientDefinitionRefusal(err.codeRef)
+          : err;
+      // A refusal from the operation core that reaches a route answering in
+      // statuses rather than an operations envelope, saying the realm can't do
+      // this now but can shortly — a write that gave up waiting for its locks,
+      // or a definition the request could not read. It is answered as its
+      // 503, with the `Retry-After` its `meta` names, since retrying is what
+      // the caller should do. Any other refusal is the route's own to shape,
+      // and one that reaches here stays an unexpected exception, logged with
+      // its stack below.
+      if (isOperationFailure(refusal) && refusal.error.status === 503) {
+        this.log.warn(
+          `handler for ${request.method} ${request.url} threw ${refusal.error.code} ` +
+            `(status ${refusal.error.status}): ${refusal.error.detail}`,
+        );
+        let cardError = new CardError(refusal.error.detail, {
+          status: refusal.error.status,
+          title: refusal.error.title,
+        });
+        if (refusal.error.meta) {
+          cardError.meta = refusal.error.meta;
+        }
+        return responseWithError(cardError, requestContext);
+      }
 
       this.log.error(err);
 
-      return new Response(
-        `unexpected exception in realm ${formatUnknownError(err)}`,
-        {
-          status: 500,
-        },
-      );
+      // The full error stays in the log above; the response names only what
+      // went wrong for a caller that may not see a stack (see
+      // `withholdsErrorStacks`).
+      let detail = withholdsErrorStacks(500, requestContext)
+        ? formatUnknownError(err, { withStack: false })
+        : formatUnknownError(err);
+      return new Response(`unexpected exception in realm ${detail}`, {
+        status: 500,
+      });
     }
   }
 }

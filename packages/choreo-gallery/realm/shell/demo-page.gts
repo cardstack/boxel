@@ -1,23 +1,33 @@
-import { concat, fn } from '@ember/helper';
+import { array } from '@ember/helper';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
-import { motion } from 'glimmer-motion';
+import { modifier } from 'ember-modifier';
+import { MotionConfig } from 'glimmer-motion';
 
-import type { GalleryDemo } from '../demo';
-import type { GalleryNavigation } from '../lib/navigation';
-import type { Theater } from '../lib/theater';
+import type { GalleryDemo, Near } from '../demo';
+import { FilmLink } from '../lib/film-link';
+import { passFocus, takesFocus } from '../lib/focus';
+import { labSlug, LabState } from '../lib/lab';
+import { MotionHold } from '../lib/motion-hold';
+import { type Theater, theaterView } from '../lib/theater';
 import { ChoreoMark } from './choreo-mark';
 import { CodeBox } from './code-box';
+import { DemoLink } from './demo-link';
 import { DemoStage } from './demo-stage';
-import { GalleryLink } from './gallery-link';
-import { SpeedPicker } from './speed-picker';
+import { GuideLink } from './guide-link';
+import { HeldStage } from './held-stage';
+import { LabPanel } from './lab-panel';
+import { LabToggle } from './lab-toggle';
+import { MotionToggle } from './motion-toggle';
+import { SpeedPicker, startPage } from './speed-picker';
 
 interface Signature {
   Args: {
     demo: GalleryDemo;
-    /** set inside the gallery; a demo card opened on its own has neither */
-    nav?: GalleryNavigation;
-    near?: { next?: GalleryDemo; prev?: GalleryDemo };
+    /** the demos either side of this one in its gallery's order */
+    near?: Near;
+    /** opens a demo card through the host; without it there is no pager */
+    onOpen?: (demo: GalleryDemo) => void;
     theater: Theater;
   };
 }
@@ -27,6 +37,35 @@ interface Signature {
  * for the demos that bring one — how it works.
  */
 export class DemoPage extends Component<Signature> {
+  /** the stage's film, when it has one, for the notes' join triggers */
+  readonly filmLink = new FilmLink();
+  readonly lab = new LabState();
+  /** for a viewer who asked for reduced motion, the stage waits to be asked */
+  readonly hold = new MotionHold();
+
+  constructor(owner: unknown, args: Signature['Args']) {
+    super(owner as never, args);
+    startPage();
+  }
+
+  get labSlug(): string | undefined {
+    return labSlug(this.args.demo);
+  }
+
+  get labOpen(): boolean {
+    return this.lab.isOpen(this.labSlug);
+  }
+
+  toggleLab = () => this.lab.toggle(this.labSlug);
+
+  /**
+   * A replay, or a change of motion policy, mounts the stage afresh: a
+   * `{{motion}}` node settles its reduced-motion policy as it mounts.
+   */
+  get take(): string {
+    return `${this.lab.replays}:${this.hold.reducedMotion}`;
+  }
+
   get Notes() {
     return (this.args.demo.constructor as typeof GalleryDemo).notes;
   }
@@ -40,7 +79,40 @@ export class DemoPage extends Component<Signature> {
     return this.args.demo.theater === true && this.args.theater.on;
   }
 
-  leaveTheater = () => this.args.theater.enter(false);
+  /** the way out goes with theater; the door back in takes focus */
+  leaveTheater = () => {
+    passFocus('theater-enter');
+    this.args.theater.enter(false);
+  };
+
+  /**
+   * Escape in theater leaves theater, as it leaves a full-screen video, and
+   * goes no further: the host would otherwise take it as Escape for the card.
+   */
+  escapeTheater = modifier((element: HTMLElement) => {
+    let keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && this.inTheater) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.leaveTheater();
+      }
+    };
+    element.addEventListener('keydown', keydown);
+    return () => element.removeEventListener('keydown', keydown);
+  });
+
+  /** whether there is a neighbour for the pager to open */
+  get paged(): boolean {
+    return Boolean(this.args.near?.prev || this.args.near?.next);
+  }
+
+  /**
+   * the notes' join triggers, while the stage's film frame is attached; a
+   * join plays only once the viewer has opened that film
+   */
+  get preview() {
+    return this.filmLink.live ? this.filmLink.preview : undefined;
+  }
 
   <template>
     {{#let @demo.slug as |slug|}}
@@ -54,94 +126,108 @@ export class DemoPage extends Component<Signature> {
         class='demo-body {{if this.inTheater "is-theater"}}'
         data-test-demo-body
         data-test-theater={{this.inTheater}}
+        {{this.escapeTheater}}
       >
         <article class='demo-head' data-demo={{slug}}>
-          {{#if @nav}}
-            {{! the pager is at the foot of the page, past the code — a long way
-            to scroll to say "next". The same link, where you are already
-            looking. }}
-            <div class='demo-nav' {{motion role='furniture'}}>
-              <GalleryLink
-                @href={{@nav.hrefFor null}}
-                @onFollow={{fn @nav.go null}}
-                class='back back-all'
-                data-gallery-home
-              >
-                <span class='back-arrow' aria-hidden='true'>←</span>
-                All examples
-              </GalleryLink>
-              {{#if @near.next}}
-                <GalleryLink
-                  @href={{@nav.hrefFor @near.next.slug}}
-                  @onFollow={{fn @nav.go @near.next.slug}}
+          {{#if @onOpen}}
+            {{#if @near.next}}
+              {{! the pager is at the foot of the page, past the code — a long
+                way to scroll to say "next". The same link, where you are
+                already looking. }}
+              <div class='demo-nav'>
+                <DemoLink
+                  @demo={{@near.next}}
+                  @onOpen={{@onOpen}}
                   class='back next-demo'
                 >
                   Next
                   <b>{{@near.next.title}}</b>
-                  →
-                </GalleryLink>
-              {{/if}}
-            </div>
+                  <span aria-hidden='true'>→</span>
+                </DemoLink>
+              </div>
+            {{/if}}
           {{/if}}
-          {{! the same ids the gallery tile's pieces carry: the crossing pairs
-          them and each pair is one flight — the stage, and the same three
-          lines of type, set twice }}
           <div class='demo-meta'>
-            <p class='kicker' {{motion id=(concat 'group-' slug) role='type'}}>
+            <p class='kicker'>
               {{@demo.group}}
               {{#if this.Notes}}
                 <span class='kicker-badge'>Deep Dive</span>
               {{/if}}
             </p>
-            <h1 {{motion id=(concat 'title-' slug) role='type'}}>
-              {{@demo.title}}
-            </h1>
-            <p class='lede' {{motion id=(concat 'lede-' slug) role='type'}}>
-              {{@demo.lede}}
-            </p>
+            <h1>{{@demo.title}}</h1>
+            <p class='lede'>{{@demo.lede}}</p>
           </div>
-          {{! one id on every demo page: between two demos the pills pair and the
-          crossfade of identical content is invisible }}
-          <div class='apis' {{motion id='apis' role='chrome'}}>
+          <div class='apis'>
             {{#each @demo.apis as |api|}}
               <code class='api'>{{api}}</code>
             {{/each}}
           </div>
         </article>
         {{#if @demo.slowmo}}
-          <SpeedPicker @slug={{slug}} />
+          <SpeedPicker />
         {{/if}}
-        <div class='stage-row' data-test-stage-row>
-          <div
+        <p class='demo-links'>
+          <MotionToggle @hold={{this.hold}} />
+          {{#if this.labSlug}}
+            <LabToggle @open={{this.labOpen}} @onToggle={{this.toggleLab}} />
+          {{/if}}
+          <GuideLink @demo={{@demo}} />
+        </p>
+        <div
+          class='stage-row {{if this.labOpen "with-lab"}}'
+          data-test-stage-row
+          {{theaterView}}
+        >
+          <HeldStage
             class='stage-wrap'
+            @hold={{this.hold}}
             data-demo-stage
             data-test-stage
             data-well={{this.well}}
-            {{motion id=(concat 'stage-' slug) role='stage'}}
+            {{@theater.stage}}
           >
-            <DemoStage @demo={{@demo}} @face='stage' @theater={{@theater}} />
+            {{#each (array this.take) key='@identity'}}
+              <MotionConfig @reducedMotion={{this.hold.reducedMotion}}>
+                <DemoStage
+                  @demo={{@demo}}
+                  @face='stage'
+                  @filmLink={{this.filmLink}}
+                  @theater={{@theater}}
+                />
+              </MotionConfig>
+            {{/each}}
             {{! THE MARK, in theater only, where the site's bar has stepped out.
             It is also the way out, because the thing a viewer wants after
-            the film is how it was made. }}
+            the film is how it was made — so the whole pill is the button,
+            and on a narrow stage, where the words step out, the mark alone
+            is still a target and the words are still its name. }}
             {{#if this.inTheater}}
-              <div class='theater-mark'>
+              <button
+                type='button'
+                class='theater-mark'
+                data-test-theater-exit
+                {{on 'click' this.leaveTheater}}
+                {{takesFocus 'theater-exit'}}
+              >
                 <ChoreoMark />
-                <button
-                  type='button'
-                  class='theater-built'
-                  data-test-theater-exit
-                  {{on 'click' this.leaveTheater}}
-                >How this is built</button>
-              </div>
+                <span class='theater-built'>How this is built</span>
+              </button>
             {{/if}}
-          </div>
+          </HeldStage>
+          {{#if this.labOpen}}
+            {{#if this.labSlug}}
+              <LabPanel
+                @slug={{this.labSlug}}
+                @title={{@demo.title}}
+                @onReplay={{this.lab.replay}}
+              />
+            {{/if}}
+          {{/if}}
         </div>
-        {{! role='late': the code can wait for the move to land — the crossing
-        fades it in after the flight, and only if a viewport can see it }}
-        <CodeBox @source={{@demo.sample}} {{motion role='late'}} />
+        <CodeBox @source={{@demo.sample}} />
         {{! ...and, for a demo whose subject is its DATA, the data }}
         {{#if @demo.walkthrough.length}}
-          <section class='walk' aria-label='Walkthrough' {{motion role='late'}}>
+          <section class='walk' aria-label='Walkthrough'>
             {{#each @demo.walkthrough as |step|}}
               <p class='walk-note'>{{step.note}}</p>
               <CodeBox @label={{step.label}} @source={{step.source}} />
@@ -151,31 +237,29 @@ export class DemoPage extends Component<Signature> {
         {{! How to use it, then how it works — in that order, because nobody
         needs the second one to get started }}
         {{#if this.Notes}}
-          <this.Notes />
+          <this.Notes @preview={{this.preview}} />
         {{/if}}
-        {{#if @nav}}
-          <nav class='pager' {{motion role='late'}}>
-            {{#if @near.prev}}
-              <GalleryLink
-                @href={{@nav.hrefFor @near.prev.slug}}
-                @onFollow={{fn @nav.go @near.prev.slug}}
-              >
-                ←
-                {{@near.prev.title}}
-              </GalleryLink>
-            {{else}}
-              <span></span>
-            {{/if}}
-            {{#if @near.next}}
-              <GalleryLink
-                @href={{@nav.hrefFor @near.next.slug}}
-                @onFollow={{fn @nav.go @near.next.slug}}
-              >
-                {{@near.next.title}}
-                →
-              </GalleryLink>
-            {{/if}}
-          </nav>
+        {{#if @onOpen}}
+          {{#if this.paged}}
+            <nav class='pager' aria-label='More demos'>
+              {{#if @near.prev}}
+                <DemoLink @demo={{@near.prev}} @onOpen={{@onOpen}}>
+                  <span aria-hidden='true'>←</span>
+                  <span class='sr-only'>Previous:</span>
+                  {{@near.prev.title}}
+                </DemoLink>
+              {{else}}
+                <span></span>
+              {{/if}}
+              {{#if @near.next}}
+                <DemoLink @demo={{@near.next}} @onOpen={{@onOpen}}>
+                  <span class='sr-only'>Next:</span>
+                  {{@near.next.title}}
+                  <span aria-hidden='true'>→</span>
+                </DemoLink>
+              {{/if}}
+            </nav>
+          {{/if}}
         {{/if}}
       </div>
     {{/let}}
@@ -187,20 +271,17 @@ export class DemoPage extends Component<Signature> {
         margin-bottom: 28px;
       }
 
-      /* the transparent counterpart to the tile's metadata chin: the return
-         trip has a second box to tween into, the same shape the gallery
-         already has */
       .demo-meta {
         display: flex;
         flex-direction: column;
         gap: 18px;
       }
 
-      /* "all examples" and "next" on one line above the title */
+      /* "next" on a line of its own above the title */
       .demo-nav {
         display: flex;
         align-items: baseline;
-        justify-content: space-between;
+        justify-content: flex-end;
         gap: 16px;
         padding-top: 10px;
       }
@@ -211,37 +292,16 @@ export class DemoPage extends Component<Signature> {
         font-size: 11px;
         letter-spacing: 0.14em;
         text-transform: uppercase;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
+        text-decoration: underline;
+        text-decoration-color: var(--border-strong);
+        text-underline-offset: 3px;
       }
 
       @media (hover: hover) {
         .back:hover {
-          color: var(--ink);
+          color: var(--foreground);
         }
-      }
-
-      /* the canonical way back — brighter than a plain nav label, and the
-         arrow nudges further left on hover */
-      .back-all {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        color: var(--ink);
-      }
-
-      @media (hover: hover) {
-        .back-all:hover {
-          color: var(--copper-ink);
-        }
-
-        .back-all:hover .back-arrow {
-          transform: translateX(-3px);
-        }
-      }
-
-      .back-arrow {
-        display: inline-block;
-        transition: transform 0.18s var(--ease);
       }
 
       .next-demo {
@@ -257,7 +317,7 @@ export class DemoPage extends Component<Signature> {
         white-space: nowrap;
         font-weight: 400;
         letter-spacing: 0.08em;
-        color: var(--ink);
+        color: var(--foreground);
       }
 
       @media (hover: hover) {
@@ -271,23 +331,20 @@ export class DemoPage extends Component<Signature> {
         align-items: center;
         gap: 10px;
         margin: 0;
-        font-family: var(--font-mono);
-        font-size: 11px;
-        letter-spacing: 0.18em;
+        font-family: var(--boxel-eyebrow-font-family);
+        font-weight: var(--boxel-eyebrow-font-weight);
+        font-size: var(--boxel-eyebrow-font-size);
+        line-height: var(--boxel-eyebrow-line-height);
+        letter-spacing: var(--boxel-eyebrow-letter-spacing);
         text-transform: uppercase;
-        /* ember-hot: it is a paired subject of the crossing, and lands on
-           the tile's group line, which is ember-hot too */
-        color: var(--ember-hot);
+        color: var(--primary-ink);
       }
 
-      /* no draw-in here: this kicker already crossfades over from the tile
-         on the timeline's clock, and a second animation would read as
-         arriving twice */
       .kicker::before {
         content: '';
         width: 18px;
         height: 1px;
-        background: var(--ember);
+        background: var(--primary);
         box-shadow: 0 0 12px var(--glow);
       }
 
@@ -299,10 +356,10 @@ export class DemoPage extends Component<Signature> {
         font-family: var(--font-mono);
         letter-spacing: 0.08em;
         text-transform: uppercase;
-        color: var(--ember);
-        border: 1px solid var(--ember);
+        color: var(--primary-ink);
+        border: 1px solid
+          color-mix(in srgb, var(--primary-ink) 55%, transparent);
         border-radius: 3px;
-        opacity: 0.7;
         vertical-align: middle;
       }
 
@@ -318,7 +375,7 @@ export class DemoPage extends Component<Signature> {
       .lede {
         max-width: 38rem;
         margin: 0;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
         font-size: 1.125rem;
       }
 
@@ -331,15 +388,38 @@ export class DemoPage extends Component<Signature> {
       .api {
         font-family: var(--font-mono);
         font-size: 11px;
-        color: var(--iris);
-        background: rgba(150, 103, 247, 0.1);
-        border: 1px solid rgba(150, 103, 247, 0.3);
+        color: var(--iris-ink);
+        background: color-mix(in srgb, var(--iris) 10%, transparent);
+        border: 1px solid color-mix(in srgb, var(--iris) 30%, transparent);
         border-radius: 6px;
         padding: 3px 7px;
       }
 
+      .demo-links {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 12px 24px;
+        margin: 0 0 16px;
+      }
+
       .stage-row {
         position: relative;
+      }
+
+      /* the lab sits beside the stage, and under it where the page is too
+         narrow for both */
+      .stage-row.with-lab {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: start;
+        gap: 16px;
+      }
+
+      @media (max-width: 760px) {
+        .stage-row.with-lab {
+          grid-template-columns: minmax(0, 1fr);
+        }
       }
 
       .stage-wrap {
@@ -350,7 +430,7 @@ export class DemoPage extends Component<Signature> {
         container-name: platter;
         container-type: inline-size;
         min-height: min(72vh, 680px);
-        border: 1px solid var(--line);
+        border: 1px solid var(--border);
         border-radius: 22px;
         /* clip, not hidden: a hidden box is still a scroll container, and
            would scroll to reveal a focused control a demo's transform has
@@ -359,10 +439,10 @@ export class DemoPage extends Component<Signature> {
         background:
           radial-gradient(
             70% 60% at 50% 40%,
-            rgba(255, 59, 31, 0.1),
+            color-mix(in srgb, var(--primary) 10%, transparent),
             transparent 60%
           ),
-          var(--bg);
+          var(--canvas);
       }
 
       /* A FILM IS A WIDE FRAME. Towers is composed for a picture about
@@ -385,6 +465,33 @@ export class DemoPage extends Component<Signature> {
         max-height: min(92vh, 1180px);
       }
 
+      /* A LAPTOP IS A WIDE, SHORT SUBJECT ON A TALL PLATTER. A machine seen
+         from a low three-quarter angle wants headroom above the lid and floor
+         under the base — without it the framing solver keeps pulling the
+         camera back to fit the height, and the drawing on the screen goes too
+         small to read. */
+      .stage-wrap[data-well='laptop'] {
+        min-height: min(84vh, 860px);
+      }
+
+      /* ...and on a narrow screen a device's well takes the shape of the
+         device. The flat laptop is 1178x838 scaled to fit, so on a phone it
+         is width-bound, and a tall well then holds a very small machine with
+         a band of empty air above and below it. The phone is the opposite
+         shape: a landscape well holds a very small phone with air either
+         side, and a tall one lets the device fill the frame. */
+      @media (max-width: 760px) {
+        .stage-wrap[data-well='laptop'] {
+          min-height: 0;
+          aspect-ratio: 1178 / 838;
+        }
+
+        .stage-wrap[data-well='phone'] {
+          min-height: 0;
+          aspect-ratio: 5 / 7;
+        }
+      }
+
       /* ── Theater ────────────────────────────────────────────────────
          The film's page with the stage re-ordered to the front. Everything
          else keeps its order and sits below, which makes the mode a scroll
@@ -398,18 +505,27 @@ export class DemoPage extends Component<Signature> {
         flex-direction: column;
       }
 
+      /* EDGE TO EDGE: out of the page's gutter to the full width of the
+         site, which `theaterView` publishes as --site-w */
       .demo-body.is-theater .stage-row {
         order: -1;
         container-type: inline-size;
+        margin-inline: calc((100% - var(--site-w, 100%)) / 2);
       }
 
-      /* THE WELL'S ASPECT IS FOR A WELL. In theater the frame follows the
-         window, capped at a square so a portrait phone does not turn the film
-         into a tall strip; dvh follows the visible viewport as a phone's
-         browser chrome opens and closes. The picture reframes to this box. */
+      /* THE WELL'S ASPECT IS FOR A WELL. In theater the frame is as tall as
+         what the viewer can see of the card — the element that scrolls it,
+         published as --view-h, which in the host sits under the host's chrome
+         and the card's header — capped at a square so a portrait phone does
+         not turn the film into a tall strip. A document that scrolls itself
+         falls back to the window, where dvh follows the visible viewport as a
+         phone's browser chrome opens and closes. The window caps it either
+         way: the scroller is the nearest ancestor set to scroll, and one that
+         grows with its content would publish the whole page's height. The
+         picture reframes to this box. */
       .demo-body.is-theater .stage-wrap {
         height: min(100vh, 100cqi);
-        height: min(100dvh, 100cqi);
+        height: min(var(--view-h, 100dvh), 100dvh, 100cqi);
         min-height: 0;
         max-height: none;
         aspect-ratio: auto;
@@ -438,8 +554,18 @@ export class DemoPage extends Component<Signature> {
         border-radius: 999px;
         border: 1px solid rgba(255, 255, 255, 0.16);
         background: rgba(14, 12, 10, 0.55);
+        /* the pill is dark in either theme, so the mark wears its dark
+           colors on it, and the type and its button's ring are light: the
+           one color that clears 3:1 on the pill over any frame from black
+           to white */
+        --mark-tail: var(--mark-tail-dark);
+        --mark-orbit: var(--mark-orbit-dark);
+        --pill-ink: rgba(255, 250, 242, 0.96);
+        --ring: var(--pill-ink);
         backdrop-filter: blur(10px);
         -webkit-backdrop-filter: blur(10px);
+        font: inherit;
+        cursor: pointer;
         opacity: 0.9;
         transition:
           opacity 200ms ease,
@@ -458,20 +584,15 @@ export class DemoPage extends Component<Signature> {
       }
 
       .theater-built {
-        padding: 0;
-        border: 0;
-        background: none;
-        /* the pill is dark in either theme, so the type on it is light */
-        color: rgba(255, 250, 242, 0.96);
+        color: var(--pill-ink);
         font-family: var(--font-mono);
         font-size: 10px;
         letter-spacing: 0.16em;
         text-transform: uppercase;
         white-space: nowrap;
-        cursor: pointer;
       }
 
-      .theater-built:hover {
+      .theater-mark:hover .theater-built {
         text-decoration: underline;
         text-underline-offset: 3px;
       }
@@ -486,7 +607,7 @@ export class DemoPage extends Component<Signature> {
         gap: 34px;
         margin-top: 40px;
         padding-top: 30px;
-        border-top: 1px solid var(--line);
+        border-top: 1px solid var(--border);
         font-size: 15px;
         line-height: 1.72;
       }
@@ -500,11 +621,12 @@ export class DemoPage extends Component<Signature> {
 
       .demo-body :deep(.dive-kicker) {
         margin: 0;
-        font-family: var(--font-mono);
-        font-size: 10px;
-        letter-spacing: 0.18em;
+        font-family: var(--boxel-eyebrow-font-family);
+        font-weight: var(--boxel-eyebrow-font-weight);
+        font-size: calc(var(--boxel-eyebrow-font-size) * 10 / 11);
+        letter-spacing: var(--boxel-eyebrow-letter-spacing);
         text-transform: uppercase;
-        color: var(--ember);
+        color: var(--primary-ink);
       }
 
       .demo-body :deep(.dive-head h2) {
@@ -515,14 +637,14 @@ export class DemoPage extends Component<Signature> {
         line-height: 1.14;
         letter-spacing: -0.01em;
         text-wrap: balance;
-        color: color-mix(in srgb, var(--ink) 82%, var(--bg-page));
+        color: var(--ink-soft);
       }
 
       .demo-body :deep(.dive-lede) {
         margin: 0;
         font-size: 15px;
         line-height: 1.65;
-        color: color-mix(in srgb, var(--ink) 68%, var(--bg-page));
+        color: var(--muted-foreground);
       }
 
       .demo-body :deep(.dd) {
@@ -540,18 +662,18 @@ export class DemoPage extends Component<Signature> {
         font-family: var(--font-mono);
         font-size: 11px;
         letter-spacing: 0.06em;
-        color: var(--ember);
+        color: var(--primary-ink);
       }
 
       .demo-body :deep(.dd-fn::after) {
         flex: 1;
         height: 1px;
-        background: var(--line);
+        background: var(--border);
         content: '';
       }
 
       .demo-body :deep(.dd-fn span) {
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
       }
 
       .demo-body :deep(.dd h3) {
@@ -562,7 +684,7 @@ export class DemoPage extends Component<Signature> {
         font-weight: 700;
         line-height: 1.22;
         text-wrap: balance;
-        color: color-mix(in srgb, var(--ink) 80%, var(--bg-page));
+        color: var(--ink-soft);
       }
 
       /* prose keeps a reading measure */
@@ -575,12 +697,12 @@ export class DemoPage extends Component<Signature> {
 
       .demo-body :deep(.dd-col p) {
         margin: 0;
-        color: color-mix(in srgb, var(--ink) 68%, var(--bg-page));
+        color: var(--muted-foreground);
       }
 
       .demo-body :deep(.dd-col strong) {
         font-weight: 600;
-        color: color-mix(in srgb, var(--ink) 82%, var(--bg-page));
+        color: var(--ink-soft);
       }
 
       .demo-body :deep(.dd-col em) {
@@ -600,32 +722,16 @@ export class DemoPage extends Component<Signature> {
         margin-top: 0;
       }
 
-      /* the notes' type, lifted a step in the dark palette, where the
-         page-mixed greys above sit too far back */
-      .choreo-site:not([data-theme='light']) .demo-body :deep(.dive-head h2),
-      .choreo-site:not([data-theme='light']) .demo-body :deep(.dd-col strong) {
-        color: #e6dfd6;
-      }
-
-      .choreo-site:not([data-theme='light']) .demo-body :deep(.dive-lede),
-      .choreo-site:not([data-theme='light']) .demo-body :deep(.dd-col p) {
-        color: #d2c9bf;
-      }
-
-      .choreo-site:not([data-theme='light']) .demo-body :deep(.dd h3) {
-        color: #d4cbc2;
-      }
-
       /* The notes' diagrams: a shared vocabulary of plates, boxes, rules and
          labels, drawn in each note's inline SVG and styled once here. */
       .demo-body :deep(.dd-fig) {
         margin: 2px 0 0;
         padding: 16px 16px 13px;
-        border: 1px solid var(--line);
+        border: 1px solid var(--border);
         border-radius: 16px;
         /* a light tint, capped at 4%: a dark tint over an already dark page
            does not read as a surface of its own */
-        background: rgba(var(--surface-tint-rgb), 0.04);
+        background: color-mix(in srgb, var(--surface-tint) 4%, transparent);
         /* a wide drawing scrolls inside its own box rather than the page */
         overflow-x: auto;
       }
@@ -634,16 +740,16 @@ export class DemoPage extends Component<Signature> {
         max-width: 76ch;
         margin-top: 13px;
         padding-top: 11px;
-        border-top: 1px solid var(--line);
+        border-top: 1px solid var(--border);
         font-family: var(--font-mono);
         font-size: 11px;
         line-height: 1.6;
-        color: var(--ink-faint);
+        color: var(--subtle-foreground);
       }
 
       .demo-body :deep(.dd-fig figcaption b) {
         font-weight: 500;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
       }
 
       /* Capped, so a drawing stays subordinate to the prose it explains. At full
@@ -660,37 +766,37 @@ export class DemoPage extends Component<Signature> {
       }
 
       .demo-body :deep(.dg-plate) {
-        fill: var(--bg);
-        stroke: var(--line);
+        fill: var(--canvas);
+        stroke: var(--border);
       }
 
       .demo-body :deep(.dg-box) {
-        fill: var(--bg-elev);
-        stroke: var(--line-strong);
+        fill: var(--card);
+        stroke: var(--border-strong);
       }
 
       .demo-body :deep(.dg-boxcop) {
-        fill: var(--bg-elev);
+        fill: var(--card);
         stroke: var(--copper);
       }
 
       .demo-body :deep(.dg-hot) {
-        fill: rgba(255, 59, 31, 0.16);
-        stroke: var(--ember);
+        fill: color-mix(in srgb, var(--primary) 16%, transparent);
+        stroke: var(--primary-ink);
       }
 
       .demo-body :deep(.dg-band) {
-        fill: rgba(var(--ink-rgb), 0.04);
+        fill: color-mix(in srgb, var(--foreground) 4%, transparent);
       }
 
       .demo-body :deep(.dg-rule) {
         fill: none;
-        stroke: var(--line-strong);
+        stroke: var(--border-strong);
       }
 
       .demo-body :deep(.dg-hair) {
         fill: none;
-        stroke: var(--line);
+        stroke: var(--border);
       }
 
       .demo-body :deep(.dg-cop) {
@@ -700,7 +806,7 @@ export class DemoPage extends Component<Signature> {
 
       .demo-body :deep(.dg-emberline) {
         fill: none;
-        stroke: var(--ember);
+        stroke: var(--primary-ink);
       }
 
       .demo-body :deep(.dg-hotline) {
@@ -711,7 +817,7 @@ export class DemoPage extends Component<Signature> {
 
       .demo-body :deep(.dg-inkline) {
         fill: none;
-        stroke: var(--ink);
+        stroke: var(--foreground);
         stroke-width: 1.6;
       }
 
@@ -728,57 +834,58 @@ export class DemoPage extends Component<Signature> {
       }
 
       .demo-body :deep(.dg-faintdot) {
-        fill: var(--ink-faint);
+        fill: var(--subtle-foreground);
       }
 
       .demo-body :deep(.dg-arrow) {
-        fill: var(--ink-faint);
+        fill: var(--subtle-foreground);
       }
 
       .demo-body :deep(.dg-hand) {
-        fill: var(--ink);
-        stroke: var(--bg);
+        fill: var(--foreground);
+        stroke: var(--canvas);
         stroke-width: 0.8;
       }
 
       .demo-body :deep(.dg-t) {
         font-family: var(--font-mono);
         font-size: 11px;
-        fill: var(--ink);
+        fill: var(--foreground);
       }
 
+      /* a hot label most often sits in a .dg-hot box */
       .demo-body :deep(.dg-t.is-hot) {
-        fill: var(--ember-hot);
+        fill: var(--hot-ink);
       }
 
       .demo-body :deep(.dg-t.is-dim) {
-        fill: var(--ink-dim);
+        fill: var(--muted-foreground);
       }
 
       .demo-body :deep(.dg-t.is-faint) {
-        fill: var(--ink-faint);
+        fill: var(--subtle-foreground);
       }
 
       .demo-body :deep(.dg-t.is-cop) {
-        fill: var(--copper);
+        fill: var(--copper-ink);
       }
 
       .demo-body :deep(.dg-eb) {
         font-family: var(--font-mono);
         font-size: 10px;
         letter-spacing: 1.4px;
-        fill: var(--ink-faint);
+        fill: var(--subtle-foreground);
       }
 
       .demo-body :deep(.dg-h) {
         font-family: var(--font-display);
         font-size: 15px;
         font-weight: 700;
-        fill: var(--ink);
+        fill: var(--foreground);
       }
 
       .demo-body :deep(.dg-h.is-hot) {
-        fill: var(--ember-hot);
+        fill: var(--hot-ink);
       }
 
       .walk {
@@ -788,7 +895,7 @@ export class DemoPage extends Component<Signature> {
       .walk-note {
         max-width: 68ch;
         margin: 26px 0 10px;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
         font-size: 14px;
         line-height: 1.6;
       }
@@ -807,10 +914,13 @@ export class DemoPage extends Component<Signature> {
         font-size: 11px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: var(--ink-dim);
+        color: var(--muted-foreground);
       }
 
       .pager > :deep(a) {
+        text-decoration: underline;
+        text-decoration-color: var(--border-strong);
+        text-underline-offset: 3px;
         min-width: 0;
         max-width: 48%;
         overflow: hidden;
@@ -820,14 +930,25 @@ export class DemoPage extends Component<Signature> {
 
       @media (hover: hover) {
         .pager > :deep(a:hover) {
-          color: var(--ink);
+          color: var(--foreground);
         }
       }
 
-      /* a phone frame has no room for a byline beside the mark */
-      @media (max-width: 700px) {
+      /* a phone-sized stage has no room for a byline beside the mark: the
+         words leave the picture but stay the button's name. The stage is the
+         platter, so this answers to the card's width, which in a host stack
+         is narrower than the window. */
+      @container platter (max-width: 700px) {
+        .theater-mark {
+          padding: 7px 10px;
+        }
+
         .theater-built {
-          display: none;
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
         }
       }
 

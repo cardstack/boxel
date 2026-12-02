@@ -2,14 +2,16 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import supertest from 'supertest';
 import type { Test, SuperTest, Response } from 'supertest';
-import { writeFileSync } from 'fs';
+import { unlinkSync, writeFileSync } from 'fs';
 import { basename, join } from 'path';
 import { dirSync } from 'tmp';
 import { rri, SupportedMimeType } from '@cardstack/runtime-common';
 import type {
+  FileRef,
   QueuePublisher,
   QueueRunner,
   Realm,
+  RealmAdapter,
 } from '@cardstack/runtime-common';
 import {
   isOperationFailure,
@@ -44,6 +46,8 @@ const EDUCATION = 'http://127.0.0.1:4444/education/';
 const ORG = 'http://127.0.0.1:4444/org/';
 const ADMIN = '@education-admin:localhost';
 const ORG_ADMIN = '@org-admin:localhost';
+// Reads both realms, so may ask what Education's policy decides.
+const IT_ADMIN = '@it-admin:localhost';
 const READER = '@reader:localhost';
 const TEACHER = '@teacher:localhost';
 
@@ -58,7 +62,8 @@ const CLASSROOM = { module: `${EDUCATION}classroom`, name: 'Classroom' };
 // a `.png` to `PngDef`, both of which descend from `FileDef`.
 const FILE_DEF = { module: rri('@cardstack/base/card-api'), name: 'FileDef' };
 const PDF_DEF = { module: rri('@cardstack/base/pdf-file-def'), name: 'PdfDef' };
-// The types the indexer gives module source, which no rule can grant.
+// The types module source is matched on: `.ts` and `.js` as `TsFileDef`, and
+// `.gts` and `.gjs` as `GtsFileDef`, which descends from it.
 const TS_FILE_DEF = {
   module: rri('@cardstack/base/ts-file-def'),
   name: 'TsFileDef',
@@ -77,6 +82,8 @@ const TEACHES = '.teacherIds | any(. == actor())';
 // the caller. The path is tested at its end, so a query string that repeated
 // it would satisfy the test if the query string reached the id.
 const PUBLIC_AND_TEACHER = `(instance().id | endswith("/public/handbook.pdf")) and (actor() == "${TEACHER}")`;
+// A predicate over the caller alone.
+const IS_TEACHER = `actor() == "${TEACHER}"`;
 
 const CLASSROOM_MODULE = `
   import { contains, containsMany, field, CardDef } from "@cardstack/base/card-api";
@@ -162,11 +169,18 @@ const POLICIES: Record<string, Rule[]> = {
   appendOnly: [
     { targetType: CLASSROOM, grants: [{ operation: 'appendContainsMany' }] },
   ],
-  // Rules on module source, beside one on a data file so the policy still
-  // admits the caller somewhere.
-  moduleSource: [
-    { targetType: TS_FILE_DEF, grants: [{ operation: 'readSource' }] },
+  // Every module, whatever its language.
+  anyCode: [{ targetType: TS_FILE_DEF, grants: [{ operation: 'readSource' }] }],
+  // Only the modules that carry a template.
+  gtsCode: [
     { targetType: GTS_FILE_DEF, grants: [{ operation: 'readSource' }] },
+  ],
+  // Every module, to one caller, beside a rule on data files.
+  codeForTeacher: [
+    {
+      targetType: TS_FILE_DEF,
+      grants: [{ operation: 'readSource', where: IS_TEACHER }],
+    },
     { targetType: PDF_DEF, grants: [{ operation: 'readSource' }] },
   ],
 };
@@ -192,6 +206,7 @@ const MODULE_SOURCE = `${EDUCATION}classroom.gts`;
 const GONE_HANDBOOK = `${EDUCATION}public/gonebook.pdf`;
 const GONE_LOGO = `${EDUCATION}public/gone.png`;
 const GONE_BULLETIN_SOURCE = `${EDUCATION}bulletins/b9.json`;
+const GONE_ROOM_204_SOURCE = `${EDUCATION}classrooms/room-999.json`;
 const GONE_PRIVATE_HANDBOOK = `${EDUCATION}private/gonebook.pdf`;
 const GONE_MODULE_SOURCE = `${EDUCATION}classless.gts`;
 const TS_MODULE = `${EDUCATION}format.ts`;
@@ -228,6 +243,7 @@ const DRAFT_ROOM_SOURCE = `${EDUCATION}drafts/room.json`;
 
 module(basename(import.meta.filename), function (hooks) {
   let education: Realm;
+  let educationAdapter: RealmAdapter;
   let org: Realm;
   let server: Server;
   let request: SuperTest<Test>;
@@ -299,6 +315,7 @@ module(basename(import.meta.filename), function (hooks) {
           permissions: {
             [ADMIN]: ['read', 'write', 'realm-owner'],
             [READER]: ['read'],
+            [IT_ADMIN]: ['read'],
           },
         },
         {
@@ -314,6 +331,7 @@ module(basename(import.meta.filename), function (hooks) {
           },
           permissions: {
             [ORG_ADMIN]: ['read', 'write', 'realm-owner'],
+            [IT_ADMIN]: ['read'],
           },
         },
       ],
@@ -324,7 +342,11 @@ module(basename(import.meta.filename), function (hooks) {
     });
     server = result.testRealmHttpServer;
     request = supertest(server);
-    education = result.realms.find((realm) => realm.url === EDUCATION)!;
+    let educationIndex = result.realms.findIndex(
+      (realm) => realm.url === EDUCATION,
+    );
+    education = result.realms[educationIndex];
+    educationAdapter = result.realmAdapters[educationIndex];
     org = result.realms.find((realm) => realm.url === ORG)!;
   }
 
@@ -461,6 +483,7 @@ module(basename(import.meta.filename), function (hooks) {
     test('a FileDef grant does not reach module source', async function (assert) {
       await policy('anyFile');
       await refused(assert, MODULE_SOURCE, 'a .gts under a FileDef grant');
+      await refused(assert, TS_MODULE, 'a .ts under a FileDef grant');
     });
 
     test('renaming a file changes which rule matches it', async function (assert) {
@@ -472,6 +495,38 @@ module(basename(import.meta.filename), function (hooks) {
       await education.write('public/notes.pdf', 'term notes');
       await education.indexing();
       await served(assert, NOTES_PDF, 'the same bytes named notes.pdf');
+    });
+  });
+
+  module('module source is matched on its code types', function () {
+    test('a TsFileDef grant covers every module', async function (assert) {
+      await policy('anyCode');
+      await served(assert, TS_MODULE, 'a .ts under a TsFileDef grant');
+      await served(assert, MODULE_SOURCE, 'a .gts under a TsFileDef grant');
+    });
+
+    test('a GtsFileDef grant covers a .gts and not a .ts', async function (assert) {
+      await policy('gtsCode');
+      await served(assert, MODULE_SOURCE, 'a .gts under a GtsFileDef grant');
+      await refused(assert, TS_MODULE, 'a .ts under a GtsFileDef grant');
+    });
+
+    test('a code grant does not reach a data file', async function (assert) {
+      await policy('anyCode');
+      await refused(assert, HANDBOOK, 'a .pdf under a TsFileDef grant');
+      await refused(assert, LICENSE, 'a name with no extension');
+      await refused(assert, ROOM_204_SOURCE, 'a card’s raw source');
+    });
+
+    test('a code predicate reads the caller', async function (assert) {
+      await policy('codeForTeacher');
+      await served(assert, MODULE_SOURCE, 'the caller the predicate names');
+      await refused(
+        assert,
+        MODULE_SOURCE,
+        'a caller it does not name',
+        '@colleague:localhost',
+      );
     });
   });
 
@@ -767,6 +822,22 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
+    test('a module costs one definition lookup once FileDef is known', async function (assert) {
+      await policy('anyCode');
+      await served(assert, TS_MODULE, 'a .ts under a TsFileDef grant');
+      assert.strictEqual(
+        gateStats().definitionLookups,
+        2,
+        'the chain of the code type its extension names, and FileDef’s key',
+      );
+      await served(assert, MODULE_SOURCE, 'a .gts under a TsFileDef grant');
+      assert.strictEqual(
+        gateStats().definitionLookups,
+        3,
+        'the next module looks up only its own chain',
+      );
+    });
+
     test('a realm with no policy reads no definition for a declined read', async function (assert) {
       await education.write(
         'realm.json',
@@ -826,7 +897,13 @@ module(basename(import.meta.filename), function (hooks) {
       headers: Record<string, string> = {},
     ) {
       let { pathname, search } = new URL(url);
-      let req = request[method](`${pathname}${search}`).set('Accept', accept);
+      // Identity bodies: the answers compared here are for two different
+      // paths, whose bodies differ only in the path they repeat back. The
+      // same bodies compressed can differ in length by a byte, which would
+      // read as a different Content-Length.
+      let req = request[method](`${pathname}${search}`)
+        .set('Accept', accept)
+        .set('Accept-Encoding', 'identity');
       for (let [name, value] of Object.entries(headers)) {
         req = req.set(name, value);
       }
@@ -920,7 +997,6 @@ module(basename(import.meta.filename), function (hooks) {
           assert.strictEqual(served.status, 200, `${label}: ${nameOf(url)}`);
         }
       }
-      let loads = gateStats().policyLoads;
       let source = await get(
         MODULE_SOURCE,
         SupportedMimeType.CardSource,
@@ -938,14 +1014,9 @@ module(basename(import.meta.filename), function (hooks) {
         { actual: nameOf(MODULE_SOURCE), expected: nameOf(GONE_MODULE_SOURCE) },
         'module source is refused as a missing module is',
       );
-      assert.strictEqual(
-        gateStats().policyLoads,
-        loads,
-        'module source does not reach the gate',
-      );
-      // A name with no extension is read exactly as named, so the module a
-      // reader's read of it would reach is not there: the transpiled module on
-      // the file serve, and the module the card+source read would redirect to.
+      // Nor is the module a name with no extension reaches: the transpiled
+      // module on the file serve, and the module the card+source read would
+      // redirect a reader to.
       for (let { label, accept } of BYTE_ROUTES) {
         let module = await get(`${EDUCATION}classroom`, accept, AS.teacher());
         assert.strictEqual(module.status, 404, `${label}: nor is the module`);
@@ -1080,6 +1151,67 @@ module(basename(import.meta.filename), function (hooks) {
           `${label}: the Bulletin is refused as a missing card is`,
         );
       }
+    });
+
+    // A file the stat still lists after another host has deleted it, which
+    // only opening the file finds gone: the adapter's `openContent` reports
+    // nothing to open.
+    async function withGoneOnOpen<T>(
+      path: string,
+      run: () => Promise<T>,
+    ): Promise<T> {
+      let openFile = educationAdapter.openFile.bind(educationAdapter);
+      educationAdapter.openFile = async (openedPath) => {
+        let ref: FileRef | undefined = await openFile(openedPath);
+        if (ref?.openContent && openedPath === path) {
+          Object.defineProperty(ref, 'openContent', {
+            value: async () => undefined,
+          });
+        }
+        return ref;
+      };
+      try {
+        return await run();
+      } finally {
+        educationAdapter.openFile = openFile;
+      }
+    }
+
+    test('a file a grant admits that is gone once opened is refused as a missing file is', async function (assert) {
+      for (let { label, accept } of BYTE_ROUTES) {
+        let gone = await withGoneOnOpen('public/handbook.pdf', () =>
+          get(HANDBOOK, accept, AS.teacher()),
+        );
+        assert.strictEqual(gone.status, 404, `${label}: the .pdf is not there`);
+        assertSameAnswer(
+          assert,
+          gone,
+          await get(GONE_HANDBOOK, accept, AS.teacher()),
+          { actual: nameOf(HANDBOOK), expected: nameOf(GONE_HANDBOOK) },
+          `${label}: the .pdf is refused as a missing file is`,
+        );
+      }
+      // A card's .json is read through the source cache's path, which opens
+      // the file before it reads it.
+      await policy('classroomSource');
+      let card = await withGoneOnOpen('classrooms/room-204.json', () =>
+        get(ROOM_204_SOURCE, SupportedMimeType.CardSource, AS.teacher()),
+      );
+      assert.strictEqual(card.status, 404, 'the card is not there');
+      assertSameAnswer(
+        assert,
+        card,
+        await get(
+          GONE_ROOM_204_SOURCE,
+          SupportedMimeType.CardSource,
+          AS.teacher(),
+        ),
+        {
+          actual: nameOf(ROOM_204_SOURCE),
+          expected: nameOf(GONE_ROOM_204_SOURCE),
+        },
+        'the card is refused as a missing card is',
+      );
     });
 
     test('a caller the realm ACL declined is not redirected to what a name resolves to', async function (assert) {
@@ -1374,297 +1506,773 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    // Code is readable only with the realm's own read permission: module
-    // source, raw and transpiled, and the directory listings code mode browses
-    // the realm by. No grant reaches any of them, so a caller a grant admits
-    // to the realm's data is told of each what they are told of a path that
-    // holds nothing.
-    module(
-      "code is read only with the realm's own read permission",
-      function () {
-        // The routes a module's bytes are served on: its source on card+source,
-        // and the module serve a browser's `import` reaches with `*/*`, which
-        // answers with the transpiled module. `image/png` is the fallback serve
-        // under an `Accept` a module import does not send.
-        const CODE_ROUTES = [
-          { label: 'card+source', accept: SupportedMimeType.CardSource },
-          { label: 'the module serve', accept: '*/*' },
-          { label: 'the file serve', accept: 'image/png' },
-        ];
-        const MODULES: [string, string][] = [
-          [MODULE_SOURCE, GONE_MODULE_SOURCE],
-          [TS_MODULE, GONE_TS_MODULE],
-        ];
-        // The names a module import spells, which a reader's module serve
-        // resolves to the transpiled `.gts` or `.ts`.
-        const IMPORT_NAMES: [string, string][] = [
-          [`${EDUCATION}classroom`, `${EDUCATION}classless`],
-          [`${EDUCATION}format`, `${EDUCATION}formal`],
-        ];
+    // Module source, raw and transpiled, is read through a grant on a code
+    // type, and through nothing else: a caller a grant on the realm's data
+    // admits is told of it what they are told of a path that holds nothing.
+    // The directory listings code mode browses the realm by are read only with
+    // the realm's own read permission.
+    module('code is read through a grant that names it', function () {
+      // The routes a module's bytes are served on: its source on card+source,
+      // and the module serve a browser's `import` reaches with `*/*`, which
+      // answers with the transpiled module. `image/png` is the fallback serve
+      // under an `Accept` a module import does not send.
+      const CODE_ROUTES = [
+        { label: 'card+source', accept: SupportedMimeType.CardSource },
+        { label: 'the module serve', accept: '*/*' },
+        { label: 'the file serve', accept: 'image/png' },
+      ];
+      const MODULES: [string, string][] = [
+        [MODULE_SOURCE, GONE_MODULE_SOURCE],
+        [TS_MODULE, GONE_TS_MODULE],
+      ];
+      // The names a module import spells, which a reader's module serve
+      // resolves to the transpiled `.gts` or `.ts`.
+      const IMPORT_NAMES: [string, string][] = [
+        [`${EDUCATION}classroom`, `${EDUCATION}classless`],
+        [`${EDUCATION}format`, `${EDUCATION}formal`],
+      ];
 
-        async function assertRefusedAsMissing(
-          assert: Assert,
-          pairs: [string, string][],
-          routes: { label: string; accept: string }[],
-        ) {
-          for (let { label, accept } of routes) {
-            for (let [url, missing] of pairs) {
-              let response = await get(url, accept, AS.teacher());
-              assert.strictEqual(
-                response.status,
-                404,
-                `${label}: ${nameOf(url)}`,
-              );
-              assertSameAnswer(
-                assert,
-                response,
-                await get(missing, accept, AS.teacher()),
-                { actual: nameOf(url), expected: nameOf(missing) },
-                `${label}: ${nameOf(url)} is refused as a missing name is`,
-              );
-            }
+      async function assertRefusedAsMissing(
+        assert: Assert,
+        pairs: [string, string][],
+        routes: { label: string; accept: string }[],
+      ) {
+        for (let { label, accept } of routes) {
+          for (let [url, missing] of pairs) {
+            let response = await get(url, accept, AS.teacher());
+            assert.strictEqual(
+              response.status,
+              404,
+              `${label}: ${nameOf(url)}`,
+            );
+            assertSameAnswer(
+              assert,
+              response,
+              await get(missing, accept, AS.teacher()),
+              { actual: nameOf(url), expected: nameOf(missing) },
+              `${label}: ${nameOf(url)} is refused as a missing name is`,
+            );
           }
         }
+      }
 
-        test('module source is refused on every route that serves it', async function (assert) {
-          await policy('anyFile');
-          assert.strictEqual(
-            (await get(HANDBOOK, SupportedMimeType.CardSource, AS.teacher()))
-              .status,
-            200,
-            'the caller reads a data file through their grant',
-          );
-          let loads = gateStats().policyLoads;
-          await assertRefusedAsMissing(assert, MODULES, CODE_ROUTES);
-          for (let { label, accept } of CODE_ROUTES) {
-            for (let [url, missing] of MODULES) {
-              assert.deepEqual(
-                headersOf(await head(url, accept, AS.teacher())),
-                headersOf(await head(missing, accept, AS.teacher())),
-                `${label}: a HEAD of ${nameOf(url)} is a HEAD of a missing name`,
-              );
-            }
+      test('a data-file grant reaches no module on any route that serves one', async function (assert) {
+        await policy('anyFile');
+        assert.strictEqual(
+          (await get(HANDBOOK, SupportedMimeType.CardSource, AS.teacher()))
+            .status,
+          200,
+          'the caller reads a data file through their grant',
+        );
+        await assertRefusedAsMissing(assert, MODULES, CODE_ROUTES);
+        for (let { label, accept } of CODE_ROUTES) {
+          for (let [url, missing] of MODULES) {
+            assert.deepEqual(
+              headersOf(await head(url, accept, AS.teacher())),
+              headersOf(await head(missing, accept, AS.teacher())),
+              `${label}: a HEAD of ${nameOf(url)} is a HEAD of a missing name`,
+            );
           }
-          assert.strictEqual(
-            gateStats().policyLoads,
-            loads,
-            'module source never reaches the gate',
-          );
-          await assertRefusedAsMissing(assert, IMPORT_NAMES, CODE_ROUTES);
-        });
+        }
+        await assertRefusedAsMissing(assert, IMPORT_NAMES, CODE_ROUTES);
+      });
 
-        test('a directory listing is refused', async function (assert) {
-          await policy('anyFile');
-          let listing = SupportedMimeType.DirectoryListing;
-          await assertRefusedAsMissing(
+      test('a directory listing is refused', async function (assert) {
+        await policy('anyFile');
+        let listing = SupportedMimeType.DirectoryListing;
+        await assertRefusedAsMissing(
+          assert,
+          [[PUBLIC_DIR, GONE_DIR]],
+          [{ label: 'the directory listing', accept: listing }],
+        );
+        let root = await get(EDUCATION, listing, AS.teacher());
+        assert.strictEqual(root.status, 404, "the realm's root listing too");
+        assert.deepEqual(
+          JSON.parse(textOf(root)).errors?.map(
+            ({ status, title }: { status: string; title: string }) => ({
+              status,
+              title,
+            }),
+          ),
+          JSON.parse(
+            textOf(await get(GONE_DIR, listing, AS.teacher())),
+          ).errors?.map(
+            ({ status, title }: { status: string; title: string }) => ({
+              status,
+              title,
+            }),
+          ),
+          "the root's refusal is a missing directory's",
+        );
+        // Named on the byte routes instead, with or without its slash, a
+        // directory is not a file a grant can reach either.
+        await assertRefusedAsMissing(
+          assert,
+          [
+            [PUBLIC_DIR, GONE_DIR],
+            [PUBLIC_DIR.slice(0, -1), GONE_DIR.slice(0, -1)],
+          ],
+          CODE_ROUTES,
+        );
+      });
+
+      test('a warm cache answers nobody the gate refuses', async function (assert) {
+        await policy('anyFile');
+        // What a reader's reads leave in memory: the module serve's transpiled
+        // modules, by path and by import name, and the card+source read's
+        // module source.
+        const WARMED = [
+          {
+            label: 'the transpiled module',
+            accept: '*/*',
+            url: MODULE_SOURCE,
+            missing: GONE_MODULE_SOURCE,
+          },
+          {
+            label: 'the transpiled module by its import name',
+            accept: '*/*',
+            url: `${EDUCATION}classroom`,
+            missing: `${EDUCATION}classless`,
+          },
+          {
+            label: 'module source',
+            accept: SupportedMimeType.CardSource,
+            url: MODULE_SOURCE,
+            missing: GONE_MODULE_SOURCE,
+          },
+        ];
+        let validators = new Map<string, string>();
+        for (let { label, accept, url } of WARMED) {
+          await get(url, accept, AS.reader());
+          let cached = await get(url, accept, AS.reader());
+          assert.strictEqual(cached.status, 200, `${label}: a reader reads it`);
+          assert.strictEqual(
+            cached.get('x-boxel-cache'),
+            'hit',
+            `${label}: from the cache their first read filled`,
+          );
+          validators.set(label, cached.get('etag')!);
+        }
+        for (let { label, accept, url, missing } of WARMED) {
+          let names = { actual: nameOf(url), expected: nameOf(missing) };
+          let refused = await get(url, accept, AS.teacher());
+          assert.strictEqual(refused.status, 404, `${label}: not there`);
+          assertSameAnswer(
             assert,
-            [[PUBLIC_DIR, GONE_DIR]],
-            [{ label: 'the directory listing', accept: listing }],
+            refused,
+            await get(missing, accept, AS.teacher()),
+            names,
+            `${label}: refused as a missing name is`,
           );
-          let root = await get(EDUCATION, listing, AS.teacher());
-          assert.strictEqual(root.status, 404, "the realm's root listing too");
-          assert.deepEqual(
-            JSON.parse(textOf(root)).errors?.map(
-              ({ status, title }: { status: string; title: string }) => ({
-                status,
-                title,
-              }),
-            ),
-            JSON.parse(
-              textOf(await get(GONE_DIR, listing, AS.teacher())),
-            ).errors?.map(
-              ({ status, title }: { status: string; title: string }) => ({
-                status,
-                title,
-              }),
-            ),
-            "the root's refusal is a missing directory's",
-          );
-          // Named on the byte routes instead, with or without its slash, a
-          // directory is not a file a grant can reach either.
-          await assertRefusedAsMissing(
-            assert,
-            [
-              [PUBLIC_DIR, GONE_DIR],
-              [PUBLIC_DIR.slice(0, -1), GONE_DIR.slice(0, -1)],
-            ],
-            CODE_ROUTES,
-          );
-        });
-
-        test('a warm cache answers nobody the gate refuses', async function (assert) {
-          await policy('anyFile');
-          // What a reader's reads leave in memory: the module serve's transpiled
-          // modules, by path and by import name, and the card+source read's
-          // module source.
-          const WARMED = [
-            {
-              label: 'the transpiled module',
-              accept: '*/*',
-              url: MODULE_SOURCE,
-              missing: GONE_MODULE_SOURCE,
-            },
-            {
-              label: 'the transpiled module by its import name',
-              accept: '*/*',
-              url: `${EDUCATION}classroom`,
-              missing: `${EDUCATION}classless`,
-            },
-            {
-              label: 'module source',
-              accept: SupportedMimeType.CardSource,
-              url: MODULE_SOURCE,
-              missing: GONE_MODULE_SOURCE,
-            },
-          ];
-          let validators = new Map<string, string>();
-          for (let { label, accept, url } of WARMED) {
-            await get(url, accept, AS.reader());
-            let cached = await get(url, accept, AS.reader());
-            assert.strictEqual(
-              cached.status,
-              200,
-              `${label}: a reader reads it`,
-            );
-            assert.strictEqual(
-              cached.get('x-boxel-cache'),
-              'hit',
-              `${label}: from the cache their first read filled`,
-            );
-            validators.set(label, cached.get('etag')!);
-          }
-          for (let { label, accept, url, missing } of WARMED) {
-            let names = { actual: nameOf(url), expected: nameOf(missing) };
-            let refused = await get(url, accept, AS.teacher());
-            assert.strictEqual(refused.status, 404, `${label}: not there`);
-            assertSameAnswer(
-              assert,
-              refused,
-              await get(missing, accept, AS.teacher()),
-              names,
-              `${label}: refused as a missing name is`,
-            );
-            let conditional = { 'If-None-Match': validators.get(label)! };
-            let revalidated = await get(url, accept, AS.teacher(), conditional);
-            assert.strictEqual(
-              revalidated.status,
-              404,
-              `${label}: and the reader's validator gets no 304`,
-            );
-            assertSameAnswer(
-              assert,
-              revalidated,
-              await get(missing, accept, AS.teacher(), conditional),
-              names,
-              `${label}: refused under the reader's validator as a missing name is`,
-            );
-          }
-          for (let { label, accept, url } of WARMED) {
-            let again = await get(url, accept, AS.reader());
-            assert.strictEqual(again.status, 200, `${label}: a reader again`);
-            assert.strictEqual(
-              again.get('x-boxel-cache'),
-              'hit',
-              `${label}: still answered from the cache`,
-            );
-          }
-        });
-
-        test('a rule naming module source grants nothing', async function (assert) {
-          await policy('moduleSource');
-          let compiled = await education.getCompiledPolicy();
-          assert.deepEqual(
-            compiled?.issues.map(({ code, path }) => ({ code, path })),
-            [
-              { code: 'grants-module-source', path: 'rules[0].targetType' },
-              { code: 'grants-module-source', path: 'rules[1].targetType' },
-            ],
-            'each rule naming module source is recorded where it was written',
-          );
-          assert.deepEqual(
-            compiled?.rules.map(({ path }) => path),
-            ['rules[2]'],
-            'and only the rule on a data file compiles',
-          );
+          let conditional = { 'If-None-Match': validators.get(label)! };
+          let revalidated = await get(url, accept, AS.teacher(), conditional);
           assert.strictEqual(
-            (await get(HANDBOOK, SupportedMimeType.CardSource, AS.teacher()))
-              .status,
-            200,
-            'which admits the caller to a .pdf',
+            revalidated.status,
+            404,
+            `${label}: and the reader's validator gets no 304`,
           );
-          await assertRefusedAsMissing(assert, MODULES, CODE_ROUTES);
-          await refused(assert, MODULE_SOURCE, 'a .gts over the envelope');
-          await refused(assert, TS_MODULE, 'a .ts over the envelope');
-        });
+          assertSameAnswer(
+            assert,
+            revalidated,
+            await get(missing, accept, AS.teacher(), conditional),
+            names,
+            `${label}: refused under the reader's validator as a missing name is`,
+          );
+        }
+        for (let { label, accept, url } of WARMED) {
+          let again = await get(url, accept, AS.reader());
+          assert.strictEqual(again.status, 200, `${label}: a reader again`);
+          assert.strictEqual(
+            again.get('x-boxel-cache'),
+            'hit',
+            `${label}: still answered from the cache`,
+          );
+        }
+      });
 
-        test('a reader reads code as before', async function (assert) {
-          let listing = await get(
-            PUBLIC_DIR,
-            SupportedMimeType.DirectoryListing,
-            AS.reader(),
+      test('a code grant serves module source on every route that serves it', async function (assert) {
+        await policy('anyCode');
+        for (let [url] of MODULES) {
+          let source = await get(
+            url,
+            SupportedMimeType.CardSource,
+            AS.teacher(),
           );
-          assert.strictEqual(listing.status, 200, 'a directory listing');
+          assert.strictEqual(source.status, 200, `card+source: ${nameOf(url)}`);
+          assert.strictEqual(
+            textOf(source),
+            textOf(await get(url, SupportedMimeType.CardSource, AS.reader())),
+            `card+source: ${nameOf(url)} is the source a reader reads`,
+          );
           assert.true(
-            'handbook.pdf' in
-              (JSON.parse(textOf(listing)).data.relationships ?? {}),
-            'which lists the directory',
+            /^private\b/.test(source.get('cache-control') ?? ''),
+            `card+source: ${nameOf(url)} is private`,
           );
-          assert.strictEqual(
-            (
-              await get(
-                EDUCATION,
-                SupportedMimeType.DirectoryListing,
-                AS.reader(),
-              )
-            ).status,
-            200,
-            "the realm's root listing",
-          );
-          for (let [url] of MODULES) {
-            let source = await get(
-              url,
-              SupportedMimeType.CardSource,
-              AS.reader(),
-            );
-            assert.strictEqual(
-              source.status,
-              200,
-              `${nameOf(url)}: its source`,
-            );
-            let transpiled = await get(url, '*/*', AS.reader());
+        }
+        for (let { label, accept } of CODE_ROUTES.slice(1)) {
+          for (let [url] of [...MODULES, ...IMPORT_NAMES]) {
+            let transpiled = await get(url, accept, AS.teacher());
             assert.strictEqual(
               transpiled.status,
               200,
-              `${nameOf(url)}: the transpiled module`,
+              `${label}: ${nameOf(url)}`,
             );
-            assert.notStrictEqual(
-              textOf(transpiled),
-              textOf(source),
-              `${nameOf(url)}: which is not its source`,
-            );
-          }
-          for (let [url] of IMPORT_NAMES) {
             assert.strictEqual(
-              (await get(url, '*/*', AS.reader())).status,
-              200,
-              `${nameOf(url)}: by its import name`,
+              transpiled.get('content-type'),
+              'text/javascript',
+              `${label}: ${nameOf(url)} is the transpiled module`,
+            );
+            assert.strictEqual(
+              textOf(transpiled),
+              textOf(await get(url, accept, AS.reader())),
+              `${label}: ${nameOf(url)} is the module a reader imports`,
+            );
+            assert.true(
+              /^private\b/.test(transpiled.get('cache-control') ?? ''),
+              `${label}: ${nameOf(url)} is private`,
             );
           }
-          assert.deepEqual(
-            gateStats(),
+        }
+        assert.deepEqual(
+          headersOf(await head(MODULE_SOURCE, '*/*', AS.teacher())),
+          headersOf(await head(MODULE_SOURCE, '*/*', AS.reader())),
+          "a HEAD answers as a reader's does",
+        );
+        // A name the card+source read would redirect a reader from is read
+        // exactly as named, so it redirects nobody else.
+        await assertRefusedAsMissing(assert, IMPORT_NAMES, [CODE_ROUTES[0]]);
+        await served(assert, MODULE_SOURCE, 'a .gts over the envelope');
+        await served(assert, TS_MODULE, 'a .ts over the envelope');
+      });
+
+      test('a code grant reaches neither the file tree nor a data file', async function (assert) {
+        await policy('anyCode');
+        await assertRefusedAsMissing(
+          assert,
+          [[PUBLIC_DIR, GONE_DIR]],
+          [
             {
-              policyLoads: 0,
-              predicateEvaluations: 0,
-              pendingDischarges: 0,
-              definitionLookups: 0,
-              snapshotReads: 0,
-              ancestorDefinitionReads: 0,
-              lockedTypeReads: 0,
+              label: 'the directory listing',
+              accept: SupportedMimeType.DirectoryListing,
             },
-            'none of it reaches the gate',
-          );
+          ],
+        );
+        await assertRefusedAsMissing(
+          assert,
+          [[HANDBOOK, GONE_HANDBOOK]],
+          CODE_ROUTES,
+        );
+      });
+
+      test('a granted caller is served the module a reader compiled', async function (assert) {
+        await policy('anyCode');
+        let read = await get(MODULE_SOURCE, '*/*', AS.reader());
+        let compiles = education.__testOnlyGetTranspileCallCount();
+        let granted = await get(MODULE_SOURCE, '*/*', AS.teacher());
+        assert.strictEqual(granted.status, 200, 'the granted caller reads it');
+        assert.strictEqual(
+          granted.get('x-boxel-cache'),
+          'hit',
+          "from the module cache the reader's compile filled",
+        );
+        assert.strictEqual(
+          education.__testOnlyGetTranspileCallCount() - compiles,
+          0,
+          'without a compile of their own',
+        );
+        assert.strictEqual(
+          textOf(granted),
+          textOf(read),
+          'the module a reader imports',
+        );
+        assert.true(
+          /^private\b/.test(granted.get('cache-control') ?? ''),
+          'served privately',
+        );
+        // Past the in-memory cache, the module is in the transpile cache.
+        compiles = education.__testOnlyGetTranspileCallCount();
+        let fromRow = await get(MODULE_SOURCE, '*/*', AS.teacher(), {
+          'X-Boxel-Disable-Module-Cache': 'true',
         });
-      },
-    );
+        assert.strictEqual(fromRow.status, 200, 'read again');
+        assert.strictEqual(
+          education.__testOnlyGetTranspileCallCount() - compiles,
+          0,
+          'from the transpile cache, without a compile',
+        );
+        assert.strictEqual(textOf(fromRow), textOf(read), 'the same module');
+        assert.true(
+          /^private\b/.test(fromRow.get('cache-control') ?? ''),
+          'and privately',
+        );
+      });
+
+      test("a granted caller's compile fills the caches a reader reads", async function (assert) {
+        await policy('anyCode');
+        education.__testOnlyClearCaches();
+        let granted = await get(TS_MODULE, '*/*', AS.teacher());
+        assert.strictEqual(granted.status, 200, 'the granted caller reads it');
+        assert.strictEqual(
+          education.__testOnlyGetTranspileCallCount(),
+          1,
+          'compiled for their read',
+        );
+        let read = await get(TS_MODULE, '*/*', AS.reader());
+        assert.strictEqual(
+          read.get('x-boxel-cache'),
+          'hit',
+          'a reader is answered from the cache their compile filled',
+        );
+        assert.strictEqual(
+          read.get('cache-control'),
+          'public, max-age=0',
+          'with the headers a reader is always served',
+        );
+        let again = await get(TS_MODULE, '*/*', AS.teacher());
+        assert.strictEqual(
+          again.get('x-boxel-cache'),
+          'hit',
+          'as is the next granted caller',
+        );
+        assert.strictEqual(
+          education.__testOnlyGetTranspileCallCount(),
+          1,
+          'one compile serves all three',
+        );
+      });
+
+      test('a granted caller and a reader asking at once share one compile', async function (assert) {
+        await policy('anyCode');
+        education.__testOnlyClearCaches();
+        let release!: () => void;
+        let parked = new Promise<void>((resolve) => (release = resolve));
+        education.__testOnlyDelayTranspile(() => parked);
+        try {
+          let granted = get(TS_MODULE, '*/*', AS.teacher()).then((r) => r);
+          let waitedFor = Date.now();
+          while (education.__testOnlyGetInFlightTranspileCount() === 0) {
+            if (Date.now() - waitedFor > 10_000) {
+              throw new Error("the granted caller's compile never started");
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          let read = get(TS_MODULE, '*/*', AS.reader()).then((r) => r);
+          while (education.__testOnlyGetTranspileJoinCount() === 0) {
+            if (Date.now() - waitedFor > 10_000) {
+              throw new Error(
+                "the reader never joined the granted caller's compile",
+              );
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          release();
+          let [grantedResponse, readResponse] = await Promise.all([
+            granted,
+            read,
+          ]);
+          assert.strictEqual(grantedResponse.status, 200, 'the granted caller');
+          assert.strictEqual(readResponse.status, 200, 'and the reader');
+          assert.strictEqual(
+            textOf(grantedResponse),
+            textOf(readResponse),
+            'are served the same module',
+          );
+          assert.true(
+            /^private\b/.test(grantedResponse.get('cache-control') ?? ''),
+            'privately to the granted caller',
+          );
+          assert.strictEqual(
+            readResponse.get('cache-control'),
+            'public, max-age=0',
+            'as always to the reader',
+          );
+          assert.strictEqual(
+            education.__testOnlyGetTranspileCallCount(),
+            1,
+            'from one compile',
+          );
+        } finally {
+          release();
+          education.__testOnlyDelayTranspile(undefined);
+        }
+      });
+
+      test('a caller the gate refuses reaches no cache and costs no compile', async function (assert) {
+        await policy('codeForTeacher');
+        education.__testOnlyClearCaches();
+        let cold = await get(MODULE_SOURCE, '*/*', AS.colleague());
+        assert.strictEqual(cold.status, 404, 'refused while nothing is cached');
+        assert.strictEqual(
+          education.__testOnlyGetTranspileCallCount(),
+          0,
+          'without a compile',
+        );
+        await get(MODULE_SOURCE, '*/*', AS.teacher());
+        let compiles = education.__testOnlyGetTranspileCallCount();
+        let warm = await get(MODULE_SOURCE, '*/*', AS.colleague());
+        assert.strictEqual(warm.status, 404, 'and once it is');
+        assertSameAnswer(
+          assert,
+          warm,
+          await get(GONE_MODULE_SOURCE, '*/*', AS.colleague()),
+          {
+            actual: nameOf(MODULE_SOURCE),
+            expected: nameOf(GONE_MODULE_SOURCE),
+          },
+          'as a missing module is',
+        );
+        assert.strictEqual(
+          education.__testOnlyGetTranspileCallCount() - compiles,
+          0,
+          'still without a compile',
+        );
+      });
+
+      test('a granted caller is not served a module from memory that is not the version the gate judged', async function (assert) {
+        await policy('anyCode');
+        await get(TS_MODULE, '*/*', AS.reader());
+        // New bytes the realm is not told about, so the reader's compile of
+        // the old ones stays in memory under the name.
+        storeUnindexed('format.ts', "export const format = 'rewritten';\n");
+        let compiles = education.__testOnlyGetTranspileCallCount();
+        let granted = await get(TS_MODULE, '*/*', AS.teacher());
+        assert.strictEqual(granted.status, 200, 'the granted caller reads it');
+        assert.strictEqual(
+          granted.get('x-boxel-cache'),
+          'miss',
+          'not from the entry compiled from the old bytes',
+        );
+        assert.true(
+          textOf(granted).includes('rewritten'),
+          'but compiled from the bytes on disk',
+        );
+        assert.strictEqual(
+          education.__testOnlyGetTranspileCallCount() - compiles,
+          1,
+          'in a compile of its own',
+        );
+      });
+
+      // Two modules one import name resolves to, the `.ts` ahead of the
+      // `.gts`, and a grant that opens only the `.gts`.
+      async function twins(tsSource = "export const twin = 'from-ts';\n") {
+        await policy('gtsCode');
+        await education.write('twin.ts', tsSource);
+        await education.write('twin.gts', "export const twin = 'from-gts';\n");
+        await education.indexing();
+        education.__testOnlyClearCaches();
+      }
+
+      // Parks the first compile, of the reader's import of `twin`, until the
+      // returned release is called. Later compiles run at once.
+      async function parkReadersCompile() {
+        let release!: () => void;
+        let parked = new Promise<void>((resolve) => (release = resolve));
+        let calls = 0;
+        education.__testOnlyDelayTranspile(() =>
+          calls++ === 0 ? parked : Promise.resolve(),
+        );
+        let read = get(`${EDUCATION}twin`, '*/*', AS.reader()).then((r) => r);
+        let waitedFor = Date.now();
+        while (calls === 0) {
+          if (Date.now() - waitedFor > 10_000) {
+            throw new Error("the reader's compile never started");
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        return { read, release };
+      }
+
+      test('a granted caller who joins a compile of another file under the same name is not served it', async function (assert) {
+        await twins();
+        let { read, release } = await parkReadersCompile();
+        try {
+          // The `.ts` goes without the realm hearing of it, so the compile
+          // in flight under `twin` stays where a request for the name finds
+          // it.
+          unlinkSync(join(realmsRootPath, 'realm_0', 'twin.ts'));
+          let joins = education.__testOnlyGetTranspileJoinCount();
+          let granted = get(`${EDUCATION}twin`, '*/*', AS.teacher()).then(
+            (r) => r,
+          );
+          let waitedFor = Date.now();
+          while (education.__testOnlyGetTranspileJoinCount() === joins) {
+            if (Date.now() - waitedFor > 10_000) {
+              throw new Error(
+                "the granted caller never joined the reader's compile",
+              );
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          release();
+          let response = await granted;
+          assert.strictEqual(response.status, 200, 'the granted caller');
+          assert.true(
+            response.get('x-boxel-canonical-path')?.endsWith('/twin.gts'),
+            'is served the module the gate judged',
+          );
+          assert.true(
+            textOf(response).includes('from-gts'),
+            'compiled from the `.gts`',
+          );
+          assert.false(
+            textOf(response).includes('from-ts'),
+            "and not the compile of the `.ts` they joined, which their grant doesn't open",
+          );
+          await read;
+        } finally {
+          release();
+          education.__testOnlyDelayTranspile(undefined);
+        }
+      });
+
+      test('a granted caller who joins a failed compile of another file under the same name is served the file the gate judged', async function (assert) {
+        await twins("export const twin = 'from-ts' +;\n");
+        let { read, release } = await parkReadersCompile();
+        try {
+          unlinkSync(join(realmsRootPath, 'realm_0', 'twin.ts'));
+          let joins = education.__testOnlyGetTranspileJoinCount();
+          let granted = get(`${EDUCATION}twin`, '*/*', AS.teacher()).then(
+            (r) => r,
+          );
+          let waitedFor = Date.now();
+          while (education.__testOnlyGetTranspileJoinCount() === joins) {
+            if (Date.now() - waitedFor > 10_000) {
+              throw new Error(
+                "the granted caller never joined the reader's compile",
+              );
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          release();
+          assert.notStrictEqual(
+            (await read).status,
+            200,
+            "the reader's compile of the `.ts` fails",
+          );
+          let response = await granted;
+          assert.strictEqual(
+            response.status,
+            200,
+            'the granted caller is not answered with its failure',
+          );
+          assert.true(
+            textOf(response).includes('from-gts'),
+            'but with the module the gate judged',
+          );
+        } finally {
+          release();
+          education.__testOnlyDelayTranspile(undefined);
+        }
+      });
+
+      test("a file's invalidation drops the compile in flight under its import name", async function (assert) {
+        await twins();
+        let { read, release } = await parkReadersCompile();
+        try {
+          // The `.ts` is deleted where the realm hears of it only by path, as
+          // it hears of a change another server made.
+          unlinkSync(join(realmsRootPath, 'realm_0', 'twin.ts'));
+          education.invalidateCache('twin.ts');
+          let joins = education.__testOnlyGetTranspileJoinCount();
+          let settled = false;
+          let pending = get(`${EDUCATION}twin`, '*/*', AS.reader()).then(
+            (r) => {
+              settled = true;
+              return r;
+            },
+          );
+          // Answered while the old compile is still parked, or parked behind
+          // it after joining it: one or the other, whichever comes first.
+          let waitedFor = Date.now();
+          while (
+            !settled &&
+            education.__testOnlyGetTranspileJoinCount() === joins &&
+            Date.now() - waitedFor < 10_000
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          assert.strictEqual(
+            education.__testOnlyGetTranspileJoinCount() - joins,
+            0,
+            'a reader asking for the name after the invalidation starts a compile of its own',
+          );
+          release();
+          let after = await pending;
+          assert.true(
+            textOf(after).includes('from-gts'),
+            'of the module the name resolves to now',
+          );
+          release();
+          await read;
+          let later = await get(`${EDUCATION}twin`, '*/*', AS.reader());
+          assert.strictEqual(later.get('x-boxel-cache'), 'hit', 'cached');
+          assert.true(
+            textOf(later).includes('from-gts'),
+            'and what the cache holds under the name is that module',
+          );
+        } finally {
+          release();
+          education.__testOnlyDelayTranspile(undefined);
+        }
+      });
+
+      test("a granted caller's validator is honored once the gate admits them", async function (assert) {
+        await policy('codeForTeacher');
+        let first = await get(MODULE_SOURCE, '*/*', AS.teacher());
+        let etag = first.get('etag');
+        assert.ok(etag, 'the module carries a validator');
+        let revalidated = await get(MODULE_SOURCE, '*/*', AS.teacher(), {
+          'If-None-Match': etag!,
+        });
+        assert.strictEqual(revalidated.status, 304, 'which they revalidate');
+        assert.true(
+          /^private\b/.test(revalidated.get('cache-control') ?? ''),
+          'privately',
+        );
+        let colleague = await get(MODULE_SOURCE, '*/*', AS.colleague(), {
+          'If-None-Match': etag!,
+        });
+        assert.strictEqual(
+          colleague.status,
+          404,
+          'a caller the predicate does not name gets no 304 for it',
+        );
+        assertSameAnswer(
+          assert,
+          colleague,
+          await get(GONE_MODULE_SOURCE, '*/*', AS.colleague(), {
+            'If-None-Match': etag!,
+          }),
+          {
+            actual: nameOf(MODULE_SOURCE),
+            expected: nameOf(GONE_MODULE_SOURCE),
+          },
+          'and is refused as a missing module is',
+        );
+      });
+
+      test('an explain says which rule serves a module, and why one is refused', async function (assert) {
+        await policy('codeForTeacher');
+        let explain = async (
+          name: keyof typeof POLICIES,
+          actor: string,
+          target: string,
+        ) => {
+          let response = await request
+            .post(`${new URL(ORG).pathname}_operations`)
+            .set('X-HTTP-Method-Override', 'QUERY')
+            .set('Accept', SupportedMimeType.BoxelOperations)
+            .set('Content-Type', SupportedMimeType.BoxelOperations)
+            .set(
+              'Authorization',
+              `Bearer ${createJWT(org, IT_ADMIN, ['read'])}`,
+            )
+            .send(
+              JSON.stringify({
+                'boxel:operations': [
+                  {
+                    op: 'invoke',
+                    'boxel:name': 'explain',
+                    href: `${ORG}policies/${name}`,
+                    data: { actor, target, operation: 'readSource' },
+                  },
+                ],
+              }),
+            );
+          assert.strictEqual(response.status, 200, response.text);
+          return response.body['atomic:results'][0];
+        };
+        let teacher = await explain('codeForTeacher', TEACHER, MODULE_SOURCE);
+        assert.strictEqual(teacher.decision, 'allowed', 'the teacher');
+        assert.strictEqual(teacher.reason, 'granted');
+        assert.deepEqual(
+          teacher.rules.map(({ path }: { path: string }) => path),
+          ['rules[0]'],
+          'governed by the rule on code alone',
+        );
+        assert.deepEqual(teacher.admittedBy, { rule: 0, grant: 0 });
+        let colleague = await explain(
+          'codeForTeacher',
+          '@colleague:localhost',
+          MODULE_SOURCE,
+        );
+        assert.strictEqual(colleague.decision, 'denied', 'a colleague');
+        assert.strictEqual(colleague.reason, 'predicate-false');
+        await policy('anyFile');
+        let dataFiles = await explain('anyFile', TEACHER, MODULE_SOURCE);
+        assert.strictEqual(dataFiles.decision, 'denied', 'a FileDef grant');
+        assert.strictEqual(dataFiles.reason, 'no-grant');
+        assert.deepEqual(
+          dataFiles.rules,
+          [],
+          'governs no module, so no rule is reported',
+        );
+      });
+
+      test('a reader reads code as before', async function (assert) {
+        let listing = await get(
+          PUBLIC_DIR,
+          SupportedMimeType.DirectoryListing,
+          AS.reader(),
+        );
+        assert.strictEqual(listing.status, 200, 'a directory listing');
+        assert.true(
+          'handbook.pdf' in
+            (JSON.parse(textOf(listing)).data.relationships ?? {}),
+          'which lists the directory',
+        );
+        assert.strictEqual(
+          (
+            await get(
+              EDUCATION,
+              SupportedMimeType.DirectoryListing,
+              AS.reader(),
+            )
+          ).status,
+          200,
+          "the realm's root listing",
+        );
+        for (let [url] of MODULES) {
+          let source = await get(
+            url,
+            SupportedMimeType.CardSource,
+            AS.reader(),
+          );
+          assert.strictEqual(source.status, 200, `${nameOf(url)}: its source`);
+          let transpiled = await get(url, '*/*', AS.reader());
+          assert.strictEqual(
+            transpiled.status,
+            200,
+            `${nameOf(url)}: the transpiled module`,
+          );
+          assert.notStrictEqual(
+            textOf(transpiled),
+            textOf(source),
+            `${nameOf(url)}: which is not its source`,
+          );
+        }
+        for (let [url] of IMPORT_NAMES) {
+          assert.strictEqual(
+            (await get(url, '*/*', AS.reader())).status,
+            200,
+            `${nameOf(url)}: by its import name`,
+          );
+        }
+        assert.deepEqual(
+          gateStats(),
+          {
+            policyLoads: 0,
+            predicateEvaluations: 0,
+            pendingDischarges: 0,
+            definitionLookups: 0,
+            snapshotReads: 0,
+            ancestorDefinitionReads: 0,
+            lockedTypeReads: 0,
+          },
+          'none of it reaches the gate',
+        );
+      });
+    });
   });
 });

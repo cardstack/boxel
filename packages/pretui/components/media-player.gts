@@ -14,7 +14,7 @@
 //     there is no adapter, no wrapper component per control, and no React.
 //   • It is themed exclusively through `--media-*` custom properties, which
 //     cross the shadow boundary. That is our theming contract exactly:
-//     every value below is a Pretui token, so a season recompile re-dresses
+//     every value below is a Pretui token, so a theme change re-dresses
 //     the player and there is not one dark branch anywhere in this file.
 //   • It disposes itself. `disconnectedCallback` stops the one rAF loop
 //     (the time-range playhead), clears the auto-hide timeout, disconnects
@@ -99,7 +99,7 @@ export interface TranscriptCue {
 }
 
 /** The transport state a `MediaPlayer` reports. Every value has a text
- * channel in the UI — none of them is signalled by colour alone. */
+ * channel in the UI — none of them is signalled by color alone. */
 export type MediaPhase =
   | 'idle'
   | 'loading'
@@ -772,7 +772,7 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
            Media Chrome is themed ONLY through --media-* custom properties,
            which is the one channel that crosses a shadow boundary. Every
            value below is a Pretui token with a light-value fallback, so the
-           player re-tints with a season it has never seen and there is not
+           player re-tints with a theme it has never seen and there is not
            one dark branch in this file. */
         .pretui-media {
           --pretui-media-aspect: 16 / 9;
@@ -939,7 +939,7 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
         }
         .pretui-media[data-phase='error'] .pretui-media-statusText,
         .pretui-media[data-phase='error'] .pretui-media-statusGlyph {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           font-weight: 600;
         }
         .pretui-media-statusDur {
@@ -1048,7 +1048,7 @@ export class MediaPlayer extends Component<MediaPlayerSignature> {
           outline-offset: -2px;
         }
         /* The active cue is marked three ways — weight, a rule down the
-           inline start, and aria-current — because state is never colour
+           inline start, and aria-current — because state is never color
            alone and this one has to survive greyscale. */
         .pretui-media-cueBtn[data-active='true'] {
           background: color-mix(

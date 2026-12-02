@@ -142,6 +142,10 @@ export class PgQueuePublisher implements QueuePublisher {
               await loop.sleep();
             }
           },
+          // A job that finished while the connection was down sent its
+          // notification to no one: look for finished jobs now rather than at
+          // the next poll.
+          { onReconnect: loop.wake.bind(loop) },
         );
       });
     }
@@ -492,6 +496,16 @@ export class PgQueuePublisher implements QueuePublisher {
 // 7200s leases.
 const MAX_RESERVATION_COUNT_PER_JOB = 2;
 
+// Cap on attempts that ran the child's V8 heap out after staging rows no
+// earlier attempt had. Counted apart from the cap above: an index job stages
+// its rows as it goes and a retry of the same job resumes from them, skipping
+// every file an earlier attempt finished, so such an attempt is progress, not
+// a repeat. An attempt that ran its heap out without staging anything new
+// (`'heap-exhausted-without-progress'`) counts toward the cap above instead,
+// since its retry would resume from the same place. This cap stops a job
+// whose attempts each get a little further but never finish.
+const MAX_HEAP_EXHAUSTED_COUNT_PER_JOB = 8;
+
 // How many of one family's writer lanes may hold a worker at once. Writer lanes
 // exist so one person's cheap save is not queued behind another person's long
 // pass, and two lanes are the fewest that give that: the long pass keeps one
@@ -528,7 +542,8 @@ function familyKey(alias: 'j'): string {
 // Whether a row's priority is in the user-initiated tier rather than the
 // system tier (see the tier table in runtime-common's queue.ts). The
 // high-priority worker pool floors at the bottom of the user-initiated tier, so
-// only the all-priority pool can claim a system-tier job.
+// a system-tier job is claimed only by the all-priority pool or, for an index
+// job, by a system-index worker where one runs.
 function isUserInitiatedTier(alias: JobsAlias): string {
   return `(${alias}.priority >= ${userInitiatedPrerenderHtmlPriority})`;
 }
@@ -581,39 +596,56 @@ function olderPendingExclusive(): string {
              AND (p.created_at, p.id) < (j.created_at, j.id)`;
 }
 
+// Called as a worker starts running a job; the function it returns is called
+// once the job settles or is abandoned at its deadline. Lets the process that
+// hosts the runner record what a job costs it (memory, for one) without the
+// queue knowing what is measured.
+export type JobObserver = (job: {
+  jobId: number;
+  jobType: string;
+}) => (() => void) | undefined;
+
 export class PgQueueRunner implements QueueRunner {
   #isDestroyed = false;
   #pgClient: PgAdapter;
   #workerId: string;
   #maxTimeoutSec: number;
   #maxReservationCount: number;
+  #maxHeapExhaustedCount: number;
   #maxWriterLanesPerFamily: number;
   #pollInterval = 10000;
   #handlers: Map<string, Function> = new Map();
   #jobRunner: WorkLoop | undefined;
   #priority: number;
+  #observeJob: JobObserver | undefined;
 
   constructor({
     adapter,
     workerId,
     maxTimeoutSec = MAX_JOB_TIMEOUT_SEC,
     maxReservationCount = MAX_RESERVATION_COUNT_PER_JOB,
+    maxHeapExhaustedCount = MAX_HEAP_EXHAUSTED_COUNT_PER_JOB,
     maxWriterLanesPerFamily = MAX_CONCURRENT_WRITER_LANES_PER_FAMILY,
     priority = 0,
+    observeJob,
   }: {
     adapter: PgAdapter;
     workerId: string;
     priority?: number;
     maxTimeoutSec?: number;
     maxReservationCount?: number;
+    maxHeapExhaustedCount?: number;
     maxWriterLanesPerFamily?: number;
+    observeJob?: JobObserver;
   }) {
     this.#pgClient = adapter;
     this.#workerId = workerId;
     this.#maxTimeoutSec = maxTimeoutSec;
     this.#maxReservationCount = maxReservationCount;
+    this.#maxHeapExhaustedCount = maxHeapExhaustedCount;
     this.#maxWriterLanesPerFamily = maxWriterLanesPerFamily;
     this.#priority = priority;
+    this.#observeJob = observeJob;
   }
 
   get priority() {
@@ -633,12 +665,19 @@ export class PgQueueRunner implements QueueRunner {
     if (!this.#jobRunner && !this.#isDestroyed) {
       this.#jobRunner = new WorkLoop('jobRunner', this.#pollInterval);
       this.#jobRunner.run(async (loop) => {
-        await this.#pgClient.listen('jobs', loop.wake.bind(loop), async () => {
-          while (!loop.shuttingDown) {
-            await this.processJobs(loop);
-            await loop.sleep();
-          }
-        });
+        await this.#pgClient.listen(
+          'jobs',
+          loop.wake.bind(loop),
+          async () => {
+            while (!loop.shuttingDown) {
+              await this.processJobs(loop);
+              await loop.sleep();
+            }
+          },
+          // A job published while the connection was down woke no one: look
+          // for work now rather than at the next poll.
+          { onReconnect: loop.wake.bind(loop) },
+        );
       });
     }
   }
@@ -729,7 +768,11 @@ export class PgQueueRunner implements QueueRunner {
             //   workers (`wakeRunnersForPendingExclusive`), so an idle
             //   all-priority worker races it for the family, but a busy one
             //   scans only when it frees up. An operator reindex published at
-            //   the user tier is the way to run one on demand.
+            //   the user tier is the way to run one on demand. This describes
+            //   the deployed pools. Where a system-index worker runs (only the
+            //   local development worker manager starts one), it can claim the
+            //   pass too, but it also takes the family's user-tier writes, so
+            //   the pass still needs an idle moment in the family.
             //
             // Jobs published without a family are all exclusive, each in a
             // family of its own group, so for them these reduce to the first
@@ -877,20 +920,55 @@ export class PgQueueRunner implements QueueRunner {
           }
 
           // Abandon the job after #maxReservationCount genuine attempts.
-          // Count only reservations that closed with a real verdict
-          // (`completion_reason = 'completed'`) plus still-open ones
-          // (NULL). Reservations closed as `'interrupted'` or
-          // `'timeout-expired'` (deploy, autoscaler, child crash, dropped
-          // PG connection) don't count — the worker never had an
-          // uninterrupted shot at the job, so re-trying isn't a failed
-          // attempt.
-          let priorReservations = (await query([
-            `SELECT COUNT(*)::int as count FROM job_reservations
+          // Count reservations that closed with a real verdict
+          // (`completion_reason = 'completed'`), ones whose worker was
+          // SIGKILLed while running the job (`'killed'`, usually the
+          // container running out of memory), and still-open ones (NULL).
+          // Reservations closed as `'interrupted'` or `'timeout-expired'`
+          // (deploy, autoscaler, child crash, dropped PG connection) don't
+          // count — the worker never had an uninterrupted shot at the job,
+          // so re-trying isn't a failed attempt. A kill does count: a job
+          // that exhausts its container's memory does so again on every
+          // retry, and each time the kernel kills workers running other jobs
+          // on that task too. An attempt that ran the child's own V8 heap out
+          // after staging new rows (`'heap-exhausted'`) is counted on its own
+          // against #maxHeapExhaustedCount instead: the next attempt resumes
+          // from them, so it is progress, not a repeat. One that ran its heap
+          // out before staging anything new
+          // (`'heap-exhausted-without-progress'`) would repeat, so it counts
+          // here.
+          let [priorReservations] = (await query([
+            `SELECT COUNT(*) FILTER (WHERE completion_reason IS NULL OR completion_reason IN ('completed', 'killed', 'heap-exhausted-without-progress'))::int as count,
+                    COUNT(*) FILTER (WHERE completion_reason = 'killed')::int as killed,
+                    COUNT(*) FILTER (WHERE completion_reason = 'heap-exhausted')::int as "heapExhausted",
+                    COUNT(*) FILTER (WHERE completion_reason = 'heap-exhausted-without-progress')::int as "heapExhaustedWithoutProgress"
+             FROM job_reservations
              WHERE job_id =`,
             param(jobToRun.id),
-            `AND (completion_reason IS NULL OR completion_reason = 'completed')`,
-          ])) as unknown as { count: number }[];
-          if (priorReservations[0].count >= this.#maxReservationCount) {
+          ])) as unknown as {
+            count: number;
+            killed: number;
+            heapExhausted: number;
+            heapExhaustedWithoutProgress: number;
+          }[];
+          let heapCapHit =
+            priorReservations.heapExhausted >= this.#maxHeapExhaustedCount;
+          if (
+            priorReservations.count >= this.#maxReservationCount ||
+            heapCapHit
+          ) {
+            let killedNote =
+              priorReservations.killed > 0
+                ? `; the worker running it was killed ${priorReservations.killed} time(s), which usually means the job ran its container out of memory`
+                : '';
+            let noProgressNote =
+              priorReservations.heapExhaustedWithoutProgress > 0
+                ? `; ${priorReservations.heapExhaustedWithoutProgress} attempt(s) ran the worker's heap out before staging anything new`
+                : '';
+            // Lead with whichever cap tripped.
+            let message = heapCapHit
+              ? `Job abandoned after ${priorReservations.heapExhausted} attempts ran the worker's heap out (max=${this.#maxHeapExhaustedCount})`
+              : `Job abandoned after ${priorReservations.count} failed attempts (max=${this.#maxReservationCount})${killedNote}${noProgressNote}`;
             await query([
               `UPDATE jobs SET `,
               ...separatedByCommas([
@@ -898,7 +976,7 @@ export class PgQueueRunner implements QueueRunner {
                   `result =`,
                   param({
                     status: 500,
-                    message: `Job abandoned after ${priorReservations[0].count} failed attempts (max=${this.#maxReservationCount})`,
+                    message,
                   }),
                 ],
                 [`status = 'rejected'`],
@@ -913,7 +991,7 @@ export class PgQueueRunner implements QueueRunner {
               `%s: abandoned job %s after %s prior reservations (max=%s)`,
               this.#workerId,
               jobToRun.id,
-              priorReservations[0].count,
+              priorReservations.count,
               this.#maxReservationCount,
             );
             continue;
@@ -1022,6 +1100,10 @@ export class PgQueueRunner implements QueueRunner {
                 });
             };
             let jobStartedAt = Date.now();
+            let stopObservingJob = this.#observeJob?.({
+              jobId: jobToRun.id,
+              jobType: jobToRun.job_type,
+            });
             registerJobHeartbeat(jobReservationId, () => {
               armDeadline();
               extendLease();
@@ -1057,6 +1139,7 @@ export class PgQueueRunner implements QueueRunner {
               // keep arming timers nobody is waiting on.
               unregisterJobHeartbeat(jobReservationId);
               clearTimeout(deadlineTimer);
+              stopObservingJob?.();
             });
             if (result === 'timeout') {
               // The number is the silence window, not the elapsed time: a job

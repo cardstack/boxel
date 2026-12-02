@@ -11,7 +11,8 @@ import ExternalLink from '@cardstack/boxel-icons/external-link';
 import Settings from '@cardstack/boxel-icons/settings';
 import Undo2 from '@cardstack/boxel-icons/undo-2';
 
-import { formatDistanceToNow } from 'date-fns';
+import { ignoredByPasswordManagers } from '@cardstack/pretui/password-managers';
+import { formatDistance } from 'date-fns';
 import { restartableTask } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
@@ -28,14 +29,15 @@ import { IconX, Warning as WarningIcon } from '@cardstack/boxel-ui/icons';
 import {
   deriveRealmName,
   ensureTrailingSlash,
-  isCardErrorJSONAPI,
-  isCardInstance,
+  nowDate,
+  publishedSpaceHost,
   resolvePublishedRealmUrl,
 } from '@cardstack/runtime-common';
 import { getPublishedRealmDomainOverrides } from '@cardstack/runtime-common/constants';
 
 import ModalContainer from '@cardstack/host/components/modal-container';
 import PrivateDependencyViolationComponent from '@cardstack/host/components/operator-mode/private-dependency-violation';
+import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import WithLoadedRealm from '@cardstack/host/components/with-loaded-realm';
 
 import config from '@cardstack/host/config/environment';
@@ -57,6 +59,10 @@ import type {
 import type StoreService from '@cardstack/host/services/store';
 import type ToolService from '@cardstack/host/services/tool-service';
 import CheckDomainAvailabilityTool from '@cardstack/host/tools/check-domain-availability';
+import {
+  findDanglingRoutingRules,
+  type DanglingRoutingRule,
+} from '@cardstack/host/utils/dangling-routing-rules';
 import {
   publishProgressView,
   publishTargetHost,
@@ -107,7 +113,7 @@ export default class PublishRealmModal extends Component<Signature> {
   @tracked private isCheckingCustomSubdomain = false;
   @tracked private claimedDomain: ClaimedDomain | null = null;
   // Server-issued random path segment for the "Unlisted Link" target
-  // (`<username>.<spaceDomain>/<unlistedPathSegment>/`). Loaded from the
+  // (`<publishedSpaceHost>/<unlistedPathSegment>/`). Loaded from the
   // realm-server on open (`loadUnlistedPathTask`) — the server owns the slug so
   // it can't be hand-picked — and replaced via "New link"
   // (`regenerateUnlistedLinkTask`). Null while loading.
@@ -123,9 +129,7 @@ export default class PublishRealmModal extends Component<Signature> {
   @tracked private errorDocumentViolations: ErrorDocumentViolation[] | null =
     null;
   @tracked private warningTypes: string[] | null = null;
-  @tracked private danglingRoutingRules:
-    | { path: string; reference: string }[]
-    | null = null;
+  @tracked private danglingRoutingRules: DanglingRoutingRule[] | null = null;
 
   @tracked private initialSelectionsSet = false;
   @tracked private realmMetaLoaded = false;
@@ -270,7 +274,7 @@ export default class PublishRealmModal extends Component<Signature> {
     }
 
     try {
-      return formatDistanceToNow(publishedAt, { addSuffix: true });
+      return formatDistance(publishedAt, nowDate(), { addSuffix: true });
     } catch (error) {
       console.warn(
         `Failed to parse published date for ${publishedRealmURL}:`,
@@ -285,10 +289,10 @@ export default class PublishRealmModal extends Component<Signature> {
     return this.selectedPublishedRealmURLs.includes(this.subdirectoryRealmUrl);
   }
 
-  // The "Unlisted Link" target: the user's own space subdomain with a random
-  // path segment instead of the realm name, e.g.
-  // `https://<username>.<spaceDomain>/<random>/`. Like the Boxel Space target
-  // it is namespaced to the owner, so it needs no claim/availability check.
+  // The "Unlisted Link" target: the user's own space host with a random path
+  // segment instead of the realm name, e.g.
+  // `https://<publishedSpaceHost>/<random>/`. Like the Boxel Space target it is
+  // namespaced to the owner, so it needs no claim/availability check.
   get unlistedRealmUrl(): string | null {
     if (!this.unlistedPathSegment) {
       return null;
@@ -305,7 +309,7 @@ export default class PublishRealmModal extends Component<Signature> {
 
   get unlistedRealmParts() {
     return {
-      baseUrl: `${this.getProtocol()}://${this.getMatrixUsername()}.${this.getDefaultPublishedRealmDomain()}/`,
+      baseUrl: this.spaceBaseUrl,
       pathSegment: this.unlistedPathSegment ?? '',
     };
   }
@@ -473,15 +477,33 @@ export default class PublishRealmModal extends Component<Signature> {
   }
 
   get subdirectoryRealmParts() {
-    const protocol = this.getProtocol();
-    const matrixUsername = this.getMatrixUsername();
-    const domain = this.getDefaultPublishedRealmDomain();
-    const realmName = this.getRealmName();
-
     return {
-      baseUrl: `${protocol}://${matrixUsername}.${domain}/`,
-      realmName: realmName,
+      baseUrl: this.spaceBaseUrl,
+      realmName: this.getRealmName(),
     };
+  }
+
+  // The origin of the user's Boxel Space, taken from the resolved target URL
+  // so the base URL the modal shows is the one it publishes to.
+  private get spaceBaseUrl() {
+    return `${new URL(this.subdirectoryRealmUrl).origin}/`;
+  }
+
+  // For a username with dots, `<username>.<spaceDomain>` is two labels deep
+  // and outside the space domain's certificate. A publication at that host
+  // maps to the same path on the user's `publishedSpaceHost`, so it
+  // preselects the target the modal shows rather than a URL it has no row
+  // for.
+  private canonicalSpaceUrl(publishedRealmURL: string): string {
+    let matrixUsername = this.getMatrixUsername();
+    let spaceDomain = this.getDefaultPublishedRealmDomain();
+    let legacyHost = `${matrixUsername}.${spaceDomain}`;
+    let spaceHost = publishedSpaceHost(matrixUsername, spaceDomain);
+    let url = new URL(publishedRealmURL);
+    if (legacyHost === spaceHost || url.host !== legacyHost) {
+      return publishedRealmURL;
+    }
+    return `${url.protocol}//${spaceHost}${url.pathname}`;
   }
 
   private getProtocol(): string {
@@ -586,9 +608,7 @@ export default class PublishRealmModal extends Component<Signature> {
   // Pre-publish check for host routing rules whose target card no longer
   // exists. Publishing copies the realm config verbatim, including such a
   // rule, and the published site then degrades the matched path to a 404
-  // placeholder — so warn the owner before they publish. Reads each rule's
-  // `instance` reference (preserved even when the link is broken) and
-  // confirms the target 404s.
+  // placeholder — so warn the owner before they publish.
   private checkDanglingRoutingRulesTask = restartableTask(async () => {
     this.danglingRoutingRules = null;
     let realmURL = this.currentRealmURL;
@@ -596,34 +616,11 @@ export default class PublishRealmModal extends Component<Signature> {
       return;
     }
     try {
-      let realmConfigId = `${ensureTrailingSlash(String(realmURL))}realm`;
-      let configCard = await this.store.get(realmConfigId);
-      if (!isCardInstance(configCard)) {
-        this.danglingRoutingRules = [];
-        return;
-      }
-      let api = await this.loadCardAPI();
-      let rules =
-        (configCard as unknown as { hostRoutingRules?: any[] })
-          .hostRoutingRules ?? [];
-      let dangling: { path: string; reference: string }[] = [];
-      for (let rule of rules) {
-        if (!rule) {
-          continue;
-        }
-        let slot = api.getRelationshipMembershipState(rule, 'instance')
-          .membership?.[0];
-        let reference = slot?.reference;
-        if (!reference) {
-          continue;
-        }
-        let targetId = new URL(reference, realmConfigId).href;
-        let target = await this.store.get(targetId);
-        if (isCardErrorJSONAPI(target) && target.status === 404) {
-          dangling.push({ path: rule.path ?? '/', reference: targetId });
-        }
-      }
-      this.danglingRoutingRules = dangling;
+      this.danglingRoutingRules = await findDanglingRoutingRules(
+        this.store,
+        await this.loadCardAPI(),
+        String(realmURL),
+      );
     } catch (error) {
       console.error(
         'Failed to check for dangling routing rules before publishing',
@@ -977,7 +974,13 @@ export default class PublishRealmModal extends Component<Signature> {
   private applyInitialSelections(claim: ClaimedDomain | null = null) {
     let selections = this.initialSelectionsSet
       ? this.selectedPublishedRealmURLs
-      : [...this.hostModeService.publishedRealmURLs];
+      : [
+          ...new Set(
+            this.hostModeService.publishedRealmURLs.map((url) =>
+              this.canonicalSpaceUrl(url),
+            ),
+          ),
+        ];
 
     if (claim) {
       let claimedUrl = this.buildPublishedRealmUrl(claim.hostname);
@@ -1005,6 +1008,7 @@ export default class PublishRealmModal extends Component<Signature> {
       @isOpen={{@isOpen}}
       @onClose={{this.handleCancel}}
       data-test-publish-realm-modal
+      ...attributes
     >
       <:header>
         <div class='modal-subtitle'>
@@ -1147,7 +1151,9 @@ export default class PublishRealmModal extends Component<Signature> {
 
             <div class='domain-details'>
               <WithLoadedRealm @realmURL={{this.currentRealmURL}} as |realm|>
-                <RealmIcon @realmInfo={{realm.info}} class='realm-icon' />
+                <RealmURLTooltip @realmURL={{this.currentRealmURL}}>
+                  <RealmIcon @realmInfo={{realm.info}} class='realm-icon' />
+                </RealmURLTooltip>
               </WithLoadedRealm>
               <div class='domain-url-container'>
                 <span class='domain-url'>
@@ -1235,7 +1241,9 @@ export default class PublishRealmModal extends Component<Signature> {
 
             <div class='domain-details'>
               <WithLoadedRealm @realmURL={{this.currentRealmURL}} as |realm|>
-                <RealmIcon @realmInfo={{realm.info}} class='realm-icon' />
+                <RealmURLTooltip @realmURL={{this.currentRealmURL}}>
+                  <RealmIcon @realmInfo={{realm.info}} class='realm-icon' />
+                </RealmURLTooltip>
               </WithLoadedRealm>
               {{#if this.unlistedRealmUrl}}
                 <div class='domain-url-container'>
@@ -1389,6 +1397,7 @@ export default class PublishRealmModal extends Component<Signature> {
                       {{on 'input' this.handleCustomSubdomainInput}}
                       class='custom-subdomain-input'
                       spellcheck='false'
+                      {{ignoredByPasswordManagers}}
                       data-test-custom-subdomain-input
                     >
                       <:after as |Accessories|>
@@ -1419,7 +1428,9 @@ export default class PublishRealmModal extends Component<Signature> {
                 </div>
               {{else if this.claimedDomain}}
                 <WithLoadedRealm @realmURL={{this.currentRealmURL}} as |realm|>
-                  <RealmIcon @realmInfo={{realm.info}} class='realm-icon' />
+                  <RealmURLTooltip @realmURL={{this.currentRealmURL}}>
+                    <RealmIcon @realmInfo={{realm.info}} class='realm-icon' />
+                  </RealmURLTooltip>
                 </WithLoadedRealm>
                 <div class='domain-url-container'>
                   <span class='domain-url'>
@@ -1569,7 +1580,12 @@ export default class PublishRealmModal extends Component<Signature> {
                       @realmURL={{this.currentRealmURL}}
                       as |realm|
                     >
-                      <RealmIcon @realmInfo={{realm.info}} class='realm-icon' />
+                      <RealmURLTooltip @realmURL={{this.currentRealmURL}}>
+                        <RealmIcon
+                          @realmInfo={{realm.info}}
+                          class='realm-icon'
+                        />
+                      </RealmURLTooltip>
                     </WithLoadedRealm>
                     <div class='domain-url-container'>
                       <span class='domain-url'>{{overrideUrl}}</span>
@@ -1749,6 +1765,8 @@ export default class PublishRealmModal extends Component<Signature> {
         display: flex;
         flex-direction: column;
         gap: var(--boxel-sp-xs);
+        min-width: 0;
+        overflow-wrap: anywhere;
       }
 
       .publish-warning-icon {
@@ -1791,7 +1809,7 @@ export default class PublishRealmModal extends Component<Signature> {
           '.        . details action'
           '.        . error   error';
 
-        grid-template-columns: auto var(--boxel-sp-sm) 1fr auto;
+        grid-template-columns: auto var(--boxel-sp-sm) minmax(0, 1fr) auto;
 
         align-items: center;
         padding-top: var(--boxel-sp-lg);
@@ -1826,6 +1844,7 @@ export default class PublishRealmModal extends Component<Signature> {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-sm);
+        min-width: 0;
         margin-top: var(--boxel-sp);
       }
 
@@ -1841,11 +1860,13 @@ export default class PublishRealmModal extends Component<Signature> {
       .domain-url-container {
         display: flex;
         flex-direction: column;
+        min-width: 0;
       }
 
       .domain-url {
         flex: 1;
         font-size: var(--boxel-font-size-sm);
+        overflow-wrap: anywhere;
       }
 
       .url-part {
@@ -1859,8 +1880,9 @@ export default class PublishRealmModal extends Component<Signature> {
 
       .domain-info {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: var(--boxel-sp-sm);
+        column-gap: var(--boxel-sp-sm);
       }
 
       .last-published-at,
@@ -1889,8 +1911,6 @@ export default class PublishRealmModal extends Component<Signature> {
         display: flex;
         align-items: center;
         gap: var(--boxel-sp-xxxs);
-        background-color: transparent;
-        border: none;
         --boxel-button-min-height: 0;
       }
 
@@ -1986,12 +2006,14 @@ export default class PublishRealmModal extends Component<Signature> {
 
       .custom-subdomain-row {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--boxel-sp-xs);
       }
 
       .custom-subdomain-row :deep(.container) {
-        flex: 1;
+        flex: 1 1 12rem;
+        min-width: 0;
       }
 
       .custom-subdomain-row .claim-custom-subdomain-button {
@@ -2032,6 +2054,25 @@ export default class PublishRealmModal extends Component<Signature> {
         color: var(--boxel-error-200);
         font-size: var(--boxel-font-size-xs);
         font-weight: 500;
+      }
+
+      @container dialog-box (width <= 28rem) {
+        .domain-option {
+          grid-template-areas:
+            'checkbox . title   cancel'
+            'details  details details details'
+            'action   action  action  action'
+            'error    error   error   error';
+        }
+
+        .domain-details.full-width {
+          grid-column: 1 / -1;
+        }
+
+        .action {
+          justify-self: start;
+          margin: var(--boxel-sp-sm) 0 0;
+        }
       }
     </style>
   </template>

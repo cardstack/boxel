@@ -25,7 +25,6 @@ import {
   isIconResource,
   logger as runtimeLogger,
   resourceIdentity,
-  ri,
   rri,
   stringifyErrorForLog,
   wireFilterHasMatches,
@@ -51,7 +50,10 @@ import {
   LiveSearchTypeGate,
   stripJsonSuffix,
 } from '../lib/live-search-type-gate';
-import { normalizeRealms } from '../lib/realm-utils';
+import {
+  canonicalRealmIdentifier,
+  dedupeRealmsByIdentity,
+} from '../lib/realm-utils';
 import { searchErrorEntry } from '../lib/search-error-entry';
 
 import type LoaderService from '../services/loader-service';
@@ -112,6 +114,15 @@ interface Args {
     // The realm a no-realm card search targets (the realm the `@context` was
     // provided with). Only meaningful with `cardInitiated`.
     getDefaultRealm?: () => string | undefined;
+    // Narrows the realm events that can re-run this query, for a caller that
+    // can tell from an event alone that it leaves the results as they are.
+    // An event it accepts is handled as any other.
+    refreshOn?: (event: RealmEventContent) => boolean;
+    // Re-runs without the refresh window, keeping only a short jitter. For a
+    // query whose triggering events are few, as `refreshOn` can make them.
+    // Like the args above, `refreshOn` and `refreshPromptly` keep their last
+    // value when a later pass omits them, so neither can be unset.
+    refreshPromptly?: boolean;
   };
 }
 
@@ -205,6 +216,8 @@ export class SearchEntriesResource extends Resource<Args> {
   #previousRealms: string[] | undefined;
   #cardInitiated = false;
   #getDefaultRealm: (() => string | undefined) | undefined;
+  #refreshOn: ((event: RealmEventContent) => boolean) | undefined;
+  #refreshPromptly = false;
   #idleClearScheduled = false;
   #log = runtimeLogger('search-entries-resource');
   // Kept private for tests/internal load bookkeeping.
@@ -267,7 +280,8 @@ export class SearchEntriesResource extends Resource<Args> {
   }
 
   modify(_positional: never[], named: Args['named']) {
-    let { query, cardInitiated, getDefaultRealm } = named;
+    let { query, cardInitiated, getDefaultRealm, refreshOn, refreshPromptly } =
+      named;
 
     // Keep the previously provided values when optional args are omitted on
     // subsequent modify() calls (mirrors how the query is re-read each pass).
@@ -276,6 +290,12 @@ export class SearchEntriesResource extends Resource<Args> {
     }
     if (getDefaultRealm !== undefined) {
       this.#getDefaultRealm = getDefaultRealm;
+    }
+    if (refreshOn !== undefined) {
+      this.#refreshOn = refreshOn;
+    }
+    if (refreshPromptly !== undefined) {
+      this.#refreshPromptly = refreshPromptly;
     }
 
     if (query === undefined) {
@@ -333,7 +353,15 @@ export class SearchEntriesResource extends Resource<Args> {
     // realms array turns a render into a federated scan across the whole
     // server. A host-owned search (not card-initiated) keeps the all-realms
     // default.
-    let realms = normalizeRealms(
+    //
+    // The list keeps the caller's spelling of each realm (a registered prefix
+    // such as `@cardstack/catalog/`, or a URL), so rows carry `realmUrl` as
+    // the caller named the realm. What the server sends back names a realm by
+    // its URL; `realmUrlResolver` folds both sides to the form card ids carry
+    // before matching, and realm events reach a subscription under any
+    // spelling (MessageService keys them the same way).
+    let realms = dedupeRealmsByIdentity(
+      this.network.virtualNetwork,
       query.realms && query.realms.length > 0
         ? query.realms
         : this.#cardInitiated
@@ -351,6 +379,9 @@ export class SearchEntriesResource extends Resource<Args> {
         realm,
         unsubscribe: subscribeToRealm(realm, (event: RealmEventContent) => {
           if (this.#previousQuery === undefined) {
+            return;
+          }
+          if (this.#refreshOn && !this.#refreshOn(event)) {
             return;
           }
           // Two triggers re-run a subscribed search: an incremental index
@@ -399,7 +430,7 @@ export class SearchEntriesResource extends Resource<Args> {
               `prerender_html event on ${realm}; scheduling selective per-member refresh`,
             );
             this.#recordSelectiveRefresh(event);
-            this.#refreshScheduler.schedule();
+            this.#refreshScheduler.schedule({ prompt: this.#refreshPromptly });
             return;
           }
 
@@ -407,7 +438,7 @@ export class SearchEntriesResource extends Resource<Args> {
             `${event.eventName === 'prerender_html' ? 'prerender_html' : 'incremental index'} event on ${realm}; scheduling partial refresh`,
           );
           this.realmsNeedingRefresh.add(realm);
-          this.#refreshScheduler.schedule();
+          this.#refreshScheduler.schedule({ prompt: this.#refreshPromptly });
         }),
       }));
     }
@@ -587,11 +618,15 @@ export class SearchEntriesResource extends Resource<Args> {
       // A paginated query never takes the realm-scoped path: with the held
       // rows page-limited, no whole-set total can be reconstituted from a
       // realm-subset fetch — the full re-run keeps `meta` server-accurate.
+      // Nor does a query naming no page whose held rows fall short of the
+      // total: the server pages every search, so those rows are a first page
+      // too.
       let isPartialRefresh =
         this.hasCompletedFullRun &&
         this.realmsNeedingRefresh.size > 0 &&
         query.page === undefined &&
-        !namesItsOperation(query);
+        !namesItsOperation(query) &&
+        !isShortPage(this._meta, this._entries.length);
       let realmsToFetch = isPartialRefresh
         ? [...this.realmsNeedingRefresh]
         : this.realmsToSearch;
@@ -602,9 +637,18 @@ export class SearchEntriesResource extends Resource<Args> {
         // has already resolved a no-realm card search to the current realm (see
         // modify); the flag keeps `searchEntries` from re-expanding an empty
         // list back to all realms.
-        let doc = await this.runtimeStore.searchEntries(query, realmsToFetch, {
-          cardInitiated: this.#cardInitiated,
-        });
+        let fetchEntries = (realms: string[]) =>
+          this.runtimeStore.searchEntries(query, realms, {
+            cardInitiated: this.#cardInitiated,
+          });
+        let doc = await fetchEntries(realmsToFetch);
+        // A realm-subset answer that came back short of its own total is a
+        // first page, not every row those realms hold, so merging it would
+        // drop the rest. Re-run over every realm instead.
+        if (isPartialRefresh && isShortPage(doc.meta, doc.data.length)) {
+          isPartialRefresh = false;
+          doc = await fetchEntries(this.realmsToSearch);
+        }
         await this.loadStylesheets(doc);
         let fresh = this.buildEntries(doc);
 
@@ -733,8 +777,9 @@ export class SearchEntriesResource extends Resource<Args> {
   // Refreshable = the html branch is in play (the default resolution or an
   // explicit `html`) and any other selection is `item`. An item-only fieldset
   // is NOT refreshable even though the GET could spell it: without the html
-  // branch the search runs the live-search projection, which excludes rows
-  // with an effective error — and a render error lands on the
+  // branch the search runs the data-only projection. That projection excludes
+  // file rows with an effective error, and its full-text `matches` skips a
+  // card with a current render error. A render error lands on the
   // prerendered_html channel, so such a query's membership can flip on the
   // very event being routed. It takes the coarse re-run instead.
   #fieldsetIsRefreshable(fields: string[] | undefined): boolean {
@@ -892,17 +937,21 @@ export class SearchEntriesResource extends Resource<Args> {
   // Resolves a URL to the searched realm holding it, in the form entry rows
   // carry as `realmUrl`. One RealmPaths per searched realm per call.
   private realmUrlResolver(): (id: string) => string {
-    let realmPaths = this.realmsToSearch.map(
-      (realm) => new RealmPaths(ri(realm)),
-    );
+    let { virtualNetwork } = this.network;
+    let targets = this.realmsToSearch.map((realm) => ({
+      realm,
+      paths: new RealmPaths(canonicalRealmIdentifier(virtualNetwork, realm)),
+    }));
     return (id: string): string => {
-      let idRRI = rri(id);
-      for (let paths of realmPaths) {
+      // The server names an entry, and a realm in `realmTotals`, by its URL;
+      // folded, it compares with the searched realms in one form.
+      let idRRI = rri(virtualNetwork.unresolveURL(id));
+      for (let { realm, paths } of targets) {
         if (paths.inRealm(idRRI)) {
-          return paths.url;
+          return realm;
         }
       }
-      return new RealmPaths(this.network.virtualNetwork.toURL(id)).url;
+      return new RealmPaths(virtualNetwork.toURL(id)).url;
     };
   }
 
@@ -1012,6 +1061,16 @@ function namesItsOperation(query: SearchEntryWireQuery | undefined): boolean {
     (query as Partial<NamedQueryInvocation> | undefined)?.operation !==
     undefined
   );
+}
+
+// Whether a result holds fewer rows than its total counts. The server pages
+// every search, including one that names no page, so such a result is a first
+// page rather than every matching row.
+function isShortPage(
+  meta: EntryCollectionDocument['meta'],
+  rowCount: number,
+): boolean {
+  return (meta.page?.total ?? 0) > rowCount;
 }
 
 function buildRendering(
@@ -1147,6 +1206,8 @@ export function getSearchEntriesResource(
     // callers leave these unset and keep the all-realms default.
     cardInitiated?: boolean;
     getDefaultRealm?: () => string | undefined;
+    refreshOn?: (event: RealmEventContent) => boolean;
+    refreshPromptly?: boolean;
   },
 ) {
   return SearchEntriesResource.from(parent, () => ({
@@ -1154,6 +1215,8 @@ export function getSearchEntriesResource(
       query: getQuery(),
       cardInitiated: opts?.cardInitiated,
       getDefaultRealm: opts?.getDefaultRealm,
+      refreshOn: opts?.refreshOn,
+      refreshPromptly: opts?.refreshPromptly,
     },
   })) as SearchEntriesResource;
 }

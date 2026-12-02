@@ -1,7 +1,11 @@
 import QUnit from 'qunit';
 const { module, test, assert } = QUnit;
 
-import { fulfillReadRealmFileCalls } from '../lib/bot-tools/read-realm-file/fulfillment.ts';
+import {
+  fulfillReadRealmFileCall,
+  type ReadRealmFileFulfillmentDeps,
+  type ReadRealmFileFulfillmentOutcome,
+} from '../lib/bot-tools/read-realm-file/fulfillment.ts';
 import {
   READ_REALM_FILE_MAX_URLS,
   READ_REALM_FILE_TOOL_NAME,
@@ -71,6 +75,19 @@ function baseDeps(client: any, extra: object = {}) {
     delegatedUserRealmSessions: sessions(),
     ...extra,
   };
+}
+
+// The calls of one response, fulfilled one at a time as the bot's call loop
+// does.
+async function fulfillReadRealmFileCalls(
+  calls: any[],
+  deps: ReadRealmFileFulfillmentDeps,
+): Promise<ReadRealmFileFulfillmentOutcome[]> {
+  let outcomes: ReadRealmFileFulfillmentOutcome[] = [];
+  for (let call of calls) {
+    outcomes.push(await fulfillReadRealmFileCall(call, deps));
+  }
+  return outcomes;
 }
 
 // Reads the (stringified) data payload back off a recorded event.
@@ -283,6 +300,35 @@ module('fulfillReadRealmFileCalls', () => {
     assert.strictEqual(data.context.agentId, AGENT_ID);
   });
 
+  test('a file named in prefix form is read from the URL its prefix stands for', async () => {
+    let { client, sent } = fakeClient();
+    let fetched: string[] = [];
+    let fetch = (async (url: string) => {
+      fetched.push(url);
+      return new Response('export class CardDef {}', { status: 200 });
+    }) as unknown as typeof globalThis.fetch;
+
+    let outcomes = await fulfillReadRealmFileCalls(
+      [readRealmFileCall('c1', { urls: ['@cardstack/base/card-api.gts'] })],
+      baseDeps(client, {
+        fetch,
+        realmPrefixes: new Map([
+          ['@cardstack/base/', 'https://localhost:4201/base/'],
+        ]),
+        uploadText: async () => 'https://localhost/media/card-api',
+      }),
+    );
+
+    assert.deepEqual(outcomes, [
+      { commandRequestId: 'c1', ok: true, published: true },
+    ]);
+    assert.deepEqual(fetched, ['https://localhost:4201/base/card-api.gts']);
+    assert.strictEqual(
+      dataOf(sent[0]).attachedFiles[0].sourceUrl,
+      'https://localhost:4201/base/card-api.gts',
+    );
+  });
+
   test('one call with many urls reads them all into a single result event', async () => {
     let { client, sent } = fakeClient();
     let otherUrl = 'https://localhost:4201/user/jane/notes.md';
@@ -318,6 +364,47 @@ module('fulfillReadRealmFileCalls', () => {
       [FILE_URL, otherUrl],
       'one attachment per distinct url',
     );
+  });
+
+  test('a SKILL.md or a references/*.md, found by path, reaches the model with its links absolute; other markdown as stored', async () => {
+    let { client } = fakeClient();
+    let notesUrl = 'https://localhost:4201/user/jane/notes.md';
+    let referenceUrl = 'https://localhost:4201/user/jane/references/notes.md';
+    let body = 'See [the rules](references/rules.md) and [home](../index.md).';
+    let fetch = (async () =>
+      new Response(body, {
+        status: 200,
+      })) as unknown as typeof globalThis.fetch;
+    let uploaded: string[] = [];
+
+    await fulfillReadRealmFileCalls(
+      [readRealmFileCall('c1', { urls: [FILE_URL, referenceUrl, notesUrl] })],
+      baseDeps(client, {
+        fetch,
+        uploadText: async (content: string) => {
+          uploaded.push(content);
+          return `https://localhost/media/${uploaded.length}`;
+        },
+      }),
+    );
+
+    assert.true(
+      uploaded.includes(
+        'See [the rules](https://localhost:4201/user/jane/skills/trip-planner/references/rules.md) and [home](https://localhost:4201/user/jane/skills/index.md).',
+      ),
+      'the SKILL.md is uploaded with links resolved against its own URL',
+    );
+    assert.true(
+      uploaded.includes(
+        'See [the rules](https://localhost:4201/user/jane/references/references/rules.md) and [home](https://localhost:4201/user/jane/index.md).',
+      ),
+      'any .md in a references/ folder counts as a skill file, so its links are resolved too',
+    );
+    assert.true(
+      uploaded.includes(body),
+      'other markdown is uploaded unchanged',
+    );
+    assert.strictEqual(uploaded.length, 3);
   });
 
   test('a partial read attaches what succeeded and names what failed', async () => {

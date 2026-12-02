@@ -1,6 +1,6 @@
 ---
 name: prerender-sizing
-description: Pick or adjust the prerender server's pool envelope (`PRERENDER_PAGE_POOL_MIN` / `_MAX` / `_HIGH_PRIORITY_MAX` / `_HIGH_PRIORITY_THRESHOLD` / `_IDLE_CONTRACTION_MS` / `_SHARED_CONTEXT_CAP`) and ECS task CPU/memory using observed telemetry, not round-number intuition. Use this skill whenever an operator asks "are we sized right?", wants to change the envelope after a workload shift, considers a new ECS task size, or hits memory pressure / OOM on the prerender service. Layers on top of the `aws-access` skill for the underlying CloudWatch + DB plumbing; that skill is a prerequisite.
+description: Pick or adjust the prerender server's pool envelope (`PRERENDER_PAGE_POOL_MIN` / `_MAX` / `_HIGH_PRIORITY_MAX` / `_HIGH_PRIORITY_THRESHOLD` / `_IDLE_CONTRACTION_MS` / `_SHARED_CONTEXT_CAP`) and ECS task CPU/memory using observed telemetry, not round-number intuition. Use this skill whenever an operator asks "are we sized right?", wants to change the envelope after a workload shift, considers a new ECS task size, hits memory pressure / OOM on the prerender service, or changes the worker counts (`WORKER_AUTOMATION_PRIORITY_COUNT` and the other lanes) that decide how many tabs the workers can hold, including automation runs. Layers on top of the `aws-access` skill for the underlying CloudWatch + DB plumbing; that skill is a prerequisite.
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
@@ -136,6 +136,32 @@ aws --profile $PROFILE logs filter-log-events \
 
 The output is a histogram: how many snapshots saw each `(totalTabs, totalPending)` combination. The mode is the typical state during the peak; the max `totalTabs` is what the pool actually grew to.
 
+#### Per-process memory — which part of the task holds it?
+
+CloudWatch's `MemoryUtilization` is the whole task. The prerender server's own lines split it. `prerender-heap` (every 30 s) is Node. `prerender-chrome-memory` (every 30 s) is Chrome's processes, read from `/proc`, plus the container's cgroup:
+
+```
+prerender-chrome-memory chromeBrowserMB=… chromeGpuMB=… chromeOtherMB=… chromeRenderers=N chromeRendererSumMB=… chromeRendererMaxMB=… chromeRendererMaxPid=… cgroupWorkingSetMB=… cgroupAnonMB=… cgroupFileMB=…
+```
+
+Every `visit prerendered` line carries the same fields, plus the visit's tab heap (`tabJsHeapUsedMB`, `tabDomHeapMB`, `tabBuffersMB`).
+
+```sh
+aws --profile $PROFILE logs filter-log-events \
+  --log-group-name ecs-boxel-prerender-server-${ENV} \
+  --start-time $(date -u -d "$PEAK_START" +%s)000 \
+  --end-time $(date -u -d "$PEAK_END" +%s)000 \
+  --filter-pattern '"prerender-chrome-memory"' \
+  --query 'events[*].message' --output text \
+| tr '\t' '\n' | grep -oE 'chromeRenderers=[0-9]+ chromeRendererSumMB=[0-9]+ chromeRendererMaxMB=[0-9]+|cgroupWorkingSetMB=[0-9]+'
+```
+
+Read it before resizing:
+
+- **Memory spread across renderers** (`chromeRendererSumMB` grows with `chromeRenderers`, and `chromeRendererMaxMB` stays near the per-tab average) is pool size. The marginal cost below applies, and sizing is the right lever.
+- **One renderer holding most of it** (`chromeRendererMaxMB` near `cgroupWorkingSetMB`) is a single render, usually one that also logs a render timeout with `mainThreadResponsive=false`. More memory only moves that card's ceiling. Chase it with the `indexing-diagnostics` skill (Mode I) instead of resizing.
+- **A large `cgroupFileMB` beside small process figures** is shared memory Chrome passes between its processes. It lives in the temp dir under `--disable-dev-shm-usage`, so it counts against the task but belongs to no single process.
+
 #### DB — render-timing distribution
 
 Confirms whether the system held under pressure (zero render-timeouts) or was at the edge. Queries the `boxel_index.diagnostics` JSONB column via the `aws-access` skill's port-forward + `claude_readonly_user` flow.
@@ -192,7 +218,7 @@ marginal_per_tab = (peak_memory_bytes − baseline_bytes) / N_at_peak
 
 `peak_memory_bytes` = `peak_memory_pct × allocated_memory`. If the task is 8 GB and peak is 98 %, that's 7.84 GB used.
 
-`baseline_bytes` is approximately 2 GB on the current boxel prerender. If the workload changes substantially (Node major version, Chrome major version, observability instrumentation), measure it directly: tail the prerender server logs at idle and capture the `RSS` of the process after standby refresh has settled and the pool has 0 active tabs.
+`baseline_bytes` is approximately 2 GB on the current boxel prerender. If the workload changes substantially (Node major version, Chrome major version, observability instrumentation), measure it directly: at idle, after standby refresh has settled and the pool has 0 active tabs, add `prerender-heap`'s `rssMB` to `prerender-chrome-memory`'s `chromeBrowserMB + chromeGpuMB + chromeOtherMB`. `chromeRendererSumMB / chromeRenderers` at a busy moment is a direct reading of `marginal_per_tab` to check the derivation below against.
 
 `N_at_peak` is the max `totalTabs` from the queue-snapshot histogram above. Note that this includes standby (the standby contexts also pin memory).
 
@@ -227,7 +253,7 @@ Now apply the projection plus operational judgment:
 - **`MIN`** — the idle floor. From queue-snapshot data: what's the typical low-load tab count? Pick `MIN` slightly above that so the manager's warm-vacancy routing has cached affinities to route to. On boxel today, MIN=2 covers the steady state.
 - **`MAX`** — the any-priority burst ceiling. From queue-snapshot data: what's the observed peak `totalTabs`? Pick `MAX` at-or-just-above that. Values above the 80 % memory line are undersized; values below the observed peak will throttle under existing workload. On boxel today, MAX=6 covers all 7 d observations.
 - **`HP_MAX`** — the high-priority ceiling. Should give priority-10 traffic 1–2 reserved expansion slots beyond `MAX` for the worst-case "low-priority workload has saturated MAX, user comes in" scenario. Has to fit memory at 80 %. On boxel today, HP_MAX=8 fits 16 GB at 55 %.
-- **`HIGH_PRIORITY_THRESHOLD`** — the bar that unlocks HP tier. Above the system-initiated tiers (`systemInitiatedPriority = 1`, `systemInitiatedPrerenderHtmlPriority = 0`), at-or-below the user-initiated tiers (`userInitiatedPriority = 10`, `userInitiatedPrerenderHtmlPriority = 9`). Default 5 leaves room for an intermediate priority level (e.g. live-refresh) to also benefit without re-tuning.
+- **`HIGH_PRIORITY_THRESHOLD`** — the bar that unlocks HP tier. Set it to `userInitiatedPrerenderHtmlPriority` (9), so that only user-initiated work (`userInitiatedPriority = 10`, `userInitiatedPrerenderHtmlPriority = 9`) can reach the reserved headroom. A run-command job carries its job priority into the render, so any value from 2 to 5 also admits automation runs (`automationInitiatedPriority = 5`) to the HP tier. Scheduled work then competes for the slots held for a user who is waiting, and `HP_MAX` has to cover every concurrent automation run as well as the user burst. The system-initiated tiers (`systemInitiatedPriority = 1`, `systemInitiatedPrerenderHtmlPriority = 0`) sit below any sensible value.
 - **`IDLE_CONTRACTION_MS`** — the hysteresis window. Long enough to absorb sequential render trains from a typical fan-out; short enough that contraction reaches MIN within a few minutes. Default 60 000 ms (1 minute) works for most workloads.
 - **`SHARED_CONTEXT_CAP`** — the absolute LRU cap on cached BrowserContexts. Default `HP_MAX × 1.5` keeps the LRU stable across expansion + contraction cycles.
 
@@ -309,13 +335,96 @@ The 16 GB resize is what makes HP_MAX=8 safe. On the existing 8 GB task, MAX=6 i
 - `MIN = 2`
 - `MAX = 6`
 - `HP_MAX = 8`
-- `HIGH_PRIORITY_THRESHOLD = 5`
+- `HIGH_PRIORITY_THRESHOLD = 9`
 - `IDLE_CONTRACTION_MS = 60_000`
 - `SHARED_CONTEXT_CAP = 12` (HP_MAX × 1.5)
 
 ### Cost delta
 
 4 vCPU / 8 GB ($0.197/hr) → 2 vCPU / 16 GB ($0.152/hr) = **−23 %** per task. Doubles the memory ceiling while reducing spend.
+
+## Automation runs and the worker lanes
+
+An automation run is a run-command job at `automationInitiatedPriority` (5). It holds one warm prerender tab for the whole run, up to `MAX_RUN_SECONDS` (20 minutes), where a render gives its tab back within 60 seconds. This section records what a run's tab costs, the worker counts chosen against it, and how to measure it again. The lanes themselves are in the `automations` skill (_The queue tier and worker lane_).
+
+### What a run costs its tab
+
+The script runs in a QuickJS runtime on a Web Worker inside the tab, so its memory is the tab renderer's. The runtime's own heap is capped at 8 MB (`runtime.setMemoryLimit` in `packages/host/app/lib/realm-runner/worker.ts`). That cap doesn't bound the work the script asks the tab to do: card searches and reads, file reads and writes, captures and operation calls run on the tab's main thread through the host store (`RealmFsSession` in `packages/host/app/tools/run-realm-code.ts`). Count a run tab as one render tab on the strength of the measurement below, which covered scripts that search, count and write, with no captures or operation calls. A run that captures or invokes operations needs its own reading.
+
+| Reading                        | Where                       | Value                                                                                                                   |
+| ------------------------------ | --------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| One run's tab, first run on it | local dev stack, 2026-11-16 | 211 MB PSS / 342 MB RSS at its peak, settling to about 140 MB PSS                                                       |
+| Further runs on the same tab   | local dev stack, 2026-11-16 | no measurable growth (3 minimal runs, then 3 runs of the catalog's card-count example over 60 cards)                    |
+| Render tabs beside it          | local dev stack, 2026-11-16 | 151–464 MB PSS each                                                                                                     |
+| Render tabs                    | staging, 24 h to 2026-11-16 | task working set at 1 tab and at 8 tabs: p50 1.2 → 4.5 GB, about 470 MB per tab; p95 2.2 → 5.0 GB, about 400 MB per tab |
+| One run's tab                  | staging                     | take it with _Measuring a run's tab_ below, and compare it with render tabs from the same window                        |
+
+The local readings and the staging readings are separate populations. Compare a run tab only with render tabs measured in the same place.
+
+### The counts
+
+|            | Worker tasks | Workers per task (all-priority / automation / high-priority) | Task memory | Heap limit per worker |
+| ---------- | -----------: | :----------------------------------------------------------: | ----------: | --------------------: |
+| staging    |            5 |                          1 / 1 / 3                           |    5120 MiB |                454 MB |
+| production |            5 |                          1 / 1 / 3                           |   10240 MiB |               1222 MB |
+
+`WORKER_AUTOMATION_PRIORITY_COUNT` is an SSM parameter the infra repo's boxel-worker config creates at 1 and then leaves to the console, like `WORKER_ALL_PRIORITY_COUNT` and `WORKER_HIGH_PRIORITY_COUNT`. The task count is the worker service's desired count, which Terraform doesn't change after it creates the service; set it with `aws ecs update-service --desired-count`. A change to the workers per task or the task memory also changes `PRICING_WORKER_TASK_PROCESSES` and `PRICING_WORKER_TASK_MEMORY_GB`, which Terraform doesn't update after creating them: edit them in the same deploy (see the `pricing` skill).
+
+Why these values:
+
+1. **One automation worker per task** gives scheduled runs a lane that a system backlog, such as a full reindex, can't hold up. When no run is due, it serves user-initiated work, so it is never idle.
+2. **At most tasks × (automation + all-priority) runs hold tabs at once: 5 × 2 = 10 per environment.** The all-priority workers also claim runs, so the automation count alone doesn't bound it. Fewer is usual: runs of one automation go one at a time (its `automation:<id>` concurrency group), and on one prerender server, runs of one realm and identity share one tab. The manager prefers a warm, idle server to the one an affinity last used, so a second concurrent run of the same realm and identity can take a tab on another server.
+3. **No prerender resize.** A run is below `PRERENDER_HIGH_PRIORITY_THRESHOLD` (9), so it can't grow the pool past `PRERENDER_PAGE_POOL_MAX`. `HP_MAX` stays the memory invariant, and a measured run tab cost no more than the render tabs beside it (_What a run costs its tab_). Check that the deployed threshold is 9: at 5 or less, runs reach the high-priority headroom and `HP_MAX` has to cover them too.
+4. **The cost is tab occupancy, not memory.** With `MAX = 6` on 4 prerender tasks, the fleet has 24 ordinary tabs. A burst of due runs could hold 10 of them for up to 20 minutes, leaving 14 for index renders. Before raising the automation count, or adding worker tasks, project that split again, and add prerender tasks if index renders' `tabQueueMs` rises during run bursts. The infra boxel-prerender config's `recommended_prerender_ecs_count` output is not this bound: it divides every worker process by `PRERENDER_PAGE_POOL_MIN`, as though each held a steady `MIN`-sized share, and reads 13 for 5 tasks × 5 workers with `MIN = 2`.
+5. **System-tier work waits behind runs on the all-priority lane.** Only the all-priority workers serve system-tier jobs (deployed tasks run no system-index lane). While an all-priority worker holds a run, its task serves no system-tier work, including while the run only waits for its realm and identity's tab. When every all-priority worker holds one, system indexing waits up to a run's time limit.
+6. **Task memory keeps each worker's heap at least what four workers had.** The worker manager divides the task's memory across all its workers (`workerHeapLimitMb`). Five workers in a 4096 MiB task get 300 MB each. Staging's 5120 MiB gives each 454 MB, against 440 MB for four workers in 4096 MiB; production's 10240 MiB gives 1222 MB, against 1208 MB for four in 8192 MiB.
+
+Cost at Fargate list prices in us-east-1 (staging on ARM64, production on X86_64), all worker tasks:
+
+|                                 | Before (4 tasks) | After (5 tasks) | Change |
+| ------------------------------- | ---------------: | --------------: | -----: |
+| staging (2 vCPU / 4 → 5 GB)     |       $231/month |      $301/month |   +$71 |
+| production (2 vCPU / 8 → 10 GB) |       $340/month |      $458/month |  +$118 |
+
+Queue wait for runs that come due together is arithmetic. A run waits about (runs due ahead of it ÷ workers that can claim a run) × run length, and two runs of one automation never overlap. Runs of different automations that act as the same identity in one realm also take turns when they reach the same prerender server's tab. The later one holds its worker while it waits, and the wait comes off its script's time limit, so it can time out before its script starts.
+
+### Measuring a run's tab
+
+**On a local dev stack.** Put an automation card in a realm whose direct writer is a registered Matrix user. The card adopts from `@cardstack/catalog/automation/automation#Automation`, links a script, and needs no triggers. `pnpm run-automation` (the `automations` skill) runs it without switching it on. Then sample the prerender server's Chrome renderers while it runs:
+
+```sh
+PRERENDER_PID=$(lsof -tiTCP:4221 -sTCP:LISTEN | head -1)
+CHROME_PID=$(pgrep -P "$PRERENDER_PID" chrome | head -1)
+# Every renderer under this prerender server's Chrome, with its PSS in MB.
+# Linux only: it reads /proc.
+while sleep 0.5; do
+  for p in $(pstree -pT "$CHROME_PID" | grep -oE '\([0-9]+\)' | tr -d '()'); do
+    grep -qa -- '--type=renderer' /proc/$p/cmdline 2>/dev/null || continue
+    echo "$(date +%s) $p $(awk '/^Pss:/ {print int($2/1024)}' /proc/$p/smaps_rollup)"
+  done
+done
+```
+
+Run the automation a few times, 20 seconds apart, noting each start. The run's tab is the renderer that appears or grows at the first run's start. Compare its peak with the other renderers' over the same window.
+
+**On staging.** `prerender-chrome-memory` and `prerender-queue-snapshot` are logged every 30 seconds (`PRERENDER_QUEUE_SNAPSHOT_INTERVAL_MS`), so a run of a few seconds can fall between two samples. Measure with a run that lasts at least two minutes, such as a script that repeats its searches until then:
+
+```js
+/* global realm */
+const until = Date.now() + 120_000;
+let searches = 0;
+while (Date.now() < until) {
+  await realm.cards.search({});
+  searches++;
+}
+await realm.activity({ message: `${searches} searches`, current: 1, total: 1 });
+```
+
+Give its card a `seconds` cap above the loop's length. Then:
+
+1. `automation_runs` gives the run's `started_at` and `finished_at` (read-only DB access, from the `aws-access` skill).
+2. The task that held the run's tab is the one whose `prerender-queue-snapshot` lines list the run's affinity, `realm:<realm>#run:<identity>`, inside that window. The snapshot lists every affinity holding a tab, so this works whatever the script logs.
+3. On that task's stream, take `chromeRenderers`, `chromeRendererSumMB` and `cgroupWorkingSetMB` before, during and after the run, and compare the growth with the per-tab cost derived in Step 2.
 
 ## Pitfalls
 
@@ -324,6 +433,8 @@ The 16 GB resize is what makes HP_MAX=8 safe. On the existing 8 GB task, MAX=6 i
 - **CPU < memory in priority for prerender.** If you're tempted to bump CPU, check the simultaneous-rendering count first. Almost always you can shrink CPU and grow memory for net wins.
 - **80 % is the working ceiling, not the maximum.** Reserve the last 20 % for LRU growth, standby refresh churn, runtime-exception capture buffers, and Node V8 retained-heap overhead.
 - **`HP_MAX` is the memory invariant, not `MAX`.** The pool can reach `HP_MAX` under any priority-10 burst; size memory for that worst case.
+- **Every automation worker is a tab of demand.** An automation run is a run-command job, and a run-command job runs its command in a prerender tab (`prerenderer.runCommand`) at its job priority, holding the tab until the command returns. The workers that can claim one are the automation lane (`--automationCount`, `WORKER_AUTOMATION_PRIORITY_COUNT`) and the all-priority lane, and the automation lane also claims user-initiated work when no run is due. Raising `WORKER_AUTOMATION_PRIORITY_COUNT` raises the number of tabs the workers can hold at once across every worker task that the prerender manager routes here. Re-run the projection in Step 3 with that many more concurrent tabs before raising it. On the worker side, the worker manager divides its own task memory across every worker it starts, automation workers included (`workerHeapLimitMb`), so each added worker also shrinks every other worker's heap in that task.
+- **Automation runs share warm tabs, one per realm and identity.** A run never starts a tab of its own (ADR 025 §1.2): it goes to its automation realm's run affinity, `realm:<realm>#run:<identity>`, which the manager routes like any realm affinity, and the pool gives it a warm tab of that affinity, an orphan context's, a standby, or an idle tab it steals, like any other render. The pool holds a run affinity to **one** tab (`isRunAffinityKey`, `#tabCapFor` in `page-pool.ts`), so two runs of one realm and identity take turns on that tab, while runs of different realms or identities each take a tab. Count concurrent automation tabs as the distinct (realm, identity) pairs with a run in flight, at most the workers that can claim a run. A run holds its tab for its whole time limit, up to `MAX_RUN_SECONDS` (20 minutes), against the 60-second render timeout of everything else, so a few long runs pin tabs that index renders can't borrow until they finish. A run's tab takes its run token in the page's memory, not in the context's `boxel-session` (`runCommandAttempt` in `render-runner.ts`; see the `automations` skill), and the host drops it before the run answers. A run that never answers (its tab's wait times out, or the attempt throws) loses its tab: `runCommandAttempt` evicts the run's affinity, so a page that may still be running the script with the token never goes back to the pool.
 - **Validate with a synthetic stress test before promoting to prod.** Concurrent catalog full reindex + simulated user reindex; pass criteria: high-priority p95 `tabQueueMs` < 1 s, memory peak < 80 %, CPU peak < 80 %, zero 145 s timeouts.
 
 ## Where to set the values

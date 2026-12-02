@@ -335,6 +335,8 @@ function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
         'shared-pass-both',
         'shared-pass-mixed-card',
         'shared-pass-mixed-peer',
+        'shared-pass-silent',
+        'shared-pass-announcing',
         'version-target',
         'patch-over-http',
         'patch-over-batch',
@@ -431,6 +433,39 @@ module(basename(import.meta.filename), function (hooks) {
     );
   }
 
+  function eventNames(clientRequestId: string) {
+    return (event: IncrementalIndexEventContent) =>
+      event.clientRequestId === clientRequestId ||
+      (event.coalescedWrites ?? []).some(
+        (write) => write.clientRequestId === clientRequestId,
+      );
+  }
+
+  async function withCapturedIncrementalIndexEvents<T>(
+    run: () => Promise<T>,
+  ): Promise<{ result: T; events: IncrementalIndexEventContent[] }> {
+    let events: IncrementalIndexEventContent[] = [];
+    let originalBroadcast = realmAdapter.broadcastRealmEvent;
+    let broadcast = originalBroadcast.bind(realmAdapter);
+    realmAdapter.broadcastRealmEvent = async (event, ...args) => {
+      if (
+        event.eventName === 'index' &&
+        event.indexType === 'incremental' &&
+        !('realmWide' in event)
+      ) {
+        events.push(event);
+      }
+      return await broadcast(event, ...args);
+    };
+    try {
+      let result = await run();
+      await realm.incrementalIndexing();
+      return { result, events };
+    } finally {
+      realmAdapter.broadcastRealmEvent = originalBroadcast;
+    }
+  }
+
   // The realm events a batch is answerable for: the incremental index event it
   // broadcasts, and the file-change event naming a path it touched. Filtering
   // by path rather than counting everything keeps the assertion about this
@@ -445,7 +480,11 @@ module(basename(import.meta.filename), function (hooks) {
           ...(event.removed ?? []),
         ].includes(localPath);
       }
-      if (event.eventName === 'index' && event.indexType === 'incremental') {
+      if (
+        event.eventName === 'index' &&
+        event.indexType === 'incremental' &&
+        !('realmWide' in event)
+      ) {
         return event.invalidations.includes(instanceURL);
       }
       return false;
@@ -639,37 +678,32 @@ module(basename(import.meta.filename), function (hooks) {
 
     // The realm broadcasts into the Matrix room out of band from the commit,
     // so wait for the batch's own event to arrive before counting.
-    await waitUntil(async () => {
-      let seen = await incrementalIndexEventsSince(since);
-      return seen.some((event) => event.clientRequestId === 'batch-1');
-    });
+    let namesBatch = eventNames('batch-1');
+    await waitUntil(async () =>
+      (await incrementalIndexEventsSince(since)).some(namesBatch),
+    );
     // Filtered to the paths this batch touched rather than counted over the
     // window: the realm is shared across this file's tests and broadcasts are
     // fire-and-forget, so a straggler from an earlier test can land inside it.
     let indexEvents = (await incrementalIndexEventsSince(since)).filter(
       (event) =>
-        event.invalidations.includes(`${testRealmHref}commit-write`) ||
-        event.invalidations.includes(`${testRealmHref}commit-delete`),
+        namesBatch(event) &&
+        (event.invalidations.includes(`${testRealmHref}commit-write`) ||
+          event.invalidations.includes(`${testRealmHref}commit-delete`)),
     );
     assert.strictEqual(
       indexEvents.length,
       1,
       `the batch broadcasts one index event (got ${indexEvents.length})`,
     );
-    assert.strictEqual(
-      indexEvents[0].clientRequestId,
-      'batch-1',
-      "the event carries the batch's own client request id",
+    assert.true(
+      namesBatch(indexEvents[0]),
+      'the event names the batch among its callers',
     );
     assert.deepEqual(
       [...indexEvents[0].invalidations].sort(),
       [`${testRealmHref}commit-write`, `${testRealmHref}commit-delete`].sort(),
       'the one event covers both the write and the removal',
-    );
-    assert.strictEqual(
-      indexEvents[0].coalescedWrites,
-      undefined,
-      'a pass that indexed one publish announces it in the single-writer form',
     );
   });
 
@@ -811,6 +845,105 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
+  test('a pass shared by a write that asked for no realm events and one that did is announced by the one that did', async function (assert) {
+    let silent = `${testRealmHref}shared-pass-silent`;
+    let announcing = `${testRealmHref}shared-pass-announcing`;
+    let jobsBefore = await indexJobIds();
+    let { holder, release } = await holdIndexingLane();
+    let since = Date.now();
+    let writes: Promise<unknown>[] = [];
+    try {
+      // The silent write joins the pending pass first, which is the position
+      // that makes a caller the pass's announcer.
+      writes.push(
+        Promise.resolve(
+          request
+            .post('/shared-pass-silent.json')
+            .set('Accept', 'application/vnd.card+source')
+            .set('Content-Type', 'text/plain;charset=UTF-8')
+            .set('X-Boxel-Client-Request-Id', 'source:silent-deploy')
+            .set('X-Boxel-Realm-Events', 'none')
+            .send(
+              JSON.stringify({
+                data: {
+                  type: 'card',
+                  attributes: { firstName: 'Silent' },
+                  meta: { adoptsFrom: PERSON },
+                },
+              }),
+            ),
+        ),
+      );
+      await waitUntil(async () =>
+        (await pendingIndexCallers()).includes('source:silent-deploy'),
+      );
+      writes.push(
+        Promise.resolve(
+          request
+            .patch('/shared-pass-announcing')
+            .set('Accept', 'application/vnd.card+json')
+            .set('X-Boxel-Client-Request-Id', 'instance:announcing-tab')
+            .send({
+              data: {
+                type: 'card',
+                attributes: { firstName: 'Announced' },
+                meta: { adoptsFrom: PERSON },
+              },
+            }),
+        ),
+      );
+      await waitUntil(async () =>
+        (await pendingIndexCallers()).includes('instance:announcing-tab'),
+      );
+    } finally {
+      release.fulfill();
+    }
+    let responses = (await Promise.all(writes)) as { status: number }[];
+    await holder.done;
+    await realm.incrementalIndexing();
+    assert.deepEqual(
+      responses.map((response) => response.status),
+      [204, 200],
+      'both writes are served',
+    );
+    let newJobs = (await indexJobIds()).filter(
+      (id) => !jobsBefore.includes(id),
+    );
+    assert.strictEqual(
+      newJobs.length,
+      1,
+      `the two writes share one index pass (got ${newJobs.length})`,
+    );
+
+    let eventsForPass = async () =>
+      (await incrementalIndexEventsSince(since)).filter(
+        (event) =>
+          event.invalidations.includes(silent) ||
+          event.invalidations.includes(announcing),
+      );
+    await waitUntil(async () => (await eventsForPass()).length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    let events = await eventsForPass();
+    assert.strictEqual(
+      events.length,
+      1,
+      `the shared pass is announced once (got ${events.length})`,
+    );
+    let [event] = events;
+    assert.strictEqual(
+      event.clientRequestId,
+      'instance:announcing-tab',
+      'the writer that wants realm events announces the pass',
+    );
+    assert.deepEqual(
+      (event.coalescedWrites ?? [])
+        .map(({ clientRequestId }) => clientRequestId)
+        .sort(),
+      ['instance:announcing-tab', 'source:silent-deploy'],
+      'and names the silent write among the writes the pass indexed',
+    );
+  });
+
   test('a write whose module flush was shared names its own instances in the event it announces', async function (assert) {
     let instance = `${testRealmHref}shared-pass-mixed-card`;
     let peerCard = `${testRealmHref}shared-pass-mixed-peer`;
@@ -874,7 +1007,7 @@ module(basename(import.meta.filename), function (hooks) {
     let mixedEvent = async () =>
       (await incrementalIndexEventsSince(since)).find(
         (event) =>
-          event.clientRequestId === 'instance:mixed-tab' &&
+          eventNames('instance:mixed-tab')(event) &&
           event.invalidations.includes(instance),
       );
     await waitUntil(async () => (await mixedEvent()) !== undefined);
@@ -1149,14 +1282,15 @@ module(basename(import.meta.filename), function (hooks) {
       `the append and the patch share one index job (got ${newJobs.length})`,
     );
 
-    await waitUntil(async () => {
-      let seen = await incrementalIndexEventsSince(since);
-      return seen.some((event) => event.clientRequestId === 'batch-append');
-    });
+    let namesBatchAppend = eventNames('batch-append');
+    await waitUntil(async () =>
+      (await incrementalIndexEventsSince(since)).some(namesBatchAppend),
+    );
     let indexEvents = (await incrementalIndexEventsSince(since)).filter(
       (event) =>
-        event.invalidations.includes(`${testRealmHref}append-mixed`) ||
-        event.invalidations.includes(`${testRealmHref}append-sibling`),
+        namesBatchAppend(event) &&
+        (event.invalidations.includes(`${testRealmHref}append-mixed`) ||
+          event.invalidations.includes(`${testRealmHref}append-sibling`)),
     );
     assert.strictEqual(
       indexEvents.length,
@@ -2062,25 +2196,29 @@ module(basename(import.meta.filename), function (hooks) {
 
   test("an update replaces a file's content and moves its version", async function (assert) {
     let jobsBefore = await indexJobIds();
-    let since = Date.now();
-
-    let [before] = await commit([
-      {
-        op: 'update',
-        href: `${testRealmHref}release-notes.md`,
-        content: '#\n',
-      },
-    ]);
-    let [result] = await commit(
-      [
+    let {
+      result: [before, result],
+      events: seenEvents,
+    } = await withCapturedIncrementalIndexEvents(async () => {
+      let [before] = await commit([
         {
           op: 'update',
           href: `${testRealmHref}release-notes.md`,
-          content: '# Release notes\n\n- shipped\n- rolled forward\n',
+          content: '#\n',
         },
-      ],
-      'file-update',
-    );
+      ]);
+      let [result] = await commit(
+        [
+          {
+            op: 'update',
+            href: `${testRealmHref}release-notes.md`,
+            content: '# Release notes\n\n- shipped\n- rolled forward\n',
+          },
+        ],
+        'file-update',
+      );
+      return [before, result] as const;
+    });
 
     assert.strictEqual(
       readFileSync(realmFile('release-notes.md'), 'utf8'),
@@ -2112,14 +2250,9 @@ module(basename(import.meta.filename), function (hooks) {
       2,
       `each of the two batches enqueues one index job (got ${newJobs.length})`,
     );
-    await waitUntil(async () => {
-      let seen = await incrementalIndexEventsSince(since);
-      return seen.some((event) => event.clientRequestId === 'file-update');
-    });
+    let namesFileUpdate = eventNames('file-update');
     assert.strictEqual(
-      (await incrementalIndexEventsSince(since)).filter(
-        (event) => event.clientRequestId === 'file-update',
-      ).length,
+      seenEvents.filter(namesFileUpdate).length,
       1,
       'and the second broadcasts one index event',
     );
@@ -2186,16 +2319,12 @@ module(basename(import.meta.filename), function (hooks) {
       1,
       `the append enqueues one index job (got ${newJobs.length})`,
     );
-    await waitUntil(async () => {
-      let seenEvents = await incrementalIndexEventsSince(since);
-      return seenEvents.some(
-        (event) => event.clientRequestId === 'append-line',
-      );
-    });
+    let namesAppendLine = eventNames('append-line');
+    await waitUntil(async () =>
+      (await incrementalIndexEventsSince(since)).some(namesAppendLine),
+    );
     assert.strictEqual(
-      (await incrementalIndexEventsSince(since)).filter(
-        (event) => event.clientRequestId === 'append-line',
-      ).length,
+      (await incrementalIndexEventsSince(since)).filter(namesAppendLine).length,
       1,
       'and broadcasts one index event',
     );
@@ -2409,14 +2538,12 @@ module(basename(import.meta.filename), function (hooks) {
       1,
       `the three entries share one index job (got ${newJobs.length})`,
     );
-    await waitUntil(async () => {
-      let seen = await incrementalIndexEventsSince(since);
-      return seen.some((event) => event.clientRequestId === 'file-batch');
-    });
+    let namesFileBatch = eventNames('file-batch');
+    await waitUntil(async () =>
+      (await incrementalIndexEventsSince(since)).some(namesFileBatch),
+    );
     assert.strictEqual(
-      (await incrementalIndexEventsSince(since)).filter(
-        (event) => event.clientRequestId === 'file-batch',
-      ).length,
+      (await incrementalIndexEventsSince(since)).filter(namesFileBatch).length,
       1,
       'and broadcast one index event',
     );
@@ -2542,14 +2669,12 @@ module(basename(import.meta.filename), function (hooks) {
       1,
       `cards and files share one index job (got ${newJobs.length})`,
     );
-    await waitUntil(async () => {
-      let seen = await incrementalIndexEventsSince(since);
-      return seen.some((event) => event.clientRequestId === 'mixed-batch');
-    });
+    let namesMixedBatch = eventNames('mixed-batch');
+    await waitUntil(async () =>
+      (await incrementalIndexEventsSince(since)).some(namesMixedBatch),
+    );
     assert.strictEqual(
-      (await incrementalIndexEventsSince(since)).filter(
-        (event) => event.clientRequestId === 'mixed-batch',
-      ).length,
+      (await incrementalIndexEventsSince(since)).filter(namesMixedBatch).length,
       1,
       'and one index event',
     );

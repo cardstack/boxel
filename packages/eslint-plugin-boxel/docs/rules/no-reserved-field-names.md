@@ -1,4 +1,6 @@
-# Disallow `@field` declarations under names the system reserves for its own getters (e.g. `captureURLs`) (`@cardstack/boxel/no-reserved-field-names`)
+# @cardstack/boxel/no-reserved-field-names
+
+📝 Disallow `@field` declarations under names the system reserves for its own getters (e.g. `captureURLs`).
 
 💼 This rule is enabled in the ✅ `recommended` config.
 
@@ -18,8 +20,8 @@ mistake at authoring time.
 Examples of **incorrect** code for this rule:
 
 ```gts
-import { field, contains, CardDef } from 'https://cardstack.com/base/card-api';
-import StringField from 'https://cardstack.com/base/string';
+import { field, contains, CardDef } from '@cardstack/base/card-api';
+import StringField from '@cardstack/base/string';
 
 class Product extends CardDef {
   @field captureURLs = contains(StringField);
@@ -29,7 +31,7 @@ class Product extends CardDef {
 Examples of **correct** code for this rule:
 
 ```gts
-import { CardDef, Component } from 'https://cardstack.com/base/card-api';
+import { CardDef, Component } from '@cardstack/base/card-api';
 
 class Product extends CardDef {
   static fitted = class extends Component<typeof Product> {

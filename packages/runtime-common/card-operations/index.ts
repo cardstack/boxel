@@ -1,15 +1,27 @@
 export {
-  ActingUsers,
+  AnonymousRequest,
   type ActingUserFailure,
   type ActingUserResolution,
-} from './acting-users.ts';
+  type ActingUserResolver,
+} from './anonymous-request.ts';
+export { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
+export {
+  blocklistCloses,
+  settleGrants,
+  settleTraffic,
+  type CompiledGrantExpression,
+  type GrantRateLimit,
+  type GrantTraffic,
+} from './grant-expressions.ts';
 export { lowerOperationDeclarations } from './lowering.ts';
 export {
   noteRealmIndexMoved,
+  opensToAnonymous,
   RealmPolicyCache,
   realmPolicyRef,
 } from './policy.ts';
 export type {
+  CompiledAnonymousGrant,
   CompiledOperationGrant,
   CompiledPolicyPredicate,
   CompiledPolicyRule,
@@ -19,16 +31,23 @@ export type {
 } from './policy.ts';
 export type { LoweringContext } from './lowering.ts';
 export {
+  actingUserResolver,
   dischargePendingDecision,
+  nonGrantableAnswerSources,
   notPermitted,
   pendingWriteFor,
   pendingWriteHolds,
   policyGateStats,
+  policyPredicatePreparations,
 } from './gate.ts';
 export { checkCapabilities, parseCapabilityChecks } from './capabilities.ts';
 export type { CapabilityCaller } from './capabilities.ts';
 export { CAPABILITY_CHECK_CAP } from './capability-wire.ts';
-export type { CapabilityAnswer, CapabilityCheck } from './capability-wire.ts';
+export type {
+  CapabilityAnswer,
+  CapabilityCheck,
+  KeyReadiness,
+} from './capability-wire.ts';
 export {
   policyQueryScope,
   principalQueryScope,
@@ -42,6 +61,7 @@ export type {
   GrantedDecision,
   LockedGrant,
   MatchedGrant,
+  NonGrantableAnswerSources,
   OperationPolicyAccess,
   PendingDecision,
   PendingWrite,
@@ -58,7 +78,7 @@ export {
   pathsFor,
   readPlan,
   htmlDeclarationOf,
-  resolveFacadeWrite,
+  performsBuiltIn,
   resolveGatedOperation,
   resolveOperation,
   runOperation,
@@ -122,7 +142,10 @@ export type {
 } from './executors.ts';
 export {
   OPERATIONS_CHANNEL,
+  KEY_USE_CHANNEL,
   emitCapabilityCheck,
+  emitKeyUse,
+  emitNamedQueryRefusalHidden,
   emitOperationPerf,
   INTERNAL_ROUTE,
   emitPolicyCompile,
@@ -130,6 +153,8 @@ export {
   emitPolicySearchScope,
   emitPolicySnapshotRead,
   setCapabilityCheckSink,
+  setKeyUseSink,
+  setNamedQueryRefusalHiddenSink,
   setOperationPerfSink,
   setPolicyCompileSink,
   setPolicyDecisionSink,
@@ -138,6 +163,9 @@ export {
 } from './telemetry.ts';
 export type {
   CapabilityCheckEvent,
+  KeyUseEvent,
+  KeyUseOutcome,
+  NamedQueryRefusalHiddenEvent,
   OperationDiagnostics,
   OperationMissingRead,
   OperationMissingReason,
@@ -206,6 +234,7 @@ export type {
 } from './transforms.ts';
 export { lowerQueryOperation, lowerQueryTemplate } from './query.ts';
 export {
+  admitsNothing,
   isNamedQueryPayload,
   namedQueryInvocation,
   namedQueryRendering,
@@ -214,6 +243,7 @@ export {
   searchInvocation,
 } from './named-query.ts';
 export type {
+  NamedQueryAdmittingNothing,
   NamedQueryContext,
   NamedQueryStats,
   ResolvedNamedQuery,
@@ -242,16 +272,53 @@ export {
   isOperationFailure,
   isSourceResult,
   isWrite,
+  travelsAsWrite,
+  isCallApiResult,
   linkStrategyOf,
   readLinkStrategyOf,
   refusalForNonReader,
   refusalSeenBy,
   unshareableFormatsOf,
   AUTHENTICATION_REQUIRED,
+  definitionNotReady,
+  DEFINITION_RETRY_AFTER_SECONDS,
+  WriteLockTimeoutError,
+  WRITE_LOCK_RETRY_AFTER_SECONDS,
+  isWriteLockTimeout,
 } from './types.ts';
+export {
+  buildCallApiRequest,
+  destinationCovers,
+  notApproved,
+  refusedFrom,
+  slotKeyKinds,
+  subjectOfRefusal,
+  slotsIn,
+  type CallApiKeyKind,
+  type AnonymousCallApiCaller,
+  type CallApiCredential,
+  type CallApiFilledSlot,
+  type CallApiGrantUse,
+  type CallApiUse,
+  type CallApiUseSubject,
+  type CallApiMode,
+  type CallApiReadinessLookup,
+  type CallApiRequest,
+  type CallApiRunAdmission,
+  type CallApiRunMeter,
+  type CallApiSender,
+  type CallApiSendOptions,
+  type CallApiSlotLookup,
+} from './call-api.ts';
 export type {
   BaseOperation,
+  CallApiResponse,
+  CallApiSlot,
+  CallApiSlotKey,
+  CallApiSlotPlacement,
   EntryPosition,
+  OperationCallApi,
+  OperationCallApiResult,
   LowerOperationDeclarationsResult,
   OperationDefinition,
   ExplainedGrant,
@@ -288,3 +355,7 @@ export type {
   ValidatedPolicyIssue,
   ValidatedRule,
 } from './types.ts';
+export {
+  requestDefinitionLookup,
+  REQUEST_DEFINITION_DEADLINE_MS,
+} from './request-definition-lookup.ts';

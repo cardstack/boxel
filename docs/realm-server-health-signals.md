@@ -15,9 +15,11 @@ signal answers which question, and what to do with each.
 ### `GET /` — the load balancer's check
 
 `healthCheck` in `packages/realm-server/middleware/index.ts` answers `OK` from
-memory to any request whose user-agent starts with `ELB-HealthChecker`, ahead of
-the host-app and realm-serving middleware. It touches no database, no filesystem,
-and no realm state.
+memory to any request whose user-agent starts with a prefix listed in
+`HEALTH_CHECK_USER_AGENTS`, ahead of the host-app and realm-serving middleware.
+The deployed start scripts set it to `ELB-HealthChecker`, and a deployed server
+with it unset logs a warning at boot. It touches no
+database, no filesystem, and no realm state.
 
 It is served **by the event loop**, so it answers only when the loop has capacity
 to answer. That is what makes it the right signal for routing: a target that
@@ -91,6 +93,104 @@ per-realm readings: the number to hold against a rung. It never exceeds
 Silent on an idle, healthy server — so its presence in the logs is itself the
 signal. Lag climbing in step with `inFlightSearch` is the fingerprint of the loop
 being starved by concurrent search serialization.
+
+The line also reports the realm event queue: the per-process line every realm
+event takes to its subscribers' session rooms on synapse
+(`realm-event-dispatcher.ts`):
+
+```
+realmEventsQueued=… realmEventQueuedKB=… realmEventQueueAgeMs=… realmEventSendsInFlight=… realmEventSends=… realmEventSendMs(mean/max)=… realmEventFailedSends=… realmEventBackPressure=… realmEventsCoalesced=… realmEventsDropped=…
+```
+
+`realmEventQueueAgeMs` is how long the oldest event still waiting to start has
+waited, which is the delay a browser sees on top of the send itself. A burst
+that drains keeps it low however deep the queue gets, so it, not the depth, is
+what the "Realm Server Realm Event Backlog" alert reads. When it climbs, the
+next field to read is `realmEventBackPressure`. It counts the sends and logins in
+the window that synapse, or the proxy in front of it, answered with 429, 502,
+503 or 504, did not answer within 30 seconds, or could not be reached for:
+
+- Nonzero: synapse is overloaded, and the queue is pausing to let it recover.
+  Look at synapse CPU and at what is writing in bulk.
+- Zero: the queue is running at its configured rate. That rate is set by
+  `REALM_EVENT_SENDS_PER_SECOND` (default 50) and
+  `REALM_EVENT_MAX_SENDS_IN_FLIGHT` (default 8).
+
+`realmEventsDropped` counts events discarded because the queue passed
+`REALM_EVENT_MAX_QUEUED_BYTES` (default 64 MiB). The realm with the longest
+backlog loses its oldest queued event, preferring one that isn't the completion
+of an indexing pass (`incremental` or `full`).
+
+The queue is in memory. A server stopping on purpose waits up to 10 seconds for
+it to empty before closing its database. If it is not empty by then, the server
+logs `realm events still undelivered at shutdown` with the counts it is giving
+up on.
+
+The counters (`realmEventSends`, `realmEventFailedSends`,
+`realmEventBackPressure`, `realmEventsCoalesced`, `realmEventsDropped`) cover
+the window since the previous line. The others are read at the moment of the
+sample.
+
+### The database pool on the health line
+
+A realm-server whose pool connections are all held by work that is not finishing
+hangs every request that touches the database, while its event loop sits idle.
+`GET /` answers from memory and `/_liveness` reads a heartbeat, so both stay green.
+The health line is where it shows:
+
+```
+dbConnections=… dbWaiting=… dbWaitingAtShare=… dbOldestWaitMs=… dbIdleInTx=… dbIdleInTxMaxMs=… dbAdvisoryWaiters=… dbAdvisoryWaitMaxMs=…
+```
+
+- `dbConnections=inUse/limit` and `dbWaiting` are the connection scheduler's
+  state at the sample. A pool at its limit with acquisitions waiting is routine: on
+  production it happens in bursts of a minute or two, and it clears without help.
+- `dbOldestWaitMs` is how long the acquisition that has waited longest has been
+  waiting. This is the field that tells a stuck pool from a busy one. Under load the
+  queue keeps moving and the oldest wait stays short, however many acquisitions
+  queue. When the pool's holders stop finishing, nothing is granted, and it climbs
+  for as long as that lasts.
+- The other four come from `pg_stat_activity`, read every 30 seconds by
+  `SessionProbe` (`packages/postgres/session-probe.ts`) on a connection outside
+  the pool. A probe that waited for a pooled connection would go silent exactly
+  when the pool is starved. `dbIdleInTx` and `dbIdleInTxMaxMs` count the sessions
+  idle inside an open transaction and give the longest such idle time. That is a
+  client that stopped driving its transaction while its locks stay taken.
+  `dbAdvisoryWaiters` and `dbAdvisoryWaitMaxMs` count the sessions blocked on an
+  advisory lock and give the longest such wait. Each of those holds a pooled
+  connection while it waits.
+
+The session readings cover every session of the role the realm-server connects as,
+across the whole database: Postgres shows another role's session state only to a
+role with `pg_read_all_stats`. So every replica reports the same sessions, and the
+fields are absent from a line when the probe has had no successful reading in the
+last minute. A probe that starts failing logs one `pg-session-probe` warning, and
+another line when it recovers. A server with `track_activities` off records no
+session state at all, so on one the probe fails every sample rather than report
+zeros it cannot see.
+
+Three alerts in the realm-server availability group read these fields:
+
+| Alert                                 | Fires when                                               |
+| ------------------------------------- | -------------------------------------------------------- |
+| Realm Server DB Pool Stuck            | `dbOldestWaitMs` above 60s in every minute for 5 minutes |
+| Realm Server DB Transaction Left Idle | `dbIdleInTxMaxMs` above 10 minutes                       |
+| Realm Server DB Advisory Lock Wait    | `dbAdvisoryWaitMaxMs` above 10 minutes                   |
+
+Some work holds a transaction idle on purpose. A card write keeps its lock
+transaction open while it writes its files and waits for them to index, and every
+writer to those files waits behind it. A write of more than 256 files takes the
+whole realm's lock instead. On production the longest of these holds run to about
+8 minutes (the `writeLock … holdMs=` lines). The two session alerts sit above that,
+so a slow bulk write does not fire them.
+
+None of these drives a health check. On ECS, a failing health check replaces the
+task, and pool saturation is routine and clears without help. A check that probed
+the pool with a short timeout would replace tasks that were only busy, and every
+replacement starts with a cold cache. A wedged pool is the one case where
+replacement is the cure, because dropping the task's connections ends the
+transactions that hold it. That calls for a person who can see which of the two
+cases this is.
 
 ## `_readiness-check` is not one of them
 
@@ -174,8 +274,8 @@ pays every miss again, and lands in the same load. Under sustained load that is 
 loop, and each turn of it is slower than the last.
 
 So the fix for a saturated server is never to soften the check. It is to bound the
-work (`packages/runtime-common/search-bounds.ts` caps page size and wall-clock per
-item-leg search), to tolerate the transient (health-check timeout and unhealthy
+work (`packages/runtime-common/search-bounds.ts` caps the page size of every search
+and the wall-clock of every live one), to tolerate the transient (health-check timeout and unhealthy
 threshold set wide enough that a blip cannot cross them), and to restart only for a
 loop that has genuinely stopped.
 

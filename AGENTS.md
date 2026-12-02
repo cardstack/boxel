@@ -35,6 +35,8 @@
 
 ## Testing instructions by package
 
+- For how tests select elements, see [Test selectors](#test-selectors).
+
 ### packages/ai-bot
 
 - `pnpm test`
@@ -92,6 +94,14 @@
   ```
   This is a red herring. Just ignore this error.
 
+#### Build-time feature flags
+
+These are the host app's flags, fixed when the host is built. Realm-server feature flags are a separate mechanism: environment variables the realm server reads when it starts, set in its deployment config.
+
+- A flag is a boolean under `featureFlags` in `config/environment.js`, typed in `app/config/environment.ts`. App code reads it from `ENV.featureFlags` when it runs. The test build starts with every flag off.
+- To turn a flag on in a test module, call `setupFeatureFlag(hooks, 'FLAG_NAME')` from `tests/helpers/feature-flags.ts`. It turns the flag on before each test and restores it after. Don't set `ENV.featureFlags` directly in a test: the value carries over into every test that runs after it.
+- When you retire a flag, remove its `setupFeatureFlag` calls, its entries in both config files, and any CI job or environment variable that set it. Keep the helper, even when nothing calls it.
+
 #### Running tests from a fresh worktree or after switching branches
 
 The instructions above assume a fully bootstrapped checkout. A fresh `git worktree`, or the shared checkout after switching to a branch based on newer `main`, is NOT bootstrapped, and the failure looks nothing like "missing dependency" — the dev server / `vite build` reports a cryptic unresolved-import error and the QUnit page hangs forever without ever booting (`window.QUnit` stays undefined). Bootstrap in this order before building or serving:
@@ -111,10 +121,15 @@ Diagnosing a stuck test page fast (do this FIRST, before assuming it's a slow bu
 
 Prefer the headless `vite build --mode development && pnpm exec ember test --path dist --filter "…"` path over a second live dev server: the shared `pnpm start` server is env-mode/Traefik-locked (one slug at a time) and switching the shared tree under it triggers a long Vite dep re-optimize + full reloads. The realm-server stack the tests talk to (`../realm-server && pnpm start:all`) is backend-only and can be shared across checkouts on the usual localhost ports.
 
+#### Signing a browser into a host
+
+- A local host (`https://localhost:<port>/`, `http://localhost:<port>/` or the same on `127.0.0.1`) against staging or production can use the email/password sign-in form: the secure origin lets loopback origins frame it. The `local-host-against-remote` skill covers pointing the host at the environment and a blank password frame. Any other origin that isn't the environment's own, such as a Railway deployment against staging, can't, until it is added to staging's `--secureOriginAppOrigin` by name; production lists only loopback origins. When the user wants a browser signed in without typing a password, run `boxel browse --profile <id> --host-url <host origin>` for them with a profile signed in with Matrix: it opens their default browser already signed in, as a one-time login whose token never reaches the terminal or the chat. On a profile signed in with OAuth, `browse` opens the app naming the profile's account, and the browser signs in as it on the secure origin once, unless it already is that account. To sign in a specific browser such as Chrome, or a browser you drive, follow the skill: `--print-url` prints the token, so its output only ever goes straight into a browser launcher or the clipboard. The `boxel-cli:browser-sign-in` skill (`packages/boxel-cli/plugin/skills/browser-sign-in/SKILL.md`) has the details.
+
 #### CSS Guidance
 
 - Use scalable units such as rem
-- Use CSS variables from packages/boxel-ui/src/styles/variables.css
+  - Exception: hairline values stay in px — border widths (`1px`), focus outline widths and offsets (`2px`), box-shadow offsets, blurs and spreads, and similar small strokes. They should stay crisp rather than scale with font size.
+- Use the shared design tokens, never literals: the semantic theme tokens for color (`--background`/`--foreground`, `--card`/`--card-foreground`, `--primary`/`--primary-foreground`, `--muted`/`--muted-foreground`, `--accent`/`--accent-foreground`, `--destructive`, `--border`, `--ring`), and the `--boxel-*` tokens for spacing (`--boxel-sp-*`), type (`--boxel-font-*`, `--boxel-font-size-*`, `--boxel-line-height-*`, `--boxel-lsp-*`), radii (`--boxel-border-radius*`), shadows (`--boxel-box-shadow*`) and motion (`--boxel-transition`). The `gts-component-conventions` skill (§3) says how to choose between them.
 
 #### Iterating on host tests with the Chrome MCP server
 
@@ -138,6 +153,9 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
     `MATRIX_REGISTRATION_SHARED_SECRET='xxxx' mise run test-services:matrix`
   - Run tests:
     `pnpm test`
+  - `pnpm test` starts Synapse from the `test` template, which asks for an invite code at registration. A spec that needs a Synapse configured otherwise goes under `tests/with-synapse/<template>/`, named for a template in `support/synapse/`, and runs in a pass of its own against a Synapse from that template:
+    `MATRIX_SYNAPSE_TEMPLATE=test-without-registration-token pnpm test`
+    In CI each such template needs its own `include` entry in `ci.yaml`'s `matrix-client-test` job, which runs it beside the shards. A template other than `test` differs from it only by the settings `TEMPLATE_DIFFERENCES` in `support/shard-spec-files.test.ts` declares. `pnpm test:shard-assignment` checks both.
 - Focusing on single test or module:
 - make sure to kill previously running matrix tests if they are still running before starting a new test run.
   Add `--grep` flag to command (`--grep 'it can register a user with a registration token'`)
@@ -162,6 +180,9 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - Measure per-file wall time + peak RSS (median across N runs):
   `./scripts/measure-test-file.sh sanitize-head-html-test [runs]`
   Wraps `TEST_FILES` + `/usr/bin/time -l` with a clean per-file signal. Re-preps test-pg between runs. Used for before/after PR baselines on CS-10009 fixture migrations.
+- See which test files the suite's CI time went to between two dates (from the committed `tests/test-module-timings.json` history; no test run needed):
+  `node scripts/compare-test-module-timings.mjs --since 2026-09-10 --shard-count <n>`
+  `<n>` is the shard count of the `realm-server-test` matrix in `.github/workflows/ci.yaml`. The timings file is only rewritten when a rebalance is worth a commit, so its weights can lag by days.
 - Focusing on single test or module:
   Add `.only` to module/test declaration (`test.only('returns a 201 response', ...)`)
   Then run `pnpm test`
@@ -169,6 +190,15 @@ Prefer the headless `vite build --mode development && pnpm exec ember test --pat
 - make sure to kill previously running realm-server tests if they are still running before starting a new test run.
 - run `pnpm lint` directly in this directory to lint changes made to this package
 - run `pnpm lint:fix` directly in this directory to apply fixes for lint failures made to this package that can be automatically fixed.
+
+### packages/realm-historian
+
+- The package's tests need no stack, only a Postgres the `PG*` variables reach, with the right to create databases: each test module migrates a database of its own and drops it afterwards. Locally the development `boxel-pg` serves:
+  `PGPORT=5435 pnpm test`
+- The realm server's history tests are `packages/realm-server/tests/realm-history-*-test.ts`. Each test module runs against a database of its own, so they never see the realm-historian that `mise run dev` and `mise run test-services:realm-server` start, which records the stack's own database. Run them from `packages/realm-server`, one file at a time, with the services the realm-server tests need (see above):
+  `TEST_FILES=realm-history-journal-test pnpm test`
+- run `pnpm lint` directly in this directory to lint changes made to this package
+- The package README's "Local development" section covers recording a dev realm and reading its history repo.
 
 ### packages/postgres
 
@@ -217,8 +247,19 @@ A bumpable prefix is necessary but not sufficient: each flow also asks whether t
 
 ## Production-safe selectors
 
-- `data-test-*` attributes are stripped from production builds. Never use them for runtime behavior or styling in app code.
-- For production hooks, use classes or non-test `data-*` attributes (for example `data-path`, `data-kind`) and keep `data-test-*` only for tests.
+- `data-test-*` attributes are only for tests, and the host app's production build strips them: never use them for runtime behavior or styling in app or card code.
+- Runtime code that needs to find an element selects it by a non-test `data-*` attribute (for example `data-kanban-column`, `data-stack-card`), never by class: classes are only for styling. Markup a third-party library renders is found by its own attributes, ARIA roles or API, and by a class only when it offers none. Existing runtime code that queries by class is not precedent.
+
+## Test selectors
+
+- Tests select elements by `data-test-*` attributes, never by class: classes belong to styling and get renamed in CSS refactors that change no behavior. When an element has no hook, add one. Markup a third-party library renders is selected by its own attributes or ARIA roles (scoped inside a `data-test-*` hook when it renders inside one), and by a class only when it offers none.
+- Existing tests that select by class are not precedent.
+
+## UI changes
+
+- A change to a card or field template, a component defined in a realm, or their scoped styles is checked against the UI review procedure of the `boxel-ui-guidelines` skill (`references/ui-review-procedure.md`, with `references/checklist.md` and `references/theme-token-contract.md`), when writing the change and when reviewing it. The procedure runs whole, starting with its step-0 grep over each touched file. Every hit is either fixed or listed, with the reason it was left, in the report the procedure ends with.
+- The skill comes from the `boxel-skills` plugin. Without it, run `pnpm --filter @cardstack/boxel-cli fetch:skills` and read `skills/boxel-ui-guidelines/` in `packages/boxel-cli/.boxel-skills-cache/<tag>/`, where `<tag>` is the pinned `ref`.
+- A review of a UI change — `pr-review`, the built-in `/code-review`, `review-branch`, or `ui-code-review` for local, unpushed changes — also runs the UI lens in `.claude/skills/pr-review/references/ui-lens.md`: the procedure above plus the `interfaces` plugin's better-interface review. Reading `ui-lens.md` is not running it: each skill it names is loaded with the Skill tool, and the `PreToolUse` hook (`.claude/hooks/require-skill.mjs`) refuses to post a review of a UI change until the ones the session can load have been, and until its body names any it can't as not reviewed. `.claude/settings.json` registers both plugins' marketplaces and enables `interfaces@interfaces` and `boxel-skills@cardstack-boxel`, which turns them on but doesn't fetch `boxel-skills` onto a machine that lacks it. The `SessionStart` hook (`.claude/hooks/session-start.sh`) says at the start of a session which of the two this machine lacks; the user installs each with `claude plugin install <plugin> --scope local`, then `/reload-plugins`.
 
 ## `.gts` file gotcha: regex literals can break content-tag
 
@@ -260,7 +301,7 @@ Symptom differs from triggers 1–2: the template body is silently dropped, so t
 
 ## Base realm imports
 
-- Only card definitions (files run through the card loader) can use static ESM imports from `@cardstack/base/*`. Host-side modules must load the module at runtime via `loader.import(`${baseRealm.url}...`)`. Static value imports from the HTTPS specifier inside host code trigger build-time `webpackMissingModule` failures. Type imports are OK using static ESM syntax.
+- Only card definitions (files run through the card loader) can use static ESM imports from `@cardstack/base/*`. Host-side modules must load the module at runtime via `loader.import<typeof X>('@cardstack/base/<module>')`. Static value imports from the `@cardstack/base/` specifier inside host code trigger build-time `webpackMissingModule` failures. Type imports are OK using static ESM syntax.
 
 ## Catalog-owned definitions
 
@@ -276,6 +317,11 @@ Symptom differs from triggers 1–2: the template body is silently dropped, so t
 - A change needs a pair when catalog cards must follow a boxel change (a renamed or removed host tool, base export or type they import), or when boxel's tests need a catalog change first. boxel's Lint Catalog fails a change that would leave catalog `main` broken without a paired catalog pull request that is ready to follow it.
 - Load the `catalog-pairing` skill before opening or editing a pull request in either repository that depends on the other, and whenever Lint Catalog fails. The `PreToolUse` hook (`.claude/hooks/require-skill.mjs`) refuses a `gh pr create`/`edit` or GitHub MCP pull request call that opens or edits a boxel-catalog pull request, or writes a `Merges before:`/`Merges after:` line, until the session has loaded the skill.
 - Production gets the catalog only from boxel-catalog's "Deploy to production". Manual Deploy [boxel] to production runs it with the catalog revision boxel pins, before its release and again after it, and anyone can run it by hand to ship catalog `main` ahead of boxel. It refuses while a catalog pull request it would deploy says `Merges after:` a boxel pull request production doesn't run. Load the `catalog-deploy` skill to deploy the catalog, or when that deploy refuses.
+
+## Architecture decision records
+
+- `docs/adr/` records why the codebase is shaped as it is, as numbered MUST/SHOULD requirements. ADR 001 defines the format. Each ADR declares `scope` globs for the code it governs. Before reversing or working around an established pattern, run `node scripts/adr-for.mts <path>...` and read the ADRs it lists. It also prints the known gaps each proposed ADR lists for those paths. Don't silently break a MUST of an `accepted` or `proposed` ADR: follow it, or say that the change needs a superseding ADR (accepted) or an edit to the ADR's Decision (proposed). A proposed ADR's remediation file (`docs/adr/remediation/<number>.md`) lists code that doesn't conform yet. Leave it or fix it, but don't copy it. Cite a rule as "ADR NNN §x.y" rather than restating it.
+- When a change makes a decision that outlives its PR (ADR 001 §1.1), load the `adr` skill and draft a `proposed` ADR in the same PR. A proposed ADR may merge before the code conforms, with the gaps listed in its remediation file. Only a person marks an ADR `accepted`, once those gaps are closed (ADR 001 §1.6).
 
 ## Linear Ticket Process (Reusable)
 
@@ -293,12 +339,11 @@ This end-to-end workflow can be used as a template for future tickets.
 - Assign the issue to yourself.
 - Move the issue to **In Progress**.
 
-## 3) Create an implementation plan doc
+## 3) Write an implementation plan
 
-- Create a short plan in `docs/` named after the issue, e.g.
-  - `docs/cs-<id>-<short-title>-plan.md`
-- Include: goals, assumptions, steps, target files, testing notes.
-- Ask the user to review the doc before proceeding.
+- Write a short plan: goals, assumptions, steps, target files, testing notes.
+- Give it to the user for review before proceeding, in the chat or as a file in the session scratchpad.
+- Never put the plan in the repo. A per-ticket plan in `docs/` names a private tracker ID and goes stale when the PR merges; CI Lint fails on one (`scripts/check-docs-dir.mts`). A decision in the plan that outlives the PR goes in an ADR (see [Architecture decision records](#architecture-decision-records)).
 
 ## 4) Implement changes
 
@@ -334,9 +379,9 @@ This end-to-end workflow can be used as a template for future tickets.
 - Push branch: `git push -u origin <branch>`
 - Open PR with short summary
 
-## 10) Save plan doc on Linear issue
+## 10) Save the plan on the Linear issue
 
-- Post the contents of the plan .md doc as a comment om the Linear issue
+- Post the plan, as built, as a comment on the Linear issue.
 
 ## 11) Share PR link
 
@@ -362,6 +407,7 @@ Scale the template to the PR. For small PRs (roughly 1-3 files, no tricky decisi
 
 - Major decisions and the "why" behind them. Edge cases handled. Be succinct (3-5 bullets typical).
 - Don't restate what the diff shows; don't recap failed attempts that aren't relevant anymore.
+- A decision that outlives the PR belongs in an ADR (`docs/adr/`); link it here instead of restating it.
 ```
 
 Skip a test-plan section — CI shows test status. Skip tool-attribution footers — commit trailers handle that.

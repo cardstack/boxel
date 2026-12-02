@@ -35,7 +35,6 @@ import {
   Pill,
 } from '@cardstack/boxel-ui/components';
 import { restartableTask } from 'ember-concurrency';
-import { loaderForModule, type Loader } from '@cardstack/runtime-common';
 import type { CardErrorJSONAPI } from '@cardstack/runtime-common';
 import {
   chooseCard,
@@ -134,7 +133,8 @@ class LinksToManyEditor extends GlimmerComponent<Signature> {
     }
     try {
       let constrained = await loadCardDef(this.args.typeConstraint, {
-        loader: myLoader(),
+        // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+        loader: import.meta.loader,
       });
       if (
         isFileDef(constrained) &&
@@ -180,7 +180,9 @@ class LinksToManyEditor extends GlimmerComponent<Signature> {
         .filter(Boolean) ?? [];
     let type = identifyCard(this.args.field.card) ?? baseCardRef;
     if (this.args.typeConstraint) {
-      type = await getNarrowestType(this.args.typeConstraint, type, myLoader());
+      // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+      let loader = import.meta.loader;
+      type = await getNarrowestType(this.args.typeConstraint, type, loader);
     }
     let filter = {
       every: [{ type }, ...selectedCardsQuery],
@@ -837,15 +839,19 @@ export function getLinksToManyComponent({
     get(target, property, received) {
       // proxying the bare minimum of an Array in order to render within a
       // template. add more getters as necessary...
+      //
+      // An iterator walks one snapshot of the component list, so a whole
+      // `{{#each @fields.x}}` builds the list once: an array iterator bound to
+      // this proxy would read `length` and every index back through it, and
+      // each of those reads re-reads the field, which re-evaluates it when it
+      // is computed or query-backed.
       if (property === Symbol.iterator) {
-        // getComponents() is in the "hot" path, don't touch it unless absolutely necessary
-        let components = getComponents();
-        return components[Symbol.iterator];
+        return () => getComponents()[Symbol.iterator]();
       }
       if (property === 'length') {
         return arrayField.children.length;
       }
-      if (typeof property === 'string' && property.match(/\d+/)) {
+      if (typeof property === 'string' && /^\d+$/.test(property)) {
         let child = arrayField.children[parseInt(property)];
         if (!child) {
           return undefined;
@@ -868,11 +874,4 @@ export function getLinksToManyComponent({
 
   componentCache.set(arrayField, stable);
   return stable.component;
-}
-
-function myLoader(): Loader {
-  // tsc checks this file as CommonJS output when it checks realm-server, and
-  // so rejects the `import.meta` read; the read is all that is suppressed.
-  // @ts-ignore
-  return loaderForModule(import.meta);
 }

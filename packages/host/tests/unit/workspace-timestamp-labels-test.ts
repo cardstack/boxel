@@ -3,29 +3,20 @@ import { module, test } from 'qunit';
 import {
   formatRelativeTime,
   formatUpdatedTime,
-} from '@cardstack/host/components/operator-mode/workspace-chooser/workspace';
+} from '@cardstack/host/lib/workspace-actions';
 
-// Both formatters are relative to "now", so every case is expressed as an
-// offset from a fixed instant that stands in for the current time.
-const NOW = new Date('2026-08-03T12:00:00.000Z');
+import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
+
+// Both formatters measure from the clock seam, which the suite pins, so every
+// case is expressed as an offset from the pinned instant.
+const NOW = new Date(TEST_CLOCK_INSTANT);
 
 function ago(amount: number, unit: 'sec' | 'min' | 'hr' | 'day'): Date {
   const perUnit = { sec: 1e3, min: 60e3, hr: 3600e3, day: 86400e3 };
   return new Date(NOW.getTime() - amount * perUnit[unit]);
 }
 
-module('Unit | workspace timestamp labels', function (hooks) {
-  let realNow: () => number;
-
-  hooks.beforeEach(function () {
-    realNow = Date.now;
-    Date.now = () => NOW.getTime();
-  });
-
-  hooks.afterEach(function () {
-    Date.now = realNow;
-  });
-
+module('Unit | workspace timestamp labels', function () {
   module('formatRelativeTime', function () {
     test('renders a clock time under a minute old', function (assert) {
       // Local-time formatting, so assert the shape rather than a fixed hour.
@@ -78,6 +69,38 @@ module('Unit | workspace timestamp labels', function (hooks) {
       assert.strictEqual(
         formatUpdatedTime(ago(90, 'day')),
         'Updated 3 months ago',
+      );
+    });
+
+    test('spells out abbreviated units when spoken', function (assert) {
+      let spoken = { spoken: true };
+      assert.strictEqual(
+        formatUpdatedTime(ago(1, 'sec'), spoken),
+        'Updated 1 second ago',
+      );
+      assert.strictEqual(
+        formatUpdatedTime(ago(59, 'sec'), spoken),
+        'Updated 59 seconds ago',
+      );
+      assert.strictEqual(
+        formatUpdatedTime(ago(1, 'min'), spoken),
+        'Updated 1 minute ago',
+      );
+      assert.strictEqual(
+        formatUpdatedTime(ago(2, 'min'), spoken),
+        'Updated 2 minutes ago',
+      );
+      assert.strictEqual(
+        formatUpdatedTime(ago(1, 'hr'), spoken),
+        'Updated 1 hour ago',
+      );
+      assert.strictEqual(
+        formatUpdatedTime(ago(5, 'hr'), spoken),
+        'Updated 5 hours ago',
+      );
+      assert.strictEqual(
+        formatUpdatedTime(ago(3, 'day'), spoken),
+        'Updated 3 days ago',
       );
     });
 

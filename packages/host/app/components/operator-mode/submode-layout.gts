@@ -1,26 +1,24 @@
 import { hash } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
+import { guidFor } from '@ember/object/internals';
+import type Owner from '@ember/owner';
 
 import { service } from '@ember/service';
 
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 
+import { Badge } from '@cardstack/pretui/components/badge';
+import { ResizeHandle } from '@cardstack/pretui/components/resize-handle';
 import onClickOutside from 'ember-click-outside/modifiers/on-click-outside';
 import { restartableTask, timeout } from 'ember-concurrency';
 
 import { modifier } from 'ember-modifier';
 import window from 'ember-window-mock';
 
-import { TrackedObject } from 'tracked-built-ins';
-
-import {
-  Avatar,
-  IconButton,
-  ResizablePanelGroup,
-} from '@cardstack/boxel-ui/components';
-import { bool, cn, eq, not } from '@cardstack/boxel-ui/helpers';
+import { Avatar, IconButton } from '@cardstack/boxel-ui/components';
+import { bool, cn, cssVar, eq, not } from '@cardstack/boxel-ui/helpers';
 
 import { BoxelIconWithText } from '@cardstack/boxel-ui/icons';
 
@@ -28,28 +26,42 @@ import { rri } from '@cardstack/runtime-common';
 import type { ResolvedCodeRef } from '@cardstack/runtime-common';
 
 import AiAssistantButton from '@cardstack/host/components/ai-assistant/button';
+
 import AiAssistantPanel from '@cardstack/host/components/ai-assistant/panel';
 import AiAssistantToast from '@cardstack/host/components/ai-assistant/toast';
 import ProfileSettingsModal from '@cardstack/host/components/operator-mode/profile/profile-settings-modal';
 import ProfileInfoPopover from '@cardstack/host/components/operator-mode/profile-info-popover';
 
 import type IndexController from '@cardstack/host/controllers';
+import { catalogRealmURL } from '@cardstack/host/lib/utils';
 
 import { assertNever } from '@cardstack/host/utils/assert-never';
-import { AiAssistantPanelWidth } from '@cardstack/host/utils/local-storage-keys';
+import {
+  AiAssistantPanelWidth,
+  LegacyAiAssistantPanelWidth,
+} from '@cardstack/host/utils/local-storage-keys';
 import type { SearchResultKind } from '@cardstack/host/utils/search/types';
+
+import QuickLookMotion from '../ai-assistant/motion/quick-look-motion';
+import AssistantQuickLook from '../ai-assistant/quick-look';
 
 import SearchSheet, { SearchSheetModes } from '../search-sheet';
 
 import SubmodeSwitcher, { Submodes } from '../submode-switcher';
 
 import ChooseSubscriptionPlanModal from './choose-subscription-plan-modal';
+import Dashboard from './dashboard';
+import SectionRail from './dashboard/section-rail';
+import DashboardSections from './dashboard/sections';
 
 import NewFileButton, { type NewFileOptions } from './new-file-button';
-import WorkspaceChooser from './workspace-chooser';
+import { focusTopCardIfFocusLost } from './stack-focus';
 
 import type AiAssistantPanelService from '../../services/ai-assistant-panel-service';
+import type AssistantQuickLookService from '../../services/assistant-quick-look';
+import type KeyNoticesService from '../../services/key-notices';
 import type MatrixService from '../../services/matrix-service';
+import type OAuthProviderService from '../../services/oauth-provider';
 import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type RecentCardsService from '../../services/recent-cards-service';
 import type SearchSheetStateService from '../../services/search-sheet-state';
@@ -79,10 +91,13 @@ interface Signature {
 }
 
 let handleWindowResizeModifier = modifier(
-  (element, [onWindowResize]: [(width: number) => void]) => {
+  (
+    element: HTMLElement,
+    [onWindowResize]: [(width: number, layoutWidth: number) => void],
+  ) => {
     let updateWindowWidth = () => {
       let boundingClient = element.getBoundingClientRect();
-      onWindowResize(boundingClient.width);
+      onWindowResize(boundingClient.width, element.offsetWidth);
     };
     updateWindowWidth();
     window.addEventListener('resize', updateWindowWidth);
@@ -99,19 +114,33 @@ let captureElement = modifier(
   },
 );
 
-type PanelWidths = {
-  defaultWidth: number | null;
-  minWidth: number | null;
-};
-
 const COLLAPSED_TOP_BAR_BUTTONS_WIDTH_REM = 46;
 const COLLAPSED_TOP_BAR_BUTTONS_NOT_EXPANDED_WIDTH_REM = 23;
+// The assistant opens at 371px and can be dragged down to 320px: it is
+// designed to read at 320 (narrow), 440 and 680 (wide).
+const AI_PANEL_DEFAULT_WIDTH = 371;
+const AI_PANEL_MIN_WIDTH = 320;
+// Beside the assistant, the main panel is at least 320px wide, so a wide
+// assistant can't squeeze the dashboard or a stack past where its layout
+// holds.
+const MAIN_PANEL_MIN_WIDTH = 320;
+
+function readSavedAiPanelWidth(): number | undefined {
+  window.localStorage.removeItem(LegacyAiAssistantPanelWidth);
+  let width = Number(window.localStorage.getItem(AiAssistantPanelWidth));
+  return Number.isFinite(width) && width > 0 ? width : undefined;
+}
 
 export default class SubmodeLayout extends Component<Signature> {
   @tracked private searchSheetMode: SearchSheetMode = SearchSheetModes.Closed;
   @tracked private profileSummaryOpened = false;
-  @tracked private topBarCenterElement: Element | null = null;
   @tracked private currentWindowWidth = 0;
+  // The layout's width in layout px, which a scaled ancestor doesn't change.
+  // The assistant's width is set in these, and its resize handle reports in
+  // them.
+  @tracked private layoutWidth = 0;
+  @tracked private savedAiPanelWidth = readSavedAiPanelWidth();
+  private aiPanelId = `ai-assistant-panel-${guidFor(this)}`;
 
   private get topBarButtonsCollapsed(): boolean {
     let rootFontSize = Number.parseFloat(
@@ -130,17 +159,26 @@ export default class SubmodeLayout extends Component<Signature> {
     );
   }
 
-  private aiPanelWidths: PanelWidths = new TrackedObject({
-    defaultWidth: 30,
-    minWidth: 25,
-  });
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private matrixService: MatrixService;
+  @service declare private keyNotices: KeyNoticesService;
+  @service declare private oauthProvider: OAuthProviderService;
   @service declare private store: StoreService;
   @service declare private aiAssistantPanelService: AiAssistantPanelService;
+  @service('assistant-quick-look')
+  declare private quickLook: AssistantQuickLookService;
   @service declare private recentCardsService: RecentCardsService;
   @service('search-sheet-state')
   declare private searchSheetState: SearchSheetStateService;
+
+  constructor(owner: Owner, args: Signature['Args']) {
+    super(owner, args);
+    // The profile menu offers Connected apps only while the realm server's
+    // OAuth provider is on. Asking as the profile button renders means the
+    // answer is in before the menu first opens, and the item doesn't appear
+    // in a menu the user is already reading.
+    void this.oauthProvider.check();
+  }
 
   private searchElement: HTMLElement | null = null;
   private suppressSearchClose = false;
@@ -152,42 +190,84 @@ export default class SubmodeLayout extends Component<Signature> {
       element as HTMLElement;
   }
 
-  @action
-  private storeTopBarCenterElement(element: Element) {
-    this.topBarCenterElement = element;
-  }
-
-  @action
-  private onLayoutChange(layout: number[]) {
-    // layout is an array of two numbers,
-    // the first number is the width of the main panel,
-    // the second number is the width of the ai panel.
-    if (layout.length === 2) {
-      window.localStorage.setItem(AiAssistantPanelWidth, String(layout[1]));
-    }
-  }
-
-  // Handles window resize and initializes AI panel width from localStorage
-  onWindowResize = (windowWidth: number) => {
+  onWindowResize = (windowWidth: number, layoutWidth: number) => {
     this.currentWindowWidth = windowWidth;
-
-    let aiPanelDefaultWidthInPixels = 371;
-    if (windowWidth < aiPanelDefaultWidthInPixels) {
-      aiPanelDefaultWidthInPixels = windowWidth;
-    }
-    let aiPanelDefaultWidth = (aiPanelDefaultWidthInPixels / windowWidth) * 100;
-    const persistedWidth = window.localStorage.getItem(AiAssistantPanelWidth)
-      ? Number(window.localStorage.getItem(AiAssistantPanelWidth))
-      : undefined;
-
-    if (!persistedWidth || persistedWidth < aiPanelDefaultWidth) {
-      this.aiPanelWidths.defaultWidth = aiPanelDefaultWidth;
-    } else {
-      this.aiPanelWidths.defaultWidth = persistedWidth;
-    }
-
-    this.aiPanelWidths.minWidth = aiPanelDefaultWidth;
+    this.layoutWidth = layoutWidth;
   };
+
+  // A layout too narrow for both panels gives the assistant its minimum and
+  // the main panel the rest.
+  private get aiPanelMinWidth(): number {
+    return this.layoutWidth
+      ? Math.min(AI_PANEL_MIN_WIDTH, this.layoutWidth)
+      : AI_PANEL_MIN_WIDTH;
+  }
+
+  private get aiPanelMaxWidth(): number | undefined {
+    return this.layoutWidth
+      ? Math.max(this.aiPanelMinWidth, this.layoutWidth - MAIN_PANEL_MIN_WIDTH)
+      : undefined;
+  }
+
+  private fitAiPanelWidth(width: number): number {
+    return Math.min(
+      this.aiPanelMaxWidth ?? Infinity,
+      Math.max(this.aiPanelMinWidth, width),
+    );
+  }
+
+  // The saved width, or else 371px, as much of it as fits beside the main
+  // panel. It follows the layout's width, and it isn't saved.
+  private get aiPanelWidth(): number {
+    return this.fitAiPanelWidth(
+      this.savedAiPanelWidth ?? AI_PANEL_DEFAULT_WIDTH,
+    );
+  }
+
+  private get aiPanelWidthCss(): string {
+    return `${this.aiPanelWidth}px`;
+  }
+
+  // Each open reads the saved width afresh, so a width saved in another tab
+  // applies. It reads no tracked state, so it runs only when the assistant
+  // opens.
+  private readSavedAiPanelWidthOnOpen = modifier(() => {
+    this.savedAiPanelWidth = readSavedAiPanelWidth();
+  });
+
+  // The handle reports only the widths the user sets.
+  @action
+  private resizeAiPanel(width: number) {
+    this.savedAiPanelWidth = width;
+    window.localStorage.setItem(AiAssistantPanelWidth, String(width));
+  }
+
+  // A double-click or Enter restores 371px, or as much of it as fits beside
+  // the main panel. That cap is the app's choice, so a restore clears the
+  // saved width instead of keeping the capped one the handle may report.
+  // Whichever of the two listeners runs last, the width ends up cleared.
+  @action
+  private restoreAiPanelWidth(event: Event) {
+    if (
+      event instanceof KeyboardEvent &&
+      (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey)
+    ) {
+      return;
+    }
+    this.savedAiPanelWidth = undefined;
+    window.localStorage.removeItem(AiAssistantPanelWidth);
+  }
+
+  // A layout no wider than the assistant's minimum leaves the main panel 0px
+  // wide, but its controls would still take focus and reach a screen reader,
+  // so it is inert while it has no width.
+  private get mainPanelOutOfReach(): boolean {
+    return (
+      this.aiAssistantPanelService.isOpen &&
+      this.layoutWidth > 0 &&
+      this.layoutWidth <= AI_PANEL_MIN_WIDTH
+    );
+  }
 
   get operatorModeController(): IndexController {
     return this.operatorModeStateService.operatorModeController;
@@ -197,6 +277,16 @@ export default class SubmodeLayout extends Component<Signature> {
     return this.aiAssistantPanelService.isOpen
       ? 'ai-assistant-open'
       : 'ai-assistant-closed';
+  }
+
+  // The toast's "View in chat" can't open a panel while the assistant is
+  // hidden. Each submode mounts its own toast, so a reply that arrives in host
+  // submode is still toasted after leaving it, while unread and recent.
+  private get isAiAssistantToastHidden() {
+    return (
+      this.aiAssistantPanelService.isOpen ||
+      this.aiAssistantPanelService.isAiAssistantHidden
+    );
   }
 
   private get allStackItems() {
@@ -248,16 +338,14 @@ export default class SubmodeLayout extends Component<Signature> {
 
         if (currentSubmode === Submodes.Code) {
           // Check if current code path is a card instance ID
-          let codePathString = this.operatorModeStateService.codePathString;
-          if (codePathString) {
-            let cardId = codePathString.replace(/\.json$/, '');
+          let codePath = this.operatorModeStateService.state.codePath;
+          if (codePath) {
+            let cardId = codePath.replace(/\.json$/, '');
             let card = this.store.peek(cardId);
 
             if (card && this.isCardInstance(card)) {
               // Current code path is a card instance, use it directly
-              this.operatorModeStateService.setHostModePrimaryCard(
-                codePathString,
-              );
+              this.operatorModeStateService.setHostModePrimaryCard(codePath);
             } else {
               // Current code path is a card definition, try to get card ID from playground panel
               let playgroundSelection =
@@ -269,7 +357,7 @@ export default class SubmodeLayout extends Component<Signature> {
               } else {
                 // Try to find any card instance related to this definition
                 let relatedCardId =
-                  await this.findRelatedCardInstance(codePathString);
+                  await this.findRelatedCardInstance(codePath);
                 if (relatedCardId) {
                   this.operatorModeStateService.setHostModePrimaryCard(
                     relatedCardId + '.json',
@@ -385,6 +473,20 @@ export default class SubmodeLayout extends Component<Signature> {
     return this.operatorModeStateService.workspaceChooserOpened;
   }
 
+  // Whether the dashboard covered the submode as it last rendered.
+  #submodeCovered = false;
+
+  // As the dashboard uncovers the submode, focus that went with the
+  // dashboard goes to the top card.
+  private uncoverSubmode = modifier(
+    (_element: HTMLElement, [covered]: [boolean]) => {
+      if (this.#submodeCovered && !covered) {
+        focusTopCardIfFocusLost(this.operatorModeStateService);
+      }
+      this.#submodeCovered = covered;
+    },
+  );
+
   private set workspaceChooserOpened(workspaceChooserOpened: boolean) {
     this.operatorModeStateService.workspaceChooserOpened =
       workspaceChooserOpened;
@@ -394,6 +496,9 @@ export default class SubmodeLayout extends Component<Signature> {
     this.operatorModeStateService.workspaceChooserOpened =
       !this.operatorModeStateService.workspaceChooserOpened;
   }
+
+  // The dashboard's sections, which the section rail lists.
+  private dashboardSections = new DashboardSections();
 
   @action private toggleProfileSettings() {
     this.operatorModeStateService.toggleProfileSettings();
@@ -452,73 +557,79 @@ export default class SubmodeLayout extends Component<Signature> {
   @tracked private isChooseSubscriptionPlanModalOpen = false;
 
   <template>
+    {{! Quick Look covers the whole viewport and is modal: the layout under
+        it is inert, so a screen reader or a shortcut can't reach it }}
     <div
       {{handleWindowResizeModifier this.onWindowResize}}
       class={{cn 'submode-layout' this.aiAssistantVisibilityClass}}
+      inert={{if this.quickLook.current true}}
       data-test-submode-layout
       ...attributes
     >
-      <ResizablePanelGroup
-        @onLayoutChange={{this.onLayoutChange}}
-        @orientation='horizontal'
-        class='columns'
-        as |ResizablePanel ResizeHandle|
+      <div
+        class='main-panel'
+        inert={{if this.mainPanelOutOfReach true}}
+        data-test-main-panel
       >
-        <ResizablePanel class='main-panel'>
-          <div class='submode-layout-top-bar'>
-            <IconButton
-              @icon={{BoxelIconWithText}}
-              @width='160px'
-              @height='40px'
-              disabled={{this.isToggleWorkspaceChooserDisabled}}
-              class={{cn
-                'workspace-button'
-                workspace-button--dark=(not this.workspaceChooserOpened)
-                workspace-button--chooser-open=this.workspaceChooserOpened
-              }}
-              {{on 'click' this.toggleWorkspaceChooser}}
-              data-workspace-chooser-toggle
-              data-test-workspace-chooser-toggle
+        <div class='submode-layout-top-bar'>
+          <IconButton
+            @icon={{BoxelIconWithText}}
+            @width='160px'
+            @height='40px'
+            disabled={{this.isToggleWorkspaceChooserDisabled}}
+            class={{cn
+              'workspace-button'
+              workspace-button--dark=(not this.workspaceChooserOpened)
+              workspace-button--chooser-open=this.workspaceChooserOpened
+            }}
+            {{on 'click' this.toggleWorkspaceChooser}}
+            data-workspace-chooser-toggle
+            data-test-workspace-chooser-toggle
+          />
+          {{#if (not this.workspaceChooserOpened)}}
+            <SubmodeSwitcher
+              class='submode-switcher'
+              @isCollapsed={{this.submodeSwitcherCollapsed}}
+              @submode={{this.operatorModeStateService.state.submode}}
+              @codeSubmodeOffered={{this.codeSubmodeOffered}}
+              @onSubmodeSelect={{this.updateSubmode}}
             />
-            {{#if this.workspaceChooserOpened}}
+            {{#if @newFileOptions}}
+              <NewFileButton
+                class='new-file-button'
+                @dropdownOptions={{@newFileOptions}}
+                @initiallyOpened={{bool
+                  this.operatorModeStateService.state.newFileDropdownOpen
+                }}
+                @isCollapsed={{this.topBarButtonsCollapsed}}
+              />
+            {{/if}}
+            {{#if (eq this.operatorModeStateService.state.submode 'interact')}}
               <div
-                class='submode-layout-top-bar-center'
-                {{captureElement this.storeTopBarCenterElement}}
+                class={{cn
+                  'expanded-card-header-slot'
+                  has-expanded=this.operatorModeStateService.hasAnyStackItemExpanded
+                }}
+                data-test-expanded-card-header-slot
+                {{captureElement this.storeExpandedCardHeaderElement}}
               ></div>
             {{/if}}
-            {{#if (not this.workspaceChooserOpened)}}
-              <SubmodeSwitcher
-                class='submode-switcher'
-                @isCollapsed={{this.submodeSwitcherCollapsed}}
-                @submode={{this.operatorModeStateService.state.submode}}
-                @codeSubmodeOffered={{this.codeSubmodeOffered}}
-                @onSubmodeSelect={{this.updateSubmode}}
-              />
-              {{#if @newFileOptions}}
-                <NewFileButton
-                  class='new-file-button'
-                  @dropdownOptions={{@newFileOptions}}
-                  @initiallyOpened={{bool
-                    this.operatorModeStateService.state.newFileDropdownOpen
-                  }}
-                  @isCollapsed={{this.topBarButtonsCollapsed}}
-                />
-              {{/if}}
-              {{#if
-                (eq this.operatorModeStateService.state.submode 'interact')
-              }}
-                <div
-                  class={{cn
-                    'expanded-card-header-slot'
-                    has-expanded=this.operatorModeStateService.hasAnyStackItemExpanded
-                  }}
-                  data-test-expanded-card-header-slot
-                  {{captureElement this.storeExpandedCardHeaderElement}}
-                ></div>
-              {{/if}}
-              {{yield to='topBar'}}
-            {{/if}}
+            {{yield to='topBar'}}
+          {{/if}}
 
+          {{! How many key notices the user hasn't seen, as the profile
+              menu's API Keys item shows too. }}
+          <Badge
+            class='profile-icon-badge'
+            @circular={{true}}
+            @count={{this.keyNotices.unread}}
+            @label='unseen key notices'
+            @invisible={{not this.keyNotices.unread}}
+            data-test-profile-icon-key-notices-badge={{if
+              this.keyNotices.unread
+              'unread'
+            }}
+          >
             <button
               class='profile-icon-button'
               {{on 'click' this.toggleProfileSummary}}
@@ -530,13 +641,28 @@ export default class SubmodeLayout extends Component<Signature> {
                 @displayName={{this.matrixService.profile.displayName}}
               />
             </button>
-          </div>
-          {{#if this.workspaceChooserOpened}}
-            <WorkspaceChooser
-              @topBarCenterElement={{this.topBarCenterElement}}
+          </Badge>
+        </div>
+        {{! Ahead of the page, so Tab reaches the rail right after the top
+            bar, as it reads. }}
+        {{#if this.workspaceChooserOpened}}
+          <SectionRail @sections={{this.dashboardSections}} />
+          <div class='workspace-overlay'>
+            <Dashboard
+              @sections={{this.dashboardSections}}
+              @catalogRealmURL={{catalogRealmURL}}
             />
-          {{/if}}
+          </div>
+        {{/if}}
 
+        {{! The dashboard covers the submode, which stays rendered under it
+            so closing the dashboard returns to it as it was. Meanwhile it is
+            inert, so focus, the pointer and a screen reader can't reach it. }}
+        <div
+          class='submode-content'
+          inert={{if this.workspaceChooserOpened true}}
+          {{this.uncoverSubmode this.workspaceChooserOpened}}
+        >
           {{yield
             (hash
               openSearchToPrompt=this.openSearchSheetToPrompt
@@ -544,69 +670,86 @@ export default class SubmodeLayout extends Component<Signature> {
               updateSubmode=this.updateSubmode
             )
           }}
-          {{#if @onCardSelectFromSearch}}
-            <SearchSheet
-              @mode={{this.searchSheetMode}}
-              @onSetup={{this.setupSearch}}
-              @onBlur={{this.closeSearchSheet}}
-              @onCancel={{this.closeSearchSheet}}
-              @onFocus={{this.openSearchSheetToPrompt}}
-              @onSearch={{this.expandSearchToShowResults}}
-              @onCardSelect={{this.handleCardSelectFromSearch}}
-              @onInputInsertion={{this.storeSearchElement}}
-              @onFilterChange={{this.expandSearchOnFilterChange}}
-            />
-          {{/if}}
-          <AiAssistantToast
-            @hide={{this.aiAssistantPanelService.isOpen}}
-            @onViewInChatClick={{this.aiAssistantPanelService.openPanel}}
+        </div>
+        {{#if @onCardSelectFromSearch}}
+          <SearchSheet
+            @mode={{this.searchSheetMode}}
+            @onSetup={{this.setupSearch}}
+            @onBlur={{this.closeSearchSheet}}
+            @onCancel={{this.closeSearchSheet}}
+            @onFocus={{this.openSearchSheetToPrompt}}
+            @onSearch={{this.expandSearchToShowResults}}
+            @onCardSelect={{this.handleCardSelectFromSearch}}
+            @onInputInsertion={{this.storeSearchElement}}
+            @onFilterChange={{this.expandSearchOnFilterChange}}
           />
-          {{#unless this.aiAssistantPanelService.isAiAssistantHidden}}
-            <AiAssistantButton
-              class='chat-btn'
-              @isActive={{this.aiAssistantPanelService.isOpen}}
-              {{on
-                'click'
-                (if
-                  this.aiAssistantPanelService.isOpen
-                  this.aiAssistantPanelService.closePanel
-                  this.aiAssistantPanelService.openPanel
-                )
-              }}
-            />
-          {{/unless}}
-          {{#if this.profileSummaryOpened}}
-            <ProfileInfoPopover
-              {{onClickOutside
-                this.toggleProfileSummary
-                exceptSelector='.profile-icon-button'
-              }}
-              @toggleProfileSettings={{this.toggleProfileSettings}}
-              @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}
-            />
-          {{/if}}
-        </ResizablePanel>
-        {{#if this.aiAssistantPanelService.isOpen}}
-          <ResizablePanel
-            class='ai-assistant-resizable-panel'
-            @defaultSize={{this.aiPanelWidths.defaultWidth}}
-            @minSize={{this.aiPanelWidths.minWidth}}
-            @collapsible={{false}}
-            data-theme='dark'
-          >
-            <AiAssistantPanel
-              @onClose={{this.aiAssistantPanelService.closePanel}}
-              @resizeHandle={{ResizeHandle}}
-              @selectedCardRef={{@selectedCardRef}}
-              class={{cn
-                'ai-assistant-panel'
-                left-border=this.workspaceChooserOpened
-              }}
-            />
-          </ResizablePanel>
         {{/if}}
-      </ResizablePanelGroup>
+        <AiAssistantToast
+          @hide={{this.isAiAssistantToastHidden}}
+          @onViewInChatClick={{this.aiAssistantPanelService.openPanel}}
+        />
+        {{#unless this.aiAssistantPanelService.isAiAssistantHidden}}
+          <AiAssistantButton
+            class='chat-btn'
+            @isActive={{this.aiAssistantPanelService.isOpen}}
+            {{on
+              'click'
+              (if
+                this.aiAssistantPanelService.isOpen
+                this.aiAssistantPanelService.closePanel
+                this.aiAssistantPanelService.openPanel
+              )
+            }}
+          />
+        {{/unless}}
+        {{#if this.profileSummaryOpened}}
+          <ProfileInfoPopover
+            {{onClickOutside
+              this.toggleProfileSummary
+              exceptSelector='.profile-icon-button'
+            }}
+            @toggleProfileSettings={{this.toggleProfileSettings}}
+            @toggleSubscriptionPlans={{this.toggleSubscriptionPlans}}
+          />
+        {{/if}}
+      </div>
+      {{#if this.aiAssistantPanelService.isOpen}}
+        <div
+          class='ai-assistant-column'
+          style={{cssVar ai-assistant-column-width=this.aiPanelWidthCss}}
+          data-theme='dark'
+          {{this.readSavedAiPanelWidthOnOpen}}
+        >
+          <ResizeHandle
+            class='ai-assistant-resize-handle'
+            @size={{this.aiPanelWidth}}
+            @min={{this.aiPanelMinWidth}}
+            @max={{this.aiPanelMaxWidth}}
+            @defaultSize={{AI_PANEL_DEFAULT_WIDTH}}
+            @onSizeChange={{this.resizeAiPanel}}
+            @placement='start'
+            @label='Resize AI Assistant'
+            @controls={{this.aiPanelId}}
+            {{on 'dblclick' this.restoreAiPanelWidth}}
+            {{on 'keydown' this.restoreAiPanelWidth}}
+            data-test-ai-assistant-resize-handle
+          />
+          <AiAssistantPanel
+            @onClose={{this.aiAssistantPanelService.closePanel}}
+            @selectedCardRef={{@selectedCardRef}}
+            id={{this.aiPanelId}}
+            class={{cn
+              'ai-assistant-panel'
+              left-border=this.workspaceChooserOpened
+            }}
+          />
+        </div>
+      {{/if}}
     </div>
+    {{! the assistant's Quick Look, over the whole viewport (motion/) }}
+    <QuickLookMotion>
+      <AssistantQuickLook />
+    </QuickLookMotion>
 
     {{#if this.operatorModeStateService.profileSettingsOpen}}
       <ProfileSettingsModal
@@ -620,6 +763,22 @@ export default class SubmodeLayout extends Component<Signature> {
     />
 
     <style scoped>
+      /* Covers the stacks with the dashboard, which fills it. */
+      .workspace-overlay {
+        display: grid;
+        /* Tracks no bigger than the overlay, so a tall dashboard scrolls
+           inside it instead of growing past it. */
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+        position: absolute;
+        height: 100%;
+        width: 100%;
+        background-color: var(--host-dashboard-background);
+        z-index: var(--host-workspace-chooser-z-index);
+      }
+      /* Only carries the inert state, so it lays out nothing itself. */
+      .submode-content {
+        display: contents;
+      }
       .submode-layout {
         --submode-bar-item-border-radius: var(--boxel-border-radius);
         --boxel-icon-button-width: var(--container-button-size);
@@ -630,20 +789,32 @@ export default class SubmodeLayout extends Component<Signature> {
         z-index: 0;
       }
 
-      .submode-layout > .boxel-panel-group {
-        width: 100%;
-      }
-
-      .ai-assistant-resizable-panel {
-        max-width: 100%;
-        min-width: 0;
-        overflow: initial;
-      }
-
+      /* Takes the width the assistant leaves. */
       .main-panel {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
         display: flex;
         flex-direction: column;
         position: relative;
+      }
+
+      .ai-assistant-column {
+        position: relative;
+        flex: none;
+        width: var(--ai-assistant-column-width);
+        max-width: 100%;
+      }
+
+      /* On the assistant's edge, above the panel, about as wide as the
+         panel's left padding. It stays inside the assistant: reaching over
+         the main panel, it would cover a scrollbar. */
+      .ai-assistant-resize-handle {
+        --pretui-resize-handle-size: 1rem;
+        position: absolute;
+        inset-block: 0;
+        inset-inline-start: 0;
+        z-index: calc(var(--host-ai-panel-z-index) + 1);
       }
 
       .ai-assistant-open {
@@ -669,8 +840,8 @@ export default class SubmodeLayout extends Component<Signature> {
         max-width: 100%;
         container-type: inline-size;
         /* Lock outer box to exactly var(--stack-padding-top) — the
-           same value .operator-mode-stack uses for its padding-top
-           offset. Any content the bar contains (workspace button,
+           same value the stack's cards wrapper (.stack-cards in
+           stack.gts) uses for its top margin. Any content the bar contains (workspace button,
            submode switcher, portaled expanded-card-header pill,
            etc.) renders WITHIN this fixed height; nothing the slot
            contents do can push the bar taller. This is what lets
@@ -685,30 +856,6 @@ export default class SubmodeLayout extends Component<Signature> {
         display: flex;
         align-items: center;
         gap: var(--operator-mode-spacing);
-      }
-
-      .submode-layout-top-bar-center {
-        /* Narrow default: stay in flow as a flex child. `flex: 1` reserves the
-           middle track between the workspace button and the profile controls,
-           so the content can neither slide under those controls nor intercept
-           clicks meant for them — it just sits on the one line between them. */
-        flex: 1;
-        display: flex;
-        justify-content: center;
-        min-width: 0;
-      }
-      /* Wider top bars have room to center the content within the whole bar
-         rather than only within the asymmetric middle track (the 160px
-         workspace button makes the flex track off-centre). Take it out of flow
-         and pin it to the bar's centre; the breakpoint is high enough that the
-         centred content clears the workspace button on the left. */
-      @container (min-width: 60rem) {
-        .submode-layout-top-bar-center {
-          position: absolute;
-          top: 50%;
-          left: 50%;
-          transform: translate(-50%, -50%);
-        }
       }
 
       /* Slot for the expanded stack-item's CardHeader pill. When a
@@ -759,11 +906,16 @@ export default class SubmodeLayout extends Component<Signature> {
         background: none;
 
         padding: 0;
-        margin-left: auto;
 
         border: none;
         border-radius: 50%;
         box-shadow: var(--submode-bar-item-box-shadow);
+      }
+      /* The badge wraps the button, so it is the top bar's item and carries
+         its stacking. The button takes none of its own, which would lift the
+         avatar over the badge's mark. */
+      .profile-icon-badge {
+        margin-left: auto;
         z-index: var(--host-profile-z-index);
       }
 

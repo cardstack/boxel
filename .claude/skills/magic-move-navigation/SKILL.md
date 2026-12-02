@@ -20,10 +20,7 @@ host's URL or title. `animateView` is for transitions where a snapshot is
 the point (`motion-page-transition`); it is not part of this crossing.
 
 The tiles and their stages are in `packages/choreo-gallery/realm/shell/gallery-grid.gts`,
-the demo page in `packages/choreo-gallery/realm/shell/demo-page.gts`. The standalone Ember
-gallery in `packages/choreo-test-app` has a route-driven copy
-(`app/templates/application.gts`, `app/lib/crossing.ts`); the realm's is
-the one to change.
+the demo page in `packages/choreo-gallery/realm/shell/demo-page.gts`.
 
 ## The cast (Keynote's grammar, spoken by the region)
 
@@ -137,18 +134,20 @@ other demos mount, once, latched permanently. All three acts are in
    to a destination that has moved. Layout is fingerprinted with
    `offsetLeft/Top/Width/Height` — offsets ignore transforms, which is
    exactly the distinction wanted.
-4. **Orphans fly flat.** A `backdrop-filter` inside an orphan cannot
-   cache and samples the NEW scene; the layer kills them outright
-   (`[data-choreo-orphans] * { backdrop-filter: none !important }`) and
-   sets `will-change`, so a lifted skin is one texture being moved.
+4. **Orphans fly flat.** A parked orphan is a memory (glimmer-motion's
+   `keepAsMemory`). A `backdrop-filter` inside one cannot cache and samples
+   the NEW scene, so a memory's are off
+   (`[data-motion-memory] * { backdrop-filter: none !important }`), and it
+   carries `will-change`, so a lifted skin is one texture being moved. Its
+   stylesheet animations hold at the frame it showed instead of replaying.
 5. **Coarse ticks land.** A throttled tab can jump a track's whole
    window; never-started tracks land finals while playing too —
    otherwise an arrival's seeded opacity 0 stands forever.
 6. **Assert COMPUTED style and geometry.** Accelerated flights paint
    through WAAPI; the style attribute never hears of it. The crossing
    contract suite (`packages/choreo/tests/integration/choreo/crossing-test.gts`)
-   and the gallery's acceptance suite
-   (`packages/choreo-test-app/tests/acceptance/crossing-test.ts`) measure
+   and the gallery's crossing suite
+   (`packages/host/tests/integration/choreo-gallery-crossing-test.gts`) measure
    boxes.
 
 ## Still true from the old system
@@ -160,7 +159,7 @@ other demos mount, once, latched permanently. All three acts are in
   `crossing.isCrossing` and mount already-at-rest.
 - **With live demos on the page, the gallery-wide settle never comes** —
   several demos never go idle, so a test waits on the crossing standing
-  down (`crossingActive()` in the test app's suites), not on
+  down (`crossingActive()` in the gallery's crossing suite), not on
   `animationsSettled()`.
 
 ## Died with animateView

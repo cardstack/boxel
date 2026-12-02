@@ -7,6 +7,7 @@ const { ensureDirSync, copySync, readFileSync } = fsExtra;
 import { Pool } from 'pg';
 import { createServer as createNetServer, type AddressInfo } from 'net';
 import type { SynapseInstance } from './synapse/index.ts';
+import { MOCK_OAUTH2_HOST_PORT } from '../docker/mock-oauth2.ts';
 
 setGracefulCleanup();
 
@@ -29,11 +30,14 @@ const realmServerDir = resolve(
   join(import.meta.dirname, '..', '..', 'realm-server'),
 );
 const skillsRealmDir = resolve(
-  join(import.meta.dirname, '..', '..', 'skills-realm', 'contents'),
+  join(import.meta.dirname, '..', '..', 'skills-realm', 'contents', 'skills'),
 );
 const baseRealmDir = resolve(join(import.meta.dirname, '..', '..', 'base'));
 const matrixDir = resolve(join(import.meta.dirname, '..'));
 export const appURL = 'https://localhost:4205/test';
+const SECURE_ORIGIN_PORT = 4208;
+// Where the secure window's pages are served.
+export const secureOriginURL = `https://localhost:${SECURE_ORIGIN_PORT}/secure`;
 export const skillsRealmURL = 'https://localhost:4205/skills/';
 
 const DEFAULT_PRERENDER_PORT = 4231;
@@ -454,6 +458,8 @@ export async function startServer({
   process.env.REALM_SERVER_SECRET_SEED = "mum's the word";
   process.env.REALM_SECRET_SEED = "shhh! it's a secret";
   process.env.GRAFANA_SECRET = "shhh! it's a secret";
+  // The value the Synapse templates give the invite module.
+  process.env.MATRIX_INVITE_CHECK_SECRET = "shhh! it's a secret";
   let matrixURL = `http://localhost:${synapse.port}`;
   process.env.MATRIX_URL = matrixURL;
   process.env.REALM_SERVER_MATRIX_USERNAME = 'realm_server';
@@ -612,6 +618,14 @@ export async function startServer({
     `--workerManagerPort=${workerManagerPort}`,
     `--prerendererUrl="${prerenderURL}"`,
     `--useRegistrationSecretFunction`,
+    // The secure origin, which serves the credential fields the app's
+    // sign-in, registration and password forms are typed into. The host build
+    // the harness serves expects it where the dev stack puts it.
+    `--securePort=${SECURE_ORIGIN_PORT}`,
+    `--secureOriginURL='${secureOriginURL}'`,
+    // A host app on the developer's own machine, as every deployment lists
+    // it, so a sign-in handed to a loopback page can be tested.
+    `--secureOriginAppOrigin='http://localhost:*'`,
 
     `--path='${testRealmDir}'`,
     `--username='test_realm'`,
@@ -650,12 +664,19 @@ export async function startServer({
       // speak HTTP, and the realm-server would exit -2 before any test
       // can run. The harness boots vite preview as HTTPS on :4200.
       HOST_URL: 'https://localhost:4200',
-      // Matrix tests don't exercise GitHub PR creation, so disable that route
-      // to avoid pulling Octokit into the realm server startup path.
-      DISABLE_GITHUB_PR_ROUTE: 'true',
       PUBLISHED_REALM_BOXEL_SPACE_DOMAIN: 'localhost:4205',
       PUBLISHED_REALM_BOXEL_SITE_DOMAIN: 'localhost:4205',
       TEST_HARNESS_REALM_SERVER_METADATA_FILE: realmServerMetadataFile,
+      // The admin global.setup.ts registers. Signing in on the secure origin
+      // drives Synapse's admin API with it.
+      MATRIX_ADMIN_USERNAME: 'admin',
+      MATRIX_ADMIN_PASSWORD: 'adminpass',
+      // The secure origin signs in with Google through the mock OIDC
+      // provider global.setup.ts starts, on its host port, which the realm
+      // server and the browser both reach.
+      GOOGLE_OAUTH_CLIENT_ID: 'boxel-secure-window-test',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'boxel-secure-window-test-secret',
+      GOOGLE_OAUTH_ISSUER: `http://localhost:${MOCK_OAUTH2_HOST_PORT}/default`,
     },
   });
   realmServer.unref();

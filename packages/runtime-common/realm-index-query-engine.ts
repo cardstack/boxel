@@ -43,7 +43,11 @@ import type {
 } from './realm-identifiers.ts';
 import { rri } from './realm-identifiers.ts';
 import type { Filter, Query } from './query.ts';
-import { CardError, type SerializedError } from './error.ts';
+import {
+  CardError,
+  type RenderErrorSummary,
+  type SerializedError,
+} from './error.ts';
 import {
   isCodeRef,
   isResolvedCodeRef,
@@ -103,6 +107,10 @@ import {
   assembledLinkResourceBudget,
 } from './search-bounds.ts';
 import {
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from './definition-not-ready.ts';
+import {
   capturesMetaFromManifest,
   type CaptureManifest,
 } from './capture-spec.ts';
@@ -134,6 +142,18 @@ interface QueryFieldPlanEntry {
 // concurrent roots of one pass share one walk instead of each starting their
 // own before the first has settled.
 type QueryFieldPlanCache = Map<string, Promise<QueryFieldPlanEntry[]>>;
+
+// A single assembly pass's memo of `queryTargetsFileMeta` answers, keyed by
+// the type refs a query field's filter names. Whether the realm holds file
+// rows or instance rows of those types is a property of the realm, not of the
+// row being served, and asking it costs up to two realm-wide existence checks per
+// type. Without the memo a page of N cards with Q query-backed fields asks it
+// N x Q times. It holds the in-flight promise so the concurrent roots of one
+// layer share one check, and it lives only as long as the pass, so there is
+// nothing to invalidate. Its key leaves out the `Options` the checks read
+// (which index table, among others), so one map serves one `opts`: share it
+// only across calls that pass the same one, as a pass does.
+type FileMetaTargetCache = Map<string, Promise<boolean>>;
 
 type Options = {
   loadLinks?: true;
@@ -220,7 +240,7 @@ type Options = {
   timings?: RequestTimings;
   // Cooperative-cancellation signal for the search handler's per-request time
   // budget. When present, `loadLinks` checks it between BFS layers so an
-  // over-budget item-leg search stops its relationship-assembly fan-out
+  // over-budget live search stops its relationship-assembly fan-out
   // promptly instead of running every layer to completion. Threaded like
   // `timings`; absent for everything except a bounded live search.
   signal?: AbortSignal;
@@ -290,6 +310,13 @@ export interface SearchResultDoc {
   // assembled `doc` and joined into per-instance `meta.captures` only by
   // the realm's card+json GET handler.
   captures: CaptureManifest | null;
+  // The primary card's current render error (`prerendered_html.error_doc`),
+  // or null. A failed render leaves the card's data intact, so the document
+  // is still served, and the read that serves it reports the failure as the
+  // document's `meta.renderError`. Like `captures`, it lands on the render
+  // channel without moving `indexedAt`, so the response's validator carries
+  // it.
+  renderError: RenderErrorSummary | null;
   // Whether assembling this document applied any query-backed field — a
   // field whose targets are found by running a query now rather than by
   // following a stored link. Such a document is not a function of this
@@ -435,11 +462,13 @@ export class RealmIndexQueryEngine {
       ? { kind: 'renderSet' }
       : { kind: 'dataOnly' };
     // Error rows surface only through the `html` branch (their renderings
-    // carry `isError`); the item-only projection matches the live search
-    // path, which excludes them. The 'files' scope never includes errors —
-    // files are only ever surfaced healthy (the mixed 'all' scope forces the
-    // same for its file branch in `_search`) — so it strips includeErrors even
-    // when an html fieldset would otherwise set it.
+    // carry `isError`). The item-only projection reads only data, so it
+    // leaves out a card whose index visit failed and keeps one whose render
+    // alone failed, with its intact data (though a full-text `matches` term
+    // doesn't match it: its markdown is stale). The 'files' scope never
+    // includes errors — files are only ever surfaced healthy (the mixed 'all'
+    // scope forces the same for its file branch in `_search`) — so it strips
+    // includeErrors even when an html fieldset would otherwise set it.
     let sqlOpts: QueryOptions;
     if (entryTypeScope === 'file') {
       let { includeErrors: _drop, ...rest } = engineOpts;
@@ -848,25 +877,55 @@ export class RealmIndexQueryEngine {
   async queryTargetsFileMeta(
     filter: Filter | undefined,
     opts?: Options,
+    answers?: FileMetaTargetCache,
   ): Promise<boolean> {
     if (!filter) {
       return false;
     }
     let refs: CodeRef[] = [];
     collectFilterRefs(filter, refs);
-    let fileMatch = false;
-    let instanceMatch = false;
+    if (!answers) {
+      return await this.refsTargetFileMeta(refs, opts);
+    }
+    let key = JSON.stringify(refs);
+    let cached = answers.get(key);
+    if (!cached) {
+      cached = this.refsTargetFileMeta(refs, opts);
+      answers.set(key, cached);
+      // A failed check is not an answer: forget it so a row that asks later
+      // starts a new one.
+      cached.catch(() => answers.delete(key));
+    }
+    try {
+      return await cached;
+    } catch {
+      // The concurrent roots of a layer all wait on one check, so a failure
+      // would fail each of them. Each asks again on its own instead, which
+      // fails only the rows whose own check fails.
+      return await this.refsTargetFileMeta(refs, opts);
+    }
+  }
+
+  private async refsTargetFileMeta(
+    refs: CodeRef[],
+    opts?: Options,
+  ): Promise<boolean> {
+    // Any instance row settles the answer as false, so check for instances
+    // first: a card type's instance check finds a row at once, while its file
+    // check has to read the realm's rows to learn there are none.
     for (let ref of refs) {
-      if (await this.#indexQueryEngine.hasFileType(this.realmURL, ref, opts)) {
-        fileMatch = true;
-      }
       if (
         await this.#indexQueryEngine.hasInstanceType(this.realmURL, ref, opts)
       ) {
-        instanceMatch = true;
+        return false;
       }
     }
-    return fileMatch && !instanceMatch;
+    for (let ref of refs) {
+      if (await this.#indexQueryEngine.hasFileType(this.realmURL, ref, opts)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Every `boxel_index.types` membership key this ref can legitimately match:
@@ -892,6 +951,12 @@ export class RealmIndexQueryEngine {
     );
 
     return results;
+  }
+
+  async fetchHostRoutes() {
+    return await this.#indexQueryEngine.fetchHostRoutes(
+      new URL(this.#realm.url),
+    );
   }
 
   async getCardDependencies(url: URL): Promise<string[]> {
@@ -977,6 +1042,7 @@ export class RealmIndexQueryEngine {
       indexedAt: instance.indexedAt,
       deps: instance.deps,
       captures: instance.captures,
+      renderError: instance.renderError,
       queryBacked,
     };
   }
@@ -988,6 +1054,12 @@ export class RealmIndexQueryEngine {
     return await this.#indexQueryEngine.getInstance(url, opts);
   }
 
+  // The dependencies the instance's HTML renders read, which `instance()`'s
+  // `deps` (the index visit's) can miss.
+  async instanceRenderDeps(url: URL, opts?: QueryOptions): Promise<string[]> {
+    return await this.#indexQueryEngine.getInstanceRenderDeps(url, opts);
+  }
+
   async instanceSource(
     url: URL,
     opts?: QueryOptions,
@@ -995,9 +1067,23 @@ export class RealmIndexQueryEngine {
     return await this.#indexQueryEngine.getInstanceSource(url, opts);
   }
 
-  // Liveness probe matching `instance()`'s row predicate (including the
-  // effective-error channel) without hydrating the row — for gates that
-  // need only existence, not content.
+  // Every live instance in this realm whose adoption chain carries `typeKey`
+  // (see `IndexQueryEngine.getInstanceSourcesOfType`).
+  async instanceSourcesOfType(
+    typeKey: string,
+    opts?: QueryOptions,
+  ): Promise<IndexedInstanceSource[]> {
+    return await this.#indexQueryEngine.getInstanceSourcesOfType(
+      this.realmURL,
+      typeKey,
+      opts,
+    );
+  }
+
+  // Liveness probe over `instance()`'s row match, without hydrating the row —
+  // for gates that need only existence, not content. Unlike `instance()`, it
+  // counts a current render error as errored, since its gates serve
+  // prerendered output.
   async hasLiveInstance(url: URL, opts?: QueryOptions): Promise<boolean> {
     return await this.#indexQueryEngine.hasLiveInstance(url, opts);
   }
@@ -1041,6 +1127,7 @@ export class RealmIndexQueryEngine {
     realmURL: URL,
     opts: Options | undefined,
     plans: QueryFieldPlanCache,
+    fileMetaTargets: FileMetaTargetCache,
   ): Promise<void> {
     if (!resource.meta?.adoptsFrom) {
       return;
@@ -1075,6 +1162,7 @@ export class RealmIndexQueryEngine {
           resource,
           realmURL,
           opts,
+          fileMetaTargets,
         });
       this.applyQueryResults({
         fieldDefinition,
@@ -1237,7 +1325,8 @@ export class RealmIndexQueryEngine {
     resource: LooseCardResource | FileMetaResource,
     realmURL: URL,
     queryFieldDefs: Record<string, QueryFieldMeta>,
-    opts?: Options,
+    opts: Options | undefined,
+    fileMetaTargets: FileMetaTargetCache,
   ): Promise<void> {
     for (let [fieldName, meta] of Object.entries(queryFieldDefs)) {
       if (opts?.linkFields && !opts.linkFields.includes(fieldName)) {
@@ -1258,6 +1347,7 @@ export class RealmIndexQueryEngine {
           resource,
           realmURL,
           opts,
+          fileMetaTargets,
         });
       this.applyQueryResults({
         fieldDefinition,
@@ -1279,6 +1369,7 @@ export class RealmIndexQueryEngine {
     resource,
     realmURL,
     opts,
+    fileMetaTargets,
   }: {
     fieldDefinition: FieldDefinition;
     fieldName: string;
@@ -1286,6 +1377,7 @@ export class RealmIndexQueryEngine {
     resource: LooseCardResource | FileMetaResource;
     realmURL: URL;
     opts?: Options;
+    fileMetaTargets: FileMetaTargetCache;
   }): Promise<{
     results: (CardResource<Saved> | FileMetaResource)[];
     errors: QueryFieldErrorDetail[];
@@ -1364,7 +1456,9 @@ export class RealmIndexQueryEngine {
       let realmResults: (CardResource<Saved> | FileMetaResource)[] = [];
       if (realm === this.realmURL.href) {
         try {
-          if (await this.queryTargetsFileMeta(query.filter, opts)) {
+          if (
+            await this.queryTargetsFileMeta(query.filter, opts, fileMetaTargets)
+          ) {
             let { files, meta } = await this.#indexQueryEngine.searchFiles(
               this.realmURL,
               query,
@@ -1437,7 +1531,9 @@ export class RealmIndexQueryEngine {
       // a count, each withhold precisely the quantity needed to make the sum a
       // count — so what is left is a floor, and publishing it would hand a
       // rollup a confident figure over an incomplete set. That is the failure
-      // this total exists to report rather than a smaller version of it.
+      // this total exists to report rather than a smaller version of it. A
+      // realm the caller may search but not read is neither: it answers with
+      // a count of 0, which is its share of the sum.
       // Unknown is the honest answer, and a consumer tells it from a real count
       // because it is absent rather than zero.
       //
@@ -1634,6 +1730,11 @@ export class RealmIndexQueryEngine {
         },
         body: JSON.stringify({ ...wireQuery, realms: realmList }),
       });
+      // A peer realm that lets the caller search it but not read it is not a
+      // failure: it answers with no rows and a count of 0, as a realm holding
+      // nothing for the caller does, so it contributes 0 to the total. What
+      // still refuses the search outright is a 401, for a request the peer
+      // could not authenticate, and a 403 from an archived realm's seal.
       if (!response.ok) {
         let type: QueryFieldErrorType =
           response.status === 401 || response.status === 403
@@ -1794,7 +1895,28 @@ export class RealmIndexQueryEngine {
           this.#log.warn(
             `[loadLinks ${invocationId}] layer=${layerIndex} cross-realm fetch failed for ${url} status=${response.status}`,
           );
-          throw await CardError.fromFetchResponse(url, response);
+          let error = await CardError.fromFetchResponse(url, response);
+          // The linked card's realm could not read a definition it needed
+          // just now. That is neither the link missing nor the linked card
+          // unindexed, so it stays the retryable 503 it was for whoever asked
+          // for this card. The error keeps the 503's status and title but not
+          // its `meta`, so the wait comes from the linked realm's own
+          // `Retry-After`.
+          if (
+            error instanceof CardError &&
+            error.status === 503 &&
+            error.title === DEFINITION_NOT_READY_TITLE
+          ) {
+            let retryAfter = Number(response.headers.get('Retry-After'));
+            error.meta = {
+              ...error.meta,
+              retryAfterSeconds:
+                Number.isFinite(retryAfter) && retryAfter > 0
+                  ? retryAfter
+                  : DEFINITION_RETRY_AFTER_SECONDS,
+            };
+          }
+          throw error;
         }
         // `links.self` should resolve to a card or file document, but a
         // mistake (human or AI-generated) can leave a non-card URL here.
@@ -1868,6 +1990,9 @@ export class RealmIndexQueryEngine {
     // the whole pass. Every root of one type asks the same question of the
     // same definitions, and the walk is what reads them.
     let queryFieldPlans: QueryFieldPlanCache = new Map();
+    // Whether a query field's types are file meta, asked once per distinct
+    // set of types for the whole pass rather than once per field per root.
+    let fileMetaTargets: FileMetaTargetCache = new Map();
     let vnForIdentity = this.#realm.virtualNetwork;
     let realmPath = new RealmPaths(realmURL, vnForIdentity);
     // `omit`/root ids may arrive in either resolved-URL or registered-alias
@@ -1960,7 +2085,7 @@ export class RealmIndexQueryEngine {
     let layerIndex = 0;
     while (layer.length > 0) {
       // Bail before each layer's batched DB queries + cross-realm fetches if
-      // the search's time budget has fired, so an over-budget item-leg search
+      // the search's time budget has fired, so an over-budget live search
       // stops here rather than expanding the full transitive closure. The
       // federated fan-out treats the resulting rejection as a failed realm; the
       // handler's time-budget race is what actually returns the 408.
@@ -2026,12 +2151,14 @@ export class RealmIndexQueryEngine {
                     realmURL,
                     storedDefs,
                     opts,
+                    fileMetaTargets,
                   )
                 : this.populateQueryFields(
                     resource,
                     realmURL,
                     opts,
                     queryFieldPlans,
+                    fileMetaTargets,
                   );
             if (timings) {
               await timings.busyTime('populate', runPopulate);

@@ -19,12 +19,15 @@ export class SearchEntriesInput extends CardDef {
   static displayName = 'Search Entries';
   static icon = IconSearchThick;
   @field query = contains(QueryField);
-  // Realm URLs to search; empty means every realm the user can read.
+  // Realm URLs or identifiers such as `@cardstack/catalog/` to search; empty
+  // means every realm the user can read.
   @field realms = containsMany(StringField);
   // 'cards' | 'files' | 'all'; the tool validates and defaults to 'all'.
   @field scope = contains(StringField);
   // Maximum rows returned; the tool defaults to 5 and clamps to 10.
   @field limit = contains(NumberField);
+  // The room an assistant's call came from, set by the tool service.
+  @field roomId = contains(StringField);
 }
 
 export class SearchEntrySummaryField extends FieldDef {

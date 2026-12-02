@@ -1,7 +1,5 @@
+import { service } from '@ember/service';
 import Component from '@glimmer/component';
-
-import { task } from 'ember-concurrency';
-import perform from 'ember-concurrency/helpers/perform';
 
 import { provide } from 'ember-provide-consume-context';
 
@@ -14,9 +12,12 @@ import {
 
 import type { StackItem } from '@cardstack/host/lib/stack-item';
 
+import StackMotion from './motion/stack-motion';
 import OperatorModeStackItem, {
   type StackItemComponentAPI,
 } from './stack-item';
+
+import type OperatorModeStateService from '../../services/operator-mode-state-service';
 
 import type {
   CreateCardFn,
@@ -48,10 +49,7 @@ interface Signature {
 }
 
 export default class OperatorModeStack extends Component<Signature> {
-  private stackItemComponentAPI = new WeakMap<
-    StackItem,
-    StackItemComponentAPI
-  >();
+  @service declare private operatorModeStateService: OperatorModeStateService;
 
   @provide(CardCrudFunctionsContextName)
   // @ts-ignore "cardCrudFunctions" is declared but not used
@@ -65,64 +63,53 @@ export default class OperatorModeStack extends Component<Signature> {
     };
   }
 
-  dismissStackedCardsAbove = task(async (itemIndex: number) => {
+  // Closes every card above the one at `itemIndex`, top card first. The
+  // cards leave the stack at once; the stack's motion region shows them
+  // leaving (ADR 007 §1.1: state never waits on an animation).
+  private dismissStackedCardsAbove = (itemIndex: number) => {
     let itemsToDismiss: StackItem[] = [];
     for (let i = this.args.stackItems.length - 1; i > itemIndex; i--) {
       itemsToDismiss.push(this.args.stackItems[i]);
     }
-
-    // Animate closing items
-    const animations = itemsToDismiss
-      .map((item) => {
-        const componentAPI = this.stackItemComponentAPI.get(item);
-        return componentAPI?.startAnimation('closing') ?? undefined;
-      })
-      .filter(Boolean);
-
-    // Animate next top item moving forward
-    const nextTopItem = this.args.stackItems[itemIndex];
-    const nextTopItemAPI = this.stackItemComponentAPI.get(nextTopItem);
-
-    if (nextTopItemAPI) {
-      animations.push(nextTopItemAPI.startAnimation('movingForward'));
+    for (let item of itemsToDismiss) {
+      this.args.close(item);
     }
-
-    await Promise.all(animations);
-
-    await Promise.all(itemsToDismiss.map((i) => this.args.close(i)));
-  });
-
-  private setupStackItem = (
-    item: StackItem,
-    componentAPI: StackItemComponentAPI,
-  ) => {
-    this.args.setupStackItem(item, componentAPI);
-    this.stackItemComponentAPI.set(item, componentAPI);
   };
 
   <template>
-    <div
-      class={{cn
-        'operator-mode-stack'
-        stack-medium-padding-top=(eq @stackItems.length 2)
-        stack-small-padding-top=(gte @stackItems.length 3)
-      }}
-      ...attributes
-    >
-      <div class='inner'>
-        {{#each @stackItems as |item i|}}
-          <OperatorModeStackItem
-            @item={{item}}
-            @index={{i}}
-            @stackItems={{@stackItems}}
-            @toolContext={{@toolContext}}
-            @dismissStackedCardsAbove={{perform this.dismissStackedCardsAbove}}
-            @requestDeleteCard={{@deleteCard}}
-            @close={{@close}}
-            @setupStackItem={{this.setupStackItem}}
-          />
-        {{/each}}
-      </div>
+    <div class='operator-mode-stack' ...attributes>
+      {{! the stack's motion region: its cards are the participants (motion/stack-motion.gts) }}
+      <StackMotion
+        class='inner'
+        @phone={{this.operatorModeStateService.isMobileViewport}}
+      >
+        {{! The cards' top padding follows how many cards stand in the stack,
+        so it is set here, inside the region: the region measures the cards
+        before a render patches anything inside it, and a padding set
+        outside it would already have changed by then, so a card would jump
+        by the difference instead of moving. }}
+        <div
+          class={{cn
+            'stack-cards'
+            stack-medium-padding-top=(eq @stackItems.length 2)
+            stack-small-padding-top=(gte @stackItems.length 3)
+          }}
+          data-test-stack-cards
+        >
+          {{#each @stackItems as |item i|}}
+            <OperatorModeStackItem
+              @item={{item}}
+              @index={{i}}
+              @stackItems={{@stackItems}}
+              @toolContext={{@toolContext}}
+              @dismissStackedCardsAbove={{this.dismissStackedCardsAbove}}
+              @requestDeleteCard={{@deleteCard}}
+              @close={{@close}}
+              @setupStackItem={{@setupStackItem}}
+            />
+          {{/each}}
+        </div>
+      </StackMotion>
     </div>
 
     <style scoped>
@@ -144,21 +131,20 @@ export default class OperatorModeStack extends Component<Signature> {
         width: 100%;
         background-position: center;
         background-size: cover;
-        padding-top: var(--stack-padding-top);
         padding-inline: var(--stack-padding-inline);
         padding-bottom: var(--stack-padding-bottom);
         z-index: 0;
-        transition:
-          padding-top var(--boxel-transition),
-          padding-inline var(--boxel-transition);
       }
-      .stack-medium-padding-top:not(:has(.item.expanded)) {
+      /* The padding follows the cards standing in the stack: a leaving card
+         is kept in the region's orphan layer while it fades, and must not
+         hold the padding it had */
+      .stack-medium-padding-top:not(:has(> .item.expanded)) {
         --stack-padding-top: var(--stack-md-padding-top);
       }
-      .stack-small-padding-top:not(:has(.item.expanded)) {
+      .stack-small-padding-top:not(:has(> .item.expanded)) {
         --stack-padding-top: var(--stack-sm-padding-top);
       }
-      .operator-mode-stack:has(.item.expanded) {
+      .operator-mode-stack:has(> .inner > .stack-cards > .item.expanded) {
         --stack-padding-inline: 0;
         --stack-padding-bottom: 0;
       }
@@ -173,11 +159,20 @@ export default class OperatorModeStack extends Component<Signature> {
         width: 100%;
         height: 100%;
         position: relative;
+        margin: 0 auto;
+      }
+      .stack-cards {
+        position: relative;
+        height: calc(100% - var(--stack-padding-top));
+        margin-top: var(--stack-padding-top);
         display: flex;
         justify-content: center;
-        margin: 0 auto;
         border-bottom-left-radius: var(--boxel-border-radius);
         border-bottom-right-radius: var(--boxel-border-radius);
+      }
+      /* A leaving card is a picture of what was: nothing in it takes input */
+      .inner :deep([data-choreo-orphans] *) {
+        pointer-events: none;
       }
     </style>
   </template>

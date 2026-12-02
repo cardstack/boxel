@@ -1,4 +1,5 @@
 import { RealmPaths } from '../paths.ts';
+import { isPrefixForm } from '../realm-identifiers.ts';
 import { getImmediateFieldDef, type Definition } from '../definitions.ts';
 import {
   parseSearchEntryQueryFromPayload,
@@ -13,7 +14,11 @@ import {
 } from '../search-bounds.ts';
 import type { EntryCollectionDocument } from '../document-types.ts';
 import type { CardResource, Relationship } from '../resource-types.ts';
-import { OperationFailure, type EntryPosition } from './types.ts';
+import {
+  OperationFailure,
+  unresolvableAsUndefined,
+  type EntryPosition,
+} from './types.ts';
 import { settledWithin, STAGING_WIDTH } from './coordinator.ts';
 import type { OperationCore, OperationScope } from './dispatch.ts';
 import { loadPolicy } from './gate.ts';
@@ -331,7 +336,7 @@ async function runFilter(
   // Expecting one card needs to tell none from one from several and nothing
   // beyond that, so two rows is the whole of it.
   //
-  // Expecting many is bounded by the size no item-leg search may exceed
+  // Expecting many is bounded by the size no search may exceed
   // however deliberately it asks — the realm's own statement of the most rows
   // one request may materialize. An expansion is one staged entry per row, so
   // that bound is the right one to borrow rather than a number invented here,
@@ -382,7 +387,7 @@ async function runFilter(
   if (!query) {
     return { urls: [], total: 0 };
   }
-  // Under the same wall-clock budget the search route runs its item leg
+  // Under the same wall-clock budget the search route runs a live search
   // under, with the signal threaded in so the work stops rather than being
   // abandoned. A query target is a search issued on the realm's behalf; it
   // reaching the engine by a different door than `_search` is no reason for
@@ -458,7 +463,7 @@ async function grantedQuery(
 
 // How many cards one entry may expand into.
 //
-// Borrowed rather than invented: it is the size no item-leg search may exceed
+// Borrowed rather than invented: it is the size no search may exceed
 // however deliberately it asks — the realm's own statement of the most rows
 // one request may materialize — and an expansion is one staged entry per row.
 // Already an operator's to tune, through the same env var.
@@ -734,7 +739,7 @@ function hopTarget(
   }: { paths: RealmPaths; opts: ParseEnvelopeOptions; from: URL },
 ): string {
   let resolved = opts.resolveIdentifier?.(link) ?? link;
-  if (resolved.startsWith('@')) {
+  if (isPrefixForm(resolved)) {
     // A scoped reference the identifier map did not resolve, which means this
     // process has not registered its prefix. It is cross-realm by
     // construction — that is exactly why the writer stores it verbatim
@@ -791,11 +796,9 @@ async function definitionOf(
   if (!resolved) {
     return undefined;
   }
-  try {
-    return await core.definitionLookup.lookupDefinition(resolved);
-  } catch {
-    return undefined;
-  }
+  return await unresolvableAsUndefined(() =>
+    core.definitionLookup.lookupDefinition(resolved),
+  );
 }
 
 // Whether this batch mints cards, as the envelope alone can tell.

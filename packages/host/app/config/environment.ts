@@ -45,10 +45,12 @@ export default config as {
   realmsServed?: string[];
   logLevels: string;
   iconsURL: string;
+  secureOriginURL: string;
   autoSaveDelayMs: number;
+  autoSaveQuietPeriodMs: number;
+  autoSaveMaxWaitMs: number;
   monacoDebounceMs: number;
   monacoCursorDebounceMs: number;
-  serverEchoDebounceMs: number;
   loginMessageTimeoutMs: number;
   minSaveTaskDurationMs: number;
   cardRenderTimeout: number;
@@ -56,7 +58,10 @@ export default config as {
   assetsURL: string;
   stripePaymentLink: string;
   featureFlags?: {
-    AI_PATCHING_CORRECTNESS_CHECKS?: boolean;
+    // Host Mode v2: the publish dialog manages the realm's host URLs, in
+    // place of v1 publishing.
+    hostModeV2?: boolean;
+    LIMIT_REQUESTS_IN_FLIGHT?: boolean;
   };
   publishedRealmDomainOverrides: string;
   publishedRealmBoxelSpaceDomain: string;

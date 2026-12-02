@@ -9,7 +9,6 @@ import {
   openRenameMenu,
   reloadAndOpenAiAssistant,
   openAiAssistant,
-  clearLocalStorage,
   sendMessage,
   getRoomId,
   createRoomWithMessage,
@@ -27,9 +26,7 @@ test.describe('Room creation', () => {
   let secondUser: { username: string; password: string; credentials: any };
   let xUser: { username: string; password: string; credentials: any };
 
-  test.beforeEach(async ({ page }) => {
-    await clearLocalStorage(page, appURL);
-
+  test.beforeEach(async () => {
     firstUser = await createSubscribedUser('user-1');
     secondUser = await createSubscribedUser('user-2');
     xUser = await createSubscribedUser('xuser');
@@ -377,9 +374,6 @@ test.describe('Room creation', () => {
   test('it opens latest room available (or creates new) when current room is deleted', async ({
     page,
   }) => {
-    // This test creates 3 rooms, sends messages, deletes all 3, then waits
-    // for auto-creation — needs more than the default 60s timeout.
-    test.setTimeout(120_000);
     await login(page, firstUser.username, firstUser.password, {
       url: appURL,
       openAiAssistant: true,

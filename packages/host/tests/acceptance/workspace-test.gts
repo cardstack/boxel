@@ -2,6 +2,8 @@ import {
   click,
   fillIn,
   find,
+  getSettledState,
+  settled,
   triggerKeyEvent,
   visit,
   waitUntil,
@@ -87,7 +89,7 @@ module('Acceptance | workspace card', function (hooks) {
             },
             meta: {
               adoptsFrom: {
-                module: 'https://cardstack.com/base/remix-card',
+                module: '@cardstack/base/remix-card',
                 name: 'RemixCard',
               },
             },
@@ -99,7 +101,7 @@ module('Acceptance | workspace card', function (hooks) {
 
   test('a realm indexed by Workspace renders its shell and switches segments', async function (assert) {
     await visit('/');
-    assert.dom('[data-test-workspace-chooser]').exists();
+    assert.dom('[data-test-dashboard]').exists();
     await click(WORKSPACE_BUTTON);
 
     await waitFor(`${STACK} nav.tabs`);
@@ -196,8 +198,12 @@ module('Acceptance | workspace card', function (hooks) {
       .dom(`${STACK} nav.tabs [aria-current="true"]`)
       .hasText('Library', 'the pill switches to the Library segment');
     assert
-      .dom(`${STACK} [data-test-selected-filter="Note"]`)
-      .exists('the Library opens with the clicked type pre-selected');
+      .dom(`${STACK} [data-test-library-filter="Note"]`)
+      .hasAria(
+        'current',
+        'page',
+        'the Library opens with the clicked type pre-selected',
+      );
   });
 
   // The Library rail lists a row per realm card type (sourced from the same
@@ -213,7 +219,7 @@ module('Acceptance | workspace card', function (hooks) {
 
     assert
       .dom(
-        `${STACK} [data-test-boxel-filter-list-button="Note"] [data-test-filter-list-count]`,
+        `${STACK} [data-test-library-filter="Note"] [data-test-pretui-sidebar-item-badge]`,
       )
       .hasText('1', 'the Note rail row shows its single-instance count');
   });
@@ -395,8 +401,8 @@ module('Acceptance | workspace card | Library pages', function (hooks) {
     await click(WORKSPACE_BUTTON);
     await waitFor(`${STACK} nav.tabs`);
     await click(`${STACK} [data-test-workspace-tab="library"]`);
-    await waitFor(`${STACK} [data-test-boxel-filter-list-button="${name}"]`);
-    await click(`${STACK} [data-test-boxel-filter-list-button="${name}"]`);
+    await waitFor(`${STACK} [data-test-library-filter="${name}"]`);
+    await click(`${STACK} [data-test-library-filter="${name}"]`);
   }
 
   function noteId(i: number) {
@@ -407,10 +413,43 @@ module('Acceptance | workspace card | Library pages', function (hooks) {
     return document.querySelectorAll(GRID_ITEM).length;
   }
 
+  // The Library's state when a wait gives up, read at that moment rather than
+  // when the wait began: which rows and page it shows, whether a page is
+  // still loading, and what `settled()` still waits on.
+  function describeLibrary(): string {
+    let ids = [...document.querySelectorAll(GRID_ITEM)].map((el) =>
+      (el.getAttribute('data-test-cards-grid-item') ?? '?').replace(
+        testRealmURL,
+        '',
+      ),
+    );
+    let page =
+      document
+        .querySelector(`${PAGINATION} [aria-current="page"]`)
+        ?.textContent?.trim() ?? '<no page controls>';
+    let loading = Boolean(
+      document.querySelector(`${STACK} [data-test-card-list-loading]`),
+    );
+    let s = getSettledState();
+    return [
+      `grid items (${ids.length}): [${ids.join(', ')}]`,
+      `current page: ${page}`,
+      `loading state shown: ${loading}`,
+      `settled state: hasRunLoop=${s.hasRunLoop} hasPendingTimers=${s.hasPendingTimers} hasPendingWaiters=${s.hasPendingWaiters} hasPendingRequests=${s.hasPendingRequests} isRenderPending=${s.isRenderPending}`,
+    ].join('; ');
+  }
+
   async function waitForGridItems(count: number) {
-    await waitUntil(() => gridItemCount() === count, {
-      timeoutMessage: `expected ${count} grid items, saw ${gridItemCount()}`,
-    });
+    let startedAt = Date.now();
+    try {
+      await waitUntil(() => gridItemCount() === count);
+    } catch {
+      throw new Error(
+        `expected ${count} grid items, gave up after ${
+          Date.now() - startedAt
+        }ms; ${describeLibrary()}`,
+      );
+    }
   }
 
   test('a filter with more rows than a page steps through them page by page', async function (assert) {
@@ -493,6 +532,26 @@ module('Acceptance | workspace card | Library pages', function (hooks) {
       await realm.delete(`${noteId(i)}.json`);
     }
 
+    // The deletions reach the grid through work the test did not start: each
+    // realm event is dispatched on a later macrotask, debounced into the
+    // matrix timeline, and coalesced into a live-search refresh; that refresh
+    // re-runs the page-2 query, finds it empty, moves the Library back to
+    // page 1, and runs the query again. The timeline drain and the searches
+    // are held by test waiters and the debounce by the run loop, so wait for
+    // them to settle instead of polling against a fixed clock. One hop is not
+    // held by a waiter: the card list's move back to the last page
+    // (`followLastPage`). Here it continues only on microtasks, which settle
+    // before `settled()` checks again. If a later change makes it wait on a
+    // macrotask, the warning below fires.
+    let deletedAt = Date.now();
+    await settled();
+    let settledAfterMs = Date.now() - deletedAt;
+    if (gridItemCount() !== PAGE_SIZE) {
+      console.warn(
+        `[library-pages] settled ${settledAfterMs}ms after the deletions with the grid not yet on the last page; ${describeLibrary()}`,
+      );
+    }
+
     await waitForGridItems(PAGE_SIZE);
     assert
       .dom(
@@ -510,13 +569,13 @@ module('Acceptance | workspace card | Library pages', function (hooks) {
     await click(`${PAGINATION} [aria-label="Next"]`);
     await waitForGridItems(NOTE_COUNT - PAGE_SIZE);
 
-    await click(`${STACK} [data-test-boxel-filter-list-button="Memo"]`);
+    await click(`${STACK} [data-test-library-filter="Memo"]`);
     await waitForGridItems(1);
     assert
       .dom(PAGINATION)
       .doesNotExist('a filter that fits on one page shows no page controls');
 
-    await click(`${STACK} [data-test-boxel-filter-list-button="Note"]`);
+    await click(`${STACK} [data-test-library-filter="Note"]`);
     await waitForGridItems(PAGE_SIZE);
     assert.dom(`${PAGINATION} [aria-current="page"]`).hasText('1');
   });

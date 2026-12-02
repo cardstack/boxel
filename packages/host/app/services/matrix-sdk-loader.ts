@@ -123,7 +123,6 @@ export class ExtendedMatrixSDK {
 
 export type ExtendedClient = Pick<
   MatrixSDK.MatrixClient,
-  | 'addThreePidOnly'
   | 'baseUrl'
   | 'createRoom'
   | 'credentials'
@@ -135,32 +134,27 @@ export type ExtendedClient = Pick<
   | 'getJoinedRooms'
   | 'getProfileInfo'
   | 'getRoom'
-  | 'getSsoLoginUrl'
   | 'getStateEvent'
   | 'getThreePids'
   | 'getUserId'
   | 'invite'
   | 'isLoggedIn'
-  | 'isUsernameAvailable'
   | 'joinRoom'
   | 'leave'
-  | 'loginFlows'
-  | 'loginWithPassword'
+  | 'login'
   | 'loginWithToken'
   | 'logout'
   | 'getOpenIdToken'
   | 'off'
   | 'on'
-  | 'registerRequest'
-  | 'requestPasswordEmailToken'
   | 'roomState'
   | 'scrollback'
   | 'sendEvent'
   | 'sendReadReceipt'
   | 'sendStateEvent'
   | 'setAccountData'
+  | 'setAccountDataRaw'
   | 'setDisplayName'
-  | 'setPassword'
   | 'setPowerLevel'
   | 'setRoomName'
   | 'startClient'
@@ -175,17 +169,13 @@ export type ExtendedClient = Pick<
 > &
   FileDefManager & {
     requestEmailToken(
-      type: 'registration' | 'threepid',
       email: string,
       clientSecret: string,
       sendAttempt: number,
     ): Promise<MatrixSDK.IRequestTokenResponse>;
-    loginWithEmail(
-      email: string,
-      password: string,
-    ): Promise<MatrixSDK.LoginResponse>;
     createRealmSession(realmURL: URL): Promise<string>;
     hashMessageWithSecret(message: string): Promise<string>;
+    fetchAccountData(eventType: string): Promise<unknown>;
   };
 
 async function hashMessageWithSecret(
@@ -208,15 +198,11 @@ async function createRealmSession(
 async function requestEmailToken(
   this: ExtendedClient,
   fetch: typeof globalThis.fetch,
-  type: 'registration' | 'threepid',
   email: string,
   clientSecret: string,
   sendAttempt: number,
 ) {
-  let url =
-    type === 'registration'
-      ? `${this.baseUrl}/_matrix/client/v3/register/email/requestToken`
-      : `${this.baseUrl}/_matrix/client/v3/account/3pid/email/requestToken`;
+  let url = `${this.baseUrl}/_matrix/client/v3/account/3pid/email/requestToken`;
 
   let response = await fetch(url, {
     method: 'POST',
@@ -240,37 +226,22 @@ async function requestEmailToken(
   }
 }
 
-// the matrix SDK is using an old version of this API and
-// doesn't provide login using email, so we use the API directly
-async function loginWithEmail(
-  this: ExtendedClient,
-  fetch: typeof globalThis.fetch,
-  email: string,
-  password: string,
-) {
-  let response = await fetch(`${this.baseUrl}/_matrix/client/v3/login`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      identifier: {
-        type: 'm.id.thirdparty',
-        medium: 'email',
-        address: email,
-      },
-      password,
-      type: 'm.login.password',
-    }),
-  });
-  if (response.ok) {
-    return (await response.json()) as MatrixSDK.LoginResponse;
-  } else {
-    let data = (await response.json()) as { errcode: string; error: string };
-    let error = new Error(data.error) as any;
-    error.data = data;
-    error.status = response.status;
-    throw error;
+// Reads account data from the server even after the initial sync, when the
+// SDK's getAccountDataFromServer answers from its sync store instead.
+async function fetchAccountData(
+  this: MatrixSDK.MatrixClient,
+  eventType: string,
+): Promise<unknown> {
+  let path = `/user/${encodeURIComponent(
+    this.getSafeUserId(),
+  )}/account_data/${encodeURIComponent(eventType)}`;
+  try {
+    return await this.http.authedRequest('GET' as MatrixSDK.Method, path);
+  } catch (e: any) {
+    if (e?.data?.errcode === 'M_NOT_FOUND') {
+      return null;
+    }
+    throw e;
   }
 }
 
@@ -297,10 +268,10 @@ function extendedClient({
           return hashMessageWithSecret.bind(extendedTarget, fetch);
         case 'requestEmailToken':
           return requestEmailToken.bind(extendedTarget, fetch);
-        case 'loginWithEmail':
-          return loginWithEmail.bind(extendedTarget, fetch);
         case 'createRealmSession':
           return createRealmSession.bind(extendedTarget, fetch);
+        case 'fetchAccountData':
+          return fetchAccountData.bind(target);
         case 'getJoinedRooms':
           return getJoinedRoomsWithCache.bind(null, target);
         case 'uploadCards':

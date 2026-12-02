@@ -33,7 +33,11 @@ import {
   type RenderTimeoutDiagnostics,
   type CaptureRequestSpec,
 } from '@cardstack/runtime-common';
-import { prerenderRenderTimeoutMs } from './prerender-constants.ts';
+import {
+  BROWSER_PROTOCOL_TIMEOUT_MS,
+  prerenderRenderTimeoutMs,
+  resolveRenderTimeoutDiagnosticsBudgetMs,
+} from './prerender-constants.ts';
 import { getPendingNetworkRequests } from './network-inflight-tracker.ts';
 import {
   profileWindow,
@@ -62,9 +66,17 @@ import {
   type ArtifactKeyParts,
 } from './artifact-sink.ts';
 import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
+import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import { probePageResponsive } from './page-responsiveness.ts';
+import {
+  browserPidOf,
+  CHROME_MEMORY_READ_BUDGET_MS,
+  formatChromeProcessMemory,
+  formatTabHeapUsage,
+  readChromeProcessMemory,
+} from './chrome-memory.ts';
 
-import type { CDPSession, ElementHandle, Page } from 'puppeteer';
+import type { CDPSession, ElementHandle, EvaluateFunc, Page } from 'puppeteer';
 
 const log = logger('prerenderer');
 
@@ -94,6 +106,18 @@ const RESPONSIVENESS_PROBE_MS = 2000;
 // caller is owed a RenderError — long enough for the profiler to collect
 // meaningful self-time, short enough not to materially extend teardown.
 const TIMEOUT_PATH_CPU_SAMPLE_MS = 1500;
+// Per-capture caps on the timeout path. `Performance.enable` and
+// `Profiler.enable` are answered by the renderer, so against a wedged one
+// they wait out Puppeteer's protocol timeout (minutes). Capping each lets the
+// captures after it — the debugger pause above all, which is built for a
+// pegged thread — still run inside the overall diagnostics budget.
+const TIMEOUT_PATH_CPU_METRICS_BUDGET_MS = CPU_SAMPLE_WINDOW_MS + 1750;
+const TIMEOUT_PATH_CPU_PROFILE_BUDGET_MS = TIMEOUT_PATH_CPU_SAMPLE_MS + 2500;
+// Per-step budget for the timeout path's debugger pause (session attach, heap
+// read, `Debugger.enable`, the pause itself). A starved peg answers none of
+// the renderer-side steps, so it reports `debugger-enable-timeout` after the
+// probe plus three of these — 17 s, inside the default diagnostics budget.
+const TIMEOUT_PATH_PAUSE_STEP_BUDGET_MS = 5000;
 // Sampling interval for the affinity-scoped trigger. Finer-grained than
 // the timeout sampler's default because that trigger is opt-in on a
 // single deliberately-targeted realm, where the extra resolution is
@@ -125,6 +149,10 @@ export interface CaptureOptions {
   // page background for the capture. The on-demand surfaces never set this —
   // their captures are always PNG on the page's own background.
   entryOutput?: Record<string, DeclaredEntryOutput>;
+  // Declared-capture-only: the resolved title of a declared pdf slot, written
+  // into the document's metadata. Absent on the on-demand surfaces, whose pdf
+  // takes the title of the card or file on the page.
+  pdfTitle?: string;
 }
 
 // The output parameters a declared capture adds beyond the wire spec's
@@ -371,6 +399,14 @@ async function waitForRoutePathSuffix(
       expectedId: string | null,
       expectedNonce: string | null,
     ) => {
+      // `expectedId` is the normalized card id (a card render strips the
+      // `.json` before comparing it against `data-prerender-id`), while the
+      // route segment is the raw url the transition was given — which for an
+      // index visit still carries `.json`. Normalize both ends or every
+      // visit would wait out its timeout here.
+      let withoutJson = (value: string) => value.replace(/\.json$/i, '');
+      // Set when the page is at the expected sub-route of another render.
+      let pathIsAnotherRender = false;
       if (window.location.pathname.endsWith(targetSuffix)) {
         // The suffix names the sub-route (`/html/isolated/0`, `/icon`, …) and
         // nothing else, so every card's render route ends the same way. A
@@ -405,23 +441,39 @@ async function waitForRoutePathSuffix(
             return value;
           }
         };
-        // `expectedId` is the normalized card id (a card render strips the
-        // `.json` before comparing it against `data-prerender-id`), while the
-        // route segment is the raw url the transition was given — which for an
-        // index visit still carries `.json`. Normalize both ends or every
-        // visit would wait out its timeout here.
-        let withoutJson = (value: string) => value.replace(/\.json$/i, '');
-        if (
-          expectedId &&
-          withoutJson(decodeSegment(idSegment)) !== withoutJson(expectedId)
-        ) {
-          return false;
+        let pathIsThisRender =
+          (!expectedId ||
+            withoutJson(decodeSegment(idSegment)) ===
+              withoutJson(expectedId)) &&
+          (!expectedNonce || decodeSegment(nonceSegment) === expectedNonce);
+        if (pathIsThisRender) {
+          return true;
         }
-        if (expectedNonce && decodeSegment(nonceSegment) !== expectedNonce) {
-          return false;
-        }
-        return true;
+        // The path is the previous render's. Don't stop here: when this
+        // render's transition fails in the render route's model hook (for
+        // example, the card's module doesn't compile), the router aborts it
+        // and shows the error route without changing the URL. The path then
+        // never carries this render's id and nonce, and only the terminal
+        // check below can see the error. That check must then accept only an
+        // error that names this render: the page can still show the previous
+        // render's error, which must not end this wait.
+        pathIsAnotherRender = true;
       }
+      let isThisRender = (element: HTMLElement) => {
+        let id = element.dataset.prerenderId;
+        let nonce = element.dataset.prerenderNonce;
+        if (pathIsAnotherRender) {
+          return (
+            (!expectedId ||
+              (id != null && withoutJson(id) === withoutJson(expectedId))) &&
+            (!expectedNonce || nonce === expectedNonce)
+          );
+        }
+        return (
+          (!expectedId || !id || id === expectedId) &&
+          (!expectedNonce || !nonce || nonce === expectedNonce)
+        );
+      };
 
       // If the render has already entered a terminal state (error/unusable),
       // do not wait for a route suffix that may never arrive.
@@ -432,7 +484,10 @@ async function waitForRoutePathSuffix(
         let errorElement = document.querySelector(
           '[data-prerender-error]',
         ) as HTMLElement | null;
-        if (!errorElement) {
+        if (
+          !errorElement ||
+          (pathIsAnotherRender && !isThisRender(errorElement))
+        ) {
           return false;
         }
         let raw = errorElement.textContent ?? errorElement.innerHTML ?? '';
@@ -453,18 +508,7 @@ async function waitForRoutePathSuffix(
         if (!isTerminal) {
           continue;
         }
-        if (
-          expectedId &&
-          element.dataset.prerenderId &&
-          element.dataset.prerenderId !== expectedId
-        ) {
-          continue;
-        }
-        if (
-          expectedNonce &&
-          element.dataset.prerenderNonce &&
-          element.dataset.prerenderNonce !== expectedNonce
-        ) {
+        if (!isThisRender(element)) {
           continue;
         }
         return true;
@@ -1630,12 +1674,41 @@ async function setCaptureBackground(
   }, background ?? '');
 }
 
+// `page.pdf()` writes the page's `document.title` into the PDF's Title
+// metadata — the name a PDF viewer shows for the document — and a render
+// page's own title is the host app's. Retitle the page for the print job with
+// the declared slot's resolved title, else the title of the card or file the
+// render route has on the page. Returns the page's prior title so the pooled
+// page can be restored.
+async function retitleForPdf(
+  page: Page,
+  declaredTitle: string | undefined,
+): Promise<string> {
+  return await page.evaluate((declared: string | null) => {
+    let prior = document.title;
+    let title = declared;
+    if (title === null) {
+      let instance = (globalThis as any).__renderModel?.instance;
+      title =
+        instance?.cardTitle ??
+        (typeof instance?.name === 'string'
+          ? instance.name.replace(/\.[^.]+$/, '')
+          : null);
+    }
+    if (typeof title === 'string' && title.trim() !== '') {
+      document.title = title;
+    }
+    return prior;
+  }, declaredTitle ?? null);
+}
+
 async function captureOneEntry(
   page: Page,
   renderId: string,
   entry: CaptureRequestEntry,
   deviceScaleFactor: number,
   output?: DeclaredEntryOutput,
+  pdfTitle?: string,
 ): Promise<CaptureRequestItem | RenderError> {
   // A pdf capture paginates the settled render onto paper instead of
   // rasterizing the viewport: same settle sequence and emulated media as a
@@ -1670,7 +1743,9 @@ async function captureOneEntry(
     // this one).
     let media = entry.media ?? 'screen';
     await page.emulateMediaType(media);
+    let priorTitle: string | undefined;
     try {
+      priorTitle = await retitleForPdf(page, pdfTitle);
       let bytes = await page.pdf({
         printBackground: true,
         // The author's own `@page { size: … }` rule wins; Chrome's default
@@ -1692,10 +1767,16 @@ async function captureOneEntry(
         pageCount: bounds.pageCount,
       };
     } finally {
-      // Restore the default (screen) media so the next capture on this pooled
-      // page renders exactly as an un-emulated one would.
+      // Restore the default (screen) media and the page's own title so the
+      // next capture on this pooled page renders exactly as an un-emulated one
+      // would.
       try {
         await page.emulateMediaType();
+        if (priorTitle !== undefined) {
+          await page.evaluate((title: string) => {
+            document.title = title;
+          }, priorTitle);
+        }
       } catch {
         // Page may be closing/evicted; a best-effort restore is enough.
       }
@@ -1727,6 +1808,21 @@ async function captureOneEntry(
       );
     }
     try {
+      // An element's extent is as unknowable at parse time as a fullPage
+      // document's, so the same physical-pixel cap is enforced here, before
+      // Chromium is asked for a texture past it.
+      let box = await handle.boundingBox();
+      if (
+        box &&
+        (box.width * deviceScaleFactor > CAPTURE_MAX_PHYSICAL_EDGE_PX ||
+          box.height * deviceScaleFactor > CAPTURE_MAX_PHYSICAL_EDGE_PX)
+      ) {
+        return buildInvalidRenderResponseError(
+          renderId,
+          `target capture "${entry.name}" of ${Math.round(box.width)}x${Math.round(box.height)} CSS px at ${deviceScaleFactor}x exceeds ${CAPTURE_MAX_PHYSICAL_EDGE_PX} physical pixels per edge`,
+          { title: 'Capture too large' },
+        );
+      }
       let base64 = (await handle.screenshot({
         encoding: 'base64',
         type: 'png',
@@ -2107,6 +2203,7 @@ export async function runCapture(
         entry,
         currentViewport.deviceScaleFactor,
         opts?.entryOutput?.[entry.name],
+        opts?.pdfTitle,
       );
       cdpCaptureMs += Date.now() - captureStart;
       if ('type' in item) {
@@ -2329,6 +2426,7 @@ async function captureRenderBasedEntry(
             type: resolved.outputType as RasterOutputType,
             background: resolved.background,
           },
+      payload.title,
     );
   } finally {
     if (isPdf) {
@@ -2600,6 +2698,7 @@ export async function captureDeclared(
             let shot = await runCapture(page, resolved.payload.format!, 0, {
               ...opts,
               captureSpec: { captures: [entry] },
+              pdfTitle: resolved.payload.title,
             });
             outcome =
               'type' in shot
@@ -2910,6 +3009,309 @@ async function runWithAffinityProfile<T>(
   return render;
 }
 
+// What the host's `__boxelRenderDiagnostics` hook reports about a render in
+// progress.
+interface InPageTimeoutDiagnostics {
+  cardDocsInFlight?: string[];
+  fileMetaDocsInFlight?: string[];
+  cardDocLoadsInFlight?: Array<{ url: string; ageMs: number }>;
+  fileMetaDocLoadsInFlight?: Array<{ url: string; ageMs: number }>;
+  recentCardDocLoads?: Array<{ url: string; ms: number }>;
+  recentFileMetaLoads?: Array<{ url: string; ms: number }>;
+  renderStage?: string;
+  stageAgeMs?: number;
+  buildModelMs?: BuildModelStagesMs;
+  hydrateFieldsMs?: Record<string, number>;
+  inFlightModuleImports?: string[];
+  currentlyEvaluatingModule?: string | null;
+  recentModuleEvaluations?: Array<{ url: string; ms: number }>;
+  queryLoadsInFlight?: unknown[];
+  recentQueryLoads?: unknown[];
+}
+
+// The timeout path's captures. Each field is written the moment its capture
+// lands, so a collector cut off by the diagnostics budget still leaves
+// everything it finished.
+interface TimeoutPathCaptures {
+  mainThreadResponsive: boolean | null;
+  cpuMetrics: {
+    scriptBusyFraction?: number;
+    taskBusyFraction?: number;
+    jsHeapUsedMB?: number;
+  };
+  cpuProfileTopFrames: string | null;
+  pausedStack: PausedStackCapture | null;
+  v8ProfStatus: string | null;
+  dom: string | null;
+  docsInFlight: number | null;
+  richDiagnostics: InPageTimeoutDiagnostics | null;
+  timerSummary: string | null;
+  // Set by the caller once it stops waiting. The collector checks it before
+  // starting each capture, so nothing new reaches a tab the render has
+  // already handed back — a timed-out command render keeps its tab, and the
+  // next command may already be rendering on it.
+  abandoned: boolean;
+}
+
+function emptyTimeoutPathCaptures(): TimeoutPathCaptures {
+  return {
+    mainThreadResponsive: null,
+    cpuMetrics: {},
+    cpuProfileTopFrames: null,
+    pausedStack: null,
+    v8ProfStatus: null,
+    dom: null,
+    docsInFlight: null,
+    richDiagnostics: null,
+    timerSummary: null,
+    abandoned: false,
+  };
+}
+
+// Render-hang discriminators, captured only on the timeout path — the
+// responsiveness probe and CPU sampling do real work, so they must never
+// touch the success path. Order matters: the out-of-process / bounded
+// signals run FIRST because they survive a wedged JS thread (the probe
+// races a short timer; CPU capture and the debugger pause read via CDP).
+// The in-page `page.evaluate` diagnostics run LAST and only when the thread
+// is responsive — on a CPU-spinning render (exactly what this is meant to
+// diagnose) an evaluate blocks until the protocol timeout.
+//
+// Never throws. The caller races this against the diagnostics budget, so it
+// writes each result into `out` as it lands rather than returning them.
+async function captureTimeoutPathDiagnostics(
+  page: Page,
+  out: TimeoutPathCaptures,
+): Promise<void> {
+  let wanted = () => !out.abandoned && !page.isClosed();
+
+  let captureCpu = async () => {
+    if (wanted()) {
+      let cpuMetrics = await raceNodeTimeout(
+        captureCpuMetrics(page),
+        TIMEOUT_PATH_CPU_METRICS_BUDGET_MS,
+      );
+      out.cpuMetrics = cpuMetrics === TIMED_OUT ? {} : cpuMetrics;
+    }
+    // Out-of-process V8 CPU sample of the still-spinning renderer. At the
+    // timeout cap a wedged render is still in its hot loop, and the CDP
+    // sampling profiler keeps collecting stack samples even when the JS
+    // thread is too pegged for `Performance.getMetrics` or `page.evaluate`
+    // to answer — so this names the hot function the other timeout-path
+    // signals can only point at. Runs for ALL realms (the cost lands only
+    // on a render that already failed) and never on the success path.
+    // Best-effort: resolves to null on any CDP error, and the whole capture
+    // is capped so a renderer that never answers `Profiler.enable` can't
+    // stall here.
+    if (wanted()) {
+      let summary = await raceNodeTimeout(
+        profileWindow(page, {
+          run: () =>
+            new Promise<void>((resolve) =>
+              setTimeout(resolve, TIMEOUT_PATH_CPU_SAMPLE_MS),
+            ),
+        }),
+        TIMEOUT_PATH_CPU_PROFILE_BUDGET_MS,
+      );
+      out.cpuProfileTopFrames =
+        summary === TIMED_OUT ? null : formatTopFrames(summary);
+    }
+  };
+
+  // One-shot stack capture of the still-pegged renderer via
+  // `Debugger.pause`. Where the CPU profiler above structurally can't
+  // capture a hard wedge (its `stop` needs the pegged thread to serialize
+  // the profile), a debugger pause lands inside the synchronous loop at the
+  // next V8 interrupt check and reports the call frames directly — and it
+  // adds zero overhead until the single pause, so it can't mask a
+  // timing-sensitive wedge the way continuous sampling can. Out-of-process
+  // (CDP), so it survives a pegged JS thread; only on the timeout path, so
+  // it's free on a healthy render.
+  let captureStack = async () => {
+    if (wanted()) {
+      out.pausedStack = await capturePausedCallStack(page, {
+        budgetMs: TIMEOUT_PATH_PAUSE_STEP_BUDGET_MS,
+      });
+    }
+  };
+
+  try {
+    if (wanted()) {
+      try {
+        out.mainThreadResponsive = (
+          await probePageResponsive(page, RESPONSIVENESS_PROBE_MS)
+        ).responsive;
+      } catch {
+        out.mainThreadResponsive = null;
+      }
+    }
+    if (out.mainThreadResponsive === true) {
+      await captureCpu();
+      await captureStack();
+    } else {
+      // A thread that didn't answer the probe is the hard-peg case, where
+      // the CPU captures typically wait out their caps for nothing. The
+      // debugger pause is the capture built for it, so it goes first and is
+      // sure to fit the budget.
+      await captureStack();
+      await captureCpu();
+    }
+
+    // In-page diagnostics last. Together with the signals above they tell
+    // apart a CPU-spinning render (unresponsive thread, scriptBusyFraction
+    // ≈ 1) from a render waiting on a resource (responsive thread, low
+    // script fraction → look at pendingNetworkRequests for the hung fetch).
+    // Gate on a responsive thread: a wedged one can't service
+    // `page.evaluate`, so these would block until the protocol timeout —
+    // skip them and lean on the out-of-process signals above.
+    if (out.mainThreadResponsive === true && wanted()) {
+      try {
+        out.dom = await page.evaluate(() => {
+          let el = document.querySelector('[data-prerender]');
+          if (el) {
+            return el.outerHTML;
+          }
+          let err = document.querySelector('[data-prerender-error]');
+          return err?.outerHTML ?? null;
+        });
+        // Prefer the richer per-URL diagnostic hook when the host exposes
+        // it; fall back to the count-only `__docsInFlight` so the old host
+        // build path still produces a sensible log.
+        out.richDiagnostics = await page.evaluate(() => {
+          try {
+            let diag = (globalThis as any).__boxelRenderDiagnostics;
+            if (typeof diag === 'function') {
+              let result = diag();
+              return result && typeof result === 'object' ? result : null;
+            }
+          } catch {
+            return null;
+          }
+          return null;
+        });
+        out.docsInFlight = await page.evaluate(() => {
+          try {
+            return (globalThis as any).__docsInFlight();
+          } catch (error) {
+            return null;
+          }
+        });
+        out.timerSummary = await page.evaluate(() => {
+          try {
+            let summary = (globalThis as any).__boxelRenderTimerSummary;
+            if (typeof summary === 'function') {
+              return summary();
+            }
+            if (typeof summary === 'string') {
+              return summary;
+            }
+          } catch {
+            return null;
+          }
+          return null;
+        });
+      } catch {
+        out.dom = null;
+        out.docsInFlight = null;
+        out.richDiagnostics = null;
+        out.timerSummary = null;
+      }
+    }
+  } catch (e) {
+    log.debug('timeout-path diagnostics failed:', e);
+  }
+}
+
+// The longest any one `waitForFunction` in `waitForFunctionUntil` runs: well
+// inside the browser's protocol timeout, so the protocol call that carries
+// the wait always ends before Chrome is taken to have stopped answering.
+export const WAIT_SLICE_MS = 60_000;
+
+// `page.waitForFunction` for a wait that may run longer than the browser's
+// protocol timeout (`BROWSER_PROTOCOL_TIMEOUT_MS`). One `waitForFunction` holds
+// a single protocol call open until its predicate passes, and Puppeteer fails
+// that call, as a bare "Waiting failed", once the protocol timeout has gone
+// by. So the wait is made of waits no longer than `WAIT_SLICE_MS`, each
+// starting where the last one timed out, until the predicate passes or
+// `timeoutMs` has gone by; then it throws Puppeteer's `TimeoutError`, as a
+// single wait would. Any other failure is thrown with what caused it (see
+// `describeWaitFailure`).
+export async function waitForFunctionUntil<
+  Params extends unknown[],
+  Func extends EvaluateFunc<Params> = EvaluateFunc<Params>,
+>(
+  page: Pick<Page, 'waitForFunction'>,
+  pageFunction: Func,
+  options: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    // Tests shrink it along with the browser's protocol timeout.
+    sliceMs?: number;
+  },
+  ...args: Params
+) {
+  let sliceMs = options.sliceMs ?? WAIT_SLICE_MS;
+  let deadline = Date.now() + options.timeoutMs;
+  let signal = options.signal;
+  for (;;) {
+    // Puppeteer hears only an abort that lands while a wait is running, so a
+    // signal that aborted before this slice, or between two slices, is
+    // checked here. An abort ends the wait with the signal's reason, as
+    // Puppeteer's own does, whatever that reason is named.
+    if (signal?.aborted) {
+      throw signal.reason;
+    }
+    let remainingMs = Math.max(1, deadline - Date.now());
+    try {
+      return await page.waitForFunction(
+        pageFunction,
+        {
+          timeout: Math.min(remainingMs, sliceMs),
+          ...(signal ? { signal } : {}),
+        },
+        ...args,
+      );
+    } catch (err) {
+      if (signal?.aborted) {
+        throw signal.reason;
+      }
+      if (isPuppeteerTimeoutError(err) && Date.now() < deadline) {
+        continue;
+      }
+      throw describeWaitFailure(err);
+    }
+  }
+}
+
+function isPuppeteerTimeoutError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'TimeoutError';
+}
+
+// Puppeteer reports a wait whose protocol call failed as "Waiting failed" and
+// keeps the reason in `cause`. The reason is what tells a reader which layer
+// gave up, so it goes into the message; a protocol call that timed out also
+// names the timeout it ran into.
+export function describeWaitFailure(err: unknown): unknown {
+  if (
+    !(err instanceof Error) ||
+    isPuppeteerTimeoutError(err) ||
+    !(err.cause instanceof Error)
+  ) {
+    return err;
+  }
+  let cause = err.cause;
+  let protocolTimeout =
+    cause.name === 'ProtocolError' && /timed out/i.test(cause.message)
+      ? ` (the browser's DevTools protocol timeout is ${BROWSER_PROTOCOL_TIMEOUT_MS} ms)`
+      : '';
+  let described = new Error(
+    `${err.message}: ${cause.name}: ${cause.message}${protocolTimeout}`,
+    { cause },
+  );
+  described.name = err.name;
+  return described;
+}
+
 export async function withTimeout<T>(
   page: Page,
   // The id of the card, module, or file this render is for. A timeout error
@@ -3025,160 +3427,71 @@ export async function withTimeout<T>(
   ) {
     let message = `Render timed-out after ${timeoutMs} ms`;
 
-    // Render-hang discriminators, captured here only on the timeout
-    // path — the responsiveness probe and CPU sampling do real work, so
-    // they must never touch the success path. Order matters: the
-    // out-of-process / bounded signals run FIRST because they survive a
-    // wedged JS thread (the probe races a short timer; CPU capture and
-    // the network tracker read via CDP / a passive Map). The in-page
-    // `page.evaluate` diagnostics run LAST and only when the thread is
-    // responsive — on a CPU-spinning render (exactly what this is meant
-    // to diagnose) an evaluate blocks until the protocol timeout and
-    // would starve the RenderError we owe the caller.
-    let mainThreadResponsive: boolean | null = null;
-    let cpuMetrics: {
-      scriptBusyFraction?: number;
-      taskBusyFraction?: number;
-      jsHeapUsedMB?: number;
-    } = {};
-    if (!page.isClosed()) {
-      try {
-        mainThreadResponsive = (
-          await probePageResponsive(page, RESPONSIVENESS_PROBE_MS)
-        ).responsive;
-      } catch {
-        mainThreadResponsive = null;
-      }
-      cpuMetrics = await captureCpuMetrics(page);
-    }
-    // Out-of-process V8 CPU sample of the still-spinning renderer. At the
-    // timeout cap a wedged render is still in its hot loop, and the CDP
-    // sampling profiler keeps collecting stack samples even when the JS
-    // thread is too pegged for `Performance.getMetrics` or
-    // `page.evaluate` to answer — so this names the hot function the
-    // other timeout-path signals can only point at. Runs for ALL realms
-    // (the cost lands only on a render that already failed) and never on
-    // the success path. Best-effort: resolves to null on any CDP error
-    // and the stop is time-boxed so a wedged renderer can't stall here.
-    let cpuProfileTopFrames: string | null = null;
-    if (!page.isClosed()) {
-      let summary = await profileWindow(page, {
-        run: () =>
-          new Promise<void>((resolve) =>
-            setTimeout(resolve, TIMEOUT_PATH_CPU_SAMPLE_MS),
-          ),
-      });
-      cpuProfileTopFrames = formatTopFrames(summary);
-    }
-    // One-shot stack capture of the still-pegged renderer via
-    // `Debugger.pause`. Where the CPU profiler above structurally can't
-    // capture a hard wedge (its `stop` needs the pegged thread to
-    // serialize the profile), a debugger pause lands inside the
-    // synchronous loop at the next V8 interrupt check and reports the
-    // call frames directly — and it adds zero overhead until the single
-    // pause, so it can't mask a timing-sensitive wedge the way continuous
-    // sampling can. Out-of-process (CDP), so it survives a pegged JS
-    // thread; only on the timeout path, so it's free on a healthy render.
-    let pausedStack: PausedStackCapture | null = null;
-    if (!page.isClosed()) {
-      pausedStack = await capturePausedCallStack(page, { budgetMs: 8000 });
-    }
+    // Every capture below asks Chrome for something, and a renderer whose
+    // main thread has stopped answering can leave a CDP call pending for the
+    // protocol timeout — minutes — while this render still holds its tab
+    // lease. So the captures run against a Node timer: when the budget runs
+    // out, the error goes back with whatever was captured by then, and the
+    // captures still pending settle on their own once the tab is retired.
+    let diagnosticsStartedAt = Date.now();
+    let collected = emptyTimeoutPathCaptures();
+    // Read from `/proc`, not from Chrome, so it lands even when the renderer
+    // has stopped answering, and it is taken before the tab is evicted, which
+    // is when a renderer that grew during the render still holds its memory.
+    let chromeMemoryRead = raceNodeTimeout(
+      readChromeProcessMemory(browserPidOf(page)),
+      CHROME_MEMORY_READ_BUDGET_MS,
+    ).catch(() => null);
     // Hard-peg capture (armed only when `PRERENDER_V8_PROF=true`): ship the
     // pegged isolate's raw kernel-sampled V8 `--prof` log to the artifact
-    // bucket, keyed by this render's realm/card/job, to be symbolized offline.
-    // This is the capture that survives a peg so hard it starves CDP — i.e.
-    // exactly when `pausedStack` comes back `debugger-enable-timeout`.
-    let v8ProfStatus: string | null = null;
-    if (v8ProfEnabled()) {
-      v8ProfStatus = await uploadV8ProfLog(artifactKeyPartsFor(profileContext));
+    // bucket, keyed by this render's realm/card/job, to be symbolized
+    // offline. This is the capture that survives a peg so hard it starves
+    // CDP — i.e. exactly when `pausedStack` comes back
+    // `debugger-enable-timeout`. It reads a file and talks to S3, never to
+    // Chrome, so it starts at once beside the CDP captures rather than
+    // queueing behind them.
+    let v8ProfUpload = v8ProfEnabled()
+      ? uploadV8ProfLog(artifactKeyPartsFor(profileContext)).then((status) => {
+          collected.v8ProfStatus = status;
+        })
+      : undefined;
+    let diagnosticsBudgetExceeded =
+      (await raceNodeTimeout(
+        Promise.all([
+          captureTimeoutPathDiagnostics(page, collected),
+          v8ProfUpload,
+        ]),
+        resolveRenderTimeoutDiagnosticsBudgetMs(),
+      )) === TIMED_OUT;
+    collected.abandoned = true;
+    if (v8ProfUpload && collected.v8ProfStatus === null) {
+      collected.v8ProfStatus = 'still uploading at the diagnostics budget';
     }
+    let chromeMemory = await chromeMemoryRead;
+    let diagnosticsMs = Date.now() - diagnosticsStartedAt;
+    // Read once: a capture that lands after the budget must not change the
+    // error already being built from these.
+    let {
+      mainThreadResponsive,
+      cpuMetrics,
+      cpuProfileTopFrames,
+      pausedStack,
+      v8ProfStatus,
+      dom,
+      docsInFlight,
+      richDiagnostics,
+      timerSummary,
+    } = collected;
+    // The CDP session attach is answered by the browser process, not the
+    // tab's renderer, so a timed-out attach means Chrome itself has stopped
+    // answering — not just this tab.
+    let cdpSessionAttachTimedOut =
+      pausedStack?.reason === 'cdp-session-timeout';
     // Out-of-band CDP view of fetches still outstanding — survives a
     // wedged JS thread, so it's available even when the in-page hooks
-    // below are skipped. The longest-lived entry is what a waiting
-    // render is hung on.
+    // are skipped. The longest-lived entry is what a waiting render is
+    // hung on.
     let pendingNetworkRequests = getPendingNetworkRequests(page);
-
-    // In-page diagnostics last. Together with the signals above they
-    // tell apart a CPU-spinning render (unresponsive thread,
-    // scriptBusyFraction ≈ 1) from a render waiting on a resource
-    // (responsive thread, low script fraction → look at
-    // pendingNetworkRequests for the hung fetch). Gate on a responsive
-    // thread: a wedged one can't service `page.evaluate`, so these would
-    // block until the protocol timeout — skip them and lean on the
-    // out-of-process signals above.
-    let dom: string | null = null;
-    let docsInFlight: number | null = null;
-    let richDiagnostics: {
-      cardDocsInFlight?: string[];
-      fileMetaDocsInFlight?: string[];
-      cardDocLoadsInFlight?: Array<{ url: string; ageMs: number }>;
-      fileMetaDocLoadsInFlight?: Array<{ url: string; ageMs: number }>;
-      recentCardDocLoads?: Array<{ url: string; ms: number }>;
-      recentFileMetaLoads?: Array<{ url: string; ms: number }>;
-      renderStage?: string;
-      stageAgeMs?: number;
-      buildModelMs?: BuildModelStagesMs;
-      hydrateFieldsMs?: Record<string, number>;
-      inFlightModuleImports?: string[];
-      currentlyEvaluatingModule?: string | null;
-      recentModuleEvaluations?: Array<{ url: string; ms: number }>;
-      queryLoadsInFlight?: unknown[];
-      recentQueryLoads?: unknown[];
-    } | null = null;
-    let timerSummary: string | null = null;
-    if (mainThreadResponsive === true && !page.isClosed()) {
-      try {
-        dom = await page.evaluate(() => {
-          let el = document.querySelector('[data-prerender]');
-          if (el) {
-            return el.outerHTML;
-          }
-          let err = document.querySelector('[data-prerender-error]');
-          return err?.outerHTML ?? null;
-        });
-        // Prefer the richer per-URL diagnostic hook when the host
-        // exposes it; fall back to the count-only `__docsInFlight` so the
-        // old host build path still produces a sensible log.
-        richDiagnostics = await page.evaluate(() => {
-          try {
-            let diag = (globalThis as any).__boxelRenderDiagnostics;
-            if (typeof diag === 'function') {
-              let result = diag();
-              return result && typeof result === 'object' ? result : null;
-            }
-          } catch {
-            return null;
-          }
-          return null;
-        });
-        docsInFlight = await page.evaluate(() => {
-          try {
-            return (globalThis as any).__docsInFlight();
-          } catch (error) {
-            return null;
-          }
-        });
-        timerSummary = await page.evaluate(() => {
-          try {
-            let summary = (globalThis as any).__boxelRenderTimerSummary;
-            if (typeof summary === 'function') {
-              return summary();
-            }
-            if (typeof summary === 'string') {
-              return summary;
-            }
-          } catch {
-            return null;
-          }
-          return null;
-        });
-      } catch {
-        dom = null;
-        docsInFlight = null;
-        richDiagnostics = null;
-        timerSummary = null;
-      }
-    }
 
     let topPending = pendingNetworkRequests?.[0];
     let pausedStackStr = formatPausedStack(pausedStack);
@@ -3211,8 +3524,20 @@ export async function withTimeout<T>(
         (pausedStack?.heapUsedMB != null
           ? ` jsHeapUsedMB=${pausedStack.heapUsedMB.toFixed(0)}`
           : '') +
+        (pausedStack?.heapUsage
+          ? ` ${formatTabHeapUsage(pausedStack.heapUsage)}`
+          : '') +
+        (chromeMemory && chromeMemory !== TIMED_OUT
+          ? ` ${formatChromeProcessMemory(chromeMemory)}`
+          : '') +
         (pausedStackStr ? ` pausedStack: ${pausedStackStr}` : '') +
         (v8ProfStatus ? ` v8ProfLog: ${v8ProfStatus}` : '') +
+        // How long the diagnostics above held the tab past the render
+        // timeout. Capped by the diagnostics budget; `budgetExceeded` says a
+        // capture was still waiting on Chrome when it ran out.
+        ` diagnosticsMs=${diagnosticsMs}` +
+        (diagnosticsBudgetExceeded ? ' diagnosticsBudgetExceeded=true' : '') +
+        (cdpSessionAttachTimedOut ? ' cdpSessionAttachTimedOut=true' : '') +
         ` DOM:\n${dom?.trim()}`,
     );
     // Diagnostics ride on the outer `RenderError.diagnostics` as a
@@ -3298,6 +3623,7 @@ export async function withTimeout<T>(
       ...(typeof mainThreadResponsive === 'boolean'
         ? { mainThreadResponsive }
         : {}),
+      ...(cdpSessionAttachTimedOut ? { cdpSessionAttachTimedOut } : {}),
       ...(typeof cpuMetrics.scriptBusyFraction === 'number'
         ? { scriptBusyFraction: cpuMetrics.scriptBusyFraction }
         : {}),
@@ -3318,6 +3644,9 @@ export async function withTimeout<T>(
         title: 'Render timeout',
         message,
         additionalErrors: null,
+        // The typed marker the index and prerendered-html writers classify
+        // a transient failure on (`isTransientRenderError`).
+        renderTimeout: true,
       },
       evict: true,
       diagnostics,

@@ -2,6 +2,7 @@ import type { ResolvedCodeRef } from '../code-ref.ts';
 import { isResolvedCodeRef } from '../card-document-shape.ts';
 import type { Definition, FieldDefinition } from '../definitions.ts';
 import { routesForField } from '../searchable-routes.ts';
+import { isOperationFailure } from './types.ts';
 
 // ============================================================================
 // Which tier a policy predicate reads.
@@ -96,8 +97,8 @@ export async function classifyPredicateTiers(
 
 type Place = CardPlace | OpaquePlace | BuiltPlace | ForeignPlace;
 
-// A value that is not the card's: a literal, the caller, a realm setting, or
-// anything computed from those alone.
+// A value that is not the card's: a literal, the caller, a realm setting, a
+// field of the policy card, or anything computed from those alone.
 interface ForeignPlace {
   kind: 'foreign';
 }
@@ -651,9 +652,11 @@ class TierWalk {
     switch (key) {
       case 'actor/0':
       case 'realmConfig/0':
+      case 'policy/0':
       case 'params/0':
         return [FOREIGN];
       case 'realmConfig/1':
+      case 'policy/1':
       case 'params/1':
         await this.readWhole(await this.evaluate(args[0], input, variables));
         return [FOREIGN];
@@ -1087,7 +1090,12 @@ class TierWalk {
     let key = `${resolved.module}#${resolved.name}`;
     let found = this.#definitions.get(key);
     if (!found) {
-      found = this.#env.lookupDefinition(resolved).catch(() => undefined);
+      found = this.#env.lookupDefinition(resolved).catch((err: unknown) => {
+        if (isOperationFailure(err)) {
+          throw err;
+        }
+        return undefined;
+      });
       this.#definitions.set(key, found);
     }
     return found;

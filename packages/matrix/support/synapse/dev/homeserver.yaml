@@ -1,6 +1,11 @@
 server_name: "localhost"
 pid_file: /data/homeserver.pid
 public_baseurl: "http://localhost:8008"
+# Rooms are created as room version 10. Room version 12 rejects a room
+# creator listed in power_level_content_override.users, which the host's
+# room creation sends, and its room IDs carry no server name. The deployed
+# homeserver config pins the same version.
+default_room_version: "10"
 listeners:
   - port: 8008
     tls: false
@@ -31,6 +36,36 @@ log_config: "/data/log.config"
 presence:
   enabled: false
 
+# Boxel reveals a user's Matrix id only to users who share a realm with them
+# (ADR 011 §1.6), so the homeserver lets no one find or confirm another user
+# by other means: no user directory, a profile only to an authenticated user
+# who shares a room with its subject and never over federation, and no
+# profile data in an invite. The invite module below keeps the room rule.
+user_directory:
+  enabled: false
+require_auth_for_profile_requests: true
+# Synapse refuses to start with this on and require_auth_for_profile_requests
+# off.
+limit_profile_requests_to_users_who_share_rooms: true
+include_profile_data_on_invite: false
+allow_profile_lookup_over_federation: false
+
+# Rejects an invite between two end users who share no realm (ADR 011 §1.5,
+# §1.6) by asking the realm server, which holds the grants. The realm server
+# reads the same secret from MATRIX_INVITE_CHECK_SECRET. An invite from or to
+# a service user is allowed without asking.
+modules:
+  - module: boxel_invite_check.BoxelInviteCheck
+    config:
+      realm_server_url: "{{INVITE_CHECK_REALM_SERVER_URL}}"
+      shared_secret: "shhh! it's a secret"
+# The realm server the module calls terminates TLS with a locally issued
+# development certificate this container doesn't trust, so Synapse's outbound
+# HTTP client skips certificate verification. Development and test only: a
+# deployed homeserver reaches a realm server with a public certificate and
+# leaves this unset.
+use_insecure_ssl_client_just_for_testing_do_not_use: true
+
 retention:
   enabled: true
 
@@ -49,6 +84,16 @@ rc_joins:
 rc_joins_per_room:
   per_second: 9999
   burst_count: 9999
+# Rooms are created per user: the realm server's Matrix user creates a
+# session room on each user's first sign-in, and the host creates a room for
+# every new AI assistant chat. The host also reads the user's own profile on
+# every load. So neither room creation nor profile lookups are limited here.
+rc_room_creation:
+  per_second: 10000
+  burst_count: 10000
+rc_profile:
+  per_second: 10000
+  burst_count: 10000
 rc_3pid_validation:
   per_second: 1000
   burst_count: 1000
@@ -60,6 +105,12 @@ rc_invites:
   per_user:
     per_second: 1000
     burst_count: 1000
+
+# These templates run Synapse only on a local machine or in CI. The test
+# suites log Matrix users in on most tests, and at the default bcrypt cost
+# (12) each password check takes about 0.25 s. Cost 4 takes about 1 ms.
+# A Synapse data directory keeps the cost its users were registered with.
+bcrypt_rounds: 4
 
 rc_login:
   address:
@@ -116,46 +167,8 @@ email:
     email_validation: "%(app)s Email Validation"
 
 templates:
-  custom_template_directory: "/custom/templates/"
+  custom_template_directory: "/data/templates/"
 
 experimental_features:
   msc3575_enabled: true
   msc3874_enabled: true
-
-# BEGIN_GOOGLE_OIDC
-# Google sign-in is activated locally by setting GOOGLE_OAUTH_CLIENT_ID and
-# GOOGLE_OAUTH_CLIENT_SECRET in the developer's shell before starting Synapse.
-# Without those env vars, packages/matrix/support/synapse/index.ts strips this
-# entire block so Synapse boots cleanly for unrelated dev work.
-#
-# To enable Google sign-in locally:
-#   1. Create a Google Cloud OAuth 2.0 client (Web application).
-#   2. Add http://localhost:8008/_synapse/client/oidc/callback as an authorized
-#      redirect URI.
-#   3. Export GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET in your
-#      shell, then restart Synapse.
-sso:
-  # Without this allowlist Synapse refuses to redirect back to the host's URL
-  # after a successful SSO sign-in and renders its built-in success page
-  # instead — which surfaces as the browser sitting on `/oidc/callback` with
-  # no further activity.
-  client_whitelist:
-    - "https://localhost:4200/"
-    - "http://localhost:4200/"
-    # boxel-cli's browser sign-in redirects to a loopback listener on an
-    # ephemeral port. Entries are matched with `str.startswith`, so the trailing
-    # colon (and no slash) is what lets one entry cover every port.
-    - "http://127.0.0.1:"
-oidc_providers:
-  - idp_id: google
-    idp_name: "Google"
-    idp_brand: "google"
-    issuer: "https://accounts.google.com/"
-    client_id: "{{GOOGLE_OAUTH_CLIENT_ID}}"
-    client_secret: "{{GOOGLE_OAUTH_CLIENT_SECRET}}"
-    scopes: ["openid", "email", "profile"]
-    allow_existing_users: true
-    user_mapping_provider:
-      module: boxel_oidc_mapping_provider.BoxelOidcMappingProvider
-      config: {}
-# END_GOOGLE_OIDC

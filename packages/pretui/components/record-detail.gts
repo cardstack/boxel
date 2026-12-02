@@ -40,7 +40,7 @@ import type { ContextualComponent, RecordBatchApi, RecordEditContext, RecordLayo
 //     mousedown is prevented, so it cannot be commit-on-blur'd out from
 //     under the click.
 //   • `slds-is-edited` is a hardcoded `$color-background-highlight` yellow
-//     with no token chain and no story for a re-themed season; its undo
+//     with no token chain and no story for theming; its undo
 //     button is positioned with a negative magic number
 //     (`top: -$square-icon-utility-medium`). Ours tints with `color-mix()`
 //     off the theme's own `--warning` and puts undo in flow.
@@ -461,7 +461,7 @@ class RecordField extends Component<RecordFieldSignature> {
         }
         /* SLDS: a flat `background: $color-background-highlight` yellow with
            no token chain. Here the dirty tint is mixed from the theme's own
-           warning hue against the card, so it survives a re-themed season. */
+           warning hue against the card, so it survives a theme change. */
         /* Two field states, two DIFFERENT channels — not one channel in two
            hues. Before this, edited and invalid were both a 2px inset rule
            plus a tint and were told apart by hue alone, so in greyscale (and
@@ -470,13 +470,13 @@ class RecordField extends Component<RecordFieldSignature> {
              `edited` is a WASH. You touched this; it is not wrong. A
              luminance change across the whole field reads at a glance and
              needs no rule of its own.
-             `invalid` is a RULE. This blocks. Geometry, not colour, is what
+             `invalid` is a RULE. This blocks. Geometry, not color, is what
              says so — which also makes a rule mean exactly one thing in this
              component, so the two states can never be confused even when both
              are true.
 
            The wash keeps the warning hue mixed against the card so it still
-           re-tints with a season; the hue is confirmation, not the signal. */
+           re-tints with the theme; the hue is confirmation, not the signal. */
         .pretui-rd-field[data-state='edited'] {
           background: color-mix(
             in oklch,
@@ -503,7 +503,7 @@ class RecordField extends Component<RecordFieldSignature> {
           min-width: 0;
         }
         .pretui-rd-req {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           margin-inline-start: 2px;
           text-decoration: none;
         }
@@ -553,9 +553,9 @@ class RecordField extends Component<RecordFieldSignature> {
 
            The inset is spent as PADDING rather than as a transparent border,
            deliberately: forced-colors mode forces border-color to a system
-           colour, so a reserved transparent border would paint a real box
+           color, so a reserved transparent border would paint a real box
            around every read-only value in high contrast. Padding has no
-           colour to force. */
+           color to force. */
         .pretui-rd-static {
           flex: 1 1 auto;
           min-width: 0;
@@ -563,14 +563,14 @@ class RecordField extends Component<RecordFieldSignature> {
           align-items: center;
           gap: 6px;
           margin: 0;
-          min-height: var(--control-h, 28px);
+          min-height: var(--boxel-form-control-height-sm);
           padding: var(--pretui-record-staticpad, 4px 10px);
           border: 0;
           border-radius: var(--radius-chip, 6px);
           background: transparent;
           text-align: start;
           font-family: inherit;
-          font-size: var(--text-ui-md, 12.5px);
+          font-size: var(--boxel-font-size-xs);
           line-height: 18px;
           color: var(--card-foreground);
         }
@@ -689,7 +689,7 @@ class RecordField extends Component<RecordFieldSignature> {
         }
         /* The hue is anchored in ink, never used raw — mixing toward
            --foreground is what makes one declaration correct in both modes
-           and every season, and it is what keeps a bold 11px mark above AA
+           and every theme, and it is what keeps a bold 11px mark above AA
            when the raw --warning token is about 2:1 on --card. */
         .pretui-rd-msg[data-severity='error'] .pretui-rd-mark {
           color: color-mix(

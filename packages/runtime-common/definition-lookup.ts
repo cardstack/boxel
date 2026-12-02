@@ -10,7 +10,12 @@ import {
   type Expression,
   type Querier,
 } from './expression.ts';
-import { clampSerializedError, type SerializedError } from './error.ts';
+import {
+  clampSerializedError,
+  RENDER_TIMEOUT_TITLE,
+  type SerializedError,
+} from './error.ts';
+import { DEFINITION_RETRY_AFTER_SECONDS } from './definition-not-ready.ts';
 import { readRealmLoaderEpoch } from './loader-epoch.ts';
 import { logger } from './log.ts';
 
@@ -65,33 +70,43 @@ export const MODULE_CACHE_INVALIDATED_CHANNEL = 'module_cache_invalidated';
 // Postgres caps NOTIFY payloads at 8000 bytes; stay well under so JSON
 // encoding overhead and pathological URL lengths don't blow the limit.
 const NOTIFY_PAYLOAD_BUDGET = 7000;
-// Postgres NOTIFY channel for cross-instance prerender-coalesce wakeups
-// (CS-10953). The winner of a `pg_try_advisory_xact_lock` for a given
-// inFlightKey emits this notify (with the inFlightKey as payload) inside
-// the same transaction as its persistDefinitionCacheEntry, so peer waiters
-// see the signal only on commit (the cache row is visible to their
-// re-read by the time their wait resolves). Loser path on
+// Postgres NOTIFY channel for cross-instance prerender-coalesce wakeups.
+// The winner for a given coalesce key emits this notify (with
+// the key's hash as payload) once its populate is over: a definition
+// populate after its persist has committed, a lock-holding populate in the
+// same transaction as its persist. Either way the cache row is visible to
+// a peer's re-read by the time its wait resolves. Loser path on
 // missed-NOTIFY falls back to a bounded-timeout re-read.
 export const MODULE_CACHE_POPULATED_CHANNEL = 'module_cache_populated';
 // Cached module errors expire after this interval. When a stale error entry
 // is encountered, the prerenderer is called again to get a fresh result.
 // This prevents transient prerender failures from being permanently cached.
 const ERROR_CACHE_TTL_MS = 30_000; // 30 seconds
-// CS-10953 cross-process populate-coalesce loser-path wait timeout. The
-// loser blocks on a peer's NOTIFY; on timeout (peer crashed mid-prerender,
-// missed wakeup, etc.), the loop re-reads the cache and may take another
-// shot at the lock. Set well above realistic prerender wall time
-// (single-module prerenders are sub-second to a few seconds; the absolute
-// upper bound is the prerender request timeout, currently 150s in
-// production) so a healthy peer's prerender always wakes the loser
-// before this fires.
-const COALESCE_NOTIFY_WAIT_MS = 180_000; // 180 seconds
-// Bounded retry loop in the coordinated path. Each iteration re-reads
-// the cache, contends for the lock, and (if losing) waits on NOTIFY. A
-// pathological peer crash-loop or NOTIFY drop sequence could in
-// principle cycle the loser indefinitely; capping at a small number and
-// throwing surfaces it instead of silently hanging.
-const COALESCE_MAX_ITERATIONS = 4;
+// A module error row that records a render failing to finish
+// (`isTransientModuleError`) expires sooner: after the wait that a search or
+// card operation refused over it tells its caller, so the caller's retry finds
+// a fresh render rather than the same row.
+const TRANSIENT_ERROR_CACHE_TTL_MS = DEFINITION_RETRY_AFTER_SECONDS * 1000;
+// How many renders of a module in a row may fail to finish before its error
+// row stops being read as transient. Each re-render of such a module can hold
+// a prerender tab until it times out, and the short TTL above would otherwise
+// queue one every few seconds for as long as anyone searches the type. Past
+// the limit the row is an ordinary error row: it lasts ERROR_CACHE_TTL_MS, and
+// a search over the type answers an empty page. A render that succeeds, or an
+// edit to the module (which deletes the row), starts the count again.
+export const TRANSIENT_MODULE_FAILURE_LIMIT = 3;
+// How long a populate's lease lasts without renewal. The holder renews it
+// on a timer for as long as its populate runs, so this is not a cap on the
+// populate: it bounds how long a holder that died mid-populate keeps its
+// peers from the module. It is also how long a waiting peer sleeps between
+// re-reads when no NOTIFY wakes it, so a dead holder's key is claimed again
+// within about one lease of its last renewal.
+const COALESCE_LEASE_MS = 30_000;
+// How long a peer keeps waiting on a live lease before giving up with an
+// error. Long enough for a healthy holder to work through every population
+// candidate, prerender retries included; a holder still renewing past it is
+// stuck, and the error surfaces that instead of hanging the caller.
+const COALESCE_MAX_WAIT_MS = 720_000;
 // How many times `lookupDefinition` re-runs a populate whose result an
 // invalidation discarded out from under it. A populate that loses this race
 // returns the post-invalidate cache state — `undefined` once the invalidation
@@ -263,13 +278,26 @@ interface WriteToDatabaseCacheParams {
 
 export class FilterRefersToNonexistentTypeError extends Error {
   codeRef: ResolvedCodeRef;
+  // Set when the lookup failed for a reason that says nothing about whether
+  // the type exists: its module's prerender timed out or its server was
+  // unavailable (a cached error row of that kind), or every populate was
+  // discarded by an invalidation. A search must not read such a failure as
+  // "this type has no cards" — that answer is a confident `ok, 0` for a type
+  // that may have thousands — so it surfaces as a retryable 503 instead.
+  transient: boolean;
 
-  constructor(codeRef: ResolvedCodeRef, opts?: { cause?: unknown }) {
+  constructor(
+    codeRef: ResolvedCodeRef,
+    opts?: { cause?: unknown; transient?: boolean },
+  ) {
     super(
-      `Your filter refers to a nonexistent type: import { ${codeRef.name} } from "${codeRef.module}". If this type exists, it may be caused by a stale modules cache. Clearing the "modules" table in the database can fix this.`,
+      opts?.transient
+        ? `The definition of ${codeRef.name} in "${codeRef.module}" could not be read just now (its module did not finish loading); retry the request`
+        : `Your filter refers to a nonexistent type: import { ${codeRef.name} } from "${codeRef.module}". If this type exists, it may be caused by a stale modules cache. Clearing the "modules" table in the database can fix this.`,
     );
     this.name = 'FilterRefersToNonexistentTypeError';
     this.codeRef = codeRef;
+    this.transient = Boolean(opts?.transient);
     if (opts?.cause !== undefined) {
       (this as any).cause = opts.cause;
     }
@@ -283,19 +311,60 @@ export function isFilterRefersToNonexistentTypeError(
   return error instanceof FilterRefersToNonexistentTypeError;
 }
 
+// A lookup failure that is not evidence the type is absent (see
+// `FilterRefersToNonexistentTypeError#transient`).
+export function isTransientDefinitionLookupError(
+  error: unknown,
+): error is FilterRefersToNonexistentTypeError {
+  return isFilterRefersToNonexistentTypeError(error) && error.transient;
+}
+
+// A module error row that records the prerender failing to finish rather than
+// the module failing to load, while the module's renders have failed that way
+// no more than TRANSIENT_MODULE_FAILURE_LIMIT times in a row. A lookup that
+// reads it does not know whether the type exists, and the row expires after
+// TRANSIENT_ERROR_CACHE_TTL_MS rather than ERROR_CACHE_TTL_MS.
+export function isTransientModuleError(error: ErrorEntry | undefined): boolean {
+  return (
+    isTransientModuleFailure(error) &&
+    (error?.error.consecutiveTransientFailures ?? 1) <=
+      TRANSIENT_MODULE_FAILURE_LIMIT
+  );
+}
+
+// A module error that records the prerender failing to finish, however many
+// times in a row: a render timeout (its `renderTimeout` marker, or the title a
+// row stored before the marker existed), or a 502/503/504 from the prerender
+// path. Those statuses are read bare because nothing stamps a marker for them
+// on a module row. A module whose own load answers one of them is read the
+// same way, and the limit keeps that to a few quick re-renders.
+function isTransientModuleFailure(error: ErrorEntry | undefined): boolean {
+  let status = Number(error?.error?.status);
+  return (
+    error?.error?.renderTimeout === true ||
+    error?.error?.title === RENDER_TIMEOUT_TITLE ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
 // CS-10953 cross-process prerender-coalesce dependency. When provided,
 // CachingDefinitionLookup routes its uncached load through the coordinator
 // so at most one realm-server process per coalesce key reaches the
 // prerenderer; peer processes block on NOTIFY and re-read the populated
 // row instead of redundant prerender round-trips.
 //
-// Two methods rather than one because the winner's transaction (lock +
-// fn + NOTIFY + commit) and the loser's NOTIFY-or-timeout wait are
-// fundamentally different shapes: the winner runs a critical section
-// pinned to one connection; the loser is a passive subscriber that the
-// winner's NOTIFY (or a timeout) wakes.
+// The winner and the loser are fundamentally different shapes: the
+// winner claims the key (an advisory lock or a lease), runs its work and
+// emits NOTIFY; the loser is a passive subscriber that the winner's NOTIFY
+// (or a timeout) wakes. The two winner methods differ in what the claim
+// costs while the work runs: `tryAcquireAndRun` pins one connection for a
+// lock transaction, which suits short DB-bound work that can run on that
+// connection; `tryLeaseAndRun` holds no connection, which suits work that
+// waits on something outside the database.
 //
-// `tryAcquireAndRun` returns a discriminated union rather than throwing
+// The winner methods return a discriminated union rather than throwing
 // on contention because contention is the expected loser path, not an
 // error condition.
 //
@@ -320,12 +389,35 @@ export interface PopulateCoordinator {
   // matters because each distinct coalesce key wins its own lock, so a
   // burst of N distinct-key winners would otherwise pin N connections
   // AND each need another for its own queries, deadlocking the pool when
-  // N approaches the pool ceiling. Callers that don't need the querier
-  // (their inner work is a prerender or otherwise not DB-bound) may
-  // ignore it and continue using the shared dbAdapter.
+  // N approaches the pool ceiling. Work that waits on something outside
+  // the database belongs in `tryLeaseAndRun`, since the lock connection
+  // stays pinned for as long as `fn` runs.
   tryAcquireAndRun<T>(
     coalesceKey: string,
     fn: (querier: Querier) => Promise<T>,
+  ): Promise<{ acquired: true; result: T } | { acquired: false }>;
+  // Try to claim the cross-process lease for `coalesceKey`. If claimed, run
+  // `fn` holding no database connection, renewing the lease every third of
+  // `leaseMs` while it runs, then delete the lease and emit the same NOTIFY
+  // `tryAcquireAndRun` does, whether `fn` resolved or threw. If another claim
+  // is live, return `{ acquired: false }` immediately.
+  //
+  // For work that waits on something outside the database, such as a
+  // prerender. A lock transaction would pin a pooled connection for that
+  // whole wait, and the prerender's own module fetches back into the realm
+  // server need pool connections of their own. `fn` checks out connections
+  // through the shared dbAdapter one statement at a time, so it never holds
+  // one while asking for another.
+  //
+  // Because a live holder keeps renewing, `leaseMs` does not limit how long
+  // `fn` may run. It bounds how long a holder that died mid-`fn` keeps the
+  // key from its peers, so peers waiting on the key should re-check at about
+  // that interval rather than wait for a NOTIFY that a dead holder never
+  // sends.
+  tryLeaseAndRun<T>(
+    coalesceKey: string,
+    leaseMs: number,
+    fn: () => Promise<T>,
   ): Promise<{ acquired: true; result: T } | { acquired: false }>;
   // Wait until a NOTIFY for `coalesceKey` arrives on the populate
   // channel, or `timeoutMs` elapses — whichever comes first. Resolves in
@@ -360,6 +452,12 @@ export interface PopulateDefinitionCacheEntryArgs {
   priority?: number;
 }
 
+export type CachedDefinitionEntryResult =
+  | { status: 'not-cached' }
+  | { status: 'missing-export' }
+  | { status: 'module-error' }
+  | { status: 'found'; entry: ModuleDefinitionResult };
+
 export interface DefinitionLookup {
   lookupDefinition(
     codeRef: ResolvedCodeRef,
@@ -381,6 +479,16 @@ export interface DefinitionLookup {
   lookupCachedDefinition(
     codeRef: ResolvedCodeRef,
   ): Promise<Definition | undefined>;
+  // Like lookupCachedDefinition, never rendering a module, but it says why
+  // there is no definition: the cache doesn't hold the module yet
+  // (`not-cached`), the cached module has no such export
+  // (`missing-export`), or the cached render of the module, or of the
+  // export's definition, failed (`module-error`; an error row expires, so the
+  // module renders again later). It answers with the whole entry, the type's
+  // adoption chain included.
+  lookupCachedDefinitionEntry(
+    codeRef: ResolvedCodeRef,
+  ): Promise<CachedDefinitionEntryResult>;
   invalidate(moduleURL: string): Promise<string[]>;
   clearRealmDefinitions(resolvedRealmURL: string): Promise<void>;
   clearAllDefinitions(): Promise<void>;
@@ -575,6 +683,14 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     codeRef: ResolvedCodeRef,
     contextOpts?: LookupContext,
   ): Promise<Definition | undefined> {
+    let result = await this.lookupCachedDefinitionEntry(codeRef, contextOpts);
+    return result.status === 'found' ? result.entry.definition : undefined;
+  }
+
+  async lookupCachedDefinitionEntry(
+    codeRef: ResolvedCodeRef,
+    contextOpts?: LookupContext,
+  ): Promise<CachedDefinitionEntryResult> {
     let canonicalModuleURL = canonicalURL(
       codeRef.module,
       undefined,
@@ -585,7 +701,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       contextOpts,
     );
     if (!context) {
-      return undefined;
+      return { status: 'not-cached' };
     }
     let { cacheUserId, cacheScope, resolvedRealmURL } = context;
 
@@ -597,18 +713,25 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         resolvedRealmURL,
       );
       if (cached) {
+        // A row can hold definitions and an error_doc together. The
+        // export's definition, when the row has one, is the answer, as it
+        // always was for lookupCachedDefinition; the error only explains a
+        // missing one.
         let entry = this.definitionEntryFor(
           cached.definitions,
           codeRef,
           canonicalModuleURL,
         );
         if (entry && 'definition' in entry) {
-          return entry.definition;
+          return { status: 'found', entry };
         }
-        return undefined;
+        if (entry || cached.error) {
+          return { status: 'module-error' };
+        }
+        return { status: 'missing-export' };
       }
     }
-    return undefined;
+    return { status: 'not-cached' };
   }
 
   async getCachedDefinitions(
@@ -681,11 +804,11 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
     let pending: Promise<DefinitionCacheEntry | undefined>;
     // Two paths inside #inFlight:
-    //   - With a populate coordinator (CS-10953): coordinated path adds
-    //     a pg_try_advisory_xact_lock around the prerender so at most
-    //     one realm-server process per coalesceKey reaches the
-    //     prerenderer; peer processes block on NOTIFY and re-read the
-    //     populated row. Inert at N=1.
+    //   - With a populate coordinator: coordinated path claims
+    //     a lease on the coalesceKey around the prerender so at most one
+    //     realm-server process per coalesceKey reaches the prerenderer;
+    //     peer processes block on NOTIFY and re-read the populated row.
+    //     Inert at N=1.
     //   - Without a coordinator (default): original uncoordinated path
     //     runs the prerender and persist directly. This is the path
     //     used by every test that doesn't construct a coordinator and
@@ -718,26 +841,36 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   }
 
   // CS-10953 cross-process prerender coalescer. Wraps the uncoordinated
-  // body in a pg_try_advisory_xact_lock + NOTIFY-wait loop so at most
-  // one process per coalesceKey reaches the prerenderer.
+  // body in a lease + NOTIFY-wait loop so at most one process per
+  // coalesceKey reaches the prerenderer.
   //
   // Iteration shape:
-  //   1. Read the cache (cheap; avoids contending the lock on hits).
-  //   2. Try the advisory lock via the coordinator.
-  //   3. Winner: run the uncoordinated body inside the lock — re-reads
-  //      cache (double-check), prerenders, persists. Coordinator emits
-  //      NOTIFY on commit. Return the result.
+  //   1. Read the cache (cheap; avoids contending the lease on hits).
+  //   2. Try to claim the lease via the coordinator.
+  //   3. Winner: run the uncoordinated body under the lease — re-reads
+  //      cache (double-check), prerenders, persists. Coordinator deletes
+  //      the lease and emits NOTIFY. Return the result.
   //   4. Loser: wait for peer's NOTIFY (or timeout). Loop back.
   //
-  // The outer `for` is bounded by COALESCE_MAX_ITERATIONS so a
-  // pathological peer crash-loop or NOTIFY-drop sequence surfaces as
-  // an error instead of silently hanging.
+  // The lease, not a lock transaction, is what keeps peers out, so the
+  // winner holds no pooled connection while it waits on the prerender.
+  // That prerender fetches the module and its dependencies back from realm
+  // servers that need pool connections of their own to answer; a burst of
+  // cold modules holding one connection apiece for the length of their
+  // prerenders would starve those fetches, and every other page load with
+  // them. Each statement the body runs checks out one connection and
+  // returns it, so no step of a populate waits for a connection while
+  // holding another.
+  //
+  // The outer loop is bounded by COALESCE_MAX_WAIT_MS so a holder that
+  // keeps renewing but never finishes surfaces as an error instead of
+  // silently hanging its peers.
   //
   // Error semantics:
-  //   - If the uncoordinated body throws, the coordinator rolls back
-  //     (releasing the advisory lock) and rethrows. CS-10948-era error
-  //     caching means transient errors are persisted as error rows with
-  //     a TTL, so subsequent callers read the cached error rather than
+  //   - If the uncoordinated body throws, the coordinator deletes the
+  //     lease, emits NOTIFY so waiting peers retry at once, and rethrows.
+  //     Error caching persists transient errors as error rows with a
+  //     TTL, so subsequent callers read the cached error rather than
   //     re-running the prerender — the retry loop terminates naturally.
   //   - Generation-changed (invalidate ran during prerender): the body
   //     returns the post-invalidate cache state (undefined or fresher
@@ -757,12 +890,13 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     coordinator: PopulateCoordinator,
   ): Promise<DefinitionCacheEntry | undefined> {
     let coalesceKey = inFlightKey(args);
-    for (let iteration = 0; iteration < COALESCE_MAX_ITERATIONS; iteration++) {
-      // Optimistic pre-lock cache read. On a hit we skip the lock
-      // contention entirely; on a miss we proceed to the try-lock.
+    let deadline = Date.now() + COALESCE_MAX_WAIT_MS;
+    for (;;) {
+      // Optimistic pre-claim cache read. On a hit we skip the lease
+      // contention entirely; on a miss we proceed to the claim.
       // Mirrors the uncoordinated body's first read — when we win the
-      // lock, the body re-reads inside the lock and short-circuits if a
-      // peer committed in between (the double-check).
+      // lease, the body re-reads under it and short-circuits if a peer
+      // persisted in between (the double-check).
       let cached = await this.readFromDatabaseCache(
         args.moduleURL,
         args.cacheScope,
@@ -773,8 +907,10 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         return cached;
       }
 
-      let outcome = await coordinator.tryAcquireAndRun(coalesceKey, async () =>
-        this.loadDefinitionCacheEntryUncached(args),
+      let outcome = await coordinator.tryLeaseAndRun(
+        coalesceKey,
+        COALESCE_LEASE_MS,
+        async () => this.loadDefinitionCacheEntryUncached(args),
       );
       if (outcome.acquired) {
         // Winner. Result might be undefined if all populationCandidates
@@ -784,14 +920,21 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         return outcome.result;
       }
 
-      // Loser. Block on peer's NOTIFY (or bounded timeout). On wake,
-      // the next iteration's optimistic cache read picks up the peer's
-      // populated row.
-      await coordinator.waitForKey(coalesceKey, COALESCE_NOTIFY_WAIT_MS);
+      // Loser. Block on the holder's NOTIFY, or for one lease length if none
+      // comes. On wake, the next iteration's optimistic cache read picks up
+      // the holder's populated row; if the holder died instead, its lease
+      // has lapsed by then and the claim succeeds.
+      let remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(
+          `loadDefinitionCacheEntryCoordinated waited ${COALESCE_MAX_WAIT_MS}ms for ${coalesceKey}; the populate holding its lease appears stuck`,
+        );
+      }
+      await coordinator.waitForKey(
+        coalesceKey,
+        Math.min(COALESCE_LEASE_MS, remaining),
+      );
     }
-    throw new Error(
-      `loadDefinitionCacheEntryCoordinated exceeded ${COALESCE_MAX_ITERATIONS} iterations for ${coalesceKey}; peer prerender appears stuck or NOTIFY broadcast is broken`,
-    );
   }
 
   private async loadDefinitionCacheEntryUncached({
@@ -840,6 +983,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     }
 
     for (let candidateURL of this.populationCandidates(moduleURL)) {
+      // The expired row this candidate's render replaces, if any, so a render
+      // that fails to finish again continues its count.
+      let replaced = cached;
       if (candidateURL !== moduleURL) {
         let candidateCached = await this.readFromDatabaseCache(
           candidateURL,
@@ -850,6 +996,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         if (candidateCached && !this.isExpiredErrorEntry(candidateCached)) {
           return candidateCached;
         }
+        replaced = candidateCached ?? cached;
       }
       if (!prerenderMissLogged) {
         keyLog.debug(
@@ -896,6 +1043,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         resolvedRealmURL,
         cacheScope,
         prerenderUserId,
+        replaced?.error,
       );
     }
     return undefined;
@@ -1006,7 +1154,10 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       // No timestamp — treat as expired so we re-validate
       return true;
     }
-    return Date.now() - entry.createdAt > ERROR_CACHE_TTL_MS;
+    let ttl = isTransientModuleError(entry.error)
+      ? TRANSIENT_ERROR_CACHE_TTL_MS
+      : ERROR_CACHE_TTL_MS;
+    return Date.now() - entry.createdAt > ttl;
   }
 
   private populationCandidates(moduleURL: string): string[] {
@@ -1155,6 +1306,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
 
     if (!moduleEntry) {
       throw new FilterRefersToNonexistentTypeError(codeRef, {
+        transient: exhaustedByInvalidation,
         cause: exhaustedByInvalidation
           ? `Module entry not found for URL: ${codeRef.module} — every one of ${POPULATE_RACE_MAX_ATTEMPTS} populate attempts was discarded by a concurrent invalidation, so the module may be readable on disk and this is not evidence that the type is absent`
           : `Module entry not found for URL: ${codeRef.module}`,
@@ -1164,6 +1316,7 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     if (moduleEntry.error) {
       throw new FilterRefersToNonexistentTypeError(codeRef, {
         cause: moduleEntry.error,
+        transient: isTransientModuleError(moduleEntry.error),
       });
     }
 
@@ -1636,7 +1789,10 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     userId: string,
     priority?: number,
   ): Promise<ModuleRenderResponse> {
-    let permissions = await fetchUserPermissions(this.#dbAdapter, { userId });
+    let permissions = await fetchUserPermissions(this.#dbAdapter, {
+      userId,
+      includePublicRealms: true,
+    });
     // A definition is cached and read by every realm that uses the module, so
     // the render that produces one runs under realm authority.
     let auth = this.#createPrerenderAuth(userId, permissions, {
@@ -1886,12 +2042,16 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     ]);
   }
 
+  // `replacedError` is the error of the expired row this render replaces, if
+  // any. A render that fails to finish after one that also did continues its
+  // count (`consecutiveTransientFailures`); any other outcome starts afresh.
   private async persistDefinitionCacheEntry(
     moduleUrl: string,
     response: ModuleRenderResponse,
     resolvedRealmURL: string,
     cacheScope: CacheScope,
     userId: string,
+    replacedError?: ErrorEntry,
   ): Promise<DefinitionCacheEntry> {
     keyLog.debug(
       `WRITE ${response.status === 'error' ? '(error) ' : ''}${fmtKey(moduleUrl, cacheScope, cacheScope === 'public' ? '' : userId, resolvedRealmURL)}`,
@@ -1918,6 +2078,18 @@ export class CachingDefinitionLookup implements DefinitionLookup {
         cacheScope,
         cacheScope === 'public' ? '' : userId,
       );
+      if (isTransientModuleFailure(errorEntry)) {
+        let priorRun = isTransientModuleFailure(replacedError)
+          ? (replacedError?.error.consecutiveTransientFailures ?? 1)
+          : 0;
+        errorEntry = {
+          ...errorEntry,
+          error: {
+            ...errorEntry.error,
+            consecutiveTransientFailures: priorRun + 1,
+          },
+        };
+      }
     }
     let deps = normalizedDeps;
     if (errorEntry?.error.deps?.length) {
@@ -2321,6 +2493,14 @@ class RealmScopedDefinitionLookup implements DefinitionLookup {
     codeRef: ResolvedCodeRef,
   ): Promise<Definition | undefined> {
     return await this.#inner.lookupCachedDefinition(codeRef, {
+      requestingRealm: this.#realm,
+    });
+  }
+
+  async lookupCachedDefinitionEntry(
+    codeRef: ResolvedCodeRef,
+  ): Promise<CachedDefinitionEntryResult> {
+    return await this.#inner.lookupCachedDefinitionEntry(codeRef, {
       requestingRealm: this.#realm,
     });
   }

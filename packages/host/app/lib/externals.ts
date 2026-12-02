@@ -64,6 +64,7 @@ import * as boxelUiModifiers from '@cardstack/boxel-ui/modifiers';
 
 import * as runtime from '@cardstack/runtime-common';
 import type { VirtualNetwork } from '@cardstack/runtime-common';
+import * as automationCronRule from '@cardstack/runtime-common/automation-cron-rule';
 import {
   PACKAGES_FAKE_ORIGIN,
   fallbackShim,
@@ -88,6 +89,12 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
   );
 
   virtualNetwork.shimModule('@cardstack/runtime-common', runtime);
+  // The automation card's editor checks each cron trigger with the rule the
+  // server reads its declaration with.
+  virtualNetwork.shimModule(
+    '@cardstack/runtime-common/automation-cron-rule',
+    automationCronRule,
+  );
   virtualNetwork.shimModule(
     '@cardstack/boxel-ui/components',
     boxelUiComponents,
@@ -335,6 +342,23 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
     id: '@cardstack/choreo-player',
     resolve: () => import('@cardstack/choreo-player'),
   });
+  // DialKit, the tuning panel a card mounts over its own motion values
+  // (`dialkit/store` holds the values, `dialkit/vanilla` renders the
+  // controls), and pretext, which measures a run of text without laying it
+  // out in the DOM. Both are card-facing only, so they load with the first
+  // card that imports them.
+  virtualNetwork.shimAsyncModule({
+    id: 'dialkit/store',
+    resolve: () => import('dialkit/store'),
+  });
+  virtualNetwork.shimAsyncModule({
+    id: 'dialkit/vanilla',
+    resolve: () => import('dialkit/vanilla'),
+  });
+  virtualNetwork.shimAsyncModule({
+    id: '@chenglou/pretext',
+    resolve: () => import('@chenglou/pretext'),
+  });
   virtualNetwork.shimAsyncModule({
     id: 'ethers',
     resolve: () => import('ethers'),
@@ -390,6 +414,10 @@ export function shimExternals(virtualNetwork: VirtualNetwork) {
   virtualNetwork.shimAsyncModule({
     id: '@cardstack/runtime-common/marked-sync',
     resolve: () => import('@cardstack/runtime-common/marked-sync'),
+  });
+  virtualNetwork.shimAsyncModule({
+    id: '@cardstack/runtime-common/render-context',
+    resolve: () => import('@cardstack/runtime-common/render-context'),
   });
   virtualNetwork.shimAsyncModule({
     id: '@cardstack/runtime-common/bfm-card-references',

@@ -672,7 +672,7 @@ export class ExpressionBuilder extends Component<ExpressionBuilderSignature> {
       ...attributes
     >
       <header class='xb-head'>
-        <h3 class='xb-title'>{{this.title}}</h3>
+        <h3 class='xb-title' data-test-pretui-expression-title>{{this.title}}</h3>
         <Chip
           @label={{this.countLabel}}
           @dot={{false}}
@@ -718,8 +718,8 @@ export class ExpressionBuilder extends Component<ExpressionBuilderSignature> {
               <Input
                 @value={{this.customLogic}}
                 @controlId={{controlId}}
-                @placeholder='1 AND (2 OR 3)'
-                @disabled={{this.readonly}}
+                placeholder='1 AND (2 OR 3)'
+                disabled={{this.readonly}}
                 @onInput={{this.setCustomLogic}}
                 data-test-pretui-expression-custom
               />
@@ -827,8 +827,8 @@ export class ExpressionBuilder extends Component<ExpressionBuilderSignature> {
                         <Input
                           @value={{row.condition.value}}
                           @controlId={{row.valueId}}
-                          @placeholder='Value'
-                          @disabled={{this.readonly}}
+                          placeholder='Value'
+                          disabled={{this.readonly}}
                           @onInput={{fn this.setValue row.id}}
                           aria-describedby={{row.messageId}}
                           data-test-pretui-expression-value={{row.number}}
@@ -931,7 +931,11 @@ export class ExpressionBuilder extends Component<ExpressionBuilderSignature> {
         </ul>
       {{/if}}
 
-      <p class='pretui-sr' role='status'>{{this.announcement}}</p>
+      <p
+        class='pretui-sr'
+        role='status'
+        data-test-pretui-expression-announcement
+      >{{this.announcement}}</p>
 
     </section>
     <style scoped>
@@ -1045,7 +1049,7 @@ export class ExpressionBuilder extends Component<ExpressionBuilderSignature> {
           align-items: center;
           justify-content: center;
           width: var(--pretui-xb-num-w);
-          height: var(--control-h, 28px);
+          height: var(--boxel-form-control-height-sm);
           font-variant-numeric: tabular-nums;
           font-family: var(--font-mono);
           font-size: var(--text-ui-sm, 11.5px);
@@ -1083,7 +1087,7 @@ export class ExpressionBuilder extends Component<ExpressionBuilderSignature> {
         .xb-novalue {
           display: inline-flex;
           align-items: center;
-          height: var(--control-h, 28px);
+          height: var(--boxel-form-control-height-sm);
           font-size: var(--text-ui-sm, 11.5px);
           color: var(--muted-foreground);
         }
@@ -1111,7 +1115,7 @@ export class ExpressionBuilder extends Component<ExpressionBuilderSignature> {
            The message itself is --foreground at full contrast rather than
            tinted, which is also the contrast fix: 11.5px --destructive text on
            --card was this file's thinnest AA margin, in both modes and every
-           season. Tinting a whole sentence never made it more legible. */
+           theme. Tinting a whole sentence never made it more legible. */
         .xb-msg,
         .xb-issue {
           display: grid;
@@ -1135,14 +1139,14 @@ export class ExpressionBuilder extends Component<ExpressionBuilderSignature> {
           white-space: nowrap;
           color: var(--muted-foreground);
         }
-        /* The hue is ANCHORED IN INK, never used raw. --warning as text is
-           about 2:1 on --card in SS26 — the whole-message tint this replaces
+        /* The hue is ANCHORED IN INK, never used raw. --warning as text can
+           fall to about 2:1 on --card — the whole-message tint this replaces
            failed AA outright, and a bold 11px mark would fail it too. Mixing
            toward --foreground rather than toward a fixed dark is what makes it
            mode-correct for free (Law 2's crossover argument): --foreground is
            near-black on a light card and near-white on a dark one, so the same
            declaration lands on a dark amber in light mode and a light amber in
-           dark mode, in every season, with no dark branch. */
+           dark mode, under any theme, with no dark branch. */
         .xb-note-mark[data-tone='error'] {
           color: color-mix(
             in oklch,

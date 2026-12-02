@@ -8,8 +8,10 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   asExpressions,
   deriveRealmName,
+  fetchRealmEventRoom,
   insert,
   insertPermissions,
+  insertRealmEventRoom,
   PUBLISHED_DIRECTORY_NAME,
   query,
 } from '@cardstack/runtime-common';
@@ -26,8 +28,10 @@ import { setupServerEndpointsTest } from './helpers.ts';
 module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
   let context = setupServerEndpointsTest(hooks);
 
-  async function createRealmFor(ownerUserId: string) {
-    let endpoint = `delete-me-${uuidv4()}`;
+  async function createRealmFor(
+    ownerUserId: string,
+    endpoint = `delete-me-${uuidv4()}`,
+  ) {
     let response = await context.request
       .post('/_create-realm')
       .set('Accept', 'application/vnd.api+json')
@@ -296,6 +300,9 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     await context.dbAdapter.execute(`INSERT INTO job_reservations
       (job_id, locked_until, worker_id)
       VALUES (${unrelatedJob.id}, NOW() + INTERVAL '5 minutes', 'worker-unrelated')`);
+    // A claim written with only its realm URL, as the previous code revision
+    // writes it. The database fills in realm_id, and the delete finds the
+    // claim by that id.
     let { valueExpressions, nameExpressions } = asExpressions({
       user_id: user.id,
       source_realm_url: realmURL,
@@ -639,11 +646,18 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     );
 
     let claimedDomains = (await context.dbAdapter.execute(
-      `SELECT removed_at FROM claimed_domains_for_sites WHERE source_realm_url = '${realmURL}'`,
-    )) as { removed_at: number | null }[];
-    assert.ok(
-      claimedDomains.every((row) => row.removed_at != null),
-      'claimed domains are soft deleted',
+      `SELECT removed_at, realm_id FROM claimed_domains_for_sites WHERE hostname = 'delete-me.boxel.site'`,
+    )) as { removed_at: number | null; realm_id: string | null }[];
+    assert.strictEqual(claimedDomains.length, 1, 'the claim row is kept');
+    assert.notStrictEqual(
+      claimedDomains[0].removed_at,
+      null,
+      'the realm claim is soft deleted',
+    );
+    assert.strictEqual(
+      claimedDomains[0].realm_id,
+      null,
+      'the claim no longer names the deleted realm',
     );
 
     let unlistedPaths = (await context.dbAdapter.execute(
@@ -823,13 +837,12 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     );
   });
 
-  test('DELETE /_delete-realm rejects deleting a realm outside the current user namespace', async function (assert) {
-    let ownerUserId = `@mango-${uuidv4()}:localhost`;
-    let foreignOwnerUserId = `@papaya-${uuidv4()}:localhost`;
-    let foreignRealmURL = await createRealmFor(foreignOwnerUserId);
-    await insertPermissions(context.dbAdapter, new URL(foreignRealmURL), {
-      [foreignOwnerUserId]: ['read', 'write', 'realm-owner'],
-      [ownerUserId]: ['read', 'write', 'realm-owner'],
+  test('DELETE /_delete-realm lets an administrator delete a realm another user created', async function (assert) {
+    let creatorUserId = `@papaya-${uuidv4()}:localhost`;
+    let administratorUserId = `@mango-${uuidv4()}:localhost`;
+    let realmURL = await createRealmFor(creatorUserId);
+    await insertPermissions(context.dbAdapter, new URL(realmURL), {
+      [administratorUserId]: ['read', 'write'],
     });
 
     let response = await context.request
@@ -839,26 +852,146 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       .set(
         'Authorization',
         `Bearer ${createRealmServerJWT(
-          { user: ownerUserId, sessionRoom: 'session-room-test' },
+          { user: administratorUserId, sessionRoom: 'session-room-test' },
           realmSecretSeed,
         )}`,
       )
-      .send(
-        JSON.stringify({
-          data: {
-            type: 'realm',
-            id: foreignRealmURL,
-          },
-        }),
-      );
+      .send(JSON.stringify({ data: { type: 'realm', id: realmURL } }));
+
+    assert.strictEqual(response.status, 204, 'realm deleted');
+    let registryRows = (await context.dbAdapter.execute(
+      `SELECT url FROM realm_registry WHERE url = $1`,
+      { bind: [realmURL] },
+    )) as { url: string }[];
+    assert.strictEqual(registryRows.length, 0, 'the realm is gone');
+  });
+
+  test('DELETE /_delete-realm refuses a user who may only read the realm', async function (assert) {
+    let creatorUserId = `@papaya-${uuidv4()}:localhost`;
+    let readerUserId = `@mango-${uuidv4()}:localhost`;
+    let realmURL = await createRealmFor(creatorUserId);
+    await insertPermissions(context.dbAdapter, new URL(realmURL), {
+      [readerUserId]: ['read'],
+    });
+
+    let response = await context.request
+      .delete('/_delete-realm')
+      .set('Accept', 'application/vnd.api+json')
+      .set('Content-Type', 'application/json')
+      .set(
+        'Authorization',
+        `Bearer ${createRealmServerJWT(
+          { user: readerUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`,
+      )
+      .send(JSON.stringify({ data: { type: 'realm', id: realmURL } }));
 
     assert.strictEqual(response.status, 403, 'deletion is forbidden');
-    assert.ok(
-      response.body.errors?.[0]?.includes(
-        'You can only delete realms that you created',
-      ),
-      'returns a namespace ownership error',
+    let registryRows = (await context.dbAdapter.execute(
+      `SELECT url FROM realm_registry WHERE url = $1`,
+      { bind: [realmURL] },
+    )) as { url: string }[];
+    assert.strictEqual(registryRows.length, 1, 'the realm remains');
+  });
+
+  test('DELETE /_delete-realm refuses the owner once their write is removed', async function (assert) {
+    let creatorUserId = `@papaya-${uuidv4()}:localhost`;
+    let realmURL = await createRealmFor(creatorUserId);
+    await insertPermissions(context.dbAdapter, new URL(realmURL), {
+      [creatorUserId]: ['read', 'realm-owner'],
+    });
+
+    let response = await context.request
+      .delete('/_delete-realm')
+      .set('Accept', 'application/vnd.api+json')
+      .set('Content-Type', 'application/json')
+      .set(
+        'Authorization',
+        `Bearer ${createRealmServerJWT(
+          { user: creatorUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`,
+      )
+      .send(JSON.stringify({ data: { type: 'realm', id: realmURL } }));
+
+    assert.strictEqual(response.status, 403, 'deletion is forbidden');
+  });
+
+  test('DELETE /_delete-realm refuses a writer that is a platform service account', async function (assert) {
+    let creatorUserId = `@papaya-${uuidv4()}:localhost`;
+    let serviceAccountUserId = '@sync_writer:localhost';
+    let realmURL = await createRealmFor(creatorUserId);
+    await insertPermissions(context.dbAdapter, new URL(realmURL), {
+      [serviceAccountUserId]: ['read', 'write'],
+    });
+
+    let response = await context.request
+      .delete('/_delete-realm')
+      .set('Accept', 'application/vnd.api+json')
+      .set('Content-Type', 'application/json')
+      .set(
+        'Authorization',
+        `Bearer ${createRealmServerJWT(
+          { user: serviceAccountUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`,
+      )
+      .send(JSON.stringify({ data: { type: 'realm', id: realmURL } }));
+
+    assert.strictEqual(response.status, 403, 'deletion is forbidden');
+  });
+
+  test('DELETE /_delete-realm lets a platform service account delete a realm it created under its own name', async function (assert) {
+    let serviceAccountUserId = '@sync_writer:localhost';
+    let realmURL = await createRealmFor(serviceAccountUserId);
+
+    let response = await context.request
+      .delete('/_delete-realm')
+      .set('Accept', 'application/vnd.api+json')
+      .set('Content-Type', 'application/json')
+      .set(
+        'Authorization',
+        `Bearer ${createRealmServerJWT(
+          { user: serviceAccountUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`,
+      )
+      .send(JSON.stringify({ data: { type: 'realm', id: realmURL } }));
+
+    assert.strictEqual(response.status, 204, 'realm deleted');
+  });
+
+  test('DELETE /_delete-realm refuses a bootstrap realm, whatever writes its permissions grant', async function (assert) {
+    let writerUserId = `@mango-${uuidv4()}:localhost`;
+    let realmURL = `http://127.0.0.1:4444/bootstrap-${uuidv4()}/`;
+    await context.dbAdapter.execute(
+      `INSERT INTO realm_registry (url, kind, disk_id, owner_username, pinned) VALUES ($1, 'bootstrap', $2, '__bootstrap__', true)`,
+      { bind: [realmURL, `bootstrap-${uuidv4()}`] },
     );
+    await insertPermissions(context.dbAdapter, new URL(realmURL), {
+      [writerUserId]: ['read', 'write'],
+    });
+
+    let response = await context.request
+      .delete('/_delete-realm')
+      .set('Accept', 'application/vnd.api+json')
+      .set('Content-Type', 'application/json')
+      .set(
+        'Authorization',
+        `Bearer ${createRealmServerJWT(
+          { user: writerUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`,
+      )
+      .send(JSON.stringify({ data: { type: 'realm', id: realmURL } }));
+
+    assert.strictEqual(response.status, 422, 'deletion is refused');
+    let registryRows = (await context.dbAdapter.execute(
+      `SELECT url FROM realm_registry WHERE url = $1`,
+      { bind: [realmURL] },
+    )) as { url: string }[];
+    assert.strictEqual(registryRows.length, 1, 'the realm remains');
   });
 
   test('DELETE /_delete-realm rejects an invalid realm URL', async function (assert) {
@@ -888,6 +1021,58 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function (hooks) {
     assert.ok(
       response.body.errors?.[0]?.includes('Invalid realm URL supplied'),
       'returns an invalid URL error',
+    );
+  });
+
+  // A realm's event room is checked against its grants when the realm mounts,
+  // and retired when the realm is deleted. A stored room the realm server
+  // isn't in shows both: the mount's check forgets it, and the delete moves it
+  // out of the realm's hands before answering.
+  test('mounting a realm checks its stored event room, and deleting it retires the room', async function (assert) {
+    let owner = `kiwi-${uuidv4()}`;
+    let ownerUserId = `@${owner}:localhost`;
+    let first = await createRealmFor(ownerUserId);
+    let endpoint = `event-room-${uuidv4()}`;
+    let realmURL = new URL(`/${owner}/${endpoint}/`, first).href;
+    await insertRealmEventRoom(
+      context.dbAdapter,
+      realmURL,
+      '!not-a-room:localhost',
+    );
+
+    assert.strictEqual(await createRealmFor(ownerUserId, endpoint), realmURL);
+    await waitUntil(
+      async () =>
+        (await fetchRealmEventRoom(context.dbAdapter, realmURL)).roomId ===
+        null,
+      {
+        timeout: 10_000,
+        timeoutMessage: 'mounting the realm never checked its event room',
+      },
+    );
+
+    await insertRealmEventRoom(
+      context.dbAdapter,
+      realmURL,
+      '!another-room:localhost',
+    );
+    let response = await context.request
+      .delete('/_delete-realm')
+      .set('Accept', 'application/vnd.api+json')
+      .set('Content-Type', 'application/json')
+      .set(
+        'Authorization',
+        `Bearer ${createRealmServerJWT(
+          { user: ownerUserId, sessionRoom: 'session-room-test' },
+          realmSecretSeed,
+        )}`,
+      )
+      .send(JSON.stringify({ data: { type: 'realm', id: realmURL } }));
+    assert.strictEqual(response.status, 204, 'realm deleted');
+    assert.strictEqual(
+      (await fetchRealmEventRoom(context.dbAdapter, realmURL)).roomId,
+      null,
+      'the deleted realm no longer has an event room',
     );
   });
 });

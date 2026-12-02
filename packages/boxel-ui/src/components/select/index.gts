@@ -22,6 +22,7 @@ import type {
 } from 'ember-power-select/types';
 
 import cn from '../../helpers/cn.ts';
+import { SELECT_WORMHOLE_KNOBS } from '../dropdown/wormhole-knobs.ts';
 import { BoxelSelectDefaultTrigger } from './trigger.gts';
 
 // glint cannot match curried/generic components against power-select's
@@ -133,22 +134,6 @@ export default class BoxelSelect<ItemT = any> extends Component<
       '--muted-foreground',
       '--destructive',
       '--destructive-foreground',
-      'font-family',
-    ];
-
-    const dropdownVars = [
-      '--boxel-dropdown-background-color',
-      '--boxel-dropdown-border-color',
-      '--boxel-dropdown-text-color',
-      '--boxel-dropdown-selected-text-color',
-      '--boxel-dropdown-focus-border-color',
-      '--boxel-dropdown-highlight-color',
-      '--boxel-dropdown-highlight-hover-color',
-      '--boxel-dropdown-selected-highlighted-color',
-      '--boxel-dropdown-selected-hover-color',
-      '--boxel-dropdown-hover-color',
-      '--boxel-dropdown-hover-text-color',
-      '--boxel-form-control-border-radius',
     ];
 
     themeVars.forEach((varName) => {
@@ -157,7 +142,7 @@ export default class BoxelSelect<ItemT = any> extends Component<
       this.dropdownContainer?.style.setProperty(varName, value);
     });
 
-    dropdownVars.forEach((varName) => {
+    SELECT_WORMHOLE_KNOBS.forEach((varName) => {
       const value = cs.getPropertyValue(varName);
       this.dropdownContainer?.style.setProperty(varName, value);
     });
@@ -319,75 +304,79 @@ export default class BoxelSelect<ItemT = any> extends Component<
     </PowerSelect>
 
     <style scoped>
-      .boxel-select {
-        --select-background-color: var(
-          --boxel-select-background-color,
-          var(--background, var(--boxel-light))
-        );
-        --select-border-color: var(
-          --boxel-select-border-color,
-          var(--border, var(--boxel-border-color))
-        );
-        --select-text-color: var(
-          --boxel-select-text-color,
-          var(--foreground, var(--boxel-dark))
-        );
-        --select-placeholder-color: var(
-          --boxel-select-placeholder-color,
-          var(--muted-foreground, var(--boxel-450))
-        );
-        /* "--boxel-select-focus-border-color" refers to the hover color, NOT focus color */
-        --select-hover-border-color: var(
-          --boxel-select-focus-border-color,
-          currentColor
-        );
+      @layer boxelComponentL2 {
+        .boxel-select {
+          --select-background-color: var(
+            --boxel-select-background-color,
+            var(--background, var(--boxel-light))
+          );
+          --select-border-color: var(
+            --boxel-select-border-color,
+            var(--border, var(--boxel-border-color))
+          );
+          --select-text-color: var(
+            --boxel-select-text-color,
+            var(--foreground, var(--boxel-dark))
+          );
+          --select-placeholder-color: var(
+            --boxel-select-placeholder-color,
+            var(--muted-foreground, var(--boxel-450))
+          );
+          /* "--boxel-select-focus-border-color" refers to the hover color, NOT focus color */
+          --select-hover-border-color: var(
+            --boxel-select-focus-border-color,
+            currentColor
+          );
 
-        position: relative;
-        display: flex;
-        align-items: stretch;
-        padding: 0;
-        overflow: hidden;
-        border: 1px solid var(--select-border-color);
-        border-radius: var(--boxel-form-control-border-radius);
-        max-width: 100%;
-        width: 100%;
-        background-color: var(--select-background-color);
-        color: var(--select-text-color);
-        transition: border-color var(--boxel-transition);
-      }
-      .boxel-select[aria-expanded='true'] {
-        border-radius: var(--boxel-form-control-border-radius);
-      }
+          position: relative;
+          display: flex;
+          align-items: stretch;
+          padding: 0;
+          overflow: hidden;
+          border: 1px solid var(--select-border-color);
+          border-radius: var(--boxel-form-control-border-radius);
+          max-width: 100%;
+          width: 100%;
+          background-color: var(--select-background-color);
+          color: var(--select-text-color);
+          transition: border-color var(--boxel-transition);
+        }
+        .boxel-select[aria-expanded='true'] {
+          border-radius: var(--boxel-form-control-border-radius);
+        }
 
-      .boxel-select:not([aria-disabled='true']):hover {
-        cursor: pointer;
-        border-color: var(--select-hover-border-color);
-      }
+        .boxel-select:not([aria-disabled='true']):hover {
+          cursor: pointer;
+          border-color: var(--select-hover-border-color);
+        }
 
-      .boxel-select:focus-visible {
-        outline: 2px solid var(--ring);
-      }
+        .boxel-select:focus-visible {
+          outline: 2px solid var(--ring);
+        }
 
-      .boxel-select :deep(.boxel-trigger) {
-        padding: var(
-          --boxel-select-trigger-padding,
-          var(--boxel-sp-xs) calc(var(--boxel-sp-xxxs) + var(--boxel-sp-xxs))
-        );
-      }
+        .boxel-select :deep(.boxel-trigger) {
+          padding: var(
+            --boxel-select-trigger-padding,
+            var(--boxel-sp-xs) calc(var(--boxel-sp-xxxs) + var(--boxel-sp-xxs))
+          );
+        }
 
-      .boxel-select[aria-disabled='true'] {
-        background-color: var(--muted, var(--boxel-100));
-        color: var(--select-placeholder-color);
-        cursor: not-allowed;
-        pointer-events: none;
+        .boxel-select[aria-disabled='true'] {
+          background-color: var(--muted, var(--boxel-100));
+          color: var(--select-placeholder-color);
+          cursor: not-allowed;
+          pointer-events: none;
+        }
       }
     </style>
-    {{! template-lint-disable require-scoped-style }}
-    <style>
-      /* Unscoped because the dropdown renders in a wormhole outside this
-         component. See "CSS layers" in ../../../README.md. */
+    <style scoped>
+      /* The dropdown renders in a wormhole outside this component, so these
+         rules name it by its class through :global(). They stay in a scoped
+         block, so the component adds no unscoped <style> to the page, which a
+         Content Security Policy that refuses inline style blocks. See "CSS
+         layers" in ../../../README.md. */
       @layer boxelComponentL1 {
-        .boxel-select__dropdown.ember-power-select-dropdown {
+        :global(.boxel-select__dropdown.ember-power-select-dropdown) {
           --dropdown-background-color: var(
             --boxel-dropdown-background-color,
             var(--background)
@@ -461,12 +450,14 @@ export default class BoxelSelect<ItemT = any> extends Component<
           font-family: inherit;
         }
 
-        .boxel-select__dropdown:not(.ember-basic-dropdown-content--above) {
+        :global(
+          .boxel-select__dropdown:not(.ember-basic-dropdown-content--above)
+        ) {
           margin-top: 4px;
           margin-bottom: 0;
         }
 
-        .boxel-select__dropdown ul {
+        :global(.boxel-select__dropdown ul) {
           list-style: none;
           padding: var(--boxel-sp-xxxs);
           margin: 0;
@@ -475,7 +466,7 @@ export default class BoxelSelect<ItemT = any> extends Component<
           font-family: inherit;
         }
 
-        .boxel-select__dropdown .ember-power-select-option {
+        :global(.boxel-select__dropdown .ember-power-select-option) {
           padding: var(--boxel-sp-xxs);
           background-color: var(--dropdown-background-color);
           color: var(--dropdown-text-color);
@@ -491,35 +482,39 @@ export default class BoxelSelect<ItemT = any> extends Component<
           margin-bottom: 2px;
         }
 
-        .boxel-select__dropdown
-          .ember-power-select-option[aria-selected='true'] {
+        :global(
+          .boxel-select__dropdown
+            .ember-power-select-option[aria-selected='true']
+        ) {
           background-color: var(--dropdown-highlight-color);
           color: var(--dropdown-selected-text-color);
         }
 
-        .boxel-select__dropdown
-          .ember-power-select-option[aria-selected='true']:hover {
+        :global(
+          .boxel-select__dropdown
+            .ember-power-select-option[aria-selected='true']:hover
+        ) {
           background-color: var(--dropdown-highlight-hover-color);
           color: var(--dropdown-selected-text-color);
         }
 
-        .boxel-select__dropdown .ember-power-select-option:hover {
+        :global(.boxel-select__dropdown .ember-power-select-option:hover) {
           background-color: var(--dropdown-hover-color);
           color: var(--dropdown-hover-text-color);
         }
 
-        .boxel-select__dropdown .ember-power-select-option:focus {
+        :global(.boxel-select__dropdown .ember-power-select-option:focus) {
           outline: none;
           background-color: var(--dropdown-highlight-color);
           color: var(--dropdown-selected-text-color);
         }
 
-        .boxel-select__dropdown .ember-power-select-search {
+        :global(.boxel-select__dropdown .ember-power-select-search) {
           padding: var(--boxel-sp-xs);
           border-bottom: 1px solid var(--dropdown-border-color);
         }
 
-        .boxel-select__dropdown .ember-power-select-search-input {
+        :global(.boxel-select__dropdown .ember-power-select-search-input) {
           background-color: var(--dropdown-background-color);
           color: var(--dropdown-text-color);
           border: 1px solid var(--dropdown-border-color);
@@ -532,20 +527,26 @@ export default class BoxelSelect<ItemT = any> extends Component<
           box-sizing: border-box;
         }
 
-        .boxel-select__dropdown .ember-power-select-search-input:focus {
+        :global(
+          .boxel-select__dropdown .ember-power-select-search-input:focus
+        ) {
           border: 1px solid var(--dropdown-focus-border-color);
           box-shadow: 0 0 0 1px var(--dropdown-focus-border-color);
           outline: none;
         }
 
-        .boxel-select__dropdown .ember-power-select-option--no-matches-message {
+        :global(
+          .boxel-select__dropdown .ember-power-select-option--no-matches-message
+        ) {
           padding: var(--boxel-sp-sm);
           color: var(--dropdown-text-color);
           font-style: italic;
           text-align: center;
         }
 
-        .boxel-select__dropdown .ember-power-select-option--loading-message {
+        :global(
+          .boxel-select__dropdown .ember-power-select-option--loading-message
+        ) {
           padding: var(--boxel-sp-sm);
           color: var(--dropdown-text-color);
           text-align: center;
@@ -563,7 +564,7 @@ export default class BoxelSelect<ItemT = any> extends Component<
       }
 
       /* Accessibility: Status announcement region */
-      .ember-power-select-visually-hidden {
+      :global(.ember-power-select-visually-hidden) {
         position: absolute !important;
         width: 1px !important;
         height: 1px !important;
@@ -606,12 +607,10 @@ export class BoxelSelectOptions extends PowerSelectOptions {
   @action
   handleSelect(option: any, select: any) {
     select.actions.select(option);
+    // Focus stays on the trigger, where ember-power-select returns it on
+    // close: blurring it would drop a keyboard user's place and read as
+    // leaving to any focus-out handler around the select.
     select.actions.close();
-    // Blur the target element after selection
-    const activeElement = document.activeElement as HTMLElement;
-    if (activeElement) {
-      activeElement.blur();
-    }
   }
 
   <template>
@@ -664,108 +663,110 @@ export class BoxelSelectOptions extends PowerSelectOptions {
     </ul>
 
     <style scoped>
-      .boxel-select-options-list {
-        list-style: none;
-        padding: var(--boxel-sp-xxxs);
-        margin: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 1px;
-        overflow-y: auto;
-        max-width: 100%;
-        max-height: var(--boxel-select-options-list-max-height, 12.25rem);
-        position: relative;
-        box-sizing: border-box;
-      }
+      @layer boxelComponentL2 {
+        .boxel-select-options-list {
+          list-style: none;
+          padding: var(--boxel-sp-xxxs);
+          margin: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 1px;
+          overflow-y: auto;
+          max-width: 100%;
+          max-height: var(--boxel-select-options-list-max-height, 12.25rem);
+          position: relative;
+          box-sizing: border-box;
+        }
 
-      .boxel-select-option-item {
-        margin: 0;
-        display: grid;
-        grid-template-columns: 1fr auto;
-        align-items: center;
-        gap: var(--boxel-sp-xxs);
-        max-width: 100%;
-        padding: var(--boxel-sp-xxs);
-        margin-bottom: 1px;
-        font-family: inherit;
-        font-size: var(--boxel-font-size-sm);
-        letter-spacing: var(--boxel-lsp-sm);
-        text-align: left;
-        background-color: var(--dropdown-background-color);
-        color: var(--dropdown-text-color);
-        border: none;
-        transition:
-          background-color var(--boxel-transition),
-          color var(--boxel-transition);
-        box-sizing: border-box;
-      }
+        .boxel-select-option-item {
+          margin: 0;
+          display: grid;
+          grid-template-columns: 1fr auto;
+          align-items: center;
+          gap: var(--boxel-sp-xxs);
+          max-width: 100%;
+          padding: var(--boxel-sp-xxs);
+          margin-bottom: 1px;
+          font-family: inherit;
+          font-size: var(--boxel-font-size-sm);
+          letter-spacing: var(--boxel-lsp-sm);
+          text-align: left;
+          background-color: var(--dropdown-background-color);
+          color: var(--dropdown-text-color);
+          border: none;
+          transition:
+            background-color var(--boxel-transition),
+            color var(--boxel-transition);
+          box-sizing: border-box;
+        }
 
-      .boxel-select-option-item:not([aria-disabled='true']):hover {
-        background-color: var(--dropdown-hover-color);
-        color: var(--dropdown-hover-text-color);
-        cursor: pointer;
-      }
+        .boxel-select-option-item:not([aria-disabled='true']):hover {
+          background-color: var(--dropdown-hover-color);
+          color: var(--dropdown-hover-text-color);
+          cursor: pointer;
+        }
 
-      .boxel-select-option-item.is-highlighted {
-        background-color: var(--dropdown-hover-color);
-        color: var(--dropdown-hover-text-color);
-      }
+        .boxel-select-option-item.is-highlighted {
+          background-color: var(--dropdown-hover-color);
+          color: var(--dropdown-hover-text-color);
+        }
 
-      .boxel-select-option-item.is-selected {
-        background-color: var(--dropdown-highlight-color);
-        color: var(--dropdown-selected-text-color);
-      }
+        .boxel-select-option-item.is-selected {
+          background-color: var(--dropdown-highlight-color);
+          color: var(--dropdown-selected-text-color);
+        }
 
-      .boxel-select-option-item.is-selected.is-highlighted {
-        background-color: var(--dropdown-selected-highlighted-color);
-      }
+        .boxel-select-option-item.is-selected.is-highlighted {
+          background-color: var(--dropdown-selected-highlighted-color);
+        }
 
-      /* Pointer state is declared after the keyboard state so it wins when both
-         apply — hovering an option also highlights it. */
-      .boxel-select-option-item.is-selected:hover {
-        background-color: var(--dropdown-selected-hover-color);
-        color: var(--dropdown-selected-text-color);
-      }
+        /* Pointer state is declared after the keyboard state so it wins when both
+           apply — hovering an option also highlights it. */
+        .boxel-select-option-item.is-selected:hover {
+          background-color: var(--dropdown-selected-hover-color);
+          color: var(--dropdown-selected-text-color);
+        }
 
-      .boxel-select-option-item[aria-disabled='true'] {
-        opacity: 0.5;
-        cursor: not-allowed;
-        pointer-events: none;
-      }
+        .boxel-select-option-item[aria-disabled='true'] {
+          opacity: 0.5;
+          cursor: not-allowed;
+          pointer-events: none;
+        }
 
-      .boxel-select-option-icon {
-        width: var(--boxel-icon-xs);
-        height: var(--boxel-icon-xs);
-        flex-shrink: 0;
-        margin-right: var(--boxel-sp-xxs);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
+        .boxel-select-option-icon {
+          width: var(--boxel-icon-xs);
+          height: var(--boxel-icon-xs);
+          flex-shrink: 0;
+          margin-right: var(--boxel-sp-xxs);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
 
-      .boxel-select-option-text {
-        padding: 1px; /* spacing for 1px card box-shadow border */
-        overflow: hidden;
-        display: var(--boxel-select-option-text-display, flex);
-        align-items: var(--boxel-select-option-text-align, center);
-        gap: var(--boxel-select-option-text-gap, var(--boxel-sp-2xs));
-      }
+        .boxel-select-option-text {
+          padding: 1px; /* spacing for 1px card box-shadow border */
+          overflow: hidden;
+          display: var(--boxel-select-option-text-display, flex);
+          align-items: var(--boxel-select-option-text-align, center);
+          gap: var(--boxel-select-option-text-gap, var(--boxel-sp-2xs));
+        }
 
-      .boxel-select-option-checkmark-container {
-        /* maintain space for icon and keep content widths the same */
-        width: var(--boxel-icon-med);
-        height: 100%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
+        .boxel-select-option-checkmark-container {
+          /* maintain space for icon and keep content widths the same */
+          width: var(--boxel-icon-med);
+          height: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
 
-      .boxel-select-option-checkmark {
-        height: var(--boxel-icon-xs);
-        max-width: 100%;
-        aspect-ratio: 1;
-        flex-shrink: 0;
-        --icon-color: currentColor;
+        .boxel-select-option-checkmark {
+          height: var(--boxel-icon-xs);
+          max-width: 100%;
+          aspect-ratio: 1;
+          flex-shrink: 0;
+          --icon-color: currentColor;
+        }
       }
     </style>
   </template>

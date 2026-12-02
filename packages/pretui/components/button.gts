@@ -3,6 +3,8 @@
 import Component from '@glimmer/component';
 import { on } from '@ember/modifier';
 import { modifier } from 'ember-modifier';
+import type { TemplateOnlyComponent } from '@ember/component/template-only';
+import type { ComponentLike } from '@glint/template';
 import {
   PRETUI_APPEARANCES,
   PRETUI_TONES,
@@ -98,6 +100,27 @@ const fitBusyContent = modifier(
   },
 );
 
+export const BUTTON_DISPLAYS = ['label', 'short', 'icon'] as const;
+export type ButtonDisplay = (typeof BUTTON_DISPLAYS)[number];
+type ButtonIcon = ComponentLike<{ Element: SVGSVGElement }>;
+
+// The label's contents for each @display. 'short' and 'icon' fall back to
+// the block when their argument is missing, so a bad call never blanks it.
+const ButtonFace: TemplateOnlyComponent<{
+  Args: { display: ButtonDisplay; icon?: ButtonIcon; shortLabel?: string };
+  Blocks: { default: [] };
+}> = <template>
+  {{#if @icon}}<@icon
+      class='pretui-btn-icon'
+      width='1.25em'
+      height='1.25em'
+      aria-hidden='true'
+    />{{/if}}
+  {{#if (isShort @display)}}{{@shortLabel}}{{else if (isLabel @display)}}{{yield}}{{/if}}
+</template>;
+const isShort = (d: ButtonDisplay) => d === 'short';
+const isLabel = (d: ButtonDisplay) => d === 'label';
+
 export const BUTTON_SHAPES = ['rounded', 'pill', 'square'] as const;
 export type ButtonShape = (typeof BUTTON_SHAPES)[number];
 
@@ -123,6 +146,17 @@ export interface ButtonSignature {
     loading?: boolean;
     isLoading?: boolean;
     isPending?: boolean;
+    /** how much the face shows, for a row that runs short of room: 'label'
+     * (default) the block, after @icon if given; 'short' the @shortLabel;
+     * 'icon' the @icon alone, with @label as its aria-label and title */
+    display?: ButtonDisplay;
+    /** the face's icon, before the label; needed by @display 'icon' */
+    icon?: ButtonIcon;
+    /** the full text as a string; names the button under @display 'icon'
+     * and is its title under 'short' */
+    label?: string;
+    /** the text @display 'short' shows */
+    shortLabel?: string;
   };
   Blocks: { default: [] };
   Element: HTMLButtonElement | HTMLAnchorElement;
@@ -166,6 +200,18 @@ export class Button extends Component<ButtonSignature> {
   get busy() {
     return resolveBusy(this.args);
   }
+  get display(): ButtonDisplay {
+    let { display, icon, label, shortLabel } = this.args;
+    if (display === 'icon' && icon && label) return 'icon';
+    if (display === 'short' && shortLabel) return 'short';
+    return 'label';
+  }
+  get displayName() {
+    return this.display === 'icon' ? this.args.label : undefined;
+  }
+  get displayTitle() {
+    return this.display === 'label' ? undefined : this.args.label;
+  }
   get disabled() {
     return resolveDisabled(this.args);
   }
@@ -202,9 +248,16 @@ export class Button extends Component<ButtonSignature> {
         data-size={{this.size}}
         data-shape={{this.shape}}
         {{on 'click' this.blockWhileDisabled capture=true}}
+        data-display={{this.display}}
+        aria-label={{this.displayName}}
+        title={{this.displayTitle}}
         data-test-pretui-button
         ...attributes
-      ><span class='pretui-btn-label'>{{yield}}</span></a>
+      ><span class='pretui-btn-label' data-test-pretui-button-label><ButtonFace
+            @display={{this.display}}
+            @icon={{@icon}}
+            @shortLabel={{@shortLabel}}
+          >{{yield}}</ButtonFace></span></a>
     {{else}}
       <button
         type='button'
@@ -218,10 +271,17 @@ export class Button extends Component<ButtonSignature> {
         aria-disabled={{this.ariaDisabled}}
         aria-busy={{if this.busy 'true'}}
         {{on 'click' this.blockWhileBusy capture=true}}
+        data-display={{this.display}}
+        aria-label={{this.displayName}}
+        title={{this.displayTitle}}
         data-test-pretui-button
         ...attributes
       >
-        <span class='pretui-btn-label'>{{yield}}</span>
+        <span class='pretui-btn-label' data-test-pretui-button-label><ButtonFace
+            @display={{this.display}}
+            @icon={{@icon}}
+            @shortLabel={{@shortLabel}}
+          >{{yield}}</ButtonFace></span>
         {{! after the label, so the accessible name starts with the visible
             label (WCAG 2.5.3); CSS order puts the spinner first visually }}
         <span class='pretui-btn-busy' {{fitBusyContent this.busy @busyLabel}}>
@@ -266,14 +326,14 @@ export class Button extends Component<ButtonSignature> {
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          gap: 0.48em;
-          min-height: var(--pretui-button-h, 2.24em);
+          gap: var(--pretui-button-gap, 0.48em);
+          min-height: var(--pretui-row-h, var(--pretui-button-h, 2.24em));
           min-width: var(--pretui-button-min-w, 0);
           padding: 0.2em var(--pretui-button-px, 0.96em);
           border: 1px solid var(--pretui-btn-edge, transparent);
           /* a step below the theme's --radius, so a button nests inside a
              card or dialog of that radius */
-          border-radius: var(--pretui-button-radius, calc(var(--radius) - 2px));
+          border-radius: var(--pretui-button-radius, calc(var(--radius) - 0.125rem));
           background: var(--pretui-btn-surface, transparent);
           color: var(--pretui-btn-text, inherit);
           box-shadow: var(--pretui-btn-elevation, none);
@@ -335,7 +395,7 @@ export class Button extends Component<ButtonSignature> {
         .pretui-btn[data-size='xs'] {
           font-size: var(--pretui-size-xs, var(--text-ui-xs, 0.66rem));
           /* keeps the 24px minimum target when the theme's xs step is small */
-          min-height: max(var(--pretui-button-h, 2.24em), 1.5rem);
+          min-height: max(var(--pretui-row-h, var(--pretui-button-h, 2.24em)), 1.5rem);
         }
         .pretui-btn[data-size='s'] {
           font-size: var(--pretui-size-s, var(--text-ui-sm, 0.72rem));
@@ -424,32 +484,49 @@ export class Button extends Component<ButtonSignature> {
             var(--background)
           );
           --pretui-btn-text: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            )
           );
           --pretui-btn-text-hover: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 35%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 35%, var(--foreground))
+            )
           );
         }
         .pretui-btn[data-appearance='outlined'] {
           --pretui-btn-surface: var(--pretui-button-secondary-bg, transparent);
-          --pretui-btn-surface-hover: color-mix(
-            in oklch,
-            var(--pretui-btn-tint) 18%,
-            var(--pretui-button-secondary-bg, transparent)
-          );
           --pretui-btn-edge: var(
-            --pretui-btn-hairline,
-            color-mix(in oklch, var(--pretui-tone) 45%, var(--border))
+            --pretui-button-edge,
+            var(
+              --pretui-btn-hairline,
+              color-mix(in oklch, var(--pretui-tone) 45%, var(--border))
+            )
+          );
+          /* hover answers on the edge, not the fill: the hairline pulls
+             toward --foreground, so it strengthens in both schemes */
+          --pretui-btn-edge-hover: color-mix(
+            in oklch,
+            var(--foreground) 30%,
+            var(--pretui-btn-edge)
           );
           --pretui-btn-text: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            )
           );
           --pretui-btn-text-hover: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))
+            )
           );
         }
         .pretui-btn[data-appearance='filled-outlined'] {
@@ -464,16 +541,25 @@ export class Button extends Component<ButtonSignature> {
             var(--background)
           );
           --pretui-btn-edge: var(
-            --pretui-btn-hairline,
-            color-mix(in oklch, var(--pretui-tone) 40%, var(--border))
+            --pretui-button-edge,
+            var(
+              --pretui-btn-hairline,
+              color-mix(in oklch, var(--pretui-tone) 40%, var(--border))
+            )
           );
           --pretui-btn-text: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 45%, var(--foreground))
+            )
           );
           --pretui-btn-text-hover: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 35%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 35%, var(--foreground))
+            )
           );
         }
         .pretui-btn[data-appearance='plain'] {
@@ -483,12 +569,18 @@ export class Button extends Component<ButtonSignature> {
             transparent
           );
           --pretui-btn-text: var(
-            --pretui-btn-ink-quiet,
-            color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink-quiet,
+              color-mix(in oklch, var(--pretui-tone) 40%, var(--foreground))
+            )
           );
           --pretui-btn-text-hover: var(
-            --pretui-btn-ink,
-            color-mix(in oklch, var(--pretui-tone) 30%, var(--foreground))
+            --pretui-button-fg,
+            var(
+              --pretui-btn-ink,
+              color-mix(in oklch, var(--pretui-tone) 30%, var(--foreground))
+            )
           );
         }
         /* a standalone text action: the tone's ink, no fill or edge, flush
@@ -513,9 +605,35 @@ export class Button extends Component<ButtonSignature> {
         .pretui-btn[data-state='busy'] {
           cursor: progress;
         }
+        /* the label may shrink below its content, so a long child that sets
+           its own ellipsis truncates instead of overflowing both edges */
+        .pretui-btn-label {
+          min-inline-size: 0;
+        }
         /* Busy: the label keeps its box (and its place in the accessible
            name) and the busy layer sits on top of it, so the width never
            changes. fitBusyContent picks what the layer shows. */
+        /* an icon, from @icon or passed as a child, sits on the label's
+           center line rather than its text baseline */
+        .pretui-btn-label:has(> svg) {
+          display: inline-flex;
+          align-items: center;
+          gap: var(--pretui-button-gap, 0.48em);
+        }
+        .pretui-btn-label > svg {
+          flex: none;
+        }
+        /* @display 'icon': the square IconButton draws for a bare icon. Button
+           keeps its own path so the face swaps in place when a row runs
+           short of room; the width tracks min-height, including the xs
+           24px floor, so the two stay square together. */
+        .pretui-btn[data-display='icon'] {
+          padding: 0;
+          width: var(--pretui-row-h, var(--pretui-button-h, 2.24em));
+        }
+        .pretui-btn[data-display='icon'][data-size='xs'] {
+          width: max(var(--pretui-row-h, var(--pretui-button-h, 2.24em)), 1.5rem);
+        }
         .pretui-btn[data-state='busy'] .pretui-btn-label {
           opacity: 0;
         }
@@ -537,7 +655,7 @@ export class Button extends Component<ButtonSignature> {
           order: -1;
         }
         .pretui-btn[data-busy-layout='inline'] .pretui-btn-label {
-          opacity: 0.6;
+          opacity: var(--pretui-button-busy-label-opacity, 0.6);
         }
         .pretui-btn-busy-text {
           position: absolute;

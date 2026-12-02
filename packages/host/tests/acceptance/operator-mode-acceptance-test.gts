@@ -28,7 +28,10 @@ import { APP_BOXEL_REALM_SERVER_EVENT_MSGTYPE } from '@cardstack/runtime-common/
 import { Submodes } from '@cardstack/host/components/submode-switcher';
 import ENV from '@cardstack/host/config/environment';
 
-import { tokenRefreshPeriodSec } from '@cardstack/host/services/realm';
+import {
+  claimsFromRawToken,
+  tokenRefreshPeriodSec,
+} from '@cardstack/host/services/realm';
 
 import {
   AiAssistantOpen,
@@ -65,7 +68,9 @@ import {
   getRecentFiles,
   setRecentFiles,
 } from '../helpers/recent-files-cards';
+import { signInThroughSecureOrigin } from '../helpers/secure-sign-in';
 import { setupApplicationTest } from '../helpers/setup';
+import { TEST_CLOCK_INSTANT } from '../helpers/test-clock';
 
 const skillsRealmURL = ensureTrailingSlash(ENV.resolvedSkillsRealmURL);
 
@@ -472,12 +477,17 @@ module('Acceptance | operator mode tests', function (hooks) {
 
       setActiveRealms([testRealmURL, realm2URL]);
 
+      // The second realm's module declares a class of its own, as any two
+      // modules do: one class object can only have been declared by one of
+      // them.
+      class SecondRealmPerson extends Person {}
+
       await setupAcceptanceTestRealm({
         mockMatrixUtils,
         realmURL: realm2URL,
         contents: {
           ...SYSTEM_CARD_FIXTURE_CONTENTS,
-          'person.gts': { Person },
+          'person.gts': { Person: SecondRealmPerson },
           'Person/1.json': {
             data: {
               attributes: {
@@ -799,13 +809,11 @@ module('Acceptance | operator mode tests', function (hooks) {
     );
   });
 
-  test('open workspace chooser when boxel icon is clicked', async function (assert) {
+  test('open the dashboard when boxel icon is clicked', async function (assert) {
     getService('network').mount(
       async (req: Request) => {
-        let isOnWorkspaceChooser = document.querySelector(
-          '[data-test-workspace-chooser]',
-        );
-        if (isOnWorkspaceChooser && req.url.includes('_info')) {
+        let isOnDashboard = document.querySelector('[data-test-dashboard]');
+        if (isOnDashboard && req.url.includes('_info')) {
           assert
             .dom(
               `[data-test-workspace-list] [data-test-workspace-loading-indicator]`,
@@ -832,19 +840,19 @@ module('Acceptance | operator mode tests', function (hooks) {
       .dom(`[data-test-stack-card="${testRealmURL}Person/fadhlan"]`)
       .exists();
     assert.dom('[data-test-submode-layout-title]').doesNotExist();
-    assert.dom('[data-test-workspace-chooser]').doesNotExist();
+    assert.dom('[data-test-dashboard]').doesNotExist();
     let url = currentURL().split('?')[1].replace(/^\/\?/, '') ?? '';
     let urlParameters = new URLSearchParams(url);
     assert.false(Boolean(urlParameters.get('workspaceChooserOpened')));
 
     await click('[data-test-workspace-chooser-toggle]');
 
-    assert.dom('[data-test-workspace-chooser]').exists();
+    assert.dom('[data-test-dashboard]').exists();
     // Wait for a workspace to actually render. Each tile renders either its
     // own loading indicator or its content, never both, so a list that has
     // finished loading and a list holding no tiles at all are alike in having
     // no indicator in them — and the second is what let a Percy snapshot of an
-    // entirely empty chooser through with the test still green. Only the
+    // entirely empty dashboard through with the test still green. Only the
     // presence of a tile separates them.
     await waitFor(`[data-test-workspace="Test Workspace B"]`);
     // Still worth asserting after that wait: the wait settles one tile, this
@@ -1030,30 +1038,52 @@ module('Acceptance | operator mode tests', function (hooks) {
     // snapshot stays attached for the rest of the shard.
     setupRealmCacheTeardown(hooks);
 
-    let refreshInSec = 2;
-
     hooks.beforeEach(async function () {
       delete (globalThis as any).__boxelRenderContext;
       delete (globalThis as any).__renderInstance;
-      setExpiresInSec(tokenRefreshPeriodSec + refreshInSec);
     });
 
+    // A session already inside the refresh period when it is minted can't be
+    // scheduled from its `exp`, so the refresher holds such a mint back. The
+    // near-expiry session here is one the tab restores from storage instead,
+    // and the mock mints its replacement with an hour to run.
     test('realm session refreshes within 5 minute window of expiration', async function (assert) {
-      await visit('/');
-
-      let originalToken = window.localStorage.getItem(SessionLocalStorageKey);
-      await waitUntil(
-        () =>
-          window.localStorage.getItem(SessionLocalStorageKey) !== originalToken,
-        { timeout: refreshInSec * 3 * 1000 },
+      let originalToken = createJWT(
+        {
+          user: '@testuser:localhost',
+          realm: testRealmURL,
+          sessionRoom: 'test-session-room',
+          permissions: ['read', 'write'],
+          realmServerURL: ensureTrailingSlash(new URL(testRealmURL).origin),
+        },
+        `${tokenRefreshPeriodSec - 60}s`,
+        testRealmSecretSeed,
+      );
+      window.localStorage.setItem(
+        SessionLocalStorageKey,
+        JSON.stringify({ [testRealmURL]: originalToken }),
       );
 
-      let newToken = window.localStorage.getItem(SessionLocalStorageKey);
-      assert.ok(newToken, 'new session token obtained');
+      await visit('/');
+
+      let storedToken = () =>
+        JSON.parse(window.localStorage.getItem(SessionLocalStorageKey) ?? '{}')[
+          testRealmURL
+        ];
+      await waitUntil(() => storedToken() && storedToken() !== originalToken, {
+        timeout: 5000,
+      });
+
+      let newToken = storedToken();
       assert.notEqual(
-        originalToken,
         newToken,
-        'new session token is different than original session token',
+        originalToken,
+        'the session inside the refresh period is replaced',
+      );
+      assert.ok(
+        claimsFromRawToken(newToken).exp * 1000 >
+          Date.now() + tokenRefreshPeriodSec * 1000,
+        'the new session expires outside the refresh period',
       );
     });
   });
@@ -1258,22 +1288,20 @@ module('Acceptance | operator mode tests', function (hooks) {
       })!;
       await click('[data-test-profile-icon-button]');
       await click('[data-test-signout-button]');
-      assert.dom('[data-test-login-btn]').exists();
+      assert.dom('[data-test-secure-sign-in-landing]').exists();
 
       await visit('/?openProfileSettings=subscription');
 
-      // The model hook returns before the login form renders, so consuming
-      // the param there would swallow it with no modal to show.
-      assert.dom('[data-test-login-btn]').exists();
+      // The model hook returns before the signed-out landing renders, so
+      // consuming the param there would swallow it with no modal to show.
+      assert.dom('[data-test-secure-sign-in-landing]').exists();
       assert.dom('[data-test-settings-modal]').doesNotExist();
       assert.ok(
         currentURL().includes('openProfileSettings=subscription'),
-        'the param must outlive the login form',
+        'the param must outlive the signed-out landing',
       );
 
-      await fillIn('[data-test-username-field]', 'testuser');
-      await fillIn('[data-test-password-field]', 'mock-password');
-      await click('[data-test-login-btn]');
+      await signInThroughSecureOrigin();
 
       // Three things have to line up for the modal to be on screen, and the
       // assertion alone cannot say which one is missing. Report the session's
@@ -1606,7 +1634,7 @@ module('Acceptance | operator mode tests', function (hooks) {
 
     test('shows daily grant note when user is below threshold', async function (assert) {
       let originalAttributes = { ...userResponseBody.data.attributes };
-      let nowSeconds = Math.floor(Date.now() / 1000);
+      let nowSeconds = Math.floor(TEST_CLOCK_INSTANT / 1000);
       userResponseBody.data.attributes = {
         ...originalAttributes,
         creditsAvailableInPlanAllowance: 1000,
@@ -1636,7 +1664,7 @@ module('Acceptance | operator mode tests', function (hooks) {
 
     test('shows last daily grant note when user is above threshold', async function (assert) {
       let originalAttributes = { ...userResponseBody.data.attributes };
-      let nowSeconds = Math.floor(Date.now() / 1000);
+      let nowSeconds = Math.floor(TEST_CLOCK_INSTANT / 1000);
       userResponseBody.data.attributes = {
         ...originalAttributes,
         creditsAvailableInPlanAllowance: 2000,
@@ -1672,7 +1700,7 @@ module('Acceptance | operator mode tests', function (hooks) {
 
     test('does not show "getting low" for fresh users with only initial grant', async function (assert) {
       let originalAttributes = { ...userResponseBody.data.attributes };
-      let nowSeconds = Math.floor(Date.now() / 1000);
+      let nowSeconds = Math.floor(TEST_CLOCK_INSTANT / 1000);
       userResponseBody.data.attributes = {
         ...originalAttributes,
         creditsAvailableInPlanAllowance: 2000,
@@ -1760,7 +1788,143 @@ module('Acceptance | operator mode tests', function (hooks) {
         'AI assistant open preference is cleared on logout',
       );
 
-      assert.dom('[data-test-login-btn]').exists();
+      assert.dom('[data-test-secure-sign-in-landing]').exists();
+    });
+  });
+
+  module('signing out', function (hooks) {
+    setupRealmCacheTeardown(hooks);
+
+    let signOuts: { method: string; url: string; user?: string }[];
+    let answerSignOut: (response: Response) => void;
+    let signOutAnswered: Promise<Response>;
+    let answered: boolean;
+
+    hooks.beforeEach(function () {
+      signOuts = [];
+      answered = false;
+      signOutAnswered = new Promise((resolve) => {
+        answerSignOut = (response) => {
+          answered = true;
+          resolve(response);
+        };
+      });
+      getService('network').mount(
+        async (req: Request) => {
+          if (new URL(req.url).pathname !== '/_secure-sessions') {
+            return null;
+          }
+          let token = req.headers.get('Authorization')?.replace(/^Bearer /, '');
+          signOuts.push({
+            method: req.method,
+            url: req.url,
+            user: token ? claimsFromRawToken(token).user : undefined,
+          });
+          return await signOutAnswered;
+        },
+        { prepend: true },
+      );
+    });
+
+    // The request to the realm server is a test waiter until it is answered,
+    // so a test that fails before answering it would leave every later test's
+    // `settled()` (this one's teardown included) waiting on it forever.
+    // Answering an already-answered request does nothing.
+    hooks.afterEach(function () {
+      if (!answered) {
+        console.warn(
+          `[signing-out] the test ended without answering the realm server's sign-out; answering it in teardown. Sign-out requests seen: ${JSON.stringify(
+            signOuts.map(({ method, url }) => ({ method, url })),
+          )}; signed-out landing shown: ${
+            document
+              .querySelector('[data-test-secure-sign-in-landing]')
+              ?.getAttribute('data-test-secure-sign-in-landing') ?? 'no'
+          }`,
+        );
+      }
+      answerSignOut(new Response(null, { status: 204 }));
+    });
+
+    // Resolves once the signed-out landing shows. `signedOut` is wrapped in an
+    // object so awaiting this doesn't also await the click: `click` waits for
+    // every test waiter to settle, and the request to the realm server is one
+    // of them until it is answered.
+    // `deviceId` is the Matrix device the signed-in session reports, which
+    // the mock client otherwise leaves unnamed.
+    async function signOut({ deviceId }: { deviceId?: string } = {}): Promise<{
+      signedOut: Promise<void>;
+    }> {
+      await visitOperatorMode({
+        stacks: [[{ id: `${testRealmURL}Person/fadhlan`, format: 'isolated' }]],
+      });
+      if (deviceId) {
+        let matrixService = getService('matrix-service') as unknown as {
+          client: { getDeviceId(): string | null };
+        };
+        matrixService.client.getDeviceId = () => deviceId;
+      }
+      await click('[data-test-profile-icon-button]');
+      let signedOut = click('[data-test-signout-button]');
+      await waitFor('[data-test-secure-sign-in-landing]');
+      return { signedOut };
+    }
+
+    test("signing out signs the user's secure windows out", async function (assert) {
+      answerSignOut(new Response(null, { status: 204 }));
+      let { signedOut } = await signOut();
+      await signedOut;
+
+      assert.dom('[data-test-secure-sign-in-landing]').exists();
+      assert.strictEqual(signOuts.length, 1, 'the realm server is told once');
+      let [{ method, url, user }] = signOuts;
+      assert.strictEqual(method, 'DELETE');
+      assert.strictEqual(
+        new URL(url).searchParams.get('client'),
+        'window',
+        "only the secure window's sessions are ended",
+      );
+      assert.false(
+        new URL(url).searchParams.has('device'),
+        'a session with no device names none',
+      );
+      assert.strictEqual(
+        user,
+        '@testuser:localhost',
+        "under the outgoing account's session",
+      );
+    });
+
+    test("signing out signs out only the secure windows bound to the session's device", async function (assert) {
+      answerSignOut(new Response(null, { status: 204 }));
+      let { signedOut } = await signOut({ deviceId: 'APPDEVICEX' });
+      await signedOut;
+
+      assert.strictEqual(signOuts.length, 1, 'the realm server is told once');
+      let params = new URL(signOuts[0].url).searchParams;
+      assert.strictEqual(params.get('client'), 'window');
+      assert.strictEqual(
+        params.get('device'),
+        'APPDEVICEX',
+        "names the outgoing session's Matrix device, so the user's windows in other browsers stay signed in",
+      );
+    });
+
+    test("a realm server that doesn't answer doesn't hold sign-out up", async function (assert) {
+      let { signedOut } = await signOut();
+
+      assert.dom('[data-test-secure-sign-in-landing]').exists('signed out');
+      assert.strictEqual(signOuts.length, 1, 'still waiting on the server');
+      answerSignOut(new Response(null, { status: 204 }));
+      await signedOut;
+    });
+
+    test("a realm server that refuses doesn't stop sign-out", async function (assert) {
+      answerSignOut(new Response('unavailable', { status: 503 }));
+      let { signedOut } = await signOut();
+      await signedOut;
+
+      assert.dom('[data-test-secure-sign-in-landing]').exists('signed out');
+      assert.strictEqual(signOuts.length, 1);
     });
   });
 });

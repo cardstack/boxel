@@ -1476,6 +1476,7 @@ module('Unit | index-writer', function (hooks) {
         generation: 2,
         host_shell_generation: null,
         source_content_hash: null,
+        relationship_deps: null,
         realm_url: testRealmURL,
         type: 'instance',
         has_error: true,
@@ -1827,6 +1828,7 @@ module('Unit | index-writer', function (hooks) {
         generation: 2,
         host_shell_generation: null,
         source_content_hash: null,
+        relationship_deps: null,
         realm_url: testRealmURL,
         type: 'instance',
         has_error: true,
@@ -2248,6 +2250,7 @@ module('Unit | index-writer', function (hooks) {
         markdown: null,
         captures: null,
         sourceContentHash: null,
+        renderError: null,
       });
     } else {
       assert.ok(false, `expected index entry to not be an error document`);
@@ -2353,6 +2356,7 @@ module('Unit | index-writer', function (hooks) {
         markdown: null,
         captures: null,
         sourceContentHash: 'abc123',
+        renderError: null,
       });
     } else {
       assert.ok(false, `expected index entry to not be an error document`);

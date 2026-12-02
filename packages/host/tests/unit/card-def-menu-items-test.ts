@@ -26,6 +26,20 @@ class DummyCardWithCustomTemplates extends DummyCard {
   static hasCustomIsolatedTemplate = true;
 }
 
+async function copiedBy(item: MenuItemOptions | undefined) {
+  let original = navigator.clipboard.writeText;
+  let copied: string | undefined;
+  navigator.clipboard.writeText = async (text: string) => {
+    copied = text;
+  };
+  try {
+    await item?.action?.();
+  } finally {
+    navigator.clipboard.writeText = original;
+  }
+  return copied;
+}
+
 module('Unit | CardDef menu items', function (hooks) {
   setupRenderingTest(hooks);
 
@@ -58,6 +72,61 @@ module('Unit | CardDef menu items', function (hooks) {
       'contains New Card of This Type',
     );
     assert.ok(texts.includes('Delete'), 'contains Delete');
+  });
+
+  test('interact context offers Delete by canDelete where it is given, apart from editing', function (assert: Assert) {
+    let card = new DummyCard(
+      'https://example.com/realm/card-1',
+      'One',
+    ) as unknown as CardDef;
+    let labels = (canEdit: boolean, canDelete: boolean) =>
+      getDefaultCardMenuItems(card, {
+        canEdit,
+        canDelete,
+        cardCrudFunctions: {},
+        menuContext: 'interact',
+        toolContext: {} as any,
+      }).map((i: MenuItemOptions) => i.label);
+
+    let deleteOnly = labels(false, true);
+    assert.ok(
+      deleteOnly.includes('Delete'),
+      'Delete, for a user who may delete',
+    );
+    assert.notOk(
+      deleteOnly.includes('New Card of This Type'),
+      'no New Card of This Type, for a user who may not edit',
+    );
+
+    let editOnly = labels(true, false);
+    assert.notOk(
+      editOnly.includes('Delete'),
+      'no Delete, for a user who may edit but not delete',
+    );
+    assert.ok(
+      editOnly.includes('New Card of This Type'),
+      'New Card of This Type, for a user who may edit',
+    );
+  });
+
+  test('Copy Card URL copies the URL a browser can open', async function (assert: Assert) {
+    let id = '@cardstack/base/Person/1';
+    let card = new DummyCard(id, 'One') as unknown as CardDef;
+    let items = getDefaultCardMenuItems(card, {
+      canEdit: false,
+      cardCrudFunctions: {},
+      menuContext: 'interact',
+      toolContext: {} as any,
+    });
+
+    let copied = await copiedBy(
+      items.find((i: MenuItemOptions) => i.label === 'Copy Card URL'),
+    );
+    assert.ok(copied?.startsWith('http'), `copied ${copied}`);
+    assert.strictEqual(
+      copied,
+      getService('network').virtualNetwork.keyForIdentifier(id),
+    );
   });
 
   test('interact edit format includes unchecked "Toggle Standard View" for card with custom template', function (assert: Assert) {
@@ -289,6 +358,47 @@ module('Unit | CardDef menu items', function (hooks) {
       (i: MenuItemOptions) => i.label === 'Create Listing',
     );
     assert.notOk(hasCreateListing, 'does not contain Create Listing');
+  });
+
+  test('interact context omits Delete for the index card of a realm registered under a prefix', function (assert: Assert) {
+    let virtualNetwork = getService('network').virtualNetwork;
+    virtualNetwork.addRealmMapping('@test/cards/', testRealmURL);
+    try {
+      let indexCard = new DummyCard(
+        '@test/cards/index',
+        'Workspace Index',
+      ) as unknown as CardDef;
+      (indexCard as unknown as Record<symbol, URL>)[realmURL] = new URL(
+        testRealmURL,
+      );
+      let otherCard = new DummyCard(
+        '@test/cards/card-1',
+        'One',
+      ) as unknown as CardDef;
+      (otherCard as unknown as Record<symbol, URL>)[realmURL] = new URL(
+        testRealmURL,
+      );
+      let params: GetMenuItemParams = {
+        canEdit: true,
+        cardCrudFunctions: {},
+        menuContext: 'interact',
+        toolContext: {} as any,
+      };
+
+      let indexLabels = getDefaultCardMenuItems(indexCard, params).map(
+        (i: MenuItemOptions) => i.label,
+      );
+      assert.notOk(
+        indexLabels.includes('Delete'),
+        'the index card cannot be deleted',
+      );
+      let otherLabels = getDefaultCardMenuItems(otherCard, params).map(
+        (i: MenuItemOptions) => i.label,
+      );
+      assert.ok(otherLabels.includes('Delete'), 'another card can be deleted');
+    } finally {
+      virtualNetwork.removeRealmMapping('@test/cards/');
+    }
   });
 
   test('code-mode-preview includes Copy Card URL and Open in Interact Mode', function (assert: Assert) {

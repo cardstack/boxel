@@ -25,6 +25,14 @@ import {
 } from './indexer.ts';
 import type { Stats } from '../worker.ts';
 import { queueClaimOf, type QueueClaim } from '../jobs/queue-claim.ts';
+import {
+  addRunIndexingUsage,
+  chargeRunIndexing,
+  meteredPrerenderer,
+  parseRunIndexing,
+  sameRunIndexing,
+  type RunIndexing,
+} from '../run-indexing.ts';
 
 export { prerenderHtml };
 
@@ -74,6 +82,19 @@ export interface PrerenderHtmlArgs extends WorkerArgs {
   // once at the start of the pass. Incremental spawns leave it false — the
   // sweep is O(realm module count), deliberately not paid on incrementals.
   preWarm: boolean;
+  // Whether the job tells the realm's subscribers its HTML is live (the
+  // `prerender_html` realm event). False only when every write behind it
+  // asked for no realm events (see `IncrementalArgs.realmEvents`). OR-merged,
+  // so one announcing publish makes the merged job announce. Absent from the
+  // args of a job enqueued by a worker predating the field, which announces.
+  announce: boolean;
+  // The automation run whose commit's index pass spawned this job, with the
+  // usage that pass and any before it measured, or null for any other job
+  // (see `RunIndexing`). The job is the last one the commit causes, so it
+  // charges the run once its renders are done. It neither joins another
+  // publish's job nor is joined. Read as null when absent, as on a job
+  // enqueued by a worker predating the field.
+  runIndexing: RunIndexing | null;
 }
 
 export interface PrerenderHtmlResult extends JSONTypes.Object {
@@ -98,6 +119,10 @@ export interface PrerenderHtmlResult extends JSONTypes.Object {
   // How the queue claimed this job, as on an index job's result (see
   // `IncrementalResult.queueClaim`); null when no queue claimed it.
   queueClaim: QueueClaim | null;
+  // The automation run's indexing the job charged, every earlier job's usage
+  // included, or null when it charged no run (see
+  // `IncrementalResult.chargedRunIndexing`).
+  chargedRunIndexing: RunIndexing | null;
 }
 
 // The measured phases only, or null when none was measured.
@@ -132,6 +157,8 @@ function parsePrerenderHtmlArgsForCoalesce(
     spawningJobId,
     coalescedPublishes,
     preWarm,
+    announce,
+    runIndexing,
   } = args;
   if (
     typeof realmURL !== 'string' ||
@@ -154,6 +181,8 @@ function parsePrerenderHtmlArgsForCoalesce(
     coalescedPublishes:
       typeof coalescedPublishes === 'number' ? coalescedPublishes : null,
     preWarm: preWarm === true,
+    announce: announce !== false,
+    runIndexing: parseRunIndexing(runIndexing),
     legacy: passes === undefined,
   };
 }
@@ -235,8 +264,13 @@ function choosePrerenderHtmlCoalesceDecision(
   context: QueueCoalesceContext,
 ): QueueCoalesceDecision {
   let { incoming, candidates, inFlightCandidates } = context;
+  // A pending job rendering an automation run's commit renders nothing else,
+  // and a run's publish joins nothing (see `RunIndexing`), so the candidate is
+  // the first pending job neither of them rules out.
   let sameTypeCandidate = candidates.find(
-    (candidate) => candidate.jobType === incoming.jobType,
+    (candidate) =>
+      candidate.jobType === incoming.jobType &&
+      sameRunIndexing(candidate.args, incoming.args),
   );
   if (sameTypeCandidate) {
     let existingArgs = parsePrerenderHtmlArgsForCoalesce(
@@ -291,6 +325,7 @@ function choosePrerenderHtmlCoalesceDecision(
           // job still runs the realm-wide sweep. The pass runs the sweep once
           // at its start regardless of how many publishes coalesced into it.
           preWarm: existingArgs.preWarm || incomingArgs.preWarm,
+          announce: existingArgs.announce || incomingArgs.announce,
         },
       },
     };
@@ -309,7 +344,11 @@ function choosePrerenderHtmlCoalesceDecision(
       if (
         waitsOnEverySpawner(existingArgs, incomingArgs) &&
         existingArgs.loaderEpoch === incomingArgs.loaderEpoch &&
-        incrementalChangesCover(existingArgs.changes, incomingArgs.changes)
+        incrementalChangesCover(existingArgs.changes, incomingArgs.changes) &&
+        // A running job's args can no longer change, so a publish that
+        // announces cannot ride on one that won't.
+        (existingArgs.announce || !incomingArgs.announce) &&
+        sameRunIndexing(candidate.args, incoming.args)
       ) {
         return { type: 'join', jobId: candidate.id };
       }
@@ -352,7 +391,7 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
   reportProgress,
   reportRealmEvent,
   dbAdapter,
-  matrixURL,
+  matrixServerName,
   indexWriter,
   getReader,
   getAuthedFetch,
@@ -361,8 +400,11 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
   virtualNetwork,
   createPrerenderAuth,
   mediaCacheAdapter,
+  meteredCharges,
 }) =>
   async function (args) {
+    let startedAt = Date.now();
+    let runIndexing = parseRunIndexing(args.runIndexing);
     let {
       jobInfo,
       realmUsername,
@@ -382,12 +424,48 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
     let spawningIndexJobIds = [
       ...new Set(spawningIndexPasses.map((pass) => pass.jobId)),
     ];
+    if (runIndexing && changes.length === 0) {
+      // Enqueued only to charge a run whose commit's index passes left
+      // nothing to render; see `Realm.enqueueDeferredPrerenderHtml`.
+      let chargedRunIndexing = addRunIndexingUsage(runIndexing, {
+        workerProcessSeconds: (Date.now() - startedAt) / 1000,
+        prerenderTabSeconds: 0,
+      });
+      await chargeRunIndexing({
+        dbAdapter,
+        meteredCharges,
+        runIndexing: chargedRunIndexing,
+        indexJob: jobInfo?.jobId,
+        log,
+      });
+      return {
+        invalidations: [],
+        generation,
+        spawningIndexJobIds,
+        stats: {
+          instancesIndexed: 0,
+          filesIndexed: 0,
+          instanceErrors: 0,
+          fileErrors: 0,
+          totalIndexEntries: 0,
+        },
+        phaseTimings: null,
+        queueClaim: queueClaimOf(jobInfo) ?? null,
+        chargedRunIndexing,
+      };
+    }
+    // A job rendering a run's commit measures the tab time of every render it
+    // makes, for the charge.
+    let meter = runIndexing ? meteredPrerenderer(prerenderer) : undefined;
     log.debug(
       `${jobIdentity(jobInfo)} starting prerender-html for realm ${realmURL} (${changes.length} changes, spawning index jobs [${spawningIndexJobIds.join(', ')}], generation ${generation}, preWarm ${preWarm})`,
     );
     reportStatus(jobInfo, 'start');
-    let userId = userIdFromUsername(realmUsername, matrixURL);
-    let permissions = await fetchUserPermissions(dbAdapter, { userId });
+    let userId = userIdFromUsername(realmUsername, matrixServerName);
+    let permissions = await fetchUserPermissions(dbAdapter, {
+      userId,
+      includePublicRealms: true,
+    });
     let prerenderPermissions = ensureRealmOwnerPermissions(
       permissions,
       realmURL,
@@ -412,7 +490,7 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
       reader,
       fetch: _fetch,
       realmOwnerUserId: userId,
-      prerenderer,
+      prerenderer: meter?.prerenderer ?? prerenderer,
       auth,
       // `-1` keeps the logging shape when the queue supplies no job (it always
       // does in production). It must not reach the render scope, though:
@@ -441,13 +519,31 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
     // re-run and pick up the new renderings / corrected full-text
     // membership. Rides the worker→manager→realm-server event bridge. The
     // generation is the committed one the renders were stamped against, which
-    // is the floor the host's live search reads at.
-    reportRealmEvent?.({
-      eventName: 'prerender_html',
-      realmURL,
-      generation: pass.generation,
-      invalidations,
-    });
+    // is the floor the host's live search reads at. A job whose writes all
+    // asked for no realm events renders without saying so.
+    if (args.announce !== false) {
+      reportRealmEvent?.({
+        eventName: 'prerender_html',
+        realmURL,
+        generation: pass.generation,
+        invalidations,
+      });
+    }
+
+    let chargedRunIndexing: RunIndexing | null = null;
+    if (runIndexing) {
+      chargedRunIndexing = addRunIndexingUsage(runIndexing, {
+        workerProcessSeconds: (Date.now() - startedAt) / 1000,
+        prerenderTabSeconds: meter!.tabSeconds(),
+      });
+      await chargeRunIndexing({
+        dbAdapter,
+        meteredCharges,
+        runIndexing: chargedRunIndexing,
+        indexJob: jobInfo?.jobId,
+        log,
+      });
+    }
 
     reportStatus(jobInfo, 'finish');
     log.debug(
@@ -469,5 +565,6 @@ const prerenderHtml: Task<PrerenderHtmlArgs, PrerenderHtmlResult> = ({
         janitorStagingsCleared: pass.janitorStagingsCleared,
       }),
       queueClaim: queueClaimOf(jobInfo) ?? null,
+      chargedRunIndexing,
     };
   };

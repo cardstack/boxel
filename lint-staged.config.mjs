@@ -7,7 +7,7 @@
 // edit here. All routing goes through scripts/lint-autofix.mjs, which applies
 // fixes, re-stages, and warns without ever blocking the commit.
 import { getFileInfo } from 'prettier';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // pnpm owns these files: it (re)writes them with its own serializer, so no
@@ -58,10 +58,22 @@ const PRETTIER_IGNORE = join(
   '.prettierignore',
 );
 
+// The repo-root docs/ directory, which scripts/check-docs-dir.mts guards.
+const ROOT_DOCS = join(dirname(fileURLToPath(import.meta.url)), 'docs') + sep;
+const isUnderRootDocs = (file) => resolve(file).startsWith(ROOT_DOCS);
+
 // eslint also applies prettier formatting for these via eslint-plugin-prettier,
 // so they must NOT also go to prettier (that would double-process and fight
 // over formatting). Matches what CI's `eslint .` lints.
-const ESLINT_EXTENSIONS = new Set(['.js', '.ts', '.gjs', '.gts']);
+const ESLINT_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.mts',
+  '.gjs',
+  '.gts',
+]);
 // .gjs / .gts are routed to ember-template-lint in addition to eslint:
 // eslint sees the surrounding JS/TS but can't lint the inline <template>
 // blocks, so template-lint rules (e.g. no-unnecessary-curly-parens) would
@@ -116,6 +128,11 @@ export default async (stagedFiles) => {
   }
   if (prettierFiles.length) {
     commands.push(`${AUTOFIX} prettier ${prettierFiles.map(quote).join(' ')}`);
+  }
+  // Early warning for the CI Lint docs/ guard; like the autofixes, it never
+  // blocks the commit.
+  if (stagedFiles.some(isUnderRootDocs)) {
+    commands.push('node scripts/check-docs-dir.mts --warn');
   }
   return commands;
 };

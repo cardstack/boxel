@@ -13,11 +13,14 @@ import {
   APP_BOXEL_TOOL_RESULT_REL_TYPE,
   APP_BOXEL_CODE_PATCH_CORRECTNESS_MSGTYPE,
   APP_BOXEL_CODE_PATCH_CORRECTNESS_REL_TYPE,
+  APP_BOXEL_CONTINUATION_OF_CONTENT_KEY,
+  APP_BOXEL_HAS_CONTINUATION_CONTENT_KEY,
   DEFAULT_FALLBACK_MODELS,
   DEFAULT_FALLBACK_MODEL_ID,
   APP_BOXEL_ACTIVE_LLM,
   APP_BOXEL_TOOL_REQUESTS_KEY,
   APP_BOXEL_ROOM_SKILLS_EVENT_TYPE,
+  CAPTURE_SOURCE_URL_PREFIX,
   LEGACY_APP_BOXEL_COMMAND_REQUESTS_KEY,
   LEGACY_APP_BOXEL_COMMAND_RESULT_EVENT_TYPE,
   LEGACY_APP_BOXEL_COMMAND_RESULT_REL_TYPE,
@@ -28,37 +31,60 @@ import type {
   MatrixEvent as DiscreteMatrixEvent,
   Tool,
   CardMessageContent,
+  RealmPolicyForContext,
 } from '@cardstack/base/matrix-event';
 import { EventStatus } from 'matrix-js-sdk';
 import type { CardDef } from '@cardstack/base/card-api';
 import fsExtra from 'fs-extra';
 const { readFileSync } = fsExtra;
 import * as path from 'path';
-import { FakeMatrixClient } from './helpers/fake-matrix-client.ts';
+import {
+  FAKE_HOMESERVER_URL,
+  FakeMatrixClient,
+  matrixMediaUrl,
+} from './helpers/fake-matrix-client.ts';
 import {
   type LooseCardResource,
   ensureTrailingSlash,
   skillCardRef,
   rri,
 } from '@cardstack/runtime-common';
+import { MAX_SVG_TEXT_BYTES } from '@cardstack/runtime-common/ai/modality';
 import {
   absolutizeSkillLinks,
+  ATTACHED_MEDIA_NOT_IN_HISTORY_NOTE,
+  attachedFilesToMessage,
+  buildContextMessage,
   buildPromptForModel,
+  CHECK_CORRECTNESS_SUMMARY_INSTRUCTION,
   constructHistory,
+  currentTurnMessageMedia,
   currentTurnToolResultMedia,
+  MAX_CURRENT_TURN_MESSAGE_MEDIA_BYTES,
   MAX_CURRENT_TURN_TOOL_RESULT_MEDIA,
   MAX_CURRENT_TURN_TOOL_RESULT_MEDIA_BYTES,
   MAX_TOOL_RESULT_MEDIA_FILE_BYTES,
+  MEDIA_NOT_IN_HISTORY_NOTE,
+  getAttachedFiles,
   getPromptParts,
   getRelevantCards,
   getTools,
+  toolSourceEventIdsToCarry,
   isMarkdownSkillFile,
   parseMarkdownSkill,
+  realmsOfDisabledFeatures,
   sessionSkillFeatures,
+  SKILL_FEATURE_REALMS,
+  SKILL_FEATURES,
   skillCardsToMessages,
   SKILL_INSTRUCTIONS_MESSAGE,
   TRAILING_CONTEXT_PREAMBLE,
+  VIEW_ATTACHMENT_TOOL_NAME,
 } from '@cardstack/runtime-common/ai';
+import { STOPPED_TOOL_CALL_REASON } from '@cardstack/runtime-common/ai/stop';
+import { CATALOG_REALM_PREFIX } from '@cardstack/runtime-common/realm-prefixes';
+import { fulfillViewAttachmentCall } from '../lib/bot-tools/view-attachment/fulfillment.ts';
+import { roomAttachments } from '../lib/bot-tools/view-attachment/view.ts';
 import type { TextContent } from '@cardstack/runtime-common/ai/types';
 
 const DEFAULT_CATALOG_REALM_URL = 'http://localhost:4201/catalog/';
@@ -135,6 +161,10 @@ function oldPatchTool(card: CardDef, properties: any): Tool {
 module('buildPromptForModel', (hooks) => {
   let fakeMatrixClient: FakeMatrixClient;
   let mockResponses: Map<string, { ok: boolean; text: string }>;
+  // Stores a response under the homeserver download URL for a Matrix media
+  // item, the only URL the bot downloads it from.
+  let mockMedia = (mxcUrl: string, response: { ok: boolean; text: string }) =>
+    mockResponses.set(matrixMediaUrl(mxcUrl), response);
   let originalFetch: any;
   let originalDate: typeof Date;
 
@@ -254,6 +284,327 @@ Errors display:
 Current date and time: 2025-06-11T11:43:00.533Z
 `,
     );
+  });
+
+  test('the context states the realm prefixes its identifiers use', async () => {
+    const history: DiscreteMatrixEvent[] = [
+      {
+        type: 'm.room.message',
+        event_id: '1',
+        origin_server_ts: 1234567890,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          format: 'org.matrix.custom.html',
+          body: 'Hey',
+          isStreamingFinished: true,
+          data: {
+            context: {
+              submode: 'code',
+              realmPrefixes: {
+                '@cardstack/base/': 'http://localhost:4201/base/',
+              },
+              codeMode: { currentFile: '@cardstack/base/card-api.gts' },
+            },
+          },
+        },
+        sender: '@user:localhost',
+        room_id: 'room1',
+        unsigned: { age: 1000, transaction_id: '1' },
+        status: EventStatus.SENT,
+      },
+    ];
+
+    const result = await buildPromptForModel(
+      history,
+      '@aibot:localhost',
+      undefined,
+      [],
+      fakeMatrixClient,
+    );
+
+    let contextText = result[2].content as string;
+    assert.true(
+      contextText.includes(
+        ' - @cardstack/base/ = http://localhost:4201/base/\n',
+      ),
+      'the prefix is mapped to its realm URL',
+    );
+    assert.true(
+      contextText.includes(
+        'File open in code editor: @cardstack/base/card-api.gts\n',
+      ),
+      'the open file keeps its prefix form',
+    );
+  });
+
+  module('a workspace the user can only read', function () {
+    const WORKSPACE = 'http://localhost:4201/example-library/';
+    const POLICY = rri(
+      'http://localhost:4201/example-library/policies/lending',
+    );
+    const LIBRARY = rri('http://localhost:4201/example-library/library');
+
+    async function contextFor(
+      realmPolicy?: RealmPolicyForContext,
+      { canRead = true }: { canRead?: boolean } = {},
+    ): Promise<string> {
+      const history: DiscreteMatrixEvent[] = [
+        {
+          type: 'm.room.message',
+          event_id: '1',
+          origin_server_ts: 1234567890,
+          content: {
+            msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+            format: 'org.matrix.custom.html',
+            body: 'What can I do here?',
+            isStreamingFinished: true,
+            data: {
+              context: {
+                submode: 'interact',
+                realmUrl: WORKSPACE,
+                realmPermissions: { canRead, canWrite: false },
+                ...(realmPolicy ? { realmPolicy } : {}),
+              },
+            },
+          },
+          sender: '@reader:localhost',
+          room_id: 'room1',
+          unsigned: { age: 1000, transaction_id: '1' },
+          status: EventStatus.SENT,
+        },
+      ];
+      return await buildContextMessage(history, '@aibot:localhost', []);
+    }
+
+    test('lists the operations its policy grants, with their conditions', async () => {
+      let context = await contextFor({
+        card: POLICY,
+        rules: [
+          {
+            targetType: { module: LIBRARY, name: 'Book' },
+            grants: [
+              { operation: 'borrow' },
+              { operation: 'renew', where: '.borrowerId == actor()' },
+            ],
+          },
+          {
+            targetType: { module: LIBRARY, name: 'Shelf' },
+            grants: [{ operation: 'addBook' }],
+          },
+        ],
+      });
+
+      assert.false(
+        context.includes('edits to its cards and files will be rejected'),
+        'the workspace is not described as refusing every change',
+      );
+      assert.true(
+        context.includes(
+          `its policy, ${POLICY}, grants them these operations.`,
+        ),
+        'the policy is named as granting operations',
+      );
+      assert.true(
+        context.includes(
+          ` - Book from ${LIBRARY}: \`borrow\`; \`renew\` when \`.borrowerId == actor()\`\n` +
+            ` - Shelf from ${LIBRARY}: \`addBook\`\n`,
+        ),
+        'each type lists its grants, each with its condition',
+      );
+      assert.true(
+        context.includes('actor() is the user (@reader:localhost)'),
+        'the condition says who actor() is',
+      );
+      assert.true(
+        context.includes(
+          'offer that operation and run it with invoke-card-operation',
+        ),
+        'the assistant is told to offer the granted operations',
+      );
+      assert.true(
+        context.includes(
+          'An operation on a type, such as a create, needs no card of that type: name the type by its module and export',
+        ),
+        'and that a create runs on its type where no card of it exists',
+      );
+    });
+
+    test('says its policy may grant operations when the policy card could not be read', async () => {
+      let context = await contextFor({ card: POLICY });
+
+      assert.true(
+        context.includes(
+          `Its policy, ${POLICY}, can still grant them operations a card's type declares, but the policy couldn't be read, so which ones is unknown.`,
+        ),
+        'the policy is named, with its grants unknown',
+      );
+      assert.true(
+        context.includes(
+          'offer that operation and run it with invoke-card-operation',
+        ),
+        'the assistant is told to offer operations rather than refuse',
+      );
+      assert.false(
+        context.includes('edits to its cards and files will be rejected'),
+        'the workspace is not described as refusing every change',
+      );
+    });
+
+    test('names a policy too large to list, and points at its card', async () => {
+      let context = await contextFor({ card: POLICY, tooLarge: true });
+
+      assert.true(
+        context.includes(
+          `its policy, ${POLICY}, grants them operations here: more than the context can list. Read that card to see which.`,
+        ),
+        'the policy is named, with the card to read for its grants',
+      );
+      assert.false(
+        context.includes('edits to its cards and files will be rejected'),
+        'the workspace is not described as refusing every change',
+      );
+    });
+
+    test('says a policy may grant operations to a user the realm admits only through it', async () => {
+      let context = await contextFor({}, { canRead: false });
+
+      assert.true(
+        context.includes(
+          "Its policy can still grant them operations a card's type declares, but the policy couldn't be read",
+        ),
+        'the policy is unknown rather than absent',
+      );
+      assert.true(
+        context.includes(
+          'offer that operation and run it with invoke-card-operation',
+        ),
+        'the assistant is told to offer operations rather than refuse',
+      );
+      assert.false(
+        context.includes('edits to its cards and files will be rejected'),
+        'the workspace is not described as refusing every change',
+      );
+      assert.true(
+        context.includes(
+          "The user can't read this workspace directly either. The realm serves them only what its policy grants, and each read needs its own grant: realm.cards.get a read, realm.cards.search a query, and realm.fs.readText (a card's .json too) a readSource. It answers anything no grant reaches as not found, so realm.fs.exists can't tell a missing file from one the user can't read, and throws rather than answer false.",
+        ),
+        'and the assistant is told what a read the policy does not grant comes back as',
+      );
+    });
+
+    test('keeps a condition on its own list line, in a code span its backticks cannot close', async () => {
+      let context = await contextFor({
+        card: POLICY,
+        rules: [
+          {
+            targetType: { module: LIBRARY, name: 'Book' },
+            grants: [
+              {
+                operation: 'renew',
+                where: '.shelf == `new`\n  || .borrowerId == actor()',
+              },
+            ],
+          },
+        ],
+      });
+
+      assert.true(
+        context.includes(
+          ` - Book from ${LIBRARY}: \`renew\` when \`\`.shelf == \`new\` || .borrowerId == actor()\`\`\n` +
+            'In a condition, actor() is the user',
+        ),
+        'the condition is on one line, fenced past its own backticks',
+      );
+    });
+
+    test('points at realm.operations.capabilities to ask the realm whether it allows an operation', async () => {
+      const ASKS =
+        'To learn whether the realm allows the user an operation now, on a given card or as a create of a given type, ask it with realm.operations.capabilities in run-realm-code, which runs nothing.';
+      let notes = {
+        'a policy whose grants are listed': await contextFor({
+          card: POLICY,
+          rules: [
+            {
+              targetType: { module: LIBRARY, name: 'Book' },
+              grants: [{ operation: 'renew', where: '.borrowerId == actor()' }],
+            },
+          ],
+        }),
+        'a policy that could not be read': await contextFor({ card: POLICY }),
+        'a policy too large to list': await contextFor({
+          card: POLICY,
+          tooLarge: true,
+        }),
+      };
+      for (let [policy, context] of Object.entries(notes)) {
+        assert.true(context.includes(ASKS), `the note for ${policy} names it`);
+        assert.false(
+          context.includes("can't read this workspace directly"),
+          `and the note for ${policy} does not tell a reader their reads are limited`,
+        );
+      }
+      assert.false(
+        (await contextFor()).includes('realm.operations.capabilities'),
+        'a workspace whose realm names no policy has nothing to ask about',
+      );
+      assert.true(
+        (await contextFor({}, { canRead: false })).includes(ASKS),
+        'the note for a user the realm admits only through its policy names it, since the policy is all that admits them',
+      );
+    });
+
+    test('says the realm judges a direct write as the operation it amounts to', async () => {
+      const JUDGES =
+        "realm.cards.update or a realm.fs write of a card's .json is the card's update (keeping its type) or create";
+      let notes = {
+        'a policy whose grants are listed': await contextFor({
+          card: POLICY,
+          rules: [
+            {
+              targetType: { module: LIBRARY, name: 'Book' },
+              grants: [{ operation: 'update' }],
+            },
+          ],
+        }),
+        'a policy that could not be read': await contextFor({ card: POLICY }),
+        'a policy too large to list': await contextFor({
+          card: POLICY,
+          tooLarge: true,
+        }),
+      };
+      for (let [policy, context] of Object.entries(notes)) {
+        assert.true(context.includes(JUDGES), `the note for ${policy} says so`);
+      }
+      assert.false(
+        (await contextFor()).includes(JUDGES),
+        'a workspace whose realm names no policy refuses every write',
+      );
+    });
+
+    test('refuses every edit when the realm names no policy', async () => {
+      let context = await contextFor();
+
+      assert.true(
+        context.includes(
+          'This workspace is read-only for the user: edits to its cards and files will be rejected.\n',
+        ),
+      );
+    });
+
+    test('refuses every edit for a user who cannot read it, where no policy is known', async () => {
+      let context = await contextFor(undefined, { canRead: false });
+
+      assert.true(
+        context.includes(
+          'This workspace is read-only for the user: edits to its cards and files will be rejected.\n',
+        ),
+        'a realm that may name no policy is not said to grant anything',
+      );
+      assert.false(
+        context.includes('invoke-card-operation'),
+        'and the assistant is not told to offer operations',
+      );
+    });
   });
 
   test('should generate a prompt from the user (viewing CardDef in code mode)', async () => {
@@ -661,6 +1012,141 @@ Current date and time: 2025-06-11T11:43:00.533Z
     }
   });
 
+  test('an attached SVG is sent as its markup', async () => {
+    let svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>';
+    mockMedia('mxc://mock-server/logo-svg', { ok: true, text: svg });
+    let files = await getAttachedFiles(
+      fakeMatrixClient as any,
+      {
+        content: {
+          data: {
+            attachedFiles: [
+              {
+                url: 'mxc://mock-server/logo-svg',
+                sourceUrl: 'http://localhost:4201/experiments/logo.svg',
+                name: 'logo.svg',
+                contentType: 'image/svg+xml',
+                contentSize: svg.length,
+              },
+            ],
+          },
+        },
+      } as any,
+    );
+    assert.strictEqual(files[0].content, svg);
+    assert.true(
+      attachedFilesToMessage(files).includes('<circle r="4"/>'),
+      'the prompt holds the SVG markup',
+    );
+  });
+
+  test('an attached SVG over the size limit is sent as metadata only', async () => {
+    let files = await getAttachedFiles(
+      fakeMatrixClient as any,
+      {
+        content: {
+          data: {
+            attachedFiles: [
+              {
+                url: 'mxc://mock-server/huge-svg',
+                sourceUrl: 'http://localhost:4201/experiments/huge.svg',
+                name: 'huge.svg',
+                contentType: 'image/svg+xml',
+                contentSize: 10 * 1024 * 1024,
+              },
+            ],
+          },
+        },
+      } as any,
+    );
+    assert.strictEqual(files[0].content, undefined);
+    assert.true(
+      attachedFilesToMessage(files).includes('SVG markup not sent'),
+      'the prompt says why the markup is missing',
+    );
+    assert.strictEqual(
+      files[0].error,
+      'SVG markup not sent: the file is 10240 KB, over the 256 KB limit',
+    );
+  });
+
+  // one SVG attached to a message, as the bot reads it
+  function attachSvg(url: string, name: string, contentSize?: number) {
+    return getAttachedFiles(
+      fakeMatrixClient as any,
+      {
+        content: {
+          data: {
+            attachedFiles: [
+              {
+                url,
+                sourceUrl: `http://localhost:4201/experiments/${name}`,
+                name,
+                contentType: 'image/svg+xml',
+                ...(contentSize === undefined ? {} : { contentSize }),
+              },
+            ],
+          },
+        },
+      } as any,
+    );
+  }
+
+  // an SVG of exactly `bytes` bytes of ASCII markup
+  function svgOfSize(bytes: number) {
+    let open = '<svg xmlns="http://www.w3.org/2000/svg"><!--';
+    let close = '--></svg>';
+    return open + 'x'.repeat(bytes - open.length - close.length) + close;
+  }
+
+  test('an attached SVG that declares no size is sent as its markup when the download is under the limit', async () => {
+    let svg = svgOfSize(1024);
+    mockMedia('mxc://mock-server/unsized-svg', { ok: true, text: svg });
+    let files = await attachSvg('mxc://mock-server/unsized-svg', 'unsized.svg');
+    assert.strictEqual(files[0].content, svg);
+  });
+
+  test('an attached SVG that declares no size is sent as metadata when the download is over the limit', async () => {
+    mockMedia('mxc://mock-server/unsized-huge-svg', {
+      ok: true,
+      text: svgOfSize(MAX_SVG_TEXT_BYTES + 1),
+    });
+    let files = await attachSvg(
+      'mxc://mock-server/unsized-huge-svg',
+      'unsized-huge.svg',
+    );
+    assert.strictEqual(files[0].content, undefined);
+    assert.strictEqual(
+      files[0].error,
+      'SVG markup not sent: the file is 257 KB, over the 256 KB limit',
+    );
+  });
+
+  test('an attached SVG that declares a small size but downloads over the limit is sent as metadata', async () => {
+    mockMedia('mxc://mock-server/understated-svg', {
+      ok: true,
+      text: svgOfSize(MAX_SVG_TEXT_BYTES + 1),
+    });
+    let files = await attachSvg(
+      'mxc://mock-server/understated-svg',
+      'understated.svg',
+      100,
+    );
+    assert.strictEqual(files[0].content, undefined);
+    assert.true(files[0].error?.startsWith('SVG markup not sent'));
+  });
+
+  test('an attached SVG exactly at the limit is sent as its markup', async () => {
+    let svg = svgOfSize(MAX_SVG_TEXT_BYTES);
+    mockMedia('mxc://mock-server/limit-svg', { ok: true, text: svg });
+    let files = await attachSvg(
+      'mxc://mock-server/limit-svg',
+      'limit.svg',
+      MAX_SVG_TEXT_BYTES,
+    );
+    assert.strictEqual(files[0].content, svg);
+  });
+
   test('Gets only the latest version of cards uploaded', () => {
     const history: DiscreteMatrixEvent[] = [
       {
@@ -892,13 +1378,13 @@ Current date and time: 2025-06-11T11:43:00.533Z
               {
                 sourceUrl:
                   'http://test-realm-server/my-realm/spaghetti-recipe.gts',
-                url: 'http://test.com/spaghetti-recipe-a.gts',
+                url: matrixMediaUrl('mxc://mock-server/spaghetti-recipe-a-gts'),
                 name: 'spaghetti-recipe.gts',
                 contentType: 'text/plain',
               },
               {
                 sourceUrl: 'http://test-realm-server/my-realm/best-friends.txt',
-                url: 'http://test.com/best-friends-a.txt',
+                url: matrixMediaUrl('mxc://mock-server/best-friends-a-txt'),
                 name: 'best-friends.txt',
                 contentType: 'text/plain',
               },
@@ -953,26 +1439,28 @@ Current date and time: 2025-06-11T11:43:00.533Z
               {
                 sourceUrl:
                   'http://test-realm-server/my-realm/spaghetti-recipe.gts',
-                url: 'http://test.com/spaghetti-recipe-b.gts',
+                url: matrixMediaUrl('mxc://mock-server/spaghetti-recipe-b-gts'),
                 name: 'spaghetti-recipe.gts',
                 contentType: 'text/plain',
               },
               {
                 sourceUrl: 'http://test-realm-server/my-realm/best-friends.txt',
-                url: 'http://test.com/best-friends-b.txt',
+                url: matrixMediaUrl('mxc://mock-server/best-friends-b-txt'),
                 name: 'best-friends.txt',
                 contentType: 'text/plain',
               },
               {
                 sourceUrl:
                   'http://test.com/my-realm/file-that-does-not-exist.txt',
-                url: 'http://test.com/file-that-does-not-exist.txt',
+                url: matrixMediaUrl(
+                  'mxc://mock-server/file-that-does-not-exist-txt',
+                ),
                 name: 'file-that-does-not-exist.txt',
                 contentType: 'text/plain',
               },
               {
                 sourceUrl: 'http://test.com/my-realm/example.pdf',
-                url: 'http://test.com/example.pdf',
+                url: matrixMediaUrl('mxc://mock-server/example-pdf'),
                 name: 'example.pdf',
                 contentType: 'application/pdf',
               },
@@ -1027,13 +1515,13 @@ Current date and time: 2025-06-11T11:43:00.533Z
               {
                 sourceUrl:
                   'http://test-realm-server/my-realm/spaghetti-recipe.gts',
-                url: 'http://test.com/spaghetti-recipe-c.gts',
+                url: matrixMediaUrl('mxc://mock-server/spaghetti-recipe-c-gts'),
                 name: 'spaghetti-recipe.gts',
                 contentType: 'text/plain',
               },
               {
                 sourceUrl: 'http://test-realm-server/my-realm/best-friends.txt',
-                url: 'http://test.com/best-friends-c.txt',
+                url: matrixMediaUrl('mxc://mock-server/best-friends-c-txt'),
                 name: 'best-friends.txt',
                 contentType: 'text/plain',
               },
@@ -1052,33 +1540,33 @@ Current date and time: 2025-06-11T11:43:00.533Z
 
     // Set up mock responses for file downloads — every message's snapshot
     // is downloaded now, so each version needs a response.
-    mockResponses.set('http://test.com/spaghetti-recipe-a.gts', {
+    mockMedia('mxc://mock-server/spaghetti-recipe-a-gts', {
       ok: true,
       text: 'spaghetti content version a',
     });
-    mockResponses.set('http://test.com/best-friends-a.txt', {
+    mockMedia('mxc://mock-server/best-friends-a-txt', {
       ok: true,
       text: 'best friends version a',
     });
-    mockResponses.set('http://test.com/spaghetti-recipe-b.gts', {
+    mockMedia('mxc://mock-server/spaghetti-recipe-b-gts', {
       ok: true,
       text: 'spaghetti content version b',
     });
-    mockResponses.set('http://test.com/best-friends-b.txt', {
+    mockMedia('mxc://mock-server/best-friends-b-txt', {
       ok: true,
       text: 'best friends version b',
     });
-    mockResponses.set('http://test.com/spaghetti-recipe-c.gts', {
+    mockMedia('mxc://mock-server/spaghetti-recipe-c-gts', {
       ok: true,
       text: 'this is the content of the spaghetti-recipe.gts file',
     });
 
-    mockResponses.set('http://test.com/best-friends-c.txt', {
+    mockMedia('mxc://mock-server/best-friends-c-txt', {
       ok: true,
       text: 'this is the content of the best-friends.txt file',
     });
 
-    mockResponses.set('http://test.com/file-that-does-not-exist.txt', {
+    mockMedia('mxc://mock-server/file-that-does-not-exist-txt', {
       ok: false,
       text: 'Not found',
     });
@@ -1950,7 +2438,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     );
 
     // Set up mock responses for the skill card downloads
-    mockResponses.set('mxc://mock-server/abc123', {
+    mockMedia('mxc://mock-server/abc123', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -1970,7 +2458,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/def456', {
+    mockMedia('mxc://mock-server/def456', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -2030,7 +2518,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     );
 
     // Set up mock responses for skill card downloads
-    mockResponses.set('mxc://mock-server/skill_card_editing', {
+    mockMedia('mxc://mock-server/skill_card_editing', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -2050,7 +2538,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/skill_card_pirate', {
+    mockMedia('mxc://mock-server/skill_card_pirate', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -2070,7 +2558,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/product_requirement_document', {
+    mockMedia('mxc://mock-server/product_requirement_document', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -2148,7 +2636,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     );
 
     // Set up mock responses for skill card downloads
-    mockResponses.set('mxc://mock-server/skill1', {
+    mockMedia('mxc://mock-server/skill1', {
       ok: true,
       text: JSON.stringify({
         type: 'SkillCard',
@@ -2160,7 +2648,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/skill2', {
+    mockMedia('mxc://mock-server/skill2', {
       ok: true,
       text: JSON.stringify({
         type: 'SkillCard',
@@ -2189,7 +2677,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
 
   test('If there are no skill cards active in the latest matrix room state, remove from system prompt', async () => {
     // Set up mock responses for the skill card downloads
-    mockResponses.set('mxc://mock-server/skill1', {
+    mockMedia('mxc://mock-server/skill1', {
       ok: true,
       text: JSON.stringify({
         type: 'SkillCard',
@@ -2201,7 +2689,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/skill2', {
+    mockMedia('mxc://mock-server/skill2', {
       ok: true,
       text: JSON.stringify({
         type: 'SkillCard',
@@ -2237,6 +2725,54 @@ Current date and time: 2025-06-11T11:43:00.533Z
     assert.false(systemPrompt?.includes('This is skill 2'));
   });
 
+  test('the system prompt keeps credentials out of the chat and sends a missing key to the secure window', async () => {
+    const eventList: DiscreteMatrixEvent[] = JSON.parse(
+      readFileSync(
+        path.join(
+          import.meta.dirname,
+          'resources/chats/added-two-skills-removed-two-skills.json',
+        ),
+        'utf-8',
+      ),
+    );
+    const { messages } = await getPromptParts(
+      eventList,
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.strictEqual(messages![0].role, 'system');
+    let systemPrompt = (messages![0].content as TextContent[])
+      .map((c) => c.text)
+      .join('\n');
+    assert.true(
+      systemPrompt.includes('**Never ask for a credential in the chat.**'),
+      'the prompt forbids asking for a credential in the chat',
+    );
+    assert.true(
+      systemPrompt.includes('call the `open-secure-window` tool'),
+      'the prompt sends a missing key to the secure window',
+    );
+    assert.true(
+      systemPrompt.includes('mode `replace-key` with the card and operation'),
+      'the prompt sends a rejected key to the secure window to be replaced',
+    );
+    assert.true(
+      systemPrompt.includes('click "Open the popup"'),
+      'the prompt points a blocked popup at the dialog\'s "Open the popup" button',
+    );
+    // "secure window" is an internal name: the prompt mentions the name only
+    // inside the instruction that forbids saying the name to the user.
+    assert.strictEqual(
+      systemPrompt.match(/secure window/gi)?.length,
+      1,
+      'the prompt never calls the key popup "the secure window"',
+    );
+    assert.true(
+      systemPrompt.includes('never "the secure window"'),
+      'the one mention of "secure window" forbids the name',
+    );
+  });
+
   test('should support skill cards without ids', async () => {
     // The responsibility of handling deduplication/etc of skill cards
     // lies with the host application, the AI bot should not need to
@@ -2249,7 +2785,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     );
 
     // Set up mock responses for skill cards
-    mockResponses.set('mxc://mock-server/skill_card_editing', {
+    mockMedia('mxc://mock-server/skill_card_editing', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -2269,7 +2805,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/skill_card_no_id', {
+    mockMedia('mxc://mock-server/skill_card_no_id', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -2311,7 +2847,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       ),
     );
 
-    mockResponses.set('skill-card-1', {
+    mockMedia('mxc://mock-server/skill-card-1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -2995,7 +3531,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       ),
     );
 
-    mockResponses.set('mxc://mock-server/weather-report-1', {
+    mockMedia('mxc://mock-server/weather-report-1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3046,7 +3582,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     );
 
     // Set up mock responses for skill card downloads
-    mockResponses.set('mxc://mock-server/skill_card_v1', {
+    mockMedia('mxc://mock-server/skill_card_v1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3065,7 +3601,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/skill_card_v2', {
+    mockMedia('mxc://mock-server/skill_card_v2', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3094,7 +3630,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/command_def_v2', {
+    mockMedia('mxc://mock-server/command_def_v2', {
       ok: true,
       text: JSON.stringify({
         codeRef: {
@@ -3170,7 +3706,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       ),
     );
 
-    mockResponses.set('mxc://mock-server/weather-report-1', {
+    mockMedia('mxc://mock-server/weather-report-1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3215,7 +3751,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       ),
     );
 
-    mockResponses.set('mxc://mock-server/weather-report-1', {
+    mockMedia('mxc://mock-server/weather-report-1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3237,7 +3773,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/weather-report-2', {
+    mockMedia('mxc://mock-server/weather-report-2', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3296,7 +3832,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     );
 
     // Set up mock responses for skill cards
-    mockResponses.set('mxc://mock-server/skill_card_editing', {
+    mockMedia('mxc://mock-server/skill_card_editing', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3317,7 +3853,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/skill_card_switcher', {
+    mockMedia('mxc://mock-server/skill_card_switcher', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3348,7 +3884,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     });
 
     // Set up mock responses for command definitions
-    mockResponses.set('mxc://mock-server/command_def_editing', {
+    mockMedia('mxc://mock-server/command_def_editing', {
       ok: true,
       text: JSON.stringify({
         codeRef: {
@@ -3380,7 +3916,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/command_def_switcher', {
+    mockMedia('mxc://mock-server/command_def_switcher', {
       ok: true,
       text: JSON.stringify({
         codeRef: {
@@ -3452,7 +3988,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
         }
       }
     }
-    mockResponses.set('mxc://mock-server/skill_card_editing_disabled', {
+    mockMedia('mxc://mock-server/skill_card_editing_disabled', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3521,7 +4057,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     );
 
     // Set up mock responses for skill card downloads
-    mockResponses.set('mxc://mock-server/skill_card_v1', {
+    mockMedia('mxc://mock-server/skill_card_v1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3540,7 +4076,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/skill_card_v2', {
+    mockMedia('mxc://mock-server/skill_card_v2', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3569,7 +4105,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       }),
     });
 
-    mockResponses.set('mxc://mock-server/command_def_v2', {
+    mockMedia('mxc://mock-server/command_def_v2', {
       ok: true,
       text: JSON.stringify({
         codeRef: {
@@ -3736,7 +4272,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     );
 
     // Set up mock responses for skill card downloads
-    mockResponses.set('mxc://mock-server/skill_card_v1', {
+    mockMedia('mxc://mock-server/skill_card_v1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3756,7 +4292,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     });
 
     // Set up mock responses for card downloads
-    mockResponses.set('mxc://mock-server/card_v1', {
+    mockMedia('mxc://mock-server/card_v1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -3775,7 +4311,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
     });
 
     // Set up mock responses for card downloads
-    mockResponses.set('mxc://mock-server/card_v2', {
+    mockMedia('mxc://mock-server/card_v2', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -4011,7 +4547,7 @@ Current date and time: 2025-06-11T11:43:00.533Z
       ),
     );
 
-    mockResponses.set('mxc://mock-server/postcard', {
+    mockMedia('mxc://mock-server/postcard', {
       ok: true,
       text: `export default Postcard extends CardDef {}
       `,
@@ -4050,7 +4586,7 @@ Attached Files (each shows its content as of this message; a later attachment of
       ),
     );
 
-    mockResponses.set('mxc://mock-server/nashville', {
+    mockMedia('mxc://mock-server/nashville', {
       ok: true,
       text: `{"data":{"type":"card","attributes":{"recipientName":"Jennifer Martinez","recipientAddress":{"streetAddress":"789 Pine Ridge Drive","city":"Austin","state":"TX","postalCode":"78701","country":"USA"},"postageAmount":0.68,"message":"# Howdy from the Music Capital!\n\nSpent the day on South by Southwest - so many amazing bands and food trucks! Had the best BBQ brisket of my life and caught three live shows. The energy here is infectious.\n\n**Keep it weird!**  \n*Jake*","title":"Nashville","description":null,"thumbnailURL":null},"meta":{"adoptsFrom":{"module":"../postcard","name":"Postcard"}}}}`,
     });
@@ -4193,6 +4729,12 @@ ${patchedFileSource}
                 name: 'button.gts',
                 contentType: 'text/plain',
               },
+              {
+                sourceUrl: 'http://localhost:4201/test/images/logo.png',
+                url: 'mxc://mock-server/logo',
+                name: 'logo.png',
+                contentType: 'image/png',
+              },
             ],
           },
         },
@@ -4266,12 +4808,121 @@ ${patchedFileSource}
           displayName: 'files/src/components/button.gts',
         },
       ],
-      'Patched files should be surfaced',
+      'Patched source files are surfaced, and a saved image is not',
     );
     assert.deepEqual(
       pendingCodePatchCorrectnessChecks?.cards,
       [{ cardId }],
       'Patched cards should be surfaced',
+    );
+  });
+
+  test('getPromptParts does not check the captures a run-realm-code result attaches', async function () {
+    const roomId = 'room-checks-captures';
+    const aiMessageId = 'ai-message';
+    const savedFile = 'http://localhost:4201/test/reading-list/dune.json';
+
+    const eventList: DiscreteMatrixEvent[] = [
+      {
+        type: 'm.room.message',
+        event_id: aiMessageId,
+        origin_server_ts: 1,
+        room_id: roomId,
+        sender: '@aibot:localhost',
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: 'Saving the book and looking at it.',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          data: {
+            context: {
+              realmUrl: 'http://localhost:4201/test',
+              tools: [],
+              functions: [],
+            },
+          },
+          [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+            {
+              id: 'save-and-capture',
+              name: 'run-realm-code_6b92',
+              arguments: JSON.stringify({
+                description: 'Save the book and capture it',
+                attributes: {
+                  code: "await realm.fs.write(...); await realm.capture('reading-list/dune')",
+                },
+              }),
+            },
+          ],
+        },
+        unsigned: {
+          age: 0,
+          transaction_id: aiMessageId,
+        },
+        status: EventStatus.SENT,
+      },
+      {
+        type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
+        event_id: 'save-and-capture-result',
+        origin_server_ts: 2,
+        room_id: roomId,
+        sender: '@user:localhost',
+        content: {
+          msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+          'm.relates_to': {
+            event_id: aiMessageId,
+            key: 'applied',
+            rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+          },
+          commandRequestId: 'save-and-capture',
+          data: {
+            context: {
+              tools: [],
+              functions: [],
+            },
+            attachedFiles: [
+              {
+                sourceUrl: savedFile,
+                url: 'mxc://mock-server/dune-json',
+                name: 'dune.json',
+                contentType: 'application/vnd.card+json',
+              },
+              {
+                sourceUrl: `${CAPTURE_SOURCE_URL_PREFIX}3f9a1c/dune%20(isolated).png`,
+                url: 'mxc://mock-server/dune-isolated',
+                name: 'dune (isolated).png',
+                contentType: 'image/png',
+              },
+              // The host always uploads a capture as an image, so it never
+              // sends one without a content type. This entry checks that the
+              // source URL alone keeps a capture out, which the content-type
+              // filter would not.
+              {
+                sourceUrl: `${CAPTURE_SOURCE_URL_PREFIX}b27e44/dune%20(embedded).png`,
+                url: 'mxc://mock-server/dune-embedded',
+                name: 'dune (embedded).png',
+                contentType: '',
+              },
+            ],
+          },
+        },
+        unsigned: {
+          age: 0,
+          transaction_id: 'save-and-capture-result',
+        },
+        status: EventStatus.SENT,
+      },
+    ];
+
+    const { pendingCodePatchCorrectnessChecks } = await getPromptParts(
+      eventList,
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+
+    assert.deepEqual(
+      pendingCodePatchCorrectnessChecks?.files.map((file) => file.sourceUrl),
+      [savedFile],
+      'Only the saved file is checked, whether or not a capture names its content type',
     );
   });
 
@@ -4813,6 +5464,377 @@ ${patchedFileSource}
       messageText(failureLimitMessage).includes('Fix the errors above'),
       'The failure limit prompt should not ask for another round of fixes',
     );
+    assert.notOk(
+      messages?.some((message) =>
+        messageText(message).includes(
+          'The automated correctness checks have finished',
+        ),
+      ),
+      'The limit instruction is the last one the model reads: no trailing summary follows it',
+    );
+    assert.notOk(
+      messages?.some((message) =>
+        messageText(message).includes('one short sentence'),
+      ),
+      'Nothing sizes the reply at one sentence',
+    );
+  });
+
+  test('warning-only passes ask for fixes and count toward the attempt cap', async function () {
+    const roomId = '!room:localhost';
+    const targetRef = 'http://localhost/cards/Ticket/1';
+
+    function buildAiMessage(index: number, requestId: string) {
+      return {
+        type: 'm.room.message',
+        event_id: `ai-message-${index}`,
+        room_id: roomId,
+        sender: '@aibot:localhost',
+        origin_server_ts: index * 10 + 2,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: `Attempt ${index}`,
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          data: {
+            context: {
+              tools: [],
+              functions: [],
+            },
+          },
+          [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+            {
+              id: `check-${requestId}`,
+              name: 'checkCorrectness',
+              arguments: JSON.stringify({
+                description: `Check attempt ${index}`,
+                attributes: {
+                  targetType: 'card',
+                  targetRef,
+                  roomId,
+                  correctnessCheckAttempt: index,
+                },
+              }),
+            },
+          ],
+        },
+        unsigned: {
+          age: 0,
+          transaction_id: `ai-message-${index}`,
+        },
+        status: EventStatus.SENT,
+      } as DiscreteMatrixEvent;
+    }
+
+    function buildCommandResult(
+      index: number,
+      requestId: string,
+      relatesToId: string,
+      warningText: string,
+    ): DiscreteMatrixEvent {
+      return {
+        type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
+        event_id: `command-result-${index}`,
+        room_id: roomId,
+        sender: '@command:localhost',
+        origin_server_ts: index * 10 + 3,
+        content: {
+          msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+          commandRequestId: requestId,
+          'm.relates_to': {
+            event_id: relatesToId,
+            key: 'applied',
+            rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+          },
+          data: {
+            card: {
+              sourceUrl: `http://localhost/correctness/${index}.json`,
+              url: `http://localhost/correctness/${index}.json`,
+              name: `correctness-${index}.json`,
+              contentType: 'application/json',
+              content: JSON.stringify({
+                data: {
+                  attributes: {
+                    correct: true,
+                    errors: [],
+                    warnings: [warningText],
+                  },
+                },
+              }),
+            },
+            context: {
+              tools: [],
+              functions: [],
+            },
+          },
+        },
+        unsigned: {
+          age: 0,
+          transaction_id: `command-result-${index}`,
+        },
+        status: EventStatus.SENT,
+      };
+    }
+
+    const eventList: DiscreteMatrixEvent[] = [
+      {
+        type: 'm.room.message',
+        event_id: 'user-message',
+        room_id: roomId,
+        sender: '@user:localhost',
+        origin_server_ts: 1,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: 'Please fix the file and run correctness checks.',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          data: {
+            context: {
+              tools: [],
+              functions: [],
+            },
+          },
+        },
+        unsigned: {
+          age: 0,
+          transaction_id: 'user-message',
+        },
+        status: EventStatus.SENT,
+      },
+      buildAiMessage(1, '1'),
+      buildCommandResult(1, 'check-1', 'ai-message-1', 'first warning'),
+      buildAiMessage(2, '2'),
+      buildCommandResult(2, 'check-2', 'ai-message-2', 'second warning'),
+      buildAiMessage(3, '3'),
+      buildCommandResult(3, 'check-3', 'ai-message-3', 'still warning'),
+    ];
+
+    const { messages } = await getPromptParts(
+      eventList,
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+
+    assert.ok(messages, 'Expected prompt messages to be constructed');
+
+    let userMessages =
+      messages?.filter((message) => message.role === 'user') ?? [];
+    let fixRequests = userMessages.filter((message) =>
+      messageText(message).includes('Fix the ones that are mistakes now'),
+    );
+    assert.strictEqual(
+      fixRequests.length,
+      2,
+      'The first two warning-only passes ask for fixes',
+    );
+    let successNotes = userMessages.filter((message) =>
+      messageText(message).includes('Note that in at most one line'),
+    );
+    assert.strictEqual(
+      successNotes.length,
+      1,
+      'The third warning-only pass stops asking for fixes and gets the success note, which mentions the warnings',
+    );
+    assert.notOk(
+      userMessages.some((message) =>
+        messageText(message).includes('Fix the errors above'),
+      ),
+      'Warnings never trigger the error-fix instruction',
+    );
+  });
+
+  test('attempt counts carry across fix messages until the user speaks', async function () {
+    const roomId = '!room:localhost';
+    const cardId = 'http://localhost/cards/Ticket/1';
+    let ts = 0;
+    let events: DiscreteMatrixEvent[] = [];
+
+    function addPatch(index: number) {
+      let eventId = `ai-patch-${index}`;
+      events.push(
+        {
+          type: 'm.room.message',
+          event_id: eventId,
+          room_id: roomId,
+          sender: '@aibot:localhost',
+          origin_server_ts: ++ts,
+          content: {
+            msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+            body: `Patch ${index}`,
+            format: 'org.matrix.custom.html',
+            isStreamingFinished: true,
+            data: { context: { tools: [], functions: [] } },
+            [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+              {
+                id: `patch-${index}`,
+                name: 'patchCardInstance',
+                arguments: JSON.stringify({
+                  description: 'Update the ticket',
+                  attributes: {
+                    cardId,
+                    patch: { attributes: { status: 'Open' } },
+                  },
+                }),
+              },
+            ],
+          },
+          unsigned: { age: 0, transaction_id: eventId },
+          status: EventStatus.SENT,
+        } as DiscreteMatrixEvent,
+        {
+          type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
+          event_id: `patch-result-${index}`,
+          room_id: roomId,
+          sender: '@user:localhost',
+          origin_server_ts: ++ts,
+          content: {
+            msgtype: APP_BOXEL_TOOL_RESULT_WITH_NO_OUTPUT_MSGTYPE,
+            commandRequestId: `patch-${index}`,
+            'm.relates_to': {
+              event_id: eventId,
+              key: 'applied',
+              rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+            },
+            data: { context: { tools: [], functions: [] } },
+          },
+          unsigned: { age: 0, transaction_id: `patch-result-${index}` },
+          status: EventStatus.SENT,
+        } as DiscreteMatrixEvent,
+      );
+      return eventId;
+    }
+
+    // records the check the ai-bot would publish for the patch, answered by
+    // a pass that still carries a warning
+    function addWarningCheck(
+      index: number,
+      patchEventId: string,
+      attempt: number,
+    ) {
+      let correctnessEventId = `correctness-${index}`;
+      events.push(
+        {
+          type: 'm.room.message',
+          event_id: correctnessEventId,
+          room_id: roomId,
+          sender: '@aibot:localhost',
+          origin_server_ts: ++ts,
+          content: {
+            msgtype: APP_BOXEL_CODE_PATCH_CORRECTNESS_MSGTYPE,
+            body: '',
+            format: 'org.matrix.custom.html',
+            isStreamingFinished: true,
+            'm.relates_to': {
+              rel_type: APP_BOXEL_CODE_PATCH_CORRECTNESS_REL_TYPE,
+              event_id: patchEventId,
+            },
+            [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+              {
+                id: `check-${index}`,
+                name: 'checkCorrectness',
+                arguments: JSON.stringify({
+                  description: `Check correctness of ${cardId}`,
+                  attributes: {
+                    targetType: 'card',
+                    targetRef: cardId,
+                    roomId,
+                    targetEventId: patchEventId,
+                    correctnessCheckAttempt: attempt,
+                  },
+                }),
+              },
+            ],
+          },
+          unsigned: { age: 0, transaction_id: correctnessEventId },
+          status: EventStatus.SENT,
+        } as DiscreteMatrixEvent,
+        {
+          type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
+          event_id: `check-result-${index}`,
+          room_id: roomId,
+          sender: '@user:localhost',
+          origin_server_ts: ++ts,
+          content: {
+            msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+            commandRequestId: `check-${index}`,
+            'm.relates_to': {
+              event_id: correctnessEventId,
+              key: 'applied',
+              rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+            },
+            data: {
+              card: {
+                sourceUrl: `${cardId}-check-${index}.json`,
+                url: `${cardId}-check-${index}.json`,
+                name: `correctness-${index}.json`,
+                contentType: 'application/json',
+                content: JSON.stringify({
+                  data: {
+                    attributes: {
+                      correct: true,
+                      errors: [],
+                      warnings: [
+                        `${cardId}: "requester" is not a field of Ticket`,
+                      ],
+                    },
+                  },
+                }),
+              },
+            },
+          },
+          unsigned: { age: 0, transaction_id: `check-result-${index}` },
+          status: EventStatus.SENT,
+        } as DiscreteMatrixEvent,
+      );
+    }
+
+    async function nextAttempt(patchEventId: string) {
+      let { pendingCodePatchCorrectnessChecks } = await getPromptParts(
+        events,
+        '@aibot:localhost',
+        fakeMatrixClient,
+      );
+      return pendingCodePatchCorrectnessChecks?.attemptsByTargetKey?.[
+        `card:${cardId}|event:${patchEventId}`
+      ];
+    }
+
+    let attempts: (number | undefined)[] = [];
+    for (let index = 1; index <= 4; index++) {
+      let patchEventId = addPatch(index);
+      let attempt = await nextAttempt(patchEventId);
+      attempts.push(attempt);
+      if (attempt !== undefined) {
+        addWarningCheck(index, patchEventId, attempt);
+      }
+    }
+    assert.deepEqual(
+      attempts,
+      [1, 2, 3, undefined],
+      'each fix message continues the count, and past the cap no check is pending',
+    );
+
+    events.push({
+      type: 'm.room.message',
+      event_id: 'user-message',
+      room_id: roomId,
+      sender: '@user:localhost',
+      origin_server_ts: ++ts,
+      content: {
+        msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+        body: 'Try a different approach',
+        format: 'org.matrix.custom.html',
+        data: { context: { tools: [], functions: [] } },
+      },
+      unsigned: { age: 0, transaction_id: 'user-message' },
+      status: EventStatus.SENT,
+    } as DiscreteMatrixEvent);
+    let afterUser = addPatch(5);
+    assert.strictEqual(
+      await nextAttempt(afterUser),
+      1,
+      'a user message starts a fresh run of attempts',
+    );
   });
 
   test('correctness attempts reset when a new patch event starts for the same target', async function () {
@@ -4988,7 +6010,7 @@ ${patchedFileSource}
     );
   });
 
-  test('getPromptParts includes the correctness summary in the trailing message', async function () {
+  test('a failed check ends with the fix instruction, not a trailing summary', async function () {
     const roomId = '!room:localhost';
     const aiMessageId = '$ai-msg';
     const eventList: DiscreteMatrixEvent[] = [
@@ -5061,7 +6083,7 @@ ${patchedFileSource}
         sender: '@command:localhost',
         origin_server_ts: 4,
         content: {
-          msgtype: APP_BOXEL_TOOL_RESULT_WITH_NO_OUTPUT_MSGTYPE,
+          msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
           commandRequestId: 'check-1',
           'm.relates_to': {
             event_id: aiMessageId,
@@ -5069,6 +6091,21 @@ ${patchedFileSource}
             rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
           },
           data: {
+            card: {
+              sourceUrl: 'http://localhost/correctness/1.json',
+              url: 'http://localhost/correctness/1.json',
+              name: 'correctness-1.json',
+              contentType: 'application/json',
+              content: JSON.stringify({
+                data: {
+                  attributes: {
+                    correct: false,
+                    errors: ['example.gts: unknown field type'],
+                    warnings: [],
+                  },
+                },
+              }),
+            },
             context: {
               tools: [],
               functions: [],
@@ -5084,28 +6121,543 @@ ${patchedFileSource}
       },
     ];
 
-    const summaryMessage =
-      'The automated correctness checks have finished. Summarize the results based on the tool output above in one short sentence. Do not mention: correctness, automated correctness checks, tool calls. If work you already described remains unfinished, carry straight on with it in the same reply — this is a note on what just landed, not a request to stop.';
-
     const promptParts = await getPromptParts(
       eventList,
       '@aibot:localhost',
       fakeMatrixClient,
     );
-    // The instruction exists for this one request only, so it rides the
-    // volatile trailing context message rather than the history — a history
-    // entry that vanishes on the next request would defeat the prompt cache.
     let trailingMessage = promptParts.messages?.at(-1);
     assert.equal(trailingMessage?.role, 'user');
-    assert.true(
-      messageText(trailingMessage).endsWith(summaryMessage),
-      'Summary should be appended to the trailing context message',
+    assert.false(
+      messageText(trailingMessage).includes(
+        'The automated correctness checks have finished',
+      ),
+      'The trailing message carries no summary to compete with the fix instruction',
     );
     assert.false(
-      promptParts.messages
+      promptParts.messages?.some((message) =>
+        messageText(message).includes('one short sentence'),
+      ),
+      'Nothing sizes the reply at one sentence',
+    );
+    assert.true(
+      promptParts.messages?.some(
+        (message) =>
+          message.role === 'user' &&
+          messageText(message).includes('Fix the errors above'),
+      ),
+      'A failed check still asks for a fix',
+    );
+  });
+
+  test('a passing correctness batch asks the model, once, to finish its answer', async function () {
+    const roomId = '!room:localhost';
+    const aiMessageId = 'ai-message-1';
+    const targets = ['timetable.gts', 'Timetable/main.json'];
+
+    function checkResult(
+      index: number,
+      warnings: string[],
+    ): DiscreteMatrixEvent {
+      return {
+        type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
+        event_id: `command-result-${index}`,
+        room_id: roomId,
+        sender: '@user:localhost',
+        origin_server_ts: 3 + index,
+        content: {
+          msgtype: APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+          commandRequestId: `check-${index}`,
+          'm.relates_to': {
+            event_id: aiMessageId,
+            key: 'applied',
+            rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+          },
+          data: {
+            card: {
+              sourceUrl: `http://localhost/correctness/${index}.json`,
+              url: `http://localhost/correctness/${index}.json`,
+              name: `correctness-${index}.json`,
+              contentType: 'application/json',
+              content: JSON.stringify({
+                data: {
+                  attributes: { correct: true, errors: [], warnings },
+                },
+              }),
+            },
+            context: {
+              tools: [],
+              functions: [],
+            },
+          },
+        },
+        unsigned: {
+          age: 0,
+          transaction_id: `command-result-${index}`,
+        },
+        status: EventStatus.SENT,
+      };
+    }
+
+    const eventList: DiscreteMatrixEvent[] = [
+      {
+        type: 'm.room.message',
+        event_id: 'user-message',
+        room_id: roomId,
+        sender: '@user:localhost',
+        origin_server_ts: 1,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: 'Save the timetable, then tell me which lessons are still unplaced and why.',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          data: {
+            context: {
+              tools: [],
+              functions: [],
+            },
+          },
+        },
+        unsigned: {
+          age: 0,
+          transaction_id: 'user-message',
+        },
+        status: EventStatus.SENT,
+      },
+      {
+        type: 'm.room.message',
+        event_id: aiMessageId,
+        room_id: roomId,
+        sender: '@aibot:localhost',
+        origin_server_ts: 2,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: 'Saving the timetable.',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          data: {
+            context: {
+              tools: [],
+              functions: [],
+            },
+          },
+          [APP_BOXEL_TOOL_REQUESTS_KEY]: targets.map((target, index) => ({
+            id: `check-${index}`,
+            name: 'checkCorrectness',
+            arguments: JSON.stringify({
+              description: `Check ${target}`,
+              attributes: {
+                targetType: 'file',
+                targetRef: `http://localhost/${target}`,
+                roomId,
+                correctnessCheckAttempt: 1,
+              },
+            }),
+          })),
+        },
+        unsigned: {
+          age: 0,
+          transaction_id: aiMessageId,
+        },
+        status: EventStatus.SENT,
+      },
+      checkResult(0, ['22 lessons are still unplaced']),
+      checkResult(1, []),
+    ];
+
+    const successNote =
+      'The write above passed its checks. Note that in at most one line of your reply, including any warnings listed above. Then finish your answer to the user: cover everything their last message asked for that you have not yet answered, any closing line your skills require, and any change you made that they did not ask for. If work you already described remains unfinished, carry straight on with it in the same reply. This is a note on what just landed, not a request to stop. Do not mention correctness, automated checks or tool calls.';
+
+    const { messages } = await getPromptParts(
+      eventList,
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.ok(messages, 'Expected prompt messages to be constructed');
+
+    let lastToolIndex = messages!.findLastIndex(
+      (message) => message.role === 'tool',
+    );
+    assert.deepEqual(
+      messages!
+        .filter((message) => message.role === 'tool')
+        .map((message) => (message as any).tool_call_id),
+      ['check-0', 'check-1'],
+      'Each check result is a tool message',
+    );
+    assert.true(
+      messageText(messages![lastToolIndex - 1]).includes(
+        'Warnings:\n- 22 lessons are still unplaced',
+      ),
+      'The tool message carries the warning',
+    );
+
+    // One note for the batch, right after the results. It sends the model
+    // back to the user's own message rather than asking for a summary.
+    let userMessagesAfterResults = messages!
+      .slice(lastToolIndex + 1)
+      .filter((message) => message.role === 'user');
+    assert.strictEqual(
+      messageText(userMessagesAfterResults[0]),
+      successNote,
+      'The success note follows the results',
+    );
+    assert.strictEqual(
+      messages!.filter((message) => messageText(message) === successNote)
+        .length,
+      1,
+      'The batch gets the success note once, not once per check',
+    );
+
+    // Nothing after a clean batch sizes the reply at one sentence, so the
+    // success note is the last instruction the model reads.
+    for (let message of messages!.filter((m) => m.role === 'user')) {
+      assert.false(
+        messageText(message).includes('one short sentence'),
+        'A clean batch never asks for a one-sentence reply',
+      );
+      assert.false(
+        messageText(message).includes('Fix the errors above'),
+        'A clean batch never asks for fixes',
+      );
+    }
+  });
+
+  // A user message, a bot message asking for one check per result, and the
+  // results in order. Each result is a card's attributes, `'no-output'` for a
+  // result with no card, `'unreadable'` for a card whose download failed, or
+  // `'canceled'` for a check that never ran.
+  // A result with warnings checks a card instance (a .json file), the only
+  // target whose warnings ask for a fix; every other result checks a module.
+  function correctnessBatchHistory(
+    results: (
+      | 'no-output'
+      | 'unreadable'
+      | 'canceled'
+      | { correct: boolean; errors: string[]; warnings?: string[] }
+    )[],
+  ): DiscreteMatrixEvent[] {
+    const roomId = '!room:localhost';
+    const aiMessageId = 'ai-message-1';
+    return [
+      {
+        type: 'm.room.message',
+        event_id: 'user-message',
+        room_id: roomId,
+        sender: '@user:localhost',
+        origin_server_ts: 1,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: 'Build the card, then tell me how to use it.',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          data: { context: { tools: [], functions: [] } },
+        },
+        unsigned: { age: 0, transaction_id: 'user-message' },
+        status: EventStatus.SENT,
+      },
+      {
+        type: 'm.room.message',
+        event_id: aiMessageId,
+        room_id: roomId,
+        sender: '@aibot:localhost',
+        origin_server_ts: 2,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          body: 'Saving the card.',
+          format: 'org.matrix.custom.html',
+          isStreamingFinished: true,
+          data: { context: { tools: [], functions: [] } },
+          [APP_BOXEL_TOOL_REQUESTS_KEY]: results.map((result, index) => ({
+            id: `check-${index}`,
+            name: 'checkCorrectness',
+            arguments: JSON.stringify({
+              description: `Check file ${index}`,
+              attributes: {
+                targetType: 'file',
+                targetRef:
+                  typeof result === 'object' && result.warnings?.length
+                    ? `http://localhost/Card/${index}.json`
+                    : `http://localhost/file-${index}.gts`,
+                roomId,
+                correctnessCheckAttempt: 1,
+              },
+            }),
+          })),
+        },
+        unsigned: { age: 0, transaction_id: aiMessageId },
+        status: EventStatus.SENT,
+      },
+      ...results.map(
+        (result, index) =>
+          ({
+            type: APP_BOXEL_TOOL_RESULT_EVENT_TYPE,
+            event_id: `command-result-${index}`,
+            room_id: roomId,
+            sender: '@user:localhost',
+            origin_server_ts: 3 + index,
+            content: {
+              msgtype:
+                result === 'no-output' || result === 'canceled'
+                  ? APP_BOXEL_TOOL_RESULT_WITH_NO_OUTPUT_MSGTYPE
+                  : APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
+              commandRequestId: `check-${index}`,
+              'm.relates_to': {
+                event_id: aiMessageId,
+                key: result === 'canceled' ? 'canceled' : 'applied',
+                rel_type: APP_BOXEL_TOOL_RESULT_REL_TYPE,
+              },
+              ...(result === 'canceled'
+                ? { failureReason: STOPPED_TOOL_CALL_REASON }
+                : {}),
+              data: {
+                ...(result === 'no-output' || result === 'canceled'
+                  ? {}
+                  : {
+                      card: {
+                        sourceUrl: `http://localhost/correctness/${index}.json`,
+                        url: `http://localhost/correctness/${index}.json`,
+                        name: `correctness-${index}.json`,
+                        contentType: 'application/json',
+                        ...(result === 'unreadable'
+                          ? { error: 'Error loading attached card: 404' }
+                          : {
+                              content: JSON.stringify({
+                                data: {
+                                  attributes: { warnings: [], ...result },
+                                },
+                              }),
+                            }),
+                      },
+                    }),
+                context: { tools: [], functions: [] },
+                attachedFiles: [],
+              },
+            },
+            unsigned: { age: 0, transaction_id: `command-result-${index}` },
+            status: EventStatus.SENT,
+          }) as DiscreteMatrixEvent,
+      ),
+    ];
+  }
+
+  const SUCCESS_NOTE_START = 'The write above passed its checks.';
+  // The note's stable opening: absence checks match on it, so a reworded
+  // note that is still sent would fail them.
+  const TRAILING_SUMMARY_START =
+    'The automated correctness checks have finished';
+
+  function userMessagesWith(
+    messages: Parameters<typeof messageText>[0][] | undefined,
+    text: string,
+  ) {
+    return (messages ?? []).filter(
+      (message) =>
+        (message as { role?: string } | undefined)?.role === 'user' &&
+        messageText(message).includes(text),
+    );
+  }
+
+  test('a passing batch with no result cards still gets the success note, and no trailing summary', async function () {
+    const { messages } = await getPromptParts(
+      correctnessBatchHistory(['no-output', 'no-output']),
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, SUCCESS_NOTE_START).length,
+      1,
+      'An applied check with no result card passed, so the batch gets the note once',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, TRAILING_SUMMARY_START).length,
+      0,
+      'The trailing one-sentence summary is left out',
+    );
+  });
+
+  test('a batch with a failed check gets only the fix instruction', async function () {
+    const { messages } = await getPromptParts(
+      correctnessBatchHistory([
+        { correct: true, errors: [] },
+        { correct: false, errors: ['file-1.gts: unknown field type'] },
+      ]),
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, SUCCESS_NOTE_START).length,
+      0,
+      'The success note would claim the write passed, so it is left out',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, 'Fix the errors above').length,
+      1,
+      'The failing check asks for a fix',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, TRAILING_SUMMARY_START).length,
+      0,
+      'The fix instruction is the last one the model reads: no trailing summary follows it',
+    );
+  });
+
+  test('a failed check with no error listed gets the trailing note, which asks to finish the answer', async function () {
+    const { messages } = await getPromptParts(
+      correctnessBatchHistory([{ correct: false, errors: [] }]),
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, SUCCESS_NOTE_START).length,
+      0,
+      'The check did not pass, so there is no success note',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, 'Fix the errors above').length,
+      0,
+      'There is no listed error to fix',
+    );
+    // The note exists for this one request only, so it rides the volatile
+    // trailing context message rather than the history: a history entry that
+    // vanishes on the next request would defeat the prompt cache.
+    let trailingMessage = messages?.at(-1);
+    assert.equal(trailingMessage?.role, 'user');
+    assert.true(
+      messageText(trailingMessage).endsWith(
+        CHECK_CORRECTNESS_SUMMARY_INSTRUCTION,
+      ),
+      'The trailing message ends with the note',
+    );
+    let note = CHECK_CORRECTNESS_SUMMARY_INSTRUCTION;
+    assert.true(
+      note.includes('finish your answer to the user'),
+      'The note sends the model back to the user',
+    );
+    assert.true(
+      note.includes('carry straight on'),
+      'The note does not read as a request to stop',
+    );
+    assert.false(
+      note.includes('one short sentence'),
+      'The note does not size the reply at one sentence',
+    );
+    assert.false(
+      messages
         ?.slice(0, -1)
-        .some((message) => messageText(message).includes(summaryMessage)),
-      'Summary must not be a history entry — it vanishes on the next request',
+        .some((message) =>
+          messageText(message).includes(TRAILING_SUMMARY_START),
+        ),
+      'The note is not a history entry',
+    );
+  });
+
+  test('a check whose result card could not be read is not reported as passed', async function () {
+    const { messages } = await getPromptParts(
+      correctnessBatchHistory(['unreadable']),
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    let toolMessage = messages?.find((message) => message.role === 'tool');
+    assert.true(
+      messageText(toolMessage).includes('could not be read'),
+      'The tool message says the result could not be read',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, SUCCESS_NOTE_START).length,
+      0,
+      'Nobody knows whether the write passed, so there is no success note',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, TRAILING_SUMMARY_START).length,
+      1,
+      'The trailing note is the only instruction, so it fires',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, 'one short sentence').length,
+      0,
+      'Nothing sizes the reply at one sentence',
+    );
+  });
+
+  test('a warnings fix next to an unreadable check is the only instruction', async function () {
+    const { messages } = await getPromptParts(
+      correctnessBatchHistory([
+        { correct: true, errors: [], warnings: ['title: undeclared field'] },
+        'unreadable',
+      ]),
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, 'the warnings above may point at mistakes')
+        .length,
+      1,
+      'The card with warnings asks for them to be fixed',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, TRAILING_SUMMARY_START).length,
+      0,
+      'A note to finish the answer, read last, would compete with the request for another write',
+    );
+  });
+
+  test('a canceled check gets no trailing note', async function () {
+    const { messages } = await getPromptParts(
+      correctnessBatchHistory(['canceled']),
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.true(
+      messageText(
+        messages?.find((message) => message.role === 'tool'),
+      ).includes('marked as canceled'),
+      'The tool message says the check never ran',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, SUCCESS_NOTE_START).length,
+      0,
+      'A check that never ran did not pass',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, TRAILING_SUMMARY_START).length,
+      0,
+      'Nothing ran, so there is nothing to note and no reason to tell the model to carry on',
+    );
+  });
+
+  test('an unreadable check next to a canceled one still gets the trailing note', async function () {
+    const { messages } = await getPromptParts(
+      correctnessBatchHistory(['unreadable', 'canceled']),
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.true(
+      messageText(messages?.at(-1)).endsWith(
+        CHECK_CORRECTNESS_SUMMARY_INSTRUCTION,
+      ),
+      'The unreadable check has no instruction of its own',
+    );
+  });
+
+  test('a fix instruction next to an unreadable check is the only instruction', async function () {
+    const { messages } = await getPromptParts(
+      correctnessBatchHistory([
+        { correct: false, errors: ['file-0.gts: unknown field type'] },
+        'unreadable',
+      ]),
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, 'Fix the errors above').length,
+      1,
+      'The failing check asks for a fix',
+    );
+    assert.strictEqual(
+      userMessagesWith(messages, TRAILING_SUMMARY_START).length,
+      0,
+      'The fix instruction is the last one the model reads, and the next round re-checks',
     );
   });
 
@@ -5313,7 +6865,7 @@ ${patchedFileSource}
         'utf-8',
       ),
     );
-    mockResponses.set('mxc://mock-server/weather-report-1', {
+    mockMedia('mxc://mock-server/weather-report-1', {
       ok: true,
       text: JSON.stringify({
         data: {
@@ -5766,7 +7318,7 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/config.json',
-                url: 'http://test.com/config-uploaded.json',
+                url: matrixMediaUrl('mxc://mock-server/config-uploaded-json'),
                 name: 'config.json',
                 contentType: 'text/plain',
               },
@@ -5810,7 +7362,7 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/utils.ts',
-                url: 'http://test.com/utils-uploaded.ts',
+                url: matrixMediaUrl('mxc://mock-server/utils-uploaded-ts'),
                 name: 'utils.ts',
                 contentType: 'text/plain',
               },
@@ -5824,11 +7376,11 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set('http://test.com/config-uploaded.json', {
+    mockMedia('mxc://mock-server/config-uploaded-json', {
       ok: true,
       text: '{ "key": "value" }',
     });
-    mockResponses.set('http://test.com/utils-uploaded.ts', {
+    mockMedia('mxc://mock-server/utils-uploaded-ts', {
       ok: true,
       text: 'export function hello() { return "world"; }',
     });
@@ -5884,14 +7436,14 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/report.pdf',
-                url: 'http://test.com/report-uploaded.pdf',
+                url: matrixMediaUrl('mxc://mock-server/report-uploaded-pdf'),
                 name: 'report.pdf',
                 contentType: 'application/pdf',
                 contentSize: 102400,
               },
               {
                 sourceUrl: 'http://test.com/my-realm/diagram.png',
-                url: 'http://test.com/diagram-uploaded.png',
+                url: matrixMediaUrl('mxc://mock-server/diagram-uploaded-png'),
                 name: 'diagram.png',
                 contentType: 'image/png',
                 contentSize: 51200,
@@ -5965,13 +7517,13 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/person.json',
-                url: 'http://test.com/person-uploaded.json',
+                url: matrixMediaUrl('mxc://mock-server/person-uploaded-json'),
                 name: 'person.json',
                 contentType: 'application/vnd.card+json',
               },
               {
                 sourceUrl: 'http://test.com/my-realm/person.gts',
-                url: 'http://test.com/person-uploaded.gts',
+                url: matrixMediaUrl('mxc://mock-server/person-uploaded-gts'),
                 name: 'person.gts',
                 contentType: 'application/vnd.card+source',
               },
@@ -5985,11 +7537,11 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set('http://test.com/person-uploaded.json', {
+    mockMedia('mxc://mock-server/person-uploaded-json', {
       ok: true,
       text: '{"data":{"type":"card","attributes":{"name":"Alice"}}}',
     });
-    mockResponses.set('http://test.com/person-uploaded.gts', {
+    mockMedia('mxc://mock-server/person-uploaded-gts', {
       ok: true,
       text: 'export class Person extends CardDef { @field name = contains(StringField); }',
     });
@@ -6038,7 +7590,7 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/diagram.png',
-                url: 'http://test.com/diagram-uploaded.png',
+                url: matrixMediaUrl('mxc://mock-server/diagram-uploaded-png'),
                 name: 'diagram.png',
                 contentType: 'image/png',
                 contentSize: 51200,
@@ -6133,7 +7685,9 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/screenshot.png',
-                url: 'http://test.com/screenshot-uploaded.png',
+                url: matrixMediaUrl(
+                  'mxc://mock-server/screenshot-uploaded-png',
+                ),
                 name: 'screenshot.png',
                 contentType: 'image/png',
                 contentSize: 1024,
@@ -6149,7 +7703,7 @@ ${patchedFileSource}
     ];
 
     // Mock binary image download (base64 of a tiny PNG)
-    mockResponses.set('http://test.com/screenshot-uploaded.png', {
+    mockMedia('mxc://mock-server/screenshot-uploaded-png', {
       ok: true,
       text: 'iVBORw0KGgoAAAANSUhEUg==',
     });
@@ -6207,19 +7761,16 @@ ${patchedFileSource}
     }
   });
 
-  test('image attachments fall back to canonical Matrix media URL when original URL fails', async () => {
-    let staleUrl =
+  test('an image stored under another media URL downloads from the homeserver', async () => {
+    let storedUrl =
       'http://stale-host/_matrix/media/v3/download/localhost/abc123/file.png';
-    let fallbackUrl = fakeMatrixClient.mxcUrlToHttp(
-      'mxc://localhost/abc123',
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      true,
-    );
-    assert.ok(fallbackUrl, 'matrix client should resolve canonical mxc URL');
+    let homeserverUrl = matrixMediaUrl('mxc://localhost/abc123');
+    let fetched: string[] = [];
+    let mockFetch = (globalThis as any).fetch;
+    (globalThis as any).fetch = async (url: string, init: unknown) => {
+      fetched.push(url);
+      return mockFetch(url, init);
+    };
 
     const history: DiscreteMatrixEvent[] = [
       {
@@ -6239,7 +7790,7 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/screenshot.png',
-                url: staleUrl,
+                url: storedUrl,
                 name: 'screenshot.png',
                 contentType: 'image/png',
                 contentSize: 1024,
@@ -6254,11 +7805,7 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set(staleUrl, {
-      ok: false,
-      text: 'not found',
-    });
-    mockResponses.set(fallbackUrl!, {
+    mockResponses.set(homeserverUrl, {
       ok: true,
       text: 'iVBORw0KGgoAAAANSUhEUg==',
     });
@@ -6271,21 +7818,143 @@ ${patchedFileSource}
       fakeMatrixClient,
     );
 
-    let trailingContent = prompt[prompt.length - 1]?.content;
-    assert.ok(
-      Array.isArray(trailingContent),
-      'Trailing message should use content parts when fallback media URL succeeds',
+    assert.deepEqual(
+      fetched,
+      [homeserverUrl],
+      'only the homeserver media URL is requested',
     );
-    if (Array.isArray(trailingContent)) {
-      let imageParts = (trailingContent as any[]).filter(
-        (part: any) => part.type === 'image_url',
-      );
-      assert.strictEqual(
-        imageParts.length,
-        1,
-        'Should include one image_url part after fallback download',
-      );
-    }
+    let trailingContent = prompt[prompt.length - 1]?.content;
+    let imageParts = Array.isArray(trailingContent)
+      ? (trailingContent as any[]).filter(
+          (part: any) => part.type === 'image_url',
+        )
+      : [];
+    assert.strictEqual(imageParts.length, 1, 'the image is sent');
+  });
+
+  test('attachments download only from the homeserver, and one that names no Matrix media item is never fetched', async () => {
+    let requests: { url: string; authorization?: string }[] = [];
+    let mockFetch = (globalThis as any).fetch;
+    (globalThis as any).fetch = async (
+      url: string,
+      init?: { headers?: Record<string, string> },
+    ) => {
+      requests.push({ url, authorization: init?.headers?.Authorization });
+      return mockFetch(url, init);
+    };
+    let elsewhere = 'https://elsewhere.example';
+    let eventList: DiscreteMatrixEvent[] = [
+      {
+        type: 'm.room.message',
+        event_id: '1',
+        origin_server_ts: 1,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          format: 'org.matrix.custom.html',
+          body: 'Look at these',
+          data: {
+            context: { tools: [], submode: 'interact', functions: [] },
+            attachedFiles: [
+              {
+                sourceUrl: 'http://test.com/my-realm/photo.png',
+                url: `${elsewhere}/photo.png`,
+                name: 'photo.png',
+                contentType: 'image/png',
+                contentSize: 1024,
+              },
+              {
+                sourceUrl: 'http://test.com/my-realm/notes.txt',
+                url: `${elsewhere}/notes.txt`,
+                name: 'notes.txt',
+                contentType: 'text/plain',
+              },
+              {
+                sourceUrl: 'http://test.com/my-realm/diagram.png',
+                url: `${elsewhere}/_matrix/client/v1/media/download/mock-server/elsewhere-diagram`,
+                name: 'diagram.png',
+                contentType: 'image/png',
+                contentSize: 1024,
+              },
+              {
+                sourceUrl: 'http://test.com/my-realm/readme.txt',
+                url: `${elsewhere}/_matrix/media/v3/download/mock-server/elsewhere-readme`,
+                name: 'readme.txt',
+                contentType: 'text/plain',
+              },
+            ],
+            attachedCards: [
+              {
+                sourceUrl: 'http://localhost:4201/experiments/Author/1',
+                url: `${elsewhere}/Author/1`,
+                name: 'Author',
+                contentType: 'application/vnd.card+json',
+              },
+            ],
+          },
+        },
+        sender: '@user:localhost',
+        room_id: 'room1',
+        unsigned: { age: 1000, transaction_id: '1' },
+        status: EventStatus.SENT,
+      },
+    ];
+    mockMedia('mxc://mock-server/elsewhere-diagram', {
+      ok: true,
+      text: 'iVBORw0KGgoAAAANSUhEUg==',
+    });
+    mockMedia('mxc://mock-server/elsewhere-readme', {
+      ok: true,
+      text: 'README_CONTENT',
+    });
+
+    let { messages } = await getPromptParts(
+      eventList,
+      '@aibot:localhost',
+      fakeMatrixClient,
+    );
+
+    assert.true(requests.length > 0, 'the media items are downloaded');
+    assert.deepEqual(
+      requests.filter(
+        ({ url, authorization }) =>
+          new URL(url).origin !== FAKE_HOMESERVER_URL ||
+          authorization !== 'Bearer fake-access-token',
+      ),
+      [],
+      'every request goes to the homeserver, carrying the access token',
+    );
+    assert.deepEqual(
+      [...new Set(requests.map(({ url }) => url))].sort(),
+      [
+        matrixMediaUrl('mxc://mock-server/elsewhere-diagram'),
+        matrixMediaUrl('mxc://mock-server/elsewhere-readme'),
+      ].sort(),
+      'only the two Matrix media items are requested',
+    );
+    let promptText = JSON.stringify(messages);
+    assert.true(
+      promptText.includes('README_CONTENT'),
+      "a text file named by another host's media URL is read from the homeserver",
+    );
+    assert.true(
+      promptText.includes(`Not a Matrix media URL: ${elsewhere}/notes.txt`),
+      'the text file that names no media item is reported, not read',
+    );
+    assert.true(
+      promptText.includes(`Not a Matrix media URL: ${elsewhere}/Author/1`),
+      'the card that names no media item is reported, not read',
+    );
+    let trailingContent = messages![messages!.length - 1]?.content;
+    let imageParts = Array.isArray(trailingContent)
+      ? (trailingContent as any[]).filter(
+          (part: any) => part.type === 'image_url',
+        )
+      : [];
+    assert.strictEqual(
+      imageParts.length,
+      1,
+      'only the image stored as Matrix media is sent',
+    );
   });
 
   test('PDF attachment produces native file content part', async () => {
@@ -6307,7 +7976,7 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/report.pdf',
-                url: 'http://test.com/report-uploaded.pdf',
+                url: matrixMediaUrl('mxc://mock-server/report-uploaded-pdf'),
                 name: 'report.pdf',
                 contentType: 'application/pdf',
                 contentSize: 102400,
@@ -6322,7 +7991,7 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set('http://test.com/report-uploaded.pdf', {
+    mockMedia('mxc://mock-server/report-uploaded-pdf', {
       ok: true,
       text: 'JVBERi0xLjQK', // fake PDF base64
     });
@@ -6382,7 +8051,7 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/recording.mp3',
-                url: 'http://test.com/recording-uploaded.mp3',
+                url: matrixMediaUrl('mxc://mock-server/recording-uploaded-mp3'),
                 name: 'recording.mp3',
                 contentType: 'audio/mpeg',
                 contentSize: 204800,
@@ -6397,7 +8066,7 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set('http://test.com/recording-uploaded.mp3', {
+    mockMedia('mxc://mock-server/recording-uploaded-mp3', {
       ok: true,
       text: 'AAAAAAAAAA==', // fake audio base64
     });
@@ -6461,7 +8130,7 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/clip.mp4',
-                url: 'http://test.com/clip-uploaded.mp4',
+                url: matrixMediaUrl('mxc://mock-server/clip-uploaded-mp4'),
                 name: 'clip.mp4',
                 contentType: 'video/mp4',
                 contentSize: 512000,
@@ -6476,7 +8145,7 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set('http://test.com/clip-uploaded.mp4', {
+    mockMedia('mxc://mock-server/clip-uploaded-mp4', {
       ok: true,
       text: 'AAAAIGZ0eXA=', // fake MP4 base64
     });
@@ -6533,14 +8202,14 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/report.pdf',
-                url: 'http://test.com/report-uploaded.pdf',
+                url: matrixMediaUrl('mxc://mock-server/report-uploaded-pdf'),
                 name: 'report.pdf',
                 contentType: 'application/pdf',
                 contentSize: 102400,
               },
               {
                 sourceUrl: 'http://test.com/my-realm/photo.png',
-                url: 'http://test.com/photo-uploaded.png',
+                url: matrixMediaUrl('mxc://mock-server/photo-uploaded-png'),
                 name: 'photo.png',
                 contentType: 'image/png',
                 contentSize: 2048,
@@ -6555,7 +8224,7 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set('http://test.com/photo-uploaded.png', {
+    mockMedia('mxc://mock-server/photo-uploaded-png', {
       ok: true,
       text: 'iVBORw0KGgoAAAANSUhEUg==',
     });
@@ -6636,14 +8305,14 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/photo.png',
-                url: 'http://test.com/photo-uploaded.png',
+                url: matrixMediaUrl('mxc://mock-server/photo-uploaded-png'),
                 name: 'photo.png',
                 contentType: 'image/png',
                 contentSize: 2048,
               },
               {
                 sourceUrl: 'http://test.com/my-realm/report.pdf',
-                url: 'http://test.com/report-uploaded.pdf',
+                url: matrixMediaUrl('mxc://mock-server/report-uploaded-pdf'),
                 name: 'report.pdf',
                 contentType: 'application/pdf',
                 contentSize: 102400,
@@ -6658,11 +8327,11 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set('http://test.com/photo-uploaded.png', {
+    mockMedia('mxc://mock-server/photo-uploaded-png', {
       ok: true,
       text: 'iVBORw0KGgoAAAANSUhEUg==',
     });
-    mockResponses.set('http://test.com/report-uploaded.pdf', {
+    mockMedia('mxc://mock-server/report-uploaded-pdf', {
       ok: true,
       text: 'JVBERi0xLjQK',
     });
@@ -6744,11 +8413,11 @@ ${patchedFileSource}
         status: EventStatus.SENT,
       }) as unknown as DiscreteMatrixEvent;
 
-    mockResponses.set('http://test.com/first-uploaded.png', {
+    mockMedia('mxc://mock-server/first-uploaded-png', {
       ok: true,
       text: 'Zmlyc3QtaW1hZ2U=',
     });
-    mockResponses.set('http://test.com/second-uploaded.png', {
+    mockMedia('mxc://mock-server/second-uploaded-png', {
       ok: true,
       text: 'c2Vjb25kLWltYWdl',
     });
@@ -6758,7 +8427,7 @@ ${patchedFileSource}
       1,
       'What does this image show?',
       'first.png',
-      'http://test.com/first-uploaded.png',
+      matrixMediaUrl('mxc://mock-server/first-uploaded-png'),
     );
     let promptWhenFirstIsCurrent = await buildPromptForModel(
       [firstMessage],
@@ -6771,12 +8440,27 @@ ${patchedFileSource}
     let promptOnNextTurn = await buildPromptForModel(
       [
         firstMessage,
+        {
+          type: 'm.room.message',
+          event_id: '2',
+          origin_server_ts: 2,
+          content: {
+            msgtype: 'm.text',
+            format: 'org.matrix.custom.html',
+            body: 'It shows a diagram.',
+            isStreamingFinished: true,
+          },
+          sender: '@aibot:localhost',
+          room_id: 'room1',
+          unsigned: { age: 1000, transaction_id: '2' },
+          status: EventStatus.SENT,
+        } as unknown as DiscreteMatrixEvent,
         userImageMessage(
-          '2',
-          2,
+          '3',
+          3,
           'And this one?',
           'second.png',
-          'http://test.com/second-uploaded.png',
+          matrixMediaUrl('mxc://mock-server/second-uploaded-png'),
         ),
       ],
       '@aibot:localhost',
@@ -6829,6 +8513,394 @@ ${patchedFileSource}
       ),
       'an older message renders byte-identical text once it stops being current',
     );
+  });
+
+  module('message media of the current turn', () => {
+    type AttachedFile = {
+      sourceUrl: string;
+      url: string;
+      name: string;
+      contentType: string;
+      contentSize?: number;
+    };
+
+    let png = (name: string, contentSize: number | 'unknown' = 1024) => {
+      let mxcUrl = `mxc://mock-server/${name.replace(/[^\w-]/g, '-')}-uploaded`;
+      let file: AttachedFile = {
+        sourceUrl: `http://test.com/my-realm/${name}`,
+        url: matrixMediaUrl(mxcUrl),
+        name,
+        contentType: 'image/png',
+        contentSize: contentSize === 'unknown' ? undefined : contentSize,
+      };
+      mockMedia(mxcUrl, { ok: true, text: `bytes-of-${name}` });
+      return file;
+    };
+
+    let dataUrlOf = (file: AttachedFile) =>
+      `data:image/png;base64,${Buffer.from(`bytes-of-${file.name}`).toString('base64')}`;
+
+    let userMessage = (
+      eventId: string,
+      ts: number,
+      body: string,
+      attachedFiles: AttachedFile[] = [],
+    ) =>
+      ({
+        type: 'm.room.message',
+        event_id: eventId,
+        origin_server_ts: ts,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          format: 'org.matrix.custom.html',
+          body,
+          data: {
+            context: { tools: [], submode: 'code', functions: [] },
+            attachedFiles,
+          },
+        },
+        sender: '@user:localhost',
+        room_id: 'room1',
+        unsigned: { age: 1000, transaction_id: eventId },
+        status: EventStatus.SENT,
+      }) as unknown as DiscreteMatrixEvent;
+
+    let botAnswer = (
+      eventId: string,
+      ts: number,
+      body: string,
+      {
+        isCanceled = false,
+        isStreamingFinished = true,
+        errorMessage,
+        toolRequestIds = [],
+      }: {
+        isCanceled?: boolean;
+        isStreamingFinished?: boolean;
+        errorMessage?: string;
+        toolRequestIds?: string[];
+      } = {},
+    ) =>
+      ({
+        type: 'm.room.message',
+        event_id: eventId,
+        origin_server_ts: ts,
+        content: {
+          msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+          format: 'org.matrix.custom.html',
+          body,
+          isStreamingFinished,
+          ...(isCanceled ? { isCanceled: true } : {}),
+          ...(errorMessage ? { errorMessage } : {}),
+          data: { context: { tools: [], functions: [] } },
+          ...(toolRequestIds.length
+            ? {
+                [APP_BOXEL_TOOL_REQUESTS_KEY]: toolRequestIds.map((id) => ({
+                  id,
+                  name: 'someTool_ab12',
+                  arguments: JSON.stringify({ description: `run ${id}` }),
+                })),
+              }
+            : {}),
+        },
+        sender: '@aibot:localhost',
+        room_id: 'room1',
+        unsigned: { age: 1000, transaction_id: eventId },
+        status: EventStatus.SENT,
+      }) as unknown as DiscreteMatrixEvent;
+
+    let buildPrompt = (history: DiscreteMatrixEvent[]) =>
+      buildPromptForModel(
+        history,
+        '@aibot:localhost',
+        undefined,
+        [],
+        fakeMatrixClient,
+      );
+
+    let trailingParts = (prompt: { content?: unknown }[]) => {
+      let content = prompt[prompt.length - 1]?.content;
+      return Array.isArray(content) ? (content as any[]) : [];
+    };
+
+    let imageUrls = (prompt: { content?: unknown }[]) =>
+      trailingParts(prompt)
+        .filter((p) => p.type === 'image_url')
+        .map((p) => p.image_url.url);
+
+    let trailingText = (prompt: { content?: unknown }[]) => {
+      let content = prompt[prompt.length - 1]?.content;
+      return Array.isArray(content)
+        ? (content as any[])
+            .filter((p) => p.type === 'text')
+            .map((p) => p.text)
+            .join('\n')
+        : String(content ?? '');
+    };
+
+    // A history message as it goes on the wire, without the cache marker,
+    // which is allowed to move.
+    let wireBytes = (message: unknown) =>
+      JSON.stringify(message, (key, value) =>
+        key === 'cache_control' ? undefined : value,
+      );
+
+    test('an image on a message whose answer was canceled reaches the model with the follow-up', async () => {
+      let sample = png('sample.png');
+      let messageA = userMessage('1', 1, 'Build an app from this image', [
+        sample,
+      ]);
+      let promptForA = await buildPrompt([messageA]);
+      let promptForB = await buildPrompt([
+        messageA,
+        botAnswer('2', 2, '', { isCanceled: true }),
+        userMessage('3', 3, 'Put it in my other workspace'),
+      ]);
+
+      assert.deepEqual(imageUrls(promptForB), [dataUrlOf(sample)]);
+      let parts = trailingParts(promptForB);
+      let imageIndex = parts.findIndex((p) => p.type === 'image_url');
+      assert.strictEqual(
+        parts[imageIndex - 1]?.text,
+        'Attached to a user message: sample.png (http://test.com/my-realm/sample.png)',
+        'a label naming the file precedes the image',
+      );
+      assert.strictEqual(
+        wireBytes(promptForB[1]),
+        wireBytes(promptForA[1]),
+        'message A serializes identically once a follow-up joins its turn',
+      );
+    });
+
+    test("a follow-up sent before the bot starts answering keeps both messages' images, oldest first", async () => {
+      let first = png('first.png');
+      let second = png('second.png');
+      let prompt = await buildPrompt([
+        userMessage('1', 1, 'Here is the first image', [first]),
+        userMessage('2', 2, 'And the second one', [second]),
+      ]);
+
+      assert.deepEqual(imageUrls(prompt), [
+        dataUrlOf(first),
+        dataUrlOf(second),
+      ]);
+    });
+
+    test('a file attached to more than one message of the turn is sent once, as its newest attachment', async () => {
+      let firstCopy = png('open.png');
+      let newestCopy = {
+        ...firstCopy,
+        url: matrixMediaUrl('mxc://mock-server/open-png-attached-again'),
+      };
+      mockMedia('mxc://mock-server/open-png-attached-again', {
+        ok: true,
+        text: 'bytes-of-newest-copy',
+      });
+      let prompt = await buildPrompt([
+        userMessage('1', 1, 'Look at this', [firstCopy]),
+        userMessage('2', 2, 'And make it brighter', [newestCopy]),
+      ]);
+
+      assert.deepEqual(imageUrls(prompt), [
+        `data:image/png;base64,${Buffer.from('bytes-of-newest-copy').toString('base64')}`,
+      ]);
+    });
+
+    test('an answer split into parts and canceled by the follow-up leaves the turn open', async () => {
+      let sample = png('sample.png');
+      let firstPart = botAnswer('2', 2, 'first part of a long answer ');
+      (firstPart.content as any)[APP_BOXEL_HAS_CONTINUATION_CONTENT_KEY] = true;
+      let lastPart = botAnswer('3', 3, 'and its end', { isCanceled: true });
+      (lastPart.content as any)[APP_BOXEL_CONTINUATION_OF_CONTENT_KEY] = '2';
+      let history = await constructHistory(
+        [
+          userMessage('1', 1, 'Build an app from this image', [sample]),
+          firstPart,
+          lastPart,
+          userMessage('4', 4, 'Put it in my other workspace'),
+        ] as any,
+        fakeMatrixClient as any,
+      );
+
+      assert.deepEqual(imageUrls(await buildPrompt(history)), [
+        dataUrlOf(sample),
+      ]);
+    });
+
+    test("an answer still streaming leaves the earlier message's image in the turn", async () => {
+      let sample = png('sample.png');
+      let prompt = await buildPrompt([
+        userMessage('1', 1, 'Build an app from this image', [sample]),
+        botAnswer('2', 2, 'Looking at', { isStreamingFinished: false }),
+        userMessage('3', 3, 'Put it in my other workspace'),
+      ]);
+
+      assert.deepEqual(imageUrls(prompt), [dataUrlOf(sample)]);
+    });
+
+    test("a follow-up sent while the bot's tool call waits keeps the earlier message's image in the turn", async () => {
+      let sample = png('sample.png');
+      let prompt = await buildPrompt([
+        userMessage('1', 1, 'Build an app from this image', [sample]),
+        botAnswer('2', 2, 'Creating the app.', {
+          toolRequestIds: ['create-1'],
+        }),
+        userMessage('3', 3, 'Put it in my other workspace'),
+      ]);
+
+      assert.deepEqual(imageUrls(prompt), [dataUrlOf(sample)]);
+    });
+
+    test('an answer that ended in an error closes the turn', async () => {
+      let sample = png('sample.png');
+      let prompt = await buildPrompt([
+        userMessage('1', 1, 'Build an app from this image', [sample]),
+        botAnswer(
+          '2',
+          2,
+          'There was an error processing your request, please try again later.',
+          { errorMessage: 'the provider rejected the request' },
+        ),
+        userMessage('3', 3, 'Try again'),
+      ]);
+
+      assert.deepEqual(imageUrls(prompt), []);
+    });
+
+    test('an image from an answered turn stays out of the prompt, and its metadata says its content is not there', async () => {
+      let sample = png('sample.png');
+      let prompt = await buildPrompt([
+        userMessage('1', 1, 'Build an app from this image', [sample]),
+        botAnswer('2', 2, 'Here is your app.'),
+        userMessage('3', 3, 'Now make the title bigger'),
+      ]);
+
+      assert.deepEqual(imageUrls(prompt), [], 'no image rides the request');
+      assert.notOk(
+        trailingText(prompt).includes('sample.png'),
+        'the trailing message does not name the answered image',
+      );
+      assert.ok(
+        messageText(prompt[1]).includes(
+          `[sample.png](http://test.com/my-realm/sample.png): [image/png, 1024 bytes] ${ATTACHED_MEDIA_NOT_IN_HISTORY_NOTE}`,
+        ),
+        'the history metadata says the content is not in the message, and how to see it',
+      );
+    });
+
+    test('the note naming a left-out file points at viewAttachment, then at attaching it again', async () => {
+      let sizeless = png('sizeless.png', 'unknown');
+      let prompt = await buildPrompt([
+        userMessage('1', 1, 'Here is the first image', [sizeless]),
+        userMessage('2', 2, 'Put it in my other workspace'),
+      ]);
+
+      assert.deepEqual(imageUrls(prompt), []);
+      let text = trailingText(prompt);
+      assert.ok(
+        text.includes(
+          "The following files attached to the user's messages were not sent to the model, so you cannot see them: sizeless.png (http://test.com/my-realm/sizeless.png): its size is unknown.",
+        ),
+        'the note names the file and the reason',
+      );
+      assert.ok(
+        text.includes(
+          `if you need one and you have the ${VIEW_ATTACHMENT_TOOL_NAME} tool, call it with the file's URL, and otherwise ask the user to attach it again.`,
+        ),
+        'the note tells the model how to get the file',
+      );
+    });
+
+    test("currentTurnMessageMedia always keeps the newest message's media and fits earlier media in the budget, newest first", () => {
+      let quarter = MAX_CURRENT_TURN_MESSAGE_MEDIA_BYTES / 4;
+      let old = png('old.png', 2 * quarter);
+      let sizeless = png('sizeless.png', 'unknown');
+      let recent = png('recent.png', quarter);
+      let newest = png('newest.png', 2 * quarter);
+      let names = (files: { name?: string }[]) => files.map((f) => f.name);
+
+      let media = currentTurnMessageMedia(
+        [
+          userMessage('1', 1, 'First', [old, sizeless, recent]),
+          botAnswer('2', 2, '', { isCanceled: true }),
+          userMessage('3', 3, 'Second', [newest]),
+        ],
+        '@aibot:localhost',
+      );
+      assert.deepEqual(names(media.included), ['recent.png', 'newest.png']);
+      assert.deepEqual(
+        media.omitted.map(({ file, reason }) => [file.name, reason]),
+        [
+          [
+            'old.png',
+            `newer media already fill the ${MAX_CURRENT_TURN_MESSAGE_MEDIA_BYTES / (1024 * 1024)} MiB sent per turn`,
+          ],
+          ['sizeless.png', 'its size is unknown'],
+        ],
+      );
+
+      let oversized = png(
+        'oversized.png',
+        MAX_CURRENT_TURN_MESSAGE_MEDIA_BYTES + 1,
+      );
+      let tooMuch = currentTurnMessageMedia(
+        [
+          userMessage('1', 1, 'First', [recent]),
+          userMessage('2', 2, 'Second', [oversized]),
+        ],
+        '@aibot:localhost',
+      );
+      assert.deepEqual(
+        names(tooMuch.included),
+        ['oversized.png'],
+        'the newest message is sent even over the budget',
+      );
+      assert.deepEqual(names(tooMuch.omitted.map(({ file }) => file)), [
+        'recent.png',
+      ]);
+
+      let withoutImageInput = currentTurnMessageMedia(
+        [
+          userMessage('1', 1, 'First', [sizeless]),
+          userMessage('2', 2, 'Second', [oversized]),
+        ],
+        '@aibot:localhost',
+        ['file'],
+      );
+      assert.deepEqual(
+        names(withoutImageInput.included),
+        ['sizeless.png', 'oversized.png'],
+        'files the model cannot take use none of the budget; the modality note names them',
+      );
+    });
+
+    test("earlier messages' media fit only in what the turn's tool-result media and the newest message leave", () => {
+      let quarter = MAX_CURRENT_TURN_MESSAGE_MEDIA_BYTES / 4;
+      let old = png('old.png', 1);
+      let recent = png('recent.png', quarter);
+      let newest = png('newest.png', quarter);
+      let capture = png('capture.png', 2 * quarter);
+
+      let media = currentTurnMessageMedia(
+        [
+          userMessage('1', 1, 'First', [old, recent]),
+          userMessage('2', 2, 'Second', [newest]),
+        ],
+        '@aibot:localhost',
+        undefined,
+        { included: [capture], omitted: [] },
+      );
+      assert.deepEqual(
+        media.included.map((f) => f.name),
+        ['recent.png', 'newest.png'],
+        'the earlier file that exactly fills the budget is sent',
+      );
+      assert.deepEqual(
+        media.omitted.map(({ file }) => file.name),
+        ['old.png'],
+        'the next byte is over the budget the tool-result media share',
+      );
+    });
   });
 
   module('tool-result media', () => {
@@ -7121,7 +9193,7 @@ ${patchedFileSource}
     test('a result mixing text files and images embeds only the images', async () => {
       let screenshot = png('view.png');
       mockImage(screenshot);
-      mockResponses.set('http://test.com/card.gts-uploaded', {
+      mockMedia('mxc://mock-server/card-gts-uploaded', {
         ok: true,
         text: 'export class Card {}',
       });
@@ -7134,7 +9206,7 @@ ${patchedFileSource}
           attachedFiles: [
             {
               sourceUrl: 'http://localhost:4201/user/realm/card.gts',
-              url: 'http://test.com/card.gts-uploaded',
+              url: matrixMediaUrl('mxc://mock-server/card-gts-uploaded'),
               name: 'card.gts',
               contentType: 'text/plain',
             },
@@ -7268,7 +9340,7 @@ ${patchedFileSource}
           attachedFiles: [
             {
               sourceUrl: 'https://example.com/report.pdf',
-              url: 'http://test.com/report.pdf-uploaded',
+              url: matrixMediaUrl('mxc://mock-server/report-pdf-uploaded'),
               name: 'report.pdf',
               contentType: 'application/pdf',
               contentSize: 4096,
@@ -7583,17 +9655,15 @@ ${patchedFileSource}
         dataUrlOf(captured),
       ]);
       let labels = trailingParts(prompt)
-        .filter(
-          (p) =>
-            p.type === 'text' && p.text.startsWith('Attached to a tool result'),
-        )
+        .filter((p) => p.type === 'text' && p.text.startsWith('Attached to'))
         .map((p) => p.text);
       assert.deepEqual(
         labels,
         [
+          'Attached to a user message: attached.png (https://example.com/attached.png)',
           'Attached to a tool result: captured.png (https://example.com/captured.png)',
         ],
-        "only the tool result's image is labelled",
+        'each image is labelled with where it came from',
       );
     });
 
@@ -7613,7 +9683,7 @@ ${patchedFileSource}
           requestEventId: '5',
           attachedFiles: [
             {
-              url: 'http://test.com/notes-uploaded',
+              url: matrixMediaUrl('mxc://mock-server/notes-uploaded'),
               name: 'notes.md',
               contentType: 'text/markdown',
             },
@@ -7628,6 +9698,415 @@ ${patchedFileSource}
         ),
         ['current.png'],
       );
+    });
+  });
+
+  module('viewing an earlier attachment', () => {
+    type AttachedFile = {
+      sourceUrl: string;
+      url: string;
+      name: string;
+      contentType: string;
+      contentSize: number;
+    };
+
+    // An uploaded file, stored as the host stores it: under the homeserver's
+    // http download URL for its Matrix media item.
+    let jpg = (name: string, contentSize = 2048): AttachedFile => ({
+      sourceUrl: `boxel-local://3f2a/${name}`,
+      url: fakeMatrixClient.mxcUrlToHttp(
+        `mxc://localhost/${name.replace(/[^A-Za-z0-9_-]/g, '_')}`,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      )!,
+      name,
+      contentType: 'image/jpeg',
+      contentSize,
+    });
+
+    // The bytes the homeserver's media endpoint serves for a file.
+    let storeMedia = (file: AttachedFile) => {
+      mockResponses.set(file.url, {
+        ok: true,
+        text: `bytes-of-${file.name}`,
+      });
+    };
+
+    let dataUrlOf = (file: AttachedFile) =>
+      `data:image/jpeg;base64,${Buffer.from(`bytes-of-${file.name}`).toString('base64')}`;
+
+    let event = (
+      eventId: string,
+      ts: number,
+      sender: string,
+      content: Record<string, unknown>,
+      type = 'm.room.message',
+    ) =>
+      ({
+        type,
+        event_id: eventId,
+        origin_server_ts: ts,
+        content,
+        sender,
+        room_id: 'room1',
+        unsigned: { age: 1000, transaction_id: eventId },
+        status: EventStatus.SENT,
+      }) as unknown as DiscreteMatrixEvent;
+
+    let userMessage = (
+      eventId: string,
+      ts: number,
+      body: string,
+      attachedFiles: AttachedFile[] = [],
+    ) =>
+      event(eventId, ts, '@user:localhost', {
+        msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+        format: 'org.matrix.custom.html',
+        body,
+        data: {
+          context: { tools: [], submode: 'interact', functions: [] },
+          attachedFiles,
+        },
+      });
+
+    let botAnswer = (eventId: string, ts: number, body: string) =>
+      event(eventId, ts, '@aibot:localhost', {
+        msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+        format: 'org.matrix.custom.html',
+        body,
+        isStreamingFinished: true,
+        data: { context: { tools: [], functions: [] } },
+      });
+
+    let viewRequest = (
+      eventId: string,
+      ts: number,
+      callId: string,
+      urls: string[],
+    ) =>
+      event(eventId, ts, '@aibot:localhost', {
+        msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+        format: 'org.matrix.custom.html',
+        body: '',
+        isStreamingFinished: true,
+        data: { context: { tools: [], functions: [] } },
+        [APP_BOXEL_TOOL_REQUESTS_KEY]: [
+          {
+            id: callId,
+            name: VIEW_ATTACHMENT_TOOL_NAME,
+            arguments: JSON.stringify({ urls }),
+          },
+        ],
+      });
+
+    // The result event viewAttachment publishes for a call, as the room
+    // hands it back to the bot.
+    let viewResult = async (
+      eventId: string,
+      ts: number,
+      history: DiscreteMatrixEvent[],
+      requestEventId: string,
+      callId: string,
+      urls: string[],
+    ) => {
+      let sent: { eventType: string; content: any }[] = [];
+      let client = {
+        sendEvent: async (_roomId: string, eventType: string, content: any) => {
+          sent.push({ eventType, content });
+          return { event_id: eventId };
+        },
+      } as any;
+      await fulfillViewAttachmentCall(
+        {
+          id: callId,
+          type: 'function',
+          function: {
+            name: VIEW_ATTACHMENT_TOOL_NAME,
+            arguments: JSON.stringify({ urls }),
+          },
+        },
+        {
+          client,
+          roomId: 'room1',
+          requestEventId,
+          agentId: undefined,
+          attachments: roomAttachments(history, '@aibot:localhost'),
+        },
+      );
+      let { eventType, content } = sent[0];
+      return event(
+        eventId,
+        ts,
+        '@aibot:localhost',
+        { ...content, data: JSON.parse(content.data) },
+        eventType,
+      );
+    };
+
+    let buildPrompt = (history: DiscreteMatrixEvent[]) =>
+      buildPromptForModel(
+        history,
+        '@aibot:localhost',
+        undefined,
+        [],
+        fakeMatrixClient,
+      );
+
+    let trailingParts = (prompt: { content?: unknown }[]) => {
+      let content = prompt[prompt.length - 1]?.content;
+      return Array.isArray(content) ? (content as any[]) : [];
+    };
+
+    let imageUrls = (prompt: { content?: unknown }[]) =>
+      trailingParts(prompt)
+        .filter((p) => p.type === 'image_url')
+        .map((p) => p.image_url.url);
+
+    let textOf = (message: { content?: unknown } | undefined) => {
+      let content = message?.content;
+      return Array.isArray(content)
+        ? (content as any[])
+            .filter((p) => p.type === 'text')
+            .map((p) => p.text)
+            .join('\n')
+        : String(content ?? '');
+    };
+
+    let followUp = 'Which plants are in it?';
+
+    let answeredPhotoTurn = (photo: AttachedFile) => [
+      userMessage('1', 1, 'What is in this photo?', [photo]),
+      botAnswer('2', 2, 'A garden path with a bench.'),
+      userMessage('3', 3, followUp),
+    ];
+
+    test('an image from an answered turn reaches the model again when it views the attachment', async () => {
+      let photo = jpg('sample-photo.jpg');
+      storeMedia(photo);
+      let history = [
+        ...answeredPhotoTurn(photo),
+        viewRequest('4', 4, 'view-1', [photo.sourceUrl]),
+      ];
+      history.push(
+        await viewResult('5', 5, history, '4', 'view-1', [photo.sourceUrl]),
+      );
+
+      let prompt = await buildPrompt(history);
+
+      assert.deepEqual(imageUrls(prompt), [dataUrlOf(photo)]);
+      let parts = trailingParts(prompt);
+      let imageIndex = parts.findIndex((p) => p.type === 'image_url');
+      assert.strictEqual(
+        parts[imageIndex - 1]?.text,
+        'Attached to a tool result: sample-photo.jpg (boxel-local://3f2a/sample-photo.jpg)',
+        'a label naming the file precedes the image',
+      );
+      let toolMessage = prompt.find((m) => m.role === 'tool');
+      assert.ok(
+        textOf(toolMessage).includes(
+          `[sample-photo.jpg](boxel-local://3f2a/sample-photo.jpg): [image/jpeg, 2048 bytes] ${MEDIA_NOT_IN_HISTORY_NOTE}`,
+        ),
+        "the tool message lists the file as metadata, with the tool result's note",
+      );
+    });
+
+    test('viewing an attachment leaves the history before the call byte-identical', async () => {
+      let photo = jpg('sample-photo.jpg');
+      storeMedia(photo);
+      let beforeCall = answeredPhotoTurn(photo);
+      let history = [
+        ...beforeCall,
+        viewRequest('4', 4, 'view-1', [photo.sourceUrl]),
+      ];
+      history.push(
+        await viewResult('5', 5, history, '4', 'view-1', [photo.sourceUrl]),
+      );
+
+      let promptBeforeCall = await buildPrompt(beforeCall);
+      let promptAfterCall = await buildPrompt(history);
+
+      assert.deepEqual(
+        imageUrls(promptBeforeCall),
+        [],
+        'the answered image is not sent before the model asks for it',
+      );
+      let throughFollowUp = (prompt: { role?: string; content?: unknown }[]) =>
+        prompt
+          .slice(0, prompt.findIndex((m) => textOf(m).startsWith(followUp)) + 1)
+          .map((m) => ({ role: m.role, text: textOf(m) }));
+      let expected = throughFollowUp(promptBeforeCall);
+      assert.ok(expected.length > 2, 'the history reaches the follow-up');
+      assert.deepEqual(throughFollowUp(promptAfterCall), expected);
+      assert.ok(
+        expected.some((m) =>
+          m.text.includes(
+            `[sample-photo.jpg](boxel-local://3f2a/sample-photo.jpg): [image/jpeg, 2048 bytes] ${ATTACHED_MEDIA_NOT_IN_HISTORY_NOTE}`,
+          ),
+        ),
+        "the attaching message's metadata names the tool",
+      );
+    });
+
+    test('an attachment over the per-file limit is refused by the tool, and the model reads why', async () => {
+      let photo = jpg('huge.jpg', MAX_TOOL_RESULT_MEDIA_FILE_BYTES + 1);
+      storeMedia(photo);
+      let history = [
+        ...answeredPhotoTurn(photo),
+        viewRequest('4', 4, 'view-1', [photo.sourceUrl]),
+      ];
+      history.push(
+        await viewResult('5', 5, history, '4', 'view-1', [photo.sourceUrl]),
+      );
+
+      let prompt = await buildPrompt(history);
+
+      assert.deepEqual(imageUrls(prompt), []);
+      assert.ok(
+        textOf(prompt.find((m) => m.role === 'tool')).includes(
+          `${photo.sourceUrl} can't be shown: it is larger than 3.75 MiB. Ask the user to attach it again if you need it.`,
+        ),
+        'the tool message gives the reason',
+      );
+    });
+
+    test('a file the budget left out of message media is sent once when viewed, and no longer named as left out', async () => {
+      let photo = jpg('earlier.jpg', 3 * 1024 * 1024);
+      let large = jpg('large.jpg', 14 * 1024 * 1024);
+      storeMedia(photo);
+      storeMedia(large);
+      let turn = [
+        userMessage('1', 1, 'Here is a photo', [photo]),
+        userMessage('2', 2, 'And a much larger one', [large]),
+      ];
+
+      let beforeView = await buildPrompt(turn);
+      assert.deepEqual(
+        imageUrls(beforeView),
+        [dataUrlOf(large)],
+        'the budget leaves the earlier photo out',
+      );
+      assert.ok(
+        textOf(beforeView[beforeView.length - 1]).includes(
+          `earlier.jpg (${photo.sourceUrl}): newer media already fill`,
+        ),
+      );
+
+      let history = [...turn, viewRequest('3', 3, 'view-1', [photo.sourceUrl])];
+      history.push(
+        await viewResult('4', 4, history, '3', 'view-1', [photo.sourceUrl]),
+      );
+      let afterView = await buildPrompt(history);
+
+      assert.deepEqual(
+        imageUrls(afterView),
+        [dataUrlOf(large), dataUrlOf(photo)],
+        'the viewed photo rides once, as tool-result media',
+      );
+      assert.notOk(
+        textOf(afterView[afterView.length - 1]).includes(
+          "The following files attached to the user's messages were not sent",
+        ),
+        'no note names the viewed photo as left out',
+      );
+    });
+
+    test('a file the last message already carries is sent once when the model views it anyway', async () => {
+      let photo = jpg('sample-photo.jpg');
+      storeMedia(photo);
+      let history = [
+        userMessage('1', 1, 'What is in this photo?', [photo]),
+        viewRequest('2', 2, 'view-1', [photo.sourceUrl]),
+      ];
+      history.push(
+        await viewResult('3', 3, history, '2', 'view-1', [photo.sourceUrl]),
+      );
+
+      let prompt = await buildPrompt(history);
+
+      assert.deepEqual(imageUrls(prompt), [dataUrlOf(photo)]);
+    });
+
+    test("a file the last message carries still reaches the model when the tool result's copy can't be sent", async () => {
+      // Declared small, but the stored bytes are over the tool-result
+      // per-file limit, which the message's own copy isn't held to.
+      let photo = jpg('understated.jpg');
+      let bytes = 'x'.repeat(MAX_TOOL_RESULT_MEDIA_FILE_BYTES + 1);
+      mockResponses.set(photo.url, { ok: true, text: bytes });
+      let history = [
+        userMessage('1', 1, 'What is in this photo?', [photo]),
+        viewRequest('2', 2, 'view-1', [photo.sourceUrl]),
+      ];
+      history.push(
+        await viewResult('3', 3, history, '2', 'view-1', [photo.sourceUrl]),
+      );
+
+      let prompt = await buildPrompt(history);
+
+      assert.deepEqual(imageUrls(prompt), [
+        `data:image/jpeg;base64,${Buffer.from(bytes).toString('base64')}`,
+      ]);
+      let parts = trailingParts(prompt);
+      let imageIndex = parts.findIndex((p) => p.type === 'image_url');
+      assert.strictEqual(
+        parts[imageIndex - 1]?.text,
+        `Attached to a user message: understated.jpg (${photo.sourceUrl})`,
+        "the message's copy is the one sent",
+      );
+      assert.notOk(
+        textOf(prompt[prompt.length - 1]).includes('were not sent'),
+        'no note names the file as left out',
+      );
+    });
+
+    test("viewed attachments share the turn's tool-result media budget", async () => {
+      let photos = ['a', 'b', 'c', 'd', 'e'].map((letter) =>
+        jpg(`${letter}.jpg`, 3.5 * 1024 * 1024),
+      );
+      photos.forEach(storeMedia);
+      let urls = photos.map((photo) => photo.sourceUrl);
+      let history = [
+        userMessage('1', 1, 'Here are the photos', photos),
+        botAnswer('2', 2, 'Five garden photos.'),
+        userMessage('3', 3, followUp),
+        viewRequest('4', 4, 'view-1', urls),
+      ];
+      history.push(await viewResult('5', 5, history, '4', 'view-1', urls));
+
+      let prompt = await buildPrompt(history);
+
+      assert.deepEqual(
+        imageUrls(prompt),
+        photos.slice(1).map(dataUrlOf),
+        'the newest files that fit in 16 MiB are sent',
+      );
+      assert.ok(
+        textOf(prompt[prompt.length - 1]).includes(
+          'The following files attached to tool results were not sent to the model, so you cannot see them: a.jpg (boxel-local://3f2a/a.jpg): newer tool-result media already fill the 16 MiB sent per turn',
+        ),
+        'the trailing note names the file the budget left out',
+      );
+    });
+
+    test('a viewed attachment rides only the turn that viewed it', async () => {
+      let photo = jpg('sample-photo.jpg');
+      storeMedia(photo);
+      let history = [
+        ...answeredPhotoTurn(photo),
+        viewRequest('4', 4, 'view-1', [photo.sourceUrl]),
+      ];
+      history.push(
+        await viewResult('5', 5, history, '4', 'view-1', [photo.sourceUrl]),
+        botAnswer('6', 6, 'Ferns and a maple.'),
+        userMessage('7', 7, 'Thanks. Now something else.'),
+      );
+
+      let prompt = await buildPrompt(history);
+
+      assert.deepEqual(imageUrls(prompt), []);
     });
   });
 
@@ -7653,7 +10132,7 @@ ${patchedFileSource}
             attachedFiles: [
               {
                 sourceUrl: 'http://test.com/my-realm/allowed-file.ts',
-                url: 'http://test.com/allowed-uploaded.ts',
+                url: matrixMediaUrl('mxc://mock-server/allowed-uploaded-ts'),
                 name: 'allowed-file.ts',
                 contentType: 'text/plain',
               },
@@ -7715,11 +10194,11 @@ ${patchedFileSource}
       },
     ];
 
-    mockResponses.set('http://test.com/allowed-uploaded.ts', {
+    mockMedia('mxc://mock-server/allowed-uploaded-ts', {
       ok: true,
       text: 'export const allowed = true;',
     });
-    mockResponses.set('http://test.com/not-attached-uploaded.ts', {
+    mockMedia('mxc://mock-server/not-attached-uploaded-ts', {
       ok: true,
       text: 'export const secret = "should not be readable";',
     });
@@ -8446,6 +10925,10 @@ module('markdown skills', () => {
 module('markdown skill tools', (hooks) => {
   let fakeMatrixClient: FakeMatrixClient;
   let mockResponses: Map<string, { ok: boolean; text: string }>;
+  // Stores a response under the homeserver download URL for a Matrix media
+  // item, the only URL the bot downloads it from.
+  let mockMedia = (mxcUrl: string, response: { ok: boolean; text: string }) =>
+    mockResponses.set(matrixMediaUrl(mxcUrl), response);
   let originalFetch: any;
 
   hooks.beforeEach(() => {
@@ -8575,7 +11058,7 @@ module('markdown skill tools', (hooks) => {
   // its uploaded definitions ('toolDefinitions', or the pre-rename
   // 'commandDefinitions' that old rooms replay).
   function skillsRoomFixture(definitionsKey: string) {
-    mockResponses.set('mxc://mock-server/switch-submode-def', {
+    mockMedia('mxc://mock-server/switch-submode-def', {
       ok: true,
       text: JSON.stringify({
         codeRef: {
@@ -8729,6 +11212,69 @@ module('markdown skill tools', (hooks) => {
     assert.strictEqual(tools[0].function.description, 'Plans a trip');
   });
 
+  test('a compaction carries each event that contributes a new tool, in order', async () => {
+    const userContextMessage = {
+      type: 'm.room.message',
+      event_id: 'user-1',
+      origin_server_ts: 1500,
+      sender: '@user:localhost',
+      room_id: 'room1',
+      content: {
+        msgtype: APP_BOXEL_MESSAGE_MSGTYPE,
+        body: 'hi',
+        data: {
+          context: {
+            tools: [
+              {
+                type: 'function',
+                function: { name: 'context-tool', parameters: {} },
+              },
+            ],
+          },
+        },
+      },
+    } as unknown as DiscreteMatrixEvent;
+    const forgedRead = {
+      ...readResultEvent('forged', 1800, [discoveredDef('forged-tool')]),
+      sender: '@user:localhost',
+    } as DiscreteMatrixEvent;
+
+    assert.deepEqual(
+      toolSourceEventIdsToCarry(
+        [
+          readResultEvent('read-1', 1000, [discoveredDef('plan-trip_ab12')]),
+          userContextMessage,
+          // Adds nothing new.
+          readResultEvent('read-2', 2000, [discoveredDef('plan-trip_ab12')]),
+          forgedRead,
+          readResultEvent('read-3', 3000, [
+            discoveredDef('plan-trip_ab12'),
+            discoveredDef('book-hotel_cd34'),
+          ]),
+        ],
+        '@aibot:localhost',
+      ),
+      ['read-1', 'user-1', 'read-3'],
+    );
+  });
+
+  test('a compaction carries the same tool from each skill that declares it', async () => {
+    const otherSkillUrl = 'http://test-realm/other-skill/SKILL.md';
+    assert.deepEqual(
+      toolSourceEventIdsToCarry(
+        [
+          readResultEvent('read-1', 1000, [discoveredDef('plan-trip_ab12')]),
+          readResultEvent('read-2', 2000, [
+            discoveredDef('plan-trip_ab12', { skillUrl: otherSkillUrl }),
+          ]),
+        ],
+        '@aibot:localhost',
+      ),
+      ['read-1', 'read-2'],
+      'disabling the first skill leaves the tool from the second',
+    );
+  });
+
   test('a re-read of a skill cannot mutate or remove earlier definitions', async () => {
     // The tools array renders ahead of message history, so a later read of
     // an edited skill file must not rewrite bytes the cache has already
@@ -8859,7 +11405,7 @@ module('markdown skill tools', (hooks) => {
   test('a skill disabled in room state contributes no discovered tools', async () => {
     // Disabled skills' contents are downloaded to learn which names they
     // declare — the removable set.
-    mockResponses.set('mxc://mock-server/trip-planner', {
+    mockMedia('mxc://mock-server/trip-planner', {
       ok: true,
       text: [
         '---',
@@ -8916,7 +11462,7 @@ module('markdown skill tools', (hooks) => {
     // mid-session to drop a tool must not shrink the array: the historical
     // state event still carries the definition, and dropping it would
     // rewrite the request's leading bytes and reset the cache.
-    mockResponses.set('mxc://mock-server/removed-tool-def', {
+    mockMedia('mxc://mock-server/removed-tool-def', {
       ok: true,
       text: JSON.stringify({
         codeRef: {
@@ -9056,19 +11602,19 @@ module('absolutizeSkillLinks', () => {
   const INDEX = 'https://localhost:4201/skills/index.md';
 
   test('resolves a document-relative link against the skill url', () => {
-    // The skills realm is itself named `skills`, so a link relative to the
-    // index (which lives at the realm root) doubles the segment — the exact
-    // shape the ai-bot used to flatten to a 404.
     assert.strictEqual(
-      absolutizeSkillLinks('See [boxel](skills/boxel/SKILL.md).', INDEX),
-      'See [boxel](https://localhost:4201/skills/skills/boxel/SKILL.md).',
+      absolutizeSkillLinks('See [boxel](boxel/SKILL.md).', INDEX),
+      'See [boxel](https://localhost:4201/skills/boxel/SKILL.md).',
     );
   });
 
-  test('resolves against the skill url, not a shorter prefix', () => {
+  test('resolves a parent-relative link against the skill url', () => {
     assert.strictEqual(
-      absolutizeSkillLinks('[g](skills/glossary.md)', INDEX),
-      '[g](https://localhost:4201/skills/skills/glossary.md)',
+      absolutizeSkillLinks(
+        '[g](../glossary.md)',
+        'https://localhost:4201/skills/boxel/SKILL.md',
+      ),
+      '[g](https://localhost:4201/skills/glossary.md)',
     );
   });
 
@@ -9088,8 +11634,44 @@ module('absolutizeSkillLinks', () => {
     );
   });
 
+  test('leaves a [x](y) inside a fenced block or code span as written', () => {
+    let body = [
+      'Read [the rules](references/rules.md).',
+      '```ts',
+      'return [...super[getMenuItems](params)];',
+      '```',
+      '~~~',
+      'Links look like [text](url).',
+      '~~~',
+      'Write a link as `[text](url)`, or ``[a](b)`` with [a link](x.md) after.',
+      'See [`boxel/`](boxel/SKILL.md).',
+    ].join('\n');
+    assert.strictEqual(
+      absolutizeSkillLinks(body, INDEX),
+      [
+        'Read [the rules](https://localhost:4201/skills/references/rules.md).',
+        '```ts',
+        'return [...super[getMenuItems](params)];',
+        '```',
+        '~~~',
+        'Links look like [text](url).',
+        '~~~',
+        'Write a link as `[text](url)`, or ``[a](b)`` with [a link](https://localhost:4201/skills/x.md) after.',
+        'See [`boxel/`](https://localhost:4201/skills/boxel/SKILL.md).',
+      ].join('\n'),
+    );
+  });
+
+  test('a fenced block that is never closed runs to the end of the body', () => {
+    let body = '[a](a.md)\n```\n[b](b.md)\n';
+    assert.strictEqual(
+      absolutizeSkillLinks(body, INDEX),
+      '[a](https://localhost:4201/skills/a.md)\n```\n[b](b.md)\n',
+    );
+  });
+
   test('leaves the body untouched when the id is not an absolute url', () => {
-    let body = '[boxel](skills/boxel/SKILL.md)';
+    let body = '[boxel](boxel/SKILL.md)';
     assert.strictEqual(
       absolutizeSkillLinks(body, '@cardstack/skills/index.md'),
       body,
@@ -9103,27 +11685,51 @@ module('absolutizeSkillLinks', () => {
         id: INDEX,
         attributes: {
           title: 'Index',
-          instructions: 'Read [boxel](skills/boxel/SKILL.md).',
+          instructions: 'Read [boxel](boxel/SKILL.md).',
         },
       },
     ]);
     assert.true(
-      message.includes(
-        '[boxel](https://localhost:4201/skills/skills/boxel/SKILL.md)',
-      ),
+      message.includes('[boxel](https://localhost:4201/skills/boxel/SKILL.md)'),
       'the prompt carries a copy-ready absolute url',
     );
   });
 });
 
-module('skill feature sections', () => {
+module('skill feature sections', (hooks) => {
+  // The tests register a stand-in feature of their own, so they hold whatever
+  // features are registered, and put back what the registries held for it.
+  // They are read-only by type.
+  const FEATURE = 'stand-in-feature';
+  let features = SKILL_FEATURES as Record<string, string>;
+  let featureRealms = SKILL_FEATURE_REALMS as Record<string, string[]>;
+  let savedFeature: string | undefined;
+  let savedRealms: string[] | undefined;
+  hooks.beforeEach(() => {
+    savedFeature = features[FEATURE];
+    savedRealms = featureRealms[FEATURE];
+    features[FEATURE] = 'Does nothing.';
+  });
+  hooks.afterEach(() => {
+    if (savedFeature) {
+      features[FEATURE] = savedFeature;
+    } else {
+      delete features[FEATURE];
+    }
+    if (savedRealms) {
+      featureRealms[FEATURE] = savedRealms;
+    } else {
+      delete featureRealms[FEATURE];
+    }
+  });
+
   const INDEX = 'https://localhost:4201/skills/index.md';
   const instructions = [
     'Before.',
     '',
-    '<!-- feature:catalog-reuse -->',
+    `<!-- feature:${FEATURE} -->`,
     'Search the catalog first.',
-    '<!-- /feature:catalog-reuse -->',
+    `<!-- /feature:${FEATURE} -->`,
     '',
     'After.',
   ].join('\n');
@@ -9141,7 +11747,7 @@ module('skill feature sections', () => {
   });
 
   test('keeps a feature section, without its markers, when its feature is enabled', () => {
-    let [message] = skillCardsToMessages([skill], ['catalog-reuse']);
+    let [message] = skillCardsToMessages([skill], [FEATURE]);
     assert.true(message.includes('Search the catalog first.'));
     assert.false(message.includes('feature:'), 'the markers are removed');
   });
@@ -9157,16 +11763,16 @@ module('skill feature sections', () => {
     assert.deepEqual(sessionSkillFeatures([], bot), []);
     assert.deepEqual(
       sessionSkillFeatures(
-        [message(user, 'boxel-debug:feature:enable:catalog-reuse')],
+        [message(user, `boxel-debug:feature:enable:${FEATURE}`)],
         bot,
       ),
-      ['catalog-reuse'],
+      [FEATURE],
     );
     assert.deepEqual(
       sessionSkillFeatures(
         [
-          message(user, 'boxel-debug:feature:enable:catalog-reuse'),
-          message(user, 'boxel-debug:feature:disable:catalog-reuse'),
+          message(user, `boxel-debug:feature:enable:${FEATURE}`),
+          message(user, `boxel-debug:feature:disable:${FEATURE}`),
         ],
         bot,
       ),
@@ -9175,11 +11781,42 @@ module('skill feature sections', () => {
     );
     assert.deepEqual(
       sessionSkillFeatures(
-        [message(bot, 'boxel-debug:feature:enable:catalog-reuse')],
+        [message(bot, `boxel-debug:feature:enable:${FEATURE}`)],
         bot,
       ),
       [],
       'the bot cannot enable a feature',
     );
+    assert.deepEqual(
+      sessionSkillFeatures(
+        [message(user, 'boxel-debug:feature:enable:constructor')],
+        bot,
+      ),
+      [],
+      'a name inherited from Object.prototype is not a feature',
+    );
+  });
+
+  // The type of SKILL_FEATURE_REALMS rejects an unregistered key only while
+  // SKILL_FEATURES has an entry: against an empty registry TypeScript skips
+  // the excess-property check. A realm under an unregistered key would be
+  // left out of every room's searches, with no command that can enable it.
+  test('every feature that gates realms is a registered feature', () => {
+    assert.deepEqual(
+      Object.keys(SKILL_FEATURE_REALMS).filter(
+        (feature) => !Object.hasOwn(SKILL_FEATURES, feature),
+      ),
+      [],
+    );
+  });
+
+  test('the catalog is searched in a room that enabled no feature', () => {
+    assert.false(realmsOfDisabledFeatures([]).includes(CATALOG_REALM_PREFIX));
+  });
+
+  test("a feature's realms are left out until the room enables it", () => {
+    featureRealms[FEATURE] = ['@cardstack/some-realm/'];
+    assert.deepEqual(realmsOfDisabledFeatures([]), ['@cardstack/some-realm/']);
+    assert.deepEqual(realmsOfDisabledFeatures([FEATURE]), []);
   });
 });

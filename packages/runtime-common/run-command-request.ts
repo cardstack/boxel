@@ -8,6 +8,7 @@ import {
   type DBAdapter,
   type RealmPermissions,
 } from './index.ts';
+import { isAutomationCommand } from './automation-run-command.ts';
 
 // Everything a run-command invocation needs to reach the prerenderer.
 export interface PreparedRunCommand {
@@ -46,7 +47,7 @@ export type PrepareRunCommandResult =
  */
 export async function prepareRunCommand({
   dbAdapter,
-  matrixURL,
+  matrixServerName,
   createPrerenderAuth,
   realmURL,
   runAs,
@@ -54,7 +55,8 @@ export async function prepareRunCommand({
   commandInput,
 }: {
   dbAdapter: DBAdapter;
-  matrixURL: string;
+  // The paired homeserver's server name, which a bare `runAs` localpart is on.
+  matrixServerName: string;
   createPrerenderAuth: (
     userId: string,
     permissions: RealmPermissions,
@@ -66,7 +68,17 @@ export async function prepareRunCommand({
 }): Promise<PrepareRunCommandResult> {
   let normalizedRealmURL = ensureTrailingSlash(realmURL);
   let context = { command, realmURL: normalizedRealmURL };
-  let runAsUserId = ensureFullMatrixUserId(runAs, matrixURL);
+  // The automation command runs only as an automation run, with the run's
+  // token in a tab of its own (ADR 025 §1.3), never with the user's sessions
+  // for every realm they can reach.
+  if (isAutomationCommand(command)) {
+    return {
+      ok: false,
+      error: `${command} runs only as an automation run`,
+      context,
+    };
+  }
+  let runAsUserId = ensureFullMatrixUserId(runAs, matrixServerName);
   // The effective set the realm itself enforces: its `users` and `*` grants
   // unioned with the runner's own row. A session token is rejected when its
   // permissions claim differs from that union in either direction, so on a
@@ -76,7 +88,7 @@ export async function prepareRunCommand({
     dbAdapter,
     new URL(normalizedRealmURL),
     runAsUserId,
-    matrixURL,
+    matrixServerName,
   );
   if (userPermissions.length === 0) {
     return {
@@ -88,6 +100,7 @@ export async function prepareRunCommand({
 
   let allUserPermissions = await fetchUserPermissions(dbAdapter, {
     userId: runAsUserId,
+    includePublicRealms: true,
   });
   // Only the realm the command names carries the effective set. The sibling
   // entries come from the per-user enumeration, which reads each realm's own

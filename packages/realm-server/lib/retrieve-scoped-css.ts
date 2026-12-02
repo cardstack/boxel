@@ -6,10 +6,15 @@ import {
   isScopedCSSRequest,
   parseScopedCSSRequest,
 } from '@cardstack/runtime-common/scoped-css';
-import {
-  indexURLCandidates,
-  indexCandidateExpressions,
-} from './index-url-utils.ts';
+import { indexURLCandidates, pageRowExpressions } from './index-url-utils.ts';
+import { matchedRead, type PageRead } from './index-html-injection.ts';
+
+// A page's scoped CSS, with the card or file whose row it came from (see
+// `RetrievedMarkup`).
+export interface RetrievedScopedCSS {
+  css: string | null;
+  read: PageRead | null;
+}
 
 export async function retrieveScopedCSS({
   cardURL,
@@ -22,31 +27,33 @@ export async function retrieveScopedCSS({
     debug: (...args: unknown[]) => void;
     trace: (...args: unknown[]) => void;
   };
-}): Promise<string | null> {
+}): Promise<RetrievedScopedCSS> {
   let candidates = indexURLCandidates(cardURL);
 
   if (candidates.length === 0) {
-    return null;
+    return { css: null, read: null };
   }
 
   // The scoped-CSS URLs needed to serve a card's HTML ride on the
   // prerendered_html `deps` / `last_known_good_deps` — the deps captured by
   // the render that produced the HTML being served. The boxel_index join
-  // scopes the lookup to a live instance row and supplies the generation.
+  // scopes the lookup to a live row serving the page (see
+  // `pageRowExpressions`) and supplies the generation.
   let scopedCSSQuery: Expression = [
     `
       SELECT ph.deps AS deps,
              ph.last_known_good_deps AS last_known_good_deps,
+             i.url AS url,
+             i.type AS type,
              i.generation
       FROM boxel_index AS i
       JOIN prerendered_html AS ph
         ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
-      WHERE i.type = 'instance'
-        AND i.is_deleted IS NOT TRUE
+      WHERE i.is_deleted IS NOT TRUE
         AND (ph.deps IS NOT NULL OR ph.last_known_good_deps IS NOT NULL)
         AND
     `,
-    ...indexCandidateExpressions(candidates, 'i'),
+    ...pageRowExpressions(cardURL, 'i'),
     `
       ORDER BY i.generation DESC
       LIMIT 1
@@ -71,6 +78,8 @@ export async function retrieveScopedCSS({
     | {
         deps?: string[] | string | null;
         last_known_good_deps?: string[] | string | null;
+        url?: string;
+        type?: string;
         generation?: string | number;
       }
     | undefined;
@@ -86,7 +95,10 @@ export async function retrieveScopedCSS({
     scopedCSS = await resolveScopedCSSFromDeps(lastKnownGoodDeps, lookup);
   }
 
-  return scopedCSS;
+  return {
+    css: scopedCSS,
+    read: scopedCSS ? matchedRead(depsRow) : null,
+  };
 }
 
 // Resolve the stylesheets a deps list references, deduped and joined in dep
@@ -141,6 +153,13 @@ export async function resolveScopedCSSFromDeps(
 // Interned stylesheets are content-addressed, so the lookup is by hash alone:
 // any realm's copy of the same bytes qualifies, which keeps deps on modules
 // from other realms (base-realm components) servable.
+//
+// Each realm interns its own copy, so a stylesheet many realms share (a base
+// component's, say) has a row per realm. The lookup reads one copy per hash
+// rather than every copy: matching the hashes with `IN` returns all of them,
+// which on a deployed database is tens of thousands of rows and tens of
+// megabytes of CSS for a page that uses a few hundred kilobytes, and grows with
+// every realm created.
 export async function lookupScopedCSSByHash(
   dbAdapter: DBAdapter,
   hashes: string[],
@@ -148,10 +167,15 @@ export async function lookupScopedCSSByHash(
   if (hashes.length === 0) {
     return new Map();
   }
-  let placeholders = hashes.map((_, i) => `$${i + 1}`).join(', ');
   let rows = (await dbAdapter.execute(
-    `SELECT hash, css FROM scoped_css WHERE hash IN (${placeholders})`,
-    { bind: hashes },
-  )) as { hash: string; css: string }[];
-  return new Map(rows.map(({ hash, css }) => [hash, css]));
+    `SELECT h.hash,
+            (SELECT s.css FROM scoped_css AS s WHERE s.hash = h.hash LIMIT 1) AS css
+     FROM unnest($1::varchar[]) AS h(hash)`,
+    { bind: [hashes] },
+  )) as { hash: string; css: string | null }[];
+  return new Map(
+    rows
+      .filter((row): row is { hash: string; css: string } => row.css != null)
+      .map(({ hash, css }) => [hash, css]),
+  );
 }

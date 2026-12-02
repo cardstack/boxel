@@ -6,11 +6,18 @@ import {
   dbAdapterQuerier,
   param,
   query,
+  separatedByCommas,
+  type Expression,
   type Querier,
   upsert,
 } from '../expression.ts';
-import { fetchMatrixProfile, getMatrixUsername } from '../matrix-client.ts';
-import { effectiveRealmPermissions } from '../realm-permission-checker.ts';
+import { aiBotUsername, submissionBotUsername } from '../constants.ts';
+import { getMatrixUsername } from '../matrix-client.ts';
+import { isUserOfMatrixServer } from '../matrix-server-name.ts';
+import {
+  accountCheck,
+  effectiveRealmPermissions,
+} from '../realm-permission-checker.ts';
 
 async function insertPermission(
   dbAdapter: DBAdapter,
@@ -139,23 +146,349 @@ export async function fetchRealmPermissions(
  * One user's effective permissions in one realm — what `Realm#checkPermission`
  * will compute for them, so this is the set to mint a session token from.
  *
- * Takes a homeserver URL rather than a matrix client because the callers that
- * need it most are worker tasks, which run in a child process that holds no
- * client. The URL is used only to resolve a `users` grant, and only when the
- * realm actually carries one.
+ * Needs only the database and the paired homeserver's server name, so it
+ * serves worker tasks, which run in a child process that holds no matrix
+ * client. A `users` grant is resolved against the realm server's `users`
+ * table (`accountCheck`), and only when the realm carries one and the user
+ * is on the paired homeserver (ADR 004 §1.4).
  */
 export async function fetchEffectiveRealmPermissions(
   dbAdapter: DBAdapter,
   realmURL: URL,
   username: string,
-  matrixURL: string,
+  matrixServerName: string,
 ): Promise<RealmAction[]> {
   let realmPermissions = await fetchRealmPermissions(dbAdapter, realmURL);
   return await effectiveRealmPermissions(
     realmPermissions,
     username,
-    async () => !!(await fetchMatrixProfile(new URL(matrixURL), username)),
+    matrixServerName,
+    accountCheck(dbAdapter, username),
   );
+}
+
+// The permission rows that grant to many accounts at once: `*` (everyone,
+// Boxel account or not) and `users` (any user of the paired homeserver with a
+// Boxel account).
+const wildcardUsernames = new Set(['*', 'users']);
+
+// The platform's service accounts, by matrix localpart. `realm_server` is the
+// account a deployed realm server signs in as.
+const botLocalparts = new Set([
+  aiBotUsername,
+  submissionBotUsername,
+  'realm_server',
+]);
+
+// A realm's own matrix user is `@realm/…` for a published realm and
+// `@<name>_realm` for a bootstrap realm; the shared accounts that sync content
+// into bootstrap realms are `@<name>_writer`; a test stack's realm server is
+// `@<name>_realm-server`. Matching the naming convention, rather than listing
+// the accounts, keeps a newly added bootstrap realm from counting as a person.
+// Registration doesn't reserve the suffixes, so a person can pick one and be
+// treated as a bot. That withholds what a person would get, such as counting
+// as a direct writer. It also lets them invite, or be invited by, an end user
+// they share no realm with (`/_invite-check` and the homeserver's invite
+// module). The invite module judges an invite to an end user by every end
+// user the room already holds, so the name can't put two end users who share
+// no realm into one room (ADR 011 §1.5).
+const botLocalpartSuffixes = ['_realm', '_writer', '_realm-server'];
+
+// The localpart of `userId` when it is the full Matrix id of an account on
+// `matrixServerName`. Undefined for an account on any other server, and for
+// text that is no Matrix id, such as a wildcard row's `*` or `users`. Every
+// service account the platform runs lives on the realm server's paired
+// homeserver (ADR 004 §1.1), so an account elsewhere is never one of them,
+// whatever it is called (ADR 004 §1.2).
+function localpartOn(
+  userId: string,
+  matrixServerName: string,
+): string | undefined {
+  return isUserOfMatrixServer(userId, matrixServerName)
+    ? getMatrixUsername(userId)
+    : undefined;
+}
+
+// Whether `userId` is the account a published realm is registered under:
+// `@realm/<directory>_<id>` on the paired homeserver.
+export function isPublishedRealmAccount(
+  userId: string,
+  matrixServerName: string,
+): boolean {
+  return localpartOn(userId, matrixServerName)?.startsWith('realm/') ?? false;
+}
+
+// Whether `userId` is one of the platform's service accounts rather than a
+// person: an account on the paired homeserver named by one of the conventions
+// above. ADR 011 calls these service users; a room may hold any number of
+// them beside one end user.
+export function isBotAccount(
+  userId: string,
+  matrixServerName: string,
+): boolean {
+  let localpart = localpartOn(userId, matrixServerName);
+  if (localpart === undefined) {
+    return false;
+  }
+  return (
+    localpart.startsWith('realm/') ||
+    botLocalparts.has(localpart) ||
+    botLocalpartSuffixes.some((suffix) => localpart.endsWith(suffix))
+  );
+}
+
+function isDirectWriterRow(
+  username: string,
+  write: boolean,
+  matrixServerName: string,
+): boolean {
+  return (
+    write &&
+    !wildcardUsernames.has(username) &&
+    !isBotAccount(username, matrixServerName)
+  );
+}
+
+// The realm endpoints `_create-realm` accepts.
+export const realmEndpointPattern = /^[a-z0-9-]+$/;
+
+// Where the realm an owner makes at an endpoint lives on a realm server.
+export function realmURLFor(
+  realmServerURL: URL,
+  ownerUserId: string,
+  endpoint: string,
+): string {
+  return new URL(
+    `${realmServerURL.pathname.replace(/\/$/, '')}/${getMatrixUsername(ownerUserId)}/${endpoint}/`,
+    realmServerURL,
+  ).href;
+}
+
+// Whether `realmURL` is where `_create-realm` puts a realm `userId` makes on
+// the realm server at `realmServerURL`.
+function isInOwnNamespace(
+  realmURL: URL,
+  userId: string,
+  realmServerURL: URL,
+): boolean {
+  let endpoint = realmURL.pathname.split('/').filter(Boolean).pop();
+  return (
+    endpoint !== undefined &&
+    realmEndpointPattern.test(endpoint) &&
+    realmURL.href === realmURLFor(realmServerURL, userId, endpoint)
+  );
+}
+
+/**
+ * Whether `userId` administers the realm at `realmURL`, whose permissions
+ * these are: their own row grants `write` (ADR 024 §1.3), and they are a
+ * person, as `isDirectWriter` answers it. A service account's `write` admits
+ * administering only a realm it created under its own name on this realm
+ * server, so the write it holds on a shared realm never lets it delete,
+ * archive or publish that realm. It is still no direct writer there: nothing
+ * a realm takes on in a person's name is taken on in a service account's.
+ * `realm-owner` plays no part: it names the user the realm is indexed as, not
+ * an authority (ADR 006 §1.2).
+ */
+export function isRealmAdministrator(
+  permissions: RealmPermissions,
+  userId: string,
+  matrixServerName: string,
+  realmURL: URL,
+  realmServerURL: URL,
+): boolean {
+  let write = permissions[userId]?.includes('write') ?? false;
+  return (
+    isDirectWriterRow(userId, write, matrixServerName) ||
+    (write &&
+      isBotAccount(userId, matrixServerName) &&
+      isInOwnNamespace(realmURL, userId, realmServerURL))
+  );
+}
+
+/**
+ * The users a realm's permission rows name: every row but `*` and `users`.
+ * These are the users whose realm lists change when the realm is archived,
+ * restored or deleted.
+ */
+export function namedRealmUsers(permissions: RealmPermissions): string[] {
+  return Object.keys(permissions).filter(
+    (username) => !wildcardUsernames.has(username),
+  );
+}
+
+/**
+ * Whether `userId` is a direct writer of the realm: a person whose own
+ * permission row grants `write`. It is the narrower question asked before a
+ * realm takes something on in a person's name, such as a shared key or an
+ * automation they pay for, so it answers for that person alone. A
+ * `*` or `users` row grants write to everyone it matches without naming
+ * anyone, a bot account acts for the platform rather than a person, and a
+ * policy grant admits a write without making its caller a writer of the
+ * realm, so none of them counts. `matrixServerName` names the paired
+ * homeserver, the only server a bot account can be on.
+ *
+ * Read fresh on each call, like every permission check, so a removed row
+ * stops counting at once.
+ */
+export async function isDirectWriter(
+  dbAdapter: DBAdapter,
+  realmURL: URL,
+  userId: string,
+  matrixServerName: string,
+): Promise<boolean> {
+  let [row] = (await query(dbAdapter, [
+    `SELECT write FROM realm_user_permissions WHERE realm_url =`,
+    param(realmURL.href),
+    `AND username =`,
+    param(userId),
+  ])) as { write: boolean }[];
+  return !!row && isDirectWriterRow(userId, row.write, matrixServerName);
+}
+
+/**
+ * Whether two users each hold a permission row that names them in the same
+ * realm and grants them something: the condition under which ADR 011 §1.2
+ * lets Boxel reveal each one's Matrix id to the other. Both arguments are
+ * full Matrix ids, so the `*` and `users` rows, which name no one, can't
+ * match either side; a policy grant is not a row at all. Read fresh on each
+ * call, like every permission check, so a removed row stops counting at once.
+ */
+export async function shareARealmGrant(
+  dbAdapter: DBAdapter,
+  userIdA: string,
+  userIdB: string,
+): Promise<boolean> {
+  if (wildcardUsernames.has(userIdA) || wildcardUsernames.has(userIdB)) {
+    return false;
+  }
+  let rows = await query(dbAdapter, [
+    `SELECT 1 FROM realm_user_permissions a`,
+    `JOIN realm_user_permissions b ON a.realm_url = b.realm_url`,
+    `WHERE a.username =`,
+    param(userIdA),
+    `AND b.username =`,
+    param(userIdB),
+    `AND (a.read OR a.write OR a.realm_owner)`,
+    `AND (b.read OR b.write OR b.realm_owner)`,
+    `LIMIT 1`,
+  ]);
+  return rows.length > 0;
+}
+
+/**
+ * `isDirectWriter`, asked inside the caller's transaction with the person's
+ * permission row locked until it ends. Anything that takes something on in a
+ * person's name on the strength of the answer asks it this way, so a change
+ * to that row made meanwhile waits for the caller's work to commit and then
+ * sees it.
+ */
+export async function isDirectWriterLocked(
+  txQuerier: Querier,
+  realmURL: URL,
+  userId: string,
+  matrixServerName: string,
+): Promise<boolean> {
+  let [row] = (await txQuerier([
+    `SELECT write FROM realm_user_permissions WHERE realm_url =`,
+    param(realmURL.href),
+    `AND username =`,
+    param(userId),
+    `FOR SHARE`,
+  ])) as { write: boolean }[];
+  return !!row && isDirectWriterRow(userId, row.write, matrixServerName);
+}
+
+/**
+ * The realm's direct writers, as `isDirectWriter` answers it, in username
+ * order.
+ */
+export async function fetchDirectWriters(
+  dbAdapter: DBAdapter,
+  realmURL: URL,
+  matrixServerName: string,
+): Promise<string[]> {
+  let rows = (await query(dbAdapter, [
+    `SELECT username, write FROM realm_user_permissions WHERE write = true AND realm_url =`,
+    param(realmURL.href),
+    `ORDER BY username`,
+  ])) as { username: string; write: boolean }[];
+  return rows
+    .filter(({ username, write }) =>
+      isDirectWriterRow(username, write, matrixServerName),
+    )
+    .map(({ username }) => username);
+}
+
+export interface DirectWriterRealm {
+  url: string;
+  // From the realm's indexed `realm.json`; null until that is indexed.
+  name: string | null;
+}
+
+/**
+ * The realms `userId` is a direct writer of, as `isDirectWriter` answers it,
+ * named from each realm's indexed `realm.json` so that listing them mounts
+ * none of them. Archived realms and published snapshots are left out. A
+ * permission row is all this reads, so a caller that offers these realms
+ * checks that each is still served. In URL order.
+ */
+export async function fetchDirectWriterRealms(
+  dbAdapter: DBAdapter,
+  userId: string,
+  matrixServerName: string,
+): Promise<DirectWriterRealm[]> {
+  return (await fetchNamedRealmRows(dbAdapter, userId, 'write'))
+    .filter(({ username, write }) =>
+      isDirectWriterRow(username, write, matrixServerName),
+    )
+    .map(({ realm_url, name }) => ({ url: realm_url, name }));
+}
+
+/**
+ * The realms `userId` can read by a permission row of their own, named and
+ * filtered as `fetchDirectWriterRealms` does. A realm readable by everyone
+ * (`*`) or by every signed-in user (`users`) isn't one of theirs, so it isn't
+ * listed. In URL order.
+ */
+export async function fetchOwnReadableRealms(
+  dbAdapter: DBAdapter,
+  userId: string,
+): Promise<DirectWriterRealm[]> {
+  return (await fetchNamedRealmRows(dbAdapter, userId, 'read')).map(
+    ({ realm_url, name }) => ({ url: realm_url, name }),
+  );
+}
+
+// The user's own permission rows granting `action`, with each realm's name
+// from its indexed `realm.json`, leaving out archived realms and published
+// snapshots.
+async function fetchNamedRealmRows(
+  dbAdapter: DBAdapter,
+  userId: string,
+  action: 'read' | 'write',
+) {
+  return (await query(dbAdapter, [
+    `SELECT rup.realm_url, rup.username, rup.write,
+            config.pristine_doc->'attributes'->'cardInfo'->>'name' AS name
+     FROM realm_user_permissions rup
+     LEFT JOIN realm_registry rr
+       ON rr.url = rup.realm_url AND rr.kind = 'published'
+     LEFT JOIN boxel_index config
+       ON config.url = rup.realm_url || 'realm.json'
+      AND config.realm_url = rup.realm_url
+      AND config.type = 'instance'
+      AND (config.is_deleted = FALSE OR config.is_deleted IS NULL)
+     WHERE rr.url IS NULL AND rup.${action} = true AND rup.username =`,
+    param(userId),
+    `AND rup.realm_url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)
+     ORDER BY rup.realm_url`,
+  ])) as {
+    realm_url: string;
+    username: string;
+    write: boolean;
+    name: string | null;
+  }[];
 }
 
 export async function fetchUserPermissions(
@@ -167,17 +500,27 @@ export async function fetchUserPermissions(
     // enumeration so _realm-auth, multi-realm authorization, the indexer
     // sweep, etc. see only active realms. Set true to include them.
     // The archive-management endpoints reach archived realms by URL via
-    // fetchRealmPermissions / fetchArchivedRealmsForOwner instead, so
+    // fetchRealmPermissions / fetchArchivedRealmsForAdministrator instead, so
     // they bypass this filter and don't need the opt-in.
     includeArchived?: boolean;
+    // Realms readable by everyone (a `'*'` read row) are reachable by every
+    // user, so they aren't part of a user's own set: by default only realms
+    // the user has a row of their own for are returned. Set true to add the
+    // world-readable realms too, as anything that authorizes or renders on
+    // the user's behalf needs. Ignored with `onlyOwnRealms`.
+    includePublicRealms?: boolean;
   },
 ): Promise<{
   [realm: string]: RealmAction[];
 }> {
-  const { userId, onlyOwnRealms = false, includeArchived = false } = args;
-  // Render the archive predicate inline rather than appending a fragment:
-  // the `false` branch's UNION applies the filter to both arms, so a
-  // single composable expression keeps the two arms in sync.
+  const {
+    userId,
+    onlyOwnRealms = false,
+    includeArchived = false,
+    includePublicRealms = false,
+  } = args;
+  // Rendered inline into each arm below rather than appended once, so the
+  // own-rows arm and the public arm filter archived realms the same way.
   const excludeArchivedSql = includeArchived
     ? ''
     : `AND realm_url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)`;
@@ -188,42 +531,36 @@ export async function fetchUserPermissions(
     realm_owner: boolean;
   }[];
 
-  if (onlyOwnRealms) {
-    // Only get realms where user is owner
-    permissions = (await query(dbAdapter, [
-      `SELECT realm_url, read, write, realm_owner FROM realm_user_permissions WHERE username =`,
-      param(userId),
-      `AND realm_owner = true
-       AND realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')
-       ${excludeArchivedSql}`,
-    ])) as {
-      realm_url: string;
-      read: boolean;
-      write: boolean;
-      realm_owner: boolean;
-    }[];
-  } else {
-    // Get all user permissions (owned + read access) and public realms in one query
-    // Use UNION to deduplicate, prioritizing user permissions over public permissions
-    permissions = (await query(dbAdapter, [
-      `SELECT realm_url, read, write, realm_owner FROM realm_user_permissions WHERE username =`,
-      param(userId),
-      `AND realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')
-       ${excludeArchivedSql}
-       UNION
-       SELECT realm_url, true as read, false as write, false as realm_owner FROM realm_user_permissions WHERE username = '*' AND read = true
-       AND realm_url NOT IN (SELECT realm_url FROM realm_user_permissions WHERE username =`,
-      param(userId),
-      `)
-       AND realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')
-       ${excludeArchivedSql}`,
-    ])) as {
-      realm_url: string;
-      read: boolean;
-      write: boolean;
-      realm_owner: boolean;
-    }[];
-  }
+  // The user's own permission rows — only the ones they own when
+  // `onlyOwnRealms` — leaving out published snapshots and, unless asked for,
+  // archived realms.
+  let ownRows: Expression = [
+    `SELECT realm_url, read, write, realm_owner FROM realm_user_permissions WHERE username =`,
+    param(userId),
+    `${onlyOwnRealms ? 'AND realm_owner = true' : ''}
+     AND realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')
+     ${excludeArchivedSql}`,
+  ];
+  // The world-readable realms the user has no row of their own for. UNION
+  // deduplicates, and the NOT IN keeps a user's own row the one that counts.
+  let publicRows: Expression =
+    includePublicRealms && !onlyOwnRealms
+      ? [
+          `UNION
+           SELECT realm_url, true as read, false as write, false as realm_owner FROM realm_user_permissions WHERE username = '*' AND read = true
+           AND realm_url NOT IN (SELECT realm_url FROM realm_user_permissions WHERE username =`,
+          param(userId),
+          `)
+           AND realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')
+           ${excludeArchivedSql}`,
+        ]
+      : [];
+  permissions = (await query(dbAdapter, [...ownRows, ...publicRows])) as {
+    realm_url: string;
+    read: boolean;
+    write: boolean;
+    realm_owner: boolean;
+  }[];
 
   return permissions.reduce(
     (permissionsAcc, { realm_url, read, write, realm_owner }) => {
@@ -242,6 +579,96 @@ export async function fetchUserPermissions(
     },
     {} as { [realm: string]: RealmAction[] },
   );
+}
+
+export interface ReachableRealm {
+  url: string;
+  archived: boolean;
+}
+
+// Which of `realmURLs` the user can still open on this realm server, in the
+// order given, each marked archived or not. A realm counts while the
+// permissions it enforces for the user (`effectiveRealmPermissions`: their
+// own row, `*` and `users`) include read or write. An archived realm is
+// sealed, so it counts only for a user whose own row can write it, who may
+// restore it, as `fetchArchivedRealmsForAdministrator` decides. Published
+// snapshots don't count, and nor does a realm with no permission rows here:
+// one that was deleted, which loses them all, or one another realm server
+// serves.
+export async function fetchReachableRealms(
+  dbAdapter: DBAdapter,
+  {
+    userId,
+    realmURLs,
+    matrixServerName,
+  }: { userId: string; realmURLs: string[]; matrixServerName: string },
+): Promise<ReachableRealm[]> {
+  if (realmURLs.length === 0) {
+    return [];
+  }
+  let rows = (await query(dbAdapter, [
+    `SELECT rup.realm_url, rup.username, rup.read, rup.write, rup.realm_owner, rm.archived_at
+     FROM realm_user_permissions rup
+     LEFT JOIN realm_metadata rm ON rm.url = rup.realm_url
+     WHERE rup.realm_url IN (`,
+    ...separatedByCommas(realmURLs.map((url) => [param(url)])),
+    `) AND rup.username IN (`,
+    param(userId),
+    `, '*', 'users')
+     AND rup.realm_url NOT IN (SELECT url FROM realm_registry WHERE kind = 'published')`,
+  ] as Expression)) as {
+    realm_url: string;
+    username: string;
+    read: boolean;
+    write: boolean;
+    realm_owner: boolean;
+    archived_at: string | null;
+  }[];
+
+  let byRealm = new Map<
+    string,
+    { permissions: RealmPermissions; archived: boolean }
+  >();
+  for (let row of rows) {
+    let realm = byRealm.get(row.realm_url);
+    if (!realm) {
+      realm = { permissions: {}, archived: row.archived_at != null };
+      byRealm.set(row.realm_url, realm);
+    }
+    let actions: RealmAction[] = [];
+    if (row.read) actions.push('read');
+    if (row.write) actions.push('write');
+    if (row.realm_owner) actions.push('realm-owner');
+    realm.permissions[row.username] = actions;
+  }
+
+  // Asked at most once, however many realms on the list carry a `users` row.
+  let checkAccount = accountCheck(dbAdapter, userId);
+  let account: Promise<boolean> | undefined;
+  let hasAccount = () => (account ??= checkAccount());
+  let reachable: ReachableRealm[] = [];
+  for (let url of realmURLs) {
+    let realm = byRealm.get(url);
+    if (!realm) {
+      continue;
+    }
+    if (realm.archived) {
+      if (realm.permissions[userId]?.includes('write')) {
+        reachable.push({ url, archived: true });
+      }
+      continue;
+    }
+    let actions = await effectiveRealmPermissions(
+      realm.permissions,
+      userId,
+      matrixServerName,
+      hasAccount,
+    );
+    if (actions.includes('read') || actions.includes('write')) {
+      reachable.push({ url, archived: false });
+    }
+  }
+  return reachable;
 }
 
 // The active realms whose indexed `realm.json` names a policy card. A realm a
@@ -276,12 +703,17 @@ export async function fetchRealmsNamingPolicy(
 }
 
 export async function fetchCatalogRealms(dbAdapter: DBAdapter) {
-  // Catalog realms are publicly-readable realms that aren't themselves
-  // published snapshots — published rows live in realm_registry with
-  // kind='published'.
+  // Catalog realms are the publicly-readable realms an operator has opted
+  // into the catalog (`realm_metadata.show_as_catalog`), leaving out archived
+  // realms and published snapshots — published rows live in realm_registry
+  // with kind='published'.
   let results = (await query(dbAdapter, [
     `SELECT rup.realm_url
      FROM realm_user_permissions rup
+     JOIN realm_metadata rm
+       ON rm.url = rup.realm_url
+      AND rm.show_as_catalog = true
+      AND rm.archived_at IS NULL
      LEFT JOIN realm_registry rr
        ON rup.realm_url = rr.url AND rr.kind = 'published'
      WHERE rup.username = '*' AND rup.read = true AND rr.url IS NULL`,
@@ -292,10 +724,60 @@ export async function fetchCatalogRealms(dbAdapter: DBAdapter) {
   return results;
 }
 
+export interface PublicRealmSummary {
+  url: string;
+  name: string | null;
+  iconURL: string | null;
+  backgroundURL: string | null;
+}
+
+// Every active source realm anyone may read, named and pictured from its
+// indexed `realm.json` so listing them mounts none of them. A realm whose
+// `realm.json` isn't indexed yet comes back with null display fields.
+export async function fetchPublicRealmSummaries(
+  dbAdapter: DBAdapter,
+): Promise<PublicRealmSummary[]> {
+  let rows = (await query(dbAdapter, [
+    `SELECT rup.realm_url,
+            config.pristine_doc->'attributes'->'cardInfo'->>'name' AS name,
+            config.pristine_doc->'attributes'->>'iconURL' AS icon_url,
+            config.pristine_doc->'attributes'->>'backgroundURL' AS background_url
+     FROM realm_user_permissions rup
+     JOIN realm_registry rr
+       ON rr.url = rup.realm_url AND rr.kind <> 'published'
+     LEFT JOIN boxel_index config
+       ON config.url = rup.realm_url || 'realm.json'
+      AND config.realm_url = rup.realm_url
+      AND config.type = 'instance'
+      AND (config.is_deleted = FALSE OR config.is_deleted IS NULL)
+     WHERE rup.username = '*' AND rup.read = true
+       AND rup.realm_url NOT IN (SELECT url FROM realm_metadata WHERE archived_at IS NOT NULL)
+     ORDER BY rup.realm_url`,
+  ])) as {
+    realm_url: string;
+    name: string | null;
+    icon_url: string | null;
+    background_url: string | null;
+  }[];
+  return rows.map(({ realm_url, name, icon_url, background_url }) => ({
+    url: realm_url,
+    name,
+    iconURL: icon_url,
+    backgroundURL: background_url,
+  }));
+}
+
+/**
+ * Every realm with the full Matrix id of the owner it is indexed as: the
+ * owner its permissions name, and for a published realm whose permissions
+ * name none, its source realm's owner, or failing that the owner its registry
+ * row records. `matrixServerName` names the paired homeserver, which the
+ * registry row's owner is on.
+ */
 export async function fetchAllRealmsWithOwners(
   dbAdapter: DBAdapter,
-): Promise<{ realm_url: string; owner_username: string }[]> {
-  // Get all realms with their owners
+  matrixServerName: string,
+): Promise<{ realm_url: string; owner_user_id: string }[]> {
   const allOwners = (await query(dbAdapter, [
     `SELECT
       realm_url,
@@ -316,12 +798,11 @@ export async function fetchAllRealmsWithOwners(
 
   let ownerByRealm = new Map<string, string>();
   for (const [realmUrl, owners] of realmOwners) {
-    ownerByRealm.set(realmUrl, getMatrixUsername(preferredOwner(owners)!));
+    ownerByRealm.set(realmUrl, preferredOwner(owners, matrixServerName)!);
   }
 
   // Published realms may not have realm_user_permissions entries in older data.
   // Fall back to the published realm's owner (or source realm owner) when missing.
-  // Phase 4: read from realm_registry; aliases keep the loop accessors stable.
   const publishedRealms = (await query(dbAdapter, [
     `SELECT url AS published_realm_url, source_url AS source_realm_url, owner_username FROM realm_registry WHERE kind = 'published'`,
   ])) as {
@@ -335,31 +816,30 @@ export async function fetchAllRealmsWithOwners(
       continue;
     }
     const sourceOwner = ownerByRealm.get(publishedRealm.source_realm_url);
-    const fallbackOwner = getMatrixUsername(publishedRealm.owner_username);
     ownerByRealm.set(
       publishedRealm.published_realm_url,
-      sourceOwner ?? fallbackOwner,
+      sourceOwner ??
+        registryOwnerUserId(publishedRealm.owner_username, matrixServerName),
     );
   }
 
-  return [...ownerByRealm].map(([realm_url, owner_username]) => ({
+  return [...ownerByRealm].map(([realm_url, owner_user_id]) => ({
     realm_url,
-    owner_username,
+    owner_user_id,
   }));
 }
 
-// The username the realm at `realmURL` is indexed as, by the rule
-// `fetchAllRealmsWithOwners` applies to every realm: the owner its permissions
-// name, and for a published realm whose permissions name none, its source
-// realm's owner, or failing that the owner its registry row records.
-// Undefined for a realm with no owner either way.
-export async function fetchRealmOwnerUsername(
+// The full Matrix id of the owner the realm at `realmURL` is indexed as, by
+// the rule `fetchAllRealmsWithOwners` applies to every realm. Undefined for a
+// realm with no owner either way.
+export async function fetchRealmOwnerUserId(
   dbAdapter: DBAdapter,
   realmURL: string,
+  matrixServerName: string,
 ): Promise<string | undefined> {
-  let owner = await ownerByPermissions(dbAdapter, realmURL);
+  let owner = await ownerByPermissions(dbAdapter, realmURL, matrixServerName);
   if (owner) {
-    return getMatrixUsername(owner);
+    return owner;
   }
   let [published] = (await query(dbAdapter, [
     `SELECT source_url, owner_username FROM realm_registry WHERE kind = 'published' AND url =`,
@@ -369,32 +849,62 @@ export async function fetchRealmOwnerUsername(
     return undefined;
   }
   let sourceOwner = published.source_url
-    ? await ownerByPermissions(dbAdapter, published.source_url)
+    ? await ownerByPermissions(
+        dbAdapter,
+        published.source_url,
+        matrixServerName,
+      )
     : undefined;
   if (sourceOwner) {
-    return getMatrixUsername(sourceOwner);
+    return sourceOwner;
   }
   return published.owner_username
-    ? getMatrixUsername(published.owner_username)
+    ? registryOwnerUserId(published.owner_username, matrixServerName)
     : undefined;
 }
 
 async function ownerByPermissions(
   dbAdapter: DBAdapter,
   realmURL: string,
+  matrixServerName: string,
 ): Promise<string | undefined> {
   let rows = (await query(dbAdapter, [
     `SELECT username FROM realm_user_permissions WHERE realm_owner = true AND realm_url =`,
     param(realmURL),
   ])) as { username: string }[];
-  return preferredOwner(rows.map(({ username }) => username));
+  return preferredOwner(
+    rows.map(({ username }) => username),
+    matrixServerName,
+  );
 }
 
 // Of the users a realm's permissions name as its owner, the one it is indexed
-// as: its human owner, where the realm's bot owns it too.
-function preferredOwner(owners: string[]): string | undefined {
+// as: its human owner, where the realm's own account owns it too.
+function preferredOwner(
+  owners: string[],
+  matrixServerName: string,
+): string | undefined {
   if (owners.length > 1) {
-    return owners.find((owner) => !owner.startsWith('@realm/')) ?? owners[0];
+    return (
+      owners.find(
+        (owner) => !isPublishedRealmAccount(owner, matrixServerName),
+      ) ?? owners[0]
+    );
   }
   return owners[0];
+}
+
+// The full Matrix id of the owner a `realm_registry` row records. The column
+// holds the owner's localpart (a published realm's row names the realm's own
+// `realm/…` account), and every account a realm server registers a realm
+// under is on its paired homeserver, so that is the server the id is on. A
+// row that already records a full id is read as it is.
+function registryOwnerUserId(
+  ownerUsername: string,
+  matrixServerName: string,
+): string {
+  if (/^@[^:]+:.+$/.test(ownerUsername)) {
+    return ownerUsername;
+  }
+  return `@${ownerUsername.replace(/^@/, '')}:${matrixServerName}`;
 }

@@ -14,6 +14,7 @@ import {
   VirtualNetwork,
   userInitiatedPriority,
   diffDoc,
+  markVisitRequestFailure,
   sweepUnreferencedScopedCSS,
 } from '@cardstack/runtime-common';
 import type {
@@ -22,6 +23,7 @@ import type {
   ExecuteOptions,
   Expression,
   LooseSingleCardDocument,
+  Query,
   Prerenderer,
   Realm,
   RealmPermissions,
@@ -38,6 +40,7 @@ import {
   waitUntil,
   cardInfo,
   getTestPrerenderer,
+  logUnreadableFileRows,
   setupPermissionedRealmCached,
   setupPermissionedRealmsCached,
   searchCardsForTest,
@@ -503,6 +506,22 @@ module(basename(import.meta.filename), function () {
       },
     });
 
+    // The tests below share one realm, and several read the same file rows.
+    // When one fails, name the file rows a file read cannot see, so the log
+    // says whether a row was tombstoned or errored, and in which channel.
+    hooks.afterEach(async function () {
+      let current = QUnit.config.current as
+        | { assertions?: { result: boolean }[]; testName?: string }
+        | undefined;
+      if (current?.assertions?.some((a) => !a.result)) {
+        await logUnreadableFileRows(
+          testDbAdapter,
+          testRealm.href,
+          `read-only failure: ${current.testName}`,
+        );
+      }
+    });
+
     // Guards the contract that a brand-new realm (empty boxel_index state)
     // always full-indexes on first boot — independent of
     // REALM_SERVER_FULL_INDEX_ON_STARTUP. `createRealm` (the test helper)
@@ -703,79 +722,59 @@ module(basename(import.meta.filename), function () {
       }
     });
 
-    test('can store error doc in the index when atom view throws error', async function (assert) {
+    // A card whose format template throws is indexed, and only its render
+    // fails: its data read serves the card and reports the render's error,
+    // and the full error document — with the deps error repair fans out
+    // over — is stored on its prerendered_html row.
+    async function assertRenderFailed(
+      assert: Assert,
+      name: string,
+      message: RegExp,
+    ) {
       let entry = await realm.realmIndexQueryEngine.cardDocument(
-        new URL(`${testRealm}atom-boom`),
+        new URL(`${testRealm}${name}`),
       );
-      if (entry?.type === 'error') {
-        assert.strictEqual(
-          entry.error.errorDetail.message,
-          'intentional error',
-        );
+      if (entry?.type === 'doc') {
         assert.ok(
-          entry.error.errorDetail.deps?.includes(`${testRealm}atom-boom`),
-          'error deps include atom-boom',
+          message.test(entry.renderError?.message ?? ''),
+          `the data read reports the render error: ${entry.renderError?.message}`,
         );
       } else {
-        assert.ok(false, 'expected index entry to be an error');
+        assert.ok(
+          false,
+          `expected ${name} to read as its data, but it read as an error: ${entry?.error.errorDetail.message}`,
+        );
       }
+      let [row] = (await testDbAdapter.execute(
+        `SELECT error_doc FROM prerendered_html WHERE url = $1 AND type = 'instance'`,
+        {
+          bind: [`${testRealm}${name}.json`],
+          coerceTypes: { error_doc: 'JSON' },
+        },
+      )) as { error_doc: { deps?: string[] } | null }[];
+      assert.ok(
+        row?.error_doc?.deps?.includes(`${testRealm}${name}`),
+        `the stored render error's deps include ${name}`,
+      );
+    }
+
+    test('can store error doc in the index when atom view throws error', async function (assert) {
+      await assertRenderFailed(assert, 'atom-boom', /^intentional error$/);
     });
 
     test('can store error doc in the index when embedded view throws error', async function (assert) {
-      let entry = await realm.realmIndexQueryEngine.cardDocument(
-        new URL(`${testRealm}embedded-boom`),
-      );
-      if (entry?.type === 'error') {
-        assert.strictEqual(
-          entry.error.errorDetail.message,
-          'intentional error',
-        );
-        assert.ok(
-          entry.error.errorDetail.deps?.includes(`${testRealm}embedded-boom`),
-          'error deps include embedded-boom',
-        );
-      } else {
-        assert.ok(false, 'expected index entry to be an error');
-      }
+      await assertRenderFailed(assert, 'embedded-boom', /^intentional error$/);
     });
 
     test('can store error doc in the index when fitted view throws error', async function (assert) {
-      let entry = await realm.realmIndexQueryEngine.cardDocument(
-        new URL(`${testRealm}fitted-boom`),
-      );
-      if (entry?.type === 'error') {
-        assert.strictEqual(
-          entry.error.errorDetail.message,
-          'intentional error',
-        );
-        assert.ok(
-          entry.error.errorDetail.deps?.includes(`${testRealm}fitted-boom`),
-          'error deps include fitted-boom',
-        );
-      } else {
-        assert.ok(false, 'expected index entry to be an error');
-      }
+      await assertRenderFailed(assert, 'fitted-boom', /^intentional error$/);
     });
 
     test('rendering a card that has a template error does not affect indexing other instances', async function (assert) {
+      await assertRenderFailed(assert, 'boom', /^intentional error$/);
       {
-        let entry = await realm.realmIndexQueryEngine.cardDocument(
-          new URL(`${testRealm}boom`),
-        );
-        if (entry?.type === 'error') {
-          assert.strictEqual(
-            entry.error.errorDetail.message,
-            'intentional error',
-          );
-          assert.ok(
-            entry.error.errorDetail.deps?.includes(`${testRealm}boom`),
-            'error deps include boom',
-          );
-        } else {
-          assert.ok(false, 'expected search entry to be an error document');
-        }
-      }
-      {
+        // A template that does not compile fails the card's index visit too,
+        // so it reads as an index error rather than as a render error.
         let entry = await realm.realmIndexQueryEngine.cardDocument(
           new URL(`${testRealm}boom2`),
         );
@@ -1206,14 +1205,21 @@ module(basename(import.meta.filename), function () {
     });
 
     test('will not invalidate non-json/non-executable files', async function (assert) {
-      let deletedEntries = (await testDbAdapter.execute(
-        `SELECT url FROM boxel_index WHERE is_deleted = TRUE`,
-      )) as { url: string }[];
-
-      let deletedEntryUrls = deletedEntries.map((row) => row.url);
+      // A live row rules out both ways a file can drop out of the index: a
+      // tombstone, and a row that was never written.
+      let liveUrls = (
+        (await testDbAdapter.execute(
+          `SELECT url FROM boxel_index
+           WHERE realm_url = $1 AND type = 'file' AND is_deleted IS NOT TRUE`,
+          { bind: [testRealm.href] },
+        )) as { url: string }[]
+      ).map((row) => row.url);
 
       ['random-file.txt', 'random-image.png', '.DS_Store'].forEach((file) => {
-        assert.notOk(deletedEntryUrls.includes(file));
+        assert.ok(
+          liveUrls.includes(`${testRealm}${file}`),
+          `${file} has a live file row`,
+        );
       });
     });
 
@@ -1448,6 +1454,68 @@ module(basename(import.meta.filename), function () {
       assert.ok(
         deps.includes('@cardstack/base/file-api'),
         'deps include base file-api for fallback',
+      );
+    });
+
+    // `random-image.png` is not a PNG, so `PngDef`'s extractor throws and the
+    // extractor falls back up the class chain to the first ancestor whose
+    // extraction succeeds (`RasterImageDef`). The row is indexed as that
+    // ancestor: its `types` are the ancestor's full chain, so type filters on
+    // any class above it match and a filter on the failed class does not.
+    test('a file whose extraction errored is a member of the ancestor it fell back to', async function (assert) {
+      let imageURL = `${testRealm}random-image.png`;
+      let idsMatching = async (filter: Query['filter']) =>
+        (
+          await searchCardsForTest(realm.realmIndexQueryEngine, { filter })
+        ).data.map((resource) => String(resource.id));
+      let imageDef = {
+        module: rri('@cardstack/base/card-api'),
+        name: 'ImageDef',
+      };
+
+      assert.deepEqual(
+        await idsMatching({ type: imageDef }),
+        [imageURL],
+        'a type filter on an intermediate class of the fallback chain matches the file',
+      );
+      assert.deepEqual(
+        await idsMatching({
+          type: {
+            module: rri('@cardstack/base/image-file-def'),
+            name: 'RasterImageDef',
+          },
+        }),
+        [imageURL],
+        'a type filter on the class it fell back to matches the file',
+      );
+      assert.deepEqual(
+        await idsMatching({
+          type: {
+            module: rri('@cardstack/base/png-image-def'),
+            name: 'PngDef',
+          },
+        }),
+        [],
+        'a type filter on the class whose extraction failed does not match the file',
+      );
+      let nonImageFileIds = await idsMatching({
+        every: [
+          {
+            type: {
+              module: rri('@cardstack/base/card-api'),
+              name: 'FileDef',
+            },
+          },
+          { not: { type: imageDef } },
+        ],
+      });
+      assert.true(
+        nonImageFileIds.includes(`${testRealm}random-file.txt`),
+        'the exclusion keeps files outside the excluded class',
+      );
+      assert.false(
+        nonImageFileIds.includes(imageURL),
+        'excluding an intermediate class of the fallback chain drops the file',
       );
     });
 
@@ -6087,6 +6155,10 @@ module(basename(import.meta.filename), function () {
       });
 
       test('can tombstone deleted files when running fromScratch indexing', async function (assert) {
+        let prerenderBaseline = await maxPrerenderHtmlJobId(
+          testDbAdapter,
+          realm.url,
+        );
         await realm.write(
           'test-file.json',
           JSON.stringify({
@@ -6108,6 +6180,13 @@ module(basename(import.meta.filename), function () {
           new URL(`${testRealm}test-file`),
         );
         assert.strictEqual(testFile?.type, 'instance', 'test file was indexed');
+        // The write's render pass reads the file too. Removed behind the
+        // realm's back, the file would read as missing while the realm still
+        // records it as just created, and that pass would re-read it through
+        // its whole re-read budget (see WrittenFileRereads).
+        await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
+          afterJobId: prerenderBaseline,
+        });
 
         await adapter.remove('test-file.json'); // incremental doesn't get triggered (like in development) here bcos there is no filewatcher enabled
         realm.__testOnlyClearCaches();
@@ -6160,8 +6239,12 @@ module(basename(import.meta.filename), function () {
         },
         async prerenderVisit(args) {
           if (failVisitsFor && args.url.includes(failVisitsFor)) {
-            throw new Error(
-              'Prerender request to /prerender-visit aborted after 120000ms (simulated transport failure)',
+            // As the prerender client throws it: marked a transient
+            // request failure.
+            throw markVisitRequestFailure(
+              new Error(
+                'Prerender request to /prerender-visit aborted after 120000ms (simulated transport failure)',
+              ),
             );
           }
           return (await delegate()).prerenderVisit(args);
@@ -6210,7 +6293,8 @@ module(basename(import.meta.filename), function () {
         return (await testDbAdapter.execute(
           `SELECT type, has_error, is_deleted,
                   (pristine_doc IS NOT NULL) as has_pristine_doc,
-                  error_doc->>'message' as error_message
+                  error_doc->>'message' as error_message,
+                  diagnostics->'transientRenderError'->>'message' as transient_message
            FROM boxel_index
            WHERE url = '${testRealm}mango.json'
            ORDER BY type`,
@@ -6220,10 +6304,11 @@ module(basename(import.meta.filename), function () {
           is_deleted: boolean | null;
           has_pristine_doc: boolean;
           error_message: string | null;
+          transient_message: string | null;
         }[];
       }
 
-      test('a transport-level visit failure isolates to its file: the batch still commits and the card keeps last-known-good state under an error row', async function (assert) {
+      test('a transport-level visit failure isolates to its file: the batch still commits and the card keeps its last-known-good rows', async function (assert) {
         failVisitsFor = 'mango.json';
         await realm.write('mango.json', JSON.stringify(mangoDoc('Mang-Mang')));
 
@@ -6233,18 +6318,20 @@ module(basename(import.meta.filename), function () {
           ['file', 'instance'],
           'both the file and instance rows exist for the failed card',
         );
+        // The request failed, not the card: a transient failure with good
+        // rows to keep is recorded in diagnostics, not as an error row.
         for (let row of rows) {
-          assert.true(
+          assert.false(
             row.has_error,
-            `the ${row.type} row carries the failure as an error`,
+            `the ${row.type} row is not stored as an error`,
           );
           assert.notOk(
             row.is_deleted,
             `the ${row.type} row is not tombstoned by the transient failure`,
           );
           assert.ok(
-            row.error_message?.includes('simulated transport failure'),
-            `the ${row.type} row's error_doc carries the underlying failure text`,
+            row.transient_message?.includes('simulated transport failure'),
+            `the ${row.type} row's diagnostics carry the underlying failure text`,
           );
         }
         let instanceRow = rows.find((row) => row.type === 'instance')!;
@@ -6280,8 +6367,8 @@ module(basename(import.meta.filename), function () {
         );
         rows = await mangoIndexRows();
         assert.true(
-          rows.every((row) => !row.has_error),
-          'the error state clears once the visit succeeds',
+          rows.every((row) => !row.has_error && !row.transient_message),
+          'the recorded failure clears once the visit succeeds',
         );
         let { data: recovered } = await searchCardsForTest(
           realm.realmIndexQueryEngine,

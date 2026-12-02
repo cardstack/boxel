@@ -1,5 +1,5 @@
 import { isCodeRef } from '../card-document-shape.ts';
-import type { CodeRef } from '../code-ref.ts';
+import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import { urlNamesFile } from '../file-def-code-ref.ts';
 import { ensureTrailingSlash } from '../paths.ts';
 import { runWithSearchTimeBudget, SearchBoundError } from '../search-bounds.ts';
@@ -15,8 +15,10 @@ import {
   localPathFor,
   newOperationScope,
   resolveGatedOperation,
+  rootLanding,
   resolvesToWrite,
   scopeCallerFor,
+  servedRealmsRead,
   type CoarseDeclined,
   type OperationCore,
   type ScopeCaller,
@@ -29,13 +31,33 @@ import {
   gateRefusal,
   matchingGrants,
   namesPolicyCard,
-  pendingWriteHolds,
+  pendingWriteAdmission,
+  settleForSearch,
   type GateDecision,
   type MatchedGrant,
 } from './gate.ts';
-import { resolveNamedQuery, searchInvocation } from './named-query.ts';
-import { NO_ACTING_USER, type ActingUserResolution } from './acting-users.ts';
-import type { CompiledOperationGrant, CompiledRealmPolicy } from './policy.ts';
+import {
+  admitsNothing,
+  resolveNamedQuery,
+  searchInvocation,
+} from './named-query.ts';
+import {
+  DEFAULT_ANONYMOUS_RATE_LIMIT,
+  formatAddressRange as formatRange,
+} from '../anonymous-access.ts';
+import { AnonymousRequest } from './anonymous-request.ts';
+import { ANONYMOUS_ACTOR } from './anonymous-actor.ts';
+import { actingUserResolver } from './gate.ts';
+import {
+  blocklistCloses,
+  settleGrants,
+  type GrantTraffic,
+} from './grant-expressions.ts';
+import {
+  opensToAnonymous as grantOpensToAnonymous,
+  type CompiledOperationGrant,
+  type CompiledRealmPolicy,
+} from './policy.ts';
 import { policyQueryScope, type PolicyQueryScope } from './policy-query.ts';
 import type { PolicyRoute } from './telemetry.ts';
 import {
@@ -46,6 +68,7 @@ import {
   refusalForNonReader,
   refusalSeenBy,
   type ExplainedGrant,
+  type ExplainedGrantAnonymous,
   type ExplainedGrantOutcome,
   type ExplainedIndexLag,
   type ExplainedRule,
@@ -58,6 +81,7 @@ import {
   type OperationTarget,
   type PolicyExplanation,
   type PolicyExplanationReason,
+  unresolvableAsUndefined,
 } from './types.ts';
 
 // ============================================================================
@@ -264,10 +288,10 @@ export async function explainOperation(
   // What compiling a draft records describes the definitions it read, and a
   // draft names its own types, in any realm this server serves. So a draft is
   // answered only to a caller who may read every such realm compiling read
-  // from, and is refused whole otherwise.
+  // from, judged as a validate judges it, and is refused whole otherwise.
   if (
     'reads' in governing &&
-    (await readsUnreadable(core, asker, governing.reads))
+    !(await servedRealmsRead(core, asker, governing.reads))
   ) {
     throw new OperationFailure({
       id: policyCard.href,
@@ -279,11 +303,33 @@ export async function explainOperation(
         `would decide can't be shown to you`,
     });
   }
+  // Explaining a named query reports what resolving its declaration did for
+  // the actor: the refusal it gave, or the filter it lowered to. Either one
+  // describes the type, so it is refused whole to a caller who may not read
+  // the realm this server serves the type's module from, whoever the actor
+  // is, as a draft naming such a type is.
+  if (
+    question.search &&
+    'on' in question.search &&
+    (await servesUnreadableModule(targetCore, question.search.on, asker))
+  ) {
+    throw new OperationFailure({
+      id: policyCard.href,
+      status: 403,
+      code: 'operation-not-permitted',
+      title: 'Operation not permitted',
+      detail:
+        `this search names a card type from a realm you can't read, so what ` +
+        `it would decide can't be shown to you`,
+    });
+  }
   let actor = scopeCallerFor(question.actor);
   let acl = await realm.aclFor(actor);
   let draft = 'draft' in governing ? governing.draft : undefined;
   let deciding = await pinnedForExplain(governing.core);
-  let detailed = await detailer(deciding, actor);
+  let anonymous =
+    actor.kind === 'user' ? undefined : await anonymousAdmission(deciding);
+  let detailed = await detailer(deciding, anonymous);
   let answered = async (
     explanation: PolicyExplanation,
   ): Promise<PolicyExplanation> => {
@@ -302,6 +348,7 @@ export async function explainOperation(
           question,
           actor,
           acl,
+          anonymous,
         ),
       ),
     };
@@ -322,6 +369,7 @@ export async function explainOperation(
               question,
               actor,
               acl,
+              anonymous,
             ),
           ),
         );
@@ -349,50 +397,84 @@ export async function explainOperation(
     question,
     actor,
     acl,
+    anonymous,
   );
   return { explanation: await answered(explanation) };
 }
 
 // The core an explain decides with: the governing core, holding one compile
-// of its policy and one answer per acting-user key for the whole explain. A
-// listing runs the gate once per card, and the policy can recompile or a
-// user's permissions change between them, so without this one card could be
-// judged against a different policy from the next, or a grant reported with an
-// acting user the gate didn't see.
+// of its policy for the whole explain. A listing runs the gate once per card,
+// and the policy can recompile between them, so without this one card could be
+// judged against a different policy from the next.
 async function pinnedForExplain(core: OperationCore): Promise<OperationCore> {
   let access = core.policy;
   if (!access) {
     return core;
   }
   let compiled = await access.compiledPolicy();
-  let resolutions = new Map<string, Promise<ActingUserResolution>>();
   return {
     ...core,
     policy: {
       ...access,
       compiledPolicy: async () => compiled,
-      actingUser: (key: string) => {
-        let resolution = resolutions.get(key);
-        if (!resolution) {
-          resolution = access.actingUser?.(key) ?? NO_ACTING_USER();
-          resolutions.set(key, resolution);
-        }
-        return resolution;
-      },
     },
+  };
+}
+
+// How an explain judges a caller who isn't signed in: through the grants whose
+// `where` names them, each with its blocklist and rate limit settled as the
+// realm would settle them for a request. A question names no address, so a
+// grant is judged as admitting the caller unless its blocklist closes it to
+// every one. The same admission is shared by every gate the explain runs, and
+// holds the acting users they resolved.
+interface ExplainAnonymous {
+  request: AnonymousRequest;
+  traffic: Map<string, GrantTraffic>;
+  platformLimit: { requests: number; windowSeconds: number };
+}
+
+async function anonymousAdmission(
+  core: OperationCore,
+): Promise<ExplainAnonymous> {
+  let policy = await core.policy?.compiledPolicy();
+  let platformLimit =
+    core.policy?.platformAnonymousRateLimit?.() ?? DEFAULT_ANONYMOUS_RATE_LIMIT;
+  let settled = await settleGrants(
+    (policy?.rules ?? []).flatMap((rule) => rule.grants),
+    { realmConfig: await core.realmConfig(), policy: policy?.fields ?? {} },
+    platformLimit,
+  );
+  return {
+    request: new AnonymousRequest(
+      actingUserResolver(core),
+      settled
+        .filter(
+          ({ grant, traffic }) =>
+            grantOpensToAnonymous(grant) && !blocklistCloses(traffic),
+        )
+        .map(({ grant, traffic }) => ({
+          id: grant.anonymous.id,
+          path: grant.path,
+          limit: traffic.limit,
+        })),
+    ),
+    traffic: new Map(
+      settled.map(({ grant, traffic }) => [grant.path, traffic]),
+    ),
+    platformLimit: { ...platformLimit },
   };
 }
 
 // What an explanation reports beyond the decision itself, read from the
 // policy and the realm that decided it: for a question about a caller who
-// isn't signed in, how the realm limits and blocks such callers; for each
-// grant listed that opts in to them, the user its writes are made as, or why
-// its key names no one; and for each grant listed, what compiling the policy
-// recorded against it. It reads the same compile and acting users the gate
-// decided with (see `pinnedForExplain`).
+// isn't signed in, the platform's rate limit, and for each grant listed whose
+// `where` names them, each of its expressions and what it produced; and for
+// each grant listed, what compiling the policy recorded against it. It reads
+// the same compile and acting users the gate decided with (see
+// `pinnedForExplain`).
 async function detailer(
   core: OperationCore,
-  actor: ScopeCaller,
+  anonymous: ExplainAnonymous | undefined,
 ): Promise<(explanation: PolicyExplanation) => Promise<PolicyExplanation>> {
   let compiled = await core.policy?.compiledPolicy();
   let grants = new Map<string, CompiledOperationGrant>();
@@ -402,10 +484,6 @@ async function detailer(
     }
   }
   let issues = compiled?.issues ?? [];
-  let access =
-    actor.kind === 'user' ? undefined : await core.policy?.anonymousAccess?.();
-  let resolve = (key: string) =>
-    core.policy?.actingUser?.(key) ?? NO_ACTING_USER();
   let detail = async (explained: ExplainedGrant): Promise<ExplainedGrant> => {
     let grant = grants.get(explained.path);
     // Issues are recorded at a grant's path or at a part of it, and
@@ -415,60 +493,84 @@ async function detailer(
       ({ path }) =>
         path === explained.path || path.startsWith(`${explained.path}.`),
     );
-    let anonymous: ExplainedGrant['anonymous'];
-    if (grant?.anonymous) {
-      let key = grant.anonymous.actingUserKey;
-      if (key) {
-        let resolution = await resolve(key);
-        anonymous =
-          'user' in resolution
-            ? { actingUserKey: key, actingUser: resolution.user }
-            : { actingUserKey: key, actingUserFailure: resolution.failure };
-      } else {
-        anonymous = {};
-      }
-    }
+    let traffic = grant ? anonymous?.traffic.get(grant.path) : undefined;
+    let explainedAnonymous =
+      grant?.anonymous && traffic && anonymous
+        ? await anonymousDetail(grant, traffic, anonymous.request)
+        : undefined;
     return {
       ...explained,
-      ...(anonymous ? { anonymous } : {}),
+      ...(explainedAnonymous ? { anonymous: explainedAnonymous } : {}),
       ...(own.length > 0 ? { issues: own } : {}),
     };
   };
-  // A blocklist entry that is neither an address nor a range closes the realm
-  // to every caller who isn't signed in, before the policy is consulted. So
-  // where the answer turned on the policy, it is refused as such a caller's
-  // request would be. A realm whose ACL answers the request, or whose policy
-  // opens nothing to them, refuses them before reading the blocklist, and its
-  // answer stands.
-  let blocklistCloses =
-    access !== undefined && access.invalidBlocklistEntries.length > 0;
   return async (explanation) => ({
-    ...(blocklistCloses &&
-    explanation.reason !== 'acl' &&
-    explanation.reason !== 'actor-required'
-      ? (({ admittedBy: _admittedBy, ...rest }) => ({
-          ...rest,
-          decision: 'denied' as const,
-          reason: 'blocklist-invalid' as const,
-          refusal: { status: 401, code: 'actor-required' as const },
-        }))(explanation)
-      : explanation),
+    ...explanation,
     rules: await Promise.all(
       explanation.rules.map(async (rule) => ({
         ...rule,
         grants: await Promise.all(rule.grants.map(detail)),
       })),
     ),
-    ...(access
+    ...(anonymous
+      ? { anonymous: { platformLimit: { ...anonymous.platformLimit } } }
+      : {}),
+  });
+}
+
+// A grant's expressions, and what each produced for the question. An acting
+// user that reads the target is reported as the gate resolved it for the card
+// the question named, or as written where the gate didn't get that far.
+async function anonymousDetail(
+  grant: CompiledOperationGrant,
+  traffic: GrantTraffic,
+  request: AnonymousRequest,
+): Promise<ExplainedGrantAnonymous> {
+  let anonymous = grant.anonymous!;
+  let actingUser: ExplainedGrantAnonymous['actingUser'];
+  if (anonymous.writes) {
+    let expression = anonymous.actingUser;
+    let resolution =
+      request.lastActingUser(grant) ??
+      (expression && !expression.readsInstance
+        ? await request.actingUser(grant, undefined)
+        : undefined);
+    actingUser = {
+      ...(expression ? { expression: expression.source } : {}),
+      ...(resolution ?? (expression ? {} : { failure: 'expression-failed' })),
+    };
+  }
+  let { blocklist, limit } = traffic;
+  return {
+    ...(actingUser ? { actingUser } : {}),
+    ...(anonymous.blocklist
       ? {
-          anonymous: {
-            limit: { ...access.limit },
-            limitFrom: access.limitFrom,
-            invalidBlocklistEntries: [...access.invalidBlocklistEntries],
+          blocklist: {
+            expression: anonymous.blocklist.source,
+            ...(blocklist.failed !== undefined
+              ? { failed: blocklist.failed }
+              : {
+                  entries: blocklist.ranges.map(formatRange),
+                  ...(blocklist.invalid.length > 0
+                    ? { invalid: [...blocklist.invalid] }
+                    : {}),
+                }),
           },
         }
       : {}),
-  });
+    rateLimit: {
+      requests: limit.requests,
+      windowSeconds: limit.windowSeconds,
+      requestsFrom: limit.requestsFrom,
+      windowSecondsFrom: limit.windowSecondsFrom,
+      ...(anonymous.rateLimitRequests
+        ? { requestsExpression: anonymous.rateLimitRequests.source }
+        : {}),
+      ...(anonymous.rateLimitWindowSeconds
+        ? { windowSecondsExpression: anonymous.rateLimitWindowSeconds.source }
+        : {}),
+    },
+  };
 }
 
 // The core the target's realm would decide with were its policy card to hold
@@ -501,24 +603,26 @@ async function draftGoverned(
   };
 }
 
-// Whether any of these URLs is in a realm this server serves that the asker
-// may not read, judged as the target's realm is: by a session vouched for as
-// their own, and without mounting the realm. A URL no realm here serves is
-// read as the owner of the realm that looked it up, as every card in that
-// realm reads it, so it discloses nothing that realm does not already disclose
-// to its readers.
-async function readsUnreadable(
+// Whether the realm this server serves `on`'s module from is one the asker may
+// not read. A module no realm here serves is read as the owner of the realm
+// that looked it up, and so is not one, as the draft gate above passes it. Nor
+// is a code ref that does not resolve, which describes no declaration.
+async function servesUnreadableModule(
   core: OperationCore,
+  on: CodeRef,
   asker: ScopeCaller,
-  urls: string[],
 ): Promise<boolean> {
-  for (let url of new Set(urls)) {
-    let served = await core.targetRealm?.(url);
-    if (served && !(await served.aclFor(asker)).read) {
-      return true;
-    }
+  let type: ResolvedCodeRef | undefined;
+  try {
+    type = core.resolveCodeRef(on, new URL(core.realmURL));
+  } catch {
+    return false;
   }
-  return false;
+  if (!type) {
+    return false;
+  }
+  let served = await core.readsRealmOf?.(type.module, asker);
+  return served !== undefined && !served.read;
 }
 
 // What a search asked of the target's realm would compose, for the actor, and
@@ -537,6 +641,7 @@ async function explainSearch(
   question: Question,
   actor: ScopeCaller,
   acl: Acl,
+  anonymous: ExplainAnonymous | undefined,
 ): Promise<PolicyExplanation> {
   let payload: Record<string, unknown> =
     'filter' in search
@@ -567,7 +672,9 @@ async function explainSearch(
   };
   // A named query is resolved before anything consults a policy, for every
   // caller, and a request naming one that does not resolve is refused as it
-  // is sent. So is an ad-hoc filter the search grammar does not accept.
+  // is sent, or, for an actor who may not read its type's module, answered
+  // with no rows. An ad-hoc filter the search grammar does not accept is
+  // refused too.
   if ('filter' in search) {
     try {
       parseSearchEntryQueryFromPayload({ filter: search.filter });
@@ -586,6 +693,9 @@ async function explainSearch(
             : undefined,
         realms: [core.realmURL],
       });
+      if (admitsNothing(resolved)) {
+        return { ...base, reason: 'not-resolved' };
+      }
       if (resolved.query.filter) {
         answer.filter = resolved.query.filter;
       }
@@ -635,7 +745,7 @@ async function explainSearch(
       principal:
         actor.kind === 'user'
           ? { kind: 'user', user: actor.actor }
-          : { kind: 'anonymous' },
+          : { kind: 'anonymous', request: anonymous!.request },
       transport: 'explain',
       hypothetical: true,
     });
@@ -650,7 +760,7 @@ async function explainSearch(
       'failed',
     );
   }
-  let rules = await searchRules(core, invocation);
+  let rules = await searchRules(core, invocation, actor);
   if (scope.kind === 'scoped') {
     return {
       ...base,
@@ -665,9 +775,14 @@ async function explainSearch(
   }
   // A grant that compiled a filter and composed nothing was kept out of the
   // search by a declaration: the query is non-grantable on its type or one it
-  // descends from. Without one, nothing grants the search.
+  // descends from. A grant whose predicate the search settled, and that did
+  // not hold for the actor, composed nothing for that reason instead. Without
+  // either, nothing grants the search.
   let kept = rules.some(({ grants }) =>
-    grants.some(({ filterable }) => filterable),
+    grants.some(
+      ({ filterable, outcome }) =>
+        filterable && outcome !== 'did-not-hold' && outcome !== 'threw',
+    ),
   );
   return {
     ...base,
@@ -681,26 +796,27 @@ async function explainSearch(
 // for the search's operation, matched as `policyQueryScope` matches them:
 // against the adoption chain the definition cache records beside each type. A
 // rule governing several of the types is listed once.
+// A grant is filterable for the caller the question names: a caller who isn't
+// signed in is scoped by a grant's reading for them, and only a grant whose
+// `where` names them has one.
 async function searchRules(
   core: OperationCore,
   invocation: { operation: string; types: readonly CodeRef[] },
+  actor: ScopeCaller,
 ): Promise<ExplainedRule[]> {
   let policy = await core.policy?.compiledPolicy();
   if (!policy || !core.policy) {
     return [];
   }
-  let trace = new GateTrace();
+  let trace = new GateTrace({ explains: true });
   for (let on of invocation.types) {
     let resolved = core.resolveCodeRef(on, new URL(core.realmURL));
     if (!resolved) {
       continue;
     }
-    let entry: { types: string[] } | undefined;
-    try {
-      entry = await core.definitionLookup.lookupDefinitionEntry(resolved);
-    } catch {
-      entry = undefined;
-    }
+    let entry = await unresolvableAsUndefined(() =>
+      core.definitionLookup.lookupDefinitionEntry(resolved),
+    );
     if (entry?.types) {
       await matchingGrants(
         policy,
@@ -712,26 +828,63 @@ async function searchRules(
     }
   }
   let seen = new Set<unknown>();
-  return trace.rules
-    .filter(({ rule }) => !seen.has(rule) && Boolean(seen.add(rule)))
-    .map(({ rule, grants }) => ({
-      targetType: {
-        module: rule.targetType.module,
-        name: rule.targetType.name,
-      },
-      path: rule.path,
-      grants: grants.map((grant) => ({
+  let explained: ExplainedRule[] = [];
+  for (let { rule, grants } of trace.rules) {
+    if (seen.has(rule)) {
+      continue;
+    }
+    seen.add(rule);
+    let explainedGrants: ExplainedGrant[] = [];
+    for (let grant of grants) {
+      let filter = actor.kind === 'user' ? grant.filter : grant.anonymousFilter;
+      let settledFilter =
+        actor.kind === 'user'
+          ? grant.settledFilter
+          : grant.anonymousSettledFilter;
+      explainedGrants.push({
         path: grant.path,
+        ...explainedPaths(grant),
         ...(grant.where
           ? {
               where: grant.where.source,
               tier: grant.where.snapshot ? 'snapshot' : 'stored',
             }
           : {}),
-        outcome: grant.where ? 'not-evaluated' : 'unconditional',
-        filterable: grant.filter !== undefined,
-      })),
-    }));
+        outcome: !grant.where
+          ? 'unconditional'
+          : !filter && settledFilter
+            ? settledOutcome(
+                await settleForSearch(
+                  core,
+                  { rule, grant, policy },
+                  actor.kind === 'user' ? actor.actor : ANONYMOUS_ACTOR,
+                ),
+              )
+            : 'not-evaluated',
+        filterable: filter !== undefined || settledFilter !== undefined,
+      });
+    }
+    explained.push({
+      targetType: {
+        module: rule.targetType.module,
+        name: rule.targetType.name,
+      },
+      path: rule.path,
+      grants: explainedGrants,
+    });
+  }
+  return explained;
+}
+
+// A settled predicate's answer, as an explained grant's outcome.
+function settledOutcome(
+  answer: 'holds' | 'fails' | 'threw',
+): ExplainedGrantOutcome {
+  return answer === 'holds'
+    ? 'held'
+    : answer === 'threw'
+      ? 'threw'
+      : 'did-not-hold';
 }
 
 // One page of the realm's cards, of `on` or of every type, in the order of
@@ -799,6 +952,7 @@ async function explain(
   question: Question,
   actor: ScopeCaller,
   acl: Acl,
+  anonymous: ExplainAnonymous | undefined,
 ): Promise<PolicyExplanation> {
   let base: PolicyExplanation = {
     actor: actor.kind === 'user' ? actor.actor : null,
@@ -831,12 +985,13 @@ async function explain(
       code: 'actor-required',
     });
   }
-  let trace = new GateTrace();
+  let trace = new GateTrace({ explains: true });
   let scope = newOperationScope(core, {
     caller: actor,
     coarseDeclined,
     trace,
     route: EXPLAIN_ROUTE,
+    ...(anonymous ? { anonymousRequest: anonymous.request } : {}),
   });
   let definition: OperationDefinition | undefined;
   let decision: GateDecision | undefined;
@@ -847,6 +1002,7 @@ async function explain(
       target,
       question.operation,
       scope,
+      { landing: rootLanding(core, target) },
     ));
   } catch (e: unknown) {
     if (!isOperationFailure(e)) {
@@ -893,16 +1049,14 @@ async function explain(
   if (decision.kind === 'granted') {
     admitting = decision.grant;
   } else {
-    let holds = await pendingWriteHolds(core, {
+    let admission = await pendingWriteAdmission(core, {
       target,
       name: question.operation,
       decision,
       scope,
     });
-    if (holds) {
-      admitting = decision.grants.find(
-        ({ grant }) => trace.outcomes.get(grant) === 'held',
-      );
+    if (admission && 'grant' in admission) {
+      admitting = admission;
     }
   }
   let explained = withRules(base, trace);
@@ -1006,6 +1160,8 @@ function refusalReason(
       return 'unmatchable-target';
     case 'no-grant':
       return 'no-grant';
+    case 'outside-paths':
+      return 'outside-paths';
     case 'reads-actor':
       return 'reads-actor';
     default:
@@ -1026,6 +1182,7 @@ function withRules(
     path: rule.path,
     grants: grants.map((grant) => ({
       path: grant.path,
+      ...explainedPaths(grant),
       ...(grant.where
         ? {
             where: grant.where.source,
@@ -1038,10 +1195,22 @@ function withRules(
   return { ...explanation, rules };
 }
 
+// A grant's paths as its author wrote them, where it has a path limit.
+function explainedPaths(
+  grant: MatchedGrant['grant'],
+): Pick<ExplainedGrant, 'paths'> {
+  return grant.paths
+    ? { paths: grant.paths.prefixes.map((prefix) => prefix.source) }
+    : {};
+}
+
 function grantOutcome(
   trace: GateTrace,
   grant: MatchedGrant['grant'],
 ): ExplainedGrantOutcome {
+  if (trace.outsideItsPaths.has(grant)) {
+    return 'outside-paths';
+  }
   if (!grant.where) {
     return 'unconditional';
   }

@@ -10,6 +10,8 @@ import {
   heapTelemetry,
   formatHeapTelemetry,
 } from './prerender/heap-telemetry.ts';
+import { realmEventDispatcher } from './realm-event-dispatcher.ts';
+import type { SessionStats } from '@cardstack/postgres';
 
 // Periodically samples the realm-server process's event-loop health, in-flight
 // search count, and heap usage, emitting a `realm:health` line every interval.
@@ -40,12 +42,25 @@ export interface HealthSamplerOptions {
   // one, and how many of those are held back only by their tenant's share.
   // Waiting alone says the pool is the bottleneck; waiting at share says the
   // scheduler is keeping one realm's searches from crowding out another's.
+  // Holds are the connections `withConnection` callers keep across other
+  // work; connections in use above the limit are what the scheduler granted
+  // past it once every connection was such a hold waiting on nested work.
+  // The oldest wait is what tells a stuck pool from a busy one: under load the
+  // queue keeps moving and it stays short; with every connection held by work
+  // that is not finishing it climbs for as long as that lasts.
   connectionStats?: () => {
     inUse: number;
+    holds: number;
     limit: number;
     waiting: number;
     waitingAtShare: number;
+    oldestWaitMs: number;
   };
+  // The latest reading of the database's session table (see `SessionProbe`),
+  // or undefined while there is no recent one. Taken on its own interval and
+  // its own connection, since a query would block this synchronous line and a
+  // pooled connection is what a starved pool cannot give it.
+  sessionStats?: () => SessionStats | undefined;
 }
 
 export function startHealthSampler(
@@ -86,6 +101,7 @@ export function startHealthSampler(
     // on the used/limit ratio, which survives a task resize or a Node bump.
     let heap = heapTelemetry();
     let connections = opts.connectionStats?.();
+    let sessions = opts.sessionStats?.();
     // Module compiles finished in this window, with their wall times. A large
     // compile's transform runs on this thread, so lag that matches
     // `transpileMs` was most likely spent compiling, not waiting on searches or
@@ -93,6 +109,13 @@ export function startHealthSampler(
     // overlapping compiles each count their whole span, so `total` can exceed
     // the window. Read it beside `eventLoopLagMs`, not instead of it.
     let compiles = takeModuleCompileStats();
+    // The realm event line toward synapse. `realmEventQueueAgeMs` is how long
+    // the oldest event still waiting to start has waited — the delay a
+    // subscriber sees on top of the send itself — and is the number to alert
+    // on: a queue that drains keeps it near zero however deep the burst.
+    // `realmEventBackPressure` counts sends synapse (or the proxy in front of
+    // it) answered as overloaded in this window.
+    let realmEvents = realmEventDispatcher().takeStats();
     log.info(
       `eventLoopLagMs(mean/p99/max)=${meanLagMs.toFixed(0)}/${p99LagMs.toFixed(0)}/${maxLagMs.toFixed(0)} ` +
         `inFlightSearch=${inFlightSearch} searchRequests=${searchRequests} ` +
@@ -101,10 +124,28 @@ export function startHealthSampler(
         (connections
           ? `dbConnections=${connections.inUse}/${connections.limit} ` +
             `dbWaiting=${connections.waiting} ` +
-            `dbWaitingAtShare=${connections.waitingAtShare} `
+            `dbWaitingAtShare=${connections.waitingAtShare} ` +
+            `dbOldestWaitMs=${connections.oldestWaitMs.toFixed(0)} ` +
+            `dbHolds=${connections.holds} `
+          : '') +
+        (sessions
+          ? `dbIdleInTx=${sessions.idleInTransaction} ` +
+            `dbIdleInTxMaxMs=${sessions.idleInTransactionMaxMs} ` +
+            `dbAdvisoryWaiters=${sessions.advisoryWaiters} ` +
+            `dbAdvisoryWaitMaxMs=${sessions.advisoryWaitMaxMs} `
           : '') +
         `transpiles=${compiles.count} ` +
         `transpileMs(total/max)=${compiles.totalMs.toFixed(0)}/${compiles.maxMs.toFixed(0)} ` +
+        `realmEventsQueued=${realmEvents.queuedEvents} ` +
+        `realmEventQueuedKB=${(realmEvents.queuedBytes / 1024).toFixed(0)} ` +
+        `realmEventQueueAgeMs=${realmEvents.oldestQueuedMs.toFixed(0)} ` +
+        `realmEventSendsInFlight=${realmEvents.sendsInFlight} ` +
+        `realmEventSends=${realmEvents.sends} ` +
+        `realmEventSendMs(mean/max)=${realmEvents.sendMsMean.toFixed(0)}/${realmEvents.sendMsMax.toFixed(0)} ` +
+        `realmEventFailedSends=${realmEvents.failedSends} ` +
+        `realmEventBackPressure=${realmEvents.backPressure} ` +
+        `realmEventsCoalesced=${realmEvents.coalesced} ` +
+        `realmEventsDropped=${realmEvents.dropped} ` +
         `${formatHeapTelemetry(heap)}`,
     );
   }, intervalMs);

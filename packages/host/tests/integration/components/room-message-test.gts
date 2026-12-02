@@ -1,8 +1,15 @@
 import { service } from '@ember/service';
-import { click, waitUntil, render } from '@ember/test-helpers';
+import {
+  click,
+  focus,
+  triggerEvent,
+  waitUntil,
+  render,
+} from '@ember/test-helpers';
 
 import GlimmerComponent from '@glimmer/component';
 
+import { getService } from '@universal-ember/test-support';
 import { provide } from 'ember-provide-consume-context';
 
 import { module, test } from 'qunit';
@@ -15,6 +22,7 @@ import {
 
 import { AI_BOT_EXECUTOR } from '@cardstack/runtime-common/commands';
 
+import { aiBotUserId } from '@cardstack/host/components/ai-assistant/panel';
 import RoomMessage, {
   STREAMING_TIMEOUT_MINUTES,
 } from '@cardstack/host/components/matrix/room-message';
@@ -25,9 +33,15 @@ import { getCardCollection } from '@cardstack/host/resources/card-collection';
 import { getCard } from '@cardstack/host/resources/card-resource';
 
 import type { RoomResource } from '@cardstack/host/resources/room';
+import type MatrixService from '@cardstack/host/services/matrix-service';
 import type StoreService from '@cardstack/host/services/store';
+import RunRealmCodeTool from '@cardstack/host/tools/run-realm-code';
 
-import { setupRealmServerEndpoints } from '../../helpers';
+import {
+  createJWT,
+  setupRealmServerEndpoints,
+  testRealmSecretSeed,
+} from '../../helpers';
 import { setupMockMatrix } from '../../helpers/mock-matrix';
 import { setupRenderingTest } from '../../helpers/setup';
 
@@ -110,7 +124,7 @@ module('Integration | Component | RoomMessage', function (hooks) {
 
     let message = {
       author: {
-        userId: '@aibot:localhost',
+        userId: aiBotUserId,
         displayName: 'AI Assistant',
         name: 'AI Assistant',
       },
@@ -207,14 +221,14 @@ module('Integration | Component | RoomMessage', function (hooks) {
     }); // Streaming, created 2 mins ago, updated 1 minute ago
     await renderRoomMessageComponent(testScenario);
 
-    assert
-      .dom('[data-test-message-idx="0"] [data-test-ai-avatar]')
-      .hasClass('ai-avatar-animated');
     assert.dom('[data-test-card-error]').doesNotExist();
     assert.dom('[data-test-alert-action-button="Wait longer"]').doesNotExist();
     assert
-      .dom('[data-test-ai-message-content] span.streaming-text')
+      .dom('[data-test-ai-message-content] [data-test-ai-bot-markdown]')
       .includesText('Hello,');
+    assert
+      .dom('[data-test-ai-message-content] [data-test-pretui-markdown-caret]')
+      .exists('a streaming answer shows the caret');
   });
 
   test('it does not show a timeout error when the message is not the last assistant message', async function (assert) {
@@ -227,7 +241,7 @@ module('Integration | Component | RoomMessage', function (hooks) {
       extraMessages: [
         {
           author: {
-            userId: '@aibot:localhost',
+            userId: aiBotUserId,
             displayName: 'AI Assistant',
             name: 'AI Assistant',
           },
@@ -245,11 +259,9 @@ module('Integration | Component | RoomMessage', function (hooks) {
     });
     await renderRoomMessageComponent(testScenario);
 
-    await waitUntil(() => {
-      return document
-        .querySelector('[data-test-message-idx="0"] [data-test-ai-avatar]')
-        ?.classList.contains('ai-avatar-animated');
-    });
+    assert
+      .dom('[data-test-message-idx="0"] [data-test-ai-message-content]')
+      .includesText('Earlier response');
     assert.dom('[data-test-card-error]').doesNotExist();
   });
 
@@ -325,12 +337,15 @@ module('Integration | Component | RoomMessage', function (hooks) {
     assert.dom('[data-test-tool-call-id="bot-tool-1"]').hasClass('compact');
     assert
       .dom(
-        '[data-test-tool-call-id="bot-tool-1"] [data-test-apply-state="applied"]',
+        '[data-test-tool-call-id="bot-tool-1"] [data-test-tool-call-apply="applied"]',
       )
       .exists();
     assert
       .dom('[data-test-tool-call-id="bot-tool-1"]')
-      .containsText('Read file: pirate-speak/SKILL.md');
+      .containsText(
+        'Read the pirate speak skill',
+        'a skill read names the skill',
+      );
 
     assert
       .dom('[data-test-tool-call-id="host-tool-1"]')
@@ -378,6 +393,12 @@ module('Integration | Component | RoomMessage', function (hooks) {
     return testScenario;
   }
 
+  function sentReactions(roomId: string) {
+    return mockMatrixUtils
+      .getRoomEvents(roomId)
+      .filter((event: any) => event.type === 'm.reaction') as any[];
+  }
+
   function sentToolResults(roomId: string) {
     return mockMatrixUtils
       .getRoomEvents(roomId)
@@ -401,53 +422,66 @@ module('Integration | Component | RoomMessage', function (hooks) {
         'the full URL, query string included',
       );
     assert
-      .dom(`${tool} [data-test-apply-state="ready"]`)
-      .hasText('Approve', 'approval is never automatic');
+      .dom(`${tool} [data-test-tool-call-apply="ready"]`)
+      .exists('approval is never automatic');
+    assert
+      .dom(
+        `${tool} [data-test-tool-call-approval] [data-test-pretui-tool-gate-action="apply"]`,
+      )
+      .hasText('Approve');
     assert
       .dom(`${tool} [data-test-tool-call-approval]`)
       .containsText(
-        'The assistant asks for your approval and says: “To check the setup steps for the library you asked about.”',
-        "the assistant's reason is shown",
+        'To check the setup steps for the library you asked about.',
+        "the assistant's reason is the gate's question",
       );
     assert
-      .dom(`${tool} [data-test-tool-call-secondary-action="Decline"]`)
-      .hasText('Decline', 'Decline sits beside Approve in the header');
-    assert
-      .dom(`${tool} .code-block-header [data-test-apply-state="ready"]`)
-      .exists();
+      .dom(
+        `${tool} [data-test-tool-call-approval] [data-test-pretui-tool-gate-action="decline"]`,
+      )
+      .hasText('Decline', 'Decline sits beside Approve');
     assert
       .dom('[data-test-message-idx="0"]')
       .doesNotHaveClass('bot-tools-only');
   });
 
-  test('approving a held readUrl call sends an approved result and shows it running', async function (assert) {
+  test('approving a held readUrl call sends an approved result and a 👍 on its message', async function (assert) {
     let testScenario = await setupHeldReadUrlScenario(this.owner);
     await renderRoomMessageComponent(testScenario);
 
     await click(
-      '[data-test-tool-call-id="read-url-1"] [data-test-apply-state="ready"]',
+      '[data-test-tool-call-id="read-url-1"] [data-test-pretui-tool-gate-action="apply"]',
     );
-    await waitUntil(() => sentToolResults(testScenario.roomId!).length > 0);
+    await waitUntil(() => sentReactions(testScenario.roomId!).length > 0);
 
-    let [approval] = sentToolResults(testScenario.roomId!);
-    assert.strictEqual(approval.content['m.relates_to'].key, 'approved');
+    let [approval] = sentReactions(testScenario.roomId!);
+    assert.deepEqual(approval.content['m.relates_to'], {
+      rel_type: 'm.annotation',
+      event_id: 'event-1',
+      key: '👍',
+    });
     assert
       .dom(
-        '[data-test-tool-call-id="read-url-1"] [data-test-apply-state="ready"]',
+        '[data-test-tool-call-id="read-url-1"] [data-test-tool-call-apply="ready"]',
       )
       .doesNotExist('an answered call offers no second approval');
     assert.strictEqual(
-      sentToolResults(testScenario.roomId!).length,
+      sentReactions(testScenario.roomId!).length,
       1,
       'one approval is sent',
     );
-    assert.strictEqual(approval.content.failureReason, undefined);
+    let [result] = sentToolResults(testScenario.roomId!);
+    assert.strictEqual(
+      result?.content['m.relates_to'].key,
+      'approved',
+      'the result is the answer ai-bot acts on; the reaction is the one people see',
+    );
 
     let tool = (testScenario as any).message.tools[0] as MessageTool;
     tool.toolCallStatus = 'approved';
     await waitUntil(() =>
       document.querySelector(
-        '[data-test-tool-call-id="read-url-1"] [data-test-apply-state="applying"]',
+        '[data-test-tool-call-id="read-url-1"] [data-test-tool-call-apply="applying"]',
       ),
     );
     assert
@@ -466,16 +500,16 @@ module('Integration | Component | RoomMessage', function (hooks) {
     try {
       await renderRoomMessageComponent(testScenario);
       await click(
-        '[data-test-tool-call-id="read-url-1"] [data-test-apply-state="ready"]',
+        '[data-test-tool-call-id="read-url-1"] [data-test-pretui-tool-gate-action="apply"]',
       );
       await waitUntil(() =>
         document.querySelector(
-          '[data-test-tool-call-id="read-url-1"] [data-test-apply-state="ready"]',
+          '[data-test-tool-call-id="read-url-1"] [data-test-tool-call-apply="ready"]',
         ),
       );
       assert
         .dom(
-          '[data-test-tool-call-id="read-url-1"] [data-test-tool-call-secondary-action="Decline"]',
+          '[data-test-tool-call-id="read-url-1"] [data-test-pretui-tool-gate-action="decline"]',
         )
         .exists('Approve and Decline are offered again');
     } finally {
@@ -483,19 +517,21 @@ module('Integration | Component | RoomMessage', function (hooks) {
     }
   });
 
-  test('declining a held readUrl call sends an invalid result naming the decline', async function (assert) {
+  test('declining a held readUrl call sends an invalid result and a 👎 on its message', async function (assert) {
     let testScenario = await setupHeldReadUrlScenario(this.owner);
     await renderRoomMessageComponent(testScenario);
 
     await click(
-      '[data-test-tool-call-id="read-url-1"] [data-test-tool-call-secondary-action="Decline"]',
+      '[data-test-tool-call-id="read-url-1"] [data-test-pretui-tool-gate-action="decline"]',
     );
-    await waitUntil(() => sentToolResults(testScenario.roomId!).length > 0);
+    await waitUntil(() => sentReactions(testScenario.roomId!).length > 0);
 
-    let [decline] = sentToolResults(testScenario.roomId!);
-    assert.strictEqual(decline.content['m.relates_to'].key, 'invalid');
+    let [decline] = sentReactions(testScenario.roomId!);
+    assert.strictEqual(decline.content['m.relates_to'].key, '👎');
+    let [result] = sentToolResults(testScenario.roomId!);
+    assert.strictEqual(result?.content['m.relates_to'].key, 'invalid');
     assert.ok(
-      decline.content.failureReason.includes(
+      result?.content.failureReason.includes(
         'The user declined this call (Read web page: https://docs.example.com/guide?section=setup)',
       ),
     );
@@ -535,17 +571,307 @@ module('Integration | Component | RoomMessage', function (hooks) {
     ];
     await renderRoomMessageComponent(testScenario);
 
-    let indicator =
-      '[data-test-tool-call-id="bot-tool-1"] [data-test-apply-state="preparing"]';
+    let row =
+      '[data-test-tool-call-id="bot-tool-1"] [data-test-pretui-tool-row]';
     assert.dom('[data-test-tool-call-id="bot-tool-1"]').hasClass('compact');
-    assert.dom(indicator).exists();
     assert
-      .dom(indicator)
-      .doesNotContainText(
-        'Working',
-        'compact preparing indicator does not clip the full-size pill',
+      .dom(row)
+      .hasAttribute('data-state', 'streaming', 'the call is still arriving');
+    assert
+      .dom(row)
+      .doesNotContainText('Working', 'no full-size "Working…" pill');
+  });
+
+  test('a run-realm-code call that waits for the click names each risky call and why', async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 2,
+      minutesAgoForUpdated: 1,
+      messageContent: 'Running a script.',
+    });
+    let scenario = testScenario as any;
+    scenario.getActiveLLMModeForMessage = () => 'ask';
+    scenario.isDisplayingCode = () => false;
+    scenario.monacoSDK = { editor: { getEditors: () => [] } };
+    // The calls are this tab's own, so this tab offers their click.
+    scenario.message.agentId = (
+      this.owner.lookup('service:matrix-service') as MatrixService
+    ).agentId;
+    let deleteCode = `await realm.workspaces.delete('http://test-realm/testuser/old/');`;
+    let runCall = (
+      id: string,
+      code: string,
+      status: 'ready' | 'applied' | 'invalid' = 'ready',
+      failureReason?: string,
+    ) =>
+      new MessageTool(
+        scenario.message,
+        {
+          id,
+          name: 'run-realm-code_abcd',
+          arguments: { attributes: { code } },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        status,
+        undefined,
+        this.owner,
+        failureReason,
+        {
+          neverAutoExecutesFor:
+            RunRealmCodeTool.neverAutoExecutesFor.bind(RunRealmCodeTool),
+          clickReasonsFor: RunRealmCodeTool.clickReasonsFor,
+        },
       );
-    assert.dom(`${indicator} svg`).exists('a spinner is shown instead');
+    scenario.message.tools = [
+      runCall('one-call', deleteCode),
+      runCall(
+        'two-calls',
+        [
+          `await realm.images.generate({ prompt: 'a cat' });`,
+          `await realm.fs.download('https://example.com/a.png', 'a.png');`,
+        ].join('\n'),
+      ),
+      runCall('no-calls', `await realm.fs.writeText('a.json', '{}');`),
+      runCall('applied-call', deleteCode, 'applied'),
+      runCall('invalid-call', deleteCode, 'invalid', 'Unexpected argument'),
+    ];
+    await renderRoomMessageComponent(testScenario);
+
+    let reasons = (id: string) =>
+      `[data-test-tool-call-id="${id}"] [data-test-tool-call-click-reason]`;
+    assert.dom(reasons('one-call')).exists({ count: 1 });
+    assert
+      .dom(
+        `[data-test-tool-call-id="one-call"] [data-test-tool-call-click-reason="realm.workspaces.delete"]`,
+      )
+      .containsText('Deletes a workspace');
+
+    assert.dom(reasons('two-calls')).exists({ count: 2 });
+    assert
+      .dom(
+        `[data-test-tool-call-id="two-calls"] [data-test-tool-call-click-reason="realm.images.generate"]`,
+      )
+      .containsText('uses your credit');
+    assert
+      .dom(
+        `[data-test-tool-call-id="two-calls"] [data-test-tool-call-click-reason="realm.fs.download"]`,
+      )
+      .containsText('outside URL');
+
+    assert.dom(reasons('no-calls')).doesNotExist();
+
+    assert
+      .dom(reasons('applied-call'))
+      .doesNotExist('a call that already ran offers no click');
+    assert
+      .dom(
+        `[data-test-tool-call-id="invalid-call"] [data-test-tool-call-click-reason="realm.workspaces.delete"]`,
+      )
+      .exists('a call that offers Try Anyway still says what the click allows');
+  });
+
+  // A run-realm-code call that switches the automation at
+  // automations/sale-end on, with the card in a workspace the reader writes.
+  // The realm server answers the estimate once `estimate` settles.
+  async function renderSwitchOnCall(
+    owner: any,
+    estimate: Promise<void> = Promise.resolve(),
+  ) {
+    const realmURL = 'http://test-realm/automations/';
+    getService('realm').getOrCreateRealmResource(
+      realmURL,
+      createJWT(
+        {
+          user: '@testuser:localhost',
+          realm: realmURL,
+          sessionRoom: 'boxel-session-room-id',
+          permissions: ['read', 'write'],
+          realmServerURL: 'http://test-realm/',
+        },
+        '1d',
+        testRealmSecretSeed,
+      ),
+      { exact: true },
+    );
+    getService('network').virtualNetwork.mount(
+      async (request: Request) =>
+        request.url === `${realmURL}sale-end`
+          ? Response.json({
+              data: {
+                type: 'card',
+                id: `${realmURL}sale-end`,
+                attributes: {
+                  cardInfo: { name: 'End the sale' },
+                  triggers: [
+                    {
+                      kind: 'once',
+                      label: 'end-sale',
+                      date: '2030-01-02',
+                      time: '15:00',
+                      timeZone: 'America/Chicago',
+                    },
+                  ],
+                  caps: { monthlyCredits: 25 },
+                },
+              },
+            })
+          : null,
+      { prepend: true },
+    );
+    Object.defineProperty(getService('realm-server'), 'authedFetch', {
+      value: async () => {
+        await estimate;
+        return Response.json({
+          data: {
+            type: 'automation-estimate',
+            id: `${realmURL}sale-end`,
+            attributes: {
+              switchedOn: false,
+              monthlyCredits: 25,
+              estimate: { credits: 3, perRun: { totalCredits: 3 } },
+            },
+          },
+        });
+      },
+      configurable: true,
+    });
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 2,
+      minutesAgoForUpdated: 1,
+      messageContent: 'Switching the automation on.',
+    });
+    let scenario = testScenario as any;
+    scenario.getActiveLLMModeForMessage = () => 'act';
+    scenario.isDisplayingCode = () => false;
+    scenario.monacoSDK = { editor: { getEditors: () => [] } };
+    scenario.message.agentId = getService('matrix-service').agentId;
+    scenario.message.tools = [
+      new MessageTool(
+        scenario.message,
+        {
+          id: 'switch-on',
+          name: 'run-realm-code_abcd',
+          arguments: {
+            attributes: {
+              realm: realmURL,
+              code: `return await realm.automations.switchOn('sale-end.json');`,
+            },
+          },
+        },
+        undefined,
+        'event-1',
+        true,
+        'Run',
+        'ready',
+        undefined,
+        owner,
+        undefined,
+        {
+          neverAutoExecutesFor:
+            RunRealmCodeTool.neverAutoExecutesFor.bind(RunRealmCodeTool),
+          clickReasonsFor: RunRealmCodeTool.clickReasonsFor,
+        },
+      ),
+    ];
+    await renderRoomMessageComponent(testScenario);
+    return scenario;
+  }
+
+  const SWITCH_ON_GATE =
+    '[data-test-tool-call-id="switch-on"] [data-test-tool-call-approval]';
+
+  test('a script that switches an automation on asks the reader to confirm the trigger, the estimate and the monthly cap', async function (assert) {
+    let toolService = getService('tool-service');
+    let confirmed: { id: string; confirmations: any[] }[] = [];
+    toolService.confirmAutomations = (id, confirmations) =>
+      confirmed.push({ id, confirmations });
+    let denied: string[] = [];
+    toolService.denyTool = (tool: MessageTool) => {
+      denied.push(tool.id!);
+      return Promise.resolve();
+    };
+    let scenario = await renderSwitchOnCall(this.owner);
+
+    let gate = SWITCH_ON_GATE;
+    let confirmation = `${gate} [data-test-automation-confirmation="realm.automations.switchOn"]`;
+    await waitUntil(() => document.querySelector(confirmation));
+    assert.dom(confirmation).containsText('Switch on End the sale');
+    assert
+      .dom(confirmation)
+      .containsText(
+        'Once, Wednesday, January 2, 2030 at 3:00 PM CST (America/Chicago)',
+      );
+    assert.dom(confirmation).containsText('About 3 credits a month');
+    assert.dom(confirmation).containsText('25 credits');
+    assert
+      .dom(`${gate} [data-test-pretui-tool-gate-action="apply"]`)
+      .hasText(
+        'Switch on End the sale',
+        'the answer names what the click starts',
+      );
+    assert
+      .dom(`${gate} [data-test-pretui-tool-gate-action="always"]`)
+      .doesNotExist('a standing yes never covers a switch-on');
+    assert.true(
+      scenario.message.tools[0].neverAutoExecutes,
+      'act mode does not run the switch-on without the click',
+    );
+
+    await click(`${gate} [data-test-pretui-tool-gate-action="deny"]`);
+    assert.deepEqual(denied, ['switch-on'], 'Deny declines the call');
+    assert.deepEqual(confirmed, [], 'a denied call confirms nothing');
+  });
+
+  test('the switch-on gate offers no answer but Deny until Boxel has read the automation, and hands the run what it showed, once', async function (assert) {
+    let toolService = getService('tool-service');
+    let taken: any[][] = [];
+    (toolService as any).run = {
+      perform: (tool: MessageTool) => {
+        taken.push(toolService.takeAutomationConfirmations(tool.id!));
+        taken.push(toolService.takeAutomationConfirmations(tool.id!));
+      },
+    };
+    let release!: () => void;
+    let estimate = new Promise<void>((resolve) => (release = resolve));
+    await renderSwitchOnCall(this.owner, estimate);
+
+    let gate = SWITCH_ON_GATE;
+    await waitUntil(() =>
+      document.querySelector(
+        `${gate} [data-test-automation-confirmation-loading]`,
+      ),
+    );
+    assert
+      .dom(`${gate} [data-test-pretui-tool-gate-action="apply"]`)
+      .doesNotExist('nothing to confirm while Boxel reads the automation');
+    assert
+      .dom(`${gate} [data-test-pretui-tool-gate-action="deny"]`)
+      .exists('the reader can still deny');
+
+    release();
+    await waitUntil(() =>
+      document.querySelector(
+        `${gate} [data-test-pretui-tool-gate-action="apply"]`,
+      ),
+    );
+    await click(`${gate} [data-test-pretui-tool-gate-action="apply"]`);
+    assert.strictEqual(taken.length, 2, 'the click ran the call once');
+    assert.deepEqual(
+      taken[0].map((c) => [c.call, c.cardURL, c.monthlyCredits]),
+      [
+        [
+          'realm.automations.switchOn',
+          'http://test-realm/automations/sale-end',
+          25,
+        ],
+      ],
+      'the run gets the confirmation the gate showed',
+    );
+    assert.deepEqual(taken[1], [], 'a second run of the call gets none');
   });
 
   test('a message carrying only bot-executed tool calls is marked bot-tools-only', async function (assert) {
@@ -586,14 +912,19 @@ module('Integration | Component | RoomMessage', function (hooks) {
     assert.dom('[data-test-message-idx="0"]').hasClass('bot-tools-only');
   });
 
-  function followUpMessage(minutesAgoForCreated: number, author?: object) {
+  // An assistant's message takes its header from the room's turn head; a
+  // person's bubble carries its own name and time, so these read the
+  // reader's messages.
+  const testUser = {
+    userId: '@testuser:localhost',
+    displayName: 'Test User',
+    name: 'Test User',
+  };
+
+  function followUpMessage(minutesAgoForCreated: number) {
     let now = Date.now();
     return {
-      author: author ?? {
-        userId: '@aibot:localhost',
-        displayName: 'AI Assistant',
-        name: 'AI Assistant',
-      },
+      author: testUser,
       body: 'And one more thing…',
       created: new Date(now - minutesAgoForCreated * 60 * 1000),
       updated: new Date(now - minutesAgoForCreated * 60 * 1000),
@@ -607,22 +938,10 @@ module('Integration | Component | RoomMessage', function (hooks) {
     };
   }
 
-  test('it hides the timestamp header when the previous message has the same author less than 2 minutes earlier', async function (assert) {
-    let testScenario = await setupTestScenario({
-      isStreaming: false,
-      minutesAgoForCreated: 5,
-      minutesAgoForUpdated: 5,
-      messageContent: 'First response',
-      renderIndex: 1,
-      extraMessages: [followUpMessage(4)],
-    });
-    await renderRoomMessageComponent(testScenario);
+  let header =
+    '[data-test-message-idx="1"] [data-test-pretui-user-bubble-author]';
 
-    assert.dom('[data-test-message-idx="1"]').hasClass('meta-hidden');
-    assert.dom('[data-test-message-idx="1"] time').doesNotExist();
-  });
-
-  test('it shows the timestamp header when the previous message is from a different author', async function (assert) {
+  test('it hides the name and time when the previous message has the same author less than 2 minutes earlier', async function (assert) {
     let testScenario = await setupTestScenario({
       isStreaming: false,
       minutesAgoForCreated: 5,
@@ -631,29 +950,95 @@ module('Integration | Component | RoomMessage', function (hooks) {
       renderIndex: 1,
       extraMessages: [followUpMessage(4)],
     });
-    (testScenario as any).message.author = {
-      userId: '@testuser:localhost',
-      displayName: 'Test User',
-      name: 'Test User',
-    };
+    (testScenario as any).message.author = testUser;
     await renderRoomMessageComponent(testScenario);
 
-    assert.dom('[data-test-message-idx="1"]').doesNotHaveClass('meta-hidden');
-    assert.dom('[data-test-message-idx="1"] time').exists();
+    assert.dom(header).doesNotExist();
   });
 
-  test('it shows the timestamp header when the previous message from the same author is more than 2 minutes older', async function (assert) {
+  test('it shows the name and time when the previous message is from a different author', async function (assert) {
     let testScenario = await setupTestScenario({
       isStreaming: false,
       minutesAgoForCreated: 5,
       minutesAgoForUpdated: 5,
-      messageContent: 'First response',
+      messageContent: 'An answer',
       renderIndex: 1,
-      extraMessages: [followUpMessage(2)],
+      extraMessages: [followUpMessage(4)],
     });
     await renderRoomMessageComponent(testScenario);
 
-    assert.dom('[data-test-message-idx="1"]').doesNotHaveClass('meta-hidden');
-    assert.dom('[data-test-message-idx="1"] time').exists();
+    assert.dom(header).exists();
+  });
+
+  test('it shows the name and time when the previous message from the same author is more than 2 minutes older', async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 5,
+      minutesAgoForUpdated: 5,
+      messageContent: 'A user question',
+      renderIndex: 1,
+      extraMessages: [followUpMessage(2)],
+    });
+    (testScenario as any).message.author = testUser;
+    await renderRoomMessageComponent(testScenario);
+
+    assert.dom(header).exists();
+  });
+
+  test("hovering or focusing a person's message time shows its full date", async function (assert) {
+    let testScenario = await setupTestScenario({
+      isStreaming: false,
+      minutesAgoForCreated: 5,
+      minutesAgoForUpdated: 5,
+      messageContent: 'A user question',
+      renderIndex: 1,
+      extraMessages: [followUpMessage(2)],
+    });
+    (testScenario as any).message.author = testUser;
+    await renderRoomMessageComponent(testScenario);
+
+    // the message at index 1 is the follow-up; its time is what shows
+    let created = (testScenario as any).messages[1].created as Date;
+    let time = `${header} [data-test-pretui-speaker-time]`;
+    let tip = `${header} [role="tooltip"]`;
+    let fullDate = new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'full',
+      timeStyle: 'short',
+    }).format(created);
+
+    let shortTime = new Intl.DateTimeFormat(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(created);
+
+    assert.dom(time).hasText(shortTime);
+    assert.dom(time).hasAttribute('datetime', created.toISOString());
+    assert.dom(tip).hasText(fullDate);
+    assert
+      .dom(tip)
+      .doesNotHaveAttribute(
+        'data-open',
+        'the full date is hidden until asked for',
+      );
+    let tipId = document.querySelector(tip)!.id;
+    assert
+      .dom(time)
+      .hasAttribute('aria-describedby', tipId, 'the time is described by it');
+
+    await triggerEvent(`${header} [data-test-pretui-tooltip]`, 'mouseenter');
+    assert
+      .dom(tip)
+      .hasAttribute(
+        'data-open',
+        'true',
+        'hovering the time shows the full date',
+      );
+    await triggerEvent(`${header} [data-test-pretui-tooltip]`, 'mouseleave');
+    assert.dom(tip).doesNotHaveAttribute('data-open');
+
+    await focus(time);
+    assert
+      .dom(tip)
+      .hasAttribute('data-open', 'true', 'keyboard focus shows the full date');
   });
 });

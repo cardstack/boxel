@@ -1,12 +1,21 @@
 // Pretui — DataTable: the record listing: sort, filter, select, paginate and column visibility.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
+import { modifier } from 'ember-modifier';
 import { fn } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { guidFor } from '@ember/object/internals';
 import { cssDeclaration, cssStyleFrom, cssValue } from '../pretui-css';
-import { DataShell, DataSource } from '../data-component';
-import type { DataArgs, DataLoad, RowKey, RowKeyFn, SelectionMode, SortState } from '../data-component';
+import { DataShell, DataSource, ExpansionState } from '../data-component';
+import type { ExpansionView } from '../data-component';
+import type {
+  DataArgs,
+  DataLoad,
+  RowKey,
+  RowKeyFn,
+  SelectionMode,
+  SortState,
+} from '../data-component';
 import { Button } from './button';
 import { FilterChips } from './filter-chips';
 import type { FilterChipOption } from './filter-chips';
@@ -15,8 +24,13 @@ import { EmptyState } from './empty-state';
 import { Pagination } from './pagination';
 import { Menu } from './menu';
 import type { MenuEntry } from '../internal/menu';
-import { rovingTabindex } from '../focus';
-import { printValue, readField, setsIndeterminate } from '../internal/reading-listing';
+import { clickIsContents, focusWhen, listen, rovingTabindex } from '../focus';
+import {
+  printValue,
+  readField,
+  setsIndeterminate,
+} from '../internal/reading-listing';
+import { RowCursor } from '../internal/reading-listing';
 import type { ListingSizeArg } from '../internal/reading-listing';
 import { resolveSize } from '../pretui-primitives';
 
@@ -25,6 +39,16 @@ import { resolveSize } from '../pretui-primitives';
 // ═════════════════════════════════════════════════════════════════════════
 
 /** Where a column's content sits. Logical, so RTL is free. */
+// rovingTabindex, plus undefined: a row that is not activatable has no
+// tabindex at all. Set as a property for the no-positive-tabindex lint rule.
+const rowStop = modifier((el: HTMLElement, [active]: [boolean | undefined]) => {
+  if (active === undefined) {
+    el.removeAttribute('tabindex');
+  } else {
+    el.tabIndex = active ? 0 : -1;
+  }
+});
+
 export type ColumnAlign = 'start' | 'end' | 'center';
 /** Which edge a column pins to. */
 export type ColumnPin = 'start' | 'end';
@@ -111,9 +135,7 @@ interface TableLine<T> {
   selected: boolean;
   ariaSelected: 'true' | 'false' | undefined;
   selectedFlag: string | undefined;
-  expanded: boolean;
-  expandedFlag: 'true' | 'false';
-  detailId: string;
+  expansion: ExpansionView;
   label: string;
 }
 
@@ -169,6 +191,11 @@ export interface DataTableSignature<T> {
     defaultSelected?: readonly RowKey[];
     /** fires with the next selection on every change */
     onSelectionChange?: (keys: RowKey[], rows: T[]) => void;
+    /** Opens a row: a click on the row (not on a control inside it) or Enter
+     * on the focused row, as in List. A press on a widget in a cell, or the end
+     * of a text selection, does not open it. Selection stays on the row's
+     * checkbox or radio. Without it, rows are not focusable. */
+    onActivate?: (row: T, index: number) => void;
     /** controlled column visibility — the keys that are SHOWN */
     visibleColumns?: readonly string[];
     /** uncontrolled seed; defaults to every column without `hidden` */
@@ -203,6 +230,10 @@ export interface DataTableSignature<T> {
     rowLabel?: (row: T, index: number) => string;
     /** zebra striping (default true) */
     striped?: boolean;
+    /** drop the table's own frame (ring, radius, header fill) and its outer
+     * cell inset, for a table inside a Panel or card that already frames it
+     * (default false) */
+    flush?: boolean;
     /** header sticks while the body scrolls (default true) */
     stickyHeader?: boolean;
     /** minimum table width before the scroller takes over (any CSS length).
@@ -236,7 +267,7 @@ export interface DataTableSignature<T> {
      */
     cell: [text: string, row: T, col: DataColumn<T>];
     /** per-row detail. Supplying it turns on the expander column. */
-    expanded: [row: T];
+    expanded: [row: T, index: number];
     /** the row's action affordance — a Menu, an IconButton */
     actions: [row: T];
     /** extra toolbar content, before the built-in filters */
@@ -272,7 +303,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
 
   @tracked private internalVisible: readonly string[] | undefined = undefined;
   @tracked private internalFilters: FilterState | undefined = undefined;
-  @tracked private internalExpanded: readonly RowKey[] | undefined = undefined;
+  expansion = new ExpansionState(() => this.args, guidFor(this));
   @tracked private internalPage: number | undefined = undefined;
 
   // ── args plumbing ──────────────────────────────────────────────────────
@@ -313,8 +344,13 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
 
   // ── shape ──────────────────────────────────────────────────────────────
 
-  get size(): PretuiSize {
-    return resolveSize(this.args.size);
+  // 'default' is the component's own default: no step, so the root's
+  // --pretui-data-table-font-size applies.
+  get size(): PretuiSize | undefined {
+    let { size } = this.args;
+    return size === undefined || size === 'default'
+      ? undefined
+      : resolveSize(size);
   }
   get placeholder(): string {
     return this.args.placeholder ?? '—';
@@ -329,7 +365,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
     return (this.args.stickyHeader ?? true) ? 'true' : undefined;
   }
   get busy(): 'true' | undefined {
-    return this.args.busy ?? this.args.loading ? 'true' : undefined;
+    return (this.args.busy ?? this.args.loading) ? 'true' : undefined;
   }
   get selectionMode(): SelectionMode {
     return this.table.selectionMode;
@@ -347,7 +383,9 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
     return this.args.label ?? this.args.caption ?? 'Table';
   }
   get scrollStyle() {
-    return cssStyleFrom([cssDeclaration('--pretui-dt-min-w', this.args.minWidth)]);
+    return cssStyleFrom([
+      cssDeclaration('--pretui-dt-min-w', this.args.minWidth),
+    ]);
   }
 
   labelFor = (row: T, index: number): string =>
@@ -400,9 +438,11 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
     let current = this.visibleKeys;
     let next = current.includes(key)
       ? current.filter((k) => k !== key)
-      : [...this.allColumns.map((c) => c.key).filter(
-          (k) => k === key || current.includes(k),
-        )];
+      : [
+          ...this.allColumns
+            .map((c) => c.key)
+            .filter((k) => k === key || current.includes(k)),
+        ];
     if (this.args.visibleColumns === undefined) {
       this.internalVisible = next;
     }
@@ -519,7 +559,9 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
     if (this.args.filters !== undefined) {
       return this.args.filters as FilterState;
     }
-    return this.internalFilters ?? (this.args.defaultFilters as FilterState) ?? {};
+    return (
+      this.internalFilters ?? (this.args.defaultFilters as FilterState) ?? {}
+    );
   }
 
   get filterControls(): FilterControl<T>[] {
@@ -629,7 +671,9 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
       return rows;
     }
     return rows.filter((row) =>
-      cols.every((col) => this.matches(col, row, state[col.key] as FilterValue)),
+      cols.every((col) =>
+        this.matches(col, row, state[col.key] as FilterValue),
+      ),
     );
   }
 
@@ -642,27 +686,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
   // assertion. Everything that needs the fact takes it as an argument
   // (`colspanFor`, `showToolbarWith`) or resolves it in CSS.
 
-  get expandedKeys(): readonly RowKey[] {
-    if (this.args.expandedKeys !== undefined) {
-      return this.args.expandedKeys;
-    }
-    return this.internalExpanded ?? this.args.defaultExpandedKeys ?? [];
-  }
-
-  isExpanded = (key: RowKey): boolean => this.expandedKeys.includes(key);
-
-  toggleExpanded = (key: RowKey) => {
-    let current = this.expandedKeys;
-    let next = current.includes(key)
-      ? current.filter((k) => k !== key)
-      : [...current, key];
-    if (this.args.expandedKeys === undefined) {
-      this.internalExpanded = next;
-    }
-    this.args.onExpandedChange?.([...next]);
-  };
-
-  detailId = (key: RowKey): string => this.guid + '-d-' + String(key);
+  toggleExpanded = (key: RowKey) => this.expansion.toggle(key);
 
   // ── paging ─────────────────────────────────────────────────────────────
 
@@ -755,7 +779,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
       let index = offset + i;
       let key = this.table.keyFor(row, index);
       let selected = this.table.isSelected(row, index);
-      let expanded = this.isExpanded(key);
+      let label = this.labelFor(row, index);
       return {
         key,
         row,
@@ -767,10 +791,8 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
             : ('false' as const)
           : undefined,
         selectedFlag: selected ? 'true' : undefined,
-        expanded,
-        expandedFlag: expanded ? ('true' as const) : ('false' as const),
-        detailId: this.detailId(key),
-        label: this.labelFor(row, index),
+        expansion: this.expansion.viewFor(key, index, label),
+        label,
         cells: cols.map((col) => {
           let value = this.rawValue(col, row);
           return {
@@ -844,12 +866,52 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
       // the browser unchecked the group's previous radio too; put every radio
       // back to what its row says, which is the owner's selection
       let table = box.closest('table');
-      table?.querySelectorAll<HTMLInputElement>('input.pretui-dt-radio').forEach((radio) => {
-        radio.checked = radio.closest('tr')?.getAttribute('aria-selected') === 'true';
-      });
+      table
+        ?.querySelectorAll<HTMLInputElement>('input.pretui-dt-radio')
+        .forEach((radio) => {
+          radio.checked =
+            radio.closest('tr')?.getAttribute('aria-selected') === 'true';
+        });
       box.checked = this.table.isSelected(row, index);
     } else {
       box.checked = this.table.isSelected(row, index);
+    }
+  };
+  get activatable(): true | undefined {
+    return this.args.onActivate ? true : undefined;
+  }
+  onRowClick = (row: T, index: number, event: Event) => {
+    if (!this.args.onActivate) {
+      return;
+    }
+    if (clickIsContents(event, event.currentTarget as HTMLElement)) {
+      return;
+    }
+    this.args.onActivate(row, index);
+  };
+  // One Tab stop for the rows, as List has: the cursor is page-local.
+  cursor = new RowCursor(() => this.pageRows.length);
+  isRoving = (index: number): boolean | undefined =>
+    this.activatable && this.cursor.isActive(index - this.pageOffset);
+  isFocusTarget = (index: number): boolean =>
+    this.cursor.isFocusTarget(index - this.pageOffset);
+  onRowFocusIn = (index: number) => {
+    this.cursor.follow(index - this.pageOffset);
+  };
+  onRowKeydown = (row: T, index: number, event: Event) => {
+    let ev = event as KeyboardEvent;
+    // only the row itself: a control inside keeps its own keys
+    if (!this.args.onActivate || ev.target !== ev.currentTarget) {
+      return;
+    }
+    if (this.cursor.handleKey(ev.key)) {
+      ev.preventDefault();
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      this.args.onActivate(row, index);
+    } else if (ev.key === ' ' && this.selectable) {
+      ev.preventDefault();
+      this.table.toggleSelected(row, index);
     }
   };
   toggleAll = (event: Event) => {
@@ -891,24 +953,16 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
       return 'No ' + plural;
     }
     if (this.shown === this.total) {
-      return (
-        String(this.shown) + ' ' + (this.shown === 1 ? noun : plural)
-      );
+      return String(this.shown) + ' ' + (this.shown === 1 ? noun : plural);
     }
     return String(this.shown) + ' of ' + String(this.total) + ' ' + plural;
   }
 
   get selectionSummary(): string {
     return (
-      String(this.selectedCount) +
-      ' of ' +
-      String(this.shown) +
-      ' selected'
+      String(this.selectedCount) + ' of ' + String(this.shown) + ' selected'
     );
   }
-
-  expandLabel = (line: TableLine<T>): string =>
-    (line.expanded ? 'Collapse ' : 'Expand ') + line.label;
 
   <template>
     <div
@@ -920,12 +974,13 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
       data-actions={{if (has-block 'actions') 'true'}}
       data-striped={{this.striped}}
       data-sticky={{this.sticky}}
+      data-flush={{if @flush 'true'}}
       aria-busy={{this.busy}}
       ...attributes
     >
-      {{!-- The live region is always present and always empty to start: an
+      {{! The live region is always present and always empty to start: an
             aria-live element inserted with text already in it is not
-            reliably announced. --}}
+            reliably announced. }}
       <p class='pretui-sr' role='status' data-test-pretui-dt-live>
         {{this.announcement}}
       </p>
@@ -982,11 +1037,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           {{/if}}
 
           {{#if this.showColumnMenu}}
-            <Menu
-              @items={{this.columnMenuItems}}
-              @label='Columns'
-              @align='end'
-            >
+            <Menu @items={{this.columnMenuItems}} @label='Columns' @align='end'>
               <:trigger as |isOpen toggle|>
                 <Button
                   @appearance='outlined'
@@ -1012,10 +1063,10 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         @skeletonRows={{@skeletonRows}}
       >
         <:default>
-          {{!-- A scrollable box is a keyboard trap when it has no tab stop.
+          {{! A scrollable box is a keyboard trap when it has no tab stop.
                 MUI, Tremor and shadcn all ship it without one; this is the
                 documented fix — a named region that can be reached and
-                scrolled with the keyboard. --}}
+                scrolled with the keyboard. }}
           <div
             class='pretui-dt-scroll'
             role='region'
@@ -1030,7 +1081,11 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
               <thead>
                 <tr>
                   {{#if this.selectable}}
-                    <th scope='col' class='pretui-dt-pick-h' data-pin={{this.leadPin}}>
+                    <th
+                      scope='col'
+                      class='pretui-dt-pick-h'
+                      data-pin={{this.leadPin}}
+                    >
                       {{#if this.multi}}
                         <input
                           type='checkbox'
@@ -1047,7 +1102,11 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
                     </th>
                   {{/if}}
                   {{#if (has-block 'expanded')}}
-                    <th scope='col' class='pretui-dt-exp-h' data-pin={{this.leadPin}}>
+                    <th
+                      scope='col'
+                      class='pretui-dt-exp-h'
+                      data-pin={{this.leadPin}}
+                    >
                       <span class='pretui-sr'>Detail</span>
                     </th>
                   {{/if}}
@@ -1069,8 +1128,13 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
                           data-test-pretui-dt-sort
                           {{on 'click' (fn this.sortBy head.key)}}
                         >
-                          <span class='pretui-dt-sort-text'>{{head.label}}</span>
-                          <span class='pretui-dt-mark' aria-hidden='true'>{{head.mark}}</span>
+                          <span
+                            class='pretui-dt-sort-text'
+                          >{{head.label}}</span>
+                          <span
+                            class='pretui-dt-mark'
+                            aria-hidden='true'
+                          >{{head.mark}}</span>
                           <span class='pretui-sr'>{{head.hint}}</span>
                         </button>
                       {{else}}
@@ -1079,18 +1143,31 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
                     </th>
                   {{/each}}
                   {{#if (has-block 'actions')}}
-                    <th scope='col' class='pretui-dt-act-h' data-pin={{this.tailPin}}>
+                    <th
+                      scope='col'
+                      class='pretui-dt-act-h'
+                      data-pin={{this.tailPin}}
+                    >
                       <span class='pretui-sr'>Actions</span>
                     </th>
                   {{/if}}
                 </tr>
               </thead>
-              <tbody>
+              <tbody {{listen 'focusout' this.cursor.leave}}>
                 {{#each this.lines key='key' as |line|}}
                   <tr
                     class='pretui-dt-row'
                     aria-selected={{line.ariaSelected}}
                     data-selected={{line.selectedFlag}}
+                    data-activatable={{this.activatable}}
+                    {{rowStop (this.isRoving line.index)}}
+                    {{focusWhen (this.isFocusTarget line.index)}}
+                    {{listen 'focusin' (fn this.onRowFocusIn line.index)}}
+                    {{listen 'click' (fn this.onRowClick line.row line.index)}}
+                    {{listen
+                      'keydown'
+                      (fn this.onRowKeydown line.row line.index)
+                    }}
                     data-test-pretui-dt-row
                   >
                     {{#if this.selectable}}
@@ -1102,7 +1179,10 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
                             checked={{line.selected}}
                             aria-label={{line.label}}
                             data-test-pretui-dt-select
-                            {{on 'change' (fn this.toggleRow line.row line.index)}}
+                            {{on
+                              'change'
+                              (fn this.toggleRow line.row line.index)
+                            }}
                           />
                         {{else}}
                           <input
@@ -1112,7 +1192,10 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
                             checked={{line.selected}}
                             aria-label={{line.label}}
                             data-test-pretui-dt-select
-                            {{on 'change' (fn this.toggleRow line.row line.index)}}
+                            {{on
+                              'change'
+                              (fn this.toggleRow line.row line.index)
+                            }}
                           />
                         {{/if}}
                       </td>
@@ -1122,13 +1205,16 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
                         <button
                           type='button'
                           class='pretui-dt-expbtn'
-                          aria-expanded={{line.expandedFlag}}
-                          aria-controls={{line.detailId}}
-                          aria-label={{this.expandLabel line}}
+                          aria-expanded={{line.expansion.expandedFlag}}
+                          aria-controls={{line.expansion.controls}}
+                          aria-label={{line.expansion.expandLabel}}
                           data-test-pretui-dt-expand
                           {{on 'click' (fn this.toggleExpanded line.key)}}
                         >
-                          <span class='pretui-dt-chev' aria-hidden='true'>›</span>
+                          <span
+                            class='pretui-dt-chev'
+                            aria-hidden='true'
+                          >›</span>
                         </button>
                       </td>
                     {{/if}}
@@ -1153,15 +1239,15 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
                       </td>
                     {{/if}}
                   </tr>
-                  {{#if line.expanded}}
-                    <tr class='pretui-dt-detail' id={{line.detailId}}>
+                  {{#if line.expansion.expanded}}
+                    <tr class='pretui-dt-detail' id={{line.expansion.detailId}}>
                       <td
                         colspan={{this.colspanFor
                           (has-block 'expanded')
                           (has-block 'actions')
                         }}
                       >
-                        {{yield line.row to='expanded'}}
+                        {{yield line.row line.index to='expanded'}}
                       </td>
                     </tr>
                   {{/if}}
@@ -1171,9 +1257,9 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           </div>
 
           {{#if this.noResults}}
-            {{!-- Distinct from DataShell's empty state, which means "this
+            {{! Distinct from DataShell's empty state, which means "this
                   dataset has no rows". This one means "your filters matched
-                  nothing", and it has to offer a way back out. --}}
+                  nothing", and it has to offer a way back out. }}
             <div class='pretui-dt-noresults' data-test-pretui-dt-noresults>
               <EmptyState
                 @title='Nothing matches these filters'
@@ -1211,10 +1297,16 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
       @layer PretComponent {
         .pretui-dt {
           display: grid;
-          gap: var(--space-3, 8px);
+          gap: var(--boxel-sp-xs);
           min-width: 0;
-          font-size: var(--text-ui-md, 12.5px);
-          letter-spacing: var(--track-ui, 0.01em);
+          font-size: var(
+            --pretui-data-table-font-size,
+            var(--boxel-font-size-xs)
+          );
+          /* DataShell, which holds the table body, sets its own size; 1em
+             hands it the size resolved here */
+          --pretui-data-font-size: 1em;
+          letter-spacing: var(--boxel-body-letter-spacing);
           color: var(--foreground);
           /* The control columns' effective widths. A pin offset computed in
              JS cannot know whether the expander or actions column exists —
@@ -1239,17 +1331,22 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt[data-actions='true'] {
           --pretui-dt-act-eff: var(--pretui-dt-act-w, 3em);
         }
+        /* size scale, the same steps as Token's and Autocomplete's; the
+           ladder has no step under 11px, so xs and s share it */
         .pretui-dt[data-size='xs'] {
-          font-size: 10.5px;
+          font-size: var(--pretui-size-xs, var(--boxel-font-size-2xs));
         }
         .pretui-dt[data-size='s'] {
-          font-size: var(--text-ui-sm, 11.5px);
+          font-size: var(--pretui-size-s, var(--boxel-font-size-2xs));
+        }
+        .pretui-dt[data-size='m'] {
+          font-size: var(--pretui-size-m, var(--boxel-font-size-xs));
         }
         .pretui-dt[data-size='l'] {
-          font-size: 14px;
+          font-size: var(--pretui-size-l, var(--boxel-font-size-sm));
         }
         .pretui-dt[data-size='xl'] {
-          font-size: 16px;
+          font-size: var(--pretui-size-xl, var(--boxel-font-size));
         }
         .pretui-dt[aria-busy='true'] .pretui-dt-scroll {
           opacity: 0.62;
@@ -1267,7 +1364,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           display: flex;
           flex-wrap: wrap;
           align-items: flex-end;
-          gap: var(--space-3, 8px);
+          gap: var(--boxel-sp-xs);
           min-width: 0;
         }
         .pretui-dt-bar-gap {
@@ -1276,17 +1373,17 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-bar-slot {
           display: flex;
           align-items: center;
-          gap: var(--space-2, 6px);
+          gap: var(--boxel-sp-2xs);
         }
         .pretui-dt-filter {
           display: grid;
-          gap: 3px;
+          gap: var(--boxel-sp-4xs);
           min-width: 0;
         }
         .pretui-dt-filter-label {
           font-family: var(--font-mono);
           font-size: 0.82em;
-          letter-spacing: var(--track-eyebrow, 0.08em);
+          letter-spacing: var(--boxel-eyebrow-letter-spacing);
           text-transform: uppercase;
           color: var(--muted-foreground);
         }
@@ -1297,7 +1394,10 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           min-inline-size: 9em;
           padding-inline: 0.7em;
           color: var(--foreground);
-          background: var(--pretui-control-rest, var(--field, var(--boxel-light)));
+          background: var(
+            --pretui-control-rest,
+            var(--field, var(--boxel-light))
+          );
           border: 0;
           border-radius: var(--radius);
           box-shadow: 0 0 0 1px var(--pretui-control-border, var(--input));
@@ -1314,12 +1414,9 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           overflow: auto;
           min-width: 0;
           max-width: 100%;
-          border-radius: var(--radius-surface, 10px);
+          border-radius: var(--boxel-border-radius);
           background: var(--card);
-          box-shadow: var(
-            --pretui-shadow-hairline,
-            0 0 0 1px var(--border)
-          );
+          box-shadow: var(--pretui-shadow-hairline, 0 0 0 1px var(--border));
         }
         .pretui-dt-scroll:focus-visible {
           outline: 2px solid var(--ring);
@@ -1335,7 +1432,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-caption {
           caption-side: top;
           text-align: start;
-          padding: 0.62em var(--space-4, 11px);
+          padding: 0.62em var(--boxel-sp-sm);
           color: var(--muted-foreground);
           font-size: 0.94em;
         }
@@ -1346,11 +1443,11 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           font-family: var(--font-mono);
           font-size: 0.82em;
           font-weight: 500;
-          letter-spacing: var(--track-eyebrow, 0.08em);
+          letter-spacing: var(--boxel-eyebrow-letter-spacing);
           text-transform: uppercase;
           color: var(--muted-foreground);
           background: var(--inset, var(--boxel-100));
-          box-shadow: inset 0 -1px 0 var(--line-strong, var(--boxel-400));
+          box-shadow: inset 0 -1px 0 var(--border-strong);
           white-space: nowrap;
           vertical-align: middle;
         }
@@ -1366,9 +1463,9 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-table th[data-filtered='true']::after {
           content: '';
           display: inline-block;
-          inline-size: 4px;
-          block-size: 4px;
-          margin-inline-start: 5px;
+          inline-size: 0.25rem;
+          block-size: 0.25rem;
+          margin-inline-start: var(--boxel-sp-3xs);
           border-radius: 50%;
           vertical-align: 0.28em;
           background: var(--primary);
@@ -1376,7 +1473,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-sort {
           display: inline-flex;
           align-items: center;
-          gap: 5px;
+          gap: var(--boxel-sp-3xs);
           background: none;
           border: 0;
           padding: 0;
@@ -1389,7 +1486,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-sort:focus-visible {
           outline: 2px solid var(--ring);
           outline-offset: 2px;
-          border-radius: 3px;
+          border-radius: var(--boxel-border-radius-xs);
         }
         .pretui-dt-mark {
           opacity: 0.4;
@@ -1398,6 +1495,30 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         th[aria-sort='ascending'] .pretui-dt-mark,
         th[aria-sort='descending'] .pretui-dt-mark {
           opacity: 1;
+        }
+        /* @flush: the surrounding Panel or card is the frame */
+        .pretui-dt[data-flush] .pretui-dt-scroll {
+          border-radius: 0;
+          background: none;
+          box-shadow: none;
+        }
+        .pretui-dt[data-flush] .pretui-dt-table {
+          background: none;
+        }
+        /* opaque, so body rows don't show through a stuck header */
+        .pretui-dt[data-flush] .pretui-dt-table th {
+          background: var(--card);
+        }
+        /* 4px, not 0: room for an edge control's 2px focus outline + 2px offset, which the scroller clips. In px like the ring it clears, so it holds at any root font size */
+        /* the caption lines up with the first column's flush edge */
+        .pretui-dt[data-flush] .pretui-dt-caption {
+          padding-inline: 4px;
+        }
+        .pretui-dt[data-flush] .pretui-dt-table :is(th, td):first-child {
+          padding-inline-start: 4px;
+        }
+        .pretui-dt[data-flush] .pretui-dt-table :is(th, td):last-child {
+          padding-inline-end: 4px;
         }
         .pretui-dt-table td {
           height: 2.56em;
@@ -1425,6 +1546,13 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-row:hover td {
           background: var(--hover, var(--boxel-100));
         }
+        .pretui-dt-row[data-activatable] {
+          cursor: pointer;
+        }
+        .pretui-dt-row[data-activatable]:focus-visible {
+          outline: 2px solid var(--ring);
+          outline-offset: -2px;
+        }
         .pretui-dt-row[data-selected='true'] td {
           background: var(--pretui-selected, var(--boxel-100));
         }
@@ -1446,13 +1574,13 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         .pretui-dt-table td[data-pin='start'],
         .pretui-dt-table th[data-pin='start'] {
           box-shadow:
-            inset -1px 0 0 var(--line-strong, var(--boxel-400)),
+            inset -1px 0 0 var(--border-strong),
             inset 0 -1px 0 var(--border);
         }
         .pretui-dt-table td[data-pin='end'],
         .pretui-dt-table th[data-pin='end'] {
           box-shadow:
-            inset 1px 0 0 var(--line-strong, var(--boxel-400)),
+            inset 1px 0 0 var(--border-strong),
             inset 0 -1px 0 var(--border);
         }
         .pretui-dt[data-sticky] .pretui-dt-table th[data-pin] {
@@ -1476,11 +1604,14 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         }
         .pretui-dt-box {
           appearance: none;
-          width: 15px;
-          height: 15px;
+          width: 0.9375rem;
+          height: 0.9375rem;
           margin: 0;
-          border-radius: 5px;
-          background: var(--pretui-control-rest, var(--field, var(--boxel-light)));
+          border-radius: var(--boxel-border-radius-xs);
+          background: var(
+            --pretui-control-rest,
+            var(--field, var(--boxel-light))
+          );
           box-shadow: 0 0 0 1px var(--pretui-control-border, var(--input));
           cursor: pointer;
           display: inline-grid;
@@ -1498,15 +1629,22 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         }
         .pretui-dt-box:checked::before {
           content: '';
-          width: 9px;
-          height: 9px;
+          width: 0.5625rem;
+          height: 0.5625rem;
           background: var(--primary-foreground);
-          clip-path: polygon(14% 47%, 38% 70%, 86% 18%, 96% 30%, 39% 89%, 4% 58%);
+          clip-path: polygon(
+            14% 47%,
+            38% 70%,
+            86% 18%,
+            96% 30%,
+            39% 89%,
+            4% 58%
+          );
         }
         .pretui-dt-radio:checked::before {
           clip-path: circle(50%);
-          width: 7px;
-          height: 7px;
+          width: 0.4375rem;
+          height: 0.4375rem;
         }
         /* The mixed state gets a non-colour channel too — a dash, not a tint. */
         .pretui-dt-box:indeterminate {
@@ -1514,9 +1652,9 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         }
         .pretui-dt-box:indeterminate::before {
           content: '';
-          width: 9px;
-          height: 2px;
-          border-radius: 1px;
+          width: 0.5625rem;
+          height: 0.125rem;
+          border-radius: var(--boxel-border-radius-2xs);
           background: var(--primary-foreground);
         }
         .pretui-dt-box:focus-visible {
@@ -1530,7 +1668,7 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           block-size: 1.7em;
           padding: 0;
           border: 0;
-          border-radius: 6px;
+          border-radius: var(--boxel-border-radius-sm);
           background: none;
           color: var(--muted-foreground);
           cursor: pointer;
@@ -1553,19 +1691,22 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
           transform: rotate(90deg);
         }
         .pretui-dt-detail td {
-          padding: var(--space-4, 11px) var(--space-5, 14px);
+          padding: var(--boxel-sp-sm) var(--boxel-sp);
           background: var(--inset, var(--boxel-100));
           box-shadow: inset 0 -1px 0 var(--border);
         }
         .pretui-dt-noresults {
-          padding: var(--space-4, 11px) 0;
+          padding: var(--boxel-sp-sm) 0;
         }
+        /* the pager's selected page is a filled box; room above it keeps it
+           off the last row's rule */
         .pretui-dt-foot {
+          padding-block-start: var(--boxel-sp-xs);
           display: flex;
           flex-wrap: wrap;
           align-items: center;
           justify-content: space-between;
-          gap: var(--space-3, 8px);
+          gap: var(--boxel-sp-xs);
         }
         .pretui-dt-count {
           color: var(--muted-foreground);
@@ -1578,11 +1719,11 @@ export class DataTable<T> extends Component<DataTableSignature<T>> {
         }
         @media (pointer: coarse) {
           .pretui-dt-table td {
-            height: 44px;
+            height: 2.75rem;
           }
           .pretui-dt-box {
-            width: 20px;
-            height: 20px;
+            width: 1.25rem;
+            height: 1.25rem;
           }
           .pretui-dt-expbtn {
             inline-size: 2.4em;

@@ -1,19 +1,27 @@
-import { logger } from '@cardstack/runtime-common';
+import {
+  logger,
+  type RealmResourceIdentifier,
+} from '@cardstack/runtime-common';
 import {
   APP_BOXEL_TOOL_RESULT_REL_TYPE,
   APP_BOXEL_TOOL_RESULT_WITH_NO_OUTPUT_MSGTYPE,
   APP_BOXEL_TOOL_RESULT_WITH_OUTPUT_MSGTYPE,
 } from '@cardstack/runtime-common/matrix-constants';
+import {
+  absolutizeSkillLinks,
+  isSkillFileUrl,
+} from '@cardstack/runtime-common/ai';
 import type { MatrixClient } from 'matrix-js-sdk';
-import type { ChatCompletionMessageToolCall } from 'openai/resources';
 import {
   executeReadRealmFile,
-  fileLabelFromUrl,
+  fileLabelFromIdentifier,
   READ_REALM_FILE_MAX_URLS,
   selectReadRealmFileUrls,
   type ReadRealmFileTool,
 } from './read.ts';
+import { resolveRealmPrefix } from '../realm-prefixes.ts';
 import { publishToolResult, uploadToMatrix } from '../results.ts';
+import type { BotToolCall } from '../types.ts';
 import type { DiscoveredToolDefinition } from '@cardstack/base/matrix-event';
 import type { DelegatedUserRealmSessionManager } from '../../user-delegated-realm-server-session.ts';
 
@@ -38,6 +46,9 @@ export interface ReadRealmFileFulfillmentDeps {
     'getToken' | 'invalidate'
   >;
   fetch?: typeof globalThis.fetch;
+  // The realm prefixes the room's context reports, for reading a file the
+  // model names in prefix form (`@cardstack/base/card-api.gts`).
+  realmPrefixes?: Map<string, string>;
   // Injectable for tests; defaults to uploading to the Matrix media repo.
   uploadText?: (content: string, contentType: string) => Promise<string>;
 }
@@ -54,46 +65,30 @@ export interface ReadRealmFileFulfillmentOutcome {
   published: boolean;
 }
 
-// Runs each readRealmFile tool call ai-bot owns and publishes its outcome as a
+// Runs one readRealmFile tool call ai-bot owns and publishes its outcome as a
 // command-result event — the same shape a host command result takes, so the
 // existing prompt reconstruction pairs it with the request and feeds it back on
 // the next turn. A call names any number of files; they are fetched
-// concurrently (as are the calls themselves) and every file that was read is
-// uploaded to Matrix and attached to the call's single result event
-// (data.attachedFiles); the model receives their content via the same
-// attachment-download path host-read files use. Files that could not be read
-// are named in the result's failureReason: the result stays `applied` while at
-// least one file came back (so the successful content isn't thrown away), and
-// resolves as invalid only when nothing did — either way a partial or failed
-// read never reads as a clean one. failureReason also names any skill tools
-// that were declared but couldn't be offered (no usable indexed definition),
-// so a degraded skill read never looks like a tool-less one. Returns one
-// outcome per call; never throws (a publish failure is logged so the turn
+// concurrently and every file that was read is uploaded to Matrix and attached
+// to the call's single result event (data.attachedFiles); the model receives
+// their content via the same attachment-download path host-read files use.
+// Files that could not be read are named in the result's failureReason: the
+// result stays `applied` while at least one file came back (so the successful
+// content isn't thrown away), and resolves as invalid only when nothing did —
+// either way a partial or failed read never reads as a clean one.
+// failureReason also names any skill tools that were declared but couldn't be
+// offered (no usable indexed definition), so a degraded skill read never looks
+// like a tool-less one. Never throws (a publish failure is logged so the turn
 // still settles).
-export async function fulfillReadRealmFileCalls(
-  botToolCalls: ChatCompletionMessageToolCall[],
+export async function fulfillReadRealmFileCall(
+  call: BotToolCall,
   deps: ReadRealmFileFulfillmentDeps,
-): Promise<ReadRealmFileFulfillmentOutcome[]> {
+): Promise<ReadRealmFileFulfillmentOutcome> {
   let upload =
     deps.uploadText ??
     ((content: string, contentType: string) =>
       uploadToMatrix(deps.client, content, contentType));
-  // One call at a time, on purpose. Every published result re-triggers the
-  // bot, and that handler decides whether the turn is complete by fetching
-  // the room history from the server and splicing in the one result it was
-  // triggered by. When several results are published at once, a handler can
-  // run while a sibling's send is still in flight: the sibling is missing
-  // from the fetch, the turn looks unfinished, and no handler ever starts
-  // the next turn. Publishing in sequence means that by the time result N
-  // triggers its handler, results 1..N-1 are on the server.
-  let outcomes: ReadRealmFileFulfillmentOutcome[] = [];
-  for (let call of botToolCalls) {
-    if (call.type !== 'function') {
-      continue;
-    }
-    outcomes.push(await fulfillOne(call, deps, upload));
-  }
-  return outcomes;
+  return await fulfillOne(call, deps, upload);
 }
 
 type FileRead =
@@ -143,10 +138,11 @@ function discoveredToolDefinitions(
 // Reads and uploads a single file of a call. An upload failure is folded into
 // the same shape as a read failure so the caller reports both alike.
 async function readAndUpload(
-  url: string,
+  reference: RealmResourceIdentifier,
   deps: ReadRealmFileFulfillmentDeps,
   upload: (content: string, contentType: string) => Promise<string>,
 ): Promise<FileRead> {
+  let url = resolveRealmPrefix(reference, deps.realmPrefixes ?? new Map());
   let result = await executeReadRealmFile(url, {
     onBehalfOf: deps.onBehalfOf,
     delegatedUserRealmSessions: deps.delegatedUserRealmSessions,
@@ -155,9 +151,19 @@ async function readAndUpload(
   if (!result.ok) {
     return { url, error: result.error };
   }
+  // A skill's links are authored relative to the file, as an attached skill's
+  // are, and get the same treatment: each one becomes a URL the model can pass
+  // back to this tool unchanged. What counts as a skill file goes by path alone
+  // (a SKILL.md, or a .md in a references/ folder), so it includes a user's own
+  // skills and any references/ folder. The prompt tells the model to read a
+  // skill file with realm.fs.readText before changing it, so an edit starts
+  // from the stored text, not this copy. Other files are uploaded as stored.
+  let content = isSkillFileUrl(url)
+    ? absolutizeSkillLinks(result.content, url)
+    : result.content;
   let fileUrl: string;
   try {
-    fileUrl = await upload(result.content, READ_FILE_CONTENT_TYPE);
+    fileUrl = await upload(content, READ_FILE_CONTENT_TYPE);
   } catch (e: any) {
     log.error(`readRealmFile: upload failed for ${url}: ${e?.message ?? e}`);
     return { url, error: `could not store ${url} for reading` };
@@ -174,9 +180,9 @@ async function readAndUpload(
     attachment: {
       sourceUrl: url,
       url: fileUrl,
-      name: fileLabelFromUrl(url) ?? url,
+      name: fileLabelFromIdentifier(url) ?? url,
       contentType: READ_FILE_CONTENT_TYPE,
-      contentSize: Buffer.byteLength(result.content),
+      contentSize: Buffer.byteLength(content),
     },
     ...(discoveredTools.length ? { discoveredTools } : {}),
     ...(degradedToolsNote ? { degradedToolsNote } : {}),
@@ -184,7 +190,7 @@ async function readAndUpload(
 }
 
 async function fulfillOne(
-  call: ChatCompletionMessageToolCall & { type: 'function' },
+  call: BotToolCall,
   deps: ReadRealmFileFulfillmentDeps,
   upload: (content: string, contentType: string) => Promise<string>,
 ): Promise<ReadRealmFileFulfillmentOutcome> {

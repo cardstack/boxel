@@ -20,6 +20,11 @@ import {
   rri,
 } from '@cardstack/runtime-common';
 
+import {
+  COMMAND_REQUEST_STORAGE_KEY_PREFIX,
+  COMMAND_REQUEST_TTL_MS,
+} from '@cardstack/runtime-common/command-request-storage';
+
 import { registerBoxelTransitionTo } from '../utils/register-boxel-transition';
 
 import type CardService from '../services/card-service';
@@ -27,9 +32,6 @@ import type LoaderService from '../services/loader-service';
 import type RealmService from '../services/realm';
 import type StoreService from '../services/store';
 import type { CardDef, CardDefConstructor } from '@cardstack/base/card-api';
-
-const commandRequestStorageKeyPrefix = 'boxel-command-request:';
-const commandRequestTtlMs = 5 * 60 * 1000;
 
 interface StoredCommandRequest {
   command: string;
@@ -137,8 +139,8 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     let toolInput = parseCommandInputValue(request?.input);
 
     if (!command) {
-      model.status = 'error';
       model.error = new Error('Missing, expired, or invalid command request');
+      this.#answer(model, 'error');
       return model;
     }
 
@@ -187,15 +189,24 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
       model.cardResultString = serialized
         ? JSON.stringify(serialized, null, 2)
         : '';
-      model.status = 'success';
+      this.#answer(model, 'success');
     } catch (error) {
       console.error('Command runner failed', {
         command,
         error,
       });
       model.error = error instanceof Error ? error : new Error(String(error));
-      model.status = 'error';
+      this.#answer(model, 'error');
     }
+  }
+
+  // The status is the command's answer: the prerender server reads it from
+  // the page. Sessions the tab holds in memory (an automation run's token, or
+  // an OAuth app's tab tokens) go before it, so none is left in the tab once
+  // it answers.
+  #answer(model: CommandRunState, status: 'success' | 'error') {
+    this.realm.dropInMemorySessions();
+    model.status = status;
   }
 
   // The stored input arrives as raw JSON (e.g. from `run-command --input`), so
@@ -255,7 +266,7 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     if (!requestId || typeof requestId !== 'string') {
       return undefined;
     }
-    let key = `${commandRequestStorageKeyPrefix}${requestId}`;
+    let key = `${COMMAND_REQUEST_STORAGE_KEY_PREFIX}${requestId}`;
     let raw = window.localStorage.getItem(key);
     if (!raw) {
       return undefined;
@@ -281,7 +292,7 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
     }
     if (typeof request.createdAt === 'number') {
       let ageMs = Date.now() - request.createdAt;
-      if (ageMs > commandRequestTtlMs) {
+      if (ageMs > COMMAND_REQUEST_TTL_MS) {
         return undefined;
       }
     }

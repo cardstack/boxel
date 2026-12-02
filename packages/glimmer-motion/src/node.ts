@@ -7,14 +7,19 @@
  * plus `presence` (from <Presence>) instead of React context.
  */
 import type {
+  AnimationDefinition,
   IProjectionNode,
   MotionNodeOptions,
   MotionValue,
   PresenceContextProps,
+  TargetAndTransition,
   VisualElement,
 } from 'motion-dom';
 import {
+  animateVisualElement,
   frame,
+  getValueTransition,
+  getVariantContext,
   HTMLProjectionNode,
   HTMLVisualElement,
   isAnimationControls,
@@ -23,13 +28,16 @@ import {
   isSVGElement,
   isVariantLabel,
   isVariantNode,
+  NativeAnimation,
   resolveMotionValue,
+  resolveVariant,
   resolveVariantFromProps,
   scrapeHTMLMotionValuesFromProps,
   scrapeSVGMotionValuesFromProps,
   SVGVisualElement,
   visualElementStore,
 } from 'motion-dom';
+import { MotionGlobalConfig } from 'motion-utils';
 
 import { registerBusyProbe } from './activity.ts';
 import { initFeatures } from './features.ts';
@@ -40,7 +48,7 @@ import {
   requestSettle,
   setMountFlusher,
 } from './layout.ts';
-import { closestLayoutGroup } from './layout-group.gts';
+import { closestLayoutGroup, warnIfNothingSnapshots } from './layout-group.gts';
 import {
   closestMotionConfig,
   type MotionConfigContext,
@@ -48,6 +56,7 @@ import {
 import {
   closestParticipantHost,
   type MotionParticipant,
+  PARTICIPANT_HOST_ATTRIBUTE,
   type ParticipantArgs,
   type ParticipantHost,
 } from './participant.ts';
@@ -56,6 +65,19 @@ import type { PopMeasurable, PresenceHandle } from './presence-types.ts';
 import { postRender } from './scheduler.ts';
 import { motionSpeed, onMotionSpeed, slowed } from './speed.ts';
 import { styleValue } from './unitless.ts';
+
+/**
+ * The values motion-dom can hand to the browser to play (its
+ * `acceleratedValues`), each with the property its computed style shows it
+ * under. While the browser plays one, its motion value does not follow frame
+ * by frame.
+ */
+const BROWSER_PLAYED: Record<string, string> = {
+  opacity: 'opacity',
+  clipPath: 'clip-path',
+  filter: 'filter',
+  transform: 'transform',
+};
 
 /** motion-dom's own `defaultLayoutTransition`, which it does not export */
 const DEFAULT_LAYOUT_TRANSITION = {
@@ -220,6 +242,23 @@ function closestVisualElement(el: MotionEl): VisualElement | undefined {
   return undefined;
 }
 
+/**
+ * The <Presence> child the participant host above an element renders in, if
+ * any. A host's own element carries no presence; it lives under the nearest
+ * motion element at or above it. That child is not present while the host is
+ * on its way out, directly or through a propagating <Presence>.
+ */
+function hostPresence(element: MotionEl): PresenceHandle | undefined {
+  const root = element.parentElement?.closest<HTMLElement>(
+    `[${PARTICIPANT_HOST_ATTRIBUTE}]`,
+  );
+  if (!root) {
+    return undefined;
+  }
+  const ve = visualElementStore.get(root) ?? closestVisualElement(root);
+  return ve && presenceOf.get(ve);
+}
+
 function closestProjection(
   ve: VisualElement | undefined,
 ): IProjectionNode | undefined {
@@ -247,7 +286,7 @@ const pendingPops: { apply: () => void }[] = [];
 let popFlushBooked = false;
 
 /** where a popLayout leaver is sitting, and the box it has to be pinned inside */
-interface PopSeat {
+export interface PopSeat {
   h: number;
   isRTL: boolean;
   left: number;
@@ -257,7 +296,29 @@ interface PopSeat {
   w: number;
 }
 
-function seatOf(el: MotionEl): PopSeat | undefined {
+/**
+ * The two insets that pin a box lifted out of flow to its seat: one inline,
+ * from the side `anchorX` names (mirrored in right-to-left text), and one
+ * block, from the side `anchorY` names.
+ */
+export function seatInsets(
+  seat: PopSeat,
+  anchorX: 'left' | 'right',
+  anchorY: 'top' | 'bottom',
+): {
+  block: ['top' | 'bottom', number];
+  inline: ['left' | 'right', number];
+} {
+  const { w, h, top, left, parentWidth, parentHeight, isRTL } = seat;
+  const fromLeft = (anchorX === 'left') !== isRTL;
+  return {
+    inline: fromLeft ? ['left', left] : ['right', parentWidth - w - left],
+    block:
+      anchorY === 'bottom' ? ['bottom', parentHeight - h - top] : ['top', top],
+  };
+}
+
+export function seatOf(el: MotionEl): PopSeat | undefined {
   const parent = (el as HTMLElement).offsetParent as HTMLElement | null;
   const cs = getComputedStyle(el);
   const w = parseFloat(cs.width),
@@ -354,6 +415,174 @@ function describe(el: Element | undefined): string {
 
 let layoutPresenceId = 0;
 
+/** the props that say what an element animates to, and how */
+const ANIMATION_PROPS = [
+  'animate',
+  'custom',
+  'transition',
+  'variants',
+  'whileDrag',
+  'whileFocus',
+  'whileHover',
+  'whileInView',
+  'whileTap',
+] as const;
+
+/** the animation types an element can be running, lowest priority first */
+const ACTIVE_TYPES = [
+  'animate',
+  'whileInView',
+  'whileFocus',
+  'whileHover',
+  'whileTap',
+  'whileDrag',
+] as const;
+
+const printIds = new WeakMap<object, number>();
+let nextPrintId = 0;
+
+const identityPrint = (value: object) => {
+  let id = printIds.get(value);
+  if (id === undefined) {
+    printIds.set(value, (id = ++nextPrintId));
+  }
+  return `#${id}`;
+};
+
+/**
+ * An element's animation props as a string, every `transition` in them
+ * included. Functions, motion values, animation controls and `custom` print
+ * by identity: `custom` is whatever the app hands its variants, and need not
+ * serialise. Undefined when the rest cannot be printed, which retime takes
+ * as "unknown" and leaves alone.
+ */
+function timingPrint(props: MotionNodeOptions): string | undefined {
+  const picked: Record<string, unknown> = {};
+  for (const key of ANIMATION_PROPS) {
+    picked[key] = (props as Record<string, unknown>)[key];
+  }
+  try {
+    return JSON.stringify(picked, function (key, value: unknown) {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        return String(value);
+      }
+      if (
+        typeof value === 'function' ||
+        isMotionValue(value) ||
+        isAnimationControls(value) ||
+        (this === picked &&
+          key === 'custom' &&
+          value !== null &&
+          typeof value === 'object')
+      ) {
+        return identityPrint(value as object);
+      }
+      return value;
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+/** a running animation's clock, when it has one: a value following a target does not */
+function timelineOf(value: MotionValue) {
+  const animation = value.animation as
+    | { duration?: number; time?: number }
+    | undefined;
+  return animation &&
+    typeof animation.duration === 'number' &&
+    typeof animation.time === 'number' &&
+    animation.duration > 0 &&
+    Number.isFinite(animation.duration)
+    ? (animation as { duration: number; time: number })
+    : undefined;
+}
+
+type ValueTiming = {
+  delay?: number;
+  repeat?: number;
+  repeatDelay?: number;
+  repeatType?: string;
+};
+
+/**
+ * One full turn of a loop, in seconds: an iteration and its repeat delay,
+ * twice over for a loop that comes back the way it went, so a point in it
+ * says which way the loop is heading as well as where it is.
+ */
+function periodOf(iteration: number, timing: ValueTiming) {
+  const turn = iteration + (timing.repeatDelay ?? 0);
+  return timing.repeatType === 'reverse' || timing.repeatType === 'mirror'
+    ? turn * 2
+    : turn;
+}
+
+/** a finite animation's whole length, in seconds: every play and the repeat delays between */
+function totalOf(iteration: number, timing: ValueTiming) {
+  const repeats = timing.repeat ?? 0;
+  return iteration * (repeats + 1) + (timing.repeatDelay ?? 0) * repeats;
+}
+
+/**
+ * How long a value's animation has been past its delay, in seconds, or
+ * undefined while it is still waiting out the delay.
+ *
+ * The two drivers report time differently. A platform animation's time is
+ * its browser animation's, which counts the delay. A JS animation rebases
+ * its time on the delay every frame, so it reads from zero once the delay
+ * is over and holds at zero through it.
+ */
+function elapsedOf(
+  value: MotionValue,
+  clock: { time: number },
+  timing: ValueTiming,
+): number | undefined {
+  const delay = timing.delay ?? 0;
+  const animation = value.animation as { animation?: unknown } | undefined;
+  const platform =
+    animation instanceof NativeAnimation ||
+    animation?.animation instanceof NativeAnimation;
+  if (platform) {
+    const elapsed = clock.time - delay;
+    return elapsed < 0 ? undefined : elapsed;
+  }
+  return delay > 0 && clock.time <= 0 ? undefined : clock.time;
+}
+
+/** the transition a target animates under: its own, else the element's */
+function transitionOf(
+  target: TargetAndTransition | undefined,
+  props: MotionNodeOptions,
+) {
+  return target?.transition ?? props.transition;
+}
+
+/**
+ * Retime the motion already running at and under `root`.
+ *
+ * Motion reads a transition when an animation starts, so an element whose
+ * `transition` changes while its target stays put keeps running on the old
+ * timing: a spring keeps its old stiffness, an infinite loop its old
+ * duration. That is right for an app and wrong for a tuning tool, where the
+ * edit is the point. For each element whose timing has changed since it
+ * mounted or was last retimed, `retime` restarts the values still animating
+ * toward the targets they are already headed for. A value past its delay
+ * does not wait for it again, and an infinite loop goes back to the same
+ * point of its turn, direction and repeat delay included. A value that has
+ * finished stays where it settled, and an element whose timing is
+ * unchanged, or that is leaving, is not touched.
+ *
+ * Call it after the render that delivered the new transitions.
+ */
+export function retime(root: Element) {
+  for (const element of [root, ...root.querySelectorAll('*')]) {
+    const ve = visualElementStore.get(element);
+    if (ve) {
+      nodeOf.get(ve)?.retime();
+    }
+  }
+}
+
 export class MotionNode implements MotionParticipant, PopMeasurable {
   private ve?: HTMLVisualElement;
   private destroyed = false;
@@ -363,6 +592,12 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
   private latest?: { ownPresence?: PresenceHandle; props: MotionNodeOptions };
   private lastPresent?: boolean;
   private config: MotionConfigContext = {};
+  /**
+   * The props this element was mounted or last retimed under, and their
+   * print. Kept as they are and printed only by retime, so an element nobody
+   * retimes pays nothing.
+   */
+  private timedBy?: { print?: string; props: MotionNodeOptions };
 
   /** React: configAndProps = { ...MotionConfigContext, ...props }. Looked up when used, not when the args
    *  arrive: modifiers install children-first, so a <MotionConfig> above has not registered yet at update time */
@@ -419,12 +654,20 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
   private popStyle?: HTMLStyleElement;
   /** the seat measured before the render that removed this element */
   private popSeat?: PopSeat;
+  /** snapshot: the seat this element had in the last frame (see recordSeat) */
+  private shownSeat?: PopSeat;
   private unregisterPop?: () => void;
   /** participant identity: a participant host above selects this element by these */
   id: string | null = null;
   role: string | null = null;
   private host?: ParticipantHost;
   private presenceRegistered = false;
+  /**
+   * The registration the host holds this element by: one it made itself, or
+   * the projection's, which shares its key and reports on its own.
+   */
+  private hostRegistered?: 'own' | 'shared';
+  private stopWatchingHost?: () => void;
 
   constructor() {
     initFeatures();
@@ -546,6 +789,10 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
           portalled ? undefined : (closestProjection(parent) as any),
         ) as unknown as IProjectionNode;
         ve.projection = projection;
+        if (props.layout || props.layoutId) {
+          // `presence` reaches this node only through motion elements carrying the handle
+          warnIfNothingSnapshots(element, Boolean(presence));
+        }
         // React's useLayoutId: a LayoutGroup id namespaces the layoutId; MeasureLayout adds the node to the group
         const group = closestLayoutGroup(element);
         const layoutId =
@@ -654,6 +901,7 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
       }
       // React: useEffect right after commit — synchronous here, the DOM is already in place
       ve.animationState?.animateChanges();
+      this.timedBy = { props };
       ve.enteringChildren = undefined;
       if (mountContext !== presenceContext) {
         // …and now the flip that happened while we were waiting to mount
@@ -713,6 +961,13 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
     // PresenceContext below it). Glimmer only re-runs the modifiers whose own args changed, so a descendant
     // would never learn it is exiting — and its registration would block the exit forever.
     const presenceFlipped = this.lastPresent !== isPresent;
+    if (presenceFlipped && this.hostRegistered === 'own') {
+      // leaving alongside its host, now or later: see joinHost
+      this.watchHost(undefined);
+      if (!isPresent) {
+        frame.postRender(() => this.leaveWithHost(element, presenceContext));
+      }
+    }
     if (projection && this.lastPresent !== isPresent) {
       projection.isPresent = isPresent;
       if (pops) {
@@ -770,7 +1025,18 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
 
   /* ---- MotionParticipant: what a participant host above needs from this element ---- */
 
-  /** a participant registers with the nearest host, and with its Presence so the host can outlive a plain exit */
+  /**
+   * A participant registers with the nearest host, and with its Presence so
+   * the host can keep it past a plain exit: the Presence then waits for the
+   * host's `exitComplete()`. That holds only while the host outlives the exit.
+   * A host that is leaving too (inside the same <Presence> child, or one a
+   * propagating <Presence> takes out with it) has nothing to outlive, and a run
+   * it holds paused, playing or parked must not hold the child, nor the batch
+   * the child leaves with. So an element leaving while its host leaves hands
+   * back the registration it made for the host (a projection's reports on its
+   * own), whether the two started together or the host started later, and
+   * leaves on its own exit alone.
+   */
   private joinHost(
     element: MotionEl,
     presenceContext: PresenceContextProps | null,
@@ -781,20 +1047,60 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
     }
     this.host = host;
     const leave = host.register(this);
-    if (presenceContext?.register && !this.presenceRegistered) {
-      const release = presenceContext.register(this.layoutPresenceKey);
-      this.presenceRegistered = true;
-      const before = this.unregister;
-      this.unregister = () => {
-        before?.();
-        release?.();
-      };
+    if (presenceContext?.register && !this.hostRegistered) {
+      if (this.presenceRegistered) {
+        this.hostRegistered = 'shared';
+      } else {
+        const release = presenceContext.register(this.layoutPresenceKey);
+        this.presenceRegistered = true;
+        this.hostRegistered = 'own';
+        const before = this.unregister;
+        this.unregister = () => {
+          before?.();
+          release?.();
+        };
+      }
     }
     const before = this.unregister;
     this.unregister = () => {
       before?.();
       leave();
     };
+  }
+
+  /**
+   * Hand the host's registration back once the host is leaving too. An element
+   * that starts leaving while its host stays is the host's to see out, unless
+   * the host starts leaving before it has.
+   */
+  private leaveWithHost(
+    element: MotionEl,
+    presenceContext: PresenceContextProps | null,
+  ) {
+    const presence = hostPresence(element);
+    if (this.isPresent || !presence) {
+      return;
+    }
+    const handBack = () => {
+      this.watchHost(undefined);
+      presenceContext?.onExitComplete?.(this.layoutPresenceKey);
+    };
+    if (!presence.isPresent) {
+      handBack();
+      return;
+    }
+    this.watchHost(
+      presence.subscribe(() => {
+        if (!this.isPresent && !presence.isPresent) {
+          handBack();
+        }
+      }),
+    );
+  }
+
+  private watchHost(stop: (() => void) | undefined) {
+    this.stopWatchingHost?.();
+    this.stopWatchingHost = stop;
   }
 
   get visualElement(): VisualElement | undefined {
@@ -823,8 +1129,20 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
     return presence ? presence.isPresent : true;
   }
 
-  /** the host is done with a leaving element: tell its Presence */
+  /** the host is done with a leaving element: tell its Presence, if it is waiting on the host */
   exitComplete() {
+    if (!this.hostRegistered) {
+      return;
+    }
+    // a projection that shares the key reports for itself once its host is
+    // leaving: a report here would cut its own exit short
+    if (
+      this.hostRegistered === 'shared' &&
+      this.element &&
+      hostPresence(this.element)?.isPresent === false
+    ) {
+      return;
+    }
     const presence =
       this.latest?.ownPresence ?? (this.ve && presenceOf.get(this.ve));
     presence?.context.onExitComplete?.(this.layoutPresenceKey);
@@ -838,6 +1156,143 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
     }
     this.ve = undefined;
     ve.unmount();
+  }
+
+  /** restart this element's running animation under its current timing, when that has changed (see retime) */
+  retime() {
+    const ve = this.ve;
+    if (!ve?.current || this.destroyed || !this.timedBy) {
+      return;
+    }
+    const props = ve.getProps() as MotionNodeOptions;
+    const timing = timingPrint(props);
+    const before = this.timedBy;
+    before.print ??= timingPrint(before.props);
+    if (timing === undefined || timing === before.print) {
+      return;
+    }
+    const state = ve.animationState?.getState();
+    if (this.lastPresent === false || state?.exit?.isActive) {
+      return;
+    }
+    this.timedBy = { print: timing, props };
+    // a label this element does not set itself comes from the variant
+    // context above it, as the engine's own animation state resolves it
+    const context =
+      props.inherit === false
+        ? undefined
+        : (getVariantContext(ve.parent) as
+            | Record<string, AnimationDefinition | boolean | undefined>
+            | undefined);
+    // every active type, lowest priority first, so a gesture's targets win
+    // over `animate`'s on the values both name, as they do in the engine
+    for (const type of ACTIVE_TYPES) {
+      const definition = (
+        props[type] !== undefined ? props[type] : context?.[type]
+      ) as AnimationDefinition | boolean | undefined;
+      if (
+        !state?.[type]?.isActive ||
+        !definition ||
+        typeof definition === 'boolean' ||
+        isAnimationControls(definition)
+      ) {
+        continue;
+      }
+      // a label resolves to its own target here, so this element restarts
+      // alone: its children retime by their own timing, not by orchestration
+      for (const each of Array.isArray(definition)
+        ? definition
+        : [definition]) {
+        this.restart(
+          resolveVariant(ve, each as AnimationDefinition, props.custom),
+          transitionOf(
+            typeof each === 'string'
+              ? resolveVariantFromProps(before.props, each, before.props.custom)
+              : (before.props[type] as TargetAndTransition | undefined),
+            before.props,
+          ),
+          props,
+        );
+      }
+    }
+  }
+
+  /**
+   * Restart the values of `target` that are still animating, under the
+   * timing they have now. A value already past its delay starts again
+   * without one. An infinite loop goes back to the same point of its turn,
+   * and a keyframe path to the same point of its whole length, since a new
+   * animation would start it at its first keyframe; a single target simply
+   * carries on from the value it stands at. A value that has finished is
+   * left where it settled.
+   */
+  private restart(
+    target: TargetAndTransition | undefined,
+    previous: unknown,
+    props: MotionNodeOptions,
+  ) {
+    const ve = this.ve!;
+    if (!target) {
+      return;
+    }
+    const { transition: _transition, transitionEnd, ...values } = target;
+    const transition = (transitionOf(target, props) ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const restarted: Record<string, unknown> = {};
+    const timed: Record<string, unknown> = { ...transition };
+    /** where each value stood, as a fraction of its turn or of its whole length */
+    const places = new Map<string, { fraction: number; loop: boolean }>();
+    for (const key of Object.keys(values)) {
+      const value = ve.values.get(key);
+      if (!value?.isAnimating()) {
+        continue;
+      }
+      const goal = values[key as keyof typeof values];
+      restarted[key] = goal;
+      const clock = timelineOf(value);
+      const was = (getValueTransition(previous, key) ?? {}) as ValueTiming;
+      const elapsed = clock && elapsedOf(value, clock, was);
+      if (!clock || elapsed === undefined) {
+        // not started yet: it begins again, delay and all
+        continue;
+      }
+      const now = getValueTransition(transition, key) ?? {};
+      timed[key] = { ...now, delay: 0 };
+      if (was.repeat === Infinity && now.repeat === Infinity) {
+        const period = periodOf(clock.duration, was);
+        places.set(key, { fraction: (elapsed % period) / period, loop: true });
+      } else if (
+        Array.isArray(goal) &&
+        goal.length > 1 &&
+        was.repeat !== Infinity &&
+        now.repeat !== Infinity
+      ) {
+        const total = totalOf(clock.duration, was);
+        places.set(key, {
+          fraction: Math.min(elapsed / total, 1),
+          loop: false,
+        });
+      }
+    }
+    if (!Object.keys(restarted).length) {
+      return;
+    }
+    void animateVisualElement(ve, {
+      ...restarted,
+      transition: timed,
+      transitionEnd,
+    } as TargetAndTransition);
+    for (const [key, { fraction, loop }] of places) {
+      const clock = timelineOf(ve.values.get(key)!);
+      if (clock) {
+        const now = getValueTransition(transition, key) as ValueTiming;
+        clock.time =
+          fraction *
+          (loop ? periodOf(clock.duration, now) : totalOf(clock.duration, now));
+      }
+    }
   }
 
   /** re-run the update pass with the latest args (a context or presence change above us) */
@@ -909,6 +1364,87 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
     }
   }
 
+  /**
+   * `<Presence @mode="snapshot">`: reads the seat this element has now, for
+   * the copy of it to be pinned to if it leaves. <Presence> calls this in each
+   * frame that follows a render, and whenever this element or the box it is
+   * pinned inside resizes. That covers the moves a render or a resize makes;
+   * a move that is neither, such as a transition on a sibling's width that
+   * shifts this element without resizing either box, leaves the seat where it
+   * was. Returns the elements the seat depends on, for <Presence> to watch
+   * for resizes.
+   */
+  recordSeat(): Element[] {
+    const el = this.element;
+    if (this.destroyed || !el?.isConnected) {
+      return [];
+    }
+    this.shownSeat = seatOf(el);
+    const parent = (el as HTMLElement).offsetParent;
+    return parent ? [el, parent] : [el];
+  }
+
+  /**
+   * `<Presence @mode="snapshot">`: what a static copy of this element needs to
+   * play the exit this element would have played. <Presence> reads it from
+   * its diff, before the render that removes the element.
+   *
+   * `seat` is the one recorded before this render (see recordSeat). By the
+   * time the diff runs, content earlier in the template has already been
+   * patched for this render, and may have moved the element somewhere no
+   * frame showed it.
+   *
+   * The copy starts from every value this element shows now. The browser
+   * plays some of them (opacity, clip-path, filter, a whole transform), and a
+   * motion value does not follow those frame by frame, so those are read from
+   * the computed style. The copy inherits nothing from the variant tree: the
+   * tree it would inherit from has already moved on.
+   *
+   * Undefined when there is no exit to play: the element declares no `exit`
+   * of its own, has not mounted, or animations are skipped.
+   */
+  exitForCopy():
+    | { element: MotionEl; props: MotionProps; seat: PopSeat | undefined }
+    | undefined {
+    const { element, ve, latest } = this;
+    if (this.destroyed || !element?.isConnected || !ve?.current || !latest) {
+      return undefined;
+    }
+    const props = latest.props as MotionProps;
+    if (
+      props.exit === undefined ||
+      this.config.skipAnimations ||
+      MotionGlobalConfig.skipAnimations ||
+      MotionGlobalConfig.instantAnimations
+    ) {
+      return undefined;
+    }
+    const computed = getComputedStyle(element);
+    const initial: Record<string, string | number> = {};
+    ve.values.forEach((value, key) => {
+      const css = BROWSER_PLAYED[key];
+      if (css) {
+        const shown = computed.getPropertyValue(css);
+        initial[key] = key === 'opacity' ? parseFloat(shown) : shown;
+      } else {
+        initial[key] = value.get() as string | number;
+      }
+    });
+    return {
+      element,
+      seat: this.shownSeat,
+      props: {
+        initial,
+        exit: props.exit,
+        variants: props.variants,
+        transition: props.transition,
+        custom: props.custom,
+        transformTemplate: props.transformTemplate,
+        inherit: false,
+      },
+    };
+  }
+
   /** popLayout: a leaving element is lifted out of flow at its last box so siblings can close up */
   private pop(el: MotionEl, isPresent: boolean, handle: PresenceHandle) {
     if (isPresent) {
@@ -925,18 +1461,10 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
     if (!seat) {
       return;
     }
-    const { w, h, top, left, parentWidth, parentHeight, isRTL } = seat;
-    const right = parentWidth - w - left,
-      bottom = parentHeight - h - top;
-    const x =
-      handle.anchorX === 'left'
-        ? isRTL
-          ? `right:${right}`
-          : `left:${left}`
-        : isRTL
-          ? `left:${left}`
-          : `right:${right}`;
-    const y = handle.anchorY === 'bottom' ? `bottom:${bottom}` : `top:${top}`;
+    const { w, h } = seat;
+    const { inline, block } = seatInsets(seat, handle.anchorX, handle.anchorY);
+    const x = `${inline[0]}:${inline[1]}`;
+    const y = `${block[0]}:${block[1]}`;
     const id = `pop-${Math.random().toString(36).slice(2, 8)}`;
     el.dataset['motionPopId'] = id;
     // measured above against the layout as it stands; the lift itself waits
@@ -968,6 +1496,7 @@ export class MotionNode implements MotionParticipant, PopMeasurable {
     this.destroyed = true;
     pendingMounts.delete(this);
     this.unsubscribePresence?.();
+    this.watchHost(undefined);
     this.unregisterPop?.();
     this.unsubscribeSpeed?.();
     this.stopProbe?.();

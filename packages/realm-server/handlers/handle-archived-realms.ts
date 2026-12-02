@@ -2,7 +2,7 @@ import type Koa from 'koa';
 import {
   any,
   every,
-  fetchArchivedRealmsForOwner,
+  fetchArchivedRealmsForAdministrator,
   logger,
   param,
   query,
@@ -16,9 +16,9 @@ import * as Sentry from '@sentry/node';
 import {
   sendResponseForSystemError,
   setContextResponse,
+  requestUser,
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 
 const log = logger('handle-archived-realms');
 
@@ -50,9 +50,9 @@ interface ArchivedRealmAttributes {
 }
 
 // GET /_archived-realms — returns the archived realms the authenticated
-// caller owns, with the display metadata the workspace chooser's archived
-// section needs (URL, name, icon, archived_at). Ownership and the
-// archived/published filtering live in fetchArchivedRealmsForOwner; this
+// caller administers, with the display metadata the workspace chooser's
+// archived section needs (URL, name, icon, archived_at). Administration and the
+// archived/published filtering live in fetchArchivedRealmsForAdministrator; this
 // handler layers on the per-realm display info.
 //
 // Name/icon are read straight from the indexed RealmConfig card rather than
@@ -63,8 +63,8 @@ export default function handleArchivedRealms({
   dbAdapter,
 }: CreateRoutesArgs): (ctxt: Koa.Context, next: Koa.Next) => Promise<void> {
   return async function (ctxt: Koa.Context, _next: Koa.Next) {
-    let token = ctxt.state.token as RealmServerTokenClaim;
-    if (!token) {
+    let user = requestUser(ctxt);
+    if (!user) {
       await sendResponseForSystemError(
         ctxt,
         'token is required to list archived realms',
@@ -73,8 +73,8 @@ export default function handleArchivedRealms({
     }
 
     try {
-      let { user: username } = token;
-      let archivedRealms = await fetchArchivedRealmsForOwner(
+      let username = user;
+      let archivedRealms = await fetchArchivedRealmsForAdministrator(
         dbAdapter,
         username,
       );

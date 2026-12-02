@@ -16,13 +16,17 @@ import { getService } from '@universal-ember/test-support';
 import QUnit from 'qunit';
 import { validate as uuidValidate } from 'uuid';
 
-import type { LinkShapePolicy } from '@cardstack/runtime-common';
+import type {
+  AnonymousRateLimit,
+  LinkShapePolicy,
+} from '@cardstack/runtime-common';
 import {
   CachingDefinitionLookup,
   cardDefComputedFields,
   ensureTrailingSlash,
   fetchEffectiveRealmPermissions,
   getCreatedTime,
+  hasExecutableExtension,
   IndexWriter,
   insertPermissions,
   Loader,
@@ -71,6 +75,7 @@ import {
 } from '@cardstack/host/utils/render-error';
 
 import { TestRealmAdapter } from './adapter';
+import { tagTestModuleExports } from './identity-tags';
 import { testRealmServerMatrixUsername, setupMockMatrix } from './mock-matrix';
 import percySnapshot from './percy-snapshot';
 import { setupAuthEndpoints } from './realm-server-mock';
@@ -98,8 +103,11 @@ export {
   resetCatalogRealmURL,
   setRealmArchived,
   setRealmAuthFailure,
+  setRealmEventRoom,
   setupAuthEndpoints,
+  setupPublicReadableRealms,
   setCatalogRealmURL,
+  withholdRealmSession,
 } from './realm-server-mock';
 export { setupOperatorModeStateCleanup } from './operator-mode-state';
 export * from '@cardstack/runtime-common/helpers';
@@ -147,6 +155,7 @@ type ModuleHooks = {
 // homeserver, so it has to match whichever stack is actually running.
 const baseTestMatrix = {
   url: new URL(ENV.matrixURL),
+  serverName: 'localhost',
   username: 'test_realm',
   password: 'password',
 };
@@ -394,9 +403,18 @@ export async function withSlowSave(
 // resolves — neither side times a realm write against a wall clock.
 //
 // A held save holds a test waiter open, so the callback cannot await anything
-// that settles — which is every DOM helper. A callback that clicks or fills
-// belongs on `withSlowSave` instead, and trades the guarantee for a window.
-export async function withHeldSave(cb: () => Promise<void>): Promise<void> {
+// that settles — which is every DOM helper. It can still fire a click without
+// awaiting it and then wait on the DOM with `waitFor` / `waitUntil`, which poll
+// and never settle. A callback that must await a click or fill belongs on
+// `withSlowSave` instead, and trades the guarantee for a window.
+//
+// `onSaveIssued` fires as a save enters `persistAndUpdate` and is held, so a
+// caller can tell a save that is waiting on the hold from one never issued.
+export async function withHeldSave(
+  cb: () => Promise<void>,
+  opts: { onSaveIssued?: (instance: CardDef) => void } = {},
+): Promise<void> {
+  let { onSaveIssued } = opts;
   let store = getService('store');
   let originalPersist = (store as any).persistAndUpdate as (
     instance: CardDef,
@@ -406,6 +424,7 @@ export async function withHeldSave(cb: () => Promise<void>): Promise<void> {
   let released = new Promise<void>((resolve) => (release = resolve));
   let heldSaves: Promise<unknown>[] = [];
   (store as any).persistAndUpdate = (instance: CardDef, opts?: unknown) => {
+    onSaveIssued?.(instance);
     let heldSave = released.then(() =>
       originalPersist.call(store, instance, opts),
     );
@@ -1354,11 +1373,23 @@ export async function setupAcceptanceTestRealm({
     audioSizeLimitBytes,
     videoSizeLimitBytes,
   });
-  getTestRealmRegistry().set(result.realm.url, {
-    realm: result.realm,
-    adapter: result.adapter,
-  });
   return result;
+}
+
+// The test realm serves a module given as its exports by shimming them, so
+// the classes among them are tagged as the realm would compile them, under
+// the module's URL.
+function tagRealmContentClasses(contents: RealmContents, realmURL: string) {
+  for (let [path, value] of Object.entries(contents)) {
+    if (
+      hasExecutableExtension(path) &&
+      value &&
+      typeof value === 'object' &&
+      !(value instanceof Uint8Array)
+    ) {
+      tagTestModuleExports(new URL(path, realmURL).href, value);
+    }
+  }
 }
 
 export async function setupIntegrationTestRealm({
@@ -1368,6 +1399,7 @@ export async function setupIntegrationTestRealm({
   mockMatrixUtils,
   skipBootIndex,
   linkShapePolicy,
+  anonymousRateLimit,
   enforcePermissions,
   startMatrix = true,
   fileSizeLimitBytes,
@@ -1391,6 +1423,10 @@ export async function setupIntegrationTestRealm({
   // does: relationships carry their links, but the targets behind them are
   // not side-loaded into `included`, so the reader resolves each one itself.
   linkShapePolicy?: LinkShapePolicy;
+  // The rate limit a policy grant counts callers who aren't signed in against
+  // where it sets none, as a realm server configures it. The realm reports it
+  // in its info. Unset, the platform's default.
+  anonymousRateLimit?: AnonymousRateLimit;
   // Judge the host's requests by the realm's ACL, as a deployed realm does.
   //
   // By default the realm answers every request as its own internal dispatch,
@@ -1413,9 +1449,14 @@ export async function setupIntegrationTestRealm({
   // the in-browser renderer reads too, and the renderer then fails the next
   // render it runs. The realm renders to read the definitions its policy names,
   // so a refusal of that kind can make the realm refuse what its policy grants.
-  // Setup signs the host in with the session its permissions call for, so none
-  // of the host's own requests is refused that way; a test that provokes such
-  // a refusal on purpose has to allow for it.
+  // Setup signs the host in with the session its permissions call for before
+  // the host sends the realm anything, the matrix boot's requests included,
+  // so none of the host's own requests is refused for want of a session. A
+  // signed-in user the realm's permissions refuse is still refused: the matrix
+  // boot reads the default system card from the realm at `testRealmURL`, so a
+  // realm there that won't let the user read it answers that read with a 403.
+  // A test that provokes a refusal on purpose, or sets up such a realm, has to
+  // allow for it.
   enforcePermissions?: true;
   startMatrix?: boolean;
   fileSizeLimitBytes?: number;
@@ -1436,15 +1477,12 @@ export async function setupIntegrationTestRealm({
     mockMatrixUtils,
     skipBootIndex,
     linkShapePolicy,
+    anonymousRateLimit,
     enforcePermissions,
     startMatrix,
     fileSizeLimitBytes,
     audioSizeLimitBytes,
     videoSizeLimitBytes,
-  });
-  getTestRealmRegistry().set(result.realm.url, {
-    realm: result.realm,
-    adapter: result.adapter,
   });
   return result;
 }
@@ -1521,6 +1559,7 @@ async function setupTestRealm({
   mockMatrixUtils,
   skipBootIndex,
   linkShapePolicy,
+  anonymousRateLimit,
   enforcePermissions,
   startMatrix = true,
   fileSizeLimitBytes,
@@ -1534,6 +1573,7 @@ async function setupTestRealm({
   mockMatrixUtils: MockUtils;
   skipBootIndex?: true;
   linkShapePolicy?: LinkShapePolicy;
+  anonymousRateLimit?: AnonymousRateLimit;
   enforcePermissions?: true;
   startMatrix?: boolean;
   fileSizeLimitBytes?: number;
@@ -1545,6 +1585,7 @@ async function setupTestRealm({
   let { queue } = getService('queue') as QueueService;
 
   realmURL = realmURL ?? testRealmURL;
+  tagRealmContentClasses(contents, realmURL);
 
   if (isAcceptanceTest) {
     await visit('/acceptance-test-setup');
@@ -1599,16 +1640,17 @@ async function setupTestRealm({
   await dbAdapter.execute(
     `CREATE TABLE IF NOT EXISTS users (matrix_user_id TEXT PRIMARY KEY, sessions_revoked_at INTEGER)`,
   );
+  let sessionFor: ((user: string) => Promise<RealmAction[]>) | undefined;
   if (enforcePermissions) {
     // The sessions the signed-in user is handed for this realm carry what the
     // realm will compute for them, read back from where the realm reads it,
     // since it refuses a session whose permissions differ from its own.
-    let sessionFor = async (user: string) =>
+    sessionFor = async (user: string) =>
       await fetchEffectiveRealmPermissions(
         dbAdapter,
         new URL(realmURL),
         user,
-        baseTestMatrix.url.href,
+        baseTestMatrix.serverName,
       );
     setupAuthEndpoints({ [realmURL]: await sessionFor(TEST_MATRIX_USER) });
     if (mockMatrixUtils.loggedInAs) {
@@ -1625,6 +1667,7 @@ async function setupTestRealm({
     queuePublisher: queue,
     virtualNetwork,
     matrixURL: baseTestMatrix.url,
+    matrixServerName: baseTestMatrix.serverName,
     secretSeed: testRealmSecretSeed,
     realmServerMatrixUsername: testRealmServerMatrixUsername,
     prerenderer: localIndexer.prerenderer,
@@ -1634,6 +1677,7 @@ async function setupTestRealm({
   realm = new Realm(
     {
       url: realmURL,
+      canonicalName: ri(virtualNetwork.unresolveURL(realmURL)),
       adapter,
       secretSeed: testRealmSecretSeed,
       virtualNetwork,
@@ -1641,6 +1685,7 @@ async function setupTestRealm({
       queue,
       matrixClient: new MatrixClient({
         matrixURL: baseTestMatrix.url,
+        serverName: baseTestMatrix.serverName,
         username: testRealmServerMatrixUsername,
         seed: testRealmSecretSeed,
       }),
@@ -1672,6 +1717,7 @@ async function setupTestRealm({
     {
       ...(skipBootIndex ? { skipBootIndex } : {}),
       ...(linkShapePolicy ? { linkShapePolicy } : {}),
+      ...(anonymousRateLimit ? { anonymousRateLimit } : {}),
     },
   );
 
@@ -1680,6 +1726,7 @@ async function setupTestRealm({
   getTestRealmRegistry().set(realm.url, {
     realm,
     adapter,
+    ...(sessionFor ? { sessionPermissionsFor: sessionFor } : {}),
   });
 
   // we use this to run cards that were added to the test filesystem
@@ -1713,7 +1760,6 @@ async function setupTestRealm({
     await settleRealmRenders();
   }
   if (startMatrix) {
-    await mockMatrixUtils.start();
     if (enforcePermissions) {
       // The host signs in to this realm now, with the session its permissions
       // call for, rather than on its first request. A session it holds from
@@ -1723,8 +1769,22 @@ async function setupTestRealm({
       // in-browser renderer shares the host's auth-error signal and fails its
       // next render on it, and the realm renders to read the definitions its
       // policy names.
-      await getService('realm').reauthenticate(realmURL);
+      //
+      // It signs in before the matrix boot, because the boot sends requests
+      // of its own: it reads the default system card, which lives in the
+      // realm at `testRealmURL`, so a realm set up there is asked for it
+      // before anything else.
+      //
+      // A session that can't be minted is reported as an auth error rather
+      // than thrown, and that would fail the renderer's next render far from
+      // here, so setup stops on it instead.
+      if (!(await getService('realm').reauthenticate(realmURL))) {
+        throw new Error(
+          `setup could not sign the host in to ${realmURL} before the matrix boot`,
+        );
+      }
     }
+    await mockMatrixUtils.start();
   }
 
   let realmServer = getService('realm-server');
@@ -2638,10 +2698,6 @@ export function realmConfigCardJSON(
     // The realm's own settings, which a card operation reads with
     // `realmConfig("key")`.
     config?: Record<string, unknown>;
-    // How the realm limits and blocks callers its policy admits without a
-    // session.
-    anonymousRateLimit?: { requests: number; windowSeconds: number };
-    anonymousBlocklist?: string[];
   } = {},
 ): string {
   let attrs: Record<string, unknown> = {};
@@ -2663,12 +2719,6 @@ export function realmConfigCardJSON(
   }
   if (config.config !== undefined) {
     attrs.config = config.config;
-  }
-  if (config.anonymousRateLimit !== undefined) {
-    attrs.anonymousRateLimit = config.anonymousRateLimit;
-  }
-  if (config.anonymousBlocklist !== undefined) {
-    attrs.anonymousBlocklist = config.anonymousBlocklist;
   }
   return JSON.stringify({
     data: {

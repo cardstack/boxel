@@ -42,6 +42,13 @@ if [ -z "${SKIP_BOXEL_HOMEPAGE:-}" ]; then
   pnpm --dir=../boxel-homepage-realm boxel-homepage:setup
 fi
 
+# The Choreo gallery's films run from an app built into the realm, which isn't
+# committed. It's built once, when absent, rather than on every start;
+# `pnpm --filter choreo-film-app build:realm` rebuilds it.
+if [ -z "${SKIP_CHOREO_GALLERY:-}" ] && [ ! -f ../choreo-gallery/realm/film-app/index.html ]; then
+  pnpm --dir=../choreo-film-app build:realm
+fi
+
 # The catalog realm is served from one of two places. By default it is the
 # full boxel-catalog clone, merged with the pinned test subset: subset files
 # the clone lacks are added to it, so boxel's tests find the definitions they
@@ -64,7 +71,24 @@ if [ -z "$MATRIX_REGISTRATION_SHARED_SECRET" ]; then
   export MATRIX_REGISTRATION_SHARED_SECRET
 fi
 
+# Boxel's OAuth provider runs on the development realm server unless
+# BOXEL_DEV_OAUTH_PROVIDER=false is set, exported in the shell that starts the
+# stack or in the [env] of the checkout's gitignored .mise.local.toml. It is a
+# separate switch from the provider's own BOXEL_OAUTH_PROVIDER_ENABLED, which
+# set that way would also reach the test realm server, which has no secure
+# origin for the provider's pages. Its development keys are made once into a
+# gitignored file (scripts/oauth-provider-dev-config.ts), never committed.
+if [ "${BOXEL_DEV_OAUTH_PROVIDER:-true}" != "false" ]; then
+  BOXEL_OAUTH_PROVIDER_ENABLED=true
+  export BOXEL_OAUTH_PROVIDER_ENABLED
+  if [ -z "${BOXEL_OAUTH_CONFIG:-}" ]; then
+    BOXEL_OAUTH_CONFIG=$(node "$SCRIPTS_DIR/oauth-provider-dev-config.ts") || exit 1
+    export BOXEL_OAUTH_CONFIG
+  fi
+fi
+
 START_EXPERIMENTS=$(if [ -z "$SKIP_EXPERIMENTS" ]; then echo "true"; else echo ""; fi)
+START_CHOREO_GALLERY=$(if [ -z "${SKIP_CHOREO_GALLERY:-}" ]; then echo "true"; else echo ""; fi)
 START_CATALOG=true
 if [ "${SKIP_CATALOG:-}" = "true" ]; then
   START_CATALOG=""
@@ -91,6 +115,10 @@ if [ -n "$START_SUBMISSION" ]; then
   sh "$SCRIPTS_DIR/setup-submission-realm.sh" "$SUBMISSION_REALM_PATH"
 fi
 
+# The secure origin's pages are served from their build, which the realm
+# server reads once, at startup.
+pnpm build:secure-origin || exit 1
+
 if [ -n "$ENV_MODE" ]; then
   WORKER_MANAGER_ARG="--workerManagerUrl=${WORKER_MGR_URL}"
 else
@@ -103,10 +131,10 @@ fi
 # index yet waits for its boot index before the next realm starts, so on a
 # fresh database (CI without the index cache) the boot indexes run in this
 # order. Each also spawns a prerender-html job that a worker runs to
-# completion, and a later realm's boot index waits whenever every worker
-# (WORKER_ALL_PRIORITY_COUNT, 1 by default) is inside such a pass, so a large
-# realm delays the realms after it. pretui, the largest, goes last so the
-# realms test stacks wait on are not queued behind its index or its HTML pass.
+# completion. The system-index worker (WORKER_SYSTEM_INDEX_COUNT) takes the
+# next realm's boot index while that HTML pass runs, so a later realm waits on
+# the boot indexes before it, not on their HTML. pretui, the largest, goes last
+# so the realms test stacks wait on are not queued behind its index.
 LOW_CREDIT_THRESHOLD="${LOW_CREDIT_THRESHOLD:-2000}" \
   NODE_ENV=development \
   NODE_NO_WARNINGS=1 \
@@ -116,6 +144,8 @@ LOW_CREDIT_THRESHOLD="${LOW_CREDIT_THRESHOLD:-2000}" \
   REALM_SERVER_SECRET_SEED="mum's the word" \
   REALM_SECRET_SEED="shhh! it's a secret" \
   GRAFANA_SECRET="shhh! it's a secret" \
+  GRAFANA_URL="${GRAFANA_URL:-http://localhost:3001}" \
+  MATRIX_INVITE_CHECK_SECRET="shhh! it's a secret" \
   AI_BOT_DELEGATION_SECRET="shhh! it's a secret" \
   MATRIX_URL="${MATRIX_URL_VAL}" \
   REALM_SERVER_MATRIX_USERNAME=realm_server \
@@ -125,6 +155,10 @@ LOW_CREDIT_THRESHOLD="${LOW_CREDIT_THRESHOLD:-2000}" \
   --matrixURL="${MATRIX_URL_VAL}" \
   --realmsRootPath="${REALMS_ROOT}" \
   --prerendererUrl="${PRERENDER_MGR_URL}" \
+  --securePort="${SECURE_PORT}" \
+  --secureOriginURL="${SECURE_ORIGIN_URL}" \
+  --secureOriginAppOrigin="${HOST_URL}" \
+  --secureOriginAppOrigin="${HOST_TEST_RUNNER_URL}" \
   --migrateDB \
   $WORKER_MANAGER_ARG \
   \
@@ -138,7 +172,7 @@ LOW_CREDIT_THRESHOLD="${LOW_CREDIT_THRESHOLD:-2000}" \
   ${START_CATALOG:+--fromUrl='@cardstack/catalog/'} \
   ${START_CATALOG:+--toUrl="${CATALOG_REALM_URL}"} \
   \
-  --path='../skills-realm/contents' \
+  --path='../skills-realm/contents/skills' \
   --username='skills_realm' \
   --fromUrl='@cardstack/skills/' \
   --toUrl="${REALM_BASE_URL}/skills/" \
@@ -167,6 +201,12 @@ LOW_CREDIT_THRESHOLD="${LOW_CREDIT_THRESHOLD:-2000}" \
   ${START_SOFTWARE_FACTORY:+--username='software_factory_realm'} \
   ${START_SOFTWARE_FACTORY:+--fromUrl="${SOFTWARE_FACTORY_REALM_URL}"} \
   ${START_SOFTWARE_FACTORY:+--toUrl="${SOFTWARE_FACTORY_REALM_URL}"} \
+  \
+  ${START_CHOREO_GALLERY:+--path='../choreo-gallery/realm'} \
+  ${START_CHOREO_GALLERY:+--username='choreo_gallery_realm'} \
+  ${START_CHOREO_GALLERY:+--fromUrl="${REALM_BASE_URL}/choreo-gallery/"} \
+  ${START_CHOREO_GALLERY:+--toUrl="${REALM_BASE_URL}/choreo-gallery/"} \
+  ${START_CHOREO_GALLERY:+--publishable="${REALM_BASE_URL}/choreo-gallery/"} \
   \
   --path='../pretui' \
   --username='pretui_realm' \

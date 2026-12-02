@@ -153,6 +153,8 @@ spawn_cleanup_guardian() {
       sleep 1
     done
     echo \"[guardian \$(date +%H:%M:%S)] dev-all pid $_scg_parent_pid is gone; running cleanup\"
+    BOXEL_DEV_COMMON_CLEANUP_ONLY=1
+    BOXEL_DEV_ALL_PIDFILE='$PIDFILE'
     . '$_scg_lib'
     kill_from_pidfile
     sweep_orphaned_services
@@ -248,9 +250,10 @@ _kill_tree_walk() {
 #
 # The patterns:
 #   - mise-tasks/services/* — the bash service entrypoints
-#   - node <entry>.ts (main / worker-manager / prerender/*-server) — the
-#     native-Node grandchildren that actually hold the realm/worker/prerender
-#     ports (4201/4202, 4210/4211, 4221/4222). They run with
+#   - node <entry>.ts (main / worker-manager / prerender/*-server /
+#     realm-historian/main) — the native-Node grandchildren that actually
+#     hold the realm/worker/prerender/realm-historian ports (4201/4202,
+#     4210/4211, 4221/4222, 4214). They run with
 #     cwd=packages/realm-server and relative argv, so $REPO_ROOT can't anchor
 #     the match; the entry names plus a distinctive flag keep it
 #     Boxel-specific, and the early-return guard above prevents
@@ -283,6 +286,15 @@ _kill_tree_walk() {
 #     but the X-Boxel-Assume-User CORS header in the icons invocation is
 #     Boxel-specific and won't appear in unrelated http-server instances.
 sweep_orphaned_services() {
+  # In environment mode every process this session started carries the
+  # environment's slug, so the slug-scoped stop-environment finds them all.
+  # The argv regexes below can't tell this environment's realm-server,
+  # workers and prerenderers from the fixed-port stack or another
+  # environment's, so they must never run for an env-mode session.
+  if [ -n "${BOXEL_ENVIRONMENT:-}" ] && [ -z "${SWEEP_FORCE:-}" ]; then
+    "$REPO_ROOT/scripts/stop-environment.sh" "$BOXEL_ENVIRONMENT" || true
+    return 0
+  fi
   # If another dev-all/dev session is alive, the regex sweep would
   # false-positive match its child processes (vite-serve, realm-server,
   # workers, etc.) and SIGKILL them — argv patterns can't distinguish
@@ -294,7 +306,7 @@ sweep_orphaned_services() {
     return 0
   fi
   REPO_ROOT_RE="$(printf '%s' "$REPO_ROOT" | sed -E 's/[][\\.*^$+?(){}|]/\\&/g')"
-  REALM_NODE_RE="(main\.ts .*--realmsRootPath|worker-manager\.ts .*--allPriorityCount|prerender/(prerender|manager)-server\.ts)"
+  REALM_NODE_RE="(main\.ts .*--realmsRootPath|worker-manager\.ts .*--allPriorityCount|prerender/(prerender|manager)-server\.ts|realm-historian/main\.ts .*--historyRoot)"
   VITE_SERVE_RE="scripts/vite-serve\.js"
   VITE_BIN_RE="${REPO_ROOT_RE}/packages/host/.*vite/bin/vite\.js"
   SAT_RE="${REPO_ROOT_RE}/.*node_modules/.*start-server-and-test/src/bin/start\.js"
@@ -333,8 +345,8 @@ esac
 # Phase 1 readiness URLs
 BASE_REALM_READY="${REALM_READY_SCHEME}://${REALM_BASE_URL#*://}/base/${READY_PATH}"
 SKILLS_READY="${REALM_READY_SCHEME}://${REALM_BASE_URL#*://}/skills/${READY_PATH}"
-# pretui boots last and the test realms don't need it, so it finishes indexing
-# while they start.
+# choreo-gallery and pretui boot last and the test realms need neither, so they
+# finish indexing while the test realms start.
 PHASE1_URLS="${BASE_REALM_READY}|${SKILLS_READY}"
 
 if [ -z "${SKIP_CATALOG:-}" ]; then
@@ -350,11 +362,20 @@ PHASE1_URLS="${PHASE1_URLS}|${REALM_READY_SCHEME}://${REALM_BASE_URL#*://}/softw
 
 PHASE1_URLS="${PHASE1_URLS}|${MATRIX_URL_VAL}|http://localhost:5001|${ICONS_URL}"
 
-# Phase 2 readiness URL
+# Phase 2 readiness URLs
 NODE_TEST_REALM_READY="${REALM_TEST_READY_SCHEME}://${REALM_TEST_URL#*://}/node-test/${READY_PATH}"
+PHASE2_URLS="${NODE_TEST_REALM_READY}"
+# realm-historian's health check answers GET only, hence `http-get`. In
+# environment mode its port is dynamic and published nowhere, so it isn't
+# waited on.
+if [ "${REALM_HISTORIAN_PORT:-0}" != 0 ]; then
+  PHASE2_URLS="${PHASE2_URLS}|http-get://localhost:${REALM_HISTORIAN_PORT}/health"
+fi
 
-# In environment mode, bootstrap infra before starting services
-if [ -n "$BOXEL_ENVIRONMENT" ]; then
+# In environment mode, bootstrap infra before starting services. The cleanup
+# guardian loads this file only for its functions, after the stack has exited,
+# and must not bring the environment's database, index or Synapse back up.
+if [ -n "$BOXEL_ENVIRONMENT" ] && [ -z "${BOXEL_DEV_COMMON_CLEANUP_ONLY:-}" ]; then
   ./scripts/start-pg.sh
   echo "Waiting for Postgres to accept connections…"
   until boxel_pg_is_ready; do sleep 1; done

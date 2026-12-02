@@ -1,6 +1,7 @@
 import { v4 as uuidV4 } from 'uuid';
 
 import { moduleFrom } from '../code-ref.ts';
+import { isPrefixForm } from '../realm-identifiers.ts';
 import type { CodeRef, ResolvedCodeRef } from '../code-ref.ts';
 import type { EntryCollectionDocument } from '../document-types.ts';
 import type { ErrorEntry } from '../error.ts';
@@ -21,6 +22,7 @@ import type { QueryDefinition } from './query.ts';
 import {
   isOperationFailure,
   isWrite,
+  travelsAsWrite,
   type BaseOperation,
   type NamedQueryInvocation,
 } from './types.ts';
@@ -137,6 +139,9 @@ export interface OperationsTransport {
       // to apply it locally before the realm answers. Not a decision — half of
       // one. See `OptimisticCandidate`.
       optimistic?: OptimisticCandidate;
+      // Ask the realm to answer once the batch's writes are durable rather than
+      // once its index pass has landed. See `OperationsOptions.skipIndexWait`.
+      skipIndexWait?: boolean;
     },
   ): Promise<OperationsAnswer>;
   defaultWritableRealm(): string | undefined;
@@ -274,7 +279,11 @@ export interface SearchEntry {
 // wrong — which is why this carries that error's members rather than a list.
 // `entry` is the position the realm labelled it with: an index at the top
 // level of the batch, or a path (`[2].boxel:operations[0]`) to a member of a
-// group.
+// group. `retryAfterSeconds` is how long to wait before asking again, for a
+// refusal that says (`rate-limited`, `over-budget`, `rate-limit-unavailable`).
+// `meta` holds the refusal's other details a card can act on (see
+// `OperationsErrorMeta`); it is always an object, so reading a member of it
+// is safe whatever the code.
 export class OperationsError extends Error {
   readonly status: number;
   readonly code: string | undefined;
@@ -282,6 +291,8 @@ export class OperationsError extends Error {
   readonly detail: string | undefined;
   readonly entry: number | string | undefined;
   readonly id: string | undefined;
+  readonly retryAfterSeconds: number | undefined;
+  readonly meta: OperationsErrorMeta;
 
   constructor(args: {
     status: number;
@@ -290,6 +301,10 @@ export class OperationsError extends Error {
     detail?: string;
     entry?: number | string;
     id?: string;
+    retryAfterSeconds?: number;
+    // The refusal's `meta` as the realm sent it; only what
+    // `OperationsErrorMeta` allows for `code` is kept.
+    meta?: Record<string, unknown>;
   }) {
     super(
       [args.title, args.detail].filter(Boolean).join(': ') ||
@@ -302,7 +317,70 @@ export class OperationsError extends Error {
     this.detail = args.detail;
     this.entry = args.entry;
     this.id = args.id;
+    this.retryAfterSeconds = args.retryAfterSeconds;
+    this.meta = Object.freeze(operationsErrorMeta(args.code, args.meta));
   }
+}
+
+// Why a key that mints its tokens (an OAuth connection, a Google service
+// account) has none to send: `rejected`, its owner signs in again or replaces
+// the key; `needs-admin`, the OAuth client it mints through needs its
+// administrator; `unavailable`, its token endpoint kept failing, so a later
+// call may succeed.
+export type CredentialRejectedReason =
+  | 'rejected'
+  | 'needs-admin'
+  | 'unavailable';
+
+const CREDENTIAL_REJECTED_REASONS: ReadonlySet<string> =
+  new Set<CredentialRejectedReason>(['rejected', 'needs-admin', 'unavailable']);
+
+// The details of a refusal a card may branch on, each present only on the
+// code it belongs to.
+//
+// The realm's refusal carries more in its `meta` than this: the credential
+// slot and destination, which the `detail` sentence already names, and
+// details for whoever is diagnosing the realm (which guard rule refused a
+// destination, which phase of a request timed out, how a response's size was
+// measured). Those stay on the server's side of the wire contract, so a card
+// never comes to depend on a diagnostic. A detail joins this type when a card
+// has something different to do because of it.
+export interface OperationsErrorMeta {
+  // `credential-rejected` from a key that mints its tokens. Absent when the
+  // service itself answered 401 to a stored key.
+  readonly reason?: CredentialRejectedReason;
+  // `response-too-large`: the most bytes, decompressed, the realm server
+  // carries back from the service for this call.
+  readonly cap?: number;
+}
+
+// The card-facing details of a refusal's `meta`, as the realm sent it. A
+// member is kept only on the code it belongs to and only when its value is
+// one the type allows, so a card reads either a value it can act on or
+// nothing.
+function operationsErrorMeta(
+  code: string | undefined,
+  meta: Record<string, unknown> | undefined,
+): OperationsErrorMeta {
+  if (!meta) {
+    return {};
+  }
+  if (
+    code === 'credential-rejected' &&
+    typeof meta.reason === 'string' &&
+    CREDENTIAL_REJECTED_REASONS.has(meta.reason)
+  ) {
+    return { reason: meta.reason as CredentialRejectedReason };
+  }
+  if (
+    code === 'response-too-large' &&
+    typeof meta.cap === 'number' &&
+    Number.isFinite(meta.cap) &&
+    meta.cap >= 0
+  ) {
+    return { cap: meta.cap };
+  }
+  return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -316,7 +394,16 @@ export class OperationsError extends Error {
 export interface OperationWriteResult {
   id: string;
   version: string;
-  generation: number;
+  // The index-data generation the write landed on. Null when it is not known:
+  // the realm answered before the write's index pass landed (`indexPending`),
+  // or the write left the bytes as they were and queued no pass. Neither a
+  // number nor a missing `indexPending` says the index is current for the
+  // card; the index event is what says that.
+  generation: number | null;
+  // The realm answered once the write was durable but before its index pass
+  // landed. The cards are written; a read of them can still see the state
+  // before the write until the index event for it arrives.
+  indexPending?: true;
   lastModified: number;
   // The caller's own id for a card the batch minted, beside the id the realm
   // gave it. Present only for a create that named one, which is every create
@@ -439,8 +526,32 @@ export interface TypeSubject extends SubjectCommon {
 
 export type OperationsSubject = InstanceSubject | TypeSubject;
 
+// How the calls a bucket makes are sent. Chosen once, where the bucket is
+// built, so it covers every write the bucket makes — a single call and an
+// `atomic` batch alike — and so a write with no payload needs no placeholder
+// to reach an options argument.
+export interface OperationsOptions {
+  // Answer a write once its bytes are durable instead of once the realm has
+  // indexed it. The write still lands and is still indexed; what the caller
+  // gives up is reading it back through the index straight away. A card+json
+  // GET by the writer waits for the writer's own pending indexing on the
+  // replica it reaches, for at most `READ_INDEX_DRAIN_BUDGET_MS`; a `read()`
+  // through this bucket and any search can miss the write until its index
+  // event arrives. Each written entry's result reports its `generation` as
+  // null and `indexPending` as true.
+  //
+  // Worth it for a write whose caller does not read the cards back, or reads
+  // them only from the index event that follows; not for one that reads or
+  // searches for what it just wrote. Off by
+  // default, in which case the realm waits for the write's own pass — for a
+  // few seconds at most, past which it answers as if this were set.
+  skipIndexWait?: boolean;
+}
+
 export interface OperationsEnvironment {
   transport: OperationsTransport;
+  // See `OperationsOptions`.
+  options?: OperationsOptions;
   // What a def or an instance is, in this module's terms. Throws when handed
   // something that is neither.
   subject(target: unknown): OperationsSubject;
@@ -473,6 +584,8 @@ const SCOPE: Readonly<Record<BaseOperation, 'instance' | 'type'>> = {
   validate: 'instance',
   create: 'type',
   query: 'type',
+  // Invocable in both scopes; see `carriesMember`.
+  callApi: 'instance',
 };
 
 // The behaviors reached somewhere other than a batch, which therefore have no
@@ -495,9 +608,10 @@ const NEEDS_DECLARATION: readonly BaseOperation[] = ['transform', 'query'];
 
 // Whether a name is invocable on a bucket built for this subject.
 //
-// A declared create is the one behavior invocable in both scopes: invoked on
-// the class it mints a card outright, and invoked on an instance that instance
-// is the context its declaration reads.
+// A declared create is invocable in both scopes: invoked on the class it mints
+// a card outright, and invoked on an instance that instance is the context its
+// declaration reads. A callApi is too: invoked on an instance its request may
+// read the card's fields, and invoked on the class it reads the payload alone.
 function carriesMember(
   subject: OperationsSubject,
   info: CarriedOperationInfo,
@@ -510,6 +624,9 @@ function carriesMember(
   }
   if (info.base === 'create') {
     return subject.scope === 'type' || info.declared;
+  }
+  if (info.base === 'callApi') {
+    return info.declared;
   }
   return SCOPE[info.base] === subject.scope;
 }
@@ -600,11 +717,17 @@ async function invokeOne(
     assertNoHandles(entry.data, name);
   }
   let optimistic = optimisticCandidate(subject, info, name, entry);
+  let skipIndexWait = isWrite(info.base) && env.options?.skipIndexWait;
   let answer = await env.transport.send(
     realmURL,
-    isWrite(info.base) ? 'POST' : 'QUERY',
+    travelsAsWrite(info.base) ? 'POST' : 'QUERY',
     { 'boxel:operations': [entry] },
-    optimistic ? { optimistic } : undefined,
+    optimistic || skipIndexWait
+      ? {
+          ...(optimistic ? { optimistic } : {}),
+          ...(skipIndexWait ? { skipIndexWait: true } : {}),
+        }
+      : undefined,
   );
   return valueResult(
     answer['atomic:results']?.[0],
@@ -770,12 +893,13 @@ export type NamedSearchWireQuery = SearchEntryWireQuery & NamedQueryInvocation;
 // against them answers nothing** — no query, which the resource reads as an
 // idle search and the search component renders as no rows. One rule, three
 // situations: nobody is signed in, a sign-out withdrew an actor the search
-// had, and the search is running inside a render, where the app authenticates
-// as itself rather than as a viewer. The last is why this is silence rather
-// than a refusal: a render must be a pure function of the document it was
-// handed, and an actor-scoped search that resolved there would bake one
-// identity's rows into HTML every viewer is then served. The live render that
-// follows fills them in.
+// had, and the search is running inside a realm's render of its own cards,
+// which authenticates as the realm rather than as a viewer. The last is why
+// this is silence rather than a refusal: that render must be a pure function
+// of the document it was handed, and an actor-scoped search that resolved
+// there would bake one identity's rows into HTML every viewer is then served.
+// The live render that follows fills them in. A render a user asks for — a
+// capture, a command — runs on that user's session, so its actor is them.
 //
 // A standing search also stops resolving when the realms it covers go out of
 // the session's view, which is what a sign-out does to them. It parks for the
@@ -1178,7 +1302,8 @@ function writeResult(
   return {
     id: data.id,
     version: String(meta.version ?? ''),
-    generation: Number(meta.generation ?? 0),
+    generation: typeof meta.generation === 'number' ? meta.generation : null,
+    ...(meta.indexPending === true ? { indexPending: true as const } : {}),
     lastModified: Number(meta.lastModified ?? 0),
     ...(typeof data.lid === 'string' ? { lid: data.lid } : {}),
   };
@@ -1308,12 +1433,18 @@ async function sendBatch(
   // results the caller wants, and a batch that writes should not commit
   // because the caller asked for its answer in a shape nothing can read.
   let projection = projectionOf(root.batch, returned, 'an atomic() builder');
+  let skipIndexWait = root.writes && env.options?.skipIndexWait;
   let answer = await env.transport.send(
     root.batch.realmURL,
     root.writes ? 'POST' : 'QUERY',
     { 'boxel:operations': root.members.map((member) => member.wire) },
-    root.batch.adopted.length
-      ? { adopted: [...root.batch.adopted] }
+    root.batch.adopted.length || skipIndexWait
+      ? {
+          ...(root.batch.adopted.length
+            ? { adopted: [...root.batch.adopted] }
+            : {}),
+          ...(skipIndexWait ? { skipIndexWait: true } : {}),
+        }
       : undefined,
   );
   let results = answer['atomic:results'] ?? [];
@@ -1477,7 +1608,7 @@ function entryMembers(
       return registerEntry(scope, {
         name,
         kind: resultKindOf(info.base),
-        writes: isWrite(info.base),
+        writes: travelsAsWrite(info.base),
         href: instanceHref(subject, name),
         data:
           data === undefined ? undefined : linkHandles(data, name, scope.batch),
@@ -1568,7 +1699,7 @@ function fileAtPath(
   try {
     absolute = new URL(path);
   } catch {
-    if (path.startsWith('@')) {
+    if (isPrefixForm(path)) {
       refuse(
         `names a realm by a registered prefix, which is resolved where the ` +
           `virtual network is and not here; name the file by its path in ` +

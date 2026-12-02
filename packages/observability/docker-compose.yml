@@ -29,6 +29,10 @@ services:
       # committed provisioning/datasources/ tree only and never sees this
       # override. See provisioning/local-only/synapse-prometheus.yaml.
       - ./provisioning/local-only/synapse-prometheus.yaml:/etc/grafana/provisioning/datasources/synapse-prometheus.yaml:ro
+      # Local-only override of the realm-server-operator datasource: the dev
+      # realm server on the host, its mkcert certificate not verified, and its
+      # default GRAFANA_SECRET. See provisioning/local-only/realm-server-operator.yaml.
+      - ./provisioning/local-only/realm-server-operator.yaml:/etc/grafana/provisioning/datasources/realm-server-operator.yaml:ro
       # Dashboards arrive via grafanactl resources push (Phase 3 / CS-10922).
       # Local file-based dashboard provisioning is also possible — uncomment
       # the next line if a dev wants dashboards baked into the container.
@@ -37,6 +41,16 @@ services:
     environment:
       GF_SECURITY_ADMIN_PASSWORD: admin
       GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # The URL the browser reaches Grafana at. A table panel's operator action
+      # posts to a path on Grafana itself, and Grafana resolves that path
+      # against this, so it must match the published port. Staging and
+      # production set it to their public host (cardstack/infra configs/grafana).
+      GF_SERVER_ROOT_URL: http://localhost:3001/
+      # Grafana refuses a table panel's action that POSTs to Grafana itself
+      # unless the path is listed here. Operator actions post to the
+      # realm-server-operator datasource proxy. Staging and production set the
+      # same value (cardstack/infra configs/grafana).
+      GF_SECURITY_ACTIONS_ALLOW_POST_URL: /api/datasources/proxy/uid/realm-server-operator/*
       # Business Forms panel — used by the Operator Actions panels in the
       # boxel-status/indexing, realms, users, and job-queue dashboards.
       # Community-signed; maintained by Grafana Labs (the original Volkov
@@ -69,6 +83,17 @@ services:
       # body, which Grafana would log at startup.
       WORKER_LOG_GROUP_NAME: ${WORKER_LOG_GROUP_NAME:-ecs-boxel-worker-staging}
       WORKER_LOG_GROUP_ACCOUNT_ID: ${WORKER_LOG_GROUP_ACCOUNT_ID:-680542703984}
+      # Substituted into provisioning/alerting/keys-group.json, on the same
+      # terms as the worker log group above: staging's shape, never evaluated
+      # locally.
+      SECRETS_DECRYPTS_LOG_GROUP_NAME: ${SECRETS_DECRYPTS_LOG_GROUP_NAME:-/aws/events/staging-boxel-secrets-decrypts}
+      SECRETS_DECRYPTS_LOG_GROUP_ACCOUNT_ID: ${SECRETS_DECRYPTS_LOG_GROUP_ACCOUNT_ID:-680542703984}
+      SECRETS_DECRYPTS_ENV: ${SECRETS_DECRYPTS_ENV:-staging}
+      # Substituted into the response size cap alerts in keys-group.json: the
+      # environment their notifications name, and the realm server their
+      # `boxel realm-server keys set-response-cap` command is aimed at.
+      ALERT_ENVIRONMENT: ${ALERT_ENVIRONMENT:-local}
+      REALM_SERVER_URL: ${REALM_SERVER_URL:-https://localhost:4201/}
     extra_hosts:
       # Lets the Grafana container reach the host's Postgres
       # (boxel-pg on 5435) for the local postgres data source.

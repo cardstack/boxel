@@ -1,22 +1,39 @@
 import type { DBAdapter } from '@cardstack/runtime-common';
 import { query } from '@cardstack/runtime-common';
-import {
-  indexURLCandidates,
-  indexCandidateExpressions,
-} from './index-url-utils.ts';
+import { indexURLCandidates, pageRowExpressions } from './index-url-utils.ts';
 
-// Prerendered markup read for a page, with the card it was read from: the
-// candidates a page URL expands to can name more than one card (`foo.json` and
-// `foo/index.json`), and whatever governs the markup is that card's.
+// Prerendered markup read for a page, with the card or file it was read from:
+// the candidates a page URL expands to can name more than one card (`foo.json`
+// and `foo/index.json`), and whatever governs the markup is that card's.
 export interface RetrievedMarkup {
   html: string | null;
-  // The card whose row the markup came from, as a card URL; null when no row
-  // held any.
-  cardURL: URL | null;
+  // The card or file whose row the markup came from; null when no row held
+  // any.
+  read: PageRead | null;
 }
 
-function matchedCardURL(rowURL: string | null | undefined): URL | null {
-  return rowURL ? new URL(rowURL.replace(/\.json$/, '')) : null;
+// The card or file a page's markup came from, as it is read: its URL, and
+// whether it is read as a card or as a file. The row's type says which, not
+// the URL, since a card's id can end in what looks like an extension
+// (`/notes/release-2.0`).
+export interface PageRead {
+  url: URL;
+  isCard: boolean;
+}
+
+// A card's row is keyed by its `.json` source and the card is read without
+// the extension; a file is read by its own URL, extension and all.
+export function matchedRead(
+  row: { url?: string; type?: string } | undefined,
+): PageRead | null {
+  if (!row?.url) {
+    return null;
+  }
+  let isCard = row.type === 'instance';
+  return {
+    url: new URL(isCard ? row.url.replace(/\.json$/, '') : row.url),
+    isCard,
+  };
 }
 
 export async function retrieveHeadHTML({
@@ -38,23 +55,23 @@ export async function retrieveHeadHTML({
 
   if (candidates.length === 0) {
     log?.debug(`No head candidates for ${cardURL.href}`);
-    return { html: null, cardURL: null };
+    return { html: null, read: null };
   }
 
   // The head HTML lives on prerendered_html; the boxel_index join scopes the
-  // lookup to a live instance row and supplies the generation for logging.
+  // lookup to a live row serving the page (see `pageRowExpressions`) and
+  // supplies the generation for logging.
   let rows = await query(dbAdapter, [
     `
-      SELECT ph.head_html AS head_html, i.url AS url, i.generation
+      SELECT ph.head_html AS head_html, i.url AS url, i.type AS type, i.generation
       FROM boxel_index AS i
       JOIN prerendered_html AS ph
         ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
-      WHERE i.type = 'instance'
-       AND ph.head_html IS NOT NULL
+      WHERE ph.head_html IS NOT NULL
        AND i.is_deleted IS NOT TRUE
        AND
     `,
-    ...indexCandidateExpressions(candidates, 'i'),
+    ...pageRowExpressions(cardURL, 'i'),
     `
       ORDER BY i.generation DESC
       LIMIT 1
@@ -64,7 +81,12 @@ export async function retrieveHeadHTML({
   log?.debug('Head query result for %s', cardURL.href, rows);
 
   let headRow = rows[0] as
-    | { head_html?: string | null; url?: string; generation?: string | number }
+    | {
+        head_html?: string | null;
+        url?: string;
+        type?: string;
+        generation?: string | number;
+      }
     | undefined;
 
   if (headRow?.head_html != null) {
@@ -76,7 +98,7 @@ export async function retrieveHeadHTML({
   }
   return {
     html: headRow?.head_html ?? null,
-    cardURL: matchedCardURL(headRow?.url),
+    read: matchedRead(headRow),
   };
 }
 
@@ -99,23 +121,23 @@ export async function retrieveIsolatedHTML({
 
   if (candidates.length === 0) {
     log?.debug(`No isolated candidates for ${cardURL.href}`);
-    return { html: null, cardURL: null };
+    return { html: null, read: null };
   }
 
   // The isolated HTML lives on prerendered_html; the boxel_index join scopes
-  // the lookup to a live instance row and supplies the generation for logging.
+  // the lookup to a live row serving the page (see `pageRowExpressions`) and
+  // supplies the generation for logging.
   let rows = await query(dbAdapter, [
     `
-      SELECT ph.isolated_html AS isolated_html, i.url AS url, i.generation
+      SELECT ph.isolated_html AS isolated_html, i.url AS url, i.type AS type, i.generation
       FROM boxel_index AS i
       JOIN prerendered_html AS ph
         ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type
       WHERE ph.isolated_html IS NOT NULL
-        AND i.type = 'instance'
         AND i.is_deleted IS NOT TRUE
         AND
       `,
-    ...indexCandidateExpressions(candidates, 'i'),
+    ...pageRowExpressions(cardURL, 'i'),
     `
       ORDER BY i.generation DESC
       LIMIT 1
@@ -128,6 +150,7 @@ export async function retrieveIsolatedHTML({
     | {
         isolated_html?: string | null;
         url?: string;
+        type?: string;
         generation?: string | number;
       }
     | undefined;
@@ -142,7 +165,7 @@ export async function retrieveIsolatedHTML({
 
   return {
     html: isolatedRow?.isolated_html ?? null,
-    cardURL: matchedCardURL(isolatedRow?.url),
+    read: matchedRead(isolatedRow),
   };
 }
 

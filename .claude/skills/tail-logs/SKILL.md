@@ -15,7 +15,7 @@ Tail Loki logs from a laptop. The script handles auth (SSM bearer token), URL re
 - Correlating a request id, job id, or realm name across services
 - Cross-checking that something just shipped a log line you expect
 
-If the user is asking what *changed* (deploy diffs, code history) rather than what *happened*, this is the wrong tool — go to git/PR APIs instead.
+If the user is asking what _changed_ (deploy diffs, code history) rather than what _happened_, this is the wrong tool — go to git/PR APIs instead.
 
 ## How to invoke
 
@@ -39,19 +39,19 @@ Common flag patterns:
 ./scripts/tail-logs.sh --env production --service synapse --since 30m --no-follow --confirm
 ```
 
-| Flag | Default | Notes |
-|------|---------|-------|
-| `--env` | (required) | `local`, `staging`, `production` |
-| `--service` | (required) | `realm-server`, `worker`, `prerender`, `prerender-manager`, `synapse` (or any local container name) |
-| `--realm` | unset | Filter to a single realm. Only set on tasks where realm is meaningful. |
-| `--worker-id` | unset | Per-Fargate-task id; only available on workers. |
-| `--filter` | unset | LogQL line-filter (`\|=` literal substring). Mutually exclusive with `--regex`. |
-| `--regex` | unset | LogQL line-regex (`\|~`). |
-| `--since` | `15m` | `30s`, `15m`, `1h`, `2d` — anything matching `^\d+[smhd]$`. |
-| `--limit` | `200` | Max lines per batch. |
-| `--no-follow` | follow on | One-shot mode for diagnostics. **Always use `--no-follow` from a skill** — follow mode is interactive. |
-| `--json` | text | Raw Loki response per batch. Use when you need to parse beyond the formatted line. |
-| `--confirm` | n/a | Required for `--env production`. |
+| Flag          | Default    | Notes                                                                                                  |
+| ------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
+| `--env`       | (required) | `local`, `staging`, `production`                                                                       |
+| `--service`   | (required) | `realm-server`, `worker`, `prerender`, `prerender-manager`, `synapse` (or any local container name)    |
+| `--realm`     | unset      | Filter to a single realm. Only set on tasks where realm is meaningful.                                 |
+| `--worker-id` | unset      | One worker process, `<instance-id>-pid-<pid>`; only available on workers.                              |
+| `--filter`    | unset      | LogQL line-filter (`\|=` literal substring). Mutually exclusive with `--regex`.                        |
+| `--regex`     | unset      | LogQL line-regex (`\|~`).                                                                              |
+| `--since`     | `15m`      | `30s`, `15m`, `1h`, `2d` — anything matching `^\d+[smhd]$`.                                            |
+| `--limit`     | `200`      | Max lines per batch.                                                                                   |
+| `--no-follow` | follow on  | One-shot mode for diagnostics. **Always use `--no-follow` from a skill** — follow mode is interactive. |
+| `--json`      | text       | Raw Loki response per batch. Use when you need to parse beyond the formatted line.                     |
+| `--confirm`   | n/a        | Required for `--env production`.                                                                       |
 
 ## Auth requirements
 
@@ -69,18 +69,40 @@ Labels are sorted alphabetically inside the brackets. With `--json`, you get the
 
 ## Patterns by task family
 
-| You want to... | Suggested invocation |
-|---|---|
-| Find the last 100 errors in any staging service | `--env staging --service <each one> --regex '(?i)error\|exception\|fatal' --since 1h --limit 100 --no-follow` (run per service; LogQL doesn't take an OR over labels in one query) |
-| Watch a slow indexer batch | `--env staging --service realm-server --regex 'duration_ms=[0-9]{4,}'` |
-| See what one Fargate worker is doing | `--env staging --service worker --worker-id <id> --since 30m --no-follow` |
-| Tail synapse | `--env staging --service synapse --since 15m --no-follow` |
+| You want to...                                     | Suggested invocation                                                                          |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Find the last 100 errors in any staging service    | the first command below, once per service (LogQL doesn't take an OR over labels in one query) |
+| Watch a slow indexer batch                         | `--env staging --service realm-server --regex 'duration_ms=[0-9]{4,}'`                        |
+| See what one Fargate worker is doing               | `--env staging --service worker --worker-id <id> --since 30m --no-follow`                     |
+| Tail synapse                                       | `--env staging --service synapse --since 15m --no-follow`                                     |
+| Follow the OAuth provider (`boxel:oauth-provider`) | the second command below                                                                      |
+| Follow one outside app's OAuth connections         | the third command below                                                                       |
+
+The patterns with alternation are written out here rather than in the table, where `|` has to be escaped as `\|` and the escape would be copied into the LogQL string, which rejects it:
+
+```bash
+# errors in one service
+packages/observability/scripts/tail-logs.sh --env staging --service <service> \
+  --regex '(?i)error|exception|fatal' --since 1h --limit 100 --no-follow
+
+# every line on the OAuth provider's channel, its warnings and errors included
+packages/observability/scripts/tail-logs.sh --env staging --service realm-server \
+  --regex 'OAuth|client metadata document|authorization (started|given|refused|error)|resume refused|consent (shown|allowed|denied|details)|flow (finished|not finished|cancelled)|token (issued|refreshed|refused|not stored|accepted)|grants? ended|reused|revocation refused|request refused|grant exchanged' \
+  --since 30m --no-follow
+
+# one outside app's lines that name it
+packages/observability/scripts/tail-logs.sh --env staging --service realm-server \
+  --filter 'client <client id>' --since 1h --no-follow
+```
+
+A plain-text log line doesn't carry its channel name, so a channel such as `boxel:oauth-provider` is found by the text of its lines, as above; the `oauth-provider` skill lists every line on it and what each means. JSON channels such as `boxel:operations` name themselves in a `channel` field (the `operations-diagnosis` skill). The client filter finds only lines that name the client, and an app identified by a client ID metadata document is named two ways (its full client ID URL, or `metadata document on <host>`); the `oauth-provider` skill says which lines use which, and which name no client.
 
 ## Limits and caveats
 
 - The hosted Loki has a 7-day default `reject_old_samples_max_age`. Queries beyond that window will return zero results even if S3 still has the chunks.
 - Production retention is 180 days (S3 lifecycle); local has no retention enforcement and `reject_old_samples=false`.
 - The dual-ship to CloudWatch is still on through the Phase 7 migration bake — for very long forensics windows or AWS-internal debug, query CloudWatch via `aws logs tail` instead of this skill.
+- Every query against hosted Loki shares one small task with the alert rules. Loki reads every line of the service in the window before the filter discards most of them, so the cost is the window: 0.3–2.4 GB for a day of realm-server and worker lines. A `--since 2d` scan, or a `[1d]` query sent from a loop, can make Loki cancel the alert rules' queries. Keep `--since` as short as the question allows, and never poll Loki on a timer with a window of hours or days. For counts over days, use Logs Insights on the CloudWatch group. The README's "Query cost on hosted Loki" has the measurements.
 - `--filter` uses literal substring match; `--regex` uses Loki's RE2 dialect. Anchors (`^`, `$`) work; lookarounds don't.
 
 ## See also

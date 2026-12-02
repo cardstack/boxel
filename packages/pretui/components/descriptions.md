@@ -2,7 +2,7 @@
 
 A read-only record as label/value pairs in an N-column grid that folds to stacked: the thing an agent types after Ant's `Descriptions`. N pairs per row, a per-item `span`, an optional title with a trailing `<:extra>` slot, borders that tint the label cells, and a container query that reduces the column count as the pane narrows.
 
-It is not **RecordDetail**, which is the editing machine: a draft batch, one open editor, dirty counts, save and cancel. It is not **KeyValue** either, though that is the nearest thing: **KeyValue** is a fixed two-column `<dl>` with no borders, no header, no spans, no density and no fold, and six facts beside a card still want it. Descriptions is the page-scale form of the same idea. **PropertyRow** is one labelled value in a form; **Field** is the form control's frame.
+It is not **RecordDetail**, which is the editing machine: a draft batch, one open editor, dirty counts, save and cancel. It is not **KeyValue** either, though that is the nearest thing: **KeyValue** is a fixed two-column `<dl>` with at most a hairline between rows (`@divided`) and no cell borders, no header, no spans, no density and no fold, and six facts beside a card still want it. Descriptions is the page-scale form of the same idea. **PropertyRow** is one labelled value in a form; **Field** is the form control's frame.
 
 ## The contract
 
@@ -55,19 +55,19 @@ Consumed directly: `--foreground`, `--muted-foreground`, `--card`, `--border`, `
 
 Its own properties: `--pretui-desc-cols-req` (set from `@columns` on the root), `--pretui-desc-cols` (resolved on the grid and overridden by the container queries), `--pretui-desc-label-w` (set from `@labelWidth`; default `max-content`).
 
-The title is the serif heading voice at 1.5em with `--track-heading`. Labels are `--muted-foreground` at 0.94em; in bordered mode they sit on `--inset` at weight 500 with a `--border` hairline. Density is `@size` on the root `font-size`. A season retunes the whole record through the type tokens and `--inset`; the 44rem and 26rem fold points are fixed.
+The title is the serif heading voice at 1.5em with `--track-heading`. Labels are `--muted-foreground` at 0.94em; in bordered mode they sit on `--inset` at weight 500 with a `--border` hairline. Density is `@size` on the root `font-size`. A theme retunes the whole record through the type tokens and `--inset`; the 44rem and 26rem fold points are fixed.
 
 The styles sit in `@layer PretComponent`, so a caller's unlayered CSS overrides them without a more specific selector.
 
 ## React ecosystem
 
-| Ant / Mantine / Chakra | Pretui |
-| --- | --- |
-| `items` / `data` | `@items` |
-| `column` | `@columns` (`@column` accepted) — reduced by the pane, never by the window |
-| `layout` / `orientation` | `@layout` |
-| `bordered` | `@bordered` |
-| `colon` (default true) | `@colon` (default false) |
-| `size` | `@size` |
-| `title` / `extra` | `@title` or `<:title>`; `<:extra>` |
-| `Descriptions.Item` children | not supported; pass `@items` |
+| Ant / Mantine / Chakra       | Pretui                                                                     |
+| ---------------------------- | -------------------------------------------------------------------------- |
+| `items` / `data`             | `@items`                                                                   |
+| `column`                     | `@columns` (`@column` accepted) — reduced by the pane, never by the window |
+| `layout` / `orientation`     | `@layout`                                                                  |
+| `bordered`                   | `@bordered`                                                                |
+| `colon` (default true)       | `@colon` (default false)                                                   |
+| `size`                       | `@size`                                                                    |
+| `title` / `extra`            | `@title` or `<:title>`; `<:extra>`                                         |
+| `Descriptions.Item` children | not supported; pass `@items`                                               |

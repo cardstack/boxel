@@ -1,6 +1,6 @@
 {
   "name": "glimmer-motion",
-  "version": "0.1.0-unstable.1",
+  "version": "0.1.0-unstable.20",
   "description": "The Motion engine for Ember: Motion's React glue re-done for Glimmer, on the unchanged motion-dom engine.",
   "keywords": [
     "ember-addon",
@@ -129,7 +129,7 @@
     "ember-source": "catalog:",
     "ember-strict-application-resolver": "^0.1.0",
     "ember-template-lint": "catalog:",
-    "eslint": "^9.39.4",
+    "eslint": "catalog:",
     "motion": "catalog:",
     "motion-dom": "catalog:",
     "motion-utils": "catalog:",
@@ -159,7 +159,7 @@
     "@glimmer/component": "^2.0.0",
     "ember-modifier": "^4.3.0",
     "ember-source": ">=5.4.0",
-    "motion-dom": "^13.4.5",
-    "motion-utils": "^13.3.0"
+    "motion-dom": "^13.5.0",
+    "motion-utils": "^13.5.0"
   }
 }

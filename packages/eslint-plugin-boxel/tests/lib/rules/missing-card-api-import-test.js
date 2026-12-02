@@ -10,8 +10,11 @@ const RuleTester = require('eslint').RuleTester;
 //------------------------------------------------------------------------------
 
 const ruleTester = new RuleTester({
-  parser: require.resolve('ember-eslint-parser'),
-  parserOptions: { ecmaVersion: 2022, sourceType: 'module' },
+  languageOptions: {
+    parser: require('ember-eslint-parser'),
+    ecmaVersion: 2022,
+    sourceType: 'module',
+  },
 });
 ruleTester.run('missing-card-api-import', rule, {
   valid: [
@@ -69,6 +72,43 @@ ruleTester.run('missing-card-api-import', rule, {
         },
       ],
     },
+    // A TypeScript interface or type-literal key named after a mapped
+    // export is not a reference either.
+    {
+      code: `
+        export interface Art {
+          field?: number;
+          contains(other: Art): boolean;
+        }
+        export type Placed = { field: number } | null;
+      `,
+      options: [
+        {
+          importMappings: {
+            contains: ['contains', '@cardstack/base/card-api'],
+            field: ['field', '@cardstack/base/card-api'],
+          },
+        },
+      ],
+    },
+    // Nor is an enum member, the right side of a qualified type name,
+    // or the outside name of an export alias.
+    {
+      code: `
+        import * as NS from './ns';
+        export enum Kind { field, other }
+        export type T = NS.field;
+        const x = 1;
+        export { x as field };
+      `,
+      options: [
+        {
+          importMappings: {
+            field: ['field', '@cardstack/base/card-api'],
+          },
+        },
+      ],
+    },
   ],
 
   invalid: [
@@ -111,7 +151,6 @@ ruleTester.run('missing-card-api-import', rule, {
 
       errors: [
         {
-          type: 'Identifier',
           message: rule.meta.messages['missing-card-api-import'],
         },
       ],
@@ -160,7 +199,6 @@ ruleTester.run('missing-card-api-import', rule, {
 
       errors: [
         {
-          type: 'Identifier',
           message: rule.meta.messages['missing-card-api-import'],
         },
       ],
@@ -203,7 +241,6 @@ ruleTester.run('missing-card-api-import', rule, {
       ],
       errors: [
         {
-          type: 'Identifier',
           message: rule.meta.messages['missing-card-api-import'],
         },
       ],
@@ -241,7 +278,6 @@ ruleTester.run('missing-card-api-import', rule, {
 
       errors: [
         {
-          type: 'Identifier',
           message: rule.meta.messages['missing-card-api-import'],
         },
       ],
@@ -279,7 +315,6 @@ import {
       ],
       errors: [
         {
-          type: 'Identifier',
           message: rule.meta.messages['missing-card-api-import'],
         },
       ],
@@ -320,7 +355,6 @@ export class CurrencyField extends FieldDef {
       ],
       errors: [
         {
-          type: 'Identifier',
           message: rule.meta.messages['missing-card-api-import'],
         },
       ],

@@ -4,6 +4,7 @@ import Component from '@glimmer/component';
 import { BoxelInput, RealmIcon } from '@cardstack/boxel-ui/components';
 import { eq } from '@cardstack/boxel-ui/helpers';
 
+import RealmURLTooltip from '@cardstack/host/components/realm-url-tooltip';
 import type { RealmSectionInfo } from '@cardstack/host/utils/search/sections';
 
 import type { ComponentLike } from '@glint/template';
@@ -14,7 +15,12 @@ interface Signature {
     hideCount?: boolean;
     icon?: ComponentLike<{ Element: Element }>;
     realmInfo?: RealmSectionInfo;
+    // The realm's own URL. When only a card in it is at hand, pass the card's
+    // URL as `urlInRealm` instead, and the realm is looked up.
+    realmURL?: string;
+    urlInRealm?: string;
     title: string;
+    isCurrent?: boolean;
     totalCount?: number;
     showOnlyLabel?: string;
     showOnlyChecked?: boolean;
@@ -37,7 +43,13 @@ export default class SearchSheetSectionHeader extends Component<Signature> {
     >
       <div class='icon'>
         {{#if @realmInfo}}
-          <RealmIcon @realmInfo={{@realmInfo}} />
+          <RealmURLTooltip
+            @realmURL={{@realmURL}}
+            @urlInRealm={{@urlInRealm}}
+            @announce={{true}}
+          >
+            <RealmIcon @realmInfo={{@realmInfo}} />
+          </RealmURLTooltip>
         {{else if @icon}}
           {{#let @icon as |IconComponent|}}
             <IconComponent class='icon-svg' />
@@ -45,6 +57,11 @@ export default class SearchSheetSectionHeader extends Component<Signature> {
         {{/if}}
       </div>
       <div class='title'>{{@title}}</div>
+      {{#if @isCurrent}}
+        <span class='current' data-test-search-sheet-section-current>
+          Current workspace
+        </span>
+      {{/if}}
       {{#unless @hideCount}}
         {{! A section's result count reflects how many cards the realm holds,
         so in a Percy snapshot it changes every time someone adds a card to
@@ -122,6 +139,16 @@ export default class SearchSheetSectionHeader extends Component<Signature> {
       }
       .show-only-label {
         user-select: none;
+      }
+      .current {
+        padding: var(--boxel-sp-5xs) var(--boxel-sp-xs);
+        border-radius: var(--boxel-border-radius-sm);
+        background-color: var(--boxel-highlight);
+        color: var(--boxel-highlight-foreground);
+        font-size: var(--boxel-font-size-xs);
+        font-weight: 600;
+        line-height: var(--boxel-line-height-xs);
+        white-space: nowrap;
       }
     </style>
   </template>

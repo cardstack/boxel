@@ -2,6 +2,7 @@ import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename } from 'path';
 import { createServer, type ServerResponse } from 'http';
+import { isVisitRequestFailure } from '@cardstack/runtime-common';
 import { createRemotePrerenderer } from '../prerender/remote-prerenderer.ts';
 import {
   PRERENDER_DISPATCH_DELIVERED,
@@ -10,6 +11,8 @@ import {
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
   PRERENDER_SERVER_STATUS_HEADER,
+  MAX_COMMAND_TIMEOUT_MS,
+  commandRequestTimeoutMs,
 } from '../prerender/prerender-constants.ts';
 
 module(basename(import.meta.filename), function (hooks) {
@@ -200,6 +203,103 @@ module(basename(import.meta.filename), function (hooks) {
           },
           'run-command payload uses user affinity fields',
         );
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    test("an automation run's command goes on its realm's affinity, with its own time limit", async function (assert) {
+      let receivedBody: any;
+      let server = createServer((req, res) => {
+        let body: Buffer[] = [];
+        req.on('data', (chunk) => body.push(chunk));
+        req.on('end', () => {
+          receivedBody = JSON.parse(Buffer.concat(body).toString('utf-8'));
+          res.statusCode = 201;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({ data: { attributes: { status: 'ready' } } }),
+          );
+        });
+      }).listen(0);
+      try {
+        let url = `http://127.0.0.1:${(server.address() as any).port}`;
+        await createRemotePrerenderer(url).runCommand({
+          userId: '@alice:localhost',
+          runRealm: 'http://localhost:4201/alice/feeds/',
+          auth: '{"http://localhost:4201/alice/feeds/":"run-token"}',
+          command: '@cardstack/boxel-host/tools/run-automation/default',
+          commandInput: { json: {} },
+          timeoutMs: 90_000,
+        });
+        assert.deepEqual(receivedBody?.data?.attributes, {
+          affinityType: 'realm',
+          affinityValue: 'http://localhost:4201/alice/feeds/',
+          auth: '{"http://localhost:4201/alice/feeds/":"run-token"}',
+          command: '@cardstack/boxel-host/tools/run-automation/default',
+          commandInput: { json: {} },
+          timeoutMs: 90_000,
+        });
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    test("a command's own time limit widens the request timeout, up to the longest run", function (assert) {
+      assert.strictEqual(
+        commandRequestTimeoutMs(120_000, undefined),
+        120_000,
+        'a command without one keeps the layer timeout',
+      );
+      assert.strictEqual(
+        commandRequestTimeoutMs(120_000, 10_000),
+        120_000,
+        'a shorter one never shortens it',
+      );
+      assert.strictEqual(
+        commandRequestTimeoutMs(120_000, 300_000),
+        360_000,
+        'a longer one adds the request overhead',
+      );
+      assert.strictEqual(
+        commandRequestTimeoutMs(120_000, 10 * MAX_COMMAND_TIMEOUT_MS),
+        MAX_COMMAND_TIMEOUT_MS + 60_000,
+        'held to the longest run',
+      );
+      for (let bad of [-1, 0, Number.NaN, '600000']) {
+        assert.strictEqual(commandRequestTimeoutMs(120_000, bad), 120_000);
+      }
+    });
+
+    test('a command given a time limit is waited on past the request timeout', async function (assert) {
+      process.env.PRERENDER_MANAGER_REQUEST_TIMEOUT_MS = '1000';
+      process.env.PRERENDER_MANAGER_RETRY_ATTEMPTS = '1';
+      let server = createServer((_req, res) => {
+        setTimeout(() => {
+          res.statusCode = 201;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({ data: { attributes: { status: 'ready' } } }),
+          );
+        }, 1_500);
+      }).listen(0);
+      try {
+        let url = `http://127.0.0.1:${(server.address() as any).port}`;
+        let args = {
+          userId: '@alice:localhost',
+          auth: '{}',
+          command: 'https://example.com/commands/test/default',
+        };
+        await assert.rejects(
+          createRemotePrerenderer(url).runCommand(args),
+          /aborted after 1000ms/,
+          'without a time limit the request gives up at its timeout',
+        );
+        let result = await createRemotePrerenderer(url).runCommand({
+          ...args,
+          timeoutMs: 2_000,
+        });
+        assert.strictEqual(result.status, 'ready', 'with one it is answered');
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
@@ -566,6 +666,10 @@ module(basename(import.meta.filename), function (hooks) {
       } catch (e: any) {
         assert.ok(/status 503/.test(e.message), 'fails after retries with 503');
         assert.ok(attempts >= 2, 'retried at least configured attempts');
+        assert.true(
+          isVisitRequestFailure(e),
+          'marked a transient request failure',
+        );
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         delete process.env.PRERENDER_MANAGER_RETRY_ATTEMPTS;
@@ -612,6 +716,91 @@ module(basename(import.meta.filename), function (hooks) {
 
         assert.true((result as any).ok, 'eventually succeeds after 500');
         assert.ok(attempts >= 2, 'retried after 500');
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+  });
+
+  // The visit loops keep a row's last good content over a request the
+  // prerender path failed to answer, and retry it; a request it refused is
+  // the row's error, which stays visible. The client marks which is which.
+  module('remote prerenderer request-failure marker', function () {
+    let visit = (url: string) =>
+      createRemotePrerenderer(url).prerenderVisit({
+        affinityType: 'realm',
+        affinityValue: 'realm',
+        realm: 'realm',
+        url: 'https://example.com/card',
+        auth: '{}',
+      });
+
+    test('a request that times out is marked', async function (assert) {
+      process.env.PRERENDER_MANAGER_REQUEST_TIMEOUT_MS = '1000';
+      let server = createServer(() => {
+        // Never answers.
+      }).listen(0);
+      try {
+        await visit(`http://127.0.0.1:${(server.address() as any).port}`);
+        assert.ok(false, 'should have thrown');
+      } catch (e: any) {
+        assert.ok(/aborted after/.test(e.message), 'the request aborted');
+        assert.true(isVisitRequestFailure(e), 'marked');
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    test('a request whose connection is refused is marked', async function (assert) {
+      process.env.PRERENDER_MANAGER_RETRY_ATTEMPTS = '1';
+      let server = createServer().listen(0);
+      let port = (server.address() as any).port;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      try {
+        await visit(`http://127.0.0.1:${port}`);
+        assert.ok(false, 'should have thrown');
+      } catch (e: any) {
+        assert.true(isVisitRequestFailure(e), 'marked');
+      }
+    });
+
+    test('a request the prerender path refuses is not marked', async function (assert) {
+      let attempts = 0;
+      let server = createServer((_req, res) => {
+        attempts++;
+        res.statusCode = 400;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            errors: [{ status: 400, message: 'URL is required' }],
+          }),
+        );
+      }).listen(0);
+      try {
+        await visit(`http://127.0.0.1:${(server.address() as any).port}`);
+        assert.ok(false, 'should have thrown');
+      } catch (e: any) {
+        assert.ok(/status 400/.test(e.message), 'the refusal');
+        assert.strictEqual(attempts, 1, 'not retried');
+        assert.false(isVisitRequestFailure(e), 'not marked');
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    test('a response the client cannot read is not marked', async function (assert) {
+      let server = createServer((_req, res) => {
+        res.statusCode = 201;
+        res.setHeader('Content-Type', 'application/json');
+        res.end('not json');
+      }).listen(0);
+      try {
+        await visit(`http://127.0.0.1:${(server.address() as any).port}`);
+        assert.ok(false, 'should have thrown');
+      } catch (e: any) {
+        assert.ok(/parse/.test(e.message), 'the unreadable response');
+        assert.false(isVisitRequestFailure(e), 'not marked');
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }

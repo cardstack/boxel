@@ -1,6 +1,7 @@
 import type { CardResource } from './resource-types.ts';
 import type { SerializedError } from './error.ts';
 import type { PgPrimitive } from './expression.ts';
+import type { HostRouteTypeInfo, HostRoutesValidation } from './host-routes.ts';
 
 export interface BoxelIndexTable {
   url: string;
@@ -60,6 +61,26 @@ export interface BoxelIndexTable {
   // The GET then reports no version, which is what it did before this column
   // existed. Nothing that decides row liveness may read it.
   source_content_hash: string | null;
+  // Every card the row's saved relationships link (`relationships.*.links.self`),
+  // in dependency form. This is a different kind of dependency from `deps`:
+  //
+  //  - `deps` holds what the index visit read: modules, and linked cards whose
+  //    data it loaded, through a `searchable` link or a `computeVia` that reads
+  //    one. That data is copied into the search doc and computed values, so a
+  //    change to it re-indexes the row.
+  //  - `relationship_deps` holds every link, read or not. A card+json GET
+  //    assembles `included` from these links when it serves the card, so a
+  //    change to one must move the row's validator, but nothing in the row
+  //    itself changes. The fan-out treats it as a render edge: the row is
+  //    stamped with a new `indexed_at` and generation and its HTML is
+  //    re-rendered, but it is not re-indexed (see `itemsThatReference`).
+  //
+  // A link read by a `computeVia` is in both, and the index edge wins. A plain
+  // `linksTo(Pet)` with no `searchable` option is only here.
+  //
+  // Written on the split path only, for instance rows; null otherwise and on
+  // rows written before the column existed.
+  relationship_deps: string[] | null;
   indexed_at: string | null; // pg represents big integers as strings in javascript
   last_modified: string | null; // pg represents big integers as strings in javascript
   resource_created_at: string | null; // pg represents big integers as strings in javascript
@@ -127,6 +148,11 @@ export interface PrerenderedHtmlTable {
   // configured) or the card declares none; a slot whose capture failed is
   // simply absent (see `diagnostics.captureErrors`).
   captures: Record<string, unknown> | null;
+  // The URL the stored HTML was rendered against (ADR 033 §1.8): the realm's
+  // URL, or its canonical host URL. A row that keeps the HTML of an earlier
+  // render after a failed one keeps that render's URL too. Null means the
+  // realm's URL, as for every row written before the column existed.
+  rendered_against_url: string | null;
   // Originating worker job id. Only present on the staging table
   // `prerendered_html_pending` — the production `prerendered_html` does not
   // carry this column, hence the field is optional.
@@ -223,6 +249,22 @@ export interface CardTypeSummary {
 export interface RealmMetaValue {
   instances: CardTypeSummary[];
   files: CardTypeSummary[];
+  // The realm's host routes as the pass validated them, with the type
+  // definitions it read (`IndexWriter`'s `done`). Absent from a value written
+  // before the index stored them.
+  hostRoutes?: StoredHostRoutes;
+}
+
+// The host routes a realm's index stored.
+export interface StoredHostRoutes extends HostRoutesValidation {
+  // The type definitions the routes were validated with, by
+  // `typeLookupKey`; `null` for a type the index didn't find. A later read
+  // of a type that fails for a reason that may pass validates with these.
+  types?: Record<string, HostRouteTypeInfo | null>;
+  // Set when a type read failed for a reason that may pass and no earlier
+  // definition stood in for it, so its route was dropped. A read of the
+  // routes then starts an index of realm.json, which reads the type again.
+  retryTypeReads?: true;
 }
 
 export interface RealmMetaTable {
@@ -270,12 +312,38 @@ export function isPartitionedRealmMetaValue(
   return Array.isArray(value.instances) && Array.isArray(value.files);
 }
 
+// The host routes a `realm_meta.value` holds, or undefined when it holds none.
+export function storedHostRoutes(raw: unknown): StoredHostRoutes | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  let hostRoutes = (raw as Partial<RealmMetaValue>).hostRoutes;
+  if (
+    !hostRoutes ||
+    !Array.isArray(hostRoutes.routes) ||
+    !Array.isArray(hostRoutes.warnings)
+  ) {
+    return undefined;
+  }
+  let { types, retryTypeReads } = hostRoutes;
+  return {
+    routes: hostRoutes.routes,
+    warnings: hostRoutes.warnings,
+    ...(types && typeof types === 'object' && !Array.isArray(types)
+      ? { types }
+      : {}),
+    ...(retryTypeReads === true ? { retryTypeReads } : {}),
+  };
+}
+
 export const coerceTypes = Object.freeze({
   deps: 'JSON',
   last_known_good_deps: 'JSON',
+  relationship_deps: 'JSON',
   types: 'JSON',
   pristine_doc: 'JSON',
   error_doc: 'JSON',
+  render_error_doc: 'JSON',
   search_doc: 'JSON',
   embedded_html: 'JSON',
   fitted_html: 'JSON',

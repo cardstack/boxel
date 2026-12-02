@@ -1,4 +1,5 @@
 import type {
+  ChangeJournal,
   DBAdapter,
   DefinitionLookup,
   MediaCacheAdapter,
@@ -8,15 +9,43 @@ import type {
   Prerenderer,
   LinkShapePolicy,
 } from '@cardstack/runtime-common';
+import type { AccountStanding } from '@cardstack/runtime-common/automation-admission';
+import { DBRateLimitStore } from '@cardstack/runtime-common';
+import { AuthenticationErrorMessages } from '@cardstack/runtime-common/router';
 import type { MatrixClient } from '@cardstack/runtime-common/matrix-client';
 import Router from '@koa/router';
-import { createRequire } from 'module';
 import handleCreateSessionRequest from './handlers/handle-create-session.ts';
 import handleCreateRealmRequest, {
   type CreateRealmDeps,
 } from './handlers/create-realm.ts';
 import handleDeleteRealm from './handlers/handle-delete-realm.ts';
+import {
+  handleFetchDisplayName,
+  handleEditWorkspaceList,
+  handleFetchWorkspaceList,
+} from './handlers/handle-workspace-list.ts';
+import {
+  handleDataKeyReseal,
+  handleDataKeyStatus,
+} from './handlers/handle-data-keys.ts';
+import {
+  handleAddSystemKey,
+  handleDeleteSystemKey,
+  handleListSystemKeys,
+  handleReplaceSystemKey,
+  handleSetSystemKeyResponseCap,
+  handleShowSystemKey,
+} from './handlers/handle-system-keys.ts';
+import {
+  handleDeletePlatformSecret,
+  handleListPlatformSecrets,
+  handleSetPlatformSecret,
+  handleShowPlatformSecret,
+} from './handlers/handle-platform-secrets.ts';
+import { handleDiagnosticRenderToken } from './handlers/handle-diagnostic-render-token.ts';
 import handleFetchCatalogRealmsRequest from './handlers/handle-fetch-catalog-realms.ts';
+import handlePrefixRealmsRequest from './handlers/handle-prefix-realms.ts';
+import handleFetchPublicRealmsRequest from './handlers/handle-fetch-public-realms.ts';
 import handleFetchUserRequest from './handlers/handle-fetch-user.ts';
 import handleStripeWebhookRequest from './handlers/handle-stripe-webhook.ts';
 import handlePublishRealm from './handlers/handle-publish-realm.ts';
@@ -27,10 +56,14 @@ import handleUnarchiveRealm from './handlers/handle-unarchive-realm.ts';
 import handleArchivedRealms from './handlers/handle-archived-realms.ts';
 import {
   healthCheck,
-  jwtMiddleware,
+  jwtMiddleware as userTokenMiddleware,
   grafanaAuthorization,
+  operatorAuthorization,
+  sendResponseForUnauthorizedRequest,
 } from './middleware/index.ts';
 import type Koa from 'koa';
+import { runTokenOf } from '@cardstack/runtime-common/run-token';
+import { verifyRunToken } from './lib/run-token.ts';
 import handleCreateUserRequest from './handlers/handle-create-user.ts';
 import handleClientTelemetry from './handlers/handle-client-telemetry.ts';
 import handleQueueStatusRequest from './handlers/handle-queue-status.ts';
@@ -39,19 +72,48 @@ import handleReindex from './handlers/handle-reindex.ts';
 import handleFullReindex from './handlers/handle-full-reindex.ts';
 import handleRemoveJob from './handlers/handle-remove-job.ts';
 import handleAddCredit from './handlers/handle-add-credit.ts';
+import {
+  handleBillAIBatch,
+  handleDismissUnrecordedAIBatch,
+  handleRecordAIBatch,
+  handleWriteOffAIBatch,
+} from './handlers/handle-ai-batch-operator.ts';
 import handleUpsertRealmUserPermission from './handlers/handle-upsert-realm-user-permission.ts';
+import handleRemoveRealmUserPermission from './handlers/handle-remove-realm-user-permission.ts';
 import handleRevokeUserSessions from './handlers/handle-revoke-user-sessions.ts';
+import handleInviteCheck from './handlers/handle-invite-check.ts';
 import handleCreateStripeSessionRequest from './handlers/handle-create-stripe-session.ts';
 import handleRequestForward from './handlers/handle-request-forward.ts';
+import {
+  handleRunJournal,
+  handleAIBatchStatus,
+  handleSubmitAIBatch,
+} from './handlers/handle-ai-batches.ts';
+import { handleAIBatchCallback } from './handlers/handle-ai-batch-callback.ts';
+import {
+  AI_BATCHES_PATH,
+  AI_BATCH_CALLBACK_PATH,
+  aiBatchCallbackURL,
+} from './lib/openrouter-batches.ts';
+import { RUN_JOURNAL_PATH } from '@cardstack/runtime-common/automation-run-journal';
 import handleOpenRouterPassthrough from './handlers/handle-openrouter-passthrough.ts';
 import handlePostDeployment from './handlers/handle-post-deployment.ts';
 import { handleCheckBoxelDomainAvailabilityRequest } from './handlers/handle-check-boxel-domain-availability.ts';
 import handleRealmAuth from './handlers/handle-realm-auth.ts';
+import handleRealmEventRooms from './handlers/handle-realm-event-rooms.ts';
+import handleSetRealmCatalog from './handlers/handle-set-realm-catalog.ts';
 import handleDelegateSession from './handlers/handle-delegate-session.ts';
 import handleWorkerRequest from './handlers/handle-worker-request.ts';
 import handleGetBoxelClaimedDomainRequest from './handlers/handle-get-boxel-claimed-domain.ts';
 import handleClaimBoxelDomainRequest from './handlers/handle-claim-boxel-domain.ts';
 import handleDeleteBoxelClaimedDomainRequest from './handlers/handle-delete-boxel-claimed-domain.ts';
+import {
+  handleHostURLHomePageCheck,
+  handleListHostURLs,
+  handleMountHostURL,
+  handleSetCanonicalHostURL,
+  handleUnmountHostURL,
+} from './handlers/handle-host-urls.ts';
 import handleUnlistedRealmPathRequest from './handlers/handle-unlisted-realm-path.ts';
 import handlePrerenderProxy from './handlers/handle-prerender-proxy.ts';
 import handleSearch from './handlers/handle-search.ts';
@@ -76,6 +138,7 @@ import {
   handleCreateIncomingWebhookRequest,
   handleListIncomingWebhooksRequest,
   handleDeleteIncomingWebhookRequest,
+  handleRotateIncomingWebhookSecretRequest,
 } from './handlers/handle-incoming-webhook.ts';
 import {
   handleCreateWebhookCommandRequest,
@@ -86,7 +149,145 @@ import handleWebhookReceiverRequest from './handlers/handle-webhook-receiver.ts'
 import handleRunCommand from './handlers/handle-run-command.ts';
 import handleCapture from './handlers/handle-capture.ts';
 import { buildCreatePrerenderAuth } from './prerender/auth.ts';
+import { buildCreateOAuthTabAuth } from './lib/oauth-tab-token.ts';
 import type { RealmRegistryReconciler } from './lib/realm-registry-reconciler.ts';
+import type { HostURLResolver } from './lib/realm-host-urls.ts';
+import type { HostURLDomains } from './lib/realm-host-urls-domains.ts';
+import {
+  KEY_APPROVAL_NOTICES_PATH,
+  KEY_BINDINGS_PATH,
+  KEY_LIMIT_NOTICES_PATH,
+  KEY_POLICY_NOTICES_PATH,
+  KEY_SHARE_NOTICES_PATH,
+  KEY_SHARES_PATH,
+  KEY_WRITE_TICKETS_PATH,
+  OAUTH_PATH,
+  OPENROUTER_PASSTHROUGH_PATH,
+  PLATFORM_OAUTH_CLIENTS_PATH,
+  PLATFORM_SECRETS_PATH,
+  REQUEST_FORWARD_PATH,
+  SECURE_SESSION_PATH,
+  SECURE_SESSIONS_PATH,
+  SECURE_WINDOW_PATH,
+  USER_KEY_GRANTS_PATH,
+  USER_KEYS_PATH,
+} from './lib/request-telemetry.ts';
+import {
+  accountContactLookup,
+  handleCheckSecureSession,
+  handleEndSecureSession,
+  handleEndWindowSessions,
+  handleGoogleSignIn,
+  handleGoogleSignInStart,
+  handleMintLoginToken,
+  handleRenewSecureSession,
+  handlePasswordChange,
+  handlePasswordSignIn,
+  handleSecureOriginInfo,
+  resumePasswordChangeDeviceSweeps,
+} from './handlers/handle-secure-session.ts';
+import { SignInLimiter } from './lib/sign-in-limiter.ts';
+import { SECURE_SESSION_TTL_SECONDS } from './lib/secure-session.ts';
+import { PREFIX_REALMS_ENDPOINT } from '@cardstack/runtime-common/prefix-realm-network';
+import type { GoogleSignInConfig } from './lib/google-sign-in.ts';
+import type { OAuthProviderService } from './lib/oauth-provider/provider.ts';
+import { registerOAuthProviderRoutes } from './lib/oauth-provider/serve.ts';
+import { boxelApi as createBoxelApi } from './lib/oauth-provider/boxel-api.ts';
+import {
+  handleAddUserKey,
+  handleDeleteUserKey,
+  handleListUserKeys,
+  handleMintKeyWriteTicket,
+  handleReplaceUserKey,
+  handleShowUserKey,
+} from './handlers/handle-user-keys.ts';
+import {
+  handleCreateUserKeyGrant,
+  handleRemoveUserKeyGrant,
+} from './handlers/handle-user-key-grants.ts';
+import {
+  handleApproveKeyBindings,
+  handleListKeyBindings,
+  handlePreviewKeyBindings,
+  handleKeyBindingBatch,
+  handleRevokeKeyBinding,
+} from './handlers/handle-key-bindings.ts';
+import {
+  handleDeclineKeyPolicyNotice,
+  handleListKeyPolicyNotices,
+  handleListKeyShareNotices,
+  handleListKeyShares,
+  handleMarkKeyPolicyNoticesRead,
+  handleResumeKeyShare,
+  handleShareKey,
+  handleSuspendKeyShare,
+  handleSwapKeyIntoShare,
+  handleUnshareKey,
+} from './handlers/handle-key-shares.ts';
+import {
+  handleAutomationEstimate,
+  handleAutomationPause,
+  handleAutomationPreview,
+  handleAutomationNotices,
+  handleAutomationPreviewFile,
+  handleAutomationRemove,
+  handleAutomationResume,
+  handleAutomationRunCancel,
+  handleAutomationRunLog,
+  handleAutomationRunNow,
+  handleAutomationRunReport,
+  handleAutomationStorage,
+  handleAutomationCost,
+  handleAutomationSwitchOn,
+} from './handlers/handle-automations.ts';
+import {
+  AUTOMATION_NOTICES_PATH,
+  AUTOMATION_PAUSE_PATH,
+  AUTOMATION_PREVIEW_FILE_PATH,
+  AUTOMATION_PREVIEW_PATH,
+  AUTOMATION_REMOVE_PATH,
+  AUTOMATION_RESUME_PATH,
+  AUTOMATION_RUN_CANCEL_PATH,
+  AUTOMATION_RUN_LOG_PATH,
+  AUTOMATION_RUN_NOW_PATH,
+  AUTOMATION_RUN_REPORT_PATH,
+  AUTOMATION_STORAGE_PATH,
+  AUTOMATION_COST_PATH,
+  AUTOMATION_SWITCH_ON_PATH,
+} from '@cardstack/runtime-common/automation-routes';
+import {
+  handleListKeyApprovalNotices,
+  handleMarkKeyApprovalNoticesRead,
+} from './handlers/handle-key-approval-notices.ts';
+import {
+  handleListKeyLimitNotices,
+  handleMarkKeyLimitNoticesRead,
+  handleSetKeyShareLimits,
+  handleSetUserKeyLimits,
+  handleSetUserKeyAnonymousUse,
+} from './handlers/handle-key-limits.ts';
+import {
+  handleKeyShareUsage,
+  handleUserKeyUsage,
+} from './handlers/handle-key-usage.ts';
+import {
+  handleSecureWindowContext,
+  handleSecureWindowRealms,
+  handleSecureWindowCards,
+} from './handlers/handle-secure-window.ts';
+import {
+  handleAddPlatformClient,
+  handleCompleteConnect,
+  handleDeletePlatformClient,
+  handleListConnectableClients,
+  handleListPlatformClients,
+  handleOAuthCallback,
+  handleReplacePlatformClient,
+  handleShowPlatformClient,
+  handleStartConnect,
+} from './handlers/handle-oauth.ts';
+import type { GrafanaIdentityVerifier } from './lib/grafana-identity.ts';
+import { realmServerRunChangeReporter } from './lib/run-change-reporter.ts';
 
 export type CreateRoutesArgs = {
   serverURL: string;
@@ -95,6 +296,9 @@ export type CreateRoutesArgs = {
   // MediaCache object store; absent means the POST capture endpoint
   // captures without persisting (and returns no served URL).
   mediaCacheAdapter?: MediaCacheAdapter;
+  // The change journal create-realm appends a new realm's `scan` event to;
+  // absent, the server records no history.
+  changeJournal?: ChangeJournal;
   // Bounded sync-wait budget for the POST capture endpoint. Defaults to
   // CAPTURE_SYNC_WAIT_BUDGET_MS; tests shrink it to exercise the
   // 503 + Retry-After path without holding real time.
@@ -102,12 +306,21 @@ export type CreateRoutesArgs = {
   matrixClient: MatrixClient;
   realmServerSecretSeed: string;
   grafanaSecret: string;
+  // Verifies the Grafana ID token on operator actions that come through the
+  // Grafana datasource proxy. Absent when GRAFANA_URL isn't configured, and
+  // then those requests are refused.
+  grafanaIdentity?: GrafanaIdentityVerifier;
   realmSecretSeed: string;
   // Shared secret authenticating ai-bot's delegation requests (CS-11552).
   // Optional: when unset, the /_delegate-session endpoint responds 503 rather
   // than minting tokens, so the feature stays inert until a secret is
   // provisioned.
   aiBotDelegationSecret?: string;
+  // Shared secret the homeserver's invite module presents to `/_invite-check`
+  // (ADR 011 §1.6). Optional: when unset the endpoint responds 503, which the
+  // module treats as a denial, so an unconfigured homeserver admits no invite
+  // between end users rather than every one.
+  matrixInviteCheckSecret?: string;
   virtualNetwork: VirtualNetwork;
   queue: QueuePublisher;
   realms: Realm[];
@@ -120,6 +333,10 @@ export type CreateRoutesArgs = {
   // are used as-is for any environment (staging, prod).
   matrixAdminUsername?: string;
   matrixAdminPassword?: string;
+  // Asks the Matrix server about an account, for the resume route's
+  // admission of its new payer. Absent, every resume is refused as
+  // `account-unverifiable`.
+  automationAccountStanding?: (user: string) => Promise<AccountStanding>;
   serveHostApp: (ctxt: Koa.Context, next: Koa.Next) => Promise<any>;
   serveIndex: (ctxt: Koa.Context, next: Koa.Next) => Promise<any>;
   serveFromRealm: (ctxt: Koa.Context, next: Koa.Next) => Promise<any>;
@@ -132,7 +349,12 @@ export type CreateRoutesArgs = {
     boxelSpace?: string;
     boxelSite?: string;
   };
+  // The domains a host URL can be on, and this process's cache of host URLs.
+  hostURLDomains: HostURLDomains;
+  hostURLResolver: HostURLResolver;
   assetsURL: URL;
+  // The host app's origin, where the render route is served.
+  hostURL: URL;
   prerenderer?: Prerenderer;
   // Reports the current host-shell token to the prerender manager. The
   // post-deployment hook calls it so the fleet's recycle signal is refreshed
@@ -146,6 +368,16 @@ export type CreateRoutesArgs = {
   liveSearchCache?: LiveSearchCache;
   // Decides how much of each result's link graph a live search carries.
   linkShapePolicy?: LinkShapePolicy;
+  // The secure origin's shell URL, when this server serves one. Signing in on
+  // the secure origin is answered only for requests from its origin, and key
+  // write tickets are minted for requests from its origin and for the CLI.
+  secureOriginURL?: URL;
+  // The Google client the secure window signs in with. Unset, the secure
+  // window offers only a password.
+  googleSignIn?: GoogleSignInConfig;
+  // Boxel's OAuth provider (see `lib/oauth-provider/`). Unset, the provider
+  // is off and none of its routes are served.
+  oauthProvider?: OAuthProviderService;
 };
 
 export function createRoutes(args: CreateRoutesArgs) {
@@ -153,6 +385,9 @@ export function createRoutes(args: CreateRoutesArgs) {
     args.realmSecretSeed,
     args.serverURL,
   );
+  let createOAuthTabAuth = buildCreateOAuthTabAuth(args.realmSecretSeed, {
+    realmServerURL: args.serverURL,
+  });
   let router = new Router();
   // One job-scoped search cache per realm-server process, created by the
   // composition root (main.ts) and shared with the JobsFinishedListener so a
@@ -168,7 +403,32 @@ export function createRoutes(args: CreateRoutesArgs) {
     virtualNetwork: args.virtualNetwork,
     realmsRootPath: args.realmsRootPath,
     reconciler: args.reconciler,
+    ...(args.changeJournal ? { changeJournal: args.changeJournal } : {}),
   };
+
+  // Every route behind a user's own token is also a controller of the Boxel
+  // API's OAuth tokens (ADR 021 §1.5), and admits one only where a Boxel API
+  // scope maps it (`lib/oauth-provider/registry.ts`). Every other route
+  // answers an OAuth token `401 invalid_token`.
+  let boxelApi = args.oauthProvider
+    ? createBoxelApi(args.dbAdapter, args.oauthProvider)
+    : undefined;
+  let jwtMiddleware = (
+    secretSeed: string,
+    dbAdapter: DBAdapter,
+    opts: {
+      expiredWithinSeconds?: number;
+      admitsCommandTabTokens?: boolean;
+    } = {},
+  ) => userTokenMiddleware(secretSeed, dbAdapter, { ...opts, boxelApi });
+  let multiRealmDeps = { ...args, boxelApi };
+
+  if (args.oauthProvider) {
+    registerOAuthProviderRoutes(router, args.oauthProvider, {
+      realmSecretSeed: args.realmSecretSeed,
+      accountContact: accountContactLookup(args),
+    });
+  }
 
   router.get(
     '/',
@@ -182,7 +442,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post(
     '/_create-realm',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleCreateRealmRequest(createRealmDeps, args.sendEvent),
+    handleCreateRealmRequest(createRealmDeps, args.sendEvent, args),
   );
   router.delete(
     '/_delete-realm',
@@ -190,6 +450,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleDeleteRealm(args),
   );
   router.get('/_catalog-realms', handleFetchCatalogRealmsRequest(args));
+  router.get(`/${PREFIX_REALMS_ENDPOINT}`, handlePrefixRealmsRequest(args));
+  router.get(
+    '/_public-realms',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleFetchPublicRealmsRequest(args),
+  );
   router.get('/_queue-status', handleQueueStatusRequest(args));
   // Monitoring endpoint validating that every skill's command codeRefs
   // resolve in the deployed host. Self-authenticated with the monitoring
@@ -203,6 +469,8 @@ export function createRoutes(args: CreateRoutesArgs) {
       matrixClient: args.matrixClient,
       prerenderer: args.prerenderer,
       createPrerenderAuth,
+      createOAuthTabAuth,
+      boxelApi,
     }),
   );
   router.post('/_stripe-webhook', handleStripeWebhookRequest(args));
@@ -216,37 +484,399 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleFetchUserRequest(args),
   );
+  router.get(
+    '/_user-realms',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleFetchWorkspaceList(args),
+  );
+  router.patch(
+    '/_user-realms',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleEditWorkspaceList(args),
+  );
+  router.get(
+    '/_user-display-name',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleFetchDisplayName(args),
+  );
   router.post(
     '/_user',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleCreateUserRequest(args),
   );
+  router.get('/_secure-origin', handleSecureOriginInfo(args));
   router.post(
-    '/_request-forward',
+    SECURE_SESSION_PATH,
+    handlePasswordSignIn(args, createRealmDeps, new SignInLimiter()),
+  );
+  router.get(`${SECURE_SESSION_PATH}/google`, handleGoogleSignInStart(args));
+  router.post(
+    `${SECURE_SESSION_PATH}/google`,
+    handleGoogleSignIn(args, createRealmDeps),
+  );
+  router.get(
+    SECURE_SESSION_PATH,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleCheckSecureSession(args),
+  );
+  router.delete(
+    SECURE_SESSION_PATH,
+    // Signing out only ends a session, and a window's session bound to an
+    // app device outlives its token, so any expired token is taken here too.
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter, {
+      expiredWithinSeconds: Number.POSITIVE_INFINITY,
+    }),
+    handleEndSecureSession(args),
+  );
+  router.post(
+    `${SECURE_SESSION_PATH}/login-token`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMintLoginToken(args),
+  );
+  router.post(
+    `${SECURE_SESSION_PATH}/renewal`,
+    // A window's session outlives its token while the app device it is bound
+    // to exists, so any expired token is taken here; the row it names decides.
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter, {
+      expiredWithinSeconds: Number.POSITIVE_INFINITY,
+    }),
+    handleRenewSecureSession(args),
+  );
+  router.delete(
+    SECURE_SESSIONS_PATH,
+    // The app asks for this as it signs out, with whatever session it holds,
+    // which may have expired while a refresh was due (a slept laptop). A
+    // session that expired no longer ago than a secure session lasts is still
+    // the user's, and all this route can do is sign them out.
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter, {
+      expiredWithinSeconds: SECURE_SESSION_TTL_SECONDS,
+    }),
+    handleEndWindowSessions(args),
+  );
+  router.post(
+    `${SECURE_SESSIONS_PATH}/password-change`,
+    handlePasswordChange(args),
+  );
+  resumePasswordChangeDeviceSweeps(args);
+  router.post(
+    KEY_WRITE_TICKETS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMintKeyWriteTicket(args),
+  );
+  router.get(
+    USER_KEYS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListUserKeys(args),
+  );
+  router.post(
+    USER_KEYS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleAddUserKey(args),
+  );
+  router.get(
+    `${USER_KEYS_PATH}/:keyId`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleShowUserKey(args),
+  );
+  router.patch(
+    `${USER_KEYS_PATH}/:keyId`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleReplaceUserKey(args),
+  );
+  router.delete(
+    `${USER_KEYS_PATH}/:keyId`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleDeleteUserKey(args),
+  );
+  router.put(
+    `${USER_KEYS_PATH}/:keyId/limits`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSetUserKeyLimits(args),
+  );
+  router.get(
+    `${USER_KEYS_PATH}/:keyId/usage`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleUserKeyUsage(args),
+  );
+  router.put(
+    `${USER_KEYS_PATH}/:keyId/anonymous-use`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSetUserKeyAnonymousUse(args),
+  );
+  router.post(
+    USER_KEY_GRANTS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleCreateUserKeyGrant(args),
+  );
+  router.delete(
+    `${USER_KEY_GRANTS_PATH}/:grantId`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleRemoveUserKeyGrant(args),
+  );
+  router.get(
+    KEY_BINDINGS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListKeyBindings(args),
+  );
+  router.get(
+    `${KEY_BINDINGS_PATH}/preview`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handlePreviewKeyBindings(args),
+  );
+  router.post(
+    KEY_BINDINGS_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleApproveKeyBindings(args),
+  );
+  router.post(
+    `${KEY_BINDINGS_PATH}/batch`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleKeyBindingBatch(args),
+  );
+  router.delete(
+    `${KEY_BINDINGS_PATH}/:bindingId`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleRevokeKeyBinding(args),
+  );
+  router.get(
+    KEY_SHARES_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListKeyShares(args),
+  );
+  router.post(
+    KEY_SHARES_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleShareKey(args),
+  );
+  router.delete(
+    `${KEY_SHARES_PATH}/:shareId`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleUnshareKey(args),
+  );
+  router.post(
+    `${KEY_SHARES_PATH}/:shareId/suspend`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSuspendKeyShare(args),
+  );
+  router.post(
+    `${KEY_SHARES_PATH}/:shareId/resume`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleResumeKeyShare(args),
+  );
+  router.post(
+    `${KEY_SHARES_PATH}/:shareId/swap`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSwapKeyIntoShare(args),
+  );
+  router.put(
+    `${KEY_SHARES_PATH}/:shareId/limits`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSetKeyShareLimits(args),
+  );
+  router.get(
+    `${KEY_SHARES_PATH}/:shareId/usage`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleKeyShareUsage(args),
+  );
+  router.get(
+    KEY_SHARE_NOTICES_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListKeyShareNotices(args),
+  );
+  router.get(
+    KEY_POLICY_NOTICES_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListKeyPolicyNotices(args),
+  );
+  router.post(
+    `${KEY_POLICY_NOTICES_PATH}/read`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMarkKeyPolicyNoticesRead(args),
+  );
+  router.post(
+    `${KEY_POLICY_NOTICES_PATH}/:id/decline`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleDeclineKeyPolicyNotice(args),
+  );
+  router.get(
+    KEY_LIMIT_NOTICES_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListKeyLimitNotices(args),
+  );
+  router.post(
+    `${KEY_LIMIT_NOTICES_PATH}/read`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMarkKeyLimitNoticesRead(args),
+  );
+  router.get(
+    KEY_APPROVAL_NOTICES_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListKeyApprovalNotices(args),
+  );
+  router.post(
+    `${KEY_APPROVAL_NOTICES_PATH}/read`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMarkKeyApprovalNoticesRead(args),
+  );
+  router.get(
+    `${OAUTH_PATH}/clients`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListConnectableClients(args),
+  );
+  router.post(
+    `${OAUTH_PATH}/connections`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleStartConnect(args),
+  );
+  router.post(
+    `${OAUTH_PATH}/connections/complete`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleCompleteConnect(args),
+  );
+  // The vendor sends the person here with no Boxel session; it only hands
+  // the code on to the secure window, which finishes under its own session.
+  router.get(`${OAUTH_PATH}/callback`, handleOAuthCallback(args));
+  router.post(
+    `${SECURE_WINDOW_PATH}/context`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSecureWindowContext(args),
+  );
+  router.get(
+    `${SECURE_WINDOW_PATH}/realms`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSecureWindowRealms(args),
+  );
+  router.post(
+    `${SECURE_WINDOW_PATH}/cards`,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSecureWindowCards(args),
+  );
+  // A request carrying an automation run's token skips the session check,
+  // which refuses it on its signature. Its own signature is verified here, in
+  // the session check's place, so a bearer that only looks like a run token
+  // is refused before the handler reads anything. The handler then checks
+  // the run itself.
+  //
+  // The route spends the user's AI credits, so a command an OAuth app runs may reach
+  // it from its tab with a tab token whose grant holds `boxel:spend-credit`.
+  let requestForwardSession = jwtMiddleware(
+    args.realmSecretSeed,
+    args.dbAdapter,
+    { admitsCommandTabTokens: true },
+  );
+  router.post(
+    REQUEST_FORWARD_PATH,
+    async (ctxt: Koa.Context, next: Koa.Next) => {
+      let runToken = runTokenOf(ctxt.req.headers['authorization'] ?? null);
+      if (!runToken) {
+        return await requestForwardSession(ctxt, next);
+      }
+      if (!verifyRunToken(runToken, args.realmSecretSeed)) {
+        return await sendResponseForUnauthorizedRequest(
+          ctxt,
+          AuthenticationErrorMessages.TokenInvalid,
+        );
+      }
+      await next();
+    },
     handleRequestForward({
       dbAdapter: args.dbAdapter,
+      definitionLookup: args.definitionLookup,
+      virtualNetwork: args.virtualNetwork,
+      realmSecretSeed: args.realmSecretSeed,
+      matrixServerName: args.matrixClient.serverName,
+      reportRunChange: realmServerRunChangeReporter({
+        ...args,
+        background: true,
+      }),
+    }),
+  );
+  // An automation run's calls to OpenRouter's Batch API. They carry a run
+  // token, which the handler checks itself, since an ordinary session is
+  // refused.
+  router.post(
+    AI_BATCHES_PATH,
+    handleSubmitAIBatch({
+      dbAdapter: args.dbAdapter,
+      realmSecretSeed: args.realmSecretSeed,
+      virtualNetwork: args.virtualNetwork,
+      matrixServerName: args.matrixClient.serverName,
+      reportRunChange: realmServerRunChangeReporter({
+        ...args,
+        background: true,
+      }),
+      callbackURL: aiBatchCallbackURL(args.serverURL),
+    }),
+  );
+  // OpenRouter's completion webhook for a batch submitted with this server's
+  // `callback_url`. It carries no session: the handler verifies the
+  // delivery's signature with the webhook signing secret.
+  router.post(
+    AI_BATCH_CALLBACK_PATH,
+    handleAIBatchCallback({
+      dbAdapter: args.dbAdapter,
+      queue: args.queue,
+      virtualNetwork: args.virtualNetwork,
+      reportRunChange: realmServerRunChangeReporter({
+        ...args,
+        background: true,
+      }),
+    }),
+  );
+  // A later pass of a run that waited on a batch reads the run's journal,
+  // with the batch's results or its requests to send at the normal price,
+  // before its script runs.
+  router.get(
+    RUN_JOURNAL_PATH,
+    handleRunJournal({
+      dbAdapter: args.dbAdapter,
+      realmSecretSeed: args.realmSecretSeed,
+      virtualNetwork: args.virtualNetwork,
+      matrixServerName: args.matrixClient.serverName,
+      reportRunChange: realmServerRunChangeReporter({
+        ...args,
+        background: true,
+      }),
+    }),
+  );
+  router.get(
+    `${AI_BATCHES_PATH}/:batchId`,
+    handleAIBatchStatus({
+      dbAdapter: args.dbAdapter,
+      realmSecretSeed: args.realmSecretSeed,
+      virtualNetwork: args.virtualNetwork,
+      matrixServerName: args.matrixClient.serverName,
+      reportRunChange: realmServerRunChangeReporter({
+        ...args,
+        background: true,
+      }),
     }),
   );
   // Batched client performance beacons. The host sends its server session
-  // token as `Authorization: Bearer <token>`, so the standard jwtMiddleware
-  // authenticates the caller and the authenticated matrix user id is used in
-  // preference to the body's self-reported value.
+  // token as `Authorization: Bearer <token>`, and the secure origin's pages
+  // their window's own session once they have one. The handler authenticates
+  // the session itself, since a beacon without one is accepted too (rate
+  // limited, and attributed to nobody).
   router.post(
     '/_client-telemetry',
-    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-    handleClientTelemetry(),
+    handleClientTelemetry({
+      realmSecretSeed: args.realmSecretSeed,
+      dbAdapter: args.dbAdapter,
+      rateLimitStore: new DBRateLimitStore(args.dbAdapter),
+    }),
   );
   router.post(
-    '/_openrouter/chat/completions',
-    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    OPENROUTER_PASSTHROUGH_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter, {
+      admitsCommandTabTokens: true,
+    }),
     handleOpenRouterPassthrough({
       dbAdapter: args.dbAdapter,
     }),
   );
   router.all(
     '/_federated-search',
-    multiRealmAuthorization(args, { unreadableRealms: 'carry' }),
+    multiRealmAuthorization(multiRealmDeps, { unreadableRealms: 'carry' }),
     handleSearch({
       reconciler: args.reconciler,
       realmsRootPath: args.realmsRootPath,
@@ -259,7 +889,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.all(
     '/_federated-info',
-    multiRealmAuthorization(args),
+    multiRealmAuthorization(multiRealmDeps),
     handleRealmInfo({
       dbAdapter: args.dbAdapter,
       reconciler: args.reconciler,
@@ -267,7 +897,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.all(
     '/_federated-index-counts',
-    multiRealmAuthorization(args),
+    multiRealmAuthorization(multiRealmDeps),
     handleRealmIndexCounts({
       dbAdapter: args.dbAdapter,
       reconciler: args.reconciler,
@@ -275,7 +905,7 @@ export function createRoutes(args: CreateRoutesArgs) {
   );
   router.all(
     '/_federated-types',
-    multiRealmAuthorization(args),
+    multiRealmAuthorization(multiRealmDeps),
     handleFederatedTypes({
       dbAdapter: args.dbAdapter,
       reconciler: args.reconciler,
@@ -288,7 +918,7 @@ export function createRoutes(args: CreateRoutesArgs) {
       kind: 'card',
       prerenderer: args.prerenderer,
       dbAdapter: args.dbAdapter,
-      matrixURL: args.matrixClient.matrixURL.href,
+      matrixServerName: args.matrixClient.serverName,
       createPrerenderAuth,
     }),
   );
@@ -299,7 +929,7 @@ export function createRoutes(args: CreateRoutesArgs) {
       kind: 'module',
       prerenderer: args.prerenderer,
       dbAdapter: args.dbAdapter,
-      matrixURL: args.matrixClient.matrixURL.href,
+      matrixServerName: args.matrixClient.serverName,
       createPrerenderAuth,
     }),
   );
@@ -310,7 +940,7 @@ export function createRoutes(args: CreateRoutesArgs) {
       kind: 'file-extract',
       prerenderer: args.prerenderer,
       dbAdapter: args.dbAdapter,
-      matrixURL: args.matrixClient.matrixURL.href,
+      matrixServerName: args.matrixClient.serverName,
       createPrerenderAuth,
     }),
   );
@@ -357,30 +987,222 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleArchivedRealms(args),
   );
 
+  // A direct writer switching an automation on, running it by hand, pausing,
+  // resuming or removing it, canceling one of its runs, and reading a run's
+  // log and what the console shows. Each answers only a direct writer of the realm the request
+  // names, acting as the session's own user (see
+  // `handlers/handle-automations.ts`).
+  for (let [path, handler] of [
+    [AUTOMATION_SWITCH_ON_PATH, handleAutomationEstimate],
+    [AUTOMATION_RUN_LOG_PATH, handleAutomationRunLog],
+    [AUTOMATION_RUN_REPORT_PATH, handleAutomationRunReport],
+    [AUTOMATION_PREVIEW_FILE_PATH, handleAutomationPreviewFile],
+    [AUTOMATION_STORAGE_PATH, handleAutomationStorage],
+    [AUTOMATION_COST_PATH, handleAutomationCost],
+    [AUTOMATION_NOTICES_PATH, handleAutomationNotices],
+  ] as const) {
+    router.get(
+      path,
+      jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+      handler(args),
+    );
+  }
+  for (let [path, handler] of [
+    [AUTOMATION_SWITCH_ON_PATH, handleAutomationSwitchOn],
+    [AUTOMATION_PREVIEW_PATH, handleAutomationPreview],
+    [AUTOMATION_RUN_NOW_PATH, handleAutomationRunNow],
+    [AUTOMATION_PAUSE_PATH, handleAutomationPause],
+    [AUTOMATION_RESUME_PATH, handleAutomationResume],
+    [AUTOMATION_REMOVE_PATH, handleAutomationRemove],
+    [AUTOMATION_RUN_CANCEL_PATH, handleAutomationRunCancel],
+  ] as const) {
+    router.post(
+      path,
+      jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+      handler(args),
+    );
+  }
+
+  // Rotating the data key that seals stored secrets. Only an operator token
+  // signed with the realm secret seed reaches these.
+  router.get(
+    '/_data-keys',
+    operatorAuthorization(args.realmSecretSeed, 'data-keys', args.serverURL),
+    handleDataKeyStatus(args),
+  );
+  router.post(
+    '/_data-keys/reseal',
+    operatorAuthorization(args.realmSecretSeed, 'data-keys', args.serverURL),
+    handleDataKeyReseal(args),
+  );
+
+  // System keys: the platform's own vendor keys that `_request-forward`
+  // attaches. Only an operator token for `system-keys` reaches these, and
+  // none of them answers with a value.
+  let systemKeysAuthorization = operatorAuthorization(
+    args.realmSecretSeed,
+    'system-keys',
+    args.serverURL,
+  );
+  router.get(
+    '/_system-keys',
+    systemKeysAuthorization,
+    handleListSystemKeys(args),
+  );
+  router.post(
+    '/_system-keys',
+    systemKeysAuthorization,
+    handleAddSystemKey(args),
+  );
+  router.get(
+    '/_system-keys/:id',
+    systemKeysAuthorization,
+    handleShowSystemKey(args),
+  );
+  router.patch(
+    '/_system-keys/:id',
+    systemKeysAuthorization,
+    handleReplaceSystemKey(args),
+  );
+  router.delete(
+    '/_system-keys/:id',
+    systemKeysAuthorization,
+    handleDeleteSystemKey(args),
+  );
+  router.put(
+    '/_system-keys/:id/response-size-cap',
+    systemKeysAuthorization,
+    handleSetSystemKeyResponseCap(args),
+  );
+  // The OAuth clients Boxel registers itself, which connect mode offers
+  // everyone. The same operator token as system keys reaches these.
+  router.get(
+    PLATFORM_OAUTH_CLIENTS_PATH,
+    systemKeysAuthorization,
+    handleListPlatformClients(args),
+  );
+  router.post(
+    PLATFORM_OAUTH_CLIENTS_PATH,
+    systemKeysAuthorization,
+    handleAddPlatformClient(args),
+  );
+  router.get(
+    `${PLATFORM_OAUTH_CLIENTS_PATH}/:name`,
+    systemKeysAuthorization,
+    handleShowPlatformClient(args),
+  );
+  router.patch(
+    `${PLATFORM_OAUTH_CLIENTS_PATH}/:name`,
+    systemKeysAuthorization,
+    handleReplacePlatformClient(args),
+  );
+  router.delete(
+    `${PLATFORM_OAUTH_CLIENTS_PATH}/:name`,
+    systemKeysAuthorization,
+    handleDeletePlatformClient(args),
+  );
+
+  // Platform secrets: secrets the platform keeps and only reads, such as the
+  // secret that verifies a vendor's signed webhook. Only an operator token
+  // for `platform-secrets` reaches these, and none of them answers with a
+  // value.
+  let platformSecretsAuthorization = operatorAuthorization(
+    args.realmSecretSeed,
+    'platform-secrets',
+    args.serverURL,
+  );
+  router.get(
+    PLATFORM_SECRETS_PATH,
+    platformSecretsAuthorization,
+    handleListPlatformSecrets(args),
+  );
+  router.get(
+    `${PLATFORM_SECRETS_PATH}/:name`,
+    platformSecretsAuthorization,
+    handleShowPlatformSecret(args),
+  );
+  router.put(
+    `${PLATFORM_SECRETS_PATH}/:name`,
+    platformSecretsAuthorization,
+    handleSetPlatformSecret(args),
+  );
+  router.delete(
+    `${PLATFORM_SECRETS_PATH}/:name`,
+    platformSecretsAuthorization,
+    handleDeletePlatformSecret(args),
+  );
+
+  // Diagnostic sessions: what an operator renders a live card under to see it
+  // as the indexer does. Only an operator token for `diagnostic-render`
+  // reaches this.
+  router.post(
+    '/_diagnostic-render-token',
+    operatorAuthorization(
+      args.realmSecretSeed,
+      'diagnostic-render',
+      args.serverURL,
+    ),
+    handleDiagnosticRenderToken(args),
+  );
+
   // Grafana operator-action endpoints. All POST-only with
-  // `Authorization: Bearer <token>` against the shared `grafanaSecret`.
+  // `Authorization: Bearer <token>` against the shared `grafanaSecret`, which
+  // the Grafana datasource proxy attaches (see `grafanaAuthorization`).
   // Handlers read params from `ctxt.URL.searchParams` (Grafana button
   // panels POST with the params on the querystring, not in a JSON body).
   let registerGrafanaEndpoint = (path: string, handler: Koa.Middleware) => {
-    router.post(path, grafanaAuthorization(args.grafanaSecret), handler);
+    router.post(
+      path,
+      grafanaAuthorization(args.grafanaSecret, args.grafanaIdentity),
+      handler,
+    );
   };
   registerGrafanaEndpoint('/_grafana-reindex', handleReindex(args));
   registerGrafanaEndpoint('/_grafana-complete-job', handleRemoveJob(args));
   registerGrafanaEndpoint('/_grafana-add-credit', handleAddCredit(args));
+  registerGrafanaEndpoint('/_grafana-bill-ai-batch', handleBillAIBatch(args));
+  registerGrafanaEndpoint(
+    '/_grafana-write-off-ai-batch',
+    handleWriteOffAIBatch(args),
+  );
+  registerGrafanaEndpoint(
+    '/_grafana-record-ai-batch',
+    handleRecordAIBatch(args),
+  );
+  registerGrafanaEndpoint(
+    '/_grafana-dismiss-unrecorded-ai-batch',
+    handleDismissUnrecordedAIBatch(args),
+  );
   registerGrafanaEndpoint('/_grafana-full-reindex', handleFullReindex(args));
   registerGrafanaEndpoint(
     '/_grafana-upsert-realm-user-permission',
     handleUpsertRealmUserPermission(args),
   );
   registerGrafanaEndpoint(
+    '/_grafana-remove-realm-user-permission',
+    handleRemoveRealmUserPermission(args),
+  );
+  registerGrafanaEndpoint(
     '/_grafana-revoke-user-sessions',
     handleRevokeUserSessions(args),
   );
+  registerGrafanaEndpoint(
+    '/_grafana-set-realm-catalog',
+    handleSetRealmCatalog(args),
+  );
   router.post('/_post-deployment', handlePostDeployment(args));
+  // Shared-secret authenticated inside the handler, which also answers 503
+  // while no secret is configured.
+  router.get('/_invite-check', handleInviteCheck(args));
   router.post(
     '/_realm-auth',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleRealmAuth(args),
+  );
+  router.post(
+    '/_realm-event-rooms',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleRealmEventRooms(args),
   );
   // Shared-secret authenticated (HMAC over body + timestamp); auth is handled
   // inside the handler because the signature covers the request body.
@@ -409,20 +1231,38 @@ export function createRoutes(args: CreateRoutesArgs) {
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleDeleteBoxelClaimedDomainRequest(args),
   );
+  // A realm's host URLs: the addresses it is served at besides its own URL
+  // (ADR 033). See `handlers/handle-host-urls.ts`.
+  router.get(
+    '/_host-urls',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleListHostURLs(args),
+  );
+  router.get(
+    '/_host-urls/home-page-check',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleHostURLHomePageCheck(args),
+  );
+  router.post(
+    '/_host-urls',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleMountHostURL(args),
+  );
+  router.patch(
+    '/_host-urls/:id',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleSetCanonicalHostURL(args),
+  );
+  router.delete(
+    '/_host-urls/:id',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleUnmountHostURL(args),
+  );
   router.post(
     '/_unlisted-realm-path',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleUnlistedRealmPathRequest(args),
   );
-  // Matrix tests don't need the GitHub PR integration, and skipping this route
-  // keeps the realm server from loading Octokit's ESM entrypoint during boot.
-  if (process.env.DISABLE_GITHUB_PR_ROUTE !== 'true') {
-    router.post(
-      '/_github-pr',
-      jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
-      handleGitHubPRRequestLazy(args),
-    );
-  }
   router.get('/_download-realm', handleDownloadRealm(args));
   router.post(
     '/_bot-registration',
@@ -470,6 +1310,11 @@ export function createRoutes(args: CreateRoutesArgs) {
     handleDeleteIncomingWebhookRequest(args),
   );
   router.post(
+    '/_incoming-webhooks/rotate-signing-secret',
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleRotateIncomingWebhookSecretRequest(args),
+  );
+  router.post(
     '/_webhook-commands',
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleCreateWebhookCommandRequest(args),
@@ -487,21 +1332,4 @@ export function createRoutes(args: CreateRoutesArgs) {
   router.post('/_webhooks/:webhookPath', handleWebhookReceiverRequest(args));
 
   return router.routes();
-}
-
-function handleGitHubPRRequestLazy(args: CreateRoutesArgs) {
-  let handler:
-    | ((ctxt: Koa.Context, next: Koa.Next) => Promise<void>)
-    | undefined;
-
-  return async function (ctxt: Koa.Context, next: Koa.Next) {
-    if (!handler) {
-      handler = (
-        createRequire(import.meta.filename)(
-          './handlers/handle-github-pr',
-        ) as typeof import('./handlers/handle-github-pr.ts')
-      ).default(args);
-    }
-    return await handler(ctxt, next);
-  };
 }

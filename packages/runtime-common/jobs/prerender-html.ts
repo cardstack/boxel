@@ -11,6 +11,7 @@ import { Deferred } from '../deferred.ts';
 import type * as JSONTypes from 'json-typescript';
 import type { IncrementalChange } from '../tasks/indexer.ts';
 import type { PrerenderHtmlArgs } from '../tasks/prerender-html.ts';
+import type { RunIndexing } from '../run-indexing.ts';
 import {
   exclusiveLane,
   sameWriterLaneIn,
@@ -118,11 +119,15 @@ export interface PrerenderHtmlEnqueueArgs {
   // module pre-warm sweep — O(realm module count) — runs at the start of the
   // job only when set; incremental spawns leave it false.
   preWarm: boolean;
+  // See PrerenderHtmlArgs. Absent, the job announces.
+  announce?: boolean;
   // The lane the job runs in: the spawning writer's lane of the realm's
   // prerender-html family (`prerenderHtmlLaneFollowing` /
   // `prerenderHtmlWriterLane`). Absent, the job is the family's exclusive work,
   // as a from-scratch spawn and a reconcile repair are.
   lane?: Lane;
+  // See PrerenderHtmlArgs. Absent, the job charges no run.
+  runIndexing?: RunIndexing | null;
 }
 
 // The name of a realm's prerender-html lane family, and of the family's
@@ -349,8 +354,10 @@ export async function enqueuePrerenderHtmlJob(
     spawningPriority,
     timeoutSec,
     preWarm,
+    announce,
     awaitedByPublish,
     lane,
+    runIndexing,
   }: PrerenderHtmlEnqueueArgs,
 ): Promise<Job<PgPrimitive>> {
   let args: PrerenderHtmlArgs = {
@@ -363,6 +370,8 @@ export async function enqueuePrerenderHtmlJob(
     spawningJobId,
     coalescedPublishes: null,
     preWarm,
+    announce: announce !== false,
+    runIndexing: runIndexing ?? null,
   };
   return await queuePublisher.publish({
     jobType: 'prerender_html',

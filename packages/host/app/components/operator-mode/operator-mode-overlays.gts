@@ -3,6 +3,8 @@ import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { service } from '@ember/service';
 
+import Pin from '@cardstack/boxel-icons/pin';
+import PinOff from '@cardstack/boxel-icons/pin-off';
 import { modifier } from 'ember-modifier';
 import { consume } from 'ember-provide-consume-context';
 import { velcro } from 'ember-velcro';
@@ -15,12 +17,7 @@ import {
   Menu,
 } from '@cardstack/boxel-ui/components';
 
-import {
-  cn,
-  copyCardURLToClipboard,
-  or,
-  toMenuItems,
-} from '@cardstack/boxel-ui/helpers';
+import { cn, or, toMenuItems } from '@cardstack/boxel-ui/helpers';
 import type { MenuItemOptions } from '@cardstack/boxel-ui/helpers';
 
 import {
@@ -33,6 +30,7 @@ import {
 import {
   cardTypeDisplayName,
   cardTypeIcon,
+  rri,
   type ToolContext,
 } from '@cardstack/runtime-common';
 
@@ -49,6 +47,8 @@ import {
   AdornCheckmarkSelected,
 } from '@cardstack/host/components/adorn/adorn-select-checkmark';
 
+import SetWorkspacePinTool from '@cardstack/host/tools/set-workspace-pin';
+import { copyOpenableURLToClipboard } from '@cardstack/host/utils/clipboard';
 import { removeCardJsonExtension } from '@cardstack/host/utils/search/types';
 
 import { htmlComponent } from '../../lib/html-component';
@@ -57,10 +57,11 @@ import { detectStackItemTypeForTarget } from '../../lib/stack-item';
 
 import Overlays from './overlays';
 
-import type { StackItemRenderedCardForOverlayActions } from './stack-item';
-
-import type { CardDefOrId } from './stack-item';
+import type OperatorModeStateService from '../../services/operator-mode-state-service';
 import type StoreService from '../../services/store';
+import type WorkspacePinsService from '../../services/workspace-pins';
+import type { CardDefOrId } from './stack-item';
+import type { StackItemRenderedCardForOverlayActions } from './stack-item';
 import type {
   BaseDef,
   CardCrudFunctions,
@@ -78,7 +79,9 @@ function shouldRenderCompact(width: number, height: number): boolean {
 
 export default class OperatorModeOverlays extends Overlays {
   overlayClassName = 'actions-overlay';
+  @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private store: StoreService;
+  @service declare private workspacePins: WorkspacePinsService;
 
   @consume(CardCrudFunctionsContextName)
   declare private cardCrudFunctions: CardCrudFunctions;
@@ -595,7 +598,8 @@ export default class OperatorModeOverlays extends Overlays {
 
     const copyUrlItem: MenuItemOptions = {
       label: isFile ? 'Copy File URL' : 'Copy Card URL',
-      action: () => copyCardURLToClipboard(cardId),
+      action: () =>
+        copyOpenableURLToClipboard(cardId, this.network.virtualNetwork),
       icon: IconLink,
     };
 
@@ -608,7 +612,25 @@ export default class OperatorModeOverlays extends Overlays {
         menuItems.push(editItem);
       }
       menuItems.push(copyUrlItem);
-      if (!isField && this.realm.canWrite(cardId)) {
+      // A workspace pins cards only, never files.
+      let workspacePin =
+        isField || isFile
+          ? undefined
+          : this.workspacePins.pinStateFor(rri(cardId));
+      if (workspacePin) {
+        menuItems.push({
+          label: workspacePin.pinned
+            ? 'Unpin from Workspace'
+            : 'Pin to Workspace',
+          action: () =>
+            new SetWorkspacePinTool(this.toolContext).execute({
+              cardId,
+              pinned: !workspacePin.pinned,
+            }),
+          icon: workspacePin.pinned ? PinOff : Pin,
+        });
+      }
+      if (!isField && this.operatorModeStateService.canDeleteCard(cardId)) {
         menuItems.push({
           label: 'Delete',
           action: () => this.cardCrudFunctions.deleteCard?.(cardDefOrId),
@@ -622,9 +644,16 @@ export default class OperatorModeOverlays extends Overlays {
     const cardMenuItems =
       (cardDefOrId as CardDef)[getMenuItems]?.({
         canEdit: this.realm.canWrite(cardId),
+        // A field overlay offers no Delete, so it asks the realm nothing.
+        canDelete:
+          !isField && this.operatorModeStateService.canDeleteCard(cardId),
         cardCrudFunctions: this.cardCrudFunctions,
         menuContext: 'interact',
         toolContext: this.toolContext,
+        workspacePin:
+          isField || isFile
+            ? undefined
+            : this.workspacePins.pinStateFor(rri(cardId)),
       }) ?? [];
 
     // Delete and New Card of This Type don't make sense from an embedded field

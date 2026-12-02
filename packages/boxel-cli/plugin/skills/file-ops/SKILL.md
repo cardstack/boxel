@@ -50,7 +50,7 @@ Read a file from a realm
 **Options:**
 
 - `--realm <realm-url>` — The realm URL or @cardstack/<realm>/ identifier to read from (required unless <path> is a full @cardstack/ identifier)
-- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED)
+- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
 - `--json` — Output raw JSON response
 
 ### `boxel file write <path>`
@@ -65,7 +65,9 @@ Write a file to a realm (reads content from STDIN or --file)
 
 - `--realm <realm-url>` — The realm URL to write to
 - `--file <filepath>` — Read content from a local file instead of STDIN
-- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED)
+- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
+- `--no-realm-events` — Index the write without announcing it to open tabs, which pick it up on their next load (for deploys)
+- `--confirm-shared-keys` — Save a policy change that lets people who aren't signed in use keys shared into a workspace, after listing them, without asking
 - `--json` — Output raw JSON response
 
 ### `boxel file list`
@@ -79,7 +81,7 @@ List all files in a realm
 
 ### `boxel file delete <path>`
 
-Delete a file from a realm
+Delete a file from a realm. When no file exists at <path>, the realm deletes <path> plus the first of .js, .gjs, .ts, .gts, .json that exists instead, so deleting an extensionless path twice removes the card beside it.
 
 **Arguments:**
 
@@ -88,6 +90,7 @@ Delete a file from a realm
 **Options:**
 
 - `--realm <realm-url>` — The realm URL to delete from
+- `--realm-secret-seed` — Administrative auth: prompt for a realm secret seed and mint a JWT locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)
 - `--json` — Output raw JSON response
 
 ### `boxel file lint <path>`
@@ -125,5 +128,6 @@ Force realm re-indexing of one or more files by making a semantically-neutral ed
 ## Pitfalls
 
 - `boxel file write` reads content from stdin by default. Pipe in or use `--file` — don't expect interactive prompting.
+- `boxel file write --no-realm-events` follows the same rule as `realm push --no-realm-events`: use it for a deploy into a shared realm, never for a write someone with the realm open needs to see. See [Pushing without realm events](../realm-sync/SKILL.md#pushing-without-realm-events---no-realm-events) in `/boxel-cli:realm-sync`.
 - File paths are realm-relative (e.g., `BlogPost/my-post.json`), not absolute URLs. The realm URL goes in `--realm`.
 - `delete` is unrecoverable from the CLI. Confirm intent before running, especially against production realms.

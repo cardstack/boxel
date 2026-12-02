@@ -13,9 +13,9 @@ import {
 // test homeserver config enables. A client holding an access token mints a
 // short-lived, single-use login token and hands a session off to the browser
 // via ?loginToken — the pre-authenticated hand-off this repo consumes in the
-// <Login> component (packages/host/app/components/matrix/login.gts) when logged
-// out, and in the index route (packages/host/app/routes/index.gts) to switch
-// accounts when already logged in.
+// <SecureSignIn> component (packages/host/app/components/matrix/secure-sign-in.gts)
+// when logged out, and in the index route (packages/host/app/routes/index.gts)
+// to switch accounts when already logged in.
 //
 // NOTE: Synapse rate-limits get_token to one request per minute per user id
 // (hardcoded in the servlet — no rc_* setting relaxes it), so every test here
@@ -94,9 +94,11 @@ test.describe('login_via_existing_session', () => {
       // Observe `document`, not `document.documentElement`: this init script
       // runs at document-start when documentElement can still be null, so
       // observing it would throw before the flag is set. subtree:true still
-      // catches the password field wherever it mounts.
+      // catches the sign-in fields wherever they mount.
       new MutationObserver(() => {
-        if (document.querySelector('[data-test-password-field]')) {
+        if (
+          document.querySelector('[data-test-credential-fields-frame="login"]')
+        ) {
           w.__sawPasswordForm = true;
         }
       }).observe(document, { childList: true, subtree: true });
@@ -149,7 +151,7 @@ test.describe('login_via_existing_session', () => {
     );
 
     // The deep link survives the account switch: the card opens for the new
-    // session instead of the workspace chooser.
+    // session instead of the dashboard.
     await expect(
       page.locator(`[data-test-stack-card="${appURL}/fadhlan"]`),
     ).toHaveCount(1);
@@ -273,6 +275,37 @@ test.describe('login_via_existing_session', () => {
       (await whoamiA()).status,
       'A’s token is rejected after the switch',
     ).toBe(401);
+  });
+
+  test('a ?loginToken for the account already stored leaves its session signed in', async ({
+    page,
+  }) => {
+    let user = await createSubscribedUserAndLogin(page, 'same-account-token');
+    await assertLoggedIn(page, {
+      displayName: user.username,
+      userId: user.credentials.userId,
+    });
+    let storedAccessToken = await page.evaluate(
+      () => JSON.parse(localStorage.getItem('auth') ?? '{}').access_token,
+    );
+
+    let { login_token } = await mintLoginToken(user.credentials.accessToken);
+    // Away first: a navigation that changes only the fragment doesn't reload
+    // the app.
+    await page.goto('about:blank');
+    await page.goto(`${appURL}#loginToken=${login_token}`);
+    await assertLoggedIn(page, {
+      displayName: user.username,
+      userId: user.credentials.userId,
+    });
+    expect(new URL(page.url()).hash).not.toContain('loginToken');
+
+    // Another tab may be running the stored session, so it isn't logged out.
+    let whoami = await fetch(
+      `${getSynapseURL()}/_matrix/client/v3/account/whoami`,
+      { headers: { Authorization: `Bearer ${storedAccessToken}` } },
+    );
+    expect(whoami.status, 'the stored session is still valid').toBe(200);
   });
 
   test('the minted token carries the configured 2-minute lifetime and exchanges for a new session', async () => {

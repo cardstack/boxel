@@ -13,6 +13,7 @@ import {
   PrListingWorkflowHandler,
   type LintSubmissionFilesFn,
 } from '../lib/pr-listing/pr-listing-workflow-handler.ts';
+import { isSubmissionRejection } from '../lib/submission-rejected-error.ts';
 
 const passThroughLint: LintSubmissionFilesFn = async (files) => ({
   passed: true,
@@ -22,6 +23,7 @@ const passThroughLint: LintSubmissionFilesFn = async (files) => ({
   })),
   lintErrors: [],
   fixedFileCount: 0,
+  lintRanOutOfMemory: false,
 });
 
 const SUBMISSION_REALM_URL = 'http://localhost:4201/submissions/';
@@ -38,8 +40,34 @@ function makeRunner(
     enqueueRunCommand: makeEnqueueRunCommand(queuePublisher, dbAdapter),
     githubClient,
     lintSubmissionFiles,
+    linkCheckDelayMs: 0,
   });
   return new CommandRunner(dbAdapter, queuePublisher, [workflowHandler]);
+}
+
+// A fetch-card-json result: the card's document, with its prCard link when
+// one is given.
+function fetchedCardResult(
+  cardId: string,
+  prCardLink?: string | null,
+): RunCommandResponse {
+  return {
+    status: 'ready',
+    cardResultString: JSON.stringify({
+      data: {
+        attributes: {
+          document: {
+            data: {
+              id: cardId,
+              ...(prCardLink !== undefined
+                ? { relationships: { prCard: { links: { self: prCardLink } } } }
+                : {}),
+            },
+          },
+        },
+      },
+    }),
+  };
 }
 
 module('command runner', () => {
@@ -151,7 +179,32 @@ module('command runner', () => {
     let queuePublisher: QueuePublisher = {
       publish: async (job: unknown) => {
         publishedJobs.push(job);
-        if (publishedJobs.length === 1) {
+        let { command, commandInput } = (
+          job as {
+            args: {
+              command: string;
+              commandInput: { cardIdentifier?: string };
+            };
+          }
+        ).args;
+        if (command.endsWith('/fetch-card-json/default')) {
+          let cardId = commandInput.cardIdentifier!;
+          return {
+            id: publishedJobs.length,
+            done: Promise.resolve(
+              cardId === submissionCardUrl
+                ? fetchedCardResult(cardId, prCardUrl)
+                : fetchedCardResult(cardId),
+            ),
+          } as any;
+        }
+        if (command.endsWith('/patch-card-instance/default')) {
+          return {
+            id: publishedJobs.length,
+            done: Promise.resolve({ status: 'ready', cardResultString: null }),
+          } as any;
+        }
+        if (command.endsWith('/collect-submission-files/default')) {
           return {
             id: 1,
             done: Promise.resolve({
@@ -276,8 +329,8 @@ module('command runner', () => {
 
     assert.strictEqual(
       publishedJobs.length,
-      6,
-      'enqueues collect-files, two lintStatus patches, create-pr-card, prCard-link patch, and clear-error patch',
+      8,
+      'enqueues collect-files, two lintStatus patches, create-pr-card, the PrCard read, prCard-link patch, the link check, and clear-error patch',
     );
     assert.strictEqual(createdBranches.length, 1, 'creates branch');
     assert.strictEqual(branchWrites.length, 1, 'writes files to branch');
@@ -307,18 +360,18 @@ module('command runner', () => {
       `command:${SUBMISSION_REALM_URL}`,
       'Job 4 (create-pr-card) uses submissions realm concurrency group',
     );
-    // Job 5: prCard link patch — user realm. Persisted immediately after
+    // Job 6: prCard link patch — user realm. Persisted immediately after
     // create-pr-card so retry on a later GitHub failure can find it.
-    assert.strictEqual(
-      (publishedJobs[4] as { concurrencyGroup: string }).concurrencyGroup,
-      'command:http://localhost:4201/test/',
-      'Job 5 (prCard link patch) uses default realm concurrency group',
-    );
-    // Job 6: clear-error patch — user realm
     assert.strictEqual(
       (publishedJobs[5] as { concurrencyGroup: string }).concurrencyGroup,
       'command:http://localhost:4201/test/',
-      'Job 6 (clear-error patch) uses default realm concurrency group',
+      'Job 6 (prCard link patch) uses default realm concurrency group',
+    );
+    // Job 8: clear-error patch — user realm
+    assert.strictEqual(
+      (publishedJobs[7] as { concurrencyGroup: string }).concurrencyGroup,
+      'command:http://localhost:4201/test/',
+      'Job 8 (clear-error patch) uses default realm concurrency group',
     );
 
     assert.deepEqual(
@@ -386,6 +439,30 @@ module('command runner', () => {
     assert.deepEqual(
       (publishedJobs[4] as { args: Record<string, unknown> }).args,
       {
+        realmURL: SUBMISSION_REALM_URL,
+        realmUsername: SUBMISSION_BOT_USER_ID,
+        runAs: SUBMISSION_BOT_USER_ID,
+        dedupeKey: null,
+        command: '@cardstack/boxel-host/commands/fetch-card-json/default',
+        commandInput: { cardIdentifier: prCardUrl },
+      },
+      'reads the new PrCard back as its writer before linking it',
+    );
+    assert.deepEqual(
+      (publishedJobs[6] as { args: Record<string, unknown> }).args,
+      {
+        realmURL: 'http://localhost:4201/test/',
+        realmUsername: '@alice:localhost',
+        runAs: '@alice:localhost',
+        dedupeKey: null,
+        command: '@cardstack/boxel-host/commands/fetch-card-json/default',
+        commandInput: { cardIdentifier: submissionCardUrl },
+      },
+      'reads the workflow card back to check the link saved',
+    );
+    assert.deepEqual(
+      (publishedJobs[5] as { args: Record<string, unknown> }).args,
+      {
         realmURL: 'http://localhost:4201/test/',
         realmUsername: '@alice:localhost',
         runAs: '@alice:localhost',
@@ -407,7 +484,7 @@ module('command runner', () => {
       'persists prCard link on the workflow card immediately after create-pr-card succeeds (so retry on later failure can reuse the existing PrCard)',
     );
     assert.deepEqual(
-      (publishedJobs[5] as { args: Record<string, unknown> }).args,
+      (publishedJobs[7] as { args: Record<string, unknown> }).args,
       {
         realmURL: 'http://localhost:4201/test/',
         realmUsername: '@alice:localhost',
@@ -650,6 +727,114 @@ module('command runner', () => {
     assert.strictEqual(openedPRs.length, 0, 'does not open pull request');
   });
 
+  test('refuses a pr-listing-create trigger whose branch name no submission could have, before any step', async (assert) => {
+    let publishedJobs: unknown[] = [];
+    let queuePublisher: QueuePublisher = {
+      publish: async (job: unknown) => {
+        publishedJobs.push(job);
+        return {
+          id: 1,
+          done: Promise.resolve({
+            status: 'error',
+            error: 'permission denied',
+          }),
+        } as any;
+      },
+      destroy: async () => {},
+    };
+
+    let createdBranches: unknown[] = [];
+    let branchWrites: unknown[] = [];
+    let openedPRs: { params: unknown }[] = [];
+    let githubClient: GitHubClient = {
+      createBranch: async (params) => {
+        createdBranches.push(params);
+        return { ref: 'refs/heads/test', sha: 'abc123' };
+      },
+      writeFileToBranch: async () => ({ commitSha: 'def456' }),
+      writeFilesToBranch: async (params) => {
+        branchWrites.push(params);
+        return { commitSha: 'def456' };
+      },
+      openPullRequest: async (params) => {
+        openedPRs.push({ params });
+        return { number: 1, html_url: 'https://example/pr/1' };
+      },
+    };
+
+    let commandsByRegistrationId = new Map<
+      string,
+      Record<string, PgPrimitive>[]
+    >([
+      [
+        'bot-registration-3',
+        [
+          {
+            command_filter: {
+              type: 'matrix-event',
+              event_type: 'app.boxel.bot-trigger',
+              content_type: 'pr-listing-create',
+            },
+            command:
+              '@cardstack/catalog/commands/collect-submission-files/default',
+          },
+        ],
+      ],
+    ]);
+    let dbAdapter = {
+      kind: 'pg',
+      notify: async () => {},
+      isClosed: false,
+      execute: async (sql: string, opts?: ExecuteOptions) => {
+        if (sql.includes('FROM bot_commands WHERE bot_id =')) {
+          let registrationId = opts?.bind?.[0];
+          if (typeof registrationId !== 'string') {
+            return [];
+          }
+          return commandsByRegistrationId.get(registrationId) ?? [];
+        }
+        return [];
+      },
+      close: async () => {},
+      getColumnNames: async () => [],
+      withWriteLock: async (_url, fn) => fn(undefined),
+      withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+      withUserCostLock: async (_userId, fn) => fn(),
+      withTransaction: async (fn) => fn(async () => []),
+    } as DBAdapter;
+
+    let commandRunner = makeRunner(dbAdapter, queuePublisher, githubClient);
+
+    await assert.rejects(
+      commandRunner.maybeEnqueueCommand(
+        '@alice:localhost',
+        {
+          type: 'pr-listing-create',
+          realm: 'http://localhost:4201/test/',
+          userId: '@alice:localhost',
+          input: {
+            roomId: '!abc123:localhost',
+            listingId: 'http://localhost:4201/test/Listing/1',
+            listingName: 'My Listing',
+            branchName: 'scripts',
+          },
+        },
+        'bot-registration-3',
+      ),
+      /'scripts' is not a submission branch name/,
+      'names the refused branch',
+    );
+
+    assert.strictEqual(publishedJobs.length, 0, 'runs no command');
+    assert.strictEqual(createdBranches.length, 0, 'does not create branch');
+    assert.strictEqual(
+      branchWrites.length,
+      0,
+      'does not write files to branch',
+    );
+    assert.strictEqual(openedPRs.length, 0, 'does not open pull request');
+  });
+
   test('patches prCreationError when create-pr-card fails after lint passes', async (assert) => {
     let submissionCardUrl =
       'http://localhost:4201/submissions/SubmissionWorkflowCard/abc-123';
@@ -778,8 +963,11 @@ module('command runner', () => {
         },
         'bot-registration-5',
       ),
-      /boom: submissions realm worker exploded/,
-      'original create-pr-card error bubbles up',
+      (err: unknown) =>
+        err instanceof Error &&
+        /boom: submissions realm worker exploded/.test(err.message) &&
+        !isSubmissionRejection(err),
+      'original create-pr-card error bubbles up as a bot-runner fault',
     );
 
     // Expect 5 jobs: collect-files, lintStatus=in-progress, lintStatus=passed,
@@ -829,23 +1017,69 @@ module('command runner', () => {
     );
   });
 
-  test('pr-listing-retry with existing PrCard re-collects but skips create-pr-card', async (assert) => {
-    let workflowCardUrl =
-      'http://localhost:4201/test/SubmissionWorkflowCard/abc-123';
-    let prCardUrl = 'http://localhost:4201/submissions/PrCard/pr-1';
-    let publishedJobs: Array<{
-      args: Record<string, any>;
-      concurrencyGroup: string;
-    }> = [];
+  for (let { form, workflowCardUrl, listingId } of [
+    {
+      form: 'URL-form',
+      workflowCardUrl:
+        'http://localhost:4201/test/SubmissionWorkflowCard/abc-123',
+      listingId: 'http://localhost:4201/test/Listing/1',
+    },
+    {
+      form: 'prefix-form',
+      workflowCardUrl: '@cardstack/catalog/SubmissionWorkflowCard/abc-123',
+      listingId: '@cardstack/catalog/Listing/1',
+    },
+  ]) {
+    test(`pr-listing-retry with existing PrCard re-collects but skips create-pr-card (${form} workflow card id)`, async (assert) => {
+      let prCardUrl = 'http://localhost:4201/submissions/PrCard/pr-1';
+      let publishedJobs: Array<{
+        args: Record<string, any>;
+        concurrencyGroup: string;
+      }> = [];
 
-    let queuePublisher: QueuePublisher = {
-      publish: async (job: any) => {
-        publishedJobs.push(job);
-        let command = (job.args.command as string | undefined) ?? '';
-        let url = (job.args.commandInput as any)?.cardIdentifier;
+      let queuePublisher: QueuePublisher = {
+        publish: async (job: any) => {
+          publishedJobs.push(job);
+          let command = (job.args.command as string | undefined) ?? '';
+          let url = (job.args.commandInput as any)?.cardIdentifier;
 
-        if (command.endsWith('/fetch-card-json/default')) {
-          if (url === workflowCardUrl) {
+          if (command.endsWith('/fetch-card-json/default')) {
+            if (url === workflowCardUrl) {
+              return {
+                id: publishedJobs.length,
+                done: Promise.resolve({
+                  status: 'ready',
+                  cardResultString: JSON.stringify({
+                    data: {
+                      attributes: {
+                        document: {
+                          data: {
+                            id: workflowCardUrl,
+                            attributes: {
+                              roomId: '!abc123:localhost',
+                              // title is the display-formatted "Submit <X>";
+                              // retry must NOT derive branchName from it.
+                              title: 'Submit My Listing',
+                              branchName: 'a1b2c3-my-listing',
+                            },
+                            relationships: {
+                              // The realm-server serializes same-realm links
+                              // relative to the card.
+                              listing: {
+                                links: { self: '../Listing/1' },
+                              },
+                              prCard: { links: { self: prCardUrl } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  }),
+                }),
+              } as any;
+            }
+          }
+          if (command.endsWith('/collect-submission-files/default')) {
             return {
               id: publishedJobs.length,
               done: Promise.resolve({
@@ -853,54 +1087,171 @@ module('command runner', () => {
                 cardResultString: JSON.stringify({
                   data: {
                     attributes: {
-                      document: {
-                        data: {
-                          id: workflowCardUrl,
-                          attributes: {
-                            roomId: '!abc123:localhost',
-                            // title is the display-formatted "Submit <X>";
-                            // retry must NOT derive branchName from it.
-                            title: 'Submit My Listing',
-                            branchName: 'a1b2c3-my-listing',
-                          },
-                          relationships: {
-                            listing: {
-                              links: {
-                                self: 'http://localhost:4201/test/Listing/1',
-                              },
-                            },
-                            prCard: { links: { self: prCardUrl } },
-                          },
+                      allFileContents: [
+                        {
+                          filename: 'catalog/MyListing/listing.json',
+                          contents: '{"data":{"type":"card"}}',
                         },
-                      },
+                      ],
                     },
                   },
                 }),
               }),
             } as any;
           }
-        }
-        if (command.endsWith('/collect-submission-files/default')) {
+          // patch-card-instance — lint status, link, and clear patches
           return {
             id: publishedJobs.length,
-            done: Promise.resolve({
-              status: 'ready',
-              cardResultString: JSON.stringify({
-                data: {
-                  attributes: {
-                    allFileContents: [
-                      {
-                        filename: 'catalog/MyListing/listing.json',
-                        contents: '{"data":{"type":"card"}}',
-                      },
-                    ],
-                  },
-                },
-              }),
-            }),
+            done: Promise.resolve({ status: 'ready', cardResultString: null }),
           } as any;
-        }
-        // patch-card-instance — lint status, link, and clear patches
+        },
+        destroy: async () => {},
+      };
+
+      let createdBranches: unknown[] = [];
+      let branchWrites: unknown[] = [];
+      let openedPRs: unknown[] = [];
+      let githubClient: GitHubClient = {
+        createBranch: async (params) => {
+          createdBranches.push(params);
+          return { ref: 'refs/heads/test', sha: 'abc123' };
+        },
+        writeFileToBranch: async () => ({ commitSha: 'def456' }),
+        writeFilesToBranch: async (params) => {
+          branchWrites.push(params);
+          return { commitSha: 'def456' };
+        },
+        openPullRequest: async (params) => {
+          openedPRs.push(params);
+          return { number: 1, html_url: 'https://example/pr/1' };
+        },
+      };
+
+      let commandsByRegistrationId = new Map<
+        string,
+        Record<string, PgPrimitive>[]
+      >([
+        [
+          'bot-registration-retry',
+          [
+            {
+              command_filter: {
+                type: 'matrix-event',
+                event_type: 'app.boxel.bot-trigger',
+                content_type: 'pr-listing-retry',
+              },
+              command:
+                '@cardstack/catalog/commands/collect-submission-files/default',
+            },
+          ],
+        ],
+      ]);
+      let dbAdapter = {
+        kind: 'pg',
+        notify: async () => {},
+        isClosed: false,
+        execute: async (sql: string, opts?: ExecuteOptions) => {
+          if (sql.includes('FROM bot_commands WHERE bot_id =')) {
+            let registrationId = opts?.bind?.[0];
+            if (typeof registrationId !== 'string') {
+              return [];
+            }
+            return commandsByRegistrationId.get(registrationId) ?? [];
+          }
+          return [];
+        },
+        close: async () => {},
+        getColumnNames: async () => [],
+        withWriteLock: async (_url, fn) => fn(undefined),
+        withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+        withUserCostLock: async (_userId, fn) => fn(),
+        withTransaction: async (fn) => fn(async () => []),
+      } as DBAdapter;
+
+      let commandRunner = makeRunner(dbAdapter, queuePublisher, githubClient);
+
+      await commandRunner.maybeEnqueueCommand(
+        '@alice:localhost',
+        {
+          type: 'pr-listing-retry',
+          realm: 'http://localhost:4201/test/',
+          userId: '@alice:localhost',
+          input: { workflowCardUrl },
+        },
+        'bot-registration-retry',
+      );
+
+      let commands = publishedJobs.map((j) => j.args.command);
+      assert.ok(
+        commands.some((c: string) =>
+          c.endsWith('/collect-submission-files/default'),
+        ),
+        'retry re-collects submission files from the source realm',
+      );
+      assert.strictEqual(
+        publishedJobs.find((j) =>
+          (j.args.command as string).endsWith(
+            '/collect-submission-files/default',
+          ),
+        )?.args.commandInput.listingId,
+        listingId,
+        'retry resolves the relative listing link against the workflow card id',
+      );
+      assert.notOk(
+        commands.some((c: string) => c.endsWith('/create-pr-card/default')),
+        'retry skips create-pr-card and reuses the linked PrCard',
+      );
+      assert.strictEqual(
+        commands.filter((c: string) => c.endsWith('/fetch-card-json/default'))
+          .length,
+        1,
+        'retry fetches only the workflow card, never the PrCard contents',
+      );
+      let patchAttrs = publishedJobs
+        .filter((j) =>
+          (j.args.command as string).endsWith('/patch-card-instance/default'),
+        )
+        .map(
+          (j) =>
+            j.args.commandInput.patch.attributes as Record<string, unknown>,
+        );
+      assert.deepEqual(
+        patchAttrs[0],
+        { prCreationError: null, failedStep: null },
+        'retry clears the stale error before running the steps',
+      );
+      assert.strictEqual(createdBranches.length, 1, 'creates GitHub branch');
+      assert.strictEqual(branchWrites.length, 1, 'writes files to branch');
+      assert.deepEqual(
+        (
+          branchWrites[0] as { files: { path: string; content: string }[] }
+        ).files.map((f) => ({ path: f.path, content: f.content })),
+        [
+          {
+            path: 'a1b2c3-my-listing/catalog/MyListing/listing.json',
+            content: '{"data":{"type":"card"}}',
+          },
+        ],
+        'pushed files come from the fresh collection, not the PrCard',
+      );
+      assert.strictEqual(openedPRs.length, 1, 'opens pull request');
+      // Regression: retry must reuse the *persisted* branchName, not recompute
+      // from the workflow card's display-formatted title. Without this guard,
+      // retry creates a different branch than the original attempt and orphans
+      // any previous commits/PR.
+      assert.strictEqual(
+        (createdBranches[0] as { branch: string }).branch,
+        'a1b2c3-my-listing',
+        'retry uses the persisted branchName from the workflow card',
+      );
+    });
+  }
+
+  test('pr-listing-retry with a relative workflow card id fails before running any step', async (assert) => {
+    let publishedJobs: Array<{ args: Record<string, any> }> = [];
+    let queuePublisher: QueuePublisher = {
+      publish: async (job: any) => {
+        publishedJobs.push(job);
         return {
           id: publishedJobs.length,
           done: Promise.resolve({ status: 'ready', cardResultString: null }),
@@ -908,56 +1259,32 @@ module('command runner', () => {
       },
       destroy: async () => {},
     };
-
-    let createdBranches: unknown[] = [];
-    let branchWrites: unknown[] = [];
-    let openedPRs: unknown[] = [];
     let githubClient: GitHubClient = {
-      createBranch: async (params) => {
-        createdBranches.push(params);
-        return { ref: 'refs/heads/test', sha: 'abc123' };
-      },
+      createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
       writeFileToBranch: async () => ({ commitSha: 'def456' }),
-      writeFilesToBranch: async (params) => {
-        branchWrites.push(params);
-        return { commitSha: 'def456' };
-      },
-      openPullRequest: async (params) => {
-        openedPRs.push(params);
-        return { number: 1, html_url: 'https://example/pr/1' };
-      },
+      writeFilesToBranch: async () => ({ commitSha: 'def456' }),
+      openPullRequest: async () => ({
+        number: 1,
+        html_url: 'https://example/pr/1',
+      }),
     };
-
-    let commandsByRegistrationId = new Map<
-      string,
-      Record<string, PgPrimitive>[]
-    >([
-      [
-        'bot-registration-retry',
-        [
-          {
-            command_filter: {
-              type: 'matrix-event',
-              event_type: 'app.boxel.bot-trigger',
-              content_type: 'pr-listing-retry',
-            },
-            command:
-              '@cardstack/catalog/commands/collect-submission-files/default',
-          },
-        ],
-      ],
-    ]);
     let dbAdapter = {
       kind: 'pg',
       notify: async () => {},
       isClosed: false,
-      execute: async (sql: string, opts?: ExecuteOptions) => {
+      execute: async (sql: string) => {
         if (sql.includes('FROM bot_commands WHERE bot_id =')) {
-          let registrationId = opts?.bind?.[0];
-          if (typeof registrationId !== 'string') {
-            return [];
-          }
-          return commandsByRegistrationId.get(registrationId) ?? [];
+          return [
+            {
+              command_filter: {
+                type: 'matrix-event',
+                event_type: 'app.boxel.bot-trigger',
+                content_type: 'pr-listing-retry',
+              },
+              command:
+                '@cardstack/catalog/commands/collect-submission-files/default',
+            },
+          ];
         }
         return [];
       },
@@ -971,69 +1298,27 @@ module('command runner', () => {
 
     let commandRunner = makeRunner(dbAdapter, queuePublisher, githubClient);
 
-    await commandRunner.maybeEnqueueCommand(
-      '@alice:localhost',
-      {
-        type: 'pr-listing-retry',
-        realm: 'http://localhost:4201/test/',
-        userId: '@alice:localhost',
-        input: { workflowCardUrl },
-      },
-      'bot-registration-retry',
-    );
-
-    let commands = publishedJobs.map((j) => j.args.command);
-    assert.ok(
-      commands.some((c: string) =>
-        c.endsWith('/collect-submission-files/default'),
-      ),
-      'retry re-collects submission files from the source realm',
-    );
-    assert.notOk(
-      commands.some((c: string) => c.endsWith('/create-pr-card/default')),
-      'retry skips create-pr-card and reuses the linked PrCard',
-    );
-    assert.strictEqual(
-      commands.filter((c: string) => c.endsWith('/fetch-card-json/default'))
-        .length,
-      1,
-      'retry fetches only the workflow card, never the PrCard contents',
-    );
-    let patchAttrs = publishedJobs
-      .filter((j) =>
-        (j.args.command as string).endsWith('/patch-card-instance/default'),
-      )
-      .map(
-        (j) => j.args.commandInput.patch.attributes as Record<string, unknown>,
-      );
-    assert.deepEqual(
-      patchAttrs[0],
-      { prCreationError: null, failedStep: null },
-      'retry clears the stale error before running the steps',
-    );
-    assert.strictEqual(createdBranches.length, 1, 'creates GitHub branch');
-    assert.strictEqual(branchWrites.length, 1, 'writes files to branch');
-    assert.deepEqual(
-      (
-        branchWrites[0] as { files: { path: string; content: string }[] }
-      ).files.map((f) => ({ path: f.path, content: f.content })),
-      [
+    await assert.rejects(
+      commandRunner.maybeEnqueueCommand(
+        '@alice:localhost',
         {
-          path: 'a1b2c3-my-listing/catalog/MyListing/listing.json',
-          content: '{"data":{"type":"card"}}',
+          type: 'pr-listing-retry',
+          realm: 'http://localhost:4201/test/',
+          userId: '@alice:localhost',
+          input: { workflowCardUrl: '../SubmissionWorkflowCard/abc-123' },
         },
-      ],
-      'pushed files come from the fresh collection, not the PrCard',
+        'bot-registration-retry',
+      ),
+      /workflowCardUrl is not an absolute card id/,
     );
-    assert.strictEqual(openedPRs.length, 1, 'opens pull request');
-    // Regression: retry must reuse the *persisted* branchName, not recompute
-    // from the workflow card's display-formatted title. Without this guard,
-    // retry creates a different branch than the original attempt and orphans
-    // any previous commits/PR.
-    assert.strictEqual(
-      (createdBranches[0] as { branch: string }).branch,
-      'a1b2c3-my-listing',
-      'retry uses the persisted branchName from the workflow card',
+    let commands = publishedJobs.map((j) => j.args.command as string);
+    assert.notOk(
+      commands.some(
+        (c) =>
+          c.endsWith('/fetch-card-json/default') ||
+          c.endsWith('/collect-submission-files/default'),
+      ),
+      'no workflow step runs',
     );
   });
 
@@ -1161,6 +1446,147 @@ module('command runner', () => {
     );
   });
 
+  for (let { scenario, savesOnRead } of [
+    { scenario: 'never saves', savesOnRead: undefined },
+    { scenario: 'appears on the third read', savesOnRead: 3 },
+  ]) {
+    test(`a prCard link that ${scenario}`, async (assert) => {
+      let workflowCardUrl =
+        'http://localhost:4201/test/SubmissionWorkflowCard/abc-123';
+      let prCardUrl = 'http://localhost:4201/submissions/PrCard/pr-1';
+      let publishedJobs: Array<{ args: Record<string, any> }> = [];
+      let workflowCardReads = 0;
+      let queuePublisher: QueuePublisher = {
+        publish: async (job: any) => {
+          publishedJobs.push(job);
+          let command = (job.args.command as string | undefined) ?? '';
+          let result: RunCommandResponse = {
+            status: 'ready',
+            cardResultString: null,
+          };
+          if (command.endsWith('/collect-submission-files/default')) {
+            result = {
+              status: 'ready',
+              cardResultString: JSON.stringify({
+                data: {
+                  attributes: {
+                    allFileContents: [
+                      {
+                        filename: 'catalog/MyListing/listing.json',
+                        contents: '{"data":{"type":"card"}}',
+                      },
+                    ],
+                  },
+                },
+              }),
+            };
+          } else if (command.endsWith('/create-pr-card/default')) {
+            result = {
+              status: 'ready',
+              cardResultString: JSON.stringify({ data: { id: prCardUrl } }),
+            };
+          } else if (command.endsWith('/fetch-card-json/default')) {
+            let cardId = job.args.commandInput.cardIdentifier as string;
+            // The patch reported ready, but the saved card has no link until
+            // (if ever) the read named by savesOnRead.
+            let linked =
+              cardId === workflowCardUrl &&
+              savesOnRead !== undefined &&
+              ++workflowCardReads >= savesOnRead;
+            if (cardId !== workflowCardUrl) {
+              result = fetchedCardResult(cardId);
+            } else {
+              result = fetchedCardResult(cardId, linked ? prCardUrl : null);
+            }
+          }
+          return {
+            id: publishedJobs.length,
+            done: Promise.resolve(result),
+          } as any;
+        },
+        destroy: async () => {},
+      };
+      let openedPRs: unknown[] = [];
+      let githubClient: GitHubClient = {
+        createBranch: async () => ({ ref: 'refs/heads/test', sha: 'abc123' }),
+        writeFileToBranch: async () => ({ commitSha: 'def456' }),
+        writeFilesToBranch: async () => ({ commitSha: 'def456' }),
+        openPullRequest: async (params) => {
+          openedPRs.push(params);
+          return { number: 1, html_url: 'https://example/pr/1' };
+        },
+      };
+      let dbAdapter = {
+        kind: 'pg',
+        notify: async () => {},
+        isClosed: false,
+        execute: async (sql: string) => {
+          if (sql.includes('FROM bot_commands WHERE bot_id =')) {
+            return [
+              {
+                command_filter: {
+                  type: 'matrix-event',
+                  event_type: 'app.boxel.bot-trigger',
+                  content_type: 'pr-listing-create',
+                },
+                command:
+                  '@cardstack/catalog/commands/collect-submission-files/default',
+              },
+            ];
+          }
+          return [];
+        },
+        close: async () => {},
+        getColumnNames: async () => [],
+        withWriteLock: async (_url, fn) => fn(undefined),
+        withFileWriteLocks: async (_url, _paths, fn) => fn(() => {}),
+        withUserCostLock: async (_userId, fn) => fn(),
+        withTransaction: async (fn) => fn(async () => []),
+      } as DBAdapter;
+
+      let commandRunner = makeRunner(dbAdapter, queuePublisher, githubClient);
+      let run = commandRunner.maybeEnqueueCommand(
+        '@alice:localhost',
+        {
+          type: 'pr-listing-create',
+          realm: 'http://localhost:4201/test/',
+          userId: '@alice:localhost',
+          input: {
+            roomId: '!abc123:localhost',
+            listingId: 'http://localhost:4201/test/Listing/1',
+            listingName: 'My Listing',
+            workflowCardUrl,
+          },
+        },
+        'bot-registration-link',
+      );
+
+      if (savesOnRead === undefined) {
+        await assert.rejects(run, /PR card link did not save/);
+        assert.strictEqual(
+          openedPRs.length,
+          0,
+          'does not open the pull request',
+        );
+        let lastAttrs = publishedJobs[publishedJobs.length - 1].args
+          .commandInput.patch.attributes as Record<string, unknown>;
+        assert.strictEqual(
+          lastAttrs.failedStep,
+          'create-pr-card',
+          'records the failure against create-pr-card, so the card offers Retry',
+        );
+      } else {
+        await run;
+        assert.strictEqual(
+          workflowCardReads,
+          savesOnRead,
+          'keeps reading the workflow card until the link is there',
+        );
+        assert.strictEqual(openedPRs.length, 1, 'opens the pull request');
+      }
+    });
+  }
+
   test('lint failure blocks PR creation and records lint errors', async (assert) => {
     let workflowCardUrl =
       'http://localhost:4201/test/SubmissionWorkflowCard/abc-123';
@@ -1174,6 +1600,7 @@ module('command runner', () => {
       })),
       lintErrors: [lintError],
       fixedFileCount: 0,
+      lintRanOutOfMemory: false,
     });
 
     let publishedJobs: Array<{
@@ -1292,8 +1719,11 @@ module('command runner', () => {
         },
         'bot-registration-lint-fail',
       ),
-      /Lint failed with 1 unfixable error/,
-      'lint failure bubbles up',
+      (err: unknown) =>
+        err instanceof Error &&
+        /Lint failed with 1 unfixable error/.test(err.message) &&
+        isSubmissionRejection(err),
+      'lint failure bubbles up as a rejection of the submission',
     );
 
     let commands = publishedJobs.map((j) => j.args.command as string);
@@ -1344,6 +1774,7 @@ module('command runner', () => {
         })),
         lintErrors: [],
         fixedFileCount: 0,
+        lintRanOutOfMemory: false,
       };
     };
 
@@ -1393,6 +1824,20 @@ module('command runner', () => {
                 },
               }),
             }),
+          } as any;
+        }
+        if (command.endsWith('/fetch-card-json/default')) {
+          let cardId = job.args.commandInput.cardIdentifier as string;
+          return {
+            id: publishedJobs.length,
+            done: Promise.resolve(
+              fetchedCardResult(
+                cardId,
+                cardId === workflowCardUrl
+                  ? 'http://localhost:4201/submissions/PrCard/pr-1'
+                  : undefined,
+              ),
+            ),
           } as any;
         }
         return {
@@ -1537,6 +1982,7 @@ module('command runner', () => {
       })),
       lintErrors: [],
       fixedFileCount: 1,
+      lintRanOutOfMemory: false,
     });
 
     let publishedJobs: Array<{
@@ -1577,6 +2023,18 @@ module('command runner', () => {
                 data: { id: prCardUrl, attributes: {} },
               }),
             }),
+          } as any;
+        }
+        if (command.endsWith('/fetch-card-json/default')) {
+          let cardId = job.args.commandInput.cardIdentifier as string;
+          return {
+            id: publishedJobs.length,
+            done: Promise.resolve(
+              fetchedCardResult(
+                cardId,
+                cardId === workflowCardUrl ? prCardUrl : undefined,
+              ),
+            ),
           } as any;
         }
         return {

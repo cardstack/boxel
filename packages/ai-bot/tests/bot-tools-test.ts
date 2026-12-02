@@ -80,11 +80,12 @@ module('bot tools', () => {
     assert.deepEqual(names({ humanMemberCount: 1, realmDelegation: true }), [
       'readRealmFile',
       'readUrl',
+      'viewAttachment',
     ]);
     assert.deepEqual(
       names({ humanMemberCount: 1, realmDelegation: false }),
-      ['readUrl'],
-      'realm reads need delegation; web reads do not',
+      ['readUrl', 'viewAttachment'],
+      'realm reads need delegation; web reads and attachment views do not',
     );
     assert.deepEqual(
       names({ humanMemberCount: 2, realmDelegation: true }),
@@ -148,7 +149,7 @@ module('bot tools', () => {
     assert.false(readUrl.needsApproval(JSON.stringify({ url })));
 
     let sent: any[] = [];
-    let outcomes = await readUrl.fulfill([readUrlCall(url)], {
+    let outcome = await readUrl.fulfill(readUrlCall(url), {
       client: {
         sendEvent: async (_roomId: string, _type: string, content: any) => {
           sent.push(content);
@@ -159,7 +160,7 @@ module('bot tools', () => {
       requestEventId: '$bot',
       agentId: undefined,
     });
-    assert.true(outcomes[0].published);
+    assert.true(outcome.published);
     assert.ok(sent[0].failureReason.includes('looks like encoded data'));
   });
 

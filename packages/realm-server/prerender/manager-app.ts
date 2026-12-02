@@ -19,6 +19,7 @@ import {
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
   PRERENDER_SERVER_STATUS_HEADER,
+  commandRequestTimeoutMs,
   resolvePrerenderServerProxyTimeoutMs,
   retryPolicyForPath,
   sanitizePrerenderJobId,
@@ -26,8 +27,10 @@ import {
   type PrerenderEndpoint,
 } from './prerender-constants.ts';
 import { randomUUID } from 'crypto';
+import { dispatcherForRequestTimeout } from './command-request-dispatcher.ts';
 import { fromAffinityKey, toAffinityKey } from './affinity.ts';
 import type { AffinityType } from '@cardstack/runtime-common';
+import { withCredentialHeadersMasked } from '../lib/request-telemetry.ts';
 
 // Per-affinity vacancy reported by a prerender server in its heartbeat.
 // Consumed by warm-vacancy-first routing (CS-10758): `idle: true` means
@@ -1183,6 +1186,13 @@ export function buildPrerenderManagerApp(options?: {
         attrs.priority >= 0
           ? attrs.priority
           : 0;
+      // A command given its own time limit (an automation run's) is proxied
+      // for that long, plus the request overhead.
+      let attemptProxyTimeoutMs = commandRequestTimeoutMs(
+        proxyTimeoutMs,
+        attrs.timeoutMs,
+      );
+      let proxyDispatcher = dispatcherForRequestTimeout(attemptProxyTimeoutMs);
       if (!affinityType) {
         ctxt.status = 400;
         ctxt.body = {
@@ -1286,7 +1296,10 @@ export function buildPrerenderManagerApp(options?: {
           };
           return;
         }
-        const timer = setTimeout(() => ac.abort(), proxyTimeoutMs).unref?.();
+        const timer = setTimeout(
+          () => ac.abort(),
+          attemptProxyTimeoutMs,
+        ).unref?.();
         // Only a request that can still be retried somewhere is worth
         // abandoning to shorten a drain. A dispatched command has no retry
         // left on either layer, so aborting it here would not defer the work —
@@ -1319,6 +1332,7 @@ export function buildPrerenderManagerApp(options?: {
           },
           body: raw,
           signal: ac.signal,
+          ...(proxyDispatcher ? { dispatcher: proxyDispatcher } : {}),
         }).catch((e) => {
           upstreamError = e;
           if (e?.name === 'AbortError' && clientAborted) {
@@ -1606,7 +1620,9 @@ export function buildPrerenderManagerApp(options?: {
           log.info(
             `--> ${ctxt.method} ${ctxt.req.headers.accept} ${fullRequestURL(ctxt).href}: ${ctxt.status}${jobTag}`,
           );
-          log.debug(JSON.stringify(ctxt.req.headers));
+          log.debug(
+            JSON.stringify(withCredentialHeadersMasked(ctxt.req.headers)),
+          );
         }
       });
       return next();
