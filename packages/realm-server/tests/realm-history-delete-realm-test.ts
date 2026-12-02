@@ -14,11 +14,8 @@ import {
 import { Historian } from '@cardstack/realm-historian/src/historian';
 import { Heartbeat } from '@cardstack/realm-historian/src/health';
 import { DEFAULT_GROUPING_LIMITS } from '@cardstack/realm-historian/src/grouper';
-import {
-  MAIN_REF,
-  repoPath,
-  runGit,
-} from '@cardstack/realm-historian/src/repo-format';
+import { GitRealmHistoryReader } from '@cardstack/realm-historian/src/reader';
+import { repoPath } from '@cardstack/realm-historian/src/repo-format';
 import {
   createJWTForRealmURL,
   realmSecretSeed,
@@ -213,26 +210,20 @@ module(basename(import.meta.filename), function (hooks) {
     };
   }
 
-  // The realm's revisions, newest first.
+  // The realm's revisions, newest first, read as the realm server reads them.
   async function revisions(realmId: string): Promise<Revision[]> {
-    let output = (
-      await runGit(repoPath(historyRoot, realmId), [
-        'log',
-        '--format=%an%x00%s%x00%P',
-        MAIN_REF,
-      ])
-    ).toString();
-    return output
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => {
-        let [author, subject, parents] = line.split('\0');
-        return {
-          author,
-          subject,
-          parents: parents ? parents.split(' ') : [],
-        };
-      });
+    let result = await new GitRealmHistoryReader({ historyRoot }).readHistory(
+      realmId,
+      {},
+    );
+    if (result.kind !== 'history') {
+      throw new Error(`no history for ${realmId}: ${result.kind}`);
+    }
+    return result.revisions.map(({ author, message, parent }) => ({
+      author,
+      subject: message.split('\n')[0],
+      parents: parent ? [parent] : [],
+    }));
   }
 
   async function waitForRevision(realmId: string, after?: string) {
