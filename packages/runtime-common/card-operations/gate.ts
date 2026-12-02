@@ -234,8 +234,8 @@ export type GateSubject =
   // gets here. Resolution refuses it first, as not found.
   //
   // `landing` is where the card the create mints will be stored, which is
-  // what a grant's paths are matched against. Without one, only a grant with
-  // no path limit can admit the create.
+  // what a grant's and its rule's paths are matched against. Without one, only
+  // a grant with no path limit, in a rule with none, can admit the create.
   | { kind: 'type'; types: string[]; landing?: CreateLanding }
   // A stored path that names no card. Only a stored-bytes read and an update
   // that replaces the file's bytes are matched against one, and each resolves

@@ -522,8 +522,8 @@ export interface LowerOperationDeclarationsResult {
 // and its `severity` says what became of that part. Most leave it inactive: a
 // problem with the card as a whole leaves the policy with no rules, one with a
 // rule leaves that rule out, and one with a grant leaves that grant out, or,
-// for `policy-not-filterable`, keeps it with nothing it can admit. The rest of
-// the policy applies. The codes in `KEEPS_ITS_PART` leave their part live.
+// for `policy-not-filterable` and `grant-paths-outside-rule`, keeps it with
+// nothing it can admit. The rest of the policy applies. The codes in `KEEPS_ITS_PART` leave their part live.
 export type PolicyIssueCode =
   // The realm's `policy` pointer names a card the index does not hold.
   | 'policy-card-missing'

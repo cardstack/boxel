@@ -2227,8 +2227,9 @@ export function createIdentity(
 // picks the id, so only the directory the card lands in is known.
 //
 // A `lid` or directory the path math refuses places the card nowhere, and
-// undefined comes back: only a grant with no path limit can admit such a
-// create, and staging it refuses it as it refuses any such create.
+// undefined comes back: only a grant with no path limit, in a rule with none,
+// can admit such a create, and staging it refuses it as it refuses any such
+// create.
 export function createLanding(
   adoptsFrom: CodeRef | undefined,
   lid: string | undefined,
