@@ -4002,7 +4002,7 @@ module('Acceptance | automation view', function (hooks) {
             );
             assert.strictEqual(
               timeLeft(),
-              'in 60 minutes',
+              'in 1 hour',
               'the time left starts at the deadline less the run list’s read',
             );
 
