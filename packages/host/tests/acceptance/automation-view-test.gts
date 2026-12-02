@@ -511,7 +511,7 @@ module('Acceptance | automation view', function (hooks) {
     assert
       .dom('[data-test-automation-trigger-schedule]')
       .includesText(
-        '30 runs in all or until the end of Jan 15, 2030, whichever comes first, the last 2 at 2:30 AM on Jan 2 and Jan 3.',
+        '30 runs in all or until the end of Jan 15, 2030, whichever comes first, the last 2 at 2:30 AM on Jan 2, 2030 and Jan 3, 2030.',
         'the runs left read from the next run on, in the trigger’s zone',
       );
   });
