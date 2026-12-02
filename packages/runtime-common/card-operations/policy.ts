@@ -1106,6 +1106,9 @@ async function compileDocument(
   // The paths of the grants whose `where` can never hold for a signed-in
   // caller, as `actor() == "anonymous"` can't.
   let neverSignedIn = new Set<string>();
+  // The paths of the grants whose own paths share none with their rule's, so
+  // they admit nothing and hand nothing over.
+  let outsideRulePaths = new Set<string>();
   let cardURL = new URL(card);
   // An issue's message is read on the policy card and in a `validate` answer.
   // It marks identifiers as code with backticks, separates one idea from the
@@ -1528,6 +1531,7 @@ async function compileDocument(
             rulePaths,
           )}), and a target has to be under both, so this grant never applies`,
         );
+        outsideRulePaths.add(grantPath);
       }
       let where = readPredicate(grant?.where);
       if (where === 'malformed') {
@@ -1889,7 +1893,9 @@ async function compileDocument(
     }
     let { definition } = entry;
     for (let grant of rule.grants) {
-      let lane = reachLane(definition, grant);
+      let lane = outsideRulePaths.has(grant.path)
+        ? undefined
+        : reachLane(definition, grant);
       if (lane) {
         reaching.push({ rule, grant, definition, ...lane });
       }
@@ -1940,7 +1946,9 @@ async function compileDocument(
       types,
       grants: rule.grants.map((grant) => ({
         grant,
-        base: admittingBase(definition, grant),
+        base: outsideRulePaths.has(grant.path)
+          ? undefined
+          : admittingBase(definition, grant),
         opensToSignedIn: !neverSignedIn.has(grant.path),
         opensToAnonymous: opensToAnonymous(grant),
       })),

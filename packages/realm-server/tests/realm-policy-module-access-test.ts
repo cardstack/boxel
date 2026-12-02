@@ -432,6 +432,26 @@ module(basename(import.meta.filename), function () {
       ]);
       assert.deepEqual(moduleIssues(inside), []);
     });
+
+    test('a read grant whose paths share none with its rule’s hands over no card, so it records nothing about their code', async function (assert) {
+      let policy = await compile([
+        {
+          on: NOTE,
+          paths: ['blog/'],
+          grants: [{ operation: 'read', where: READERS, paths: ['news/'] }],
+        },
+      ]);
+      assert.deepEqual(
+        policy.issues.map(({ code, path }) => ({ code, path })),
+        [
+          {
+            code: 'grant-paths-outside-rule',
+            path: 'rules[0].grants[0].paths',
+          },
+        ],
+        'only that its paths are outside its rule’s',
+      );
+    });
   });
 
   module("callers who aren't signed in", function () {

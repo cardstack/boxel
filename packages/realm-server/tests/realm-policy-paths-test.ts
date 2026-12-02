@@ -1239,6 +1239,19 @@ module(basename(import.meta.filename), function (hooks) {
       assert.deepEqual(reachIssues(await compiled()), ['rules[0].grants[0]']);
 
       await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/'],
+          grants: [{ operation: 'read', paths: ['news/'] }],
+        },
+      ]);
+      assert.deepEqual(
+        reachIssues(await compiled()),
+        [],
+        'a read whose paths share none with its rule’s hands over no card, so nothing it links to',
+      );
+
+      await usePolicy([
         { targetType: POST, paths: ['/'], grants: [{ operation: 'read' }] },
       ]);
       let policy = await compiled();
