@@ -19,24 +19,14 @@ import { isOffScreen } from '@cardstack/host/lib/workspace-list';
 import type LocalPersistenceService from '@cardstack/host/services/local-persistence-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 
-import {
-  percySnapshot,
-  realmConfigCardJSON,
-  setupAcceptanceTestRealm,
-  visitOperatorMode,
-} from '../helpers';
+import { percySnapshot, visitOperatorMode } from '../helpers';
 import {
   realmURL,
   markHosted,
   markPublishable,
-  markUpdated,
   nameFromTip,
   operatorModeState,
-  overrideRealmInfo,
-  ownedRealmURL,
   setupDashboardTest,
-  setupMoreWorkspaces,
-  sharedRealmURL,
 } from '../helpers/dashboard';
 import { setRecentCards } from '../helpers/recent-files-cards';
 
@@ -117,12 +107,12 @@ module('Acceptance | dashboard get started', function (hooks) {
     await openSteps();
     assert.dom(BUTTON).hasAttribute('aria-expanded', 'true');
     assert.dom(GET_STARTED).exists();
-    assert.dom('[data-test-get-started-count]').hasText('0 of 3 done');
+    assert.dom('[data-test-get-started-count]').hasText('0 of 2 done');
     assert.deepEqual(
       findAll('[data-test-get-started-step]').map((el) =>
         el.getAttribute('data-test-get-started-step'),
       ),
-      ['open-card', 'ask-ai', 'publish'],
+      ['open-card', 'ask-ai'],
     );
     assert.dom('[data-test-get-started-step-done="true"]').doesNotExist();
     assert.strictEqual(
@@ -149,11 +139,10 @@ module('Acceptance | dashboard get started', function (hooks) {
     await settled();
 
     assert.strictEqual(nameFromTip(TOGGLE), 'Minimize steps');
-    // The snapshots are of the whole dashboard, so its workspaces and the
-    // publish step's note must have loaded too.
+    // The snapshots are of the whole dashboard, so its workspaces must have
+    // loaded too.
     await waitFor('[data-test-workspace="Workspace A"]');
     assert.dom('[data-test-workspace-loading-indicator]').doesNotExist();
-    await waitFor('[data-test-get-started-publish-unavailable]');
     await percySnapshot('Acceptance | dashboard get started | open steps');
     await click(TOGGLE);
 
@@ -161,7 +150,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     assert.dom('[data-test-get-started-step]').doesNotExist();
     assert.strictEqual(
       countText(),
-      '1 of 3 done · Next: Ask Boxel AI Assistant to build something',
+      '1 of 2 done · Next: Ask Boxel AI Assistant to build something',
     );
     assert.strictEqual(nameFromTip(TOGGLE), 'Expand steps');
     assert.dom(TOGGLE).hasAttribute('aria-expanded', 'false');
@@ -172,7 +161,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     });
 
     await click(TOGGLE);
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
     assert.strictEqual(nameFromTip(TOGGLE), 'Minimize steps');
     assert.dom(TOGGLE).hasAttribute('aria-expanded', 'true');
   });
@@ -185,7 +174,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     await click(BUTTON);
     await click(BUTTON);
 
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
   });
 
   test('a step done while the steps are open keeps them open', async function (assert) {
@@ -197,7 +186,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     });
     await settled();
 
-    assert.dom('[data-test-get-started-count]').hasText('1 of 3 done');
+    assert.dom('[data-test-get-started-count]').hasText('1 of 2 done');
     assert.strictEqual(stepDone('agent'), 'true');
     assert.strictEqual(stepDone('open-card'), 'false');
   });
@@ -211,7 +200,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     await rerenderGetStarted();
     assert.dom(GET_STARTED).exists('opened, the steps stay open');
     assert.dom(BUTTON).hasAttribute('aria-expanded', 'true');
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
     assert.strictEqual(stepDone('open-card'), 'true');
 
     await click(TOGGLE);
@@ -227,7 +216,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     await rerenderGetStarted();
     assert
       .dom('[data-test-get-started-step]')
-      .exists({ count: 3 }, 'expanded again, the steps stay expanded');
+      .exists({ count: 2 }, 'expanded again, the steps stay expanded');
     assert.dom(TOGGLE).hasAttribute('aria-expanded', 'true');
 
     await click(BUTTON);
@@ -246,7 +235,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     assert.dom(GET_STARTED).doesNotExist();
 
     await openSteps();
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
     assert.dom(TOGGLE).hasAttribute('aria-expanded', 'true');
   });
 
@@ -440,7 +429,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     assert.dom(BUTTON).hasAttribute('aria-expanded', 'false');
 
     await openSteps();
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
   });
 
   test('a dismissal already stored wins over a choice saved after it', async function (assert) {
@@ -478,214 +467,36 @@ module('Acceptance | dashboard get started', function (hooks) {
     await rerenderGetStarted();
     assert
       .dom('[data-test-get-started-step]')
-      .exists({ count: 3 }, 'the stored state shows: open and expanded');
+      .exists({ count: 2 }, 'the stored state shows: open and expanded');
   });
 
-  test('opening a card and publishing a workspace tick their steps', async function (assert) {
+  test('opening a card ticks its step, and a published workspace ticks none', async function (assert) {
     await visitAsNewUser();
     await openSteps();
 
     (getService('recent-cards-service') as any).add(`${realmURL}index`);
+    markPublishable(realmURL);
     markHosted(realmURL);
     await settled();
 
     assert.strictEqual(stepDone('open-card'), 'true');
-    assert.strictEqual(stepDone('publish'), 'true');
     assert.strictEqual(stepDone('ask-ai'), 'false');
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .doesNotExist('a done step does not say what publishing needs');
+    assert.dom('[data-test-get-started-count]').hasText('1 of 2 done');
   });
 
-  test('administering only workspaces that cannot be published, the publish step says so instead of offering a button', async function (assert) {
+  test('no step offers to publish a workspace, even with one that can be published', async function (assert) {
     await visitAsNewUser();
-    await openSteps();
-
-    assert.dom('[data-test-get-started-action="publish"]').doesNotExist();
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .hasText(
-        'None of your workspaces can be published. Create a new one to publish it.',
-      );
-  });
-
-  test('able to edit no workspace, the publish step says publishing needs one', async function (assert) {
-    mockMatrixUtils.setRealmPermissions({
-      [realmURL]: ['read'],
-    });
-    await visitAsNewUser();
-    await openSteps();
-
-    assert.dom('[data-test-get-started-action="publish"]').doesNotExist();
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .hasText(
-        'Publishing needs a workspace you can edit. Create one to publish it.',
-      );
-  });
-
-  test("the publish step's note waits for the info of the workspaces the user administers", async function (assert) {
-    await visitAsNewUser();
-    // Holds Workspace A's info back, as a slow load does.
-    let resource = (getService('realm') as any).realms.get(realmURL);
-    let info = resource.info;
-    resource.fetchInfo = () => new Promise(() => {});
-    resource.info = undefined;
-    await openSteps();
-
-    assert.dom('[data-test-get-started-step="publish"]').exists();
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .doesNotExist('no note while the info loads');
-
-    delete resource.fetchInfo;
-    resource.info = info;
+    markPublishable(realmURL);
     await settled();
+    await openSteps();
+    await waitFor('[data-test-get-started-action="open-card"]');
 
-    assert
-      .dom('[data-test-get-started-publish-unavailable]')
-      .exists('the note shows once the info has loaded');
-  });
-
-  module('with workspaces to publish', function (hooks) {
-    setupMoreWorkspaces(hooks, mockMatrixUtils);
-
-    const PUBLISH_ACTION = '[data-test-get-started-action="publish"]';
-    const PUBLISH_MODAL = '[data-test-publish-realm-modal]';
-    const MENU_ITEMS = '[data-test-pretui-menu-panel] [role="menuitem"]';
-
-    test('with one workspace to publish, the publish step opens it in host mode with the publish dialog', async function (assert) {
-      await visitAsNewUser();
-      markPublishable(ownedRealmURL);
-      // Publishable, but shared with the user to read only.
-      markPublishable(sharedRealmURL);
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      await click(PUBLISH_ACTION);
-      await waitFor(PUBLISH_MODAL);
-
-      assert.dom('[data-test-host-submode]').exists();
-      assert.dom(PUBLISH_MODAL).containsText('workspace-b/');
-    });
-
-    test('the publish step keeps its button once a workspace is published', async function (assert) {
-      await visitAsNewUser();
-      markPublishable(ownedRealmURL);
-      markHosted(ownedRealmURL);
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      assert.strictEqual(stepDone('publish'), 'true');
-
-      await click(PUBLISH_ACTION);
-      await waitFor(PUBLISH_MODAL);
-
-      assert.dom('[data-test-host-submode]').exists();
-      assert.dom(PUBLISH_MODAL).containsText('workspace-b/');
-    });
-
-    test('workspaces that share a name are told apart by their address in the menu', async function (assert) {
-      await visitAsNewUser();
-      markPublishable(realmURL);
-      markPublishable(ownedRealmURL);
-      overrideRealmInfo(realmURL, { name: 'Workspace B' });
-      let now = Date.now();
-      markUpdated(realmURL, new Date(now - 60_000));
-      markUpdated(ownedRealmURL, new Date(now));
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      await click(PUBLISH_ACTION);
-
-      assert.deepEqual(
-        findAll(MENU_ITEMS).map((item) => item.textContent?.trim()),
-        ['Workspace B (workspace-b)', 'Workspace B (workspace-a)'],
-      );
-    });
-
-    test('workspaces that share a name and the last part of their address are told apart by the whole address', async function (assert) {
-      const otherRealmURL = 'http://test-realm/otheruser/workspace-b/';
-      const permissions = ['read', 'write', 'realm-owner'] as const;
-      await setupAcceptanceTestRealm({
-        realmURL: otherRealmURL,
-        mockMatrixUtils,
-        permissions: { '@testuser:localhost': [...permissions] },
-        contents: {
-          'realm.json': realmConfigCardJSON({ name: 'Workspace B' }),
-        },
-      });
-      mockMatrixUtils.setRealmSessionPermissions(otherRealmURL, [
-        ...permissions,
-      ]);
-      mockMatrixUtils.setActiveRealms([
-        realmURL,
-        ownedRealmURL,
-        sharedRealmURL,
-        otherRealmURL,
-      ]);
-      await visitAsNewUser();
-      markPublishable(ownedRealmURL);
-      markPublishable(otherRealmURL);
-      let now = Date.now();
-      markUpdated(otherRealmURL, new Date(now - 60_000));
-      markUpdated(ownedRealmURL, new Date(now));
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      await click(PUBLISH_ACTION);
-
-      assert.deepEqual(
-        findAll(MENU_ITEMS).map((item) => item.textContent?.trim()),
-        [
-          'Workspace B (test-realm/testuser/workspace-b)',
-          'Workspace B (test-realm/otheruser/workspace-b)',
-        ],
-      );
-    });
-
-    test('with several workspaces to publish, the publish step asks which, most recently updated first', async function (assert) {
-      await visitAsNewUser();
-      let now = Date.now();
-      for (let url of [realmURL, ownedRealmURL, sharedRealmURL]) {
-        markPublishable(url);
-      }
-      markUpdated(realmURL, new Date(now - 60_000));
-      markUpdated(ownedRealmURL, new Date(now - 30_000));
-      // The newest, but shared with the user to read only.
-      markUpdated(sharedRealmURL, new Date(now));
-      await settled();
-      await openSteps();
-      await waitFor(PUBLISH_ACTION);
-
-      assert
-        .dom(`${PUBLISH_ACTION} [data-test-get-started-publish-chevron]`)
-        .hasAttribute('data-test-get-started-publish-chevron', 'down');
-
-      await click(PUBLISH_ACTION);
-
-      assert
-        .dom(`${PUBLISH_ACTION} [data-test-get-started-publish-chevron]`)
-        .hasAttribute(
-          'data-test-get-started-publish-chevron',
-          'up',
-          'the chevron turns up while the menu is open',
-        );
-      assert.deepEqual(
-        findAll(MENU_ITEMS).map((item) => item.textContent?.trim()),
-        ['Workspace B', 'Workspace A'],
-      );
-
-      await click(findAll(MENU_ITEMS)[1]);
-      await waitFor(PUBLISH_MODAL);
-
-      assert.dom('[data-test-host-submode]').exists();
-      assert.dom(PUBLISH_MODAL).containsText('workspace-a/');
-    });
+    assert.deepEqual(
+      findAll('[data-test-get-started-action]').map((el) =>
+        el.getAttribute('data-test-get-started-action'),
+      ),
+      ['open-card', 'ask-ai'],
+    );
   });
 
   test('asking Boxel AI Assistant something ticks the ask step, and opening a session does not', async function (assert) {
@@ -700,7 +511,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     );
 
     sendMessage(roomId);
-    await waitUntil(() => countText() === '1 of 3 done');
+    await waitUntil(() => countText() === '1 of 2 done');
 
     assert.strictEqual(stepDone('ask-ai'), 'true');
   });
@@ -713,7 +524,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     mockMatrixUtils.setRoomState(roomId, 'm.room.name', {
       name: 'Task tracker',
     });
-    await waitUntil(() => countText() === '1 of 3 done');
+    await waitUntil(() => countText() === '1 of 2 done');
 
     assert.strictEqual(stepDone('ask-ai'), 'true');
   });
@@ -940,7 +751,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     let roomId = await openBoxelAiSession();
     await fillIn(`[data-test-message-field="${roomId}"]`, '');
     sendMessage(roomId);
-    await waitUntil(() => countText() === '1 of 3 done');
+    await waitUntil(() => countText() === '1 of 2 done');
 
     // The mock server fails room creation while this element is on the page.
     let failRoomCreation = document.createElement('div');
@@ -973,12 +784,10 @@ module('Acceptance | dashboard get started', function (hooks) {
       agentSetup: { claude: 1 },
     });
     (getService('recent-cards-service') as any).add(`${realmURL}index`);
-    markPublishable(realmURL);
-    markHosted(realmURL);
     await settled();
 
-    assert.dom('[data-test-get-started-count]').hasText('3 of 3 done');
-    for (let id of ['open-card', 'agent', 'publish']) {
+    assert.dom('[data-test-get-started-count]').hasText('2 of 2 done');
+    for (let id of ['open-card', 'agent']) {
       assert.strictEqual(stepDone(id), 'true', `${id} is done`);
       assert
         .dom(`[data-test-get-started-action="${id}"]`)
@@ -1138,7 +947,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     );
   });
 
-  test('connecting an agent and publishing do not tick the open-card step', async function (assert) {
+  test('connecting an agent does not tick the open-card step', async function (assert) {
     await visitAsNewUser();
     await openSteps();
 
@@ -1146,10 +955,9 @@ module('Acceptance | dashboard get started', function (hooks) {
       agent: 'claude',
       agentSetup: { claude: 1 },
     });
-    markHosted(realmURL);
     await settled();
 
-    assert.dom('[data-test-get-started-count]').hasText('2 of 3 done');
+    assert.dom('[data-test-get-started-count]').hasText('1 of 2 done');
     assert.strictEqual(stepDone('open-card'), 'false');
   });
 
@@ -1162,12 +970,12 @@ module('Acceptance | dashboard get started', function (hooks) {
     });
     await settled();
 
-    assert.dom('[data-test-get-started-count]').hasText('0 of 3 done');
+    assert.dom('[data-test-get-started-count]').hasText('0 of 2 done');
     assert.deepEqual(
       findAll('[data-test-get-started-step]').map((el) =>
         el.getAttribute('data-test-get-started-step'),
       ),
-      ['open-card', 'agent', 'publish'],
+      ['open-card', 'agent'],
     );
     assert.strictEqual(stepDone('agent'), 'false');
   });
@@ -1256,7 +1064,7 @@ module('Acceptance | dashboard get started', function (hooks) {
     await click('[data-test-get-started-undo-dismiss]');
 
     assert.dom('[data-test-get-started-dismissed]').doesNotExist();
-    assert.dom('[data-test-get-started-step]').exists({ count: 3 });
+    assert.dom('[data-test-get-started-step]').exists({ count: 2 });
     assert.false(matrixService.dashboardState.onboardingDismissed);
     assert.dom(BUTTON).exists('Undo brings the button back');
     assert.dom('[data-test-get-started-dismiss]').isFocused();
