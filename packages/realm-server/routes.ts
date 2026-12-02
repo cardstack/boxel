@@ -237,6 +237,7 @@ import {
   handleAutomationRunNow,
   handleAutomationRunReport,
   handleAutomationStorage,
+  handleAutomationCost,
   handleAutomationSwitchOn,
 } from './handlers/handle-automations.ts';
 import {
@@ -251,6 +252,7 @@ import {
   AUTOMATION_RUN_NOW_PATH,
   AUTOMATION_RUN_REPORT_PATH,
   AUTOMATION_STORAGE_PATH,
+  AUTOMATION_COST_PATH,
   AUTOMATION_SWITCH_ON_PATH,
 } from '@cardstack/runtime-common/automation-routes';
 import {
@@ -996,6 +998,7 @@ export function createRoutes(args: CreateRoutesArgs) {
     [AUTOMATION_RUN_REPORT_PATH, handleAutomationRunReport],
     [AUTOMATION_PREVIEW_FILE_PATH, handleAutomationPreviewFile],
     [AUTOMATION_STORAGE_PATH, handleAutomationStorage],
+    [AUTOMATION_COST_PATH, handleAutomationCost],
     [AUTOMATION_NOTICES_PATH, handleAutomationNotices],
   ] as const) {
     router.get(

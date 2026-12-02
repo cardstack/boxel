@@ -12,6 +12,8 @@
 // the realm's automations or runs.
 
 import type { StoredRunLogLine } from './automation-run-log.ts';
+import type { AutomationCostKind } from './automation-spend.ts';
+import type { AutomationState } from './automations.ts';
 
 export const AUTOMATION_SWITCH_ON_PATH = '/_automation-switch-on';
 export const AUTOMATION_PREVIEW_PATH = '/_automation-preview';
@@ -35,6 +37,12 @@ export const AUTOMATION_RUN_LOG_PATH = '/_automation-run-log';
 // - `/_automation-storage?realm=&automation=`: every file the automation's
 //   runs created that still exists, its size on disk and in the index, what
 //   a day of that storage costs, and the storage charges written so far.
+// - `/_automation-cost?realm=&automation=`: what the automation was charged
+//   on each of the last `AUTOMATION_COST_DAYS` UTC days and in each of the
+//   last `AUTOMATION_COST_MONTHS` UTC months, by kind, beside its daily and
+//   monthly caps and the changes that explain a step in the spending
+//   (`AutomationCostDocument`). With `span=days` it answers the days alone,
+//   and no months.
 //
 // A person's Matrix id in an answer (who a run acts as, who canceled it, who
 // pays) is shown only to that person, or to a viewer who shares a named realm
@@ -42,6 +50,7 @@ export const AUTOMATION_RUN_LOG_PATH = '/_automation-run-log';
 export const AUTOMATION_RUN_REPORT_PATH = '/_automation-run-report';
 export const AUTOMATION_PREVIEW_FILE_PATH = '/_automation-preview-file';
 export const AUTOMATION_STORAGE_PATH = '/_automation-storage';
+export const AUTOMATION_COST_PATH = '/_automation-cost';
 
 // `GET /_automation-notices`: every automation notice for the session's own
 // user, across the realms the user writes directly, for the app's badges.
@@ -58,12 +67,14 @@ export const AUTOMATION_ROUTE_AUTOMATION_PARAM = 'automation';
 export const AUTOMATION_ROUTE_RUN_PARAM = 'run';
 export const AUTOMATION_ROUTE_PATH_PARAM = 'path';
 export const AUTOMATION_ROUTE_STAGED_REALM_PARAM = 'stagedRealm';
+export const AUTOMATION_ROUTE_SPAN_PARAM = 'span';
 
 export const AUTOMATION_RESOURCE_TYPE = 'automation';
 export const AUTOMATION_RUN_RESOURCE_TYPE = 'automation-run';
 export const AUTOMATION_ESTIMATE_RESOURCE_TYPE = 'automation-estimate';
 export const AUTOMATION_RUN_REPORT_RESOURCE_TYPE = 'automation-run-report';
 export const AUTOMATION_STORAGE_RESOURCE_TYPE = 'automation-storage';
+export const AUTOMATION_COST_RESOURCE_TYPE = 'automation-cost';
 export const AUTOMATION_RUN_LOG_RESOURCE_TYPE = 'automation-run-log';
 export const AUTOMATION_NOTICE_RESOURCE_TYPE = 'automation-notice';
 
@@ -145,3 +156,59 @@ export interface AutomationRunLogDocument {
 }
 
 export type AutomationRunLogLine = StoredRunLogLine;
+
+// How many UTC days, and how many UTC months, `GET /_automation-cost` answers,
+// each counting the current one.
+export const AUTOMATION_COST_DAYS = 30;
+export const AUTOMATION_COST_MONTHS = 12;
+
+// What an automation was charged over one UTC day or month: credits by kind
+// (`AutomationCostKind` in `automation-spend.ts`; a kind with no charge is
+// absent), their sum, and how many of the automation's own runs (not
+// Previews or Run nows) were created in it and started. The charges are the
+// ones the daily and monthly caps count, on the day the ledger wrote them.
+export interface AutomationCostSpan {
+  credits: Partial<Record<AutomationCostKind, number>>;
+  total: number;
+  runs: number;
+}
+
+// A change to what the automation's spending answers to, for a chart to mark.
+// `kinds` says what changed: `switched-on` for a switch-on, `switched-off`
+// for a switch-off, `state` when its state or pause reason did, `payer` when
+// another person became the payer, `limits` when its daily or monthly cap
+// did. The rest is the automation as the change left it; a switch-off leaves
+// it in state `off`, with the payer and caps it had. The payer is never named
+// here: who pays is read from `/_automation-status` under ADR 011.
+export interface AutomationCostChange {
+  at: string;
+  day: string;
+  kinds: ('switched-on' | 'switched-off' | 'state' | 'payer' | 'limits')[];
+  state: AutomationState | 'off';
+  pauseReason: string | null;
+  dailyCredits: number | null;
+  monthlyCredits: number | null;
+}
+
+// The answer to `GET /_automation-cost`, oldest span first. `today` is the
+// current UTC day, so a reader can tell how far into the current month and
+// day the last spans run. With `span=days`, `months` is empty, and `changes`
+// covers the days alone. `dailyCredits` and `monthlyCredits` are the caps
+// the payer agreed to, null when the automation isn't switched on or the
+// cap doesn't limit it. `changes` lists the changes within the months
+// answered, oldest first.
+export interface AutomationCostDocument {
+  data: {
+    type: typeof AUTOMATION_COST_RESOURCE_TYPE;
+    id: string;
+    attributes: {
+      today: string;
+      switchedOn: boolean;
+      dailyCredits: number | null;
+      monthlyCredits: number | null;
+      days: (AutomationCostSpan & { day: string })[];
+      months: (AutomationCostSpan & { month: string })[];
+      changes: AutomationCostChange[];
+    };
+  };
+}
