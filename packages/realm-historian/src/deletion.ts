@@ -109,8 +109,10 @@ export async function removeRealmHistory({
 // the journal holds the realm's `delete-realm` event, so its history can be
 // removed, and not when nothing says the realm was deleted, so it is kept.
 // Both conditions are read in one statement, and the event commits with the
-// registry row's deletion, so a realm the delete handler removed always
-// shows as deleted here.
+// registry row's deletion, so a realm deleted with its event appended shows
+// as deleted here. That relies on the journal keeping a realm's
+// `delete-realm` event for as long as the realm has a `realm_history_state`
+// row: an expiry of journal rows must not delete it before then.
 export async function findUnregisteredHistories(
   db: DBAdapter,
 ): Promise<{ realmId: string; deleted: boolean }[]> {
