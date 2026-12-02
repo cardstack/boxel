@@ -71,6 +71,8 @@ import {
   type Query,
   type Filter,
   type CodeRef,
+  type RealmResourceIdentifier,
+  type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 
 import { IconButton as PretIconButton } from './components/icon-button';
@@ -3694,14 +3696,14 @@ class Isolated extends Component<typeof Workspace> {
     if (!this.args.context?.store) {
       return;
     }
-    let processRef = {
-      module: `${baseRealmRRI}process-card`,
+    let processRef: ResolvedCodeRef = {
+      module: `${baseRealmRRI}process-card` as RealmResourceIdentifier,
       name: 'ProcessCard',
-    } as CodeRef;
-    let remixRef = {
-      module: `${baseRealmRRI}remix-card`,
+    };
+    let remixRef: ResolvedCodeRef = {
+      module: `${baseRealmRRI}remix-card` as RealmResourceIdentifier,
       name: 'RemixCard',
-    } as CodeRef;
+    };
     let instances = await this.searchRealm({
       // Keep job discovery inside this realm.
       filter: {
