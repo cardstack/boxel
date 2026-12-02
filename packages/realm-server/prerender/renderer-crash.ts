@@ -16,7 +16,9 @@ import type { Page } from 'puppeteer';
 // wait out the protocol timeout. The Prerenderer answers it without
 // restarting the browser, and the server returns it as a 503, which the
 // visit and module callers count as a transient failure of the prerender
-// path rather than a verdict on the card.
+// path rather than a verdict on the card. The 503 carries
+// `PRERENDER_SERVER_STATUS_HEALTHY`, so the manager passes it through
+// instead of pruning a server that is otherwise fine.
 export class RendererCrashedTabError extends Error {
   name = 'RendererCrashedTabError';
 }

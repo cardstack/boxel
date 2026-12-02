@@ -3,6 +3,10 @@ import { AUTOMATION_TAB_GRACE_MS } from '@cardstack/runtime-common/automation-ru
 
 export const PRERENDER_SERVER_STATUS_HEADER = 'X-Boxel-Prerender-Server-Status';
 export const PRERENDER_SERVER_STATUS_DRAINING = 'draining';
+// Set on a 5xx that reports one request's failure on a server that is itself
+// fine (a render whose tab lost its renderer process). The manager passes such
+// a response through instead of pruning the server, as it does any other 5xx.
+export const PRERENDER_SERVER_STATUS_HEALTHY = 'healthy';
 export const PRERENDER_SERVER_DRAINING_STATUS_CODE = 410;
 
 // Opaque token for the current host shell: a truncated hash of the host app's

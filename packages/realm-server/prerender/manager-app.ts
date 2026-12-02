@@ -18,6 +18,7 @@ import {
   PRERENDER_REQUEST_ID_HEADER,
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
+  PRERENDER_SERVER_STATUS_HEALTHY,
   PRERENDER_SERVER_STATUS_HEADER,
   commandRequestTimeoutMs,
   resolvePrerenderServerProxyTimeoutMs,
@@ -1484,8 +1485,18 @@ export function buildPrerenderManagerApp(options?: {
           res?.headers.get(PRERENDER_SERVER_STATUS_HEADER) ===
             PRERENDER_SERVER_STATUS_DRAINING;
         let upstreamFailure = !res && !draining;
+        // A server that reports itself healthy alongside a 5xx failed this
+        // one request, not as a whole, so the response goes back to the
+        // caller as it is and the server stays in rotation.
+        let reportsHealthy =
+          res?.headers.get(PRERENDER_SERVER_STATUS_HEADER) ===
+          PRERENDER_SERVER_STATUS_HEALTHY;
         let serverError =
-          res && res.status >= 500 && res.status < 600 && !draining;
+          res &&
+          res.status >= 500 &&
+          res.status < 600 &&
+          !draining &&
+          !reportsHealthy;
         if (!res || draining || serverError) {
           if (upstreamFailure || serverError) {
             pruneServer(target);

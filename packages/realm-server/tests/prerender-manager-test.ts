@@ -17,6 +17,7 @@ import {
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
   PRERENDER_SERVER_STATUS_HEADER,
+  PRERENDER_SERVER_STATUS_HEALTHY,
 } from '../prerender/prerender-constants.ts';
 import { toAffinityKey } from '../prerender/affinity.ts';
 import { createRemotePrerenderer } from '../prerender/remote-prerenderer.ts';
@@ -2680,6 +2681,55 @@ module(basename(import.meta.filename), function () {
       assert.false(
         registry.servers.has(serverUrlA!),
         'unhealthy server pruned from registry',
+      );
+    });
+
+    // A server that answers a 503 saying it is itself healthy (a render whose
+    // tab lost its renderer) failed that one request: the caller gets the 503,
+    // which it counts as transient, and the server stays in rotation.
+    test('passes through a 503 from a server that reports itself healthy, without pruning it', async function (assert) {
+      let { app, registry } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 1, url: serverUrlA },
+        },
+      });
+
+      mockPrerenderA?.setResponder((ctxt) => {
+        ctxt.status = 503;
+        ctxt.set(
+          PRERENDER_SERVER_STATUS_HEADER,
+          PRERENDER_SERVER_STATUS_HEALTHY,
+        );
+        ctxt.body = JSON.stringify({
+          errors: [{ status: 503, message: 'tab lost its renderer process' }],
+        });
+      });
+
+      let res = await request
+        .post('/prerender-visit')
+        .send(
+          makeBody(
+            'https://realm.example/renderer-crashed',
+            'https://realm.example/renderer-crashed/1',
+          ),
+        );
+
+      assert.strictEqual(
+        res.status,
+        503,
+        "the server's 503 reaches the caller",
+      );
+      assert.strictEqual(
+        res.headers['x-boxel-prerender-target'],
+        serverUrlA,
+        'answered by the server that rendered',
+      );
+      assert.true(
+        registry.servers.has(serverUrlA!),
+        'the server stays in the registry',
       );
     });
 
