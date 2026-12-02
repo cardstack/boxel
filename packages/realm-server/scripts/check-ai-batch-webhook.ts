@@ -1,0 +1,397 @@
+// Checks that a deployed realm server verifies OpenRouter's batch completion
+// webhook with the right signing secret, end to end: it submits a one-request
+// probe batch to OpenRouter with the environment's `callback_url`, waits for
+// the batch to end, and reads the realm server's log for the delivery's
+// outcome. It reports one of:
+//
+//   verified            the stored secret verifies OpenRouter's signature
+//   signature mismatch  the delivery was refused, with the check that failed
+//   no secret           the platform secret isn't set
+//   no delivery seen    no log line names the probe batch
+//
+// A probe batch has no `ai_batches` row, so the settle job's reconcile pass in
+// every environment that shares the OpenRouter workspace reports it about 30
+// minutes later. The script prints the commands that dismiss it; `dismiss`
+// runs them.
+//
+//   check <staging|production>
+//     OPENROUTER_API_KEY  a key of the OpenRouter workspace the platform
+//                         submits batches through
+//     AWS_PROFILE         a profile that can read the environment's
+//                         realm-server log group
+//     --model <id>        the probe's model (default openai/gpt-4.1-mini). A
+//                         batch that fails or expires sends a webhook too.
+//
+//   dismiss <staging|production> <batch id>...
+//     GRAFANA_SECRET      the environment's Grafana secret
+//
+//   verify-capture <header> <body file>
+//     Checks a captured delivery against a secret typed at a hidden prompt,
+//     offline, and prints which check fails.
+
+import { readFileSync } from 'fs';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import {
+  AI_BATCH_CALLBACK_PATH,
+  OPENROUTER_BATCHES_URL,
+  describeSignatureRefusal,
+  openRouterBatchSubmitBody,
+  openRouterBatchURL,
+  readOpenRouterBatch,
+  verifyOpenRouterSignature,
+} from '../lib/openrouter-batches.ts';
+
+const ENVIRONMENTS = {
+  staging: {
+    serverURL: 'https://realms-staging.stack.cards',
+    logGroup: 'ecs-boxel-realm-server-staging',
+  },
+  production: {
+    serverURL: 'https://app.boxel.ai',
+    logGroup: 'ecs-boxel-realm-server-production',
+  },
+} as const;
+type Environment = keyof typeof ENVIRONMENTS;
+
+const FINAL_STATES = new Set(['completed', 'failed', 'expired', 'cancelled']);
+const BATCH_POLL_MS = 10_000;
+const BATCH_WAIT_MS = 30 * 60_000;
+const LOG_POLL_MS = 15_000;
+// OpenRouter delivers within seconds of the batch ending; the log reaches
+// CloudWatch a little after that.
+const LOG_WAIT_MS = 5 * 60_000;
+
+const run = promisify(execFile);
+
+function usage(): never {
+  console.error(
+    [
+      'usage:',
+      '  check-ai-batch-webhook.ts check <staging|production> [--model <id>]',
+      '  check-ai-batch-webhook.ts dismiss <staging|production> <batch id>...',
+      '  check-ai-batch-webhook.ts verify-capture <header> <body file>',
+    ].join('\n'),
+  );
+  process.exit(2);
+}
+
+function environment(name: string | undefined): Environment {
+  if (name !== 'staging' && name !== 'production') {
+    usage();
+  }
+  return name;
+}
+
+function required(name: string): string {
+  let value = process.env[name];
+  if (!value) {
+    console.error(`${name} is required`);
+    process.exit(2);
+  }
+  return value;
+}
+
+function sleep(ms: number) {
+  return new Promise((wake) => setTimeout(wake, ms));
+}
+
+async function submitProbe(
+  apiKey: string,
+  model: string,
+  callbackURL: string,
+): Promise<string> {
+  let response = await fetch(OPENROUTER_BATCHES_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: openRouterBatchSubmitBody({
+      model,
+      callbackURL,
+      requests: [
+        {
+          customId: 'webhook-probe',
+          body: {
+            messages: [{ role: 'user', content: 'Reply with OK.' }],
+            max_tokens: 5,
+          },
+        },
+      ],
+    }),
+  });
+  let json = await response.json().catch(() => undefined);
+  let batch = readOpenRouterBatch(json);
+  if (!response.ok || !batch) {
+    throw new Error(
+      `OpenRouter refused the probe batch: ${response.status} ${JSON.stringify(json)}`,
+    );
+  }
+  return batch.id;
+}
+
+async function waitForFinalStatus(
+  apiKey: string,
+  batchId: string,
+): Promise<string> {
+  let giveUpAt = Date.now() + BATCH_WAIT_MS;
+  for (;;) {
+    let response = await fetch(openRouterBatchURL(batchId), {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    let batch = response.ok
+      ? readOpenRouterBatch(await response.json())
+      : undefined;
+    if (batch && FINAL_STATES.has(batch.status)) {
+      return batch.status;
+    }
+    if (Date.now() > giveUpAt) {
+      throw new Error(
+        `batch ${batchId} didn't end within ${BATCH_WAIT_MS / 60_000} minutes (last read: ${batch?.status ?? response.status})`,
+      );
+    }
+    console.log(`  batch is ${batch?.status ?? `unread (${response.status})`}`);
+    await sleep(BATCH_POLL_MS);
+  }
+}
+
+async function logLines(
+  logGroup: string,
+  batchId: string,
+  since: number,
+): Promise<string[]> {
+  let { stdout } = await run('aws', [
+    'logs',
+    'filter-log-events',
+    '--log-group-name',
+    logGroup,
+    '--start-time',
+    String(since),
+    '--filter-pattern',
+    `"${batchId}"`,
+    '--query',
+    'events[].message',
+    '--output',
+    'json',
+  ]);
+  return JSON.parse(stdout || '[]') as string[];
+}
+
+type Outcome =
+  | { kind: 'verified'; line: string }
+  | { kind: 'signature mismatch'; line: string }
+  | { kind: 'no secret'; line: string }
+  | { kind: 'no delivery seen' };
+
+function classify(lines: string[]): Outcome | undefined {
+  for (let line of lines) {
+    if (line.includes("a batch webhook's signature verified")) {
+      return { kind: 'verified', line };
+    }
+    if (
+      line.includes("refused a batch webhook whose signature doesn't verify")
+    ) {
+      return { kind: 'signature mismatch', line };
+    }
+    if (line.includes("isn't set, so it can't be verified")) {
+      return { kind: 'no secret', line };
+    }
+  }
+  return undefined;
+}
+
+async function waitForDelivery(
+  logGroup: string,
+  batchId: string,
+  since: number,
+): Promise<Outcome> {
+  let giveUpAt = Date.now() + LOG_WAIT_MS;
+  for (;;) {
+    let outcome = classify(await logLines(logGroup, batchId, since));
+    if (outcome) {
+      return outcome;
+    }
+    if (Date.now() > giveUpAt) {
+      return { kind: 'no delivery seen' };
+    }
+    await sleep(LOG_POLL_MS);
+  }
+}
+
+function dismissCommand(env: Environment, batchId: string): string {
+  let url = new URL(
+    '/_grafana-dismiss-unrecorded-ai-batch',
+    ENVIRONMENTS[env].serverURL,
+  );
+  url.searchParams.set('batch', batchId);
+  url.searchParams.set('reason', 'webhook signing-secret probe');
+  return `curl -X POST -H "Authorization: Bearer $GRAFANA_SECRET" '${url.href}'`;
+}
+
+function printCleanup(batchId: string) {
+  console.log(
+    [
+      '',
+      `Clean up probe batch ${batchId}. About 30 minutes after it was submitted, the`,
+      'reconcile pass in each environment that shares the OpenRouter workspace',
+      'records it in unrecorded_ai_batches and reports it to Sentry. Then:',
+      '',
+      ...(['staging', 'production'] as const).map(
+        (env) =>
+          `  GRAFANA_SECRET=<${env} secret> check-ai-batch-webhook.ts dismiss ${env} ${batchId}`,
+      ),
+      '',
+      `and resolve the Sentry issue titled "OpenRouter batch ${batchId} has no`,
+      'ai_batches row, so nothing bills it" in each environment, with a comment',
+      'naming the probe.',
+    ].join('\n'),
+  );
+}
+
+async function check(env: Environment, model: string) {
+  let apiKey = required('OPENROUTER_API_KEY');
+  let { serverURL, logGroup } = ENVIRONMENTS[env];
+  let callbackURL = new URL(AI_BATCH_CALLBACK_PATH, serverURL).href;
+  // CloudWatch's clock and this one can differ a little.
+  let since = Date.now() - 60_000;
+
+  console.log(
+    `Submitting a probe batch (${model}) with callback ${callbackURL}`,
+  );
+  let batchId = await submitProbe(apiKey, model, callbackURL);
+  console.log(`  probe batch ${batchId}`);
+  try {
+    let status = await waitForFinalStatus(apiKey, batchId);
+    console.log(`  batch ended ${status}; reading ${logGroup}`);
+    let outcome = await waitForDelivery(logGroup, batchId, since);
+    console.log(`\n${env}: ${outcome.kind}`);
+    if ('line' in outcome) {
+      console.log(`  ${outcome.line.trim()}`);
+    }
+    if (outcome.kind === 'no delivery seen') {
+      console.log(
+        `  No line in ${logGroup} names ${batchId} within ${LOG_WAIT_MS / 60_000} minutes of the batch ending. Check AWS_PROFILE's access to the log group, and whether OpenRouter delivered at all (a callback_url to a webhook.site inbox shows it).`,
+      );
+    }
+    process.exitCode = outcome.kind === 'verified' ? 0 : 1;
+  } finally {
+    printCleanup(batchId);
+  }
+}
+
+async function dismiss(env: Environment, batchIds: string[]) {
+  let secret = required('GRAFANA_SECRET');
+  for (let batchId of batchIds) {
+    let url = new URL(
+      '/_grafana-dismiss-unrecorded-ai-batch',
+      ENVIRONMENTS[env].serverURL,
+    );
+    url.searchParams.set('batch', batchId);
+    url.searchParams.set('reason', 'webhook signing-secret probe');
+    let response = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secret}` },
+    });
+    console.log(
+      `${env} ${batchId}: ${response.status} ${await response.text()}`,
+    );
+    if (response.status === 404) {
+      console.log(
+        `  No unrecorded_ai_batches row: the reconcile pass records it about 30 minutes after the batch was submitted. Run again then, or by hand: ${dismissCommand(env, batchId)}`,
+      );
+    }
+  }
+}
+
+async function readHidden(prompt: string): Promise<string> {
+  process.stdout.write(prompt);
+  let stdin = process.stdin;
+  if (!stdin.isTTY) {
+    let chunks: Buffer[] = [];
+    for await (let chunk of stdin) {
+      chunks.push(chunk as Buffer);
+    }
+    return Buffer.concat(chunks)
+      .toString('utf8')
+      .replace(/\r?\n$/, '');
+  }
+  stdin.setRawMode(true);
+  stdin.resume();
+  let value = '';
+  return await new Promise((resolve) => {
+    let onData = (data: Buffer) => {
+      for (let char of data.toString('utf8')) {
+        if (char === '\r' || char === '\n') {
+          stdin.setRawMode(false);
+          stdin.pause();
+          stdin.off('data', onData);
+          process.stdout.write('\n');
+          resolve(value);
+          return;
+        }
+        if (char === '\u0003') {
+          process.exit(130);
+        }
+        value = char === '\u007f' ? value.slice(0, -1) : value + char;
+      }
+    };
+    stdin.on('data', onData);
+  });
+}
+
+async function verifyCapture(header: string, bodyFile: string) {
+  let rawBody = readFileSync(bodyFile);
+  let secret = await readHidden('Signing secret: ');
+  let timestamp = /(?:^|,)\s*t=(\d+)/.exec(header)?.[1];
+  // A capture is checked at the time it was signed, so its age doesn't fail it.
+  let now = timestamp ? Number(timestamp) * 1000 : Date.now();
+  let check = verifyOpenRouterSignature({ header, rawBody, secret, now });
+  if (check.verified) {
+    console.log(`MATCH (body ${rawBody.length} bytes)`);
+  } else {
+    console.log(
+      `NO MATCH: ${describeSignatureRefusal(check)} (body ${rawBody.length} bytes)`,
+    );
+    process.exitCode = 1;
+  }
+}
+
+async function main() {
+  let [command, ...rest] = process.argv.slice(2);
+  switch (command) {
+    case 'check': {
+      let env = environment(rest[0]);
+      let modelFlag = rest.indexOf('--model');
+      let model =
+        modelFlag >= 0 && rest[modelFlag + 1]
+          ? rest[modelFlag + 1]
+          : 'openai/gpt-4.1-mini';
+      await check(env, model);
+      break;
+    }
+    case 'dismiss': {
+      let env = environment(rest[0]);
+      if (rest.length < 2) {
+        usage();
+      }
+      await dismiss(env, rest.slice(1));
+      break;
+    }
+    case 'verify-capture':
+      if (rest.length !== 2) {
+        usage();
+      }
+      await verifyCapture(rest[0], rest[1]);
+      break;
+    default:
+      usage();
+  }
+}
+
+if (import.meta.main) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

@@ -59,11 +59,28 @@ export function aiBatchCallbackURL(serverURL: string): string | undefined {
   return new URL(AI_BATCH_CALLBACK_PATH, url).href;
 }
 
-// Whether `header`, an `X-OpenRouter-Signature` of the form
-// `t=<unix seconds>,v1=<hex HMAC-SHA256>`, signs `rawBody` with `secret`:
+// Why a delivery's signature doesn't verify. A refusal names the check that
+// failed, so an operator can tell a wrong secret (`mismatch`) from a sender
+// that doesn't sign (`no-header`), a garbled header (`malformed-header`), a
+// clock or replay problem (`stale`) and a body that never arrived
+// (`empty-body`).
+export type OpenRouterSignatureCheck =
+  | { verified: true }
+  | { verified: false; reason: 'empty-body' }
+  | { verified: false; reason: 'no-header' }
+  | { verified: false; reason: 'malformed-header' }
+  // `skewSeconds` is the receiver's clock minus the signed time: positive for
+  // a delivery signed in the past, negative for one signed in the future.
+  | { verified: false; reason: 'stale'; skewSeconds: number }
+  | { verified: false; reason: 'mismatch' };
+
+// Checks `header`, an `X-OpenRouter-Signature` of the form
+// `t=<unix seconds>,v1=<hex HMAC-SHA256>`, against `rawBody` and `secret`:
 // the HMAC is over the timestamp, a comma and the raw body, and the
 // timestamp is within `AI_BATCH_WEBHOOK_TOLERANCE_SECONDS` of `now`. A header
-// may carry more than one `v1`; any one that matches is enough.
+// may carry more than one `v1`; any one that matches is enough. The checks
+// run in the order the reasons are listed, so a refusal names the first one
+// that failed.
 export function verifyOpenRouterSignature({
   header,
   rawBody,
@@ -75,9 +92,12 @@ export function verifyOpenRouterSignature({
   secret: string;
   // Unix milliseconds.
   now?: number;
-}): boolean {
+}): OpenRouterSignatureCheck {
+  if (rawBody.length === 0) {
+    return { verified: false, reason: 'empty-body' };
+  }
   if (!header) {
-    return false;
+    return { verified: false, reason: 'no-header' };
   }
   let timestamp: string | undefined;
   let signatures: string[] = [];
@@ -90,28 +110,45 @@ export function verifyOpenRouterSignature({
     let value = part.slice(separator + 1).trim();
     if (key === 't') {
       timestamp = value;
-    } else if (key === 'v1') {
+    } else if (key === 'v1' && /^[0-9a-f]{64}$/i.test(value)) {
       signatures.push(value);
     }
   }
   if (!timestamp || !/^\d+$/.test(timestamp) || signatures.length === 0) {
-    return false;
+    return { verified: false, reason: 'malformed-header' };
   }
-  if (
-    Math.abs(now / 1000 - Number(timestamp)) >
-    AI_BATCH_WEBHOOK_TOLERANCE_SECONDS
-  ) {
-    return false;
+  let skewSeconds = Math.round(now / 1000 - Number(timestamp));
+  if (Math.abs(skewSeconds) > AI_BATCH_WEBHOOK_TOLERANCE_SECONDS) {
+    return { verified: false, reason: 'stale', skewSeconds };
   }
   let expected = createHmac('sha256', secret)
     .update(Buffer.concat([Buffer.from(`${timestamp},`, 'utf8'), rawBody]))
     .digest();
-  return signatures.some((signature) => {
-    if (!/^[0-9a-f]{64}$/i.test(signature)) {
-      return false;
-    }
-    return timingSafeEqual(Buffer.from(signature, 'hex'), expected);
-  });
+  let matched = signatures.some((signature) =>
+    timingSafeEqual(Buffer.from(signature, 'hex'), expected),
+  );
+  return matched ? { verified: true } : { verified: false, reason: 'mismatch' };
+}
+
+// A log line's account of a refused signature. It names the check that
+// failed and never the secret or an HMAC.
+export function describeSignatureRefusal(
+  check: Exclude<OpenRouterSignatureCheck, { verified: true }>,
+): string {
+  switch (check.reason) {
+    case 'empty-body':
+      return 'the delivery has an empty body';
+    case 'no-header':
+      return 'the delivery has no X-OpenRouter-Signature header';
+    case 'malformed-header':
+      return 'its X-OpenRouter-Signature header lacks a numeric t= or a 64-hex-digit v1=';
+    case 'stale':
+      return check.skewSeconds >= 0
+        ? `it was signed ${check.skewSeconds} s ago, past the ${AI_BATCH_WEBHOOK_TOLERANCE_SECONDS} s tolerance`
+        : `it was signed ${-check.skewSeconds} s in the future, past the ${AI_BATCH_WEBHOOK_TOLERANCE_SECONDS} s tolerance`;
+    case 'mismatch':
+      return 'no v1 signature matches the HMAC of the body under the stored signing secret, so the secret is not the one OpenRouter signs with, or the body changed on its way here';
+  }
 }
 
 // The endpoint every request in a batch is sent to. The batch path accepts
