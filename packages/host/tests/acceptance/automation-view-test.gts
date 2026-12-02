@@ -1033,7 +1033,7 @@ module('Acceptance | automation view', function (hooks) {
       );
 
       // The run reports the milestone done: its time reads as the run's
-      // figure, and stays there as the clock moves on.
+      // figure.
       answer = {
         status: 200,
         attributes: {
@@ -1066,13 +1066,6 @@ module('Acceptance | automation view', function (hooks) {
         timeout: 5000,
         timeoutMessage: "the ended milestone reads as the run's figure",
       });
-      clock.__boxelNow = pinned + 300_000;
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
-      await settled();
-      assert.true(
-        milestonesText().includes('Took 2 min 8 s'),
-        "an ended milestone's time doesn't move with the clock",
-      );
       assert.false(
         milestonesText().includes('Running for'),
         'no milestone reads as running once the run ends',
@@ -3345,6 +3338,68 @@ module('Acceptance | automation view', function (hooks) {
           ),
           'every read names the run’s realm',
         );
+      });
+
+      test("an open run's timeline counts the milestone the run is in up on the clock, and reads the run's figure once the run reaches its commit", async function (assert) {
+        let clock = globalThis as { __boxelNow?: number };
+        let pinned = clock.__boxelNow!;
+        let runningMilestones = milestones(
+          'live',
+          'running',
+          [
+            { name: 'Fetch open issues', ms: 3000 },
+            { name: 'Group by label', ms: 4000, ended: false },
+          ],
+          { current: 'Group by label' },
+        );
+        let liveRun = (step: string) =>
+          run('live', {
+            state: 'running',
+            step,
+            finishedAt: null,
+            milestones: runningMilestones,
+          });
+        list([liveRun('script')]);
+        reports.set(
+          'live',
+          report({ state: 'running', milestones: runningMilestones }),
+        );
+        logs.set('live', { state: 'running', lines: [] });
+        function milestonesText() {
+          return text('[data-test-automation-run-milestones]') ?? '';
+        }
+        try {
+          await openRun('live', 'Running');
+          assert.true(
+            milestonesText().includes('Running for 4 s'),
+            'the milestone starts at the time the run list read',
+          );
+
+          // No new read of the run list: the clock alone moves the time on.
+          clock.__boxelNow = pinned + 63_000;
+          await waitUntil(
+            () => milestonesText().includes('Running for 1 min 7 s'),
+            {
+              timeout: 5000,
+              timeoutMessage: 'the running milestone never counted up',
+            },
+          );
+
+          // Once the run reaches its commit the script is over: the
+          // milestone reads as done, with the run's own figure.
+          list([liveRun('commit')]);
+          sendJobEvent('live', 'running');
+          await waitUntil(() => milestonesText().includes('Took 4 s'), {
+            timeout: 5000,
+            timeoutMessage: "the milestone never read the run's figure",
+          });
+          assert.false(
+            milestonesText().includes('Running for'),
+            'no milestone reads as running once the run reaches its commit',
+          );
+        } finally {
+          clock.__boxelNow = pinned;
+        }
       });
 
       test("a finished run shows every step done, the run's calls, the files the run saved, and the run's cost", async function (assert) {
