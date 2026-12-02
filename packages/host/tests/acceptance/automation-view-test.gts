@@ -965,6 +965,121 @@ module('Acceptance | automation view', function (hooks) {
     }
   });
 
+  test("a running milestone's time counts up on the clock between the run's reports, and reads as the run reports once the milestone ends", async function (assert) {
+    let clock = globalThis as { __boxelNow?: number };
+    let pinned = clock.__boxelNow!;
+    function liveRun(
+      state: 'running' | 'complete',
+      writing: { endedAt: string | null; ms: number },
+    ) {
+      return {
+        runId: 'run-live',
+        state,
+        current: state === 'running' ? 'Write the digest' : null,
+        startedAt: '2030-01-01T08:59:00.000Z',
+        finishedAt: state === 'running' ? null : '2030-01-01T09:01:12.000Z',
+        plan: ['Fetch issues', 'Write the digest'],
+        milestones: [
+          {
+            name: 'Fetch issues',
+            planned: true,
+            startedAt: '2030-01-01T08:59:00.000Z',
+            endedAt: '2030-01-01T08:59:04.000Z',
+            ms: 4_000,
+          },
+          {
+            name: 'Write the digest',
+            planned: true,
+            startedAt: '2030-01-01T08:59:04.000Z',
+            ...writing,
+          },
+        ],
+        ahead: [],
+        failedIn: null,
+        dropped: 0,
+      };
+    }
+    function milestonesText() {
+      return text('[data-test-automation-milestones]') ?? '';
+    }
+    try {
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          lastRun: null,
+          currentRun: liveRun('running', { endedAt: null, ms: 1_000 }),
+        },
+      };
+      await openIsolated();
+      await waitForStatus();
+      assert.true(
+        milestonesText().includes('Running for 1 s'),
+        'the running milestone starts at the time the run reported',
+      );
+
+      // No new answer from the server: the clock alone moves the time on.
+      clock.__boxelNow = pinned + 1_000;
+      await waitUntil(() => milestonesText().includes('Running for 2 s'), {
+        timeout: 5000,
+        timeoutMessage: 'the running milestone counts up a second',
+      });
+      clock.__boxelNow = pinned + 65_000;
+      await waitUntil(
+        () => milestonesText().includes('Running for 1 min 6 s'),
+        {
+          timeout: 5000,
+          timeoutMessage: 'the running milestone counts on into minutes',
+        },
+      );
+      assert.true(
+        milestonesText().includes('Took 4 s'),
+        'a milestone the run finished keeps its time',
+      );
+
+      // The run reports the milestone done: its time reads as the run's
+      // figure.
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          currentRun: null,
+          lastRun: liveRun('complete', {
+            endedAt: '2030-01-01T09:01:12.000Z',
+            ms: 128_000,
+          }),
+        },
+      };
+      mockMatrixUtils.simulateRemoteMessage(
+        mockMatrixUtils.getRoomIdForRealmAndUser(
+          testRealmURL,
+          '@testuser:localhost',
+        ),
+        testRealmInfo.realmUserId!,
+        {
+          eventName: 'job',
+          runId: 'run-live',
+          automation: AUTOMATION,
+          state: 'complete',
+          step: 'commit',
+          milestone: null,
+          realmURL: testRealmURL,
+        },
+        { type: APP_BOXEL_REALM_EVENT_TYPE },
+      );
+      await waitUntil(() => milestonesText().includes('Took 2 min 8 s'), {
+        timeout: 5000,
+        timeoutMessage: "the ended milestone reads as the run's figure",
+      });
+      assert.false(
+        milestonesText().includes('Running for'),
+        'no milestone reads as running once the run ends',
+      );
+    } finally {
+      clock.__boxelNow = pinned;
+    }
+  });
+
   test('the milestone a stopped run was in reads as stopped, and the ones after it as not started', async function (assert) {
     let milestone = (name: string, ms: number) => ({
       name,
@@ -3230,6 +3345,68 @@ module('Acceptance | automation view', function (hooks) {
         );
       });
 
+      test("an open run's timeline counts the milestone the run is in up on the clock, and reads the run's figure once the run reaches its commit", async function (assert) {
+        let clock = globalThis as { __boxelNow?: number };
+        let pinned = clock.__boxelNow!;
+        let runningMilestones = milestones(
+          'live',
+          'running',
+          [
+            { name: 'Fetch open issues', ms: 3000 },
+            { name: 'Group by label', ms: 4000, ended: false },
+          ],
+          { current: 'Group by label' },
+        );
+        let liveRun = (step: string) =>
+          run('live', {
+            state: 'running',
+            step,
+            finishedAt: null,
+            milestones: runningMilestones,
+          });
+        list([liveRun('script')]);
+        reports.set(
+          'live',
+          report({ state: 'running', milestones: runningMilestones }),
+        );
+        logs.set('live', { state: 'running', lines: [] });
+        function milestonesText() {
+          return text('[data-test-automation-run-milestones]') ?? '';
+        }
+        try {
+          await openRun('live', 'Running');
+          assert.true(
+            milestonesText().includes('Running for 4 s'),
+            'the milestone starts at the time the run list read',
+          );
+
+          // No new read of the run list: the clock alone moves the time on.
+          clock.__boxelNow = pinned + 63_000;
+          await waitUntil(
+            () => milestonesText().includes('Running for 1 min 7 s'),
+            {
+              timeout: 5000,
+              timeoutMessage: 'the running milestone never counted up',
+            },
+          );
+
+          // Once the run reaches its commit the script is over: the
+          // milestone reads as done, with the run's own figure.
+          list([liveRun('commit')]);
+          sendJobEvent('live', 'running');
+          await waitUntil(() => milestonesText().includes('Took 4 s'), {
+            timeout: 5000,
+            timeoutMessage: "the milestone never read the run's figure",
+          });
+          assert.false(
+            milestonesText().includes('Running for'),
+            'no milestone reads as running once the run reaches its commit',
+          );
+        } finally {
+          clock.__boxelNow = pinned;
+        }
+      });
+
       test("a finished run shows every step done, the run's calls, the files the run saved, and the run's cost", async function (assert) {
         let done = milestones('done', 'complete', [
           { name: 'Fetch open issues', ms: 3000 },
@@ -3788,6 +3965,80 @@ module('Acceptance | automation view', function (hooks) {
             .hasText(
               'The cost of the batch of 4 batched AI requests the run submitted is pending. Boxel charges for a batch once the AI provider reports what the batch cost, and the charge then shows on the receipt.',
             );
+        });
+
+        test('while a run waits for batched AI, its milestone counts up and the batch’s time left counts down on the clock between the run’s reports', async function (assert) {
+          let clock = globalThis as { __boxelNow?: number };
+          let pinned = clock.__boxelNow!;
+          listWaiting();
+          reports.set(
+            'digest',
+            report({
+              state: 'waiting',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
+              batches: [
+                {
+                  ...BATCH,
+                  deadline: new Date(pinned + 60 * 60_000).toISOString(),
+                },
+              ],
+            }),
+          );
+          function timeLeft() {
+            return text('[data-test-automation-run-batch-left]') ?? '';
+          }
+          function milestonesText() {
+            return (
+              text(
+                '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+              ) ?? ''
+            );
+          }
+          try {
+            await openRun('digest', 'Waiting for batched AI');
+            await waitFor(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch]',
+              { timeout: 10000 },
+            );
+            assert.true(
+              milestonesText().includes('In this milestone for 4 s'),
+              'the waiting milestone starts at the time the run list read',
+            );
+            assert.strictEqual(
+              timeLeft(),
+              'in 1 hour',
+              'the time left starts at the deadline less the run list’s read',
+            );
+
+            // No new read of the run list: the clock alone moves the times
+            // on.
+            clock.__boxelNow = pinned + 63_000;
+            await waitUntil(
+              () =>
+                milestonesText().includes('In this milestone for 1 min 7 s'),
+              {
+                timeout: 5000,
+                timeoutMessage: 'the waiting milestone never counted up',
+              },
+            );
+            assert.strictEqual(
+              timeLeft(),
+              'in 59 minutes',
+              'the time left counts down',
+            );
+            clock.__boxelNow = pinned + 30 * 60_000;
+            await waitUntil(() => timeLeft() === 'in 30 minutes', {
+              timeout: 5000,
+              timeoutMessage: 'the time left never counted down',
+            });
+            assert.true(
+              milestonesText().includes('Took 3 s'),
+              'the milestone the run finished keeps its own figure',
+            );
+          } finally {
+            clock.__boxelNow = pinned;
+          }
         });
 
         test('a waiting run that Boxel holds says why the run waits on more than the batch', async function (assert) {
