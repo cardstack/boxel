@@ -588,6 +588,22 @@ const EXECUTABLE_TEXT = new RegExp(
   'im',
 );
 
+// Sizes in the errors an author reads: whole KiB and MiB where a limit is
+// one, and counts with thousands separators.
+function sizeText(bytes: number): string {
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) {
+    return `${bytes / (1024 * 1024)} MiB`;
+  }
+  if (bytes >= 1024 && bytes % 1024 === 0) {
+    return `${bytes / 1024} KiB`;
+  }
+  return `${countText(bytes)} bytes`;
+}
+
+function countText(n: unknown): string {
+  return typeof n === 'number' ? n.toLocaleString('en-US') : String(n);
+}
+
 export const RESOLVE_REFUSAL =
   'realm.resolve transforms or repairs data; it does not write code, scripts, markup or commands';
 
@@ -949,7 +965,7 @@ export function resolveRequest(
     (typeof system !== 'string' || system.length > limits.systemChars)
   ) {
     throw new TypeError(
-      `realm.resolve system must be a string of at most ${limits.systemChars} characters${orNameAModel(`${RESOLVE_MODEL_LIMITS.systemChars} characters of system text`)}`,
+      `realm.resolve system must be a string of at most ${countText(limits.systemChars)} characters${orNameAModel(`${countText(RESOLVE_MODEL_LIMITS.systemChars)} characters of system text`)}`,
     );
   }
   if (typeof system === 'string') {
@@ -971,7 +987,7 @@ export function resolveRequest(
     instruction.length > limits.instructionChars
   ) {
     throw new TypeError(
-      `realm.resolve instruction must be 1 to ${limits.instructionChars} characters${orNameAModel(`an instruction of ${RESOLVE_MODEL_LIMITS.instructionChars} characters`)}`,
+      `realm.resolve instruction must be 1 to ${countText(limits.instructionChars)} characters${orNameAModel(`an instruction of ${countText(RESOLVE_MODEL_LIMITS.instructionChars)} characters`)}`,
     );
   }
   refuseCodeRequest('instruction', instruction, [
@@ -985,7 +1001,7 @@ export function resolveRequest(
   }
   if (jsonBytes({ input, error: error ?? null }) > limits.inputBytes) {
     throw new Error(
-      `realm.resolve takes at most ${limits.inputBytes} bytes of input and error${orNameAModel(`${RESOLVE_MODEL_LIMITS.inputBytes} bytes, up to the model's context window`)}`,
+      `realm.resolve takes at most ${sizeText(limits.inputBytes)} of input and error${orNameAModel(`${sizeText(RESOLVE_MODEL_LIMITS.inputBytes)}, up to the model's context window`)}`,
     );
   }
   let schemaBytes = inPrompt
@@ -993,7 +1009,7 @@ export function resolveRequest(
     : RESOLVE_SCHEMA_BYTES;
   if (jsonBytes(outputSchema ?? null) > schemaBytes) {
     throw new Error(
-      `realm.resolve takes an outputSchema of at most ${schemaBytes} bytes${inPrompt ? ' in the prompt' : ''}`,
+      `realm.resolve takes an outputSchema of at most ${sizeText(schemaBytes)}${inPrompt ? ' in the prompt' : ''}`,
     );
   }
   if (inPrompt) {
@@ -1021,7 +1037,7 @@ export function resolveRequest(
     tokens > limits.maxTokens
   ) {
     throw new TypeError(
-      `realm.resolve maxTokens must be from 1 to ${limits.maxTokens}${orNameAModel(`up to ${RESOLVE_MODEL_LIMITS.maxTokens}, within the model's own output limit`)}`,
+      `realm.resolve maxTokens must be from 1 to ${countText(limits.maxTokens)}${orNameAModel(`up to ${countText(RESOLVE_MODEL_LIMITS.maxTokens)}, within the model's own output limit`)}`,
     );
   }
   let search: ResolveRequest['webSearch'];
@@ -1210,12 +1226,12 @@ export function modelLimitError(
   ) {
     let window = tokens(context?.[1]);
     return new Error(
-      `realm.resolve: the request doesn't fit ${model}'s context window${window ? ` of ${window} tokens` : ''}, which holds the system text, instruction, input and error, and the ${maxTokens} tokens maxTokens leaves for the answer. Send less (split the input across several requests), lower maxTokens, or name a model with a larger context window. ${costNothing}`,
+      `realm.resolve: the request doesn't fit ${model}'s context window${window ? ` of ${window} tokens` : ''}, which holds the system text, instruction, input and error, and the ${countText(maxTokens)} tokens maxTokens leaves for the answer. Send less (split the input across several requests), lower maxTokens, or name a model with a larger context window. ${costNothing}`,
     );
   }
   if (/max(?:imum)?[ _](?:completion|output)[ _]tokens/i.test(message)) {
     return new Error(
-      `realm.resolve: maxTokens ${maxTokens} is more than ${model} writes in one answer. Lower maxTokens. ${costNothing}`,
+      `realm.resolve: maxTokens ${countText(maxTokens)} is more than ${model} writes in one answer. Lower maxTokens. ${costNothing}`,
     );
   }
   return undefined;
@@ -1259,7 +1275,7 @@ export function readResolveAnswer(
   let choice = reply?.choices?.[0];
   if (choice?.finish_reason === 'length') {
     throw new Error(
-      `realm.resolve reached its ${maxTokens}-token limit; ask for a smaller output or split the input`,
+      `realm.resolve reached its ${countText(maxTokens)}-token limit; ask for a smaller output or split the input`,
     );
   }
   if (choice?.message?.refusal) {
