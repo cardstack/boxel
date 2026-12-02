@@ -22,7 +22,7 @@ import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
 import { AsyncSemaphore } from './async-semaphore.ts';
 import { attachRuntimeExceptionCapture } from './runtime-exception-capture.ts';
 import { attachNetworkInflightTracker } from './network-inflight-tracker.ts';
-import { watchRendererCrash } from './renderer-crash.ts';
+import { isRendererCrashed, watchRendererCrash } from './renderer-crash.ts';
 import {
   probePageResponsive,
   type ResponsivenessProbe,
@@ -2911,6 +2911,20 @@ export class PagePool {
     affinityKey: string,
     signal?: AbortSignal,
   ): Promise<ResponsivenessProbe | undefined> {
+    // A tab whose renderer has exited answers nothing: its probe would spend
+    // the whole budget, and with the probe off the visit's setup calls would
+    // wait out the protocol timeout. Its crash is already known, so it fails
+    // here without asking Chrome, whether or not the probe is on.
+    if (isRendererCrashed(entry.page)) {
+      log.warn(
+        `warm tab for ${affinityKey}: pageId=${entry.pageId} lost its renderer process; retiring it`,
+      );
+      return {
+        responsive: false,
+        elapsedMs: 0,
+        error: 'renderer process exited',
+      };
+    }
     if (this.#tabHealthProbeMs <= 0) {
       return undefined;
     }

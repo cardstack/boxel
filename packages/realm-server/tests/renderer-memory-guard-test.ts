@@ -38,7 +38,7 @@ module(basename(import.meta.filename), function () {
         processReads++;
         return readings.memory ?? null;
       },
-      readLimitMB: async () => 16_384,
+      readLimit: async () => ({ limitMB: 16_384, source: 'cgroup' }),
       kill: (pid) => killed.push(pid),
     });
     return { guard, killed, processReads: () => processReads };
@@ -122,7 +122,7 @@ module(basename(import.meta.filename), function () {
         fileMB: 0,
       }),
       readMemory: async () => processMemory(11_500, 4321, 14_000),
-      readLimitMB: async () => 16_384,
+      readLimit: async () => ({ limitMB: 16_384, source: 'cgroup' }),
       kill: () => {
         attempts++;
         throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });

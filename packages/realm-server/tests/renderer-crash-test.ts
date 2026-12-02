@@ -7,7 +7,12 @@ import {
   isTransientRenderError,
   type RenderError,
 } from '@cardstack/runtime-common';
-import { watchRendererCrash } from '../prerender/renderer-crash.ts';
+import { BrowserManager } from '../prerender/browser-manager.ts';
+import {
+  isRendererCrashed,
+  pendingCrashWaiters,
+  watchRendererCrash,
+} from '../prerender/renderer-crash.ts';
 import { withTimeout, isRenderError } from '../prerender/utils.ts';
 
 const cardId = 'http://localhost:4201/test/stub-card';
@@ -64,13 +69,68 @@ module(basename(import.meta.filename), function () {
     assert.strictEqual((result as RenderError).error.title, 'Renderer crashed');
   });
 
-  test('a render that finishes leaves no crash waiter behind', async function (assert) {
+  test('a render that settles leaves no crash waiter behind', async function (assert) {
     let page = fakeTab();
     watchRendererCrash(page);
     let value = await withTimeout(page, cardId, async () => 'rendered', 30_000);
     assert.strictEqual(value, 'rendered');
-    // The tab's renderer exiting afterwards must not touch the settled render.
-    page.emit('error', new Error('Page crashed!'));
-    assert.strictEqual(page.listenerCount('error'), 1, 'only the pool watcher');
+    assert.strictEqual(pendingCrashWaiters(page), 0, 'after a finished render');
+    await withTimeout(page, cardId, () => new Promise<never>(() => {}), 20);
+    assert.strictEqual(
+      pendingCrashWaiters(page),
+      0,
+      'after a timed-out render',
+    );
+  });
+
+  module('against Chrome', function (hooks) {
+    let manager: BrowserManager;
+
+    hooks.beforeEach(function () {
+      manager = new BrowserManager();
+    });
+
+    hooks.afterEach(async function () {
+      await manager.stop();
+    });
+
+    // The fake tabs above assume Puppeteer reports a crash as the page's
+    // `error` event while a pending call is still waiting, rather than
+    // rejecting that call first. This holds the assumption to real Chrome.
+    test('a render whose renderer crashes mid-render fails at once', async function (assert) {
+      let browser = await manager.getBrowser();
+      let context = await browser.createBrowserContext();
+      let page = await context.newPage();
+      watchRendererCrash(page);
+      await page.goto('about:blank');
+      let start = Date.now();
+      let render = withTimeout(
+        page,
+        cardId,
+        () => page.evaluate(() => new Promise<never>(() => {})),
+        30_000,
+      );
+      let session = await page.createCDPSession();
+      // The crash takes the session down with the renderer, so the command
+      // never gets an answer.
+      void session.send('Page.crash').catch(() => undefined);
+      let result = await render;
+      assert.true(
+        Date.now() - start < 10_000,
+        'failed well before the render timeout',
+      );
+      assert.strictEqual(
+        (result as RenderError).error?.title,
+        'Renderer crashed',
+        'a crashed-renderer error, not a thrown visit failure',
+      );
+      assert.true(isRendererCrashed(page), 'the crash is remembered');
+      let other = await (await browser.createBrowserContext()).newPage();
+      assert.strictEqual(
+        await other.evaluate(() => 1 + 1),
+        2,
+        'the browser and other tabs carry on',
+      );
+    });
   });
 });

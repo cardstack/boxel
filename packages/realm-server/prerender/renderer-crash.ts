@@ -7,8 +7,9 @@ import type { Page } from 'puppeteer';
 // crashed!"). The page pool watches for it on every tab it opens, and
 // `withTimeout` races `rendererCrash(page)` so a render on a crashed tab fails
 // immediately and retires the tab, rather than holding the render (and the
-// caller's job) until a timeout. A crash between renders is remembered, so the
-// next render on that tab fails at once too.
+// caller's job) until a timeout. A crash between renders is remembered
+// (`isRendererCrashed`), so the pool retires the tab when it next hands it out
+// instead of sending a visit's setup calls to a renderer that is gone.
 
 const crashedPages = new WeakSet<Page>();
 const crashWaiters = new WeakMap<Page, Set<() => void>>();
@@ -26,6 +27,16 @@ export function watchRendererCrash(page: Page): void {
     }
     crashWaiters.delete(page);
   });
+}
+
+export function isRendererCrashed(page: Page): boolean {
+  return crashedPages.has(page);
+}
+
+// How many renders are waiting on this page's crash event. Tests read it to
+// check that a settled render leaves no waiter behind.
+export function pendingCrashWaiters(page: Page): number {
+  return crashWaiters.get(page)?.size ?? 0;
 }
 
 // Resolves when the page's renderer has exited, at once if it already has.

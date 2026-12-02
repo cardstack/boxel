@@ -3442,7 +3442,7 @@ export async function withTimeout<T>(
         status: 500,
         title: 'Renderer crashed',
         message:
-          'The browser process rendering this card exited before the render finished, usually because the render used more memory than the prerender server allows',
+          "The tab's renderer process exited before the render finished, usually because the render used more memory than the prerender server allows",
         additionalErrors: null,
         // The typed marker the index and prerendered-html writers classify
         // a transient failure on (`isTransientRenderError`).

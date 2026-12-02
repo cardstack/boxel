@@ -194,7 +194,7 @@ export class Prerenderer {
         );
         return memory === TIMED_OUT ? null : memory;
       },
-      readLimitMB: () => readMemoryLimitMB('/sys/fs/cgroup'),
+      readLimit: () => readMemoryLimitMB('/sys/fs/cgroup'),
     });
     this.#memoryGuard.start();
     void this.#pagePool.warmStandbys().catch((e) => {

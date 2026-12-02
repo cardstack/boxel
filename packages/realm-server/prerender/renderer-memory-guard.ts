@@ -1,5 +1,9 @@
 import { logger } from '@cardstack/runtime-common';
-import type { CgroupMemory, ChromeProcessMemory } from './chrome-memory.ts';
+import type {
+  CgroupMemory,
+  ChromeProcessMemory,
+  MemoryLimit,
+} from './chrome-memory.ts';
 
 const log = logger('prerenderer');
 
@@ -50,7 +54,7 @@ export interface RendererKill {
 export class RendererMemoryGuard {
   #readCgroup: () => Promise<CgroupMemory | null>;
   #readMemory: () => Promise<ChromeProcessMemory | null>;
-  #readLimitMB: () => Promise<number>;
+  #readLimit: () => Promise<MemoryLimit>;
   #kill: (pid: number) => void;
   #onKill: ((kill: RendererKill) => void) | undefined;
   #intervalMs: number;
@@ -64,7 +68,7 @@ export class RendererMemoryGuard {
   constructor(options: {
     readCgroup: () => Promise<CgroupMemory | null>;
     readMemory: () => Promise<ChromeProcessMemory | null>;
-    readLimitMB: () => Promise<number>;
+    readLimit: () => Promise<MemoryLimit>;
     kill?: (pid: number) => void;
     onKill?: (kill: RendererKill) => void;
     intervalMs?: number;
@@ -73,7 +77,7 @@ export class RendererMemoryGuard {
   }) {
     this.#readCgroup = options.readCgroup;
     this.#readMemory = options.readMemory;
-    this.#readLimitMB = options.readLimitMB;
+    this.#readLimit = options.readLimit;
     this.#kill = options.kill ?? ((pid) => process.kill(pid, 'SIGKILL'));
     this.#onKill = options.onKill;
     this.#intervalMs = options.intervalMs ?? RENDERER_MEMORY_GUARD_INTERVAL_MS;
@@ -107,7 +111,15 @@ export class RendererMemoryGuard {
     }
     this.#checking = true;
     try {
-      this.#limitMB ??= await this.#readLimitMB();
+      if (this.#limitMB === undefined) {
+        let { limitMB, source } = await this.#readLimit();
+        this.#limitMB = limitMB;
+        // Logged once: the guard acts relative to this limit, so a wrong one
+        // makes it act too early or never, and this line is what shows it.
+        log.info(
+          `prerender-memory-guard limitMB=${limitMB} (from the ${source === 'cgroup' ? "container's cgroup limit" : "machine's memory"}); acts at ${Math.round(limitMB * this.#limitFraction)}MB on a renderer of at least ${this.#minRendererMB}MB`,
+        );
+      }
       let threshold = this.#limitMB * this.#limitFraction;
       let cgroup = await this.#readCgroup();
       if (!cgroup || cgroup.workingSetMB < threshold) {
