@@ -641,6 +641,9 @@ export async function automationRunReport(
         ...(writes.pendingRealms
           ? { pendingRealms: writes.pendingRealms }
           : {}),
+        // Why a run whose card turns batched AI on sent its AI requests at
+        // the normal price: `{ reason, message }`.
+        ...(report_.unbatchedAI ? { unbatchedAI: report_.unbatchedAI } : {}),
         logLines: lines.map(
           (line: {
             level?: string;

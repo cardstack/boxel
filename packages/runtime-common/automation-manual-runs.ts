@@ -12,7 +12,11 @@
 // complete or error, and `readAutomationRunReport` answers where a run is:
 // its state, log, timings, cost and the files it staged or saved.
 
-import { readRunAIBatches, type RunAIBatch } from './ai-batches.ts';
+import {
+  readRunAIBatches,
+  type RunAIBatch,
+  type UnbatchedAIReason,
+} from './ai-batches.ts';
 import {
   MANUAL_RUN_TRIGGER,
   type AutomationDeclaration,
@@ -416,6 +420,11 @@ export interface AutomationRunSummary {
   // The batches of AI requests the run's passes sent, oldest first: each a
   // wait inside the run (ADR 030 §1.2).
   batches: RunAIBatch[];
+  // Why the run's card turns batched AI on and its latest pass sent its AI
+  // requests at the normal price, from that pass's log line. Absent when
+  // the card doesn't turn batched AI on, when the pass could batch, or when
+  // the run's log dropped the line at its cap.
+  unbatchedAI?: { reason: UnbatchedAIReason; message: string };
   // As in `AutomationRunReport`.
   stagedFiles?: StagedRunFile[];
   stagedFilesReplacedBy?: string;
@@ -458,9 +467,9 @@ export async function readAutomationRunSummary(
     readRunMilestones(dbAdapter, run.id),
     summarizeRunLog(dbAdapter, run.id),
     query(dbAdapter, [
-      'SELECT seq, at, kind, data FROM automation_run_log WHERE run_id =',
+      'SELECT seq, at, kind, message, data FROM automation_run_log WHERE run_id =',
       param(run.id),
-      "AND source = 'platform' AND kind IN ('call-api', 'resolve', 'commit') ORDER BY seq",
+      "AND source = 'platform' AND (kind IN ('call-api', 'resolve', 'commit') OR (kind = 'trigger' AND data->>'unbatchedReason' IS NOT NULL)) ORDER BY seq",
     ]),
     readRunAIBatches(dbAdapter, run.id),
   ]);
@@ -471,13 +480,20 @@ export async function readAutomationRunSummary(
   let callApiCalls: RunCallApiCall[] = [];
   let resolveCalls: RunResolveCall[] = [];
   let commitLines: CommitLine[] = [];
+  let unbatchedAI: AutomationRunSummary['unbatchedAI'];
   for (let row of callLines) {
     let seq = Number(row.seq);
     let at = new Date(row.at as string).toISOString();
     let data = (
       typeof row.data === 'string' ? JSON.parse(row.data) : (row.data ?? {})
     ) as Record<string, unknown>;
-    if (row.kind === 'call-api') {
+    if (row.kind === 'trigger') {
+      // Lines are in order, so the latest pass's reason is the one kept.
+      unbatchedAI = {
+        reason: String(data.unbatchedReason) as UnbatchedAIReason,
+        message: String(row.message ?? ''),
+      };
+    } else if (row.kind === 'call-api') {
       callApiCalls.push({
         seq,
         at,
@@ -516,6 +532,7 @@ export async function readAutomationRunSummary(
     callApiCalls,
     resolveCalls,
     batches,
+    ...(unbatchedAI ? { unbatchedAI } : {}),
   };
   if (run.dryRun && run.state === 'complete') {
     summary.stagedFiles = await listAutomationPreviewFiles(dbAdapter, run.id);

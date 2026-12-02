@@ -1086,3 +1086,84 @@ export async function recordAIBatchResultsRead(
     param(batchId),
   ]);
 }
+
+// Why a pass of a run whose card turns on `batchedAI` sends its AI requests
+// at the normal price, as the run's log line and its report name it:
+// - `preview`: the run is a Preview, which never batches (ADR 030 §1.1).
+// - `not-switched-on`: the automation isn't switched on, as for a Run now
+//   before its switch-on. Batched AI is the payer's choice at switch-on,
+//   recorded in the automation's caps snapshot, so only the runs of a
+//   switched-on automation batch, a Run now among them.
+// - `switched-on-without-batched-ai`: the automation's caps snapshot doesn't
+//   turn batched AI on, as when its payer switched it on, or last resumed it,
+//   before the card turned `batchedAI` on.
+// - `no-batches-left`: the run has sent `MAX_RUN_BATCHES` batches.
+// A batch the realm server refuses at submit, such as one whose reservation
+// of twice its worst case would pass the run's `aiCredits` cap, is named by
+// the run's tab in a log line of its own, since only the submit knows it.
+export type UnbatchedAIReason =
+  | 'preview'
+  | 'not-switched-on'
+  | 'switched-on-without-batched-ai'
+  | 'no-batches-left';
+
+export type RunBatching =
+  | { batching: true }
+  | {
+      batching: false;
+      unbatched?: { reason: UnbatchedAIReason; message: string };
+    };
+
+// Whether a pass of a run may send its AI requests as a batch: a run, not a
+// Preview, whose card turns batched AI on, of an automation switched on with
+// batched AI in its caps snapshot, while the run has batches left (ADR 030
+// §1.1, §1.7). A pass of a card that doesn't turn batched AI on has no reason
+// to give: nothing asked it to batch.
+export function runBatchingOf({
+  cardBatchedAI,
+  dryRun,
+  switchedOn,
+  snapshotBatchedAI,
+  batchesSent,
+  maxBatches,
+}: {
+  cardBatchedAI: boolean;
+  dryRun: boolean;
+  switchedOn: boolean;
+  snapshotBatchedAI: boolean;
+  batchesSent: number;
+  maxBatches: number;
+}): RunBatching {
+  let unbatched = (reason: UnbatchedAIReason, message: string) => ({
+    batching: false as const,
+    unbatched: { reason, message },
+  });
+  if (!cardBatchedAI) {
+    return { batching: false };
+  }
+  if (dryRun) {
+    return unbatched(
+      'preview',
+      'The card turns batched AI on, and a Preview sends its AI requests at the normal price',
+    );
+  }
+  if (!switchedOn) {
+    return unbatched(
+      'not-switched-on',
+      "The card turns batched AI on, and the automation isn't switched on, so this run sends its AI requests at the normal price: only the runs of an automation switched on with batched AI batch them, a Run now among them",
+    );
+  }
+  if (!snapshotBatchedAI) {
+    return unbatched(
+      'switched-on-without-batched-ai',
+      'The card turns batched AI on, and the automation was switched on, or last resumed, without it, so this run sends its AI requests at the normal price until the automation is resumed with batched AI on',
+    );
+  }
+  if (batchesSent >= maxBatches) {
+    return unbatched(
+      'no-batches-left',
+      `The run has sent ${batchesSent} batches, the most a run sends, so this pass sends its AI requests at the normal price`,
+    );
+  }
+  return { batching: true };
+}
