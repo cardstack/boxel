@@ -1,15 +1,6 @@
 {
   "main": [
     {
-      "run": 45518424584,
-      "at": "2026-11-25T00:29:03Z",
-      "minutes": 172.9,
-      "slowestShard": 12.8,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": false
-    },
-    {
       "run": 45526598053,
       "at": "2026-11-25T01:33:19Z",
       "minutes": 173.3,
@@ -359,36 +350,18 @@
       "shards": 16,
       "runsOn": true,
       "indexCache": false
+    },
+    {
+      "run": 46794313861,
+      "at": "2026-12-02T02:20:43Z",
+      "minutes": 201.9,
+      "slowestShard": 14.4,
+      "shards": 16,
+      "runsOn": true,
+      "indexCache": false
     }
   ],
   "pullRequest": [
-    {
-      "run": 46031741750,
-      "at": "2026-11-27T16:13:21Z",
-      "minutes": 265.8,
-      "slowestShard": 21.7,
-      "shards": 16,
-      "runsOn": false,
-      "indexCache": true
-    },
-    {
-      "run": 46031825042,
-      "at": "2026-11-27T16:13:56Z",
-      "minutes": 273.4,
-      "slowestShard": 21.2,
-      "shards": 16,
-      "runsOn": false,
-      "indexCache": true
-    },
-    {
-      "run": 46034089772,
-      "at": "2026-11-27T16:29:48Z",
-      "minutes": 277.4,
-      "slowestShard": 20.1,
-      "shards": 16,
-      "runsOn": true,
-      "indexCache": true
-    },
     {
       "run": 46041668308,
       "at": "2026-11-27T17:25:04Z",
@@ -3037,6 +3010,33 @@
       "run": 46776161488,
       "at": "2026-12-02T00:07:59Z",
       "minutes": null
+    },
+    {
+      "run": 46784658469,
+      "at": "2026-12-02T01:07:31Z",
+      "minutes": 282.6,
+      "slowestShard": 22.6,
+      "shards": 16,
+      "runsOn": false,
+      "indexCache": true
+    },
+    {
+      "run": 46789729753,
+      "at": "2026-12-02T01:45:19Z",
+      "minutes": 263,
+      "slowestShard": 21.1,
+      "shards": 16,
+      "runsOn": false,
+      "indexCache": true
+    },
+    {
+      "run": 46789741573,
+      "at": "2026-12-02T01:45:25Z",
+      "minutes": 258.9,
+      "slowestShard": 21.2,
+      "shards": 16,
+      "runsOn": false,
+      "indexCache": true
     }
   ]
 }
