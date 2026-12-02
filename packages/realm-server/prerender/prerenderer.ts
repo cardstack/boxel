@@ -46,6 +46,7 @@ import {
   type VisitMemory,
 } from './chrome-memory.ts';
 import { RendererMemoryGuard } from './renderer-memory-guard.ts';
+import { RendererCrashedTabError } from './renderer-crash.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import { maybeAutoCaptureHeapSnapshot } from './heap-snapshot.ts';
 import {
@@ -586,6 +587,14 @@ export class Prerenderer {
             );
             throw e;
           }
+          // The pool had only a crashed tab to give. The browser is fine, so
+          // a restart would only cost every other affinity its warm tabs.
+          if (e instanceof RendererCrashedTabError) {
+            log.warn(
+              `module prerender of ${url} (realm ${realm}): ${e.message}`,
+            );
+            throw e;
+          }
           log.error(
             `module prerender attempt for ${url} (realm ${realm}) failed with error, restarting browser`,
             e,
@@ -1011,6 +1020,14 @@ export class Prerenderer {
               affinityKey,
               overallStart,
               url,
+            );
+            throw e;
+          }
+          // The pool had only a crashed tab to give. The browser is fine, so
+          // a restart would only cost every other affinity its warm tabs.
+          if (e instanceof RendererCrashedTabError) {
+            log.warn(
+              `visit prerender of ${url} (realm ${realm}): ${e.message}`,
             );
             throw e;
           }

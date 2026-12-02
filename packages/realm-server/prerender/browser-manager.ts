@@ -197,8 +197,11 @@ export class BrowserManager {
   // `timeoutMs`. `Browser.getVersion` is served by the browser process, not a
   // renderer, so a tab pegged by card code does not make it late; a browser
   // that stops answering it stops answering the `Target.*` calls a teardown
-  // needs as well. With no browser running there is nothing to answer, and
-  // nothing to kill, so that reads as responsive.
+  // needs as well. The command is sent on a session of its own rather than
+  // through `browser.version()`, which answers from Puppeteer's cache after
+  // its first call and so never reaches Chrome again. With no browser running
+  // there is nothing to answer, and nothing to kill, so that reads as
+  // responsive.
   async answersWithin(timeoutMs: number): Promise<boolean> {
     let browser = this.#browser;
     if (!browser) {
@@ -207,10 +210,18 @@ export class BrowserManager {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        browser.version().then(
-          () => true,
-          () => false,
-        ),
+        browser
+          .target()
+          .createCDPSession()
+          .then((session) =>
+            session
+              .send('Browser.getVersion')
+              .finally(() => void session.detach().catch(() => undefined)),
+          )
+          .then(
+            () => true,
+            () => false,
+          ),
         new Promise<boolean>((resolve) => {
           timer = setTimeout(() => resolve(false), timeoutMs);
         }),

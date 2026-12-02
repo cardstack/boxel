@@ -132,5 +132,24 @@ module(basename(import.meta.filename), function () {
         'the browser and other tabs carry on',
       );
     });
+
+    // The restart probe has to reach Chrome itself: Puppeteer caches
+    // `browser.version()` after the launch asks for it, and a cached answer
+    // would call a hung browser responsive.
+    test('the restart probe notices a browser that has stopped answering', async function (assert) {
+      await manager.getBrowser();
+      assert.true(await manager.answersWithin(5000), 'a running browser');
+      let pid = manager.browserPid();
+      assert.ok(pid, 'the browser this test launched');
+      process.kill(pid!, 'SIGSTOP');
+      try {
+        assert.false(
+          await manager.answersWithin(500),
+          'a browser whose process is stopped',
+        );
+      } finally {
+        process.kill(pid!, 'SIGCONT');
+      }
+    });
   });
 });

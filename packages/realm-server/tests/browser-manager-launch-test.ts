@@ -44,8 +44,20 @@ async function waitUntil(condition: () => boolean, message: string) {
 
 module(basename(import.meta.filename), function () {
   module('answersWithin', function () {
-    function managerWith(version: () => Promise<string>) {
-      let fake = { process: () => null, version, close: async () => {} };
+    // `version` answers the launch's version log; `getVersion` answers the
+    // probe's `Browser.getVersion`, sent on a session of its own.
+    function managerWith(getVersion: () => Promise<unknown>) {
+      let fake = {
+        process: () => null,
+        version: async () => 'fake',
+        close: async () => {},
+        target: () => ({
+          createCDPSession: async () => ({
+            send: getVersion,
+            detach: async () => {},
+          }),
+        }),
+      };
       return new BrowserManager({
         launchChrome: async () => fake as unknown as Browser,
       });
@@ -58,12 +70,7 @@ module(basename(import.meta.filename), function () {
     });
 
     test('a browser that does not answer in time is not', async function (assert) {
-      // The launch logs the version, so the browser answers that first call
-      // and hangs from then on.
-      let calls = 0;
-      let manager = managerWith(() =>
-        calls++ === 0 ? Promise.resolve('fake') : new Promise<string>(() => {}),
-      );
+      let manager = managerWith(() => new Promise<never>(() => {}));
       await manager.getBrowser();
       let start = Date.now();
       assert.false(await manager.answersWithin(50));

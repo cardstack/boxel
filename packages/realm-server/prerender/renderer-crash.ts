@@ -11,6 +11,16 @@ import type { Page } from 'puppeteer';
 // (`isRendererCrashed`), so the pool retires the tab when it next hands it out
 // instead of sending a visit's setup calls to a renderer that is gone.
 
+// Thrown by the page pool instead of handing a caller a tab whose renderer
+// has exited when it has no other tab to give: every call on that tab would
+// wait out the protocol timeout. The Prerenderer answers it without
+// restarting the browser, and the server returns it as a 503, which the
+// visit and module callers count as a transient failure of the prerender
+// path rather than a verdict on the card.
+export class RendererCrashedTabError extends Error {
+  name = 'RendererCrashedTabError';
+}
+
 const crashedPages = new WeakSet<Page>();
 const crashWaiters = new WeakMap<Page, Set<() => void>>();
 
