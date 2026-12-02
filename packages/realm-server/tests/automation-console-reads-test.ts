@@ -30,6 +30,10 @@ import {
   logRunPlatformLine,
 } from '@cardstack/runtime-common/automation-run-log';
 import { callApiLogLine } from '@cardstack/runtime-common/automation-run-limits';
+import {
+  runBatchingOf,
+  unbatchedAILogLine,
+} from '@cardstack/runtime-common/ai-batches';
 import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
 import {
   previewFilesKeptUntil,
@@ -422,6 +426,47 @@ module(basename(import.meta.filename), function (hooks) {
         staged: [],
         stagedReplacedBy: later.id,
       });
+    });
+
+    test('a run’s report says why Boxel didn’t let it batch', async function (assert) {
+      let run = await newRun(WRITER);
+      let plain = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: run.id,
+      });
+      assert.strictEqual(plain.status, 200, plain.text);
+      assert.false(
+        'unbatchedAI' in plain.body.data.attributes,
+        'a run whose log gives no reason has none in its report',
+      );
+
+      let unbatched = runBatchingOf({
+        cardBatchedAI: true,
+        dryRun: false,
+        automation: undefined,
+        batchesSent: 0,
+        maxBatches: 5,
+      });
+      if (unbatched.batching || !unbatched.unbatched) {
+        throw new Error('a Run now before the switch-on gives a reason');
+      }
+      await logRunPlatformLine(
+        dbAdapter,
+        run.id,
+        unbatchedAILogLine(unbatched.unbatched),
+      );
+      let response = await get(AUTOMATION_RUN_REPORT_PATH, WRITER, {
+        run: run.id,
+      });
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(
+        response.body.data.attributes.unbatchedAI,
+        unbatched.unbatched,
+        'the report gives the reason and the message from the run’s log',
+      );
+      assert.strictEqual(
+        response.body.data.attributes.unbatchedAI.reason,
+        'not-switched-on',
+      );
     });
 
     test('a run’s report lists the batches its passes sent, how each ended and what Boxel charged', async function (assert) {

@@ -12,6 +12,7 @@ import {
   listAIBatchesForRun,
   recordAIBatchUnreadable,
   runBatchingOf,
+  unbatchedAILogLine,
 } from '../ai-batches.ts';
 import { MAX_RUN_BATCHES, getRunJournal } from '../automation-run-journal.ts';
 import { MAX_RUN_SECONDS } from '../automation-declaration.ts';
@@ -742,8 +743,7 @@ async function attemptRun(
   let batching = runBatchingOf({
     cardBatchedAI: declaration.declaration.batchedAI,
     dryRun,
-    switchedOn: identity.automation !== undefined,
-    snapshotBatchedAI: identity.automation?.capsSnapshot.batchedAI === true,
+    automation: identity.automation,
     batchesSent: (await listAIBatchesForRun(dbAdapter, runId)).length,
     maxBatches: MAX_RUN_BATCHES,
   });
@@ -751,12 +751,11 @@ async function attemptRun(
     // A card that turns batched AI on and a pass that can't batch: the log
     // says why its AI requests go at the normal price, and the run's report
     // reads the reason from this line.
-    await logRunPlatformLine(dbAdapter, runId, {
-      kind: 'trigger',
-      level: 'info',
-      message: batching.unbatched.message,
-      data: { batchedAI: false, unbatchedReason: batching.unbatched.reason },
-    });
+    await logRunPlatformLine(
+      dbAdapter,
+      runId,
+      unbatchedAILogLine(batching.unbatched),
+    );
   }
 
   let scriptInput: AutomationScriptInput = {

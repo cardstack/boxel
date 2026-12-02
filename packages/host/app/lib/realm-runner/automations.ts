@@ -641,8 +641,8 @@ export async function automationRunReport(
         ...(writes.pendingRealms
           ? { pendingRealms: writes.pendingRealms }
           : {}),
-        // Why a run whose card turns batched AI on sent its AI requests at
-        // the normal price: `{ reason, message }`.
+        // Why Boxel didn't let a run whose card turns batched AI on batch:
+        // `{ reason, message }` (`UnbatchedAIReason`).
         ...(report_.unbatchedAI ? { unbatchedAI: report_.unbatchedAI } : {}),
         logLines: lines.map(
           (line: {

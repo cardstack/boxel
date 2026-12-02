@@ -420,10 +420,13 @@ export interface AutomationRunSummary {
   // The batches of AI requests the run's passes sent, oldest first: each a
   // wait inside the run (ADR 030 §1.2).
   batches: RunAIBatch[];
-  // Why the run's card turns batched AI on and its latest pass sent its AI
-  // requests at the normal price, from that pass's log line. Absent when
-  // the card doesn't turn batched AI on, when the pass could batch, or when
-  // the run's log dropped the line at its cap.
+  // Why the worker didn't let a pass of the run batch, though its card turns
+  // batched AI on (`UnbatchedAIReason`), from that pass's log line. Absent
+  // when the card doesn't turn batched AI on, when every pass was allowed to
+  // batch, or when the run's log dropped the line at its cap. A pass allowed
+  // to batch can still send requests at the normal price (several models, a
+  // refused submit, a late batch, a full journal), which only its log lines
+  // say, so an absent reason doesn't mean the run's requests were batched.
   unbatchedAI?: { reason: UnbatchedAIReason; message: string };
   // As in `AutomationRunReport`.
   stagedFiles?: StagedRunFile[];
@@ -488,7 +491,7 @@ export async function readAutomationRunSummary(
       typeof row.data === 'string' ? JSON.parse(row.data) : (row.data ?? {})
     ) as Record<string, unknown>;
     if (row.kind === 'trigger') {
-      // Lines are in order, so the latest pass's reason is the one kept.
+      // Lines are in order, so the latest reason is the one kept.
       unbatchedAI = {
         reason: String(data.unbatchedReason) as UnbatchedAIReason,
         message: String(row.message ?? ''),

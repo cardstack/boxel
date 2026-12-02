@@ -2074,6 +2074,25 @@ module(basename(import.meta.filename), function (hooks) {
       { batching: false, unbatched: ['switched-on-without-batched-ai'] },
       'a Run now of that automation',
     );
+
+    // A Run now while the automation is paused: a run that waited on a batch
+    // would wait for the resume, so it doesn't batch.
+    await query(dbAdapter, [
+      "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{batchedAI}', 'true') WHERE automation_id =",
+      param(automationId(BATCHED)),
+    ]);
+    await pauseAutomation(
+      dbAdapter,
+      { automationId: automationId(BATCHED), user: OWNER },
+      { matrixServerName: 'localhost', virtualNetwork },
+    );
+    let pausedRunNow = await newRun(BATCHED);
+    assert.deepEqual(
+      await batching(pausedRunNow),
+      { batching: false, unbatched: ['automation-not-active'] },
+      'a Run now of a paused automation sends its AI requests at the normal price, and says why',
+    );
+    assert.strictEqual(await reported(pausedRunNow), 'automation-not-active');
   });
 
   test('a script that doesn’t parse is refused before it runs', async function (assert) {
