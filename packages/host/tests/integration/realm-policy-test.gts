@@ -1107,6 +1107,11 @@ module('Integration | realm policy', function (hooks) {
             paths: ['archive/'],
             grants: [{ operation: 'delete' }],
           },
+          {
+            targetType: { module: '../classroom', name: 'Classroom' },
+            paths: ['../outside/'],
+            grants: [{ operation: 'read' }],
+          },
         ]),
       },
     });
@@ -1116,11 +1121,28 @@ module('Integration | realm policy', function (hooks) {
 
     await renderCard(loader, policy, 'isolated');
     assert
-      .dom('[data-test-policy-rule-path]')
+      .dom(
+        '[data-test-policy-rule]:nth-child(1) [data-test-policy-rule-paths] [data-test-path-specifier-prefix]',
+      )
       .hasText('archive/', 'the rule lists its paths');
+    assert
+      .dom(
+        '[data-test-policy-rule]:nth-child(1) [data-test-path-specifier-invalid]',
+      )
+      .doesNotExist('a valid prefix is not marked');
     assert
       .dom('[data-test-operation-grant-paths]')
       .doesNotExist('its grant has no paths of its own');
+    assert
+      .dom(
+        '[data-test-policy-rule]:nth-child(2) [data-test-policy-rule-paths] [data-test-path-specifier-invalid]',
+      )
+      .exists('a rule prefix the path specifier refuses is marked invalid');
+    assert
+      .dom(
+        '[data-test-policy-rule]:nth-child(2) [data-test-policy-rule-inactive]',
+      )
+      .exists('and its rule is out of force');
 
     await ask(TEACHER, `${testRealmURL}classrooms/room-204`, 'delete');
     assert.dom('[data-test-explanation-decision]').hasText('denied');
@@ -1142,7 +1164,7 @@ module('Integration | realm policy', function (hooks) {
     await renderCard(loader, policy, 'edit');
     assert
       .dom('[data-test-policy-rule-paths-field]')
-      .exists({ count: 1 }, 'the rule can be given paths while editing');
+      .exists({ count: 2 }, 'each rule can be given paths while editing');
   });
 
   test('a grant that does not compile is marked inactive among the live ones, and its issue names its rule and grant', async function (assert) {
