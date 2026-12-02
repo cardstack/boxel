@@ -261,15 +261,15 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(before.state, 1, 'and a state row');
     assert.true(before.paths > 0, 'and the state of its paths');
 
+    reported = [];
     assert.strictEqual(await realmRequest('delete', owner, realm.url), 204);
 
     assert.deepEqual(await deleteEvents(realm.url), [
       { realmId: realm.id, author: owner, channel: 'system' },
     ]);
-    assert.true(
-      reported.some(
-        (record) => record.realm === realm.url && record.outcome === 'written',
-      ),
+    assert.deepEqual(
+      reported.map(({ realm, outcome }) => ({ realm, outcome })),
+      [{ realm: realm.url, outcome: 'written' }],
       'the deletion is reported written',
     );
     await waitForRemoval(realm.id);
