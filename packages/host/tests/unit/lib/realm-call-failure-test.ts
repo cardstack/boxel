@@ -66,10 +66,10 @@ module('Unit | realm-runner | realm call failure text', function () {
     assert.strictEqual(
       realmCallFailureText(
         'fs.writeText',
-        ['feed/vail-co/2026-12-01.json', '{}'],
+        ['feed/example-resort/2026-12-01.json', '{}'],
         rejection,
       ),
-      'realm.fs.writeText("feed/vail-co/2026-12-01.json") failed: File size exceeds the limit (HTTP 413)',
+      'realm.fs.writeText("feed/example-resort/2026-12-01.json") failed: File size exceeds the limit (HTTP 413)',
     );
     assert.strictEqual(
       realmCallFailureText('fs.copy', ['a.json', 'b.json'], new Error('No')),

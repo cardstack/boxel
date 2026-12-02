@@ -10,7 +10,6 @@ import {
   ensureTrailingSlash,
   isAbsoluteIdentifier,
   isBinaryContentType,
-  isCardDocumentString,
   isCardInstance,
   isFileDefInstance,
   isPrefixForm,
@@ -26,6 +25,7 @@ import {
   SKILLS_REALM_PREFIX,
   SupportedMimeType,
   validateWriteSize,
+  writeSizeTypeOf,
   type CapabilityAnswer,
   type CapabilityCheck,
   type CardResource,
@@ -1527,7 +1527,7 @@ class RealmFsSession {
       }
       return;
     }
-    let card = url.endsWith('.json') && isCardDocumentString(content);
+    let card = writeSizeTypeOf(url, content) === 'card';
     let limit = card ? this.cardSizeLimitBytes : this.fileSizeLimitBytes;
     // A UTF-8 character is 1 to 4 bytes, so the length alone settles most
     // contents without encoding them.
@@ -6228,12 +6228,13 @@ export default class RunRealmCodeTool extends HostBaseTool<
         ) {
           throw new Error(`File changed while the script ran: ${url}`);
         }
+        let sizeType = writeSizeTypeOf(url, content);
         validateWriteSize(
           content,
-          url.endsWith('.json')
+          sizeType === 'card'
             ? this.environmentService.cardSizeLimitBytes
             : this.environmentService.fileSizeLimitBytes,
-          url.endsWith('.json') ? 'card' : 'file',
+          sizeType,
         );
         let response = await this.network.authedFetch(url, {
           method: 'POST',

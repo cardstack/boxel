@@ -1799,6 +1799,7 @@ export {
   fileSizeLimitFor,
   validateByteLength,
   validateWriteSize,
+  writeSizeTypeOf,
 } from './write-size-validation.ts';
 export {
   computeContentHash,

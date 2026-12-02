@@ -702,6 +702,7 @@ import {
   fileSizeLimitFor,
   validateByteLength,
   validateWriteSize,
+  writeSizeTypeOf,
 } from './write-size-validation.ts';
 import {
   isSplicedSource,
@@ -2651,10 +2652,8 @@ function writeSizeType(
   if (isSplicedSource(content)) {
     return 'card';
   }
-  return localPath.endsWith('.json') &&
-    typeof content === 'string' &&
-    isCardDocumentString(content)
-    ? 'card'
+  return typeof content === 'string'
+    ? writeSizeTypeOf(localPath, content)
     : 'file';
 }
 
@@ -6961,11 +6960,7 @@ export class Realm {
           }
         }
         let sizeType: 'card' | 'file' =
-          typeof content === 'string' &&
-          path.endsWith('.json') &&
-          isCardDocumentString(content)
-            ? 'card'
-            : 'file';
+          typeof content === 'string' ? writeSizeTypeOf(path, content) : 'file';
         this.assertWriteSize(content, sizeType, path);
         // The stored file is opened before it is read, so its length can rule
         // the comparison out without any of it being held. Only a file of

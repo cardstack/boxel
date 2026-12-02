@@ -6,7 +6,6 @@ import { v4 as uuidv4 } from 'uuid';
 
 import {
   formattedError,
-  isCardDocumentString,
   isJsonContentType,
   POLICY_AUDIT_CONFIRMATION_HEADER,
   policyShareAuditFromErrorBody,
@@ -26,6 +25,7 @@ import { createAtomicDocument } from '@cardstack/runtime-common/atomic-document'
 import {
   fileSizeLimitFor,
   validateWriteSize,
+  writeSizeTypeOf,
 } from '@cardstack/runtime-common/write-size-validation';
 
 import LimitedSet from '../lib/limited-set';
@@ -404,13 +404,11 @@ export default class CardService extends Service {
       // Resolved inside the try so an identifier that resolves nowhere is
       // reported like any other failed write.
       let url = this.toURL(id);
-      // The realm holds a card document to the card limit, and any other
-      // file, a `.json` of plain data included, to the file limit.
-      let sizeType: 'card' | 'file' =
-        url.href.endsWith('.json') && isCardDocumentString(content)
-          ? 'card'
-          : 'file';
-      this.validateSizeLimit(url.href, content, sizeType);
+      this.validateSizeLimit(
+        url.href,
+        content,
+        writeSizeTypeOf(url.href, content),
+      );
       let clientRequestId = options?.clientRequestId ?? `${type}:${uuidv4()}`;
       this.clientRequestIds.add(clientRequestId);
 

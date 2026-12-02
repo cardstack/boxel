@@ -628,6 +628,75 @@ module('Integration | tools | run-automation-script', function (hooks) {
     );
   });
 
+  test('in a realm the card gives write, a .json of plain data is held to the file limit and a card document to the card limit', async function (assert) {
+    let posted: string[] = [];
+    let network = getService('network');
+    let handler = async (request: Request) => {
+      if (!request.url.startsWith(otherRealmURL)) {
+        return null;
+      }
+      if (request.method === 'GET') {
+        return new Response('not found', { status: 404 });
+      }
+      posted.push(request.url);
+      return new Response(null, { status: 204 });
+    };
+    let environment = getService('environment-service');
+    let limits = {
+      card: environment.cardSizeLimitBytes,
+      file: environment.fileSizeLimitBytes,
+    };
+    environment.cardSizeLimitBytes = 512;
+    environment.fileSizeLimitBytes = 4096;
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+      let { done } = run(
+        `
+          const other = ${JSON.stringify(otherRealmURL)};
+          const data = JSON.stringify({ readings: 'x'.repeat(1000) });
+          const card = JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { notes: 'x'.repeat(600) },
+              meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+            },
+          });
+          const saved = await realm.fs.writeText(other + 'feed/day.json', data);
+          let refused;
+          try {
+            await realm.fs.writeText(other + 'Pet/big.json', card);
+          } catch (e) {
+            refused = e.message;
+          }
+          return { saved: saved.saved, refused };
+        `,
+        {
+          io: tool.automationRealmIO(testRealmURL, {
+            runToken: 'the-run-token',
+            otherRealms: [otherRealmURL],
+            writeRealms: [otherRealmURL],
+          }),
+        },
+      );
+      let result = JSON.parse((await done).scriptResult);
+      assert.true(result.saved, 'a 1,000-byte .json of plain data is saved');
+      assert.strictEqual(
+        result.refused,
+        `realm.fs.writeText can write at most 512 bytes in one card's file; the content for ${otherRealmURL}Pet/big.json is 705 bytes`,
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+      environment.cardSizeLimitBytes = limits.card;
+      environment.fileSizeLimitBytes = limits.file;
+    }
+    assert.deepEqual(
+      posted,
+      [`${otherRealmURL}feed/day.json`],
+      'only the plain-data file is sent',
+    );
+  });
+
   test('a script that writes one other realm is refused a write to another it only reads', async function (assert) {
     let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
     let elsewhere = 'http://test-realm/elsewhere/';
@@ -854,11 +923,11 @@ return 'done';`,
             : Promise.resolve(null),
       );
     let expected =
-      'realm.fs.writeText("feed/vail-co/2026-12-01.json") failed: Payload Too Large: File size (600000 bytes) exceeds maximum allowed size (524288 bytes) (HTTP 413)';
+      'realm.fs.writeText("feed/example-resort/2026-12-01.json") failed: Payload Too Large: File size (600000 bytes) exceeds maximum allowed size (524288 bytes) (HTTP 413)';
 
     let caught = await script(`
       try {
-        await realm.fs.writeText('feed/vail-co/2026-12-01.json', '{}');
+        await realm.fs.writeText('feed/example-resort/2026-12-01.json', '{}');
       } catch (error) {
         return { name: error.name, message: error.message };
       }
@@ -869,7 +938,9 @@ return 'done';`,
     });
 
     await assert.rejects(
-      script(`await realm.fs.writeText('feed/vail-co/2026-12-01.json', '{}');`),
+      script(
+        `await realm.fs.writeText('feed/example-resort/2026-12-01.json', '{}');`,
+      ),
       (error: unknown) =>
         error instanceof RealmCallFailure && error.message === expected,
       'a call the script lets through fails the run with the same message',
