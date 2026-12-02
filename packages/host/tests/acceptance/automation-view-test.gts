@@ -355,7 +355,7 @@ module('Acceptance | automation view', function (hooks) {
     assert.dom('[data-test-automation-header-state]').doesNotExist();
     assert.dom('[data-test-automation-trigger-progress]').doesNotExist();
     assert
-      .dom('[data-test-automation]')
+      .dom('[data-test-automation-trigger-schedule]')
       .includesText(
         '30 runs in all or until the end of Jan 15, 2030, whichever comes first.',
         "the card's own bounds still read, in the schedule's sentence",
