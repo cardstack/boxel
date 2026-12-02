@@ -501,6 +501,11 @@ function translateSort(value: unknown, rootAnchor: unknown): unknown[] {
           throw invalidQuery(`${pointer}/by: by must be a string`);
         }
         out.by = stripItemPrefix(v, `${pointer}/by`);
+        // The host now spells the relevance sort as Query V2 does,
+        // `item.textRelevance`; it is this grammar's `_matchRelevance`.
+        if (out.by === 'textRelevance') {
+          out.by = MATCH_RELEVANCE_SORT_KEY;
+        }
       } else if (key === ITEM_ANCHOR) {
         out.on = v;
       } else if (key === 'direction') {
