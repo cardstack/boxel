@@ -95,8 +95,9 @@ export type CardJsonAssembly =
   // rather than a card that does not exist, and the caller says so — letting a
   // client hold a placeholder until the realm broadcasts the index event.
   | { kind: 'not-indexed' }
-  // The card's type definition is still being rendered and did not finish
-  // within the read's deadline. The card itself may be indexed and healthy,
+  // The card's type definition can't be read just now: its render did not
+  // finish within the read's deadline, or the lookup failed transiently. The
+  // card itself may be indexed and healthy,
   // so this is neither of the two above: the caller answers a 503 that says
   // when to retry, carrying the refusal's title and detail.
   | {

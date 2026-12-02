@@ -1685,13 +1685,15 @@ export type OperationErrorCode =
   // alone; a type definition the request is waiting on is
   // `definition-not-ready`.
   | 'target-not-indexed'
-  // A type definition the request needs is still being rendered. Definitions
+  // A type definition the request needs can't be read just now. Definitions
   // come from the realm's definition cache, not from the index: on a miss the
   // realm renders the module, and a render that has not finished within the
-  // request's deadline turns the request away rather than holding it open.
-  // Nothing was done and nothing the caller sent is wrong, so it carries a 503
-  // with `meta.retryAfterSeconds`, and the render keeps going so that a retry
-  // finds the definition cached.
+  // request's deadline turns the request away rather than holding it open, as
+  // does a lookup that failed transiently (its module's render timed out, or
+  // the prerenderer was unavailable). Nothing was done and nothing the caller
+  // sent is wrong, so it carries a 503 with `meta.retryAfterSeconds`, and a
+  // retry gets a fresh lookup: the render keeps going, and a transient
+  // failure's cached error expires within that interval.
   | 'definition-not-ready'
   // The target exists but its index row is an error row, so there is no clean
   // state to work from. The row's own HTTP status carries through, which is
@@ -1922,12 +1924,13 @@ export async function unresolvableAsUndefined<T>(
 
 export { DEFINITION_RETRY_AFTER_SECONDS };
 
-// A refusal over a type definition the realm is still rendering: a miss in its
-// definition cache whose render is queued behind other work and did not finish
-// within the request's deadline. Nothing was done, and nothing the caller sent
-// is wrong, so it is a `definition-not-ready` 503 with
-// `meta.retryAfterSeconds`, which the operations response and the card+json
-// read turn into a `Retry-After`.
+// A refusal over a type definition the realm can't read just now. Either a
+// miss in its definition cache is rendering behind other work and did not
+// finish within the request's deadline, or the lookup failed in a way that
+// says nothing about whether the type exists (`transientDefinitionRefusal`).
+// Nothing was done, and nothing the caller sent is wrong, so it is a
+// `definition-not-ready` 503 with `meta.retryAfterSeconds`, which the
+// operations response and the card+json read turn into a `Retry-After`.
 export function definitionNotReady(
   id: string | undefined,
   codeRef: unknown,
@@ -1941,6 +1944,14 @@ export function definitionNotReady(
     detail: `the definition of ${JSON.stringify(codeRef)} ${reason}; retry shortly`,
     meta: { retryAfterSeconds: DEFINITION_RETRY_AFTER_SECONDS },
   });
+}
+
+// The refusal for a definition lookup that failed transiently
+// (`isTransientDefinitionLookupError`): a failure that says nothing about
+// whether the type exists. The request path's lookup and the router both
+// answer such a failure with it.
+export function transientDefinitionRefusal(codeRef: unknown): OperationFailure {
+  return definitionNotReady(undefined, codeRef, 'could not be read just now');
 }
 
 // How long a writer turned away by `WriteLockTimeoutError` is told to wait
@@ -1988,8 +1999,8 @@ export function isWriteLockTimeout(err: unknown): err is OperationFailure {
 // the predicate throws. A caller who may read the realm is told it as the 500
 // it is.
 //
-// A refusal over a card not indexed yet, or a definition still being
-// rendered, keeps its status, its code and its retry hint and loses the rest:
+// A refusal over a card not indexed yet, or a definition that can't be read
+// just now, keeps its status, its code and its retry hint and loses the rest:
 // the detail of a definition's names its type, which is the realm's module
 // path and export name, and the id names a card. Such a caller may be told to
 // wait, not what they are waiting for.
@@ -2010,7 +2021,7 @@ export function refusalForNonReader(error: OperationError): OperationError {
       title: error.title,
       detail:
         error.code === 'definition-not-ready'
-          ? 'a definition this request needs is still being rendered; retry shortly'
+          ? 'a definition this request needs could not be read just now; retry shortly'
           : 'what this request needs is not indexed yet; retry shortly',
       meta: {
         ...(entry !== undefined ? { entry } : {}),
