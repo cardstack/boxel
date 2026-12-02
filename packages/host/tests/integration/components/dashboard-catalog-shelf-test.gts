@@ -445,7 +445,7 @@ module(
       assert.dom('[data-test-catalog-shelf-pending]').doesNotExist();
       assert
         .dom('[data-test-catalog-empty]')
-        .hasText('No catalogs yet. Add one with the gear.');
+        .hasText('No catalogs yet. Add public realms with the gear.');
     });
   },
 );

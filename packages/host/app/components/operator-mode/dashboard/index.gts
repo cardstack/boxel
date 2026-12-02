@@ -96,7 +96,7 @@ const SCOPE_OPTIONS: { value: Scope; label: string }[] = [
 
 // What a section says when Hosted hides everything in it.
 function hostedEmptyMessage(what: string) {
-  return `None of ${what} are hosted. Switch to All to see them.`;
+  return `None of your ${what} are hosted. Switch to All to see them.`;
 }
 
 export default class Dashboard extends Component<Signature> {
@@ -396,12 +396,12 @@ export default class Dashboard extends Component<Signature> {
 
   // Favorites is on the page only while there are favorites, so the list is
   // empty only when Hosted hides them all.
-  private favoritesEmptyMessage = hostedEmptyMessage('your favorites');
+  private favoritesEmptyMessage = hostedEmptyMessage('favorites');
 
   private get userWorkspacesEmptyMessage(): string | null {
     if (this.scope === 'hosted' && this.userRealmIdentifiers.length === 0) {
       return this.realmServer.userRealmIdentifiers.length > 0
-        ? hostedEmptyMessage('your workspaces')
+        ? hostedEmptyMessage('workspaces')
         : 'No workspaces yet. Switch to All to create one.';
     }
     return null;
@@ -517,10 +517,10 @@ export default class Dashboard extends Component<Signature> {
 
   private get catalogEmptyMessage() {
     if (this.scope !== 'hosted') {
-      return 'No catalogs yet. Add one with the gear.';
+      return 'No catalogs yet. Add public realms with the gear.';
     }
     return this.listedCatalogRealmIdentifiers.length > 0
-      ? hostedEmptyMessage('these catalogs')
+      ? hostedEmptyMessage('catalogs')
       : 'No catalogs yet. Switch to All to add one.';
   }
 

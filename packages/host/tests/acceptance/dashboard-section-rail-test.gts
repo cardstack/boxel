@@ -189,15 +189,15 @@ module('Acceptance | dashboard section rail', function (hooks) {
     }
 
     for (let [entry, flyout, what] of [
-      [FAVORITES_ENTRY, FAVORITES_FLYOUT, 'your favorites'],
-      [ENTRY, FLYOUT, 'your workspaces'],
-      [CATALOGS_ENTRY, CATALOGS_FLYOUT, 'these catalogs'],
+      [FAVORITES_ENTRY, FAVORITES_FLYOUT, 'favorites'],
+      [ENTRY, FLYOUT, 'workspaces'],
+      [CATALOGS_ENTRY, CATALOGS_FLYOUT, 'catalogs'],
     ]) {
       await click(entry);
       assert.deepEqual(flyoutNames(flyout), [], `${entry} lists nothing`);
       assert
         .dom(`${flyout} [data-test-section-rail-flyout-empty]`)
-        .hasText(`None of ${what} are hosted. Switch to All to see them.`);
+        .hasText(`None of your ${what} are hosted. Switch to All to see them.`);
       await click(entry);
     }
 

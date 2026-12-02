@@ -632,7 +632,7 @@ module('Acceptance | dashboard workspace', function (hooks) {
 
       assert
         .dom('[data-test-catalog-empty]')
-        .hasText('No catalogs yet. Add one with the gear.');
+        .hasText('No catalogs yet. Add public realms with the gear.');
       assert.dom('[data-test-manage-catalogs]').exists();
 
       await click('[data-test-section-rail-entry="catalogs"]');
