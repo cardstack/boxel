@@ -106,8 +106,8 @@ reserve), or a path with a line break. Symlinks are not followed.
 A realm whose repo or files fail is marked `stalled`, and the other realms
 carry on. Setting its `status` back to `ok` takes effect when a task next
 starts or takes over the realm's shard, which reads the realm's events again
-from its cursor. A `delete-realm` event records no revision: the recorder
-moves its cursor past it.
+from its cursor. A `delete-realm` event records no revision; it removes the
+realm's history (see [Deleting a realm](#deleting-a-realm)).
 
 ## Sweeps and initial snapshots
 
@@ -160,6 +160,55 @@ At most two walks run at once in a task. A walk that fails doesn't stall the
 realm: a scan's sweep is moved past, an initial snapshot is skipped, and
 either one sets `sweep_requested_at` for the daily sweep's schedule to pick
 up.
+
+## Deleting a realm
+
+Deleting a realm removes its history at once: its repo, its
+`realm_history_state` row and its `realm_history_path_state` rows. There is no
+grace period and no soft delete. The history backups are the only way to get a
+deleted realm's history back.
+
+The delete handler appends a `delete-realm` event on the transaction that
+deletes the realm's registry row. The task that holds the realm's shard reads
+the event, stops the realm's recorder and removes the history
+(`src/deletion.ts`). The repo goes first, then the rows. A group the recorder
+still had open is dropped, not committed: its revision would go with the repo
+a moment later. Each time a task loads its realms, it also removes the history
+of any realm deleted while no task read its event, such as while the service
+was down.
+
+A history is removed only when both of these hold:
+
+- the journal holds a `delete-realm` event for the realm's registry id;
+- no `realm_registry` row has that id.
+
+A realm whose registry row is gone without that event keeps its history,
+because a migration, a test harness or a registry rebuilt with new ids removes
+rows without deleting realms. Kept history can still be removed later; removed
+history can't be brought back. A deleted realm whose event was never written,
+because its recording was off or the append failed, keeps its history the
+same way. Each load logs these realms' ids, in an error that starts `<n>
+realm(s) have history but neither a realm_registry row nor a delete-realm
+event`. Once the realm is confirmed gone, remove its history by hand, the repo
+first:
+
+```sql
+-- after rm -rf <historyRoot>/<realm id>.git
+DELETE FROM realm_history_path_state WHERE realm_id = '<realm id>';
+DELETE FROM realm_history_state WHERE realm_id = '<realm id>';
+```
+
+A `delete-realm` event whose realm still has its registry row removes
+nothing, and logs an error.
+
+A realm created again at the same URL gets a new registry id, and so a new
+repo that starts with its own `Initial snapshot`.
+
+Archiving a realm leaves its history alone: archiving only marks the realm's
+metadata. After the realm is unarchived, its next write is the next revision.
+
+If removing a repo fails, the task logs an error and keeps the rows, and its
+next load of the realms tries again.
 
 ## Background work
 

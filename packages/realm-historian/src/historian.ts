@@ -27,6 +27,14 @@
 // loop starts whatever work has come due; a realm with work due and no
 // recorder gets one.
 //
+// A realm's `delete-realm` event goes to the task rather than to a recorder.
+// The task forgets the realm, stops its recorder and removes its history
+// (`deletion.ts`). A group the recorder still had open is dropped with it,
+// not committed: its revision would go with the repo a moment later, and its
+// files may already have gone with the realm's directory. Each load of the
+// realms also removes the history of a realm deleted while no task read its
+// event, such as while the task was down.
+//
 // The loop exits rather than run degraded: a lost lease or a query that fails
 // ends `run()` with the error, and the process exits non-zero. A lost
 // listening connection doesn't: the adapter reopens it with backoff, and
@@ -44,7 +52,12 @@ import {
 } from '@cardstack/runtime-common';
 import type { PgAdapter, NotificationSubscription } from '@cardstack/postgres';
 import { LeaseManager, shardOf, type LeaseOptions } from './lease.ts';
-import { Consumer, currentHorizon, positionOfCursors } from './consumer.ts';
+import {
+  Consumer,
+  currentHorizon,
+  positionOfCursors,
+  type RealmRecorder,
+} from './consumer.ts';
 import { cursorsOf, loadRecordedRealms, type RecordedRealm } from './realms.ts';
 import type { Heartbeat } from './health.ts';
 import {
@@ -55,6 +68,7 @@ import {
 import { Semaphore } from './semaphore.ts';
 import type { GroupingLimits } from './grouper.ts';
 import { BackgroundScheduler, type BackgroundOptions } from './background.ts';
+import { findUnregisteredHistories, removeRealmHistory } from './deletion.ts';
 
 const log = logger('realm-historian');
 
@@ -113,9 +127,9 @@ export class Historian {
   #lease: LeaseManager;
   #realms = new Map<string, RecordedRealm>();
   #recorders = new Map<string, ManagedRecorder>();
-  // The stops of recorders dropped while the task runs, which shutdown waits
-  // for too.
-  #stopping = new Set<Promise<void>>();
+  // The stops of recorders dropped while the task runs, with their realms'
+  // ids, which shutdown waits for too, and so does a realm's removal.
+  #stopping = new Map<Promise<void>, string>();
   #io: Semaphore;
   #walks: Semaphore;
   #background: BackgroundScheduler;
@@ -244,7 +258,7 @@ export class Historian {
       for (let [id, recorder] of this.#recorders) {
         this.#drop(id, recorder);
       }
-      await Promise.all([background, ...this.#stopping]);
+      await Promise.all([background, ...this.#stopping.keys()]);
       // An unsubscribe that fails, as it can when the database is gone, is
       // logged rather than thrown: the lease is released either way, and the
       // failure that ended the loop stays the one `run()` reports.
@@ -296,6 +310,7 @@ export class Historian {
       }
     }
     this.#background.setRealms(this.#realms);
+    await this.#removeDeletedHistories(held);
     this.#realmsStale = false;
     if (!this.#consumer) {
       let cursors = cursorsOf(this.#realms.values());
@@ -304,7 +319,13 @@ export class Historian {
           ? positionOfCursors(cursors)
           : { xid: horizon, seq: 0 };
       this.#consumer = new Consumer(
-        { db, recorderFor: (event) => this.#recorderFor(event) },
+        {
+          db,
+          recorderFor: (event) =>
+            event.intent?.kind === 'delete-realm'
+              ? this.#removerFor(event)
+              : this.#recorderFor(event),
+        },
         position,
       );
       log.info(
@@ -414,7 +435,76 @@ export class Historian {
         );
       })
       .finally(() => this.#stopping.delete(stopping));
-    this.#stopping.add(stopping);
+    this.#stopping.set(stopping, id);
+  }
+
+  // The removal of a deleted realm's history, for its `delete-realm` event,
+  // when the task holds the realm's shard. The task that holds it otherwise
+  // removes it.
+  #removerFor(event: ChangeEvent): RealmRecorder | undefined {
+    let shard = shardOf(event.realmId, this.#options.lease.shardCount);
+    if (!this.#lease.holds(shard)) {
+      return undefined;
+    }
+    return { record: () => this.#removeHistory(event.realmId, shard) };
+  }
+
+  // Removes a deleted realm's history once its registry row is gone. The
+  // realm is forgotten first, so nothing starts a recorder or background
+  // work for it, and then its recorder is stopped, so nothing writes to the
+  // repo or the rows after they go.
+  async #removeHistory(realmId: string, shard: number): Promise<void> {
+    let { db, historyRoot, lease } = this.#options;
+    await removeRealmHistory({
+      db,
+      historyRoot,
+      holder: lease.holder,
+      realmId,
+      shard,
+      beforeRemoval: async () => {
+        if (this.#realms.delete(realmId)) {
+          this.#background.setRealms(this.#realms);
+        }
+        let recorder = this.#recorders.get(realmId);
+        if (recorder) {
+          this.#drop(realmId, recorder);
+        }
+        await Promise.all(
+          [...this.#stopping]
+            .filter(([, id]) => id === realmId)
+            .map(([stopping]) => stopping),
+        );
+      },
+    });
+  }
+
+  // Removes the history of each realm in the held shards that was deleted
+  // while no task read its `delete-realm` event: while this task was down,
+  // or before the realm's shard moved here from a task that had read past
+  // the event. A realm whose registry row is gone with no such event keeps
+  // its history, since nothing says it was deleted, and is logged for an
+  // operator to look into.
+  async #removeDeletedHistories(held: Set<number>): Promise<void> {
+    let { db, lease, heartbeat } = this.#options;
+    let unexplained: string[] = [];
+    for (let { realmId, deleted } of await findUnregisteredHistories(db)) {
+      let shard = shardOf(realmId, lease.shardCount);
+      if (!held.has(shard)) {
+        continue;
+      }
+      if (deleted) {
+        await this.#removeHistory(realmId, shard);
+      } else {
+        unexplained.push(realmId);
+      }
+      heartbeat.beat();
+    }
+    heartbeat.beat();
+    if (unexplained.length > 0) {
+      log.error(
+        `${unexplained.length} realm(s) have history but neither a realm_registry row nor a delete-realm event, so their history is kept: ${unexplained.join(', ')}`,
+      );
+    }
   }
 
   #mayBeUnloaded(event: ChangeEvent): boolean {
