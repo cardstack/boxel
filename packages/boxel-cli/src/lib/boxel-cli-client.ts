@@ -348,6 +348,7 @@ export class BoxelCLIClient {
       let insufficientScope = describeInsufficientScope(
         response,
         'Running a command',
+        this.pm.signInAgainCommand(),
       );
       if (insufficientScope) {
         return { status: 'error', error: insufficientScope };

@@ -323,6 +323,9 @@ export async function capture(
       usedFileNames,
       maxWaitMs: options.maxWaitMs ?? DEFAULT_MAX_WAIT_SECONDS * 1000,
       sleep: options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+      signInAgain: (
+        options.profileManager ?? getProfileManager()
+      ).signInAgainCommand(),
     });
     entries.push(...jobResult.entries);
     if (jobResult.regions !== undefined) {
@@ -386,6 +389,9 @@ interface JobContext {
   usedFileNames: Set<string>;
   maxWaitMs: number;
   sleep: (ms: number) => Promise<void>;
+  // What to run to sign the profile in again when its OAuth connection
+  // lacks a scope a request needs.
+  signInAgain: string;
 }
 
 async function runJob(
@@ -430,6 +436,7 @@ async function runJob(
       let insufficientScope = describeInsufficientScope(
         response,
         'Reading the card',
+        ctx.signInAgain,
       );
       if (insufficientScope) {
         return fail(insufficientScope);
@@ -517,6 +524,7 @@ async function runJob(
     let insufficientScope = describeInsufficientScope(
       response,
       'Capturing a card',
+      ctx.signInAgain,
     );
     if (insufficientScope) {
       return fail(insufficientScope);
@@ -833,7 +841,7 @@ export function registerCaptureCommand(program: Command): void {
     )
     .option(
       '--realm-secret-seed',
-      'Administrative auth: prompt for a realm secret seed and mint tokens locally instead of using a Matrix profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
+      'Administrative auth: prompt for a realm secret seed and mint tokens locally instead of using the active profile (env: BOXEL_REALM_SECRET_SEED; names the paired Matrix server from MATRIX_SERVER_NAME)',
     )
     .option(
       '--as-user <matrix-id>',

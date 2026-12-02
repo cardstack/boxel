@@ -267,10 +267,9 @@ export default class HostLinkNavigationService extends Service {
       return LEAVE;
     } else {
       // No route serves the path, so it is a card's own path or nothing.
-      // When Host Mode v2 lands, build the card's URL from the realm's
-      // URL + path instead, because a card's id is always on the realm's
-      // URL. Until then a site is served at its realm's URL, so the
-      // page's origin + path is the card's URL.
+      // The page's origin + path is the card's URL as this page knows it:
+      // on a page served on a host URL, card ids arrive on that host URL,
+      // and the server answers for the card there.
       cardHref = `${this.hostModeService.hostModeOrigin}/${link.path}`;
     }
     let card = await this.store.get(cardHref);

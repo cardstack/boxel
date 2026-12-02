@@ -1,27 +1,30 @@
 // What the CLI says when a profile signed in with OAuth asks for something an
 // OAuth token can't do. Each is refused before any request is made.
 
-const USE_MATRIX =
-  'Use a profile signed in with Matrix for now: `boxel profile add` without --oauth.';
-
 export const OAUTH_REFUSALS = {
   captureUrlOnly:
     "`boxel capture --url-only` doesn't work on a profile signed in with OAuth: the realm server answers an OAuth app's capture with its bytes and no served URL. " +
-    'Run it without --url-only to save the capture. ' +
-    USE_MATRIX,
+    'Run it without --url-only to save the capture.',
   serverToken:
     'getServerToken() needs a profile signed in with Matrix: a profile signed in with OAuth has no realm-server session to give out. ' +
     'Call the realm server through authedServerFetch() instead, on a profile that may spend AI credits for the routes that spend them.',
-  aiCredits:
-    "This profile can't spend AI credits. Sign in again with `boxel profile add --oauth --allow-ai-credits`.",
 } as const;
+
+// What the CLI says when a profile signed in with OAuth may not spend AI
+// credits. `signInAgain` is the command that signs it in again with that
+// allowed, on its own realm server (`ProfileManager.signInAgainCommand`).
+export function aiCreditsRefusal(
+  signInAgain = 'boxel profile add --allow-ai-credits',
+): string {
+  return `This profile can't spend AI credits. Sign in again with \`${signInAgain}\`.`;
+}
 
 // Thrown, before any request or in place of the realm server's refusal, when a
 // profile signed in with OAuth calls a route that spends AI credits without
 // `boxel:spend-credit`.
 export class AiCreditsNotAllowedError extends Error {
-  constructor() {
-    super(OAUTH_REFUSALS.aiCredits);
+  constructor(signInAgain?: string) {
+    super(aiCreditsRefusal(signInAgain));
     this.name = 'AiCreditsNotAllowedError';
   }
 }
@@ -53,6 +56,7 @@ export const OAUTH_UNAVAILABLE_COMMANDS = [
 export function describeInsufficientScope(
   response: Response,
   action: string,
+  signInAgain = 'boxel profile add',
 ): string | undefined {
   if (response.status !== 403) {
     return undefined;
@@ -63,10 +67,10 @@ export function describeInsufficientScope(
   }
   let needed = /scope="([^"]*)"/.exec(challenge)?.[1]?.trim();
   if (!needed) {
-    return `${action} can't be done with an OAuth connection. ${USE_MATRIX}`;
+    return `${action} can't be done with an OAuth connection. Do it in the Boxel app instead.`;
   }
   return (
     `${action} needs a connection that allows ${needed.split(/\s+/).join(' or ')}, ` +
-    "and this profile's OAuth connection doesn't. Run `boxel profile add --oauth` again to get one that does."
+    `and this profile's OAuth connection doesn't. Run \`${signInAgain}\` again to get one that does.`
   );
 }
