@@ -451,9 +451,9 @@ export function realmCallFailureText(
   error: unknown,
 ): string {
   let reason = describeError(error);
-  // A reason that starts with the call's name already says which call it is
-  // and names its path where that matters.
-  if (!method.startsWith('fs.') || reason.startsWith(`realm.${method} `)) {
+  // A reason that names the call already says which call it is, and names
+  // its path where that matters.
+  if (!method.startsWith('fs.') || namesCall(reason, method)) {
     return reason;
   }
   // `fs.copy` takes two paths; `fs.download` takes a URL to fetch, which can
@@ -474,4 +474,18 @@ export function realmCallFailureText(
       ),
     );
   return `realm.${method}(${paths.join(', ')}) failed: ${reason}`;
+}
+
+// Whether `text` names `realm.<method>` itself, not a longer name it begins
+// (`realm.fs.write` in `realm.fs.writeText`).
+function namesCall(text: string, method: RealmRunnerCallMethod): boolean {
+  let name = `realm.${method}`;
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+    if (
+      !/^(\w|\.\w)/.test(text.slice(at + name.length, at + name.length + 2))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

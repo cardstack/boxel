@@ -86,7 +86,7 @@ module('Unit | realm-runner | realm call failure text', function () {
     );
   });
 
-  test("a reason that already names the call is not prefixed again, and a call that takes no path isn't prefixed", function (assert) {
+  test('a reason that already names the call is not prefixed again, and a call that takes no path is not prefixed', function (assert) {
     let limit =
       'realm.fs.writeText can write at most 5 MiB in one file; the content for feed/day.json is 6,000,000 bytes';
     assert.strictEqual(
@@ -96,6 +96,21 @@ module('Unit | realm-runner | realm call failure text', function () {
         new Error(limit),
       ),
       limit,
+    );
+    let refused =
+      "You can't read this workspace directly; realm.fs.list was not run";
+    assert.strictEqual(
+      realmCallFailureText('fs.list', [''], new Error(refused)),
+      refused,
+    );
+    assert.strictEqual(
+      realmCallFailureText(
+        'fs.readText',
+        ['notes.md'],
+        new Error('Use realm.fs.readText.length checks'),
+      ),
+      'realm.fs.readText("notes.md") failed: Use realm.fs.readText.length checks',
+      'a longer name that begins with the call is not the call',
     );
     assert.strictEqual(
       realmCallFailureText('cards.search', [{}], { message: 'Bad query' }),

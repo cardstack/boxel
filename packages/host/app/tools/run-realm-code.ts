@@ -1507,19 +1507,25 @@ class RealmFsSession {
 
   // Refuses a write of `content` to `url` that is past the session's limit
   // for one file, before anything is sent, naming the call, the limit and
-  // the content's size. The realm holds a card document to its card limit
-  // and every other file to its file limit; the interactive surface also
-  // keeps a file within MAX_FILE_SIZE characters.
+  // the content's size. The interactive surface keeps a file within
+  // MAX_FILE_SIZE characters, and its save goes through the card service,
+  // which holds it to the realm's limits and records a refusal for the
+  // correctness check. An automation run is held here to the realm's limits:
+  // a card document to the card limit, and every other file to the file
+  // limit.
   private checkWriteSize(
     method: RealmRunnerCallMethod,
     url: string,
     content: string,
   ) {
     let call = `realm.${method}`;
-    if (this.surface.name === 'interactive' && content.length > MAX_FILE_SIZE) {
-      throw new Error(
-        `${call} can write at most ${countText(MAX_FILE_SIZE)} characters in one file; the content for ${this.relative(url)} is ${countText(content.length)} characters`,
-      );
+    if (this.surface.name === 'interactive') {
+      if (content.length > MAX_FILE_SIZE) {
+        throw new Error(
+          `${call} can write at most ${countText(MAX_FILE_SIZE)} characters in one file; the content for ${this.relative(url)} is ${countText(content.length)} characters`,
+        );
+      }
+      return;
     }
     let card = url.endsWith('.json') && isCardDocumentString(content);
     let limit = card ? this.cardSizeLimitBytes : this.fileSizeLimitBytes;
