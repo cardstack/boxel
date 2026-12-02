@@ -1,6 +1,7 @@
 import {
   click,
   fillIn,
+  focus,
   settled,
   waitFor,
   waitUntil,
@@ -263,15 +264,18 @@ module('Acceptance | automation view', function (hooks) {
     asked = [];
     askedKeyApprovals = [];
     holdKeyedReads = undefined;
-    // An in-browser test realm has no storage route either. A test that
-    // reads the storage mounts its own answer ahead of this one; every other
+    // An in-browser test realm has no storage or cost route either. A test
+    // that reads either mounts its own answer ahead of this one; every other
     // test answers as the route answers a viewer it refuses, so the view
-    // stops asking and leaves the Storage section out.
+    // stops asking and leaves the Storage and Cost sections out.
     getService('network').virtualNetwork.mount(
-      async (request: Request) =>
-        new URL(request.url).pathname.endsWith('/_automation-storage')
+      async (request: Request) => {
+        let { pathname } = new URL(request.url);
+        return pathname.endsWith('/_automation-storage') ||
+          pathname.endsWith('/_automation-cost')
           ? new Response(JSON.stringify({ errors: [] }), { status: 403 })
-          : null,
+          : null;
+      },
       { prepend: true },
     );
     getService('network').virtualNetwork.mount(
@@ -7335,6 +7339,301 @@ module('Acceptance | automation view', function (hooks) {
       await settled();
       assert.dom('[data-test-automation-storage]').doesNotExist();
       assert.strictEqual(storageAsked, 0, 'the view never reads the storage');
+    });
+  });
+
+  module('cost', function (hooks) {
+    // What the cost route answers, the reads the view made, and the last
+    // URL it asked.
+    let cost: Record<string, unknown> | undefined;
+    let costAsked: number;
+    let costURL: URL | undefined;
+
+    // The day the route answers as today, mid-month, so the month in
+    // progress has a pace.
+    const TODAY = '2030-01-15';
+
+    hooks.beforeEach(function () {
+      cost = undefined;
+      costAsked = 0;
+      costURL = undefined;
+      getService('network').virtualNetwork.mount(
+        async (request: Request) => {
+          let url = new URL(request.url);
+          if (!url.pathname.endsWith('/_automation-cost')) {
+            return null;
+          }
+          costAsked++;
+          costURL = url;
+          return cost
+            ? new Response(
+                JSON.stringify({
+                  data: {
+                    type: 'automation-cost',
+                    id: AUTOMATION,
+                    attributes: cost,
+                  },
+                }),
+                {
+                  status: 200,
+                  headers: { 'content-type': 'application/json' },
+                },
+              )
+            : new Response(JSON.stringify({ errors: [] }), { status: 403 });
+        },
+        { prepend: true },
+      );
+    });
+
+    type Span = {
+      credits: Record<string, number>;
+      total: number;
+      runs: number;
+    };
+    function span(credits: Record<string, number> = {}, runs = 0): Span {
+      return {
+        credits,
+        total: Object.values(credits).reduce((sum, n) => sum + n, 0),
+        runs,
+      };
+    }
+
+    // The route's answer: the 30 days up to TODAY and the 12 months up to
+    // its month, each with no charge unless listed.
+    function answerCost({
+      days = {},
+      months = {},
+      changes = [],
+      dailyCredits = 500,
+      monthlyCredits = 10000,
+    }: {
+      days?: Record<string, Span>;
+      months?: Record<string, Span>;
+      changes?: Record<string, unknown>[];
+      dailyCredits?: number | null;
+      monthlyCredits?: number | null;
+    }) {
+      let today = Date.parse(`${TODAY}T00:00:00Z`);
+      cost = {
+        today: TODAY,
+        switchedOn: true,
+        dailyCredits,
+        monthlyCredits,
+        days: Array.from({ length: 30 }, (_, i) => {
+          let day = new Date(today - (29 - i) * 86_400_000)
+            .toISOString()
+            .slice(0, 10);
+          return { day, ...(days[day] ?? span()) };
+        }),
+        months: Array.from({ length: 12 }, (_, i) => {
+          let month = new Date(Date.UTC(2030, i - 11, 1))
+            .toISOString()
+            .slice(0, 7);
+          return { month, ...(months[month] ?? span()) };
+        }),
+        changes,
+      };
+    }
+
+    function answerCharged() {
+      answerCost({
+        days: {
+          '2030-01-10': span({ storage: 2 }),
+          '2030-01-14': span({ ai: 6, runTime: 3, outsideCalls: 1 }, 2),
+          '2030-01-15': span({ ai: 4 }, 1),
+        },
+        months: {
+          '2029-12': span({ ai: 300 }, 30),
+          '2030-01': span(
+            { ai: 10, runTime: 3, outsideCalls: 1, storage: 2 },
+            3,
+          ),
+        },
+        changes: [
+          {
+            at: '2030-01-10T12:00:00.000Z',
+            day: '2030-01-10',
+            kinds: ['state'],
+            state: 'paused',
+            pauseReason: 'requested',
+            dailyCredits: 500,
+            monthlyCredits: 10000,
+          },
+        ],
+      });
+    }
+
+    async function openCost() {
+      await openIsolated();
+      await waitFor('[data-test-automation-cost-summary]', { timeout: 10000 });
+    }
+
+    const DAYS = '[data-test-automation-cost-chart="Day"]';
+    const MONTHS = '[data-test-automation-cost-chart="Month"]';
+
+    test('a direct writer sees the month so far, yesterday and the average day, a bar a day and a month, and the limits as lines', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCharged();
+      await openCost();
+
+      assert.strictEqual(costURL?.searchParams.get('automation'), AUTOMATION);
+      assert.strictEqual(costURL?.searchParams.get('realm'), testRealmURL);
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText(
+          'This month: 16 credits of 10,000 · Yesterday: 10 · Average day: 2',
+          'the average counts the whole days since the first charge',
+        );
+      assert.dom('[data-test-automation-cost-empty]').doesNotExist();
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-bar]`)
+        .exists({ count: 30 });
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-bar]`)
+        .exists({ count: 12 });
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .hasText('Daily limit 500');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .hasText('Monthly limit 10,000');
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01-14"]')
+        .hasAttribute(
+          'aria-label',
+          'Monday, January 14: 10 credits, AI 6, Run time 3, Outside calls 1, 2 runs',
+        );
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01-15"]')
+        .hasAttribute('aria-label', /^Today, Tuesday, January 15: 4 credits/);
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01"]')
+        .hasAttribute(
+          'aria-label',
+          /^January 2030 so far: 16 credits, .*on pace for 33 credits/,
+          'the month in progress keeps its pace a day to the month’s end',
+        );
+      assert
+        .dom(
+          '[data-test-automation-cost-bar="2030-01"] [data-test-automation-cost-pace]',
+        )
+        .exists();
+      assert
+        .dom(
+          '[data-test-automation-cost-bar="2029-12"] [data-test-automation-cost-pace]',
+        )
+        .doesNotExist('a month that has ended has no pace');
+      assert
+        .dom('[data-test-automation-cost-change="2030-01-10"]')
+        .exists('the day the automation paused is marked');
+      assert
+        .dom('[data-test-automation-cost-change="2030-01"]')
+        .exists('so is the month');
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01-10"]')
+        .hasAttribute('aria-label', /Paused by a realm administrator/);
+      assert
+        .dom('[data-test-automation-cost-change="2030-01-14"]')
+        .doesNotExist();
+    });
+
+    test('focusing a bar shows the total, each kind’s credits and share, and the runs, and a tap keeps the tip', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCharged();
+      await openCost();
+
+      let bar = '[data-test-automation-cost-bar="2030-01-14"]';
+      let tip = `${DAYS} [data-test-automation-cost-tip]`;
+      await focus(bar);
+      let words = text(tip) ?? '';
+      for (let expected of [
+        'Monday, January 14',
+        '10 credits',
+        'AI 6 60%',
+        'Run time 3 30%',
+        'Outside calls 1 10%',
+        '2 runs',
+      ]) {
+        assert.ok(words.includes(expected), `${expected} in ${words}`);
+      }
+
+      await click(bar);
+      assert
+        .dom(bar)
+        .hasAttribute('aria-pressed', 'true', 'a tap keeps the tip');
+      await click(bar);
+      assert.dom(tip).doesNotExist('a second tap lets go');
+    });
+
+    test('an automation Boxel hasn’t charged says so, and limits the payer didn’t set draw no line', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({ dailyCredits: null, monthlyCredits: null });
+      await openCost();
+
+      assert
+        .dom('[data-test-automation-cost-empty]')
+        .hasText(
+          'Boxel hasn’t charged anything for the automation in the last 12 months.',
+        );
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText('This month: 0 credits · Yesterday: 0');
+      assert.dom('[data-test-automation-cost-limit]').doesNotExist();
+      assert.dom('[data-test-automation-cost-pace]').doesNotExist();
+    });
+
+    test('a cost read the realm server fails says so, and Boxel reads again', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      let failing = true;
+      getService('network').virtualNetwork.mount(
+        async (request: Request) =>
+          failing && new URL(request.url).pathname.endsWith('/_automation-cost')
+            ? new Response(JSON.stringify({ errors: [] }), { status: 500 })
+            : null,
+        { prepend: true },
+      );
+      answerCharged();
+      await openIsolated();
+      await waitFor('[data-test-automation-cost-unreachable]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-cost-unreachable]')
+        .includesText('Boxel couldn’t read the cost')
+        .includesText('Boxel tries again every few seconds.');
+
+      failing = false;
+      await waitFor('[data-test-automation-cost-summary]', { timeout: 10000 });
+      assert.dom('[data-test-automation-cost-unreachable]').doesNotExist();
+    });
+
+    test("a viewer who isn't a direct writer sees no cost", async function (assert) {
+      answerCharged();
+      await openIsolated();
+      await waitUntil(() => asked.length > 0, { timeout: 10000 });
+      await settled();
+      assert.dom('[data-test-automation-cost]').doesNotExist();
+      assert.strictEqual(costAsked, 0, 'the view never reads the cost');
+    });
+
+    test('the embedded view shows a spark of the last 30 days and what today cost', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCharged();
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-cost]', { timeout: 10000 });
+      assert
+        .dom('[data-test-automation-embedded-cost]')
+        .includesText('Cost, last 30 days')
+        .includesText('4 credits today');
+    });
+
+    test('the embedded view shows no spark for an automation Boxel hasn’t charged in 30 days', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({});
+      await openFormat('embedded');
+      await waitUntil(() => costAsked > 0, { timeout: 10000 });
+      await settled();
+      assert.dom('[data-test-automation-embedded-cost]').doesNotExist();
     });
   });
 });
