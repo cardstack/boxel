@@ -295,9 +295,11 @@ class HostURLs extends Component<{ Args: ContentArgs }> {
     let claimed = false;
     await this.changing(url, async () => {
       try {
+        // `host` keeps the port, which a site domain can have (as in
+        // development), and the claim must name the site domain in full.
         await this.realmServer.claimBoxelDomain(
           this.args.realmURL,
-          new URL(url).hostname,
+          new URL(url).host,
         );
         this.claimedDomain = await this.realmServer.fetchBoxelClaimedDomain(
           this.args.realmURL,
