@@ -1958,6 +1958,10 @@ export function createPrerenderHttpServer(options?: {
     try {
       const managerURL = resolvePrerenderManagerURL();
       const capacity = prerenderer.currentPoolCapacity;
+      const pageCreationFailing = prerenderer.pageCreationFailing;
+      if (pageCreationFailing) {
+        prerenderer.retryFailedPageCreation();
+      }
       let body = {
         data: {
           type: 'prerender-server',
@@ -1970,6 +1974,9 @@ export function createPrerenderHttpServer(options?: {
             // manager's warm-vacancy-first routing (CS-10758). Additive to
             // warmedAffinities for rolling-deploy back-compat.
             affinityVacancy: prerenderer.getVacancySnapshot(),
+            // The manager sends new work to another server while this is
+            // true. A manager that doesn't read it routes as before.
+            pageCreationFailing,
           },
         },
       };

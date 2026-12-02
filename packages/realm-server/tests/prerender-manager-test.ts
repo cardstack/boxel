@@ -2726,6 +2726,183 @@ module(basename(import.meta.filename), function () {
         PRERENDER_DISPATCH_DELIVERED,
         'tells the caller a server may have run the command',
       );
+      let message: string = res.body?.errors?.[0]?.message ?? '';
+      assert.notStrictEqual(
+        message,
+        'No servers',
+        'does not report a lack of servers while another server is registered',
+      );
+      assert.ok(
+        [serverUrlA, serverUrlB].some((url) =>
+          message.startsWith(
+            `Prerender server ${url} answered 500: Protocol error (Target closed);`,
+          ),
+        ),
+        `names the server that failed and the error it answered with: ${message}`,
+      );
+    });
+
+    test('names an unanswered server when it does not fail a command over', async function (assert) {
+      let { app } = buildPrerenderManagerApp();
+      let request: SuperTest<Test> = supertest(app.callback());
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 1, url: serverUrlA },
+        },
+      });
+      await request.post('/prerender-servers').send({
+        data: {
+          type: 'prerender-server',
+          attributes: { capacity: 1, url: serverUrlB },
+        },
+      });
+      // The connection is made and then dropped without an answer, so the
+      // server may have read and run the command.
+      let runs = 0;
+      let dropAfterReading = (ctxt: Koa.Context) => {
+        runs++;
+        ctxt.req.socket.destroy();
+      };
+      mockPrerenderA?.setResponder(dropAfterReading);
+      mockPrerenderB?.setResponder(dropAfterReading);
+
+      let res = await request
+        .post('/run-command')
+        .send(makeCommandBody('https://realm.example/cmd', 'create-card'));
+
+      assert.strictEqual(res.status, 503, 'reports the failure to the caller');
+      assert.strictEqual(runs, 1, 'only one server received the command');
+      let message: string = res.body?.errors?.[0]?.message ?? '';
+      assert.ok(
+        [serverUrlA, serverUrlB].some((url) =>
+          message.startsWith(`Prerender server ${url} failed before answering`),
+        ),
+        `names the server that failed: ${message}`,
+      );
+    });
+
+    module('a server reporting page creation failing', function () {
+      async function heartbeat(
+        request: SuperTest<Test>,
+        url: string | undefined,
+        attributes: Record<string, unknown> = {},
+      ) {
+        await request.post('/prerender-servers').send({
+          data: {
+            type: 'prerender-server',
+            attributes: { capacity: 2, url, ...attributes },
+          },
+        });
+      }
+
+      test('gets no new work while another server can take it, even for an affinity warm there', async function (assert) {
+        let { app, chooseServerForAffinity } = buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        let realm = 'https://realm.example/warm-on-failing';
+        await heartbeat(request, serverUrlA, {
+          pageCreationFailing: true,
+          affinityVacancy: {
+            [realmAffinityKey(realm)]: { idle: true, tabCount: 1 },
+          },
+        });
+        await heartbeat(request, serverUrlB);
+
+        assert.strictEqual(
+          chooseServerForAffinity('realm', realm),
+          serverUrlB,
+          'routes to the server that is making pages',
+        );
+      });
+
+      test('still gets work when no other server can take it', async function (assert) {
+        let { app, chooseServerForAffinity } = buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        await heartbeat(request, serverUrlA, { pageCreationFailing: true });
+
+        assert.strictEqual(
+          chooseServerForAffinity('realm', 'https://realm.example/only-one'),
+          serverUrlA,
+          'routes to the only usable server rather than none',
+        );
+      });
+
+      test('gets work again once it reports recovery', async function (assert) {
+        let { app, chooseServerForAffinity, registry } =
+          buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        let realm = 'https://realm.example/recovered';
+        let warm = {
+          affinityVacancy: {
+            [realmAffinityKey(realm)]: { idle: true, tabCount: 1 },
+          },
+        };
+        await heartbeat(request, serverUrlA, {
+          ...warm,
+          pageCreationFailing: true,
+        });
+        await heartbeat(request, serverUrlB);
+        assert.true(
+          registry.servers.get(serverUrlA!)?.pageCreationFailing,
+          'the registry records the report',
+        );
+
+        await heartbeat(request, serverUrlA, {
+          ...warm,
+          pageCreationFailing: false,
+        });
+
+        assert.false(
+          registry.servers.get(serverUrlA!)?.pageCreationFailing,
+          'the registry records the recovery',
+        );
+        assert.strictEqual(
+          chooseServerForAffinity('realm', realm),
+          serverUrlA,
+          'routes to the recovered server, where the affinity is warm',
+        );
+      });
+
+      test('a heartbeat that does not mention it counts as making pages', async function (assert) {
+        let { app, registry } = buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        await heartbeat(request, serverUrlA, { pageCreationFailing: true });
+        await heartbeat(request, serverUrlA);
+
+        assert.false(
+          registry.servers.get(serverUrlA!)?.pageCreationFailing,
+          'a server that does not report it is routed to as before',
+        );
+      });
+
+      test('the command it fails while it is the only choice is reported against it', async function (assert) {
+        let { app } = buildPrerenderManagerApp();
+        let request: SuperTest<Test> = supertest(app.callback());
+        await heartbeat(request, serverUrlA, { pageCreationFailing: true });
+        mockPrerenderA?.setResponder((ctxt) => {
+          ctxt.status = 500;
+          ctxt.body = JSON.stringify({
+            errors: [
+              {
+                status: 500,
+                message: 'No standby page available for prerender',
+              },
+            ],
+          });
+        });
+
+        let res = await request
+          .post('/run-command')
+          .send(makeCommandBody('https://realm.example/cmd', 'create-card'));
+
+        assert.strictEqual(res.status, 503);
+        assert.true(
+          (res.body?.errors?.[0]?.message ?? '').startsWith(
+            `Prerender server ${serverUrlA} answered 500: No standby page available for prerender;`,
+          ),
+          'names the server and its error',
+        );
+      });
     });
 
     test('fails a command over when the first server is unreachable', async function (assert) {

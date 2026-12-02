@@ -275,6 +275,16 @@ export class Prerenderer {
     return this.#pagePool.currentMaxPages;
   }
 
+  // Whether the browser is failing to make pages, reported on every manager
+  // heartbeat. See `PagePool.pageCreationFailing`.
+  get pageCreationFailing(): boolean {
+    return this.#pagePool.pageCreationFailing;
+  }
+
+  retryFailedPageCreation(): void {
+    this.#pagePool.retryFailedPageCreation();
+  }
+
   // Test-only seam — see PagePool.__test_seedRevokedException.
   __test_seedRevokedException(
     pageId: string,
