@@ -5938,9 +5938,10 @@ module('Acceptance | automation view', function (hooks) {
       );
       assert.ok(ownLimits, 'the card shows its Limits section');
       // Another Automation card's Limits section, earlier on the page than
-      // the previewed card's.
-      let otherLimits = document.createElement('section');
-      otherLimits.setAttribute('data-test-automation-limits', '');
+      // the previewed card's. A copy of the card's own section carries every
+      // attribute and class the real one does, so a search of the page by
+      // any of them finds this copy first.
+      let otherLimits = ownLimits!.cloneNode(true) as HTMLElement;
       document.body.prepend(otherLimits);
       let scrolled: Element[] = [];
       let scrollIntoView = Element.prototype.scrollIntoView;
