@@ -13,6 +13,7 @@
 
 import type { StoredRunLogLine } from './automation-run-log.ts';
 import type { AutomationCostKind } from './automation-spend.ts';
+import type { AutomationState } from './automations.ts';
 
 export const AUTOMATION_SWITCH_ON_PATH = '/_automation-switch-on';
 export const AUTOMATION_PREVIEW_PATH = '/_automation-preview';
@@ -40,7 +41,8 @@ export const AUTOMATION_RUN_LOG_PATH = '/_automation-run-log';
 //   on each of the last `AUTOMATION_COST_DAYS` UTC days and in each of the
 //   last `AUTOMATION_COST_MONTHS` UTC months, by kind, beside its daily and
 //   monthly caps and the changes that explain a step in the spending
-//   (`AutomationCostDocument`).
+//   (`AutomationCostDocument`). With `span=days` it answers the days alone,
+//   and no months.
 //
 // A person's Matrix id in an answer (who a run acts as, who canceled it, who
 // pays) is shown only to that person, or to a viewer who shares a named realm
@@ -65,6 +67,7 @@ export const AUTOMATION_ROUTE_AUTOMATION_PARAM = 'automation';
 export const AUTOMATION_ROUTE_RUN_PARAM = 'run';
 export const AUTOMATION_ROUTE_PATH_PARAM = 'path';
 export const AUTOMATION_ROUTE_STAGED_REALM_PARAM = 'stagedRealm';
+export const AUTOMATION_ROUTE_SPAN_PARAM = 'span';
 
 export const AUTOMATION_RESOURCE_TYPE = 'automation';
 export const AUTOMATION_RUN_RESOURCE_TYPE = 'automation-run';
@@ -171,16 +174,17 @@ export interface AutomationCostSpan {
 }
 
 // A change to what the automation's spending answers to, for a chart to mark.
-// `kinds` says what changed: `switched-on` for the switch-on itself, `state`
-// when its state or pause reason did, `payer` when another person became
-// the payer, `limits` when its daily or monthly cap did. The rest is the
-// automation as the change left it. The payer is never named here: who pays
-// is read from `/_automation-status` under ADR 011.
+// `kinds` says what changed: `switched-on` for a switch-on, `switched-off`
+// for a switch-off, `state` when its state or pause reason did, `payer` when
+// another person became the payer, `limits` when its daily or monthly cap
+// did. The rest is the automation as the change left it; a switch-off leaves
+// it in state `off`, with the payer and caps it had. The payer is never named
+// here: who pays is read from `/_automation-status` under ADR 011.
 export interface AutomationCostChange {
   at: string;
   day: string;
-  kinds: ('switched-on' | 'state' | 'payer' | 'limits')[];
-  state: 'active' | 'paused' | 'waiting-for-credits' | 'done';
+  kinds: ('switched-on' | 'switched-off' | 'state' | 'payer' | 'limits')[];
+  state: AutomationState | 'off';
   pauseReason: string | null;
   dailyCredits: number | null;
   monthlyCredits: number | null;
@@ -188,7 +192,8 @@ export interface AutomationCostChange {
 
 // The answer to `GET /_automation-cost`, oldest span first. `today` is the
 // current UTC day, so a reader can tell how far into the current month and
-// day the last spans run. `dailyCredits` and `monthlyCredits` are the caps
+// day the last spans run. With `span=days`, `months` is empty, and `changes`
+// covers the days alone. `dailyCredits` and `monthlyCredits` are the caps
 // the payer agreed to, null when the automation isn't switched on or the
 // cap doesn't limit it. `changes` lists the changes within the months
 // answered, oldest first.

@@ -5,6 +5,7 @@ import {
   AUTOMATION_ROUTE_AUTOMATION_PARAM,
   AUTOMATION_ROUTE_REALM_PARAM,
   AUTOMATION_ROUTE_RUN_PARAM,
+  AUTOMATION_ROUTE_SPAN_PARAM,
   AUTOMATION_RUN_REPORT_PATH,
   AUTOMATION_STORAGE_PATH,
 } from '@cardstack/runtime-common/automation-routes';
@@ -28,9 +29,10 @@ import type * as BaseToolModule from '@cardstack/base/command';
 //   what a day of that storage costs, the storage charges so far, and why
 //   and since when Boxel isn't charging for the storage while the automation
 //   isn't active.
-// - `{ realm, automation, read: 'cost' }` reads `GET /_automation-cost`:
-//   what the automation was charged on each recent day and month, by kind,
-//   beside its daily and monthly caps.
+// - `{ realm, automation, read: 'cost', span? }` reads
+//   `GET /_automation-cost`: what the automation was charged on each recent
+//   day and month, by kind, beside its daily and monthly caps. With
+//   `span: 'days'` it reads the days alone, which is all a 30-day spark needs.
 export interface ReadAutomationRunInput {
   realm: string;
   run?: string;
@@ -39,6 +41,7 @@ export interface ReadAutomationRunInput {
   after?: number;
   limit?: number;
   levels?: string[];
+  span?: 'days';
 }
 
 // What the tool answers: whether the realm server answered with success,
@@ -75,6 +78,9 @@ function inputOf(json: unknown): ReadAutomationRunInput {
     }
   } else if (typeof input.run !== 'string' || input.run === '') {
     throw new Error('Reading an automation run needs the run’s id');
+  }
+  if (input.span !== undefined && input.span !== 'days') {
+    throw new Error('`span` is `days` or left out');
   }
   for (let key of ['after', 'limit'] as const) {
     if (input[key] !== undefined && !Number.isInteger(input[key])) {
@@ -118,7 +124,7 @@ export default class ReadAutomationRunTool extends HostBaseTool<
   protected async run(
     input: BaseToolModule.JsonCard,
   ): Promise<BaseToolModule.JsonCard> {
-    let { realm, run, automation, read, after, limit, levels } = inputOf(
+    let { realm, run, automation, read, after, limit, levels, span } = inputOf(
       input.json,
     );
     let realmServerURL = this.realmServer.url.href;
@@ -136,6 +142,9 @@ export default class ReadAutomationRunTool extends HostBaseTool<
         AUTOMATION_ROUTE_AUTOMATION_PARAM,
         automation!,
       );
+      if (read === 'cost' && span) {
+        automationURL.searchParams.set(AUTOMATION_ROUTE_SPAN_PARAM, span);
+      }
       url = automationURL.href;
     } else if (read === 'report') {
       let reportURL = new URL(

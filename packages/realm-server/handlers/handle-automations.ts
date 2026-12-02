@@ -68,6 +68,7 @@ import {
   AUTOMATION_NOTICE_RESOURCE_TYPE,
   AUTOMATION_RESOURCE_TYPE,
   AUTOMATION_ROUTE_AUTOMATION_PARAM,
+  AUTOMATION_ROUTE_SPAN_PARAM,
   AUTOMATION_ROUTE_PATH_PARAM,
   AUTOMATION_ROUTE_STAGED_REALM_PARAM,
   AUTOMATION_ROUTE_REALM_PARAM,
@@ -1750,8 +1751,9 @@ export function handleAutomationStorage(args: CreateRoutesArgs): Handler {
 // The automation's changes since `since` (unix seconds), oldest first, each
 // with what it changed from the change before it: the history's last row
 // before `since` is read too, so the first change in the span is told from
-// the state the span began in. A row with nothing before it is the
-// automation's switch-on.
+// the state the span began in. A row with nothing before it, or with a
+// switch-off before it, is a switch-on, and a row in state `off` is a
+// switch-off.
 async function automationCostChanges(
   dbAdapter: DBAdapter,
   automationId: RealmResourceIdentifier,
@@ -1783,8 +1785,10 @@ async function automationCostChanges(
     let at = new Date(row.changed_at as string);
     if (at.getTime() / 1000 >= since) {
       let kinds: AutomationCostChange['kinds'] = [];
-      if (!previous) {
+      if (!previous || previous.state === 'off') {
         kinds.push('switched-on');
+      } else if (row.state === 'off') {
+        kinds.push('switched-off');
       } else {
         if (
           row.state !== previous.state ||
@@ -1843,7 +1847,8 @@ function costSpan(entries: AutomationDayCredits[]): AutomationCostSpan {
 // caps count, and the charges are the ones the caps count
 // (`automationCreditsByDay`), so a span's total is what a cap compared for
 // it. A Preview or a Run now is charged to whoever clicked, so neither is
-// counted.
+// counted. With `span=days` it answers the days alone, with no months, so a
+// 30-day spark reads 30 days of charges and not up to a year's.
 export function handleAutomationCost(args: CreateRoutesArgs): Handler {
   return automationHandler(async (ctxt) => {
     let caller = callerOf(ctxt);
@@ -1880,7 +1885,14 @@ export function handleAutomationCost(args: CreateRoutesArgs): Handler {
           1,
         ),
       );
-    let since = Math.min(firstDay, monthStart(0).getTime()) / 1000;
+    let span = ctxt.URL.searchParams.get(AUTOMATION_ROUTE_SPAN_PARAM);
+    if (span !== null && span !== 'days') {
+      throw new AutomationRouteError(400, '`span` is `days` or left out');
+    }
+    let daysOnly = span === 'days';
+    let since =
+      (daysOnly ? firstDay : Math.min(firstDay, monthStart(0).getTime())) /
+      1000;
     let [byDay, changes] = row
       ? await Promise.all([
           automationCreditsByDay(
@@ -1897,17 +1909,20 @@ export function handleAutomationCost(args: CreateRoutesArgs): Handler {
       let entry = byDay.get(day);
       return { day, ...costSpan(entry ? [entry] : []) };
     });
-    let months = Array.from({ length: AUTOMATION_COST_MONTHS }, (_, i) => {
-      let month = monthStart(i).toISOString().slice(0, 7);
-      return {
-        month,
-        ...costSpan(
-          [...byDay.entries()]
-            .filter(([day]) => day.startsWith(`${month}-`))
-            .map(([, entry]) => entry),
-        ),
-      };
-    });
+    let months = Array.from(
+      { length: daysOnly ? 0 : AUTOMATION_COST_MONTHS },
+      (_, i) => {
+        let month = monthStart(i).toISOString().slice(0, 7);
+        return {
+          month,
+          ...costSpan(
+            [...byDay.entries()]
+              .filter(([day]) => day.startsWith(`${month}-`))
+              .map(([, entry]) => entry),
+          ),
+        };
+      },
+    );
 
     let document: AutomationCostDocument = {
       data: {

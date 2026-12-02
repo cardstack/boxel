@@ -1415,6 +1415,102 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(a.dailyCredits, 800, 'the caps are the current ones');
     });
 
+    test('a batch of AI counts once it settles, on the day it was charged, and a Run now’s batch never counts', async function (assert) {
+      await switchOn();
+      let owner = await ownerUser();
+      let batch = async (runId: string, batchId: string) => {
+        await recordAIBatch(dbAdapter, {
+          batchId,
+          runId,
+          actsAs: OWNER,
+          realm: ri(realm.url),
+          automationId: rri(automationURL()),
+          model: 'test/model',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: `reservation-${batchId}`,
+          reservedCredits: 10,
+          deadline: new Date(Date.now() + 60 * 60 * 1000),
+          expiresAt: null,
+          state: 'completed',
+        });
+        await spendCredits(dbAdapter, owner.id, 9, {
+          kind: 'batched_ai',
+          realm: ri(realm.url),
+          runId,
+          batchId,
+        });
+      };
+      let settled = await triggerRun();
+      await batch(settled.id, 'batch-settled');
+      await recordAIBatchSettled(dbAdapter, 'batch-settled', {
+        usd: 0.009,
+        estimated: false,
+      });
+      // Charged, but not settled yet: the caps don't count it until it is.
+      let unsettled = await triggerRun();
+      await batch(unsettled.id, 'batch-unsettled');
+      // A Run now's batch is charged to whoever clicked.
+      let runNow = await newRun(OWNER);
+      await batch(runNow.id, 'batch-run-now');
+      await recordAIBatchSettled(dbAdapter, 'batch-run-now', {
+        usd: 0.009,
+        estimated: false,
+      });
+
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      let todays = response.body.data.attributes.days[29];
+      assert.deepEqual(todays.credits, { ai: 9 }, 'the settled batch alone');
+      let spentToday = await automationCreditsSince(
+        dbAdapterQuerier(dbAdapter),
+        rri(automationURL()),
+        utcDayStart(Math.floor(Date.now() / 1000)),
+      );
+      near(assert, todays.total, spentToday, 'the daily cap counts the same');
+    });
+
+    test('an automation switched off and on again keeps its history, with the off and the on listed', async function (assert) {
+      await switchOn();
+      await dbAdapter.execute(
+        `DELETE FROM automations WHERE automation_id = $1`,
+        { bind: [rri(automationURL())] },
+      );
+      await switchOn(WRITER);
+
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(
+        response.body.data.attributes.changes.map(
+          (c: { kinds: string[]; state: string }) => [c.kinds, c.state],
+        ),
+        [
+          [['switched-on'], 'active'],
+          [['switched-off'], 'off'],
+          [['switched-on'], 'active'],
+        ],
+      );
+    });
+
+    test('`span=days` answers the days alone', async function (assert) {
+      await switchOn();
+      let response = await get(AUTOMATION_COST_PATH, WRITER, {
+        automation: automationURL(),
+        span: 'days',
+      });
+      assert.strictEqual(response.status, 200, response.text);
+      let a = response.body.data.attributes;
+      assert.strictEqual(a.days.length, 30);
+      assert.deepEqual(a.months, [], 'no months');
+      assert.strictEqual(a.changes.length, 1, 'today’s switch-on');
+
+      let bad = await get(AUTOMATION_COST_PATH, WRITER, {
+        automation: automationURL(),
+        span: 'weeks',
+      });
+      assert.strictEqual(bad.status, 400, bad.text);
+    });
+
     test('an automation that isn’t switched on, or whose row records another realm, has no spending', async function (assert) {
       let response = await costGet(WRITER);
       assert.strictEqual(response.status, 200, response.text);

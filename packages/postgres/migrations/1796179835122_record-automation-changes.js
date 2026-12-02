@@ -9,8 +9,11 @@
 //
 // A trigger on `automations` writes the rows, so every path that switches an
 // automation on, pauses or resumes it, or changes its payer or caps is
-// recorded, whichever code or migration writes it. Removing an automation
-// removes its history with it.
+// recorded, whichever code or migration writes it. Switching an automation
+// off deletes its `automations` row, and the trigger then writes a row in
+// state `off` with the values it had. The history outlives the row, with no
+// foreign key to it, because the caps count every charge in a UTC day or
+// month, including the charges from before an off and on again within it.
 //
 // Every automation already switched on gets one row with its current values
 // at its switch-on.
@@ -21,8 +24,7 @@ exports.up = (pgm) => {
   pgm.sql(`
     CREATE TABLE IF NOT EXISTS automation_changes (
       id bigserial PRIMARY KEY,
-      automation_id text NOT NULL
-        REFERENCES automations (automation_id) ON DELETE CASCADE,
+      automation_id text NOT NULL,
       payer text NOT NULL,
       state text NOT NULL,
       pause_reason text,
@@ -39,6 +41,16 @@ exports.up = (pgm) => {
     CREATE OR REPLACE FUNCTION automation_changes_record()
     RETURNS trigger AS $$
     BEGIN
+      IF TG_OP = 'DELETE' THEN
+        INSERT INTO automation_changes
+            (automation_id, payer, state, pause_reason, daily_credits,
+             monthly_credits, changed_at)
+          VALUES (OLD.automation_id, OLD.payer, 'off', NULL,
+                  (OLD.caps_snapshot->>'dailyCredits')::numeric,
+                  (OLD.caps_snapshot->>'monthlyCredits')::numeric,
+                  clock_timestamp());
+        RETURN NULL;
+      END IF;
       IF TG_OP = 'INSERT'
          OR NEW.payer IS DISTINCT FROM OLD.payer
          OR NEW.state IS DISTINCT FROM OLD.state
@@ -62,7 +74,7 @@ exports.up = (pgm) => {
   pgm.sql(`DROP TRIGGER IF EXISTS automation_changes_record ON automations`);
   pgm.sql(`
     CREATE TRIGGER automation_changes_record
-      AFTER INSERT OR UPDATE OF payer, state, pause_reason, caps_snapshot
+      AFTER INSERT OR DELETE OR UPDATE OF payer, state, pause_reason, caps_snapshot
       ON automations
       FOR EACH ROW EXECUTE FUNCTION automation_changes_record()
   `);
