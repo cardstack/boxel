@@ -142,7 +142,8 @@ export default class PinnedCards extends Component<Signature> {
 
   // The workspace's order decides the desk: the first pins whose cards
   // exist take its spots. A pin waits until both searches have answered for
-  // it, so a card that has a preview doesn't flash a placeholder first.
+  // it, so a card that has a preview doesn't flash a placeholder first, or,
+  // once the title search has failed, until its preview has.
   // Entries are named by URL and pins by either form, so both are folded
   // to one before they're matched. Each pin keeps its own id, which is what
   // opens it.
@@ -156,20 +157,27 @@ export default class PinnedCards extends Component<Signature> {
         ]),
       );
     let cards = byPin(this.cards.entries);
+    // A failed title search holds no cards, or only those from its last
+    // answer, so until it recovers the desk also draws any pin whose
+    // preview loaded.
+    let cardsFailed = this.cards.errors !== undefined;
     let renderingsByPin = byPin(renderings);
     let pins: DeskPin[] = [];
     for (let id of this.args.cardIds) {
       let key = virtualNetwork.unresolveURL(id);
       let card = cards.get(key);
       let rendering = renderingsByPin.get(key);
-      if (!card || !rendering) {
+      if (!rendering) {
         continue;
       }
-      let title = card.item?.attributes?.cardTitle;
       let preview =
         rendering.html?.html != null && !rendering.isError
           ? rendering
           : undefined;
+      if (!card && !(cardsFailed && preview)) {
+        continue;
+      }
+      let title = card?.item?.attributes?.cardTitle;
       pins.push({
         id,
         title: typeof title === 'string' && title ? title : undefined,

@@ -487,6 +487,70 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     assert.dom(`${notes} [data-test-pinned-card-placeholder]`).doesNotExist();
   });
 
+  test("while the pinned cards' titles can't be searched, the desk draws the pins whose previews loaded", async function (assert) {
+    const pins =
+      '[data-test-favorites-list] [data-test-workspace="Workspace A"] [data-test-pinned-card]';
+    await mainRealm.write('roadmap.json', JSON.stringify(cardJSON('Roadmap')));
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './roadmap' } },
+          'entryPoints.1': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    await failRenderingsOf(`${realmURL}roadmap`);
+    let { virtualNetwork } = getService('network') as NetworkService;
+    let failing = true;
+    // No realm state fails the title search alone while the renderings
+    // search, on the same endpoint, succeeds.
+    let failTitleSearch = async (request: Request) => {
+      if (
+        !failing ||
+        request.method !== 'QUERY' ||
+        !request.url.endsWith('/_federated-search')
+      ) {
+        return null;
+      }
+      let body = await request.clone().text();
+      return body.includes('item.cardTitle')
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: 500, title: 'Search failed' }],
+            }),
+            { status: 500 },
+          )
+        : null;
+    };
+    virtualNetwork.mount(failTitleSearch, { prepend: true });
+    try {
+      await visitWithFavorites([realmURL]);
+      await waitFor(
+        `${deskPin('Workspace A', `${realmURL}notes`)} [data-test-pinned-card-preview]`,
+      );
+
+      assert.deepEqual(
+        findAll(pins).map((el) => el.getAttribute('aria-label')),
+        ['Open pinned card in Workspace A'],
+        'only the pin with a preview is drawn, without its title',
+      );
+
+      failing = false;
+      await mainRealm.write('other.json', JSON.stringify(cardJSON('Other')));
+      await waitUntil(() => findAll(pins).length === 2);
+
+      assert.deepEqual(
+        findAll(pins).map((el) => el.getAttribute('aria-label')),
+        ['Open Roadmap', 'Open Notes'],
+        'once the search answers, every pin is drawn with its title',
+      );
+    } finally {
+      virtualNetwork.unmount(failTitleSearch);
+    }
+  });
+
   const PIN = '[data-test-boxel-menu-item-text="Pin to Workspace"]';
   const UNPIN = '[data-test-boxel-menu-item-text="Unpin from Workspace"]';
   const COPY_URL = '[data-test-boxel-menu-item-text="Copy Card URL"]';
