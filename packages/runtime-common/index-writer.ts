@@ -3416,7 +3416,10 @@ export class Batch {
   //  - its database writes roll back with the transaction;
   //  - its in-memory changes are idempotent: the loader-epoch getter returns the token it
   //    already minted, and `#publishedPrerenderedHtml` is set to the same
-  //    value.
+  //    value;
+  //  - the rows `#renderRealmAgain` hands on are taken back before each
+  //    attempt, because an attempt can find the realm's host routes changed
+  //    and the next one find them equal.
   //
   // The attempt count and the time spent on attempts that rolled back say how
   // often a deadlock forced a re-run. They do not measure lock waits: a swap
@@ -3440,6 +3443,7 @@ export class Batch {
         swapAttempts++;
         attemptStart = now;
         this.#txQuerier = txQuerier;
+        this.#takeBackRenderAgainAtCommit();
         try {
           await this.assertAttemptHoldsJob();
           await body();
@@ -3694,8 +3698,12 @@ export class Batch {
   //
   // Only the split path renders again. A fused pass renders in its visits,
   // which are over when the commit compares the routes.
+  //
+  // The rows the pass already hands to the job are left out: those it
+  // visits, and its fan-out's render-only dependents, which the swap stamped
+  // and the pass announced. The job renders them after the commit, so with
+  // the routes it stored.
   async #renderRealmAgain(): Promise<void> {
-    this.#renderAgainAtCommit = [];
     if (!this.#splitPrerenderHtml) {
       return;
     }
@@ -3712,7 +3720,11 @@ export class Batch {
     ] as Expression)) as Pick<BoxelIndexTable, 'url'>[];
     let urls = rows
       .map(({ url }) => url)
-      .filter((url) => !this.#invalidations.has(url));
+      .filter(
+        (url) =>
+          !this.#invalidations.has(url) &&
+          !this.#renderOnlyInvalidations.has(url),
+      );
     for (let url of urls) {
       this.#renderOnlyInvalidations.add(url);
     }
@@ -3722,6 +3734,16 @@ export class Batch {
     this.#log.info(
       `${jobIdentity(this.jobInfo)} the host routes of ${this.realmURL.href} changed: rendering the HTML of ${urls.length} more row(s) again`,
     );
+  }
+
+  // Takes back the rows `#renderRealmAgain` handed on in a commit attempt
+  // that rolled back. The attempt's stamps rolled back with it, and the next
+  // attempt hands the rows on again only if it finds the routes changed too.
+  #takeBackRenderAgainAtCommit(): void {
+    for (let url of this.#renderAgainAtCommit) {
+      this.#renderOnlyInvalidations.delete(url);
+    }
+    this.#renderAgainAtCommit = [];
   }
 
   // The host routes this commit stores: the rules of the realm.json it

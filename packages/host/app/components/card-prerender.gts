@@ -524,11 +524,19 @@ export default class CardPrerender extends Component {
               // The snapshot taken after the isolated render predates the
               // renders above. Take it again, so that what only another
               // format reads (a linked card that only the fitted template
-              // shows) is in the row's deps too. The tracking session
-              // accumulates, so this snapshot holds the earlier one.
-              capturedDeps = this.network.virtualNetwork.unresolveURLs(
-                snapshotRuntimeDependencies({ excludeQueryOnly: true }).deps,
-              );
+              // shows) is in the row's deps too. The two are joined: the
+              // tracking session starts again when the render options
+              // change, as they do after a render that clears the cache, so
+              // this snapshot can lack what the isolated render read.
+              capturedDeps = [
+                ...new Set([
+                  ...(capturedDeps ?? []),
+                  ...this.network.virtualNetwork.unresolveURLs(
+                    snapshotRuntimeDependencies({ excludeQueryOnly: true })
+                      .deps,
+                  ),
+                ]),
+              ].sort();
             }
           }
         } catch (e: any) {
