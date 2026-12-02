@@ -134,6 +134,8 @@ export default class ActionFailuresService extends Service {
         title: "Couldn't copy the details",
         message: 'Allow clipboard access for this site, then try again.',
         tone: 'warning',
+        // The failure was announced as an alert; this only follows it up.
+        priority: 'low',
         icon: true,
       });
       // Not over a newer toast with the same title.

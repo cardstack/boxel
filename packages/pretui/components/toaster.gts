@@ -98,6 +98,9 @@ export type ToastTone =
   | 'warning'
   | 'danger';
 
+/** How urgently a toast is announced; see `ToastItem.priority`. */
+export type ToastPriority = 'high' | 'low';
+
 /**
  * Where the stack lives. Logical `start`/`end` rather than physical
  * `left`/`right`, so RTL is free. The React spellings
@@ -128,6 +131,14 @@ export interface ToastItem {
   /** the second line — optional, because most toasts are one line */
   message?: string;
   tone?: ToastTone;
+  /**
+   * How the toast is announced: `high` interrupts (`role='alert'`), `low`
+   * waits for a pause (`role='status'`). The tone decides when this is unset.
+   * Setting it is for a toast whose tone says one thing and whose news says
+   * another, such as a warning that only follows up on a failure already
+   * announced.
+   */
+  priority?: ToastPriority;
   /** The tone's glyph before the title (a check on success) is how a toast
    * shows its tone, so a toned toast has it unless this is false. The glyph
    * is decorative: the title carries the meaning. A neutral toast has no
@@ -282,13 +293,19 @@ export function queuedCount(
 }
 
 /**
- * Live-region politeness by severity.
+ * Live-region politeness by severity, unless the toast sets `priority`.
  *
  * `alert` interrupts; `status` waits for a pause. A save confirmation that
  * interrupts what someone is reading is a defect, and a failure that waits
  * politely behind three other announcements is a worse one.
  */
-export function toastRole(tone: ToastTone | undefined): 'alert' | 'status' {
+export function toastRole(
+  tone: ToastTone | undefined,
+  priority?: ToastPriority,
+): 'alert' | 'status' {
+  if (priority) {
+    return priority === 'high' ? 'alert' : 'status';
+  }
   return tone === 'danger' || tone === 'warning' ? 'alert' : 'status';
 }
 
@@ -297,8 +314,9 @@ export function toastRole(tone: ToastTone | undefined): 'alert' | 'status' {
  * mapped bare `role='alert'` inconsistently. */
 export function toastLive(
   tone: ToastTone | undefined,
+  priority?: ToastPriority,
 ): 'assertive' | 'polite' {
-  return toastRole(tone) === 'alert' ? 'assertive' : 'polite';
+  return toastRole(tone, priority) === 'alert' ? 'assertive' : 'polite';
 }
 
 /** Normalises the React placement spellings onto the house enum. */
@@ -437,8 +455,8 @@ export class Toaster extends Component<ToasterSignature> {
   // ── Per-toast reads, invoked from the template ────────────────────────
 
   toneOf = (item: ToastItem): ToastTone => item.tone ?? 'neutral';
-  roleOf = (item: ToastItem): string => toastRole(item.tone);
-  liveOf = (item: ToastItem): string => toastLive(item.tone);
+  roleOf = (item: ToastItem): string => toastRole(item.tone, item.priority);
+  liveOf = (item: ToastItem): string => toastLive(item.tone, item.priority);
   iconOf = (item: ToastItem) => toastIcon(item);
   isDismissible = (item: ToastItem): boolean => item.dismissible ?? true;
 
@@ -962,18 +980,24 @@ export class Toaster extends Component<ToasterSignature> {
           gap: var(--boxel-sp-xs);
         }
         .pretui-toast-title {
-          /* centers the first line on the row, however the title wraps; a
-             margin, not padding, so a cut-off title shows none of the next
-             line */
-          margin-block: max(0px, calc((var(--_toast-row) - 1lh) / 2));
+          /* centers the first line on the row, however the title wraps */
+          padding-block: calc((var(--_toast-row) - 1lh) / 2);
           font-weight: 600;
           overflow-wrap: break-word;
-          /* the most lines a title shows; the rest stays in the DOM for
-             assistive tech, cut off on screen */
-          display: -webkit-box;
-          -webkit-box-orient: vertical;
-          -webkit-line-clamp: var(--pretui-toast-title-lines, none);
-          overflow: hidden;
+        }
+        /* Only where a host caps a title's lines. The title stops there with
+           an ellipsis; the rest stays in the DOM for assistive tech. The
+           space around it is a margin, not padding, so a cut-off title shows
+           none of the next line. */
+        @container style(--pretui-toast-title-lines) {
+          .pretui-toast-title {
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: var(--pretui-toast-title-lines);
+            overflow: hidden;
+            padding-block: 0;
+            margin-block: max(0px, calc((var(--_toast-row) - 1lh) / 2));
+          }
         }
         .pretui-toast-msg {
           grid-column: 1 / -1;

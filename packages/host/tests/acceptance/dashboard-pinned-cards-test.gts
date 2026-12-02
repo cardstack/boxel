@@ -627,6 +627,13 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       await click(PIN);
 
       await waitFor(FAILURE_TOAST);
+      assert
+        .dom('[data-test-action-failure-toaster]')
+        .hasAttribute(
+          'aria-label',
+          'Notifications',
+          'the region holds more than failures, so its name is general',
+        );
       assert.dom(FAILURE_TOAST).exists({ count: 1 });
       assert
         .dom(FAILURE_TOAST)
@@ -674,6 +681,15 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
         .containsText('Allow clipboard access for this site, then try again.')
         .containsText('Pin to Workspace failed for Notes')
         .containsText('Something went wrong. Try again.');
+      let refusal = findAll(FAILURE_TOAST).find((toast) =>
+        toast.textContent?.includes("Couldn't copy the details"),
+      );
+      assert.strictEqual(
+        refusal?.getAttribute('role'),
+        'status',
+        'the refusal waits rather than interrupting the failure it follows',
+      );
+      assert.strictEqual(refusal?.getAttribute('aria-live'), 'polite');
       assert.deepEqual(clipboard.copied, [], 'nothing was copied');
 
       clipboard.fail = false;
@@ -754,9 +770,16 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       let title = document.querySelector(
         `${FAILURE_TOAST} [data-test-pretui-toast-title]`,
       ) as HTMLElement;
+      // The height of every line, while only three show.
+      let fullHeight = title.scrollHeight;
       assert.ok(
-        title.scrollHeight > title.clientHeight,
+        fullHeight > title.clientHeight,
         'the title is cut off on screen',
+      );
+      assert.strictEqual(
+        getComputedStyle(title).getPropertyValue('-webkit-line-clamp'),
+        '3',
+        'the title stops at three lines',
       );
       let toast = document
         .querySelector(FAILURE_TOAST)!
@@ -793,6 +816,22 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
           `the ${control} control's bottom is inside the toast`,
         );
       }
+
+      // Without a line limit a title shows every line, as a Pret UI toast
+      // that sets none does.
+      let toaster = document.querySelector(
+        '[data-test-action-failure-toaster]',
+      ) as HTMLElement;
+      toaster.style.setProperty('--pretui-toast-title-lines', 'initial');
+      assert.strictEqual(
+        getComputedStyle(title).getPropertyValue('-webkit-line-clamp'),
+        'none',
+        'the title has no line limit',
+      );
+      assert.ok(
+        title.getBoundingClientRect().height >= fullHeight - 1,
+        'the whole title shows',
+      );
     } finally {
       restoreSaves();
     }

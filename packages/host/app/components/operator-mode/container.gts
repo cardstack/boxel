@@ -230,7 +230,7 @@ export default class OperatorModeContainer extends Component<Signature> {
       <FromElseWhere @name='modal-elsewhere' />
       <HostToaster
         @store={{this.actionFailures.toasts}}
-        @label='Failed actions'
+        @label='Notifications'
         data-test-action-failure-toaster
       />
 

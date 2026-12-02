@@ -22,7 +22,7 @@ Identical to Toaster. `duration` is in seconds, and `0` makes a toast sticky.
 
 ## Accessibility
 
-A named landmark (`<section role='region' aria-label='Notifications' tabindex='-1'>`). Each toast carries `role='alert'` with `aria-live='assertive'` for `warning` and `danger`, `role='status'` with `aria-live='polite'` otherwise, `aria-atomic='true'` on both. F6 moves focus to the newest toast and back; dismissal hands focus to a neighbor or to where it came from, never the body; the clock pauses on hover and on focus. The life bar is `aria-hidden` and is exempt from reduced motion, which WCAG 2.3.3 allows for motion essential to the information conveyed. WCAG 2.2.1 is the caller's: give anything with an action a longer `duration`, or `0`.
+A named landmark (`<section role='region' aria-label='Notifications' tabindex='-1'>`). Each toast carries `role='alert'` with `aria-live='assertive'` for `warning` and `danger`, `role='status'` with `aria-live='polite'` otherwise (a toast's `priority` overrides that), `aria-atomic='true'` on both. F6 moves focus to the newest toast and back; dismissal hands focus to a neighbor or to where it came from, never the body; the clock pauses on hover and on focus. The life bar is `aria-hidden` and is exempt from reduced motion, which WCAG 2.3.3 allows for motion essential to the information conveyed. WCAG 2.2.1 is the caller's: give anything with an action a longer `duration`, or `0`.
 
 ## Theming
 
