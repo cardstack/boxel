@@ -3,6 +3,7 @@ import {
   fillIn,
   focus,
   settled,
+  triggerKeyEvent,
   waitFor,
   waitUntil,
 } from '@ember/test-helpers';
@@ -7535,6 +7536,15 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-automation-cost-change="2030-01-14"]')
         .doesNotExist();
+      assert.ok(
+        (text(MONTHS) ?? '').includes('Jan 2030'),
+        'January’s tick names its year in full, so it never reads as a day',
+      );
+      assert.strictEqual(
+        costURL?.searchParams.get('span'),
+        null,
+        'the isolated view reads the months too',
+      );
     });
 
     test('focusing a bar shows the total, each kind’s credits and share, and the runs, and a tap keeps the tip', async function (assert) {
@@ -7556,6 +7566,16 @@ module('Acceptance | automation view', function (hooks) {
       ]) {
         assert.ok(words.includes(expected), `${expected} in ${words}`);
       }
+      assert
+        .dom(bar)
+        .hasAttribute('aria-pressed', 'false', 'focus alone keeps nothing');
+      assert
+        .dom(tip)
+        .hasAttribute(
+          'aria-hidden',
+          'true',
+          'the bar’s name already says what the tip shows',
+        );
 
       await click(bar);
       assert
@@ -7563,6 +7583,14 @@ module('Acceptance | automation view', function (hooks) {
         .hasAttribute('aria-pressed', 'true', 'a tap keeps the tip');
       await click(bar);
       assert.dom(tip).doesNotExist('a second tap lets go');
+
+      await click(bar);
+      await triggerKeyEvent(bar, 'keydown', 'Escape');
+      assert.dom(tip).doesNotExist('Escape lets go of a kept tip');
+      assert.dom(bar).hasAttribute('aria-pressed', 'false');
+      assert
+        .dom('[data-test-automation]')
+        .exists('Escape on a bar leaves the card open');
     });
 
     test('an automation Boxel hasn’t charged says so, and limits the payer didn’t set draw no line', async function (assert) {
@@ -7625,6 +7653,11 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-embedded-cost]')
         .includesText('Cost, last 30 days')
         .includesText('4 credits today');
+      assert.strictEqual(
+        costURL?.searchParams.get('span'),
+        'days',
+        'the spark reads the days alone',
+      );
     });
 
     test('the embedded view shows no spark for an automation Boxel hasn’t charged in 30 days', async function (assert) {
