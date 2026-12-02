@@ -14,6 +14,7 @@ import type { ReportRunChange } from '@cardstack/runtime-common/automation-run-e
 import { readRequestBytes } from '../middleware/index.ts';
 import { readPlatformSecret } from '../lib/platform-secrets.ts';
 import {
+  AI_BATCH_WEBHOOK_LOG,
   AI_BATCH_WEBHOOK_SECRET_NAME,
   callOpenRouterBatchAPI,
   describeSignatureRefusal,
@@ -99,7 +100,7 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
       let report = reportedMissingSecret ? log.warn : log.error;
       reportedMissingSecret = true;
       report(
-        `a batch webhook arrived and the platform secret ${AI_BATCH_WEBHOOK_SECRET_NAME} isn't set, so it can't be verified; the minute tick reads the batch's status instead (${about})`,
+        `${AI_BATCH_WEBHOOK_LOG.noSecret}, so it can't be verified; the minute tick reads the batch's status instead (${about})`,
       );
       send(ctxt, 503, { error: 'The webhook signing secret is not set' });
       return;
@@ -111,12 +112,12 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
     });
     if (!check.verified) {
       log.warn(
-        `refused a batch webhook whose signature doesn't verify: ${describeSignatureRefusal(check)} (${about})`,
+        `${AI_BATCH_WEBHOOK_LOG.refused}: ${describeSignatureRefusal(check)} (${about})`,
       );
       send(ctxt, 401, { error: 'Invalid webhook signature' });
       return;
     }
-    log.info(`a batch webhook's signature verified (${about})`);
+    log.info(`${AI_BATCH_WEBHOOK_LOG.verified} (${about})`);
 
     let event:
       | { id?: unknown; type?: unknown; data?: { id?: unknown } }

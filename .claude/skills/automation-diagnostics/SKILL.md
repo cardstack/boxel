@@ -717,44 +717,51 @@ picks the probe's model (`openai/gpt-4.1-mini` by default, `max_tokens: 5`, a
 fraction of a cent). The AWS profile needs read access to the environment's
 `ecs-boxel-realm-server-<env>` log group (the `aws-access` skill).
 
-`signature mismatch` with `no v1 signature matches` has two causes. To tell
-them apart, check a captured delivery offline: send a probe with
-`callback_url` set to a request inbox (webhook.site), save the delivery's
-body byte for byte, and run
+`signature mismatch` with `no v1 signature matches` has two causes: the
+stored secret isn't the workspace's current signing secret, or something
+ahead of the route changes the body. The stored secret is write-only, so the
+test is made with the value OpenRouter's workspace settings show:
 
-```bash
-pnpm check-ai-batch-webhook verify-capture '<X-OpenRouter-Signature value>' <body file>
-```
+1. Capture a real delivery. `capture` submits a probe whose `callback_url` is
+   a request inbox (webhook.site) instead of a realm server:
 
-which asks for a secret at a hidden prompt and prints `MATCH` or `NO MATCH`
-with the failed check, timed at the capture's own signing time. The value in
-the workspace's settings matches and the stored one doesn't: store the
-workspace's value. Neither matches: the workspace's secret was generated
-again; generate a new one and store it. Both match: something ahead of the
-route changes the body.
+   ```bash
+   OPENROUTER_API_KEY=… pnpm check-ai-batch-webhook capture https://webhook.site/<inbox id>
+   ```
 
-To fix the secret, select **Generate signing secret** under **Webhook signing
-secret** in the OpenRouter workspace's settings, then store it in **every**
-environment that submits through that workspace (staging and production share
-one), since the new secret replaces the old one for every delivery:
+   Save the delivery's body from the inbox byte for byte, and copy its
+   `X-OpenRouter-Signature` header.
 
-```bash
-boxel realm-server secrets set --realm-server <url> \
-  --name openrouter-batch-webhook-signing --note '<why>'
-```
+2. Check the workspace's value against it:
 
-(the `system-keys` skill, _Platform secrets_), and run the check again in
-each environment.
+   ```bash
+   pnpm check-ai-batch-webhook verify-capture '<X-OpenRouter-Signature value>' <body file>
+   ```
+
+   It asks for the secret at a hidden prompt and prints `MATCH` or
+   `NO MATCH` with the failed check, timed at the capture's own signing time.
+
+3. Act on the answer:
+   - **`MATCH`**: the workspace's value is the one OpenRouter signs with.
+     Store it (below) and run `check` again. Still `no v1 signature matches`
+     with that value stored means something ahead of the route changes the
+     body.
+   - **`NO MATCH`, or the settings don't show the value**: generate a new
+     signing secret, store it, and run `check` again. A secret just generated
+     and stored that still fails `check` means the body changes on its way in.
+
+The `capture` probe needs the same cleanup as any other probe.
 
 ### Cleaning up after a probe
 
 A probe batch is submitted straight to OpenRouter, so it has no `ai_batches`
 row. About 30 minutes after it is submitted, the settle job's reconcile pass
 in each environment that shares the workspace records it in
-`unrecorded_ai_batches` and raises a Sentry error, "OpenRouter batch <id> has
-no ai*batches row, so nothing bills it" (the `pricing` skill, \_Batches the
-settle job reports*). The check prints the probe's id and the cleanup for it.
-Once the reconcile pass has run, dismiss it in each environment:
+`unrecorded_ai_batches` and raises a Sentry error titled
+`OpenRouter batch <id> has no ai_batches row, so nothing bills it` (the
+`pricing` skill, _Batches the settle job reports_). The check prints the probe's id and the cleanup for it.
+Once the reconcile pass has run, dismiss it in each environment, from
+`packages/realm-server`:
 
 ```bash
 GRAFANA_SECRET=<staging Grafana secret> \
@@ -764,7 +771,8 @@ GRAFANA_SECRET=<production Grafana secret> \
 ```
 
 which calls `POST /_grafana-dismiss-unrecorded-ai-batch` with the reason
-`webhook signing-secret probe`; a `404` means the reconcile pass has not
+`webhook signing-secret probe`. It exits non-zero unless every batch is
+dismissed or was resolved already; a `404` means the reconcile pass has not
 recorded the batch. Then resolve the Sentry issue each environment raised
 for the batch, with a comment naming the probe. The issue's title carries the
 batch id, so each probe opens an issue of its own.

@@ -59,6 +59,15 @@ export function aiBatchCallbackURL(serverURL: string): string | undefined {
   return new URL(AI_BATCH_CALLBACK_PATH, url).href;
 }
 
+// The start of each log line the completion webhook's route writes about a
+// delivery's signature. `scripts/check-ai-batch-webhook.ts` reads a probe's
+// outcome from the realm server's log by these.
+export const AI_BATCH_WEBHOOK_LOG = {
+  verified: "a batch webhook's signature verified",
+  refused: "refused a batch webhook whose signature doesn't verify",
+  noSecret: `a batch webhook arrived and the platform secret ${AI_BATCH_WEBHOOK_SECRET_NAME} isn't set`,
+} as const;
+
 // Why a delivery's signature doesn't verify. A refusal names the check that
 // failed, so an operator can tell a wrong secret (`mismatch`) from a sender
 // that doesn't sign (`no-header`), a garbled header (`malformed-header`), a

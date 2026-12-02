@@ -25,6 +25,13 @@
 //   dismiss <staging|production> <batch id>...
 //     GRAFANA_SECRET      the environment's Grafana secret
 //
+//   capture <callback url> [--model <id>]
+//     OPENROUTER_API_KEY  as for `check`
+//     Submits a probe batch whose `callback_url` is a request inbox (such as
+//     webhook.site) instead of a realm server, so the inbox shows the
+//     delivery's exact header and body for `verify-capture`. The probe needs
+//     the same cleanup as `check`'s.
+//
 //   verify-capture <header> <body file>
 //     Checks a captured delivery against a secret typed at a hidden prompt,
 //     offline, and prints which check fails.
@@ -33,8 +40,9 @@ import { readFileSync } from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import {
-  AI_BATCH_CALLBACK_PATH,
+  AI_BATCH_WEBHOOK_LOG,
   OPENROUTER_BATCHES_URL,
+  aiBatchCallbackURL,
   describeSignatureRefusal,
   openRouterBatchSubmitBody,
   openRouterBatchURL,
@@ -69,6 +77,7 @@ function usage(): never {
     [
       'usage:',
       '  check-ai-batch-webhook.ts check <staging|production> [--model <id>]',
+      '  check-ai-batch-webhook.ts capture <https callback url> [--model <id>]',
       '  check-ai-batch-webhook.ts dismiss <staging|production> <batch id>...',
       '  check-ai-batch-webhook.ts verify-capture <header> <body file>',
     ].join('\n'),
@@ -186,15 +195,13 @@ type Outcome =
 
 function classify(lines: string[]): Outcome | undefined {
   for (let line of lines) {
-    if (line.includes("a batch webhook's signature verified")) {
+    if (line.includes(AI_BATCH_WEBHOOK_LOG.verified)) {
       return { kind: 'verified', line };
     }
-    if (
-      line.includes("refused a batch webhook whose signature doesn't verify")
-    ) {
+    if (line.includes(AI_BATCH_WEBHOOK_LOG.refused)) {
       return { kind: 'signature mismatch', line };
     }
-    if (line.includes("isn't set, so it can't be verified")) {
+    if (line.includes(AI_BATCH_WEBHOOK_LOG.noSecret)) {
       return { kind: 'no secret', line };
     }
   }
@@ -235,11 +242,12 @@ function printCleanup(batchId: string) {
       '',
       `Clean up probe batch ${batchId}. About 30 minutes after it was submitted, the`,
       'reconcile pass in each environment that shares the OpenRouter workspace',
-      'records it in unrecorded_ai_batches and reports it to Sentry. Then:',
+      'records it in unrecorded_ai_batches and reports it to Sentry. Then, from',
+      'packages/realm-server:',
       '',
       ...(['staging', 'production'] as const).map(
         (env) =>
-          `  GRAFANA_SECRET=<${env} secret> check-ai-batch-webhook.ts dismiss ${env} ${batchId}`,
+          `  GRAFANA_SECRET=<${env} Grafana secret> pnpm check-ai-batch-webhook dismiss ${env} ${batchId}`,
       ),
       '',
       `and resolve the Sentry issue titled "OpenRouter batch ${batchId} has no`,
@@ -252,7 +260,10 @@ function printCleanup(batchId: string) {
 async function check(env: Environment, model: string) {
   let apiKey = required('OPENROUTER_API_KEY');
   let { serverURL, logGroup } = ENVIRONMENTS[env];
-  let callbackURL = new URL(AI_BATCH_CALLBACK_PATH, serverURL).href;
+  let callbackURL = aiBatchCallbackURL(serverURL);
+  if (!callbackURL) {
+    throw new Error(`${serverURL} has no public callback URL`);
+  }
   // CloudWatch's clock and this one can differ a little.
   let since = Date.now() - 60_000;
 
@@ -280,6 +291,23 @@ async function check(env: Environment, model: string) {
   }
 }
 
+async function capture(callbackURL: string, model: string) {
+  let apiKey = required('OPENROUTER_API_KEY');
+  console.log(
+    `Submitting a probe batch (${model}) with callback ${callbackURL}`,
+  );
+  let batchId = await submitProbe(apiKey, model, callbackURL);
+  console.log(`  probe batch ${batchId}`);
+  try {
+    let status = await waitForFinalStatus(apiKey, batchId);
+    console.log(
+      `  batch ended ${status}. The inbox shows the delivery: save its body byte for byte and pass its X-OpenRouter-Signature to verify-capture.`,
+    );
+  } finally {
+    printCleanup(batchId);
+  }
+}
+
 async function dismiss(env: Environment, batchIds: string[]) {
   let secret = required('GRAFANA_SECRET');
   for (let batchId of batchIds) {
@@ -296,6 +324,12 @@ async function dismiss(env: Environment, batchIds: string[]) {
     console.log(
       `${env} ${batchId}: ${response.status} ${await response.text()}`,
     );
+    // 200 dismissed it, and 409 means it was resolved already. Anything else
+    // leaves the row open, so the command fails.
+    if (response.status === 200 || response.status === 409) {
+      continue;
+    }
+    process.exitCode = 1;
     if (response.status === 404) {
       console.log(
         `  No unrecorded_ai_batches row: the reconcile pass records it about 30 minutes after the batch was submitted. Run again then, or by hand: ${dismissCommand(env, batchId)}`,
@@ -357,19 +391,23 @@ async function verifyCapture(header: string, bodyFile: string) {
   }
 }
 
+function modelOption(args: string[]): string {
+  let flag = args.indexOf('--model');
+  return flag >= 0 && args[flag + 1] ? args[flag + 1] : 'openai/gpt-4.1-mini';
+}
+
 async function main() {
   let [command, ...rest] = process.argv.slice(2);
   switch (command) {
-    case 'check': {
-      let env = environment(rest[0]);
-      let modelFlag = rest.indexOf('--model');
-      let model =
-        modelFlag >= 0 && rest[modelFlag + 1]
-          ? rest[modelFlag + 1]
-          : 'openai/gpt-4.1-mini';
-      await check(env, model);
+    case 'check':
+      await check(environment(rest[0]), modelOption(rest));
       break;
-    }
+    case 'capture':
+      if (!rest[0]?.startsWith('https://')) {
+        usage();
+      }
+      await capture(rest[0], modelOption(rest));
+      break;
     case 'dismiss': {
       let env = environment(rest[0]);
       if (rest.length < 2) {
