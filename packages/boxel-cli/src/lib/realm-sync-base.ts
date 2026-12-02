@@ -64,7 +64,7 @@ const OAUTH_POLICY_REFUSAL =
 export function describeOAuthPolicyRefusal(text: string): string | undefined {
   let refusal = text.match(OAUTH_POLICY_REFUSAL)?.[0];
   return refusal
-    ? `${refusal}. This profile is signed in with OAuth, which can't change who a realm admits: make this change in the app, or with a profile signed in with Matrix.`
+    ? `${refusal}. This profile is signed in with OAuth, which can't change who a realm admits: make this change in the Boxel app.`
     : undefined;
 }
 

@@ -639,6 +639,15 @@ export class PagePool {
   // the fleet-health log line and by tests; cleared with the rest of the
   // per-affinity state in `closeAll`.
   #unresponsiveTabSwaps = new Map<string, number>();
+  // Count of tabs retired because their post-render reset did not land,
+  // keyed by affinity. Read by `getUnresettableTabRetirements` for the
+  // fleet-health log line and by tests. See `retireUnresettableTab`.
+  #unresettableTabRetirements = new Map<string, number>();
+  // Count of tabs retired, unreset, because the capture or command they
+  // served threw, keyed by affinity. Kept apart from the count above, which
+  // points at content that pins its tab; a throw points elsewhere. Read by
+  // `getTabsRetiredAfterThrow`.
+  #tabsRetiredAfterThrow = new Map<string, number>();
   // When true, `#acquireFileAdmission` becomes a no-op. Used by existing
   // PagePool unit tests that predate the admission feature and exercise
   // tab-routing semantics directly — those tests assume `getPage` doesn't
@@ -1622,9 +1631,7 @@ export class PagePool {
     // where the initial warm is often still running — closes that browser as
     // soon as this resolves. A standby that completed afterwards would add
     // itself to `#standbys` holding a page on the replaced browser, where a
-    // later `getPage` can commandeer it, and its `#creatingStandbys--` would
-    // land below the zero this method resets the counter to, under-reporting
-    // pool occupancy for the life of the process. Pinned by
+    // later `getPage` can commandeer it. Pinned by
     // `tests/page-pool-standby-refill-test.ts`.
     //
     // What this waits for is the refill unwinding, not the creation in
@@ -1636,11 +1643,12 @@ export class PagePool {
     // that browser runs until its full deadline, past the deadline of the
     // render that asked for the restart; the remaining retries would add
     // `STANDBY_CREATION_RETRIES` standby timeouts plus backoff, past a
-    // shutdown's budget. An abandoned creation releases its count before the
-    // reset below, and if it finishes later, what it made is closed instead
-    // of joining `#standbys`. See `#createStandby`. A creation abandoned while
-    // it launches Chrome is safe for the same reason: the browser restart
-    // that follows waits for that launch and closes what it started.
+    // shutdown's budget. An abandoned creation releases its own count (the
+    // counter is never reset; see below), and if it finishes later, what it
+    // made is closed instead of joining `#standbys`. See `#createStandby`. A
+    // creation abandoned while it launches Chrome is safe for the same
+    // reason: the browser restart that follows waits for that launch and
+    // closes what it started.
     this.#closeGeneration++;
     for (let abandon of [...this.#abandonCreations]) {
       abandon();
@@ -1669,6 +1677,36 @@ export class PagePool {
     for (let affinityKey of [...this.#sharedContexts.keys()]) {
       await this.#closeSharedContext(affinityKey);
     }
+    // The waits above leave room for a refill to start while the pool is
+    // closing: the refill slot is cleared at the top, so any `getPage` or
+    // landing close kicks a fresh one under the generation bumped there, and
+    // it creates on the browser being replaced. Bumping again, in the same
+    // synchronous step as the clears below, makes that refill stale too: it
+    // stops at its next check, the creation it has in flight is abandoned
+    // like the one at the top. What joined the pool after the loops above
+    // read it is closed rather than dropped with the clears while its context
+    // stays open: a standby that refill added, and a tab and shared context a
+    // `getPage` made from it. Nothing after this bump is awaited: a wait here
+    // would reopen the window it closes, letting a refill kicked under the
+    // new generation add a standby on the browser being replaced before the
+    // close resolves. So those strays close in the background; their browser
+    // is going away regardless.
+    //
+    // `#creatingStandbys` is deliberately not reset. Every creation balances
+    // its own increment in a `finally`, so a reset to zero would send the
+    // counter negative when a creation that outlived it settles. A negative
+    // count makes the context budget look free while it is spent: callers
+    // that should wait for a tab throw "No standby page available" instead,
+    // and the refill oversubscribes the browser, for the life of the process.
+    this.#closeGeneration++;
+    for (let abandon of [...this.#abandonCreations]) {
+      abandon();
+    }
+    let strayEntries: Entry[] = [...this.#standbys];
+    for (let entries of this.#affinityPages.values()) {
+      strayEntries.push(...entries);
+    }
+    let straySharedContexts = new Map(this.#sharedContexts);
     this.#affinityPages.clear();
     this.#standbys.clear();
     this.#sharedContexts.clear();
@@ -1676,13 +1714,40 @@ export class PagePool {
     this.#fileAdmission.clear();
     this.#reducedFileAdmission.clear();
     this.#unresponsiveTabSwaps.clear();
+    this.#unresettableTabRetirements.clear();
+    this.#tabsRetiredAfterThrow.clear();
     this.#ensuringStandbys = null;
-    this.#creatingStandbys = 0;
     // Callers parked on the closed pool re-select against what comes next —
     // a restarted browser's standbys, or a throw if nothing can be made.
     this.#wakeTabWaiters();
     clearInterval(this.#tabWaiterRecheck);
     this.#tabWaiterRecheck = undefined;
+    void this.#closeStrays(strayEntries, straySharedContexts);
+  }
+
+  // Closes what `closeAll` cleared from the pool without closing, from the
+  // snapshot it took as it cleared. Tabs close against the snapshot's shared
+  // contexts, since the pool's own map is already empty: a tab in a shared
+  // context closes only its page, and each shared context closes once,
+  // after its tabs. Entries the close already closed are skipped.
+  async #closeStrays(
+    entries: Entry[],
+    sharedContexts: Map<string, SharedContext>,
+  ): Promise<void> {
+    await Promise.all(
+      entries.map((entry) => this.#closeEntry(entry, false, sharedContexts)),
+    );
+    for (let shared of sharedContexts.values()) {
+      if (shared.closing) {
+        continue;
+      }
+      shared.closing = true;
+      try {
+        await shared.context.close();
+      } catch (e) {
+        log.warn(`Error closing shared context for ${shared.affinityKey}:`, e);
+      }
+    }
   }
 
   // Returns the shared refill promise itself, never a wrapper around it. A
@@ -2052,7 +2117,7 @@ export class PagePool {
       }
       attempt++;
       try {
-        return await this.#createStandby();
+        return await this.#createStandby(refillGeneration);
       } catch (e) {
         let message = `Standby creation attempt ${attempt} failed (page pool capacity ${this.#totalContextCount()}/${this.#maxPages + 1}):`;
         if (
@@ -2094,7 +2159,17 @@ export class PagePool {
   // restart the browser. `closeAll` abandons a creation in flight the same
   // way. If an abandoned creation finishes later, what it made is closed and
   // never joins the pool.
-  async #createStandby(): Promise<StandbyEntry> {
+  //
+  // Resolves undefined when the pool was closed after the page booted but
+  // before this creation added it, so the abandon came too late to win the
+  // race: the page lives on the browser that close is replacing, so it is
+  // closed rather than added to `#standbys`. That close runs in the
+  // background, as it does for an abandoned creation: `closeAll` waits for
+  // this refill to return, and awaiting `context.close()` on a browser that
+  // has stopped answering would hold the close with no deadline.
+  async #createStandby(
+    refillGeneration: number,
+  ): Promise<StandbyEntry | undefined> {
     this.#creatingStandbys++;
     let creation = this.#openStandby();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2119,6 +2194,10 @@ export class PagePool {
     this.#abandonCreations.add(abandon);
     try {
       let entry = await Promise.race([creation, outcome]);
+      if (this.#closeGeneration !== refillGeneration) {
+        void this.#closeEntry(entry);
+        return undefined;
+      }
       this.#standbys.add(entry);
       this.#wakeTabWaiters();
       return entry;
@@ -2900,6 +2979,51 @@ export class PagePool {
         ? this.#highPriorityMaxPages
         : this.#maxBurstPages;
     return this.#maxPages < ceiling;
+  }
+
+  // Retire a tab its render could not reset (see `tab-reset.ts`), or whose
+  // render threw before it could be: the page may still be on the rendered
+  // card, so whatever that card runs would carry on into the next render
+  // routed there. The caller holds the lease, so the close lands once it
+  // releases, as it does for the reuse probe's retirements, and as there a
+  // tab that is its affinity's only live one takes the affinity down with it
+  // (`#retireWedgedTab`): the affinity's bookkeeping goes and the manager is
+  // told, while its BrowserContext stays as an orphan for the replacement
+  // tab to claim, warm HTTP cache and all. `reason` picks
+  // the count the retirement is recorded in. Returns whether a live entry
+  // was found.
+  async retireUnresettableTab(
+    affinityKey: string,
+    pageId: string,
+    reason: 'reset-failed' | 'render-threw',
+  ): Promise<boolean> {
+    let entry = [...(this.#affinityPages.get(affinityKey) ?? [])].find(
+      (e) => e.pageId === pageId && !e.closing,
+    );
+    if (!entry) {
+      return false;
+    }
+    let counts =
+      reason === 'reset-failed'
+        ? this.#unresettableTabRetirements
+        : this.#tabsRetiredAfterThrow;
+    counts.set(affinityKey, (counts.get(affinityKey) ?? 0) + 1);
+    await this.#retireWedgedTab(entry, affinityKey);
+    return true;
+  }
+
+  // Per-affinity count of tabs retired because their post-render reset did
+  // not land, since the pool last started (`closeAll` clears it), for the
+  // fleet-health log line. A rising count points at that realm's content
+  // keeping its tab's main thread busy after its render.
+  getUnresettableTabRetirements(): Record<string, number> {
+    return Object.fromEntries(this.#unresettableTabRetirements);
+  }
+
+  // Per-affinity count of tabs retired because the capture or command they
+  // served threw, on the same terms as the count above.
+  getTabsRetiredAfterThrow(): Record<string, number> {
+    return Object.fromEntries(this.#tabsRetiredAfterThrow);
   }
 
   // Retire a tab that failed its reuse probe.
@@ -3870,7 +3994,13 @@ export class PagePool {
     }
   }
 
-  async #closeEntry(entry: Entry, retainConsoleErrors = false): Promise<void> {
+  // `sharedContexts` is where the entry's affinity context is looked up; the
+  // pool's own map unless the pool has already been cleared around it.
+  async #closeEntry(
+    entry: Entry,
+    retainConsoleErrors = false,
+    sharedContexts = this.#sharedContexts,
+  ): Promise<void> {
     // Idempotent. `closing` marks an in-flight close, so it can't stand in
     // for "already closed" — the flag is set the moment a close begins and
     // stays set while it parks on the tab lease. A second close of the same
@@ -3903,9 +4033,7 @@ export class PagePool {
         // the shared-context bookkeeping only ever tears down the
         // single tracked context. Detect the mismatch up front and
         // close the entry's own context directly.
-        let shared = affinityKey
-          ? this.#sharedContexts.get(affinityKey)
-          : undefined;
+        let shared = affinityKey ? sharedContexts.get(affinityKey) : undefined;
         let entryOwnsContext = !shared || shared.context !== entry.context;
         if (entryOwnsContext) {
           await entry.context.close();
@@ -4184,6 +4312,23 @@ export class PagePool {
   // assert the cap holds across commandeers, releases and contraction.
   __test_liveTabCount(): number {
     return this.#liveEntryCount();
+  }
+
+  // Test-only seam: the context-budget accounting the refill and the
+  // wait-or-throw decision read, so tests can assert it stays balanced
+  // across failed creations and closes.
+  __test_contextBudget(): {
+    creating: number;
+    standbys: number;
+    used: number;
+    budget: number;
+  } {
+    return {
+      creating: this.#creatingStandbys,
+      standbys: this.#standbys.size,
+      used: this.#totalContextCount(),
+      budget: this.#maxPages + 1,
+    };
   }
 
   // Test-only seam: invokes the saturation-detection hook the way

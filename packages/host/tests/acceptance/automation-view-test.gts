@@ -5531,6 +5531,26 @@ module('Acceptance | automation view', function (hooks) {
       await waitFor('[data-test-automation-controls]', { timeout: 10000 });
     }
 
+    // The automation's card with no monthly limit.
+    async function writeWithoutMonthlyLimit() {
+      await realm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              caps: {
+                ...automationJSON.data.attributes.caps,
+                monthlyCredits: null,
+              },
+            },
+          },
+        }),
+      );
+    }
+
     // The realm tells its direct writers that the automation's row changed.
     function changed() {
       mockMatrixUtils.simulateRemoteMessage(
@@ -5925,22 +5945,7 @@ module('Acceptance | automation view', function (hooks) {
     });
 
     test('a paused automation whose card has no monthly limit offers no Resume, and says to set one', async function (assert) {
-      await realm.write(
-        'automations/nightly.json',
-        JSON.stringify({
-          ...automationJSON,
-          data: {
-            ...automationJSON.data,
-            attributes: {
-              ...automationJSON.data.attributes,
-              caps: {
-                ...automationJSON.data.attributes.caps,
-                monthlyCredits: null,
-              },
-            },
-          },
-        }),
-      );
+      await writeWithoutMonthlyLimit();
       await openControls(PAUSED);
       assert.deepEqual(controls(), ['preview', 'run-now', 'turn-off']);
       assert
@@ -5953,6 +5958,48 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-card-format="edit"]')
         .exists('Set the monthly limit opens the automation’s editor');
+    });
+
+    test('where the view can’t open the editor, Set the monthly limit scrolls to the card’s own Limits section and moves focus there', async function (assert) {
+      await writeWithoutMonthlyLimit();
+      answer = { status: 200, attributes: PAUSED };
+      // Code mode's preview offers no editor to open.
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${AUTOMATION}.json`,
+      });
+      await click('[data-test-format-chooser="isolated"]');
+      await waitFor('[data-test-automation-set-limit]', { timeout: 10000 });
+      let ownLimits = document.querySelector(
+        '[data-test-automation] [data-test-automation-limits]',
+      );
+      assert.ok(ownLimits, 'the card shows its Limits section');
+      // Another Automation card's Limits section, earlier on the page than
+      // the previewed card's. A copy of the card's own section carries every
+      // attribute and class the real one does, so a search of the page by
+      // any of them finds this copy first.
+      let otherLimits = ownLimits!.cloneNode(true) as HTMLElement;
+      document.body.prepend(otherLimits);
+      let scrolled: Element[] = [];
+      let scrollIntoView = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this);
+      };
+      try {
+        await click('[data-test-automation-set-limit]');
+      } finally {
+        Element.prototype.scrollIntoView = scrollIntoView;
+        otherLimits.remove();
+      }
+      assert.deepEqual(
+        scrolled,
+        [ownLimits!],
+        'Set the monthly limit scrolls to the card’s own Limits section',
+      );
+      assert
+        .dom(ownLimits!)
+        .isFocused('Set the monthly limit moves focus to the Limits section');
+      assert.dom('[data-test-card-format="edit"]').doesNotExist();
     });
 
     test('a run a person’s pause canceled says the pause canceled it', async function (assert) {

@@ -250,7 +250,7 @@ async function oauthSecureToken(ctx: Context): Promise<string> {
   if (!interactive) {
     throw new Error(
       'On a profile signed in with OAuth, every `boxel keys` command signs in through the browser, so it needs a terminal. ' +
-        'Run it in a terminal, or use a profile signed in with Matrix.',
+        'Run it in a terminal, or use a profile signed in with Matrix (`BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`).',
     );
   }
   say(

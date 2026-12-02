@@ -94,9 +94,9 @@ describe('commands an OAuth profile refuses', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('suggests a Matrix profile when capture --url-only refuses', () => {
+  it('says to save the capture when capture --url-only refuses', () => {
     expect(OAUTH_REFUSALS.captureUrlOnly).toContain(
-      '`boxel profile add` without --oauth',
+      'Run it without --url-only to save the capture.',
     );
   });
 });
@@ -215,7 +215,7 @@ describe('commands an OAuth profile runs with its access token', () => {
     respond = () => insufficientScope('boxel:write');
     let expected =
       "Running a command needs a connection that allows boxel:write, and this profile's OAuth connection doesn't. " +
-      'Run `boxel profile add --oauth` again to get one that does.';
+      'Run `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/` again to get one that does.';
 
     expect(
       await runCommand('example-command', REALM_URL, { profileManager: pm }),
@@ -288,7 +288,7 @@ describe('commands an OAuth profile runs with its access token', () => {
     expect(result.ok).toBe(false);
     expect(result.captures[0].error).toBe(
       "Capturing a card needs a connection that allows boxel:read, and this profile's OAuth connection doesn't. " +
-        'Run `boxel profile add --oauth` again to get one that does.',
+        'Run `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/` again to get one that does.',
     );
   });
 
@@ -303,7 +303,7 @@ describe('commands an OAuth profile runs with its access token', () => {
       status: 'error',
       error:
         "Running a command can't be done with an OAuth connection. " +
-        'Use a profile signed in with Matrix for now: `boxel profile add` without --oauth.',
+        'Do it in the Boxel app instead.',
     });
   });
 
@@ -413,7 +413,7 @@ describe("a realm's refusal of an OAuth write to its policy", () => {
       perFile: [],
       message:
         "Atomic upload failed: 403 Forbidden. An app connected with OAuth may not change realm.json's policy or config. " +
-        "This profile is signed in with OAuth, which can't change who a realm admits: make this change in the app, or with a profile signed in with Matrix. " +
+        "This profile is signed in with OAuth, which can't change who a realm admits: make this change in the Boxel app. " +
         '(0 of 1 text file(s) written, 1 rejected, 0 not sent)',
     });
   });

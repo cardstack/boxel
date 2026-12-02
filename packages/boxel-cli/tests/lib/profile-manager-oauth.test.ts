@@ -334,7 +334,10 @@ describe('ProfileManager on an OAuth profile', () => {
 
     await expect(attempt).rejects.toBeInstanceOf(OAuthConnectionEndedError);
     await expect(attempt).rejects.toThrow(
-      `The OAuth connection for ${USER_ID} has ended: it was disconnected, or its 30 days ran out. Run \`boxel profile add --oauth\` to sign in again.`,
+      `The OAuth connection for ${USER_ID} has ended: it was disconnected, its 30 days ran out, ` +
+        'or a copy of this profile elsewhere (another computer, a container, a CI secret) renewed it first, ' +
+        'which ends the connection for every copy. Run `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/` to sign in again, ' +
+        'separately on each computer that needs it.',
     );
   });
 
@@ -441,7 +444,9 @@ describe('ProfileManager on an OAuth profile, spending AI credits', () => {
       pm.authedRealmServerFetch(`${REALM_SERVER_URL}_request-forward`, {
         method: 'POST',
       }),
-    ).rejects.toThrow('boxel profile add --oauth --allow-ai-credits');
+    ).rejects.toThrow(
+      'boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/ --allow-ai-credits',
+    );
   });
 
   it('sends a route that spends credits on a connection signed in with it', async () => {
