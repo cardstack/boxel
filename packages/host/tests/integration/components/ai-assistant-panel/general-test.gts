@@ -62,6 +62,19 @@ import { setupMockMatrix } from '../../../helpers/mock-matrix';
 import { renderComponent } from '../../../helpers/render-component';
 import { setupRenderingTest } from '../../../helpers/setup';
 
+// WCAG 2 contrast ratio between two computed rgb() colors, to two places.
+function contrastRatio(a: string, b: string) {
+  let luminance = (color: string) => {
+    let [r = 0, g = 0, bl = 0] = (color.match(/[\d.]+/g) ?? []).map((v) => {
+      let c = Number(v) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  let [hi = 0, lo = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+}
+
 module('Integration | ai-assistant-panel | general', function (hooks) {
   const realmName = 'Operator Mode Workspace';
   let loader: Loader;
@@ -1203,6 +1216,46 @@ module('Integration | ai-assistant-panel | general', function (hooks) {
     assert
       .dom('[data-test-ai-assistant-toast]')
       .doesNotExist('the next toast hides on its own');
+  });
+
+  test('the toast keeps "View in chat" readable in a dark theme', async function (assert) {
+    setCardInOperatorModeState();
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <div data-theme='dark'><OperatorMode @onClose={{noop}} /></div>
+        </template>
+      },
+    );
+    await openAiAssistant();
+    await click('[data-test-close-ai-assistant]');
+    let roomId = createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'Another Room',
+    });
+    simulateRemoteMessage(
+      roomId,
+      '@aibot:localhost',
+      {
+        body: 'A reply in the dark.',
+        msgtype: 'm.text',
+        format: 'org.matrix.custom.html',
+        isStreamingFinished: true,
+      },
+      { origin_server_ts: subMinutes(new Date(), 1).getTime() },
+    );
+    await waitFor('[data-test-ai-assistant-toast]');
+
+    let surface = getComputedStyle(
+      find('[data-test-ai-assistant-toast-root]')!,
+    ).backgroundColor;
+    let button = getComputedStyle(
+      find('[data-test-ai-assistant-toast-button]')!,
+    );
+    let label = contrastRatio(button.color, surface);
+    let outline = contrastRatio(button.borderTopColor, surface);
+    assert.true(label >= 4.5, `the label reads at ${label}:1`);
+    assert.true(outline >= 3, `the outline reads at ${outline}:1`);
   });
 
   test('closing the toast hides it before its read receipt lands', async function (assert) {

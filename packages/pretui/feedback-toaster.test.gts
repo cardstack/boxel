@@ -199,10 +199,10 @@ module('Pretui | toaster | render', function (hooks) {
     );
   });
 
-  test('an opted-in toast shows a decorative tone glyph', async function (assert) {
+  test('a toned toast shows a decorative tone glyph unless it turns it off', async function (assert) {
     let store = new ToastStore();
-    store.show({ id: 'ok', title: 'Added to cart', tone: 'success', icon: true });
-    store.show({ id: 'plain', title: 'Saved', tone: 'success', duration: 0 });
+    store.show({ id: 'ok', title: 'Added to cart', tone: 'success' });
+    store.show({ id: 'plain', title: 'Saved', tone: 'success', icon: false, duration: 0 });
     store.show({ id: 'calm', title: 'Draft', tone: 'neutral', icon: true, duration: 0 });
 
     await render(<template><Toaster @store={{store}} /></template>);
@@ -210,7 +210,7 @@ module('Pretui | toaster | render', function (hooks) {
     let glyph = document.querySelector(
       '[data-test-pretui-toast-item="ok"] [data-test-pretui-toast-icon]',
     );
-    assert.ok(glyph, 'the opted-in success toast shows its glyph');
+    assert.ok(glyph, 'a success toast shows its glyph by default');
     assert.strictEqual(
       glyph?.getAttribute('aria-hidden'),
       'true',
@@ -220,7 +220,7 @@ module('Pretui | toaster | render', function (hooks) {
       document.querySelector(
         '[data-test-pretui-toast-item="plain"] [data-test-pretui-toast-icon]',
       ),
-      'a toast that did not opt in has no glyph',
+      'a toast with icon: false has no glyph',
     );
     assert.notOk(
       document.querySelector(
@@ -484,7 +484,7 @@ module('Pretui | toaster | render', function (hooks) {
     );
   });
 
-  test('dismissing a focused toast hands focus to its neighbour, then back out', async function (assert) {
+  test('dismissing a focused toast hands focus to its neighbor, then back out', async function (assert) {
     let store = new ToastStore();
     store.show({ id: 'a', title: 'A' });
     store.show({ id: 'b', title: 'B' });
@@ -560,6 +560,40 @@ module('Pretui | toaster | render', function (hooks) {
       document.activeElement,
       outside,
       'and F6 from inside is a safe way back',
+    );
+  });
+
+  test('a toast reads glyph, title, message, action, dismiss, so F6 lands on its action', async function (assert) {
+    let store = new ToastStore();
+    store.show({
+      id: 'f',
+      title: 'Unpin failed',
+      message: 'The realm did not answer.',
+      tone: 'danger',
+      actionLabel: 'Try again',
+      onAction: () => {},
+      duration: 0,
+    });
+
+    await render(<template><Toaster @store={{store}} /></template>);
+
+    let item = document.querySelector('[data-test-pretui-toast-item="f"]') as HTMLElement;
+    let all = Array.from(item.querySelectorAll('*'));
+    let positions = ['icon', 'title', 'message', 'action', 'dismiss'].map((part) =>
+      all.indexOf(item.querySelector(`[data-test-pretui-toast-${part}]`) as Element),
+    );
+    assert.notOk(positions.includes(-1), 'every part renders');
+    assert.deepEqual(
+      positions,
+      [...positions].sort((a, b) => a - b),
+      'each part follows the one before it, with the dismiss control last',
+    );
+
+    await triggerKeyEvent(document, 'keydown', 'F6');
+    assert.strictEqual(
+      document.activeElement,
+      item.querySelector('[data-test-pretui-toast-action]'),
+      'F6 reaches the action first, so Enter runs it',
     );
   });
 
