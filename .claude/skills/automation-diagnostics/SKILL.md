@@ -701,6 +701,8 @@ waits for the batch to end (a batch that fails or expires sends a webhook
 too), reads the realm-server log group for the line naming the probe, and
 reports `verified`, `signature mismatch` (with the line naming the check that
 failed), `no secret` or `no delivery seen`. It exits 0 only for `verified`.
+A `which has no record` line for the probe also counts as `verified`, since
+the route looks a batch up only after its signature verifies.
 
 ```bash
 cd packages/realm-server
@@ -712,7 +714,10 @@ OPENROUTER_API_KEY=… AWS_PROFILE=claude-prod \
 
 The key must belong to the OpenRouter workspace the platform submits batches
 through: the signing secret is per workspace, and a probe sent through
-another workspace is signed with that workspace's secret. `--model <id>`
+another workspace is signed with that workspace's secret. The same holds for
+the secret itself: it comes from the settings of the workspace that owns the
+platform's key, which may be a workspace other than the one an operator's
+own OpenRouter account opens. `--model <id>`
 picks the probe's model (`openai/gpt-4.1-mini` by default, `max_tokens: 5`, a
 fraction of a cent). The AWS profile needs read access to the environment's
 `ecs-boxel-realm-server-<env>` log group (the `aws-access` skill).
@@ -738,8 +743,13 @@ test is made with the value OpenRouter's workspace settings show:
    pnpm check-ai-batch-webhook verify-capture '<X-OpenRouter-Signature value>' <body file>
    ```
 
-   It asks for the secret at a hidden prompt and prints `MATCH` or
-   `NO MATCH` with the failed check, timed at the capture's own signing time.
+   It asks for the secret at a hidden prompt, prints how many characters it
+   read (bracketed-paste markers and surrounding whitespace removed), and
+   prints `MATCH` or `NO MATCH` with the failed check, timed at the capture's
+   own signing time. On a mismatch it also says whether another reading of
+   the value (prefix removed, base64, hex) matches. A value as long as the
+   platform's API key (73 characters, `sk-or-v1-…`) is likely the key, not
+   the signing secret.
 
 3. Act on the answer:
    - **`MATCH`**: the workspace's value is the one OpenRouter signs with.

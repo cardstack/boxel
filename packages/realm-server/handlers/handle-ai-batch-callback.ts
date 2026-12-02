@@ -159,7 +159,9 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
     let batch = await getAIBatch(dbAdapter, batchId);
     if (!batch) {
       // The submit may not have recorded it yet; a redelivery finds it.
-      log.warn(`a ${type} webhook named batch ${batchId}, which has no record`);
+      log.warn(
+        `a ${type} webhook named batch ${batchId}${AI_BATCH_WEBHOOK_LOG.noRecord}`,
+      );
       send(ctxt, 404, { error: `No batch ${batchId}` });
       return;
     }

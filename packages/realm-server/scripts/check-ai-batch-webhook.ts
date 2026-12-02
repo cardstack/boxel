@@ -36,6 +36,7 @@
 //     Checks a captured delivery against a secret typed at a hidden prompt,
 //     offline, and prints which check fails.
 
+import { createHmac, timingSafeEqual } from 'crypto';
 import { readFileSync } from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -195,7 +196,10 @@ type Outcome =
 
 function classify(lines: string[]): Outcome | undefined {
   for (let line of lines) {
-    if (line.includes(AI_BATCH_WEBHOOK_LOG.verified)) {
+    if (
+      line.includes(AI_BATCH_WEBHOOK_LOG.verified) ||
+      line.includes(AI_BATCH_WEBHOOK_LOG.noRecord)
+    ) {
       return { kind: 'verified', line };
     }
     if (line.includes(AI_BATCH_WEBHOOK_LOG.refused)) {
@@ -338,6 +342,19 @@ async function dismiss(env: Environment, batchIds: string[]) {
   }
 }
 
+// A pasted value can arrive wrapped in a terminal's bracketed-paste markers
+// (ESC [200~ … ESC [201~) or with surrounding whitespace, neither of which is
+// part of a secret.
+function cleanSecret(value: string): string {
+  let esc = String.fromCharCode(27);
+  return value
+    .split(`${esc}[200~`)
+    .join('')
+    .split(`${esc}[201~`)
+    .join('')
+    .trim();
+}
+
 async function readHidden(prompt: string): Promise<string> {
   process.stdout.write(prompt);
   let stdin = process.stdin;
@@ -376,19 +393,75 @@ async function readHidden(prompt: string): Promise<string> {
 
 async function verifyCapture(header: string, bodyFile: string) {
   let rawBody = readFileSync(bodyFile);
-  let secret = await readHidden('Signing secret: ');
+  let secret = cleanSecret(await readHidden('Signing secret: '));
+  console.log(`  read ${secret.length} characters`);
   let timestamp = /(?:^|,)\s*t=(\d+)/.exec(header)?.[1];
   // A capture is checked at the time it was signed, so its age doesn't fail it.
   let now = timestamp ? Number(timestamp) * 1000 : Date.now();
   let check = verifyOpenRouterSignature({ header, rawBody, secret, now });
   if (check.verified) {
     console.log(`MATCH (body ${rawBody.length} bytes)`);
-  } else {
-    console.log(
-      `NO MATCH: ${describeSignatureRefusal(check)} (body ${rawBody.length} bytes)`,
-    );
-    process.exitCode = 1;
+    return;
   }
+  console.log(
+    `NO MATCH: ${describeSignatureRefusal(check)} (body ${rawBody.length} bytes)`,
+  );
+  process.exitCode = 1;
+  if (check.reason !== 'mismatch') {
+    return;
+  }
+  // The route uses the secret's text as the HMAC key. When that doesn't
+  // match, say whether another reading of the same value would, since that
+  // points at the verifier rather than the stored value.
+  let encoding = otherKeyMatching(header, rawBody, secret);
+  console.log(
+    encoding
+      ? `  The signature matches with the secret read as ${encoding}, not as typed.`
+      : '  No other reading of the value (prefix removed, base64, hex) matches either.',
+  );
+}
+
+function otherKeyMatching(
+  header: string,
+  rawBody: Buffer,
+  secret: string,
+): string | undefined {
+  let t = /(?:^|,)\s*t=(\d+)/.exec(header)?.[1];
+  let signatures = [...header.matchAll(/(?:^|,)\s*v1=([0-9a-f]{64})/gi)].map(
+    (m) => Buffer.from(m[1], 'hex'),
+  );
+  if (!t || signatures.length === 0) {
+    return undefined;
+  }
+  let prefix = /^[a-z]+_/i.exec(secret)?.[0];
+  let rest = prefix ? secret.slice(prefix.length) : secret;
+  let candidates: [string, Buffer][] = [
+    ['base64', Buffer.from(secret, 'base64')],
+    ...(/^[0-9a-f]+$/i.test(secret) && secret.length % 2 === 0
+      ? ([['hex', Buffer.from(secret, 'hex')]] as [string, Buffer][])
+      : []),
+    ...(prefix
+      ? ([
+          [`text without the "${prefix}" prefix`, Buffer.from(rest, 'utf8')],
+          [`base64 after the "${prefix}" prefix`, Buffer.from(rest, 'base64')],
+          ...(/^[0-9a-f]+$/i.test(rest) && rest.length % 2 === 0
+            ? [[`hex after the "${prefix}" prefix`, Buffer.from(rest, 'hex')]]
+            : []),
+        ] as [string, Buffer][])
+      : []),
+  ];
+  for (let [name, key] of candidates) {
+    if (key.length === 0) {
+      continue;
+    }
+    let expected = createHmac('sha256', key)
+      .update(Buffer.concat([Buffer.from(`${t},`, 'utf8'), rawBody]))
+      .digest();
+    if (signatures.some((signature) => timingSafeEqual(signature, expected))) {
+      return name;
+    }
+  }
+  return undefined;
 }
 
 function modelOption(args: string[]): string {

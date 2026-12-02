@@ -66,6 +66,10 @@ export const AI_BATCH_WEBHOOK_LOG = {
   verified: "a batch webhook's signature verified",
   refused: "refused a batch webhook whose signature doesn't verify",
   noSecret: `a batch webhook arrived and the platform secret ${AI_BATCH_WEBHOOK_SECRET_NAME} isn't set`,
+  // The end of the line for a delivery whose signature verified and whose
+  // batch has no `ai_batches` row, such as a probe's. The route looks the
+  // batch up only after the signature verifies.
+  noRecord: ', which has no record',
 } as const;
 
 // Why a delivery's signature doesn't verify. A refusal names the check that
