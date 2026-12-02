@@ -227,7 +227,7 @@ async function fetchArchivedRealms(
 }
 
 const OAUTH_LISTS_WORKSPACES_ONLY =
-  'This profile is signed in with OAuth, so it lists only your workspaces: --hidden and --all-accessible need a profile signed in with Matrix.';
+  'This profile is signed in with OAuth, so it lists only your workspaces: --hidden and --all-accessible need a profile signed in with Matrix (`BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`).';
 
 // Every realm the profile can reach, from the tokens `_realm-auth` mints for
 // them, marked hidden where the workspace list doesn't name it.

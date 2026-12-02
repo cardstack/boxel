@@ -165,6 +165,13 @@ module(basename(import.meta.filename), function () {
         'a URL the realm URL without its slash only begins is left as it is',
       );
       assert.strictEqual(
+        translator.outbound(
+          'let a = `https://realms.example.test/owner/store`; let b = https://realms.example.test/owner/store;',
+        ),
+        'let a = `https://site.example.test/shop`; let b = https://site.example.test/shop;',
+        'the realm root in a template literal or before a semicolon of a module',
+      );
+      assert.strictEqual(
         translator.inbound('{"href":"https://site.example.test/shop"}'),
         '{"href":"https://realms.example.test/owner/store"}',
       );
@@ -201,6 +208,33 @@ module(basename(import.meta.filename), function () {
         other.outboundETag('"abc"'),
         translator.outboundETag('"abc"'),
         'another canonical host URL gives another ETag',
+      );
+    });
+
+    test('an ETag without quotes, as a module has, is marked and read back the same way', function (assert) {
+      let realmETag = 'abc:module-v4-https://realms.example.test/owner/store/';
+      let etag = translator.outboundHeader('ETag', realmETag);
+      assert.notStrictEqual(etag, realmETag, 'the ETag names the translation');
+      assert.strictEqual(
+        translator.inboundConditional(etag),
+        realmETag,
+        'a tag of this translation is the realm ETag',
+      );
+      assert.strictEqual(
+        translator.inboundConditional(realmETag),
+        `${realmETag}.stale`,
+        "the realm's own ETag matches none",
+      );
+      assert.strictEqual(
+        translator.inboundConditional(`${etag}, ${realmETag}`),
+        `${realmETag}, ${realmETag}.stale`,
+        'each tag of a list is read back on its own',
+      );
+      let date = 'Wed, 21 Oct 2026 07:28:00 GMT';
+      assert.strictEqual(
+        translator.inboundConditional(date),
+        date,
+        'an If-Range date is left as it is',
       );
     });
 
@@ -545,6 +579,50 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test("a module names the host URL as its exports' module, and revalidates with its own ETag", async function (assert) {
+      let response = await get(`${SPACE_PREFIX}person`, '*/*');
+
+      assert.strictEqual(response.status, 200, response.text.slice(0, 300));
+      assert.true(
+        response.headers['content-type'].startsWith('text/javascript'),
+        response.headers['content-type'],
+      );
+      assert.true(
+        response.text.includes(`"${SPACE_HOST_URL}person"`),
+        'the module names its exports by the host URL',
+      );
+      assert.false(
+        response.text.includes(realmURL.href),
+        'the realm URL appears nowhere in the module',
+      );
+
+      let realmResponse = await request
+        .get(`${realmURL.pathname}person`)
+        .set('Accept', '*/*');
+      assert.true(
+        realmResponse.text.includes(`"${realmURL.href}person"`),
+        'on the realm URL the module names the realm URL',
+      );
+      let etag = response.headers.etag;
+      assert.ok(etag, 'the module has an ETag on the host URL');
+      assert.notStrictEqual(etag, realmResponse.headers.etag);
+
+      let revalidated = await get(`${SPACE_PREFIX}person`, '*/*').set(
+        'If-None-Match',
+        etag,
+      );
+      assert.strictEqual(revalidated.status, 304, 'its own ETag revalidates');
+      let withRealmETag = await get(`${SPACE_PREFIX}person`, '*/*').set(
+        'If-None-Match',
+        realmResponse.headers.etag,
+      );
+      assert.strictEqual(
+        withRealmETag.status,
+        200,
+        "the realm's own ETag does not revalidate the translated module",
+      );
+    });
+
     test('a page names the host URL, and the canonical host URL in its canonical link and og:url', async function (assert) {
       let response = await get(`${SPACE_PREFIX}person-1`, 'text/html');
 
@@ -586,6 +664,19 @@ module(basename(import.meta.filename), function () {
       );
       assert.strictEqual(redirect?.path, `${SPACE_PREFIX}tos`);
       assert.strictEqual(redirect?.redirectTo, `${SPACE_PREFIX}terms`);
+
+      // The browser's link code reads the routes and their realm from here,
+      // so they must name the host URL too.
+      let dynamicRoutes = hostConfig(response.text).hostDynamicRoutes;
+      assert.strictEqual(dynamicRoutes?.realmURL, SPACE_HOST_URL);
+      assert.ok(
+        JSON.stringify(dynamicRoutes.routes).includes(SPACE_HOST_URL),
+        'the routes name the host URL',
+      );
+      assert.notOk(
+        JSON.stringify(dynamicRoutes.routes).includes(realmURL.href),
+        "the routes don't name the realm URL",
+      );
     });
 
     test('a redirect names the host URL in its Location', async function (assert) {

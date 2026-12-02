@@ -126,9 +126,9 @@ for about two minutes, and the code exchange compares its own network with it
 A pre-registered client whose grant types list
 `urn:ietf:params:oauth:grant-type:device_code` (boxel-cli) may also sign in
 with a code (RFC 8628, `device.ts`), for a computer with no browser: over SSH,
-on a server, in a cloud agent. `boxel profile add --oauth --no-browser` asks
-for it, and the CLI switches to it by itself over SSH or when no browser
-opens. The CLI asks for a device code, prints the secure origin's `device`
+on a server, in a cloud agent. `boxel profile add --no-browser` asks
+for it where the realm server offers OAuth sign-in, and the CLI switches to
+it by itself over SSH or when no browser opens. The CLI asks for a device code, prints the secure origin's `device`
 page and a user code (two groups of four consonants, as a confirmation code),
 and polls the token endpoint. The user opens the page on any device, signs in
 there, types the code, and sees the same consent as `authorize`; Allow

@@ -11,7 +11,9 @@ orchestrator process; the agent does every step itself.
 The user has done the following outside Claude Code:
 
 - Installed `@cardstack/boxel-cli` globally and run `boxel profile add`
-  so the active profile points at the target realm server.
+  with the target environment (`--staging`, `--local`), and
+  `--allow-ai-credits` for `--agent openrouter`, so the active profile points
+  at the target realm server.
   `boxel profile list` shows the active profile.
 
   ```bash
