@@ -26,7 +26,7 @@ A named landmark (`<section role='region' aria-label='Notifications' tabindex='-
 
 ## Theming
 
-`--background` and `--foreground`, `--border`, `--shadow-lg`, `--boxel-border-radius`, `--font-sans`, the body role (`--boxel-body-font-size`, `--boxel-body-line-height`, `--boxel-body-letter-spacing`), `--boxel-sp` / `--boxel-sp-xs`, and **Button**'s tokens for the dismiss control and the action. The tone glyph paints the tone's ink (`--info-ink`, `--success-ink`, `--warning-ink`, `--destructive-ink`); the life bar paints `--pretui-toast-tone` per severity (`--info`, `--success`, `--warning`, `--destructive`, `--muted-foreground` for neutral). Host knobs: `--pretui-z-toast`, `--pretui-toaster-width`, `--pretui-toaster-padding`, `--pretui-toaster-offset-block-end`, `--pretui-toaster-offset-inline-end`; entrance motion is `--pretui-dur-enter` / `--pretui-ease-enter`. **Toaster** has the full list.
+`--background` and `--foreground`, `--border`, `--shadow-lg`, `--boxel-border-radius`, `--font-sans`, the body role (`--boxel-body-font-size`, `--boxel-body-line-height`, `--boxel-body-letter-spacing`), `--boxel-sp` / `--boxel-sp-xs`, and **Button**'s tokens for the dismiss control and the action. The tone glyph paints the tone's ink (`--info-ink`, `--success-ink`, `--warning-ink`, `--destructive-ink`); the life bar paints `--pretui-toast-tone` per severity (`--info`, `--success`, `--warning`, `--destructive`, `--muted-foreground` for neutral). Host knobs: `--pretui-z-toast`, `--pretui-toaster-width`, `--pretui-toaster-padding`, `--pretui-toaster-offset-block-end`, `--pretui-toaster-offset-inline-end`, `--pretui-toast-title-lines`; entrance motion is `--pretui-dur-enter` / `--pretui-ease-enter`. **Toaster** has the full list.
 
 ## React ecosystem
 

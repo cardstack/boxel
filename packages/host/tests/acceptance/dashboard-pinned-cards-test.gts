@@ -662,17 +662,30 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       await click(PIN);
       await waitFor(COPY_DETAILS);
 
-      // A copy the browser refuses leaves the toast showing.
+      // A copy the browser refuses says so, and brings the failure back as it
+      // was.
       clipboard.fail = true;
       await click(COPY_DETAILS);
+      await waitFor(COPY_DETAILS);
+      assert.dom(FAILURE_TOAST).exists({ count: 2 });
       assert
-        .dom(FAILURE_TOAST)
-        .exists({ count: 1 }, 'the toast is still showing');
+        .dom('[data-test-action-failure-toaster]')
+        .containsText("Couldn't copy the details")
+        .containsText('Allow clipboard access for this site, then try again.')
+        .containsText('Pin to Workspace failed for Notes')
+        .containsText('Something went wrong. Try again.');
       assert.deepEqual(clipboard.copied, [], 'nothing was copied');
 
       clipboard.fail = false;
       await click(COPY_DETAILS);
       await waitUntil(() => clipboard.copied.length > 0);
+      await waitUntil(() => findAll(FAILURE_TOAST).length === 1);
+      assert
+        .dom(`${FAILURE_TOAST} [data-test-pretui-toast-title]`)
+        .hasText(
+          'Details copied',
+          'the confirmation replaces the refusal, and the failure is gone',
+        );
       let [title, status, error, ...rest] = clipboard.copied[0]!.split('\n');
       assert.strictEqual(title, 'Pin to Workspace failed for Notes');
       assert.strictEqual(status, 'Status: 500');
@@ -712,9 +725,12 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     }
   });
 
-  test("a failed action's toast is dark, shows a long title in full, fits the window, and keeps its buttons inside it", async function (assert) {
-    let longTitle =
-      'Quarterly planning notes for the platform and design teams, with every open question';
+  test("a failed action's toast is dark, cuts a long title off on screen, fits the window, and keeps its buttons inside it", async function (assert) {
+    let longTitle = Array(10)
+      .fill(
+        'Quarterly planning notes for the platform and design teams, with every open question',
+      )
+      .join(', ');
     await mainRealm.write('notes.json', JSON.stringify(cardJSON(longTitle)));
     await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
     await visitOperatorMode({
@@ -730,12 +746,22 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       assert
         .dom('[data-test-action-failure-toaster]')
         .hasAttribute('data-theme', 'dark');
+      // The whole title stays in the page, for assistive tech, but is cut off
+      // on screen.
       assert
         .dom(`${FAILURE_TOAST} [data-test-pretui-toast-title]`)
         .hasText(`Pin to Workspace failed for ${longTitle}`);
+      let title = document.querySelector(
+        `${FAILURE_TOAST} [data-test-pretui-toast-title]`,
+      ) as HTMLElement;
+      assert.ok(
+        title.scrollHeight > title.clientHeight,
+        'the title is cut off on screen',
+      );
       let toast = document
         .querySelector(FAILURE_TOAST)!
         .getBoundingClientRect();
+      assert.ok(toast.top >= 0, "the toast's top is inside the window");
       assert.ok(
         toast.height <= window.innerHeight,
         'the toast is no taller than the window',

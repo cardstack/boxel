@@ -63,6 +63,9 @@ function detailsOf(title: string, error: unknown): string {
   return lines.join('\n');
 }
 
+// One id for how a copy went, so copying again replaces the toast that says so.
+const COPY_RESULT_ID = 'action-failure-copy-result';
+
 // Shows the user a toast when an action they started fails where nothing else
 // on screen can say so, such as an item of a menu that has already closed.
 export default class ActionFailuresService extends Service {
@@ -110,6 +113,9 @@ export default class ActionFailuresService extends Service {
     });
   }
 
+  // The Toaster closes the toast once its action returns, so a toast of its
+  // own says how the copy went. A refused copy also brings the failure back,
+  // so the user keeps its message and can try again.
   private async copyDetails(title: string, error: unknown) {
     let resets = this.resets;
     try {
@@ -117,17 +123,32 @@ export default class ActionFailuresService extends Service {
       await navigator.clipboard.writeText(detailsOf(title, error));
     } catch (copyError) {
       console.warn('copying the failure details failed', copyError);
-      // The Toaster closes the toast once its action returns, even when the
-      // copy threw at once (no clipboard API), so the toast is brought back a
-      // tick later: unless a reset cleared the toasts, or a newer toast with
-      // the same title is already showing.
+      // Even a copy that threw at once (no clipboard API) is answered a tick
+      // later, after the Toaster has closed the toast.
       await Promise.resolve();
-      if (
-        resets === this.resets &&
-        !this.toasts.items.some((item) => item.id === title)
-      ) {
+      if (resets !== this.resets) {
+        return;
+      }
+      this.toasts.show({
+        id: COPY_RESULT_ID,
+        title: "Couldn't copy the details",
+        message: 'Allow clipboard access for this site, then try again.',
+        tone: 'warning',
+        icon: true,
+      });
+      // Not over a newer toast with the same title.
+      if (!this.toasts.items.some((item) => item.id === title)) {
         this.showFailure(title, error);
       }
+      return;
+    }
+    if (resets === this.resets) {
+      this.toasts.show({
+        id: COPY_RESULT_ID,
+        title: 'Details copied',
+        tone: 'success',
+        icon: true,
+      });
     }
   }
 

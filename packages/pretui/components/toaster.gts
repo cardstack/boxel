@@ -962,10 +962,18 @@ export class Toaster extends Component<ToasterSignature> {
           gap: var(--boxel-sp-xs);
         }
         .pretui-toast-title {
-          /* centers the first line on the row, however the title wraps */
-          padding-block: calc((var(--_toast-row) - 1lh) / 2);
+          /* centers the first line on the row, however the title wraps; a
+             margin, not padding, so a cut-off title shows none of the next
+             line */
+          margin-block: max(0px, calc((var(--_toast-row) - 1lh) / 2));
           font-weight: 600;
           overflow-wrap: break-word;
+          /* the most lines a title shows; the rest stays in the DOM for
+             assistive tech, cut off on screen */
+          display: -webkit-box;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: var(--pretui-toast-title-lines, none);
+          overflow: hidden;
         }
         .pretui-toast-msg {
           grid-column: 1 / -1;

@@ -28,6 +28,10 @@ const AI_PANEL_RED =
 // less, they sit over the panel instead of shrinking to nothing.
 const MIN_ROOM_BESIDE_PANEL = '20rem';
 
+// A card's title can be any length. Past this many lines it is cut off on
+// screen, so a toast never outgrows the window and its dismiss control.
+const TITLE_LINES = '3';
+
 // The host app's toasts, in the AI Assistant toast's colors: bottom-right
 // above the chat button, above the AI Assistant's toast while that shows, and
 // left of the AI Assistant panel while that is open and leaves them room, so
@@ -63,6 +67,7 @@ export default class HostToaster extends Component<Signature> {
         destructive-ink=AI_PANEL_RED
         pretui-toaster-offset-block-end=this.offset
         pretui-toaster-offset-inline-end=this.inlineEndOffset
+        pretui-toast-title-lines=TITLE_LINES
       }}
       data-theme='dark'
       ...attributes
