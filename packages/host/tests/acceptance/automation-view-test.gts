@@ -7940,6 +7940,27 @@ module('Acceptance | automation view', function (hooks) {
       assert.dom('[data-test-automation-cost-limit-above]').doesNotExist();
     });
 
+    test('a limit the bars stay under two thirds of draws no line', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        days: { '2030-01-14': span({ ai: 300 }, 3) },
+        dailyCredits: 500,
+      });
+      await openCost();
+
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .doesNotExist('a day at 60% of the daily limit draws no line');
+      assert.deepEqual(
+        ticks(DAYS),
+        ['400', '300', '200', '100', '0'],
+        'the axis follows the tallest day',
+      );
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit-above]`)
+        .hasText('Daily limit 500, above the top of the chart');
+    });
+
     test('a chart with no charges shows the limit on a round axis', async function (assert) {
       answer = { status: 200, attributes: ACTIVE };
       answerCost({});
