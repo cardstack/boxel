@@ -91,6 +91,7 @@ import {
 import {
   isFilterRefersToNonexistentTypeError,
   type DefinitionLookup,
+  type DefinitionLookupOptions,
 } from './definition-lookup.ts';
 import type { FileMetaResource } from './resource-types.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
@@ -444,6 +445,13 @@ type FilterPolarity = 'positive' | 'negated';
 function flipPolarity(polarity: FilterPolarity): FilterPolarity {
   return polarity === 'positive' ? 'negated' : 'positive';
 }
+
+// The engine's definition reads `remember` the module's definitions row
+// (`DefinitionLookupOptions.remember`): every search reads the definitions of
+// the types its filter and sort name, and of the fields along their paths, so
+// a run of searches over the same types reads each row about once per
+// definition generation instead of once per search.
+const SEARCH_LOOKUP_OPTIONS: DefinitionLookupOptions = { remember: true };
 
 // Architectural guidance for this module — the two-pass compilation pipeline,
 // the Postgres/SQLite dual-adapter constraints, the semantics of table-valued
@@ -1144,7 +1152,10 @@ export class IndexQueryEngine {
         `Your filter refers to a nonexistent type: ${stringify(codeRef)}`,
       );
     }
-    return await this.#definitionLookup.lookupDefinition(codeRef);
+    return await this.#definitionLookup.lookupDefinition(
+      codeRef,
+      SEARCH_LOOKUP_OPTIONS,
+    );
   }
 
   // we pass the loader in so there is no ambiguity which loader to use as this
@@ -1734,7 +1745,10 @@ export class IndexQueryEngine {
     let keys = [internalKeyFor(ref, undefined, this.#virtualNetwork)];
     if (isResolvedCodeRef(ref)) {
       try {
-        let definition = await this.#definitionLookup.lookupDefinition(ref);
+        let definition = await this.#definitionLookup.lookupDefinition(
+          ref,
+          SEARCH_LOOKUP_OPTIONS,
+        );
         if (isResolvedCodeRef(definition.codeRef)) {
           let key = internalKeyFor(
             definition.codeRef,
@@ -2643,7 +2657,10 @@ async function getField(
     if (!isResolvedCodeRef(codeRef)) {
       return undefined;
     }
-    return await definitionLookup.lookupDefinition(codeRef);
+    return await definitionLookup.lookupDefinition(
+      codeRef,
+      SEARCH_LOOKUP_OPTIONS,
+    );
   });
   if (!field) {
     if (isSyntheticSearchDocKey(currentField(pathTraveled))) {

@@ -3,6 +3,7 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 import {
   CachingDefinitionLookup,
+  IndexQueryEngine,
   internalKeyFor,
   MAX_REMEMBERED_CHARS,
   MAX_REMEMBERED_ONE_ROW_CHARS,
@@ -211,6 +212,15 @@ module(basename(import.meta.filename), function (hooks) {
     let before = reads.modules;
     await request.lookupDefinition(personRef());
     assert.strictEqual(reads.modules, before, 'the second lookup reads no row');
+  });
+
+  test("a search's definition reads remember the row", async function (assert) {
+    let engine = new IndexQueryEngine(adapter, lookup, createVirtualNetwork());
+    let first = await engine.typeKeysFor(personRef());
+    let before = reads.modules;
+    let second = await engine.typeKeysFor(personRef());
+    assert.strictEqual(reads.modules, before, 'the second search reads no row');
+    assert.deepEqual(second, first, 'and finds the same type keys');
   });
 
   test('a remembered row expires', async function (assert) {
