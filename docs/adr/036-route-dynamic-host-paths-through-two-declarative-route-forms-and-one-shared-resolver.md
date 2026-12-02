@@ -117,13 +117,17 @@ field match's type MUST be in the routing realm or in a realm the server
 maps by prefix (the base realm, the catalog), told from the module's
 address alone; validation MUST drop any other route with a warning, without
 reading its type. A
-type that can't be read (a module error, a missing export, a render
-timeout, a server that can't be reached) MUST make its route invalid, and
-the next index MUST read it again. A read that fails for a reason that may
-pass (a render timeout, a server that can't be reached) MUST use the
-definition the stored tree was validated with, when there is one. When
+type that can't be read (a module that is missing or has an error, a missing
+export, a render timeout, a server that can't be reached) MUST make its
+route invalid, and the next index MUST read it again, except where the
+definition the stored tree was validated with stands in. A read that fails
+for a reason that may pass (a render timeout, a server that can't be
+reached) MUST use that definition, when there is one. When
 there is none, the stored tree MUST say so, and a read of the routes MUST
 start an index of realm.json, at most once a minute, to read the type again.
+A type whose module is there and has an error MUST use that definition too,
+when there is one, so a module saved with an error keeps its route until an
+index reads the corrected module.
 An index pass that changes neither realm.json nor a module SHOULD keep the
 stored tree without reading a type. A reader MUST read the stored tree,
 and MUST NOT read a type to answer a request, so a reader always gets the
@@ -227,6 +231,11 @@ admits, limits and refuses each one as it would the visitor's own request
 [6], and a failed lookup isn't a not-found, so a crawler keeps the page [6].
 Route validation reads a type's definition as a search does, so the first
 request after a restart serves the page instead of not-found [15].
+A type whose module has an error keeps its route on the last definition
+read, as a card with an error keeps its last good data. Dropped, the route
+would come back when the module is corrected, and each of the two changes
+would run the realm's HTML visits again (§1.7), with card URLs stored in
+between [18].
 A link can't tell cards with the same value apart, because it doesn't
 search, but the resolver's search returns them all and can warn at no extra
 cost [13]. The route tree endpoint gives no more than the realm does to the
@@ -291,6 +300,9 @@ A hand-written redirect is explicit [10].
   Rationale [10].
 - **A uniqueness check on field values at indexing.** It needs a search for
   each card that a field match serves [13].
+- **A module error makes its route invalid, as a missing module does.** One
+  save of a route type's module with an error would run the realm's HTML
+  visits twice; see Rationale [18].
 - **A realm with no host URL keeps card URLs [16].** The realm's URL serves
   its routes when the realm is publicly readable, so this would take the
   `href` from links to pages that work. A realm gaining its first host URL
@@ -332,6 +344,8 @@ A hand-written redirect is explicit [10].
     https://github.com/cardstack/boxel/pull/7645#discussion_r4663634509:
     `serve-index.ts` resolves routes at the URL of a publicly readable realm,
     and adding or removing a host URL runs no HTML visit.
+18. Matic Jurglic, 2026-12-02: chose that a type whose module has an error
+    keeps its route, validated with the definition the stored tree holds.
 
 ## 5. Remediation
 

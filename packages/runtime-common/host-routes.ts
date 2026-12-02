@@ -473,13 +473,14 @@ export type HostRouteTypes = ReadonlyMap<
 >;
 
 // What the index read for each type a realm's field-match routes name, by
-// `typeLookupKey`: as `HostRouteTypes`, and `'transient'` for a read that
+// `typeLookupKey`: as `HostRouteTypes`, `'transient'` for a read that
 // failed for a reason that may pass (a render timeout, a prerender server
-// or another realm's server that can't be reached). The commit then
+// or another realm's server that can't be reached), and `'errored'` for a
+// type whose module is there and has an error. For those two the commit
 // validates with the definition the stored routes were validated with.
 export type HostRouteTypeReads = ReadonlyMap<
   string,
-  HostRouteTypeInfo | 'unavailable' | 'transient' | undefined
+  HostRouteTypeInfo | 'unavailable' | 'transient' | 'errored' | undefined
 >;
 
 // How long a server asks a client to wait before it asks again for what it

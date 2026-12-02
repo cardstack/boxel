@@ -3,7 +3,11 @@ const { module, test } = QUnit;
 import { basename } from 'path';
 
 import { rri } from '@cardstack/runtime-common';
-import type { DBAdapter, Realm } from '@cardstack/runtime-common';
+import type {
+  DBAdapter,
+  LooseSingleCardDocument,
+  Realm,
+} from '@cardstack/runtime-common';
 import { setupPermissionedRealmCached, waitUntil } from './helpers/index.ts';
 import {
   prerenderedHtmlRowFor,
@@ -36,7 +40,7 @@ const SITE_GTS = `
       }
     `;
 
-function realmConfig(postsPath: string) {
+function realmConfig(postsPath: string): LooseSingleCardDocument {
   return {
     data: {
       type: 'card',
@@ -54,7 +58,7 @@ function realmConfig(postsPath: string) {
   };
 }
 
-function makeFileSystem() {
+function makeFileSystem(): Record<string, string | LooseSingleCardDocument> {
   return {
     'site.gts': SITE_GTS,
     'Post/hello.json': {

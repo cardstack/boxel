@@ -8,6 +8,7 @@ import {
   logger,
   passInvalidatesExecutables,
   invalidationsMayChangeHostRoutes,
+  hasExecutableExtension,
   isCardResource,
   jobIdentity,
   Deferred,
@@ -50,7 +51,7 @@ import {
 } from './host-routes.ts';
 import { canonicalURL } from './index-runner/dependency-url.ts';
 import { moduleFrom, type CodeRef } from './code-ref.ts';
-import { baseRRI } from './constants.ts';
+import { baseRRI, executableExtensions } from './constants.ts';
 import type { RealmResourceIdentifier } from './realm-identifiers.ts';
 import type { CacheScope, DefinitionLookup } from './definition-lookup.ts';
 import type { VirtualNetwork } from './virtual-network.ts';
@@ -1713,7 +1714,8 @@ export class IndexRunner {
   // are those this pass leaves: the realm.json it staged, else the one the
   // index holds. A type that can't be read is `'unavailable'`, and its route
   // is dropped with a warning; a read that failed for a reason that may
-  // pass is `'transient'` (see `Batch.done`).
+  // pass is `'transient'`, and a type whose module is there and has an error
+  // is `'errored'` (see `Batch.done`).
   //
   // An incremental pass that changed neither realm.json nor any module
   // reads nothing, and resolves to undefined: the commit keeps the stored
@@ -1764,14 +1766,19 @@ export class IndexRunner {
   async #readHostRouteType(
     ref: ResolvedCodeRef,
     contexts: Map<string, Promise<ModuleCacheContext>>,
-  ): Promise<HostRouteTypeInfo | 'unavailable' | 'transient' | undefined> {
+  ): Promise<
+    HostRouteTypeInfo | 'unavailable' | 'transient' | 'errored' | undefined
+  > {
     let keyFor = (codeRef: CodeRef) =>
       internalKeyFor(codeRef, undefined, this.#virtualNetwork);
-    let fail = (reason: unknown, transient: boolean) => {
+    let fail = <Read extends 'unavailable' | 'transient' | 'errored'>(
+      reason: unknown,
+      read: Read,
+    ) => {
       this.#log.warn(
-        `${jobIdentity(this.#jobInfo)} could not read the definition of ${ref.name} from ${ref.module} for a host route of ${this.#realmURL.href}${transient ? ', for a reason that may pass' : ''}: ${reason}`,
+        `${jobIdentity(this.#jobInfo)} could not read the definition of ${ref.name} from ${ref.module} for a host route of ${this.#realmURL.href}${read === 'transient' ? ', for a reason that may pass' : ''}: ${reason}`,
       );
-      return transient ? ('transient' as const) : ('unavailable' as const);
+      return read;
     };
     let moduleURL: string;
     let entry: Awaited<
@@ -1781,7 +1788,7 @@ export class IndexRunner {
       moduleURL = canonicalURL(ref.module, undefined, this.#virtualNetwork);
       let context = await this.#moduleCacheContextFor(moduleURL, contexts);
       if (context === 'not-found') {
-        return fail(`${moduleURL} was not found`, false);
+        return fail(`${moduleURL} was not found`, 'unavailable');
       }
       entry = await this.#definitionLookup.populateDefinitionCacheEntry({
         moduleURL,
@@ -1792,15 +1799,21 @@ export class IndexRunner {
       // A request that failed or got no answer: a prerender server, or
       // another realm's server, that couldn't be reached or answered with a
       // 5xx.
-      return fail(e, true);
+      return fail(e, 'transient');
     }
+    // A read with no definitions, or with an error that won't pass on its
+    // own, doesn't say whether the module is gone or is there and can't be
+    // evaluated, as while its author is editing it. The module's file does.
+    let unreadable = async () =>
+      (await this.#moduleFileIsThere(moduleURL)) ? 'errored' : 'unavailable';
     if (!entry) {
-      return fail('the module has no definitions', false);
+      return fail('the module has no definitions', await unreadable());
     }
     if (entry.error) {
+      let error = entry.error.error;
       return fail(
-        entry.error.error.message,
-        isTransientRenderError(entry.error.error),
+        error.message,
+        isTransientRenderError(error) ? 'transient' : await unreadable(),
       );
     }
     let found =
@@ -1813,9 +1826,36 @@ export class IndexRunner {
       return undefined;
     }
     if (found.type !== 'definition') {
-      return fail(found.error.message ?? 'the definition has an error', false);
+      return fail(
+        found.error.message ?? 'the definition has an error',
+        'errored',
+      );
     }
     return hostRouteTypeInfo(found, keyFor);
+  }
+
+  // Whether the file of a route type's module is there. Another realm has
+  // answered for its module by the time this is asked (see
+  // `#moduleCacheContextFor`). A read that fails counts as not there, which
+  // drops the route as an unreadable type.
+  async #moduleFileIsThere(moduleURL: string): Promise<boolean> {
+    let url = this.#virtualNetwork.toURL(moduleURL);
+    if (!this.#realmPaths.inRealm(url)) {
+      return true;
+    }
+    let hrefs = hasExecutableExtension(url.href)
+      ? [url.href]
+      : executableExtensions.map((extension) => `${url.href}${extension}`);
+    for (let href of hrefs) {
+      try {
+        if (await this.#reader.readFile(new URL(href))) {
+          return true;
+        }
+      } catch {
+        // Not readable is not there.
+      }
+    }
+    return false;
   }
 
   // The cache context a module's definition is read under: this realm's, or,

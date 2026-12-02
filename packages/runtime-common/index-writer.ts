@@ -3754,7 +3754,12 @@ export class Batch {
   // those rules, and validated them with the types it read. A type whose
   // read failed for a reason that may pass is validated with the definition
   // the stored tree was validated with. Without one, its route is dropped,
-  // and the tree asks for the type to be read again (`retryTypeReads`).
+  // and the tree asks for the type to be read again (`retryTypeReads`). A
+  // type whose module has an error is validated with that definition too,
+  // so a module saved with an error keeps its route, and the realm's stored
+  // HTML isn't rendered again for a route that goes and comes back. Without
+  // one, its route is dropped until an index of the corrected module reads
+  // the type.
   private async hostRoutesForCommit(): Promise<StoredHostRoutes | undefined> {
     let reads = this.#hostRouteTypes;
     let prior = async () =>
@@ -3787,11 +3792,12 @@ export class Batch {
     let types: Record<string, HostRouteTypeInfo | null> = {};
     let retryTypeReads = false;
     for (let [key, read] of reads) {
-      if (read === 'transient') {
+      if (read === 'transient' || read === 'errored') {
         let earlier = stored?.types?.[key];
         if (earlier !== undefined) {
           types[key] = earlier;
-        } else {
+        } else if (read === 'transient') {
+          // An errored module is read again by the index of its correction.
           retryTypeReads = true;
         }
       } else if (read !== 'unavailable') {
