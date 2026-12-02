@@ -1,6 +1,7 @@
 import { service } from '@ember/service';
 
 import {
+  describeError,
   ensureTrailingSlash,
   isAutomationScriptInput,
   type AutomationScriptOutcome,
@@ -474,10 +475,7 @@ function errorOutcome(
   secrets: string[],
   platformFailed: boolean,
 ): AutomationScriptOutcome {
-  let message = redactSecrets(
-    error instanceof Error ? error.message : String(error),
-    secrets,
-  );
+  let message = redactSecrets(describeError(error), secrets);
   if (error instanceof AutomationTimeLimitError) {
     return { state: 'error', reason: 'timed-out', message };
   }

@@ -372,7 +372,7 @@ module('Integration | tools | run-automation-script', function (hooks) {
     );
     assert.strictEqual(
       result.message,
-      `An automation run may hold at most 20000000 characters of file content; reading ${testRealmURL}big/22.txt would pass it`,
+      `realm.fs.copy("big/22.txt", "out/22.txt") failed: An automation run may hold at most 20000000 characters of file content; reading ${testRealmURL}big/22.txt would pass it`,
     );
   });
 
@@ -628,6 +628,75 @@ module('Integration | tools | run-automation-script', function (hooks) {
     );
   });
 
+  test('in a realm the card gives write, a .json of plain data is held to the file limit and a card document to the card limit', async function (assert) {
+    let posted: string[] = [];
+    let network = getService('network');
+    let handler = async (request: Request) => {
+      if (!request.url.startsWith(otherRealmURL)) {
+        return null;
+      }
+      if (request.method === 'GET') {
+        return new Response('not found', { status: 404 });
+      }
+      posted.push(request.url);
+      return new Response(null, { status: 204 });
+    };
+    let environment = getService('environment-service');
+    let limits = {
+      card: environment.cardSizeLimitBytes,
+      file: environment.fileSizeLimitBytes,
+    };
+    environment.cardSizeLimitBytes = 512;
+    environment.fileSizeLimitBytes = 4096;
+    network.virtualNetwork.mount(handler, { prepend: true });
+    try {
+      let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+      let { done } = run(
+        `
+          const other = ${JSON.stringify(otherRealmURL)};
+          const data = JSON.stringify({ readings: 'x'.repeat(1000) });
+          const card = JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { notes: 'x'.repeat(600) },
+              meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+            },
+          });
+          const saved = await realm.fs.writeText(other + 'feed/day.json', data);
+          let refused;
+          try {
+            await realm.fs.writeText(other + 'Pet/big.json', card);
+          } catch (e) {
+            refused = e.message;
+          }
+          return { saved: saved.saved, refused };
+        `,
+        {
+          io: tool.automationRealmIO(testRealmURL, {
+            runToken: 'the-run-token',
+            otherRealms: [otherRealmURL],
+            writeRealms: [otherRealmURL],
+          }),
+        },
+      );
+      let result = JSON.parse((await done).scriptResult);
+      assert.true(result.saved, 'a 1,000-byte .json of plain data is saved');
+      assert.strictEqual(
+        result.refused,
+        `realm.fs.writeText can write at most 512 bytes in one card's file; the content for ${otherRealmURL}Pet/big.json is 705 bytes`,
+      );
+    } finally {
+      network.virtualNetwork.unmount(handler);
+      environment.cardSizeLimitBytes = limits.card;
+      environment.fileSizeLimitBytes = limits.file;
+    }
+    assert.deepEqual(
+      posted,
+      [`${otherRealmURL}feed/day.json`],
+      'only the plain-data file is sent',
+    );
+  });
+
   test('a script that writes one other realm is refused a write to another it only reads', async function (assert) {
     let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
     let elsewhere = 'http://test-realm/elsewhere/';
@@ -825,6 +894,141 @@ return 'done';`,
       rethrown.done,
       (error: unknown) => error instanceof RealmScriptError,
       'an error the script throws in its place is its own',
+    );
+  });
+
+  test('a realm call that rejects with a plain object reads as what the object says, naming the call and its path', async function (assert) {
+    let rejection = {
+      errors: [
+        {
+          status: 413,
+          title: 'Payload Too Large',
+          message:
+            'File size (600000 bytes) exceeds maximum allowed size (524288 bytes)',
+        },
+      ],
+    };
+    let script = (code: string) =>
+      runRealmCode(
+        {
+          code,
+          realmURL: testRealmURL,
+          timeoutMs: 5_000,
+          surface: 'automation',
+          automation: CONTEXT,
+        },
+        (method) =>
+          method === 'fs.writeText'
+            ? Promise.reject(rejection)
+            : Promise.resolve(null),
+      );
+    let expected =
+      'realm.fs.writeText("feed/example-resort/2026-12-01.json") failed: Payload Too Large: File size (600000 bytes) exceeds maximum allowed size (524288 bytes) (HTTP 413)';
+
+    let caught = await script(`
+      try {
+        await realm.fs.writeText('feed/example-resort/2026-12-01.json', '{}');
+      } catch (error) {
+        return { name: error.name, message: error.message };
+      }
+    `);
+    assert.deepEqual(JSON.parse(caught.scriptResult), {
+      name: 'RealmCallError',
+      message: expected,
+    });
+
+    await assert.rejects(
+      script(
+        `await realm.fs.writeText('feed/example-resort/2026-12-01.json', '{}');`,
+      ),
+      (error: unknown) =>
+        error instanceof RealmCallFailure && error.message === expected,
+      'a call the script lets through fails the run with the same message',
+    );
+  });
+
+  test('a run writes a 5 MB JSON file of data and reads it back', async function (assert) {
+    let { done } = run(`
+      const items = [];
+      for (let i = 0; i < 100000; i++) {
+        items.push({ i, name: 'forecast ' + i, depth: [i % 7, i % 11, i % 13] });
+      }
+      const text = JSON.stringify(items);
+      await realm.fs.writeText('feed/day.json', text);
+      const back = await realm.fs.readText('feed/day.json');
+      return {
+        written: text.length,
+        read: back.length,
+        items: JSON.parse(back).length,
+      };
+    `);
+    let result = await done;
+    let { written, read, items } = JSON.parse(result.scriptResult);
+    assert.true(written > 5_000_000, `the file is ${written} bytes`);
+    assert.strictEqual(read, written, 'the run reads back what it wrote');
+    assert.strictEqual(items, 100_000);
+    assert.deepEqual(result.written, [`${testRealmURL}feed/day.json`]);
+  });
+
+  test("a write past the realm's limit for one file is refused before it is sent, naming the call, the limit, the path and the size", async function (assert) {
+    let tool = new RunRealmCodeTool(getService('tool-service').toolContext);
+    let io = tool.automationRealmIO(testRealmURL);
+    let sent: string[] = [];
+    let { done } = run(
+      `
+        const messages = [];
+        const attempt = async (call) => {
+          try {
+            await call();
+            messages.push('saved');
+          } catch (error) {
+            messages.push(error.message);
+          }
+        };
+        await attempt(() =>
+          realm.fs.writeText('feed/day.json', JSON.stringify({ pad: 'x'.repeat(2000) })),
+        );
+        await attempt(() =>
+          realm.fs.writeText('notes/long.md', '雪'.repeat(400)),
+        );
+        await attempt(() =>
+          realm.fs.writeText(
+            'Pet/big.json',
+            JSON.stringify({
+              data: {
+                type: 'card',
+                attributes: { name: 'x'.repeat(600) },
+                meta: { adoptsFrom: { module: '../pet', name: 'Pet' } },
+              },
+            }),
+          ),
+        );
+        await attempt(() => realm.fs.writeText('feed/small.json', '{"ok":true}'));
+        return messages;
+      `,
+      {
+        io: {
+          ...io,
+          fileSizeLimitBytes: 1024,
+          cardSizeLimitBytes: 512,
+          readSource: async () => ({ status: 404, content: '', binary: false }),
+          writeFile: async (url: string, content: string) => {
+            sent.push(url);
+            return content;
+          },
+        },
+      },
+    );
+    assert.deepEqual(JSON.parse((await done).scriptResult), [
+      'realm.fs.writeText can write at most 1 KiB in one file; the content for feed/day.json is 2,010 bytes',
+      'realm.fs.writeText can write at most 1 KiB in one file; the content for notes/long.md is 1,200 bytes',
+      "realm.fs.writeText can write at most 512 bytes in one card's file; the content for Pet/big.json is 704 bytes",
+      'saved',
+    ]);
+    assert.deepEqual(
+      sent,
+      [`${testRealmURL}feed/small.json`],
+      'nothing past the limit reaches the realm',
     );
   });
 

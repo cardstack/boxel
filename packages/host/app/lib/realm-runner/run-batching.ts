@@ -5,6 +5,7 @@ import {
   type RunJournalEntry,
   type RunJournalRead,
 } from '@cardstack/runtime-common/automation-run-journal';
+import { describeError } from '@cardstack/runtime-common/describe-error';
 
 import {
   readResolveAnswer,
@@ -114,7 +115,7 @@ export async function journalFromRead(
       answers.set(entry.customId!, { value: JSON.stringify(result) });
     } catch (error) {
       answers.set(entry.customId!, {
-        error: error instanceof Error ? error.message : String(error),
+        error: describeError(error),
       });
     }
   };
@@ -300,7 +301,7 @@ export function runReplay(options: RunBatchingOptions): RunReplay {
         batching = false;
         journal.stopRecording();
         options.note(
-          `${error instanceof Error ? error.message : String(error)}; the run's AI requests go at the normal price from here on`,
+          `${describeError(error)}; the run's AI requests go at the normal price from here on`,
         );
         return await sendNow(held, options.resolve);
       }
@@ -327,7 +328,7 @@ async function sendNow(
         answers.set(call.id, { value: await resolve(call.args) });
       } catch (error) {
         answers.set(call.id, {
-          error: error instanceof Error ? error.message : String(error),
+          error: describeError(error),
         });
       }
     }),

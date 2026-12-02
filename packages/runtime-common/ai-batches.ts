@@ -1086,3 +1086,119 @@ export async function recordAIBatchResultsRead(
     param(batchId),
   ]);
 }
+
+// Why the worker doesn't let a pass of a run whose card turns on `batchedAI`
+// batch, decided before the pass starts, as the run's log line and its
+// report name it:
+// - `preview`: the run is a Preview, which never batches (ADR 030 §1.1).
+// - `not-switched-on`: the automation isn't switched on, as for a Run now
+//   before its switch-on. Batched AI is the payer's choice at switch-on,
+//   recorded in the automation's caps snapshot, so only the runs of a
+//   switched-on automation batch, a Run now among them.
+// - `switched-on-without-batched-ai`: the automation's caps snapshot doesn't
+//   turn batched AI on, as when its payer switched it on, or last resumed it,
+//   before the card turned `batchedAI` on. Turning it on pauses the
+//   automation, and the resume takes a snapshot that turns it on.
+// - `automation-not-active`: the automation is paused, or waits for a key
+//   approval, as for a Run now while it does. A run that waits on a batch
+//   waits for the automation to be active again before its next pass
+//   (ADR 030 §1.5), so a run started by hand meanwhile doesn't batch.
+// - `no-batches-left`: the run has sent `MAX_RUN_BATCHES` batches.
+// A pass that may batch can still send requests at the normal price: those
+// waiting together that name different models, those past the journal's
+// size, a batch the realm server refuses at submit (such as one whose
+// reservation of twice its worst case would pass `aiCredits`), and a late
+// batch's requests. Each of those is named by a log line of its own, and
+// gives no reason here.
+export type UnbatchedAIReason =
+  | 'preview'
+  | 'not-switched-on'
+  | 'switched-on-without-batched-ai'
+  | 'automation-not-active'
+  | 'no-batches-left';
+
+export type RunBatching =
+  | { batching: true }
+  | {
+      batching: false;
+      unbatched?: { reason: UnbatchedAIReason; message: string };
+    };
+
+// Whether a pass of a run may send its AI requests as a batch: a run, not a
+// Preview, whose card turns batched AI on, of an automation switched on with
+// batched AI in its caps snapshot and active (not paused or waiting for a key
+// approval), while the run has batches left (ADR 030 §1.1, §1.5, §1.7). A
+// pass of a card that doesn't turn batched AI on has no reason to give:
+// nothing asked it to batch.
+export function runBatchingOf({
+  cardBatchedAI,
+  dryRun,
+  automation,
+  batchesSent,
+  maxBatches,
+}: {
+  cardBatchedAI: boolean;
+  dryRun: boolean;
+  // The automation's row, when it is switched on.
+  automation:
+    | { state: string; capsSnapshot: { batchedAI?: boolean } }
+    | undefined;
+  batchesSent: number;
+  maxBatches: number;
+}): RunBatching {
+  let unbatched = (reason: UnbatchedAIReason, message: string) => ({
+    batching: false as const,
+    unbatched: { reason, message },
+  });
+  if (!cardBatchedAI) {
+    return { batching: false };
+  }
+  if (dryRun) {
+    return unbatched(
+      'preview',
+      'The card turns batched AI on, and a Preview sends its AI requests at the normal price',
+    );
+  }
+  if (!automation) {
+    return unbatched(
+      'not-switched-on',
+      "The card turns batched AI on, and the automation isn't switched on, so this run sends its AI requests at the normal price: only the runs of an automation switched on with batched AI batch them, a Run now among them",
+    );
+  }
+  if (automation.capsSnapshot.batchedAI !== true) {
+    return unbatched(
+      'switched-on-without-batched-ai',
+      'The card turns batched AI on, and the automation was switched on, or last resumed, without it, so this run sends its AI requests at the normal price until the automation is resumed with batched AI on',
+    );
+  }
+  if (
+    automation.state === 'paused' ||
+    automation.state === 'waiting-for-key-approval'
+  ) {
+    return unbatched(
+      'automation-not-active',
+      `The card turns batched AI on, and the automation is ${automation.state === 'paused' ? 'paused' : 'waiting for a key approval'}, so this run sends its AI requests at the normal price rather than wait for the automation to be active again`,
+    );
+  }
+  if (batchesSent >= maxBatches) {
+    return unbatched(
+      'no-batches-left',
+      `The run has sent ${batchesSent} batches, the most a run sends, so this pass sends its AI requests at the normal price`,
+    );
+  }
+  return { batching: true };
+}
+
+// The run's log line saying why a pass doesn't batch: a platform `trigger`
+// line whose `unbatchedReason` the run's report reads.
+export function unbatchedAILogLine(unbatched: {
+  reason: UnbatchedAIReason;
+  message: string;
+}) {
+  return {
+    kind: 'trigger' as const,
+    level: 'info' as const,
+    message: unbatched.message,
+    data: { batching: false, unbatchedReason: unbatched.reason },
+  };
+}
