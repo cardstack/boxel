@@ -3962,6 +3962,80 @@ module('Acceptance | automation view', function (hooks) {
             );
         });
 
+        test('while a run waits for batched AI, its milestone counts up and the batch’s time left counts down on the clock between the run’s reports', async function (assert) {
+          let clock = globalThis as { __boxelNow?: number };
+          let pinned = clock.__boxelNow!;
+          listWaiting();
+          reports.set(
+            'digest',
+            report({
+              state: 'waiting',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
+              batches: [
+                {
+                  ...BATCH,
+                  deadline: new Date(pinned + 60 * 60_000).toISOString(),
+                },
+              ],
+            }),
+          );
+          function timeLeft() {
+            return text('[data-test-automation-run-batch-left]') ?? '';
+          }
+          function milestonesText() {
+            return (
+              text(
+                '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+              ) ?? ''
+            );
+          }
+          try {
+            await openRun('digest', 'Waiting for batched AI');
+            await waitFor(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch]',
+              { timeout: 10000 },
+            );
+            assert.true(
+              milestonesText().includes('In this milestone for 4 s'),
+              'the waiting milestone starts at the time the run list read',
+            );
+            assert.strictEqual(
+              timeLeft(),
+              'in 60 minutes',
+              'the time left starts at the deadline less the run list’s read',
+            );
+
+            // No new read of the run list: the clock alone moves the times
+            // on.
+            clock.__boxelNow = pinned + 63_000;
+            await waitUntil(
+              () =>
+                milestonesText().includes('In this milestone for 1 min 7 s'),
+              {
+                timeout: 5000,
+                timeoutMessage: 'the waiting milestone never counted up',
+              },
+            );
+            assert.strictEqual(
+              timeLeft(),
+              'in 59 minutes',
+              'the time left counts down',
+            );
+            clock.__boxelNow = pinned + 30 * 60_000;
+            await waitUntil(() => timeLeft() === 'in 30 minutes', {
+              timeout: 5000,
+              timeoutMessage: 'the time left never counted down',
+            });
+            assert.true(
+              milestonesText().includes('Took 3 s'),
+              'the milestone the run finished keeps its own figure',
+            );
+          } finally {
+            clock.__boxelNow = pinned;
+          }
+        });
+
         test('a waiting run that Boxel holds says why the run waits on more than the batch', async function (assert) {
           listWaiting();
           let shown = (hold: string) =>
