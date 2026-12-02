@@ -51,19 +51,37 @@ Don't run `boxel profile switch` and then switch back to do something once as an
 
 With `-u`, the Matrix ID's own domain decides — `boxel.ai`, `stack.cards`, and `localhost` are recognized, and any other domain needs `--matrix-url` and `--realm-server-url`.
 
+## OAuth or Matrix
+
+`boxel profile add` signs in with OAuth; a realm server that doesn't offer OAuth sign-in fails it. Name the environment the user means (`--staging`, `--local`, or `--realm-server-url` with `--matrix-url`): without one it signs in on production.
+
+- **OAuth**: the profile keeps a token limited to the Boxel API. It ends 30 days after the user allowed it, shows on the Connected apps page, and can be ended there. `boxel profile list` says when it ends; after that, every command fails until the user signs in again with the command it names, which keeps the profile's environment.
+- **Matrix**: the profile keeps the user's Matrix token, which never expires and can't be ended from Connected apps. `-u` with a password and `--host-url` always sign in with Matrix, and say so.
+
+What a profile signed in with OAuth can't do, and what to tell the user instead:
+
+- Change `realm.json`'s `policy` or `config`, or write a `RealmPolicy` card: the realm refuses the push. The user makes that change in the Boxel app.
+- Sign a browser in by itself: `boxel browse` opens the app, and a person signs that browser in once. `boxel capture` and `boxel test` need no signed-in browser.
+- Keep a `boxel keys` session: each `boxel keys` command opens a browser sign-in.
+- Spend AI credits (the software factory, AI calls through Boxel), unless it signed in with `--allow-ai-credits`.
+- Be copied: the token renews about every 10 minutes and each renewal replaces it, so two copies of `~/.boxel-cli` (another computer, a container, a CI secret) end the connection for both. Sign in separately on each computer.
+
 ## Signing in through the browser
 
 `boxel profile add` opens the browser, waits for the user to sign in there (password or Google), and then saves the profile. It waits up to 30 minutes for the browser, and the browser can only hand the sign-in to the command while it is still running.
+
+- On an OAuth sign-in the terminal prints a confirmation code. Tell the user to check that the browser shows the same code before they choose Allow.
+- With `--no-browser`, over SSH, or when no browser opens here, an OAuth sign-in prints a page address and a short code instead. Give the user both: they open the page on any device, sign in, and type the code. With `--host-url`, `--no-browser` asks for a username and password in the terminal instead.
 
 - Run it once, in the background or with the longest timeout your shell tool allows, so the tool doesn't kill it while the user is signing in. Read its output when it exits.
 - Don't re-run it while it's waiting, and don't re-run it after the user reports "You're signed in" in the browser. Each run opens another sign-in. `Profile created` in its output means it is done. If it was killed before printing that, the sign-in did not complete.
 - With no terminal attached, as when an agent runs it, it asks nothing after the sign-in. It saves the account the user signed in as, and replaces a profile already stored for that account (keeping its display name). It becomes the active profile only if no other profile is active; otherwise it prints the `boxel profile switch` command to use.
 - Check the `Signed in as` line against the account the user meant. A Google sign-in whose email matches no account creates a new one. If it isn't the account they meant, tell the user before switching to it.
-- If the browser wait runs out with no terminal attached, it exits with an error rather than falling back to asking for a username and password. `--no-browser` does the same. Those sign-ins need `BOXEL_PASSWORD` and `-u`, below.
+- If the browser wait runs out with no terminal attached, it exits with an error rather than falling back to asking for a username and password. A Matrix `--no-browser` sign-in does the same. Those sign-ins need `BOXEL_PASSWORD` and `-u`, below.
 
 ## Adding profiles non-interactively
 
-For automation, set `BOXEL_PASSWORD` in the environment instead of passing `-p`:
+Every OAuth sign-in needs a person to allow it. For automation with nobody present, sign in with Matrix: set `BOXEL_PASSWORD` in the environment instead of passing `-p`:
 
 ```bash
 BOXEL_PASSWORD="..." boxel profile add -u @sarah:boxel.ai -n "Sarah - Prod"
@@ -105,9 +123,9 @@ Manage saved profiles for different users/environments
 - `-n, --name <displayName>` — Display name (for add command)
 - `-m, --matrix-url <url>` — Matrix server URL (for add command with non-standard domains)
 - `-r, --realm-server-url <url>` — Realm server URL (for add command with non-standard domains)
-- `--no-browser` — Sign in with a username and password in the terminal instead of opening a browser; with --oauth, sign in with a code on any device (for add command)
-- `--oauth` — Sign in through the browser with OAuth: a token limited to the Boxel API that ends within 30 days, instead of your Matrix session (for add command)
-- `--allow-ai-credits` — With --oauth, also let the connection spend your AI credits, which the software factory and calls to AI models through Boxel need (for add command)
+- `--no-browser` — Sign in without opening a browser here: with OAuth, with a code on any device; with Matrix, with a username and password in the terminal (for add command)
+- `--oauth` — Accepted and does nothing: `profile add` signs in with OAuth unless -u, -p or --host-url ask for Matrix (for add command)
+- `--allow-ai-credits` — Also let the OAuth connection spend your AI credits, which the software factory and calls to AI models through Boxel need (for add command)
 - `--host-url <url>` — Sign in on this origin's /cli-auth page instead of the realm server's secure origin (for add command)
 - `--production` — Target production — the default (for add command)
 - `--staging` — Target staging instead of production (for add command)
