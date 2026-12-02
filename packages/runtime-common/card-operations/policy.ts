@@ -1807,8 +1807,8 @@ async function compileDocument(
     if (reading.size === 0) {
       continue;
     }
-    let policyRuleEntry = await readType(policyRule.targetType);
-    if (!policyRuleEntry) {
+    let targetTypeEntry = await readType(policyRule.targetType);
+    if (!targetTypeEntry) {
       continue;
     }
     if (!inputs.includes(env.realmURL)) {
@@ -1821,7 +1821,7 @@ async function compileDocument(
     subtypes.push({ targetType: policyRule.targetType, keys });
     let own = new Set([
       env.typeKey(policyRule.targetType),
-      policyRuleEntry.types[0],
+      targetTypeEntry.types[0],
     ]);
     let held: HeldType[] = [];
     let unnamed: string[] = [];
@@ -1871,7 +1871,7 @@ async function compileDocument(
           if (
             !type.entry ||
             !(await readsPathAlike(
-              policyRuleEntry.definition,
+              targetTypeEntry.definition,
               type.entry.definition,
               path,
               snapshot,
