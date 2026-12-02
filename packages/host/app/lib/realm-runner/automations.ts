@@ -1,6 +1,7 @@
 import { tracked } from '@glimmer/tracking';
 
 import {
+  describeError,
   RealmPaths,
   resolveRRIReference,
   rri,
@@ -344,7 +345,7 @@ export class AutomationGate {
           cardURL: call.path,
           triggers: [],
           monthlyCredits: null,
-          problem: `Boxel couldn’t read the automation: ${(error as Error).message}`,
+          problem: `Boxel couldn’t read the automation: ${describeError(error)}`,
         }))),
     );
   }

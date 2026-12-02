@@ -6,6 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import {
   formattedError,
+  isCardDocumentString,
   isJsonContentType,
   POLICY_AUDIT_CONFIRMATION_HEADER,
   policyShareAuditFromErrorBody,
@@ -403,9 +404,12 @@ export default class CardService extends Service {
       // Resolved inside the try so an identifier that resolves nowhere is
       // reported like any other failed write.
       let url = this.toURL(id);
-      let sizeType: 'card' | 'file' = url.href.endsWith('.json')
-        ? 'card'
-        : 'file';
+      // The realm holds a card document to the card limit, and any other
+      // file, a `.json` of plain data included, to the file limit.
+      let sizeType: 'card' | 'file' =
+        url.href.endsWith('.json') && isCardDocumentString(content)
+          ? 'card'
+          : 'file';
       this.validateSizeLimit(url.href, content, sizeType);
       let clientRequestId = options?.clientRequestId ?? `${type}:${uuidv4()}`;
       this.clientRequestIds.add(clientRequestId);

@@ -1455,7 +1455,7 @@ return { saved, exists: await realm.fs.exists('images/dot.png') };`,
         roomId: '!room:example.com',
         code: `await realm.fs.writeBytes('big.bin', 'AAAA'.repeat(700000));`,
       }),
-      /at most 2000000 bytes per file.*No file was saved/,
+      /realm\.fs\.writeBytes can write at most 2,000,000 bytes in one file; the content for big\.bin is 2,100,000 bytes.*No file was saved/s,
     );
   });
 

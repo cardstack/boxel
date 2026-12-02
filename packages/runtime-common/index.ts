@@ -20,6 +20,7 @@ import type {
   CaptureManifest,
 } from './capture-spec.ts';
 import type { ErrorEntry, RenderErrorSummary } from './error.ts';
+export { describeError } from './describe-error.ts';
 import {
   isPrefixForm,
   rri,
