@@ -1884,7 +1884,7 @@ module(basename(import.meta.filename), function () {
       test("a delivery byte for byte as OpenRouter sends it verifies through the server's whole middleware stack", async function (assert) {
         // The headers and body of a real OpenRouter delivery, re-signed with
         // the test secret at the current time. The body goes over the socket
-        // as these exact bytes, so anything ahead of the route that reads or
+        // as these exact bytes (supertest sends a string body as it is), so anything ahead of the route that reads or
         // rewrites the body makes the signature fail here.
         let at = Math.floor(Date.now() / 1000);
         let body = `{"id":"evt_1c296bf6c4f1d967982273bad5e87b17","object":"event","type":"batch.failed","created_at":${at},"data":{"id":"batch-1796185493-YQv7ptsYcW6yIxgcb4kB"}}`;
@@ -1909,7 +1909,7 @@ module(basename(import.meta.filename), function () {
               'batch-1796185493-YQv7ptsYcW6yIxgcb4kB-failed',
             )
             .set('X-OpenRouter-Signature', signature(body, { at: at * 1000 }))
-            .send(Buffer.from(body, 'utf8'));
+            .send(body);
           assert.strictEqual(
             response.status,
             404,
@@ -1923,7 +1923,7 @@ module(basename(import.meta.filename), function () {
               'X-OpenRouter-Signature',
               signature(body, { secret: 'whsec-other-0000', at: at * 1000 }),
             )
-            .send(Buffer.from(body, 'utf8'));
+            .send(body);
           assert.strictEqual(refused.status, 401, refused.text);
         } finally {
           info.restore();
@@ -1975,7 +1975,10 @@ module(basename(import.meta.filename), function () {
           await deliver({}, (body) =>
             signature(body, { at: Date.now() - 10 * 60 * 1000 }),
           );
-          await deliver({ batchId: 'batch_1\nforged line' }, () => '');
+          await deliver(
+            { batchId: 'batch_1\nforged line', key: 'batch_1-completed' },
+            () => '',
+          );
         } finally {
           warn.restore();
         }
