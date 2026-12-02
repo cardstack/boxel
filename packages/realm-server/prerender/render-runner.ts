@@ -2267,7 +2267,9 @@ export class RenderRunner {
         // failure is the other exception: the extract would hit the same
         // wall, so mirror the card error onto the file half and end the
         // visit — the same short-circuit a standalone extract pass takes on
-        // auth failure.
+        // auth failure. The mirror drops the card error's `id`, which names
+        // the card instance, so the file row's error isn't read as the
+        // instance's.
         if (fusedIndexPass && !response.fileExtract) {
           if (cardError && this.#isAuthError(cardError)) {
             response.fileExtract = {
@@ -2276,7 +2278,10 @@ export class RenderRunner {
               status: 'error',
               searchDoc: null,
               deps: cardError.error.deps ?? [],
-              error: cardError,
+              error: {
+                ...cardError,
+                error: { ...cardError.error, id: undefined },
+              },
             };
             return await this.#finalizeVisit(
               page,

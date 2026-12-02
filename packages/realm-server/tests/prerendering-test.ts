@@ -5179,6 +5179,15 @@ module(basename(import.meta.filename), function () {
         401,
         'file half mirrors the auth error',
       );
+      assert.ok(
+        response.card?.error?.error.id,
+        'the card half names the instance in its error',
+      );
+      assert.strictEqual(
+        response.fileExtract?.error?.error.id,
+        undefined,
+        'the file half does not name the instance in its error',
+      );
       // A fallback extract would hit the same auth wall, so none runs — the
       // file half is synthesized from the card error instead.
       assert.strictEqual(
