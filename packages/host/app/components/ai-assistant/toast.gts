@@ -152,7 +152,11 @@ export default class AiAssistantToast extends Component<Signature> {
         -webkit-line-clamp: 3;
         -webkit-box-orient: vertical;
       }
+      /* Fixed colors, like the surface: the kind's own read the theme's
+         --background and --border, which match this surface in dark. */
       .view-in-chat-button {
+        --boxel-button-text-color: var(--boxel-light);
+        --boxel-button-border: 1px solid var(--boxel-border-color);
         --boxel-button-font: 600 var(--boxel-font-xs);
         --boxel-button-min-height: 1.5rem;
         --boxel-button-padding: 0 var(--boxel-sp-xs);
@@ -160,6 +164,9 @@ export default class AiAssistantToast extends Component<Signature> {
         width: fit-content;
         max-height: 1.5rem;
         margin-left: auto;
+      }
+      .view-in-chat-button:not(:disabled):is(:hover, :active) {
+        --boxel-button-border: 1px solid var(--boxel-button-text-color);
       }
       .view-in-chat-button:hover {
         filter: brightness(1.1);

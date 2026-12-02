@@ -11,7 +11,7 @@
 @limit? @duration?              — cap (default 4) and default seconds (default 5)
 @pauseOnHover? @pauseOnFocus? @pauseWhenHidden?
 @label? @dismissLabel? @hotkey?
-<:toast as |item|>              — draw the body yourself; the chrome stays
+<:toast as |item|>              — replaces the glyph, title and message; the chrome stays
 ```
 
 Identical to Toaster. `duration` is in seconds, and `0` makes a toast sticky.
@@ -22,11 +22,11 @@ Identical to Toaster. `duration` is in seconds, and `0` makes a toast sticky.
 
 ## Accessibility
 
-A named landmark (`<section role='region' aria-label='Notifications' tabindex='-1'>`). Each toast carries `role='alert'` with `aria-live='assertive'` for `warning` and `danger`, `role='status'` with `aria-live='polite'` otherwise, `aria-atomic='true'` on both. F6 moves focus to the newest toast and back; dismissal hands focus to a neighbour or to where it came from, never the body; the clock pauses on hover and on focus. The life bar is `aria-hidden` and is exempt from reduced motion, which WCAG 2.3.3 allows for motion essential to the information conveyed. WCAG 2.2.1 is the caller's: give anything with an action a longer `duration`, or `0`.
+A named landmark (`<section role='region' aria-label='Notifications' tabindex='-1'>`). Each toast carries `role='alert'` with `aria-live='assertive'` for `warning` and `danger`, `role='status'` with `aria-live='polite'` otherwise, `aria-atomic='true'` on both. F6 moves focus to the newest toast and back; dismissal hands focus to a neighbor or to where it came from, never the body; the clock pauses on hover and on focus. The life bar is `aria-hidden` and is exempt from reduced motion, which WCAG 2.3.3 allows for motion essential to the information conveyed. WCAG 2.2.1 is the caller's: give anything with an action a longer `duration`, or `0`.
 
 ## Theming
 
-`--popover` and `--popover-foreground`, `--pretui-shadow-raised`, `--border`, `--radius-surface`, `--font-sans`, `--text-ui-md` and `--text-ui-sm`, `--muted-foreground`, `--foreground`, `--hover`, `--ring`, `--radius-control`, `--space-3` / `--space-4`. The tone stripe and life bar share `--pretui-toast-tone` per severity (`--pretui-info`, `--success`, `--warning`, `--destructive`, `--muted-foreground` for neutral). Host knobs: `--pretui-z-toast`, `--pretui-toaster-width`; entrance motion is `--pretui-dur-enter` / `--pretui-ease-enter`.
+`--background` and `--foreground`, `--border`, `--shadow-lg`, `--boxel-border-radius`, `--font-sans`, the body role (`--boxel-body-font-size`, `--boxel-body-line-height`, `--boxel-body-letter-spacing`), `--boxel-sp` / `--boxel-sp-xs`, and **Button**'s tokens for the dismiss control and the action. The tone glyph paints the tone's ink (`--info-ink`, `--success-ink`, `--warning-ink`, `--destructive-ink`); the life bar paints `--pretui-toast-tone` per severity (`--info`, `--success`, `--warning`, `--destructive`, `--muted-foreground` for neutral). Host knobs: `--pretui-z-toast`, `--pretui-toaster-width`, `--pretui-toaster-padding`, `--pretui-toaster-offset-block-end`; entrance motion is `--pretui-dur-enter` / `--pretui-ease-enter`. **Toaster** has the full list.
 
 ## React ecosystem
 

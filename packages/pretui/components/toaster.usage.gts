@@ -104,6 +104,7 @@ class ToasterState extends GlimmerComponent {
       title: 'Reindexing the realm',
       message: 'This one has no clock — it waits to be dismissed.',
       tone: 'info',
+      icon: this.icon,
       duration: 0,
     });
   };
@@ -138,7 +139,7 @@ class ToasterUsage extends ToasterState {
   <template>
     <FreestyleUsage
       @name='Toaster'
-      @description='The host Toast never had: a positioned region that stacks, ages and dismisses toasts. The auto-dismiss clock is a countdown in state, advanced by an owned timer and drawn by the life bar, so a toast leaves on time whether or not anything animates; pause-on-hover and pause-on-focus simply hold the countdown, and no elapsed time is ever measured against a wall clock or re-armed. Severity picks the live-region politeness (role=alert for warning and danger, role=status otherwise), the cap is a real queue whose clocks have not started, F6 moves focus into the region and back out, and dismissing a focused toast hands focus to its neighbour rather than dropping it on the body.'
+      @description='The host Toast never had: a positioned region that stacks, ages and dismisses toasts. Each toast has a header row with the tone glyph, the title and the dismiss control, the message below, and the action as an outline pill. The auto-dismiss clock is a countdown in state, advanced by an owned timer and drawn by the life bar, so a toast leaves on time whether or not anything animates; pause-on-hover and pause-on-focus simply hold the countdown, and no elapsed time is ever measured against a wall clock or re-armed. Severity picks the live-region politeness (role=alert for warning and danger, role=status otherwise), the cap is a real queue whose clocks have not started, F6 moves focus into the region and back out, and dismissing a focused toast hands focus to its neighbor rather than dropping it on the body.'
       @source={{this.usage}}
     >
       <:example>
@@ -223,9 +224,9 @@ class ToasterUsage extends ToasterState {
         />
         <Args.Bool
           @name='icon (per toast)'
-          @description='A field on each toast, not a Toaster argument: icon: true shows the tone glyph before the title — a check on success, an info mark, a warning triangle, a circled alert on danger. It is aria-hidden, because the title already says what happened, and painted in the tone ink, the color the theme pairs with text and icons. Neutral toasts have none.'
+          @description='A field on each toast, not a Toaster argument: a toned toast shows its tone glyph before the title, and icon: false leaves it out. Neutral toasts have none.'
           @value={{this.icon}}
-          @defaultValue={{false}}
+          @defaultValue={{true}}
           @onInput={{this.setIcon}}
         />
         <Args.Base
@@ -235,7 +236,7 @@ class ToasterUsage extends ToasterState {
         />
         <Args.Yield
           @name='toast'
-          @description='Render the toast body yourself. The chrome stays ours — region, roles, live-region politeness, the clock, the dismiss control and the focus handling are the parts that are easy to get wrong.'
+          @description='Replaces the glyph, title and message with your own markup, beside the dismiss control. The chrome stays ours — region, roles, live-region politeness, the clock, the dismiss control, the action and the focus handling are the parts that are easy to get wrong.'
           @hideControls={{true}}
         />
       </:api>
@@ -245,13 +246,13 @@ class ToasterUsage extends ToasterState {
       .tst-row {
         display: flex;
         align-items: center;
-        gap: var(--space-3, 8px);
+        gap: var(--boxel-sp-xs);
         flex-wrap: wrap;
       }
       .tst-hint {
-        margin: var(--space-4, 11px) 0 0;
+        margin: var(--boxel-sp-sm) 0 0;
         max-width: 62ch;
-        font-size: var(--text-ui-sm, 11.5px);
+        font-size: var(--boxel-font-size-xs);
         line-height: 1.6;
         color: var(--muted-foreground);
       }
@@ -261,8 +262,8 @@ class ToasterUsage extends ToasterState {
         color: var(--foreground);
       }
       .tst-log {
-        margin: var(--space-3, 8px) 0 0;
-        font-size: var(--text-ui-sm, 11.5px);
+        margin: var(--boxel-sp-xs) 0 0;
+        font-size: var(--boxel-font-size-xs);
         color: var(--muted-foreground);
       }
       .tst-log strong {
