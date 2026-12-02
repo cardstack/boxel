@@ -402,16 +402,16 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     '[data-test-action-failure-toaster] [data-test-pretui-toast-item]';
 
   // Fails every save of the Workspace card until the returned function runs.
-  function failWorkspaceSaves() {
+  function failWorkspaceSaves(status = 500) {
     let { virtualNetwork } = getService('network') as NetworkService;
     let failIndexSave = async (request: Request) =>
       request.method === 'PATCH' &&
       request.url.replace(/\.json$/, '') === `${realmURL}index`
         ? new Response(
             JSON.stringify({
-              errors: [{ status: 500, title: 'Save failed' }],
+              errors: [{ status, title: 'Save failed' }],
             }),
-            { status: 500 },
+            { status },
           )
         : null;
     virtualNetwork.mount(failIndexSave, { prepend: true });
@@ -593,7 +593,7 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     }
   });
 
-  test("a card's menu shows why a pin couldn't be saved, and trying again saves it", async function (assert) {
+  test("a card's menu shows why a pin couldn't be saved", async function (assert) {
     await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
     await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
     await visitOperatorMode({
@@ -610,14 +610,199 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       assert
         .dom(FAILURE_TOAST)
         .containsText('Pin to Workspace failed for Notes');
-      assert.dom(FAILURE_TOAST).containsText("couldn't be saved");
+      assert
+        .dom(FAILURE_TOAST)
+        .containsText('Something went wrong. Try again.');
+      // The error itself, which can hold a server's stack trace, is only logged.
+      assert.dom(FAILURE_TOAST).doesNotContainText('HTTP 500');
+      assert.dom(FAILURE_TOAST).doesNotContainText("couldn't be saved");
+      // Trying again from the toast could repeat an action that isn't safe to
+      // repeat, or undo a choice made since.
+      assert
+        .dom(`${FAILURE_TOAST} [data-test-pretui-toast-action]`)
+        .doesNotExist('the toast offers no Try again');
     } finally {
       restoreSaves();
     }
+  });
 
-    await click(`${FAILURE_TOAST} [data-test-pretui-toast-action]`);
-    assert.deepEqual(await savedPins(1), ['./notes']);
-    assert.dom(FAILURE_TOAST).doesNotExist();
+  test("a card's menu says when a pin is refused for lack of permission", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}notes`, format: 'isolated' }]],
+    });
+    let restoreSaves = failWorkspaceSaves(403);
+    try {
+      await openCardMenu(`${realmURL}notes`);
+      await waitFor(PIN);
+      await click(PIN);
+
+      await waitFor(FAILURE_TOAST);
+      assert
+        .dom(FAILURE_TOAST)
+        .containsText(
+          "You don't have permission to change this workspace. Ask its owner for access.",
+        );
+    } finally {
+      restoreSaves();
+    }
+  });
+
+  test("a failed action's toast is dark, fits the window, and keeps its buttons inside it", async function (assert) {
+    let longTitle =
+      'Quarterly planning notes for the platform and design teams, with every open question';
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON(longTitle)));
+    await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}notes`, format: 'isolated' }]],
+    });
+    let restoreSaves = failWorkspaceSaves();
+    try {
+      await openCardMenu(`${realmURL}notes`);
+      await waitFor(PIN);
+      await click(PIN);
+      await waitFor(FAILURE_TOAST);
+
+      assert
+        .dom('[data-test-action-failure-toaster]')
+        .hasAttribute('data-theme', 'dark');
+      let toast = document
+        .querySelector(FAILURE_TOAST)!
+        .getBoundingClientRect();
+      assert.ok(
+        toast.height <= window.innerHeight,
+        'the toast is no taller than the window',
+      );
+      assert.ok(
+        toast.width <= window.innerWidth,
+        'the toast is no wider than the window',
+      );
+      let dismiss = document
+        .querySelector(`${FAILURE_TOAST} [data-test-pretui-toast-dismiss]`)!
+        .getBoundingClientRect();
+      assert.ok(
+        dismiss.left >= toast.left,
+        'the dismiss control starts inside the toast',
+      );
+      assert.ok(
+        dismiss.right <= toast.right,
+        'the dismiss control ends inside the toast',
+      );
+      assert.ok(
+        dismiss.top >= toast.top,
+        "the dismiss control's top is inside the toast",
+      );
+      assert.ok(
+        dismiss.bottom <= toast.bottom,
+        "the dismiss control's bottom is inside the toast",
+      );
+    } finally {
+      restoreSaves();
+    }
+  });
+
+  test("a failed action's toast sits above the AI Assistant's toast while both show", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
+    let roomId = mockMatrixUtils.createAndJoinRoom({
+      sender: '@testuser:localhost',
+      name: 'Planning Room',
+    });
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}notes`, format: 'isolated' }]],
+    });
+    mockMatrixUtils.simulateRemoteMessage(roomId, '@aibot:localhost', {
+      body: 'I linked each open question to the design review where it came up, and drafted owners for the first two. Want me to add dates next?',
+      msgtype: 'm.text',
+      format: 'org.matrix.custom.html',
+      isStreamingFinished: true,
+    });
+    await waitFor('[data-test-ai-assistant-toast]');
+    // The pointer over it keeps it from hiding itself during the test.
+    await triggerEvent('[data-test-ai-assistant-toast-root]', 'mouseenter');
+
+    let restoreSaves = failWorkspaceSaves();
+    try {
+      await openCardMenu(`${realmURL}notes`);
+      await waitFor(PIN);
+      await click(PIN);
+      await waitFor(FAILURE_TOAST);
+
+      let aiToast = document.querySelector(
+        '[data-test-ai-assistant-toast-root]',
+      ) as HTMLElement;
+      // Once the AI toast has slid into place and the host's toaster has
+      // moved up by its height.
+      await waitUntil(
+        () =>
+          ['none', 'matrix(1, 0, 0, 1, 0, 0)'].includes(
+            getComputedStyle(aiToast).transform,
+          ) &&
+          document.querySelector(FAILURE_TOAST)!.getBoundingClientRect()
+            .bottom <= aiToast.getBoundingClientRect().top,
+        { timeout: 3000 },
+      );
+      let failure = document
+        .querySelector(FAILURE_TOAST)!
+        .getBoundingClientRect();
+      let ai = aiToast.getBoundingClientRect();
+      assert.ok(ai.height > 0, 'the AI toast shows');
+      assert.ok(
+        failure.bottom <= ai.top,
+        "the failed action's toast ends above the AI toast",
+      );
+      assert.ok(
+        Math.abs(failure.right - ai.right) <= 1,
+        `the two toasts share a right edge (${failure.right} vs ${ai.right})`,
+      );
+      assert.strictEqual(
+        getComputedStyle(document.querySelector(FAILURE_TOAST)!)
+          .backgroundColor,
+        getComputedStyle(aiToast).backgroundColor,
+        "the failed action's toast has the AI toast's color",
+      );
+    } finally {
+      restoreSaves();
+    }
+  });
+
+  test("a failed action's toast sits beside the open AI Assistant panel, not over it", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write('index.json', JSON.stringify(workspaceIndexJSON({})));
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}notes`, format: 'isolated' }]],
+      aiAssistantOpen: true,
+    });
+    await waitFor('[data-test-ai-assistant-panel]');
+
+    let restoreSaves = failWorkspaceSaves();
+    try {
+      await openCardMenu(`${realmURL}notes`);
+      await waitFor(PIN);
+      await click(PIN);
+      await waitFor(FAILURE_TOAST);
+
+      let panel = document
+        .querySelector('[data-test-ai-assistant-panel]')!
+        .getBoundingClientRect();
+      await waitUntil(
+        () =>
+          document.querySelector(FAILURE_TOAST)!.getBoundingClientRect()
+            .right <= panel.left,
+        { timeout: 3000 },
+      );
+      let failure = document
+        .querySelector(FAILURE_TOAST)!
+        .getBoundingClientRect();
+      assert.ok(
+        failure.right <= panel.left,
+        `the toast ends left of the panel (${failure.right} vs ${panel.left})`,
+      );
+      assert.ok(failure.left >= 0, 'the toast starts inside the window');
+    } finally {
+      restoreSaves();
+    }
   });
 
   test('two pins made at once are both kept', async function (assert) {

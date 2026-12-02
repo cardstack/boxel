@@ -600,11 +600,16 @@ export default class OperatorModeOverlays extends Overlays {
       : undefined;
 
     // A prerendered card is only an id; its title is known once it is loaded.
-    const card =
-      typeof cardDefOrId === 'string'
-        ? this.store.peek(cardDefOrId)
-        : cardDefOrId;
-    const subject = isCardInstance(card) ? card.cardTitle : undefined;
+    // A file is named by its file name.
+    const instance = this.peekInstance(cardDefOrId, renderedCard);
+    const fileName = isFile
+      ? (instance as { name?: unknown } | undefined)?.name
+      : undefined;
+    const subject = isCardInstance(instance)
+      ? instance.cardTitle
+      : typeof fileName === 'string'
+        ? fileName
+        : undefined;
 
     const copyUrlItem: MenuItemOptions = {
       label: isFile ? 'Copy File URL' : 'Copy Card URL',

@@ -870,7 +870,11 @@ export class Toaster extends Component<ToasterSignature> {
         }
         .pretui-toaster[data-placement='top-end'],
         .pretui-toaster[data-placement='bottom-end'] {
-          inset-inline-end: 0;
+          inset-inline-end: var(--pretui-toaster-offset-inline-end, 0px);
+          width: min(
+            var(--pretui-toaster-width, 23.75rem),
+            100% - var(--pretui-toaster-offset-inline-end, 0px)
+          );
         }
         .pretui-toaster[data-placement='top'],
         .pretui-toaster[data-placement='bottom'] {

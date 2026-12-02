@@ -9,7 +9,6 @@ import { isTesting } from '@embroider/macros';
 import Component from '@glimmer/component';
 import { cached } from '@glimmer/tracking';
 
-import { Toaster } from '@cardstack/pretui/components/toaster';
 import { task } from 'ember-concurrency';
 import perform from 'ember-concurrency/helpers/perform';
 
@@ -47,6 +46,7 @@ import type MessageService from '@cardstack/host/services/message-service';
 
 import CardChooserModal from '../card-chooser/modal';
 import FileChooserModal from '../file-chooser/modal';
+import HostToaster from '../host-toaster';
 import MarkdownEmbedChooserModal from '../markdown-embed-chooser/modal';
 import CardContextSearchResults from '../search/card-context-search-results';
 import { Submodes } from '../submode-switcher';
@@ -228,7 +228,7 @@ export default class OperatorModeContainer extends Component<Signature> {
       <CardChooserModal />
       <MarkdownEmbedChooserModal />
       <FromElseWhere @name='modal-elsewhere' />
-      <Toaster
+      <HostToaster
         @store={{this.actionFailures.toasts}}
         @label='Failed actions'
         data-test-action-failure-toaster
