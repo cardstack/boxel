@@ -1,3 +1,4 @@
+import { Sha256 } from '@aws-crypto/sha256-js';
 import { isMarker, isBxl } from './query.ts';
 import {
   OperationFailure,
@@ -7,6 +8,7 @@ import {
   type CallApiSlotKey,
   type CallApiSlotPlacement,
   type OperationCallApi,
+  type OperationCallApiIdempotency,
   type OperationError,
   type OperationCallApiResult,
   type OperationDefinition,
@@ -150,7 +152,12 @@ export interface CallApiClauses {
   form?: unknown;
   perInstance?: unknown;
   keyKind?: unknown;
+  idempotency?: unknown;
 }
+
+const DEFAULT_IDEMPOTENCY_TTL_SECONDS = 86_400;
+const MAX_IDEMPOTENCY_TTL_SECONDS = 2_592_000;
+const IDEMPOTENCY_KEYS = new Set(['key', 'header', 'ttlSeconds', 'onReplay']);
 
 const METHODS: readonly CallApiMethod[] = [
   'GET',
@@ -430,6 +437,124 @@ export function lowerCallApi(
   // The kind of key each slot takes, where the declaration says.
   let declaredKind = lowerKeyKind(clauses.keyKind, byName, fail);
 
+  // Server-enforced idempotency settings.
+  let idempotency: OperationCallApiIdempotency | undefined;
+  if (clauses.idempotency !== undefined) {
+    if (!isPlainObject(clauses.idempotency)) {
+      fail(
+        'invalid-request',
+        'idempotency',
+        `\`idempotency\` must be an object with a deterministic \`key\``,
+      );
+    } else {
+      let rawIdem = clauses.idempotency;
+      for (let prop of Object.keys(rawIdem)) {
+        if (!IDEMPOTENCY_KEYS.has(prop)) {
+          fail(
+            'invalid-request',
+            `idempotency.${prop}`,
+            `"${prop}" is not a valid key for \`idempotency\``,
+          );
+        }
+      }
+      let loweredKey: OperationTemplate | undefined;
+      if (rawIdem.key === undefined || rawIdem.key === null) {
+        fail(
+          'invalid-request',
+          'idempotency.key',
+          `\`idempotency.key\` must be a deterministic value or typed reference`,
+        );
+      } else {
+        checkScalar(rawIdem.key, 'idempotency.key', fail);
+        loweredKey = lowerValue(rawIdem.key, 'idempotency.key', undefined);
+      }
+
+      let header: string | undefined;
+      if (rawIdem.header !== undefined) {
+        if (typeof rawIdem.header !== 'string' || rawIdem.header.length === 0) {
+          fail(
+            'invalid-request',
+            'idempotency.header',
+            `\`idempotency.header\` must be a non-empty HTTP header name`,
+          );
+        } else {
+          readSlots(rawIdem.header, 'idempotency.header', undefined);
+          if (!HEADER_NAME.test(rawIdem.header)) {
+            fail(
+              'invalid-request',
+              'idempotency.header',
+              `"${rawIdem.header}" is not a valid HTTP header name`,
+            );
+          } else if (rawIdem.header.toLowerCase().startsWith('x-boxel-')) {
+            fail(
+              'invalid-request',
+              'idempotency.header',
+              `a header named X-Boxel-* is the realm's own and is never sent to an outside service`,
+            );
+          } else if (
+            headers &&
+            Object.keys(headers).some(
+              (existing) =>
+                existing.toLowerCase() ===
+                (rawIdem.header as string).toLowerCase(),
+            )
+          ) {
+            fail(
+              'invalid-request',
+              'idempotency.header',
+              `"${rawIdem.header}" is already declared under \`headers\` — remove it there so \`idempotency.header\` owns it`,
+            );
+          } else {
+            header = rawIdem.header;
+          }
+        }
+      }
+
+      let ttlSeconds = DEFAULT_IDEMPOTENCY_TTL_SECONDS;
+      if (rawIdem.ttlSeconds !== undefined) {
+        if (
+          typeof rawIdem.ttlSeconds !== 'number' ||
+          !Number.isInteger(rawIdem.ttlSeconds) ||
+          rawIdem.ttlSeconds < 1 ||
+          rawIdem.ttlSeconds > MAX_IDEMPOTENCY_TTL_SECONDS
+        ) {
+          fail(
+            'invalid-request',
+            'idempotency.ttlSeconds',
+            `\`idempotency.ttlSeconds\` must be an integer between 1 and ${MAX_IDEMPOTENCY_TTL_SECONDS}`,
+          );
+        } else {
+          ttlSeconds = rawIdem.ttlSeconds;
+        }
+      }
+
+      let onReplay: 'return-cached' | 'refuse' = 'return-cached';
+      if (rawIdem.onReplay !== undefined) {
+        if (
+          rawIdem.onReplay !== 'return-cached' &&
+          rawIdem.onReplay !== 'refuse'
+        ) {
+          fail(
+            'invalid-request',
+            'idempotency.onReplay',
+            `\`idempotency.onReplay\` must be "return-cached" or "refuse"`,
+          );
+        } else {
+          onReplay = rawIdem.onReplay;
+        }
+      }
+
+      if (loweredKey !== undefined) {
+        idempotency = {
+          key: loweredKey,
+          ...(header ? { header } : {}),
+          ttlSeconds,
+          onReplay,
+        };
+      }
+    }
+  }
+
   if (!ok || !lowered?.url || !lowered.destination) {
     return undefined;
   }
@@ -446,6 +571,7 @@ export function lowerCallApi(
       return keyKind ? { ...slot, keyKind } : slot;
     }),
     ...(clauses.perInstance === true ? { perInstance: true as const } : {}),
+    ...(idempotency ? { idempotency } : {}),
   };
 }
 
@@ -890,6 +1016,9 @@ export function callApiReadsActor(request: OperationCallApi): boolean {
   } else if (request.body?.variables) {
     templates.push(...Object.values(request.body.variables));
   }
+  if (request.idempotency) {
+    templates.push(request.idempotency.key);
+  }
   return templates.some(readsActor);
 }
 
@@ -1125,10 +1254,41 @@ export interface CallApiUse {
 // check), in the transaction that followed the automation's state (`state`),
 // and answers whom to tell once it commits, which
 // `tellKeyApprovalNoticesChanged` does.
+export interface CallApiIdempotencyKey {
+  realmURL: string;
+  operationRef: string;
+  targetURL: string;
+  idempotencyKey: string;
+}
+
+export type CallApiIdempotencyClaimResult =
+  | { status: 'claimed' }
+  | { status: 'replay'; response: CallApiResponse }
+  | { status: 'in-flight' }
+  | { status: 'uncertain' }
+  | { status: 'conflict' };
+
+// Durable server-side idempotency store for `callApi` operations declaring
+// `idempotency`. Prevents duplicate non-idempotent vendor side effects across
+// concurrent calls, client retries, and uncertain upstream timeouts.
+export interface CallApiIdempotencyStore {
+  claim(
+    key: CallApiIdempotencyKey,
+    options: { requestHash: string; ttlSeconds: number },
+  ): Promise<CallApiIdempotencyClaimResult>;
+  complete(
+    key: CallApiIdempotencyKey,
+    response: CallApiResponse,
+  ): Promise<void>;
+  markUncertain(key: CallApiIdempotencyKey): Promise<void>;
+  release(key: CallApiIdempotencyKey): Promise<void>;
+}
+
 export interface CallApiSender {
   fill(lookup: CallApiSlotLookup): Promise<CallApiFilledSlot[]>;
   recordUse?(use: CallApiUse): Promise<void>;
   readiness?(lookup: CallApiReadinessLookup): Promise<KeyReadiness | undefined>;
+  idempotency?: CallApiIdempotencyStore;
   admitAutomation?(args: {
     core: Pick<
       OperationCore,
@@ -1838,8 +1998,17 @@ export async function callApiOperation(
       }
     }
   };
+  let cachedType: { module: string; name: string } | undefined | null = null;
+  let loadType = async (): Promise<
+    { module: string; name: string } | undefined
+  > => {
+    if (cachedType === null) {
+      cachedType = await invocation.type();
+    }
+    return cachedType;
+  };
   if (declared.slots.length > 0) {
-    let type = await invocation.type();
+    let type = await loadType();
     if (!type) {
       return refuse(notApproved(request.name, declared, invocation.realmURL));
     }
@@ -1857,8 +2026,9 @@ export async function callApiOperation(
     filled = await fill();
   }
   let built: CallApiRequest;
+  let instance: SingleCardDocument | undefined;
   try {
-    let instance = await invocation.instance?.();
+    instance = await invocation.instance?.();
     built = await buildCallApiRequest(request.name, declared, {
       params: request.params ?? {},
       ...(request.actor ? { actor: request.actor } : {}),
@@ -1885,6 +2055,115 @@ export async function callApiOperation(
       },
       built.url,
     );
+  }
+  // Server-enforced idempotency: evaluate the deterministic key, optionally
+  // stamp the vendor header, and atomically claim before sending or spending
+  // automation run call budgets.
+  let claimedIdempotencyKey: CallApiIdempotencyKey | undefined;
+  if (declared.idempotency) {
+    let keyValue: string;
+    try {
+      keyValue = await resolveIdempotencyKey(
+        request.name,
+        declared.idempotency.key,
+        {
+          params: request.params ?? {},
+          ...(request.actor ? { actor: request.actor } : {}),
+          ...(instance ? { instance } : {}),
+          realmConfig: invocation.realmConfig,
+        },
+      );
+    } catch (error) {
+      if (error instanceof OperationFailure) {
+        return refuse(error.error, built.url);
+      }
+      throw error;
+    }
+    if (declared.idempotency.header) {
+      if (/[\r\n\0]/.test(keyValue)) {
+        return refuse(
+          invalidValue(request.name, 'idempotency.key', 'holds a line break')
+            .error,
+          built.url,
+        );
+      }
+      let targetLower = declared.idempotency.header.toLowerCase();
+      for (let existing of Object.keys(built.headers)) {
+        if (existing.toLowerCase() === targetLower) {
+          delete built.headers[existing];
+        }
+      }
+      built.headers[declared.idempotency.header] = keyValue;
+    }
+    if (sender.idempotency) {
+      let type = await loadType();
+      let operationRef = type
+        ? `${type.module}#${type.name}:${request.name}`
+        : request.name;
+      let idemKey: CallApiIdempotencyKey = {
+        realmURL: invocation.realmURL,
+        operationRef,
+        targetURL: id ?? invocation.realmURL,
+        idempotencyKey: keyValue,
+      };
+      let requestHash = await computeCallApiRequestHash(built);
+      let claim = await sender.idempotency.claim(idemKey, {
+        requestHash,
+        ttlSeconds: declared.idempotency.ttlSeconds,
+      });
+      if (claim.status === 'replay') {
+        if (declared.idempotency.onReplay === 'refuse') {
+          return refuse(
+            {
+              status: 409,
+              code: 'idempotency-key-conflict',
+              title: 'Idempotency key already used',
+              detail: `idempotency key "${keyValue}" for operation "${request.name}" was already completed and replay is disallowed`,
+              meta: { idempotencyKey: keyValue },
+            },
+            built.url,
+          );
+        }
+        return { callApi: claim.response };
+      }
+      if (claim.status === 'in-flight') {
+        return refuse(
+          {
+            status: 409,
+            code: 'idempotency-in-flight',
+            title: 'Request in flight',
+            detail: `an invocation of operation "${request.name}" with idempotency key "${keyValue}" is already in flight`,
+            meta: { idempotencyKey: keyValue },
+          },
+          built.url,
+        );
+      }
+      if (claim.status === 'uncertain') {
+        return refuse(
+          {
+            status: 409,
+            code: 'idempotency-in-flight',
+            title: 'Previous request outcome uncertain',
+            detail: `a prior invocation of operation "${request.name}" with idempotency key "${keyValue}" timed out before the vendor answered; reconcile before retrying`,
+            meta: { idempotencyKey: keyValue, reason: 'uncertain' },
+          },
+          built.url,
+        );
+      }
+      if (claim.status === 'conflict') {
+        return refuse(
+          {
+            status: 409,
+            code: 'idempotency-key-conflict',
+            title: 'Idempotency key conflict',
+            detail: `idempotency key "${keyValue}" for operation "${request.name}" was already used with a different request payload`,
+            meta: { idempotencyKey: keyValue },
+          },
+          built.url,
+        );
+      }
+      claimedIdempotencyKey = idemKey;
+    }
   }
   // Each key is sent only under the destination its owner approved it for,
   // which the grant stored when they did. The request is checked as built,
@@ -1919,10 +2198,7 @@ export async function callApiOperation(
     }
     return credentials;
   };
-  let credentials = await credentialsFor(filled);
-  // A run's request counts against its caps just before it is sent, so a call
-  // refused before here never counts. Each request the vendor is sent counts,
-  // a retry included, and is admitted only while the run is still running.
+  let credentials: CallApiCredential[];
   let sendOptions: CallApiSendOptions | undefined;
   let responseBytes: { bytes: number; budgetReached: boolean } | undefined;
   let admit = async (): Promise<void> => {
@@ -1946,8 +2222,6 @@ export async function callApiOperation(
       },
     };
   };
-  await admit();
-  sending = { method: built.method, url: built.url, startedAt: Date.now() };
   let recordResponseBytes = async () =>
     runMeter && responseBytes
       ? await runMeter.recordResponse(
@@ -1984,27 +2258,100 @@ export async function callApiOperation(
     await logCall({ status: response.status });
     return response;
   };
-  let response = await send();
-  // A vendor that refuses a token minted for a run's call is asked once more
-  // with the token the key mints now: another process may have refreshed the
-  // connection just before, and a vendor such as GitHub revokes the previous
-  // access token when it does. A second 401 is the vendor's answer.
-  if (
-    runMeter &&
-    lookup &&
-    response.status === 401 &&
-    filled.some(({ mints }) => mints)
-  ) {
-    filled = await fill(built.url);
+  let response: CallApiResponse;
+  try {
     credentials = await credentialsFor(filled);
-    responseBytes = undefined;
-    bytesRead = undefined;
-    sending = undefined;
+    // A run's request counts against its caps just before it is sent, so a call
+    // refused before here never counts. Each request the vendor is sent counts,
+    // a retry included, and is admitted only while the run is still running.
     await admit();
     sending = { method: built.method, url: built.url, startedAt: Date.now() };
     response = await send();
+    // A vendor that refuses a token minted for a run's call is asked once more
+    // with the token the key mints now: another process may have refreshed the
+    // connection just before, and a vendor such as GitHub revokes the previous
+    // access token when it does. A second 401 is the vendor's answer.
+    if (
+      runMeter &&
+      lookup &&
+      response.status === 401 &&
+      filled.some(({ mints }) => mints)
+    ) {
+      filled = await fill(built.url);
+      credentials = await credentialsFor(filled);
+      responseBytes = undefined;
+      bytesRead = undefined;
+      sending = undefined;
+      await admit();
+      sending = { method: built.method, url: built.url, startedAt: Date.now() };
+      response = await send();
+    }
+  } catch (error) {
+    if (claimedIdempotencyKey && sender.idempotency) {
+      if (
+        error instanceof OperationFailure &&
+        (error.error.code === 'upstream-timeout' ||
+          error.error.code === 'response-too-large')
+      ) {
+        await sender.idempotency.markUncertain(claimedIdempotencyKey);
+      } else {
+        await sender.idempotency.release(claimedIdempotencyKey);
+      }
+    }
+    throw error;
+  }
+  if (claimedIdempotencyKey && sender.idempotency) {
+    await sender.idempotency.complete(claimedIdempotencyKey, response);
   }
   return { callApi: response };
+}
+
+async function resolveIdempotencyKey(
+  name: string,
+  keyDecl: OperationTemplate,
+  values: CallApiValues,
+): Promise<string> {
+  let filler = new Filler(name, values);
+  let raw = await filler.value(keyDecl, 'idempotency.key');
+  if (raw === null || raw === undefined || typeof raw === 'object') {
+    throw invalidValue(
+      name,
+      'idempotency.key',
+      'a non-scalar or empty idempotency key',
+    );
+  }
+  let text = String(raw);
+  if (text.length === 0) {
+    throw invalidValue(name, 'idempotency.key', 'an empty idempotency key');
+  }
+  return text;
+}
+
+async function computeCallApiRequestHash(
+  built: CallApiRequest,
+): Promise<string> {
+  // Replace per-invocation random slot tokens with canonical placeholders so
+  // retries of the same request produce the same hash.
+  let normalize = (text: string): string => {
+    let out = text;
+    for (let slot of built.slots) {
+      out = out.split(slot.token).join(`{{slot:${slot.name}}}`);
+    }
+    return out;
+  };
+  let sortedHeaders = Object.entries(built.headers)
+    .map(([k, v]) => [k.toLowerCase(), normalize(v)] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  let canonical = JSON.stringify({
+    method: built.method,
+    url: normalize(built.url),
+    headers: sortedHeaders,
+    body: built.body !== undefined ? normalize(built.body) : null,
+  });
+  let hash = new Sha256();
+  hash.update(canonical);
+  let digest = await hash.digest();
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 // The share or personal key filling the slot a refusal names, for one raised
