@@ -180,6 +180,14 @@ function parseTimeoutMs(raw: string | undefined, fallback: number): number {
 // goes through `waitForFunctionUntil` (utils.ts).
 export const BROWSER_PROTOCOL_TIMEOUT_MS = 180_000;
 
+// How long a browser restart waits for Chrome to answer `Browser.getVersion`
+// before treating it as hung and killing its process. The restart then closes
+// every tab and context over CDP, and against a connected but hung browser each
+// of those calls waits out `BROWSER_PROTOCOL_TIMEOUT_MS` in turn, so a pool of
+// a dozen entries holds the restart for half an hour. A browser that is only
+// busy answers `getVersion` from its UI thread in milliseconds.
+export const BROWSER_RESTART_PROBE_TIMEOUT_MS = 5_000;
+
 // Primary knob for prerender timeout behavior across layers.
 export const prerenderRenderTimeoutMs = parseTimeoutMs(
   process.env.RENDER_TIMEOUT_MS,

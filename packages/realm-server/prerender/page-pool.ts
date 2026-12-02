@@ -22,6 +22,7 @@ import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
 import { AsyncSemaphore } from './async-semaphore.ts';
 import { attachRuntimeExceptionCapture } from './runtime-exception-capture.ts';
 import { attachNetworkInflightTracker } from './network-inflight-tracker.ts';
+import { watchRendererCrash } from './renderer-crash.ts';
 import {
   probePageResponsive,
   type ResponsivenessProbe,
@@ -2240,6 +2241,7 @@ export class PagePool {
       let browser = await this.#browserManager.getBrowser();
       context = await browser.createBrowserContext();
       let page = await context.newPage();
+      watchRendererCrash(page);
       if (page.browserContext() !== context) {
         throw new Error(
           'Expected each prerender page to use its own browser context for localStorage isolation',
@@ -3689,6 +3691,7 @@ export class PagePool {
     let page: Page | undefined;
     try {
       page = await shared.context.newPage();
+      watchRendererCrash(page);
       await this.#markPageAsInPrerender(page);
       let pageId = uuidv4();
       await this.#attachPageObservability(page, affinityKey, pageId);

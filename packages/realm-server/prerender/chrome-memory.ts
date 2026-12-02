@@ -1,5 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { totalmem } from 'node:os';
 import type { Page } from 'puppeteer';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 
@@ -150,6 +151,28 @@ export async function readCgroupMemory(
     };
   }
   return null;
+}
+
+// The memory limit the container's working set is measured against, in MB:
+// the cgroup's own limit when it has one (`memory.max` on cgroup v2,
+// `memory.limit_in_bytes` on v1), and otherwise the machine's memory. An ECS
+// task that sets its memory only at the task level leaves the container's
+// cgroup unlimited ("max"), and on Fargate the machine is the task's VM, so
+// its total memory is the task's limit.
+export async function readMemoryLimitMB(
+  cgroupRoot: string,
+  machineMemoryBytes: number = totalmem(),
+): Promise<number> {
+  let machineMB = mb(machineMemoryBytes);
+  let raw =
+    (await readOrNull(join(cgroupRoot, 'memory.max'))) ??
+    (await readOrNull(join(cgroupRoot, 'memory', 'memory.limit_in_bytes')));
+  let bytes = Number(raw?.trim());
+  // v1 writes an unlimited cgroup as a huge number rather than "max".
+  if (!Number.isFinite(bytes) || bytes <= 0 || mb(bytes) >= machineMB) {
+    return machineMB;
+  }
+  return mb(bytes);
 }
 
 // Reads the browser process and every process descended from it. Never

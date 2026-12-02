@@ -7,6 +7,7 @@ import {
   formatChromeProcessMemory,
   formatTabHeapUsage,
   readChromeProcessMemory,
+  readMemoryLimitMB,
   toTabHeapUsage,
 } from '../prerender/chrome-memory.ts';
 
@@ -223,5 +224,45 @@ module(basename(import.meta.filename), function (hooks) {
       'a reply without usedSize is no reading',
     );
     assert.strictEqual(formatTabHeapUsage(null), '');
+  });
+  test("reads the container's memory limit, falling back to the machine's", async function (assert) {
+    let machine = 16 * 1024 * MB;
+    assert.strictEqual(
+      await readMemoryLimitMB(cgroupRoot, machine),
+      16 * 1024,
+      'no limit file: the machine memory',
+    );
+    await writeFile(join(cgroupRoot, 'memory.max'), 'max\n');
+    assert.strictEqual(
+      await readMemoryLimitMB(cgroupRoot, machine),
+      16 * 1024,
+      'an unlimited v2 cgroup: the machine memory',
+    );
+    await writeFile(join(cgroupRoot, 'memory.max'), `${8 * 1024 * MB}\n`);
+    assert.strictEqual(
+      await readMemoryLimitMB(cgroupRoot, machine),
+      8 * 1024,
+      'a v2 limit below the machine memory',
+    );
+    await rm(join(cgroupRoot, 'memory.max'));
+    await mkdir(join(cgroupRoot, 'memory'), { recursive: true });
+    await writeFile(
+      join(cgroupRoot, 'memory', 'memory.limit_in_bytes'),
+      '9223372036854771712\n',
+    );
+    assert.strictEqual(
+      await readMemoryLimitMB(cgroupRoot, machine),
+      16 * 1024,
+      'an unlimited v1 cgroup, written as a huge number: the machine memory',
+    );
+    await writeFile(
+      join(cgroupRoot, 'memory', 'memory.limit_in_bytes'),
+      `${4 * 1024 * MB}\n`,
+    );
+    assert.strictEqual(
+      await readMemoryLimitMB(cgroupRoot, machine),
+      4 * 1024,
+      'a v1 limit',
+    );
   });
 });
