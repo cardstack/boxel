@@ -4487,7 +4487,13 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'paths in its own workspace), committedRealms? ([{ realm, paths }] ' +
     'saved in other workspaces), pendingRealms? (workspaces a run still ' +
     'saving, errorReason commit-pending, has yet to reach: read the run ' +
-    'again later, and never rerun it for that), logLines: [{ level, message, scriptLine? ' +
+    'again later, and never rerun it for that), unbatchedAI? ({ reason, ' +
+    'message }: why Boxel did not let a run whose card turns batched AI on ' +
+    'batch, reason not-switched-on, switched-on-without-batched-ai, ' +
+    'automation-not-active, no-batches-left or preview; its absence does ' +
+    'not mean every request was batched, since requests a run sends at the ' +
+    'normal price for other reasons are named only in logLines), ' +
+    'logLines: [{ level, message, scriptLine? ' +
     '}], logLinesMore }, and realm.automations.readPreviewFile(run, path, ' +
     'realm?) answers { path, bytes, text?, truncated? } for one file a ' +
     'Preview staged, passing the realm stagedFiles names for a file in ' +
