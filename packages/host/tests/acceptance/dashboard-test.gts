@@ -318,7 +318,7 @@ module('Acceptance | dashboard', function (hooks) {
     assert.dom('[data-test-catalog-list]').doesNotExist();
     assert
       .dom('[data-test-catalog-empty]')
-      .hasText('None of your catalogs are hosted. Switch to All to see them.');
+      .hasText('None of these catalogs are hosted. Switch to All to see them.');
 
     markHosted(realmURL);
     await settled();

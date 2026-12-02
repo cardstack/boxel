@@ -632,8 +632,18 @@ module('Acceptance | dashboard workspace', function (hooks) {
 
       assert
         .dom('[data-test-catalog-empty]')
-        .hasText('No catalogs yet. Add public realms with the gear.');
+        .hasText('No catalogs yet. Add one with the gear.');
       assert.dom('[data-test-manage-catalogs]').exists();
+
+      await click('[data-test-section-rail-entry="catalogs"]');
+      assert
+        .dom(
+          '[data-test-section-rail-flyout="catalogs"] [data-test-section-rail-flyout-empty]',
+        )
+        .hasText(
+          'No catalogs yet. Add one from the Catalogs section.',
+          'the flyout, which has no gear, points at the section',
+        );
     });
   });
 
