@@ -20213,8 +20213,8 @@ export class Realm {
         let path: TargetPath = { path: write.path, kind: 'file' };
         if (
           loaded.policy &&
-          !grantsNaming(loaded.policy, name).some((grant) =>
-            grantCoversPath(grant, path),
+          !grantsNaming(loaded.policy, name).some((entry) =>
+            grantCoversPath(entry, path),
           )
         ) {
           throw notPermitted(

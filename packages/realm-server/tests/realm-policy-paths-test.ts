@@ -16,6 +16,7 @@ import {
   runOperation,
   type CapabilityAnswer,
   type PolicyExplanation,
+  type PolicyValidation,
 } from '@cardstack/runtime-common/card-operations';
 import type { PgAdapter } from '@cardstack/postgres';
 import { resetCatalogRealms } from '../handlers/handle-fetch-catalog-realms.ts';
@@ -65,7 +66,11 @@ const POST_MODULE = `
 `;
 
 type Grant = { operation: string; where?: unknown; paths?: unknown };
-type Rule = { targetType: { module: string; name: string }; grants: Grant[] };
+type Rule = {
+  targetType: { module: string; name: string };
+  paths?: unknown;
+  grants: Grant[];
+};
 
 // `read`, `update` and `create` on posts under `blog/`, and a search that
 // finds posts under `blog/` and `with space/`. Files under `notes/` and
@@ -381,6 +386,28 @@ module(basename(import.meta.filename), function (hooks) {
       throw new Error(`explain answered ${response.status}: ${response.text}`);
     }
     return (response.body as { 'atomic:results': PolicyExplanation[] })[
+      'atomic:results'
+    ][0];
+  }
+
+  // What the policy card reports of itself when the IT admin asks it to
+  // validate.
+  async function validation(): Promise<PolicyValidation> {
+    let response = await request
+      .post(`${path(ORG)}_operations`)
+      .set('X-HTTP-Method-Override', 'QUERY')
+      .set('Accept', SupportedMimeType.BoxelOperations)
+      .set('Content-Type', SupportedMimeType.BoxelOperations)
+      .set('Authorization', AUTH.itAdmin())
+      .send(
+        JSON.stringify({
+          'boxel:operations': [invoke('validate', { href: POLICY_CARD })],
+        }),
+      );
+    if (response.status !== 200) {
+      throw new Error(`validate answered ${response.status}: ${response.text}`);
+    }
+    return (response.body as { 'atomic:results': PolicyValidation[] })[
       'atomic:results'
     ][0];
   }
@@ -892,6 +919,339 @@ module(basename(import.meta.filename), function (hooks) {
           `${target}: the read agrees with the check`,
         );
       }
+    });
+  });
+
+  // A rule's `paths` limit every grant in it, and a target has to be under
+  // both its rule's paths and its grant's (ADR 038 §1.1).
+  module('rule paths', function () {
+    test('a rule’s paths limit a grant that has none of its own', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/'],
+          grants: [{ operation: 'update' }],
+        },
+      ]);
+      let inside = await patchCard(IN_BLOG, AUTH.reader(), 'Edited');
+      assert.strictEqual(inside.status, 200, 'under blog/');
+      assertNotPermitted(
+        assert,
+        await patchCard(IN_DRAFTS, AUTH.reader(), 'Edited'),
+        'under drafts/',
+      );
+      assert.strictEqual(await titleOf(IN_DRAFTS), 'A draft');
+
+      let before = education.__testOnlyPolicyTargetReads();
+      let refused = await patchCard(IN_DRAFTS, AUTH.teacher(), 'Edited');
+      assert.strictEqual(
+        refused.status,
+        404,
+        'refused as a card that is not there, to a caller who may not read the realm',
+      );
+      assert.strictEqual(
+        education.__testOnlyPolicyTargetReads(),
+        before,
+        'before anything about the target is read',
+      );
+    });
+
+    test('a target inside the grant’s paths but outside the rule’s is refused, and the reverse', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/'],
+          grants: [{ operation: 'update', paths: ['blog/', 'drafts/'] }],
+        },
+      ]);
+      assertNotPermitted(
+        assert,
+        await patchCard(IN_DRAFTS, AUTH.reader(), 'Edited'),
+        'under the grant’s drafts/, outside the rule’s blog/',
+      );
+      assert.strictEqual(
+        (await patchCard(IN_BLOG, AUTH.reader(), 'Edited')).status,
+        200,
+        'under blog/, which both cover',
+      );
+
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/', 'drafts/'],
+          grants: [{ operation: 'update', paths: ['drafts/'] }],
+        },
+      ]);
+      assertNotPermitted(
+        assert,
+        await patchCard(IN_BLOG, AUTH.reader(), 'Edited again'),
+        'under the rule’s blog/, outside the grant’s drafts/',
+      );
+      assert.strictEqual(await titleOf(IN_BLOG), 'Edited');
+      assert.strictEqual(
+        (await patchCard(IN_DRAFTS, AUTH.reader(), 'Edited')).status,
+        200,
+        'under drafts/, which both cover',
+      );
+
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/'],
+          grants: [{ operation: 'update', paths: ['/'] }],
+        },
+      ]);
+      assertNotPermitted(
+        assert,
+        await patchCard(IN_DRAFTS, AUTH.reader(), 'Edited again'),
+        'a grant on / doesn’t reach past its rule’s blog/',
+      );
+    });
+
+    test('a create is judged against the rule’s paths where its card will be stored', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/'],
+          grants: [{ operation: 'create' }],
+        },
+      ]);
+      let inside = await postCard('blog/', AUTH.reader(), 'New post');
+      assert.strictEqual(inside.status, 201, 'a POST to blog/');
+      let id = (inside.body as { data: { id: string } }).data.id;
+      assert.true(
+        id.startsWith(`${EDUCATION}blog/Post/`),
+        `stored under blog/: ${id}`,
+      );
+      assertNotPermitted(
+        assert,
+        await postCard('', AUTH.reader(), 'New post at the root'),
+        'a POST to the root, which stores the card at Post/',
+      );
+      assert.strictEqual(
+        (
+          await operations(
+            AUTH.teacher(),
+            invoke('create', { data: postDocument('From outside') }),
+          )
+        ).status,
+        404,
+        'a caller who may not read the realm creates at the root, outside blog/',
+      );
+
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['Post/'],
+          grants: [{ operation: 'create' }],
+        },
+      ]);
+      assert.strictEqual(
+        (
+          await operations(
+            AUTH.teacher(),
+            invoke('create', { data: postDocument('From outside') }),
+          )
+        ).status,
+        200,
+        'a rule on Post/ admits that create',
+      );
+    });
+
+    test('a search is narrowed by the rule’s paths and its grant’s together, and explain shows both', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/', 'drafts/'],
+          grants: [{ operation: 'query', paths: ['blog/', 'with%20space/'] }],
+        },
+      ]);
+      let filter = { 'item.on': POST };
+      assert.deepEqual(
+        await searchIds(AUTH.teacher(), { filter }),
+        [IN_BLOG],
+        'only the posts under both: not drafts/, nor with space/',
+      );
+
+      let explained = await explanation({
+        actor: TEACHER,
+        target: EDUCATION,
+        operation: 'query',
+        search: { filter },
+      });
+      assert.strictEqual(explained.reason, 'granted');
+      assert.deepEqual(explained.rules[0].paths, ['blog/', 'drafts/']);
+      assert.deepEqual(explained.rules[0].grants[0].paths, [
+        'blog/',
+        'with%20space/',
+      ]);
+      let fragment = JSON.stringify(explained.search?.fragment);
+      assert.true(
+        fragment.includes(JSON.stringify({ paths: ['blog/', 'drafts/'] })),
+        `the fragment carries the rule’s path condition: ${fragment}`,
+      );
+      assert.true(
+        fragment.includes(
+          JSON.stringify({ paths: ['blog/', 'with%20space/'] }),
+        ),
+        `and the grant’s: ${fragment}`,
+      );
+      assert.deepEqual(
+        await searchIds(AUTH.reader(), {
+          filter: { every: [filter, explained.search?.fragment] },
+        }),
+        [IN_BLOG],
+        'the explained fragment runs to exactly the teacher’s results',
+      );
+    });
+
+    test('explain shows a rule’s paths, and a grant they set aside', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['drafts/'],
+          grants: [{ operation: 'update' }],
+        },
+      ]);
+      let outside = await explanation({
+        actor: TEACHER,
+        target: IN_BLOG,
+        operation: 'update',
+      });
+      assert.strictEqual(outside.decision, 'denied');
+      assert.strictEqual(outside.reason, 'outside-paths');
+      assert.deepEqual(
+        outside.rules.map(({ path, paths }) => ({ path, paths })),
+        [{ path: 'rules[0]', paths: ['drafts/'] }],
+      );
+      assert.deepEqual(
+        outside.rules[0].grants.map(({ path, outcome }) => ({ path, outcome })),
+        [{ path: 'rules[0].grants[0]', outcome: 'outside-paths' }],
+      );
+
+      let inside = await explanation({
+        actor: TEACHER,
+        target: IN_DRAFTS,
+        operation: 'update',
+      });
+      assert.strictEqual(inside.decision, 'allowed');
+      assert.strictEqual(inside.reason, 'granted');
+    });
+
+    test('an invalid prefix in a rule’s paths leaves the whole rule out, with an issue', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/', '../secret/'],
+          grants: [{ operation: 'read' }, { operation: 'update' }],
+        },
+        {
+          targetType: FILE_DEF,
+          grants: [{ operation: 'readSource', paths: ['notes/'] }],
+        },
+      ]);
+      let policy = await compiled();
+      assert.deepEqual(
+        policy.rules.map(({ path }) => path),
+        ['rules[1]'],
+        'the rule is left out, not narrowed to blog/',
+      );
+      assert.deepEqual(
+        policy.issues
+          .filter(({ code }) => code === 'invalid-paths')
+          .map(({ path, severity }) => ({ path, severity })),
+        [{ path: 'rules[0].paths[1]', severity: 'inactive' }],
+      );
+      let reported = (await validation()).issues.filter(
+        ({ code }) => code === 'invalid-paths',
+      );
+      assert.deepEqual(
+        reported.map(({ rule }) => rule),
+        [0],
+        'the policy’s issues name the rule',
+      );
+      assert.strictEqual(reported[0].grant, undefined, 'and no grant in it');
+      assert.strictEqual(
+        (await getCard(IN_BLOG, AUTH.teacher())).status,
+        404,
+        'its grants admit nothing, even under blog/',
+      );
+    });
+
+    test('a grant whose paths share none with its rule’s is reported, and kept admitting nothing', async function (assert) {
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/'],
+          grants: [
+            { operation: 'update', paths: ['news/'] },
+            { operation: 'read', paths: ['blog/drafts/'] },
+            { operation: 'delete', paths: ['/'] },
+            { operation: 'create' },
+          ],
+        },
+      ]);
+      let policy = await compiled();
+      assert.deepEqual(
+        policy.issues
+          .filter(({ code }) => code === 'grant-paths-outside-rule')
+          .map(({ path, severity }) => ({ path, severity })),
+        [{ path: 'rules[0].grants[0].paths', severity: 'inactive' }],
+        'only the grant on news/: not blog/drafts/, / or no paths',
+      );
+      assert.deepEqual(
+        policy.rules[0].grants.map(({ operation }) => operation),
+        ['update', 'read', 'delete', 'create'],
+        'every grant is kept',
+      );
+      assert.deepEqual(
+        (await validation()).rules[0].grants.flatMap(
+          ({ path, admitsNothing }) =>
+            admitsNothing ? [{ path, admitsNothing }] : [],
+        ),
+        [{ path: 'rules[0].grants[0]', admitsNothing: 'outside-rule-paths' }],
+        'the policy reports that it admits nothing',
+      );
+      assertNotPermitted(
+        assert,
+        await patchCard(IN_BLOG, AUTH.reader(), 'Edited'),
+        'it admits nothing, under blog/ or news/',
+      );
+    });
+
+    test('a read limited only by its rule’s paths records that its links reach past them', async function (assert) {
+      let reachIssues = (policy: CompiledRealmPolicy) =>
+        policy.issues
+          .filter(
+            ({ code, message }) =>
+              code === 'grant-reaches-ungranted-type' &&
+              /linked through `related`/.test(message),
+          )
+          .map(({ path }) => path);
+
+      await usePolicy([
+        {
+          targetType: POST,
+          paths: ['blog/'],
+          grants: [{ operation: 'read' }],
+        },
+      ]);
+      assert.deepEqual(reachIssues(await compiled()), ['rules[0].grants[0]']);
+
+      await usePolicy([
+        { targetType: POST, paths: ['/'], grants: [{ operation: 'read' }] },
+      ]);
+      let policy = await compiled();
+      assert.deepEqual(
+        reachIssues(policy),
+        [],
+        'a rule on `/` covers its own type, like one with no path limit',
+      );
+      assert.strictEqual(
+        policy.rules[0].paths,
+        undefined,
+        '`/` compiles to no path limit',
+      );
     });
   });
 });
