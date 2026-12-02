@@ -25,6 +25,7 @@ import { createAtomicDocument } from '@cardstack/runtime-common/atomic-document'
 import {
   fileSizeLimitFor,
   validateWriteSize,
+  writeSizeTypeOf,
 } from '@cardstack/runtime-common/write-size-validation';
 
 import LimitedSet from '../lib/limited-set';
@@ -403,10 +404,11 @@ export default class CardService extends Service {
       // Resolved inside the try so an identifier that resolves nowhere is
       // reported like any other failed write.
       let url = this.toURL(id);
-      let sizeType: 'card' | 'file' = url.href.endsWith('.json')
-        ? 'card'
-        : 'file';
-      this.validateSizeLimit(url.href, content, sizeType);
+      this.validateSizeLimit(
+        url.href,
+        content,
+        writeSizeTypeOf(url.href, content),
+      );
       let clientRequestId = options?.clientRequestId ?? `${type}:${uuidv4()}`;
       this.clientRequestIds.add(clientRequestId);
 
