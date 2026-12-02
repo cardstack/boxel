@@ -3768,7 +3768,7 @@ module('Acceptance | automation view', function (hooks) {
           { timeout: 10000, timeoutMessage: 'code mode never opened' },
         );
         assert.strictEqual(
-          operatorModeStateService.state.codePath?.href,
+          operatorModeStateService.state.codePath,
           `${testRealmURL}scripts/nightly.js`,
           'any other file opens in code mode at the file',
         );
