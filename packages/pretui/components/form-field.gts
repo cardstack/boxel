@@ -503,7 +503,7 @@ export class FormField
           white-space: nowrap;
         }
         .pretui-formfield-req {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           text-decoration: none;
           margin-right: 0.25ch;
         }

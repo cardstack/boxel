@@ -13,6 +13,7 @@ import { Field } from '@cardstack/pretui/components/field';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
 import { Input as PretuiInput } from '@cardstack/pretui/components/input';
 import { LayoutControl } from '@cardstack/pretui/components/layout-control';
+import { Menu } from '@cardstack/pretui/components/menu';
 import { NativeSelect } from '@cardstack/pretui/components/native-select';
 import { Select } from '@cardstack/pretui/components/select';
 import { Switch } from '@cardstack/pretui/components/switch';
@@ -467,5 +468,49 @@ module('Integration | pretui components', function (hooks) {
       1.75 * rem,
       'a trigger outside a sized row keeps its default height',
     );
+  });
+
+  test("a destructive Menu item takes the theme's -ink in light and dark", async function (assert) {
+    let noop = () => {};
+    await renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          {{#each (array 'light' 'dark') as |theme|}}
+            <div data-theme={{theme}} data-test-menu-scope={{theme}}>
+              <Menu
+                @open={{true}}
+                @items={{array
+                  (hash label='Open' onSelect=noop)
+                  (hash label='Unpublish' destructive=true onSelect=noop)
+                }}
+              >
+                <:trigger>
+                  <Button>Actions</Button>
+                </:trigger>
+              </Menu>
+              <span data-test-ink-probe></span>
+            </div>
+          {{/each}}
+        </template>
+      },
+    );
+
+    for (let theme of ['light', 'dark']) {
+      let scope = `[data-test-menu-scope="${theme}"]`;
+      let item = document.querySelector(
+        `${scope} [data-test-pretui-menu-panel] [data-destructive="true"]`,
+      )!;
+      // The probe resolves --destructive-ink in the same theme scope, so the
+      // comparison holds for whatever value the theme gives it.
+      let probe = document.querySelector<HTMLElement>(
+        `${scope} [data-test-ink-probe]`,
+      )!;
+      probe.style.color = 'var(--destructive-ink)';
+      assert.strictEqual(
+        getComputedStyle(item).color,
+        getComputedStyle(probe).color,
+        `${theme}: the destructive item is --destructive-ink`,
+      );
+    }
   });
 });

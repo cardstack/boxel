@@ -1,4 +1,4 @@
-// Pretui — ColorPicker: the full colour picker: area, channels, format and swatches.
+// Pretui — ColorPicker: the full color picker: area, channels, format and swatches.
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
@@ -22,14 +22,14 @@ export type ColorFormat = 'auto' | 'hex' | 'css';
 
 export interface ColorPickerSignature {
   Args: {
-    /** Controlled value, any CSS colour string. */
+    /** Controlled value, any CSS color string. */
     value?: string;
     /** Uncontrolled starting value. */
     defaultValue?: string;
     /** Channel model shown. Uncontrolled when omitted. */
     space?: SpaceId;
     defaultSpace?: SpaceId;
-    /** Gamut colours are checked and clamped against. Default sRGB. */
+    /** Gamut colors are checked and clamped against. Default sRGB. */
     gamut?: GamutId;
     /** Emitted string shape. `auto` gives hex for the RGB-ish models and
      *  the space's own CSS function otherwise. */
@@ -60,14 +60,14 @@ export class ColorPicker extends Component<ColorPickerSignature> {
 
   // ── value ──
   //
-  // **The working colour lives in the AREA MODEL space, not the display
+  // **The working color lives in the AREA MODEL space, not the display
   // space.** This is the single most consequential decision in the
-  // component, and it exists because colour spaces have DEGENERATE points
+  // component, and it exists because color spaces have DEGENERATE points
   // that destroy user input on a round trip:
   //
-  //   * every fully-desaturated colour has no hue,
+  //   * every fully-desaturated color has no hue,
   //   * every black has no saturation,
-  //   * every achromatic OKLCH colour has no hue.
+  //   * every achromatic OKLCH color has no hue.
   //
   // If the picker stored sRGB and re-derived the area position each render,
   // then dragging to the bottom of an HSV plane (value 0 = black) would
@@ -77,7 +77,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
   // coordinates makes the plane lossless: the sRGB value is DERIVED for
   // display and emission, never the other way round.
   //
-  // The corollary is that `color` and `displayColor` are different colours
+  // The corollary is that `color` and `displayColor` are different colors
   // in different spaces and are not interchangeable at a call site — area
   // and the held slider take `color`; channel inputs, text and emission
   // take `displayColor`.
@@ -85,7 +85,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
     return toSpace(this.sourceColor, this.modelSpace);
   }
 
-  /** The same colour in the space whose channels are on screen. */
+  /** The same color in the space whose channels are on screen. */
   get displayColor(): ColorValue {
     return toSpace(this.color, this.space);
   }
@@ -139,7 +139,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
   }
   /** Rounded to 3 decimals: ΔE OK under ~0.02 is invisible, so three
    *  decimals is the smallest number that still distinguishes "the same
-   *  colour" from "a different one". */
+   *  color" from "a different one". */
   get clampDistance(): number {
     return round(this.gamutResult.distance, 3);
   }
@@ -299,7 +299,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
     if (this.args.space === undefined) {
       this.internalSpace = space;
     }
-    // Switching space must never change the COLOUR, only the coordinates it
+    // Switching space must never change the COLOR, only the coordinates it
     // is expressed in. The stored value carries over untouched; only the
     // model it is stored in (and the channels shown) change.
     this.commit(toSpace(this.color, space), true);
@@ -437,7 +437,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
             class='pretui-picker-input'
             spellcheck='false'
             autocomplete='off'
-            aria-label='Colour value'
+            aria-label='Color value'
             aria-invalid={{if this.textInvalid 'true' 'false'}}
             value={{this.textValue}}
             disabled={{@disabled}}
@@ -446,7 +446,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
             {{on 'keydown' this.handleTextKey}}
           />
           {{#if this.textInvalid}}
-            <span class='pretui-picker-error'>Not a colour</span>
+            <span class='pretui-picker-error'>Not a color</span>
           {{/if}}
         </div>
         <div class='pretui-picker-tools'>
@@ -455,8 +455,8 @@ export class ColorPicker extends Component<ColorPickerSignature> {
               @appearance='plain'
               @size='s'
               @disabled={{@disabled}}
-              aria-label='Pick a colour from the screen'
-              title='Pick a colour from the screen'
+              aria-label='Pick a color from the screen'
+              title='Pick a color from the screen'
               {{on 'click' this.pickWithEyeDropper}}
             >⊙</Button>
           {{/if}}
@@ -464,8 +464,8 @@ export class ColorPicker extends Component<ColorPickerSignature> {
             @appearance='plain'
             @size='s'
             @disabled={{@disabled}}
-            aria-label='Copy colour value'
-            title='Copy colour value'
+            aria-label='Copy color value'
+            title='Copy color value'
             {{on 'click' this.copy}}
           >⧉</Button>
         </div>
@@ -534,7 +534,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
 
       <p class='pretui-picker-note'>{{this.spaceNote}}</p>
 
-      {{! the colour, as readable text — never colour alone }}
+      {{! the color, as readable text — never color alone }}
       <p class='pretui-picker-described'>{{this.description}}</p>
 
       {{! announced on COMMIT only; a live region that fires per drag frame
@@ -576,7 +576,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
           height: 26px;
           flex: none;
           border-radius: calc(var(--radius) / 2.5);
-          /* the colour is an image layer: a bare <color> is only valid last */
+          /* the color is an image layer: a bare <color> is only valid last */
           background:
             linear-gradient(var(--pretui-picker-preview, transparent) 0 0),
             var(
@@ -622,7 +622,7 @@ export class ColorPicker extends Component<ColorPickerSignature> {
         }
         .pretui-picker-error {
           font-size: var(--text-ui-sm, 11px);
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-picker-tools {
           display: flex;
