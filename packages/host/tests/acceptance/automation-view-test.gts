@@ -7807,7 +7807,14 @@ module('Acceptance | automation view', function (hooks) {
     const DAYS = '[data-test-automation-cost-chart="Day"]';
     const MONTHS = '[data-test-automation-cost-chart="Month"]';
 
-    test('a direct writer sees the month so far, yesterday and the average day, a bar a day and a month, and the limits as lines', async function (assert) {
+    // A chart's y axis ticks, top first.
+    function ticks(chart: string) {
+      return Array.from(
+        document.querySelectorAll(`${chart} [data-test-automation-cost-tick]`),
+      ).map((tick) => tick.textContent?.trim());
+    }
+
+    test('a direct writer sees the month so far, yesterday and the average day, and a bar a day and a month on an axis the bars fill', async function (assert) {
       answer = { status: 200, attributes: ACTIVE };
       answerCharged();
       await openCost();
@@ -7827,12 +7834,26 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom(`${MONTHS} [data-test-automation-cost-bar]`)
         .exists({ count: 12 });
+      assert.deepEqual(
+        ticks(DAYS),
+        ['15', '10', '5', '0'],
+        'the day axis reaches just past the tallest day, not up to the daily limit',
+      );
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['400', '300', '200', '100', '0'],
+        'the month axis reaches just past the tallest month',
+      );
       assert
         .dom(`${DAYS} [data-test-automation-cost-limit]`)
-        .hasText('Daily limit 500');
+        .doesNotExist('a limit far above the bars draws no line');
+      assert.dom(`${MONTHS} [data-test-automation-cost-limit]`).doesNotExist();
       assert
-        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
-        .hasText('Monthly limit 10,000');
+        .dom(`${DAYS} [data-test-automation-cost-limit-above]`)
+        .hasText('Daily limit 500, above the top of the chart');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit-above]`)
+        .hasText('Monthly limit 10,000, above the top of the chart');
       assert
         .dom('[data-test-automation-cost-bar="2030-01-14"]')
         .hasAttribute(
@@ -7880,6 +7901,65 @@ module('Acceptance | automation view', function (hooks) {
         null,
         'the isolated view reads the months too',
       );
+    });
+
+    test('a limit the bars come near or pass shows as a line, and the axis takes in the limit and the tallest bar', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        days: {
+          '2030-01-14': span({ ai: 420 }, 3),
+          '2030-01-15': span({ ai: 600 }, 2),
+        },
+        months: {
+          '2030-01': span({ ai: 1020 }, 5),
+        },
+        dailyCredits: 500,
+        monthlyCredits: 3000,
+      });
+      await openCost();
+
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .hasText('Daily limit 500', 'a day past the daily limit draws it');
+      assert.deepEqual(
+        ticks(DAYS),
+        ['800', '600', '400', '200', '0'],
+        'the axis covers the day past the limit',
+      );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .hasText(
+          'Monthly limit 3,000',
+          'a month on pace to come near the monthly limit draws it',
+        );
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['4,000', '3,000', '2,000', '1,000', '0'],
+        'the axis takes in the limit, with room for the limit’s label',
+      );
+      assert.dom('[data-test-automation-cost-limit-above]').doesNotExist();
+    });
+
+    test('a chart with no charges shows the limit on a round axis', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({});
+      await openCost();
+
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .hasText('Daily limit 500');
+      assert.deepEqual(ticks(DAYS), ['600', '400', '200', '0']);
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .hasText('Monthly limit 10,000');
+      assert.deepEqual(ticks(MONTHS), [
+        '12.5K',
+        '10K',
+        '7.5K',
+        '5K',
+        '2.5K',
+        '0',
+      ]);
     });
 
     test('focusing a bar shows the total, each kind’s credits and share, and the runs, and a tap keeps the tip', async function (assert) {
@@ -7942,7 +8022,13 @@ module('Acceptance | automation view', function (hooks) {
         .dom('[data-test-automation-cost-summary]')
         .hasText('This month: 0 credits · Yesterday: 0');
       assert.dom('[data-test-automation-cost-limit]').doesNotExist();
+      assert.dom('[data-test-automation-cost-limit-above]').doesNotExist();
       assert.dom('[data-test-automation-cost-pace]').doesNotExist();
+      assert.deepEqual(
+        ticks(DAYS),
+        ['10', '5', '0'],
+        'an axis with nothing to reach goes from 0 to 10',
+      );
     });
 
     test('a cost read the realm server fails says so, and Boxel reads again', async function (assert) {
