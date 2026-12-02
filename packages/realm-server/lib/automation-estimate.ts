@@ -65,14 +65,12 @@ export interface RunCostCaps {
 // For an automation that batches AI requests, the AI part is
 // `BATCHED_AI_RESERVE_FACTOR` times the AI spending cap (ADR 030 §1.4). The
 // first `aiCredits` bounds the run's own AI, its batches included: each batch
-// reserves twice its worst case at the normal price against that cap. The
-// second covers the AI of the follow-up run a batch starts, which sends the
-// same requests at the normal price when the batch misses its deadline. That
-// follow-up reserves its fallback against its own `aiCredits` cap, and the
-// estimate counts only the runs triggers start, not their follow-ups. In the
-// minimum balance the second `aiCredits` is headroom, since a follow-up is
-// also admitted against its own minimum. The factor bounds spending and is
-// never charged.
+// reserves twice its worst case at the normal price against that cap, and
+// gives back half when a later pass of the run sends the same requests at the
+// normal price after the batch misses its deadline. The second is headroom
+// for a run whose batch is billed after a later pass's admission, when the
+// run's own credit hold no longer covers it. The factor bounds spending and
+// is never charged.
 //
 // The ceiling leaves out the indexing the run's writes cause (ADR 029 §1.5).
 // That time depends on how many cards link to what the run wrote, which no

@@ -36,10 +36,16 @@ export type ReportRunChange = (runId: string) => Promise<void>;
 // to. A run no attempt has started has none. An attempt admits the run before
 // it runs the script and claims the commit after, and an attempt that takes
 // the run over from another clears the admission (unless the commit was
-// claimed), so the row tells the three apart.
+// claimed), so the row tells the three apart. A run waiting on a batch is in
+// its script, which its next pass picks up (ADR 030 §1.2).
 export function automationRunStep(
-  run: Pick<AutomationRun, 'startedAt' | 'admittedAt' | 'commitStartedAt'>,
+  run: Pick<AutomationRun, 'startedAt' | 'admittedAt' | 'commitStartedAt'> & {
+    state?: AutomationRun['state'];
+  },
 ): AutomationRunStep | null {
+  if (run.state === 'waiting') {
+    return 'script';
+  }
   if (run.commitStartedAt) {
     return 'commit';
   }

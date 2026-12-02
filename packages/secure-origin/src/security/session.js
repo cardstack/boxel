@@ -355,6 +355,46 @@ export async function finishGoogleSignIn(config) {
   }
 }
 
+// Why the window last found it had no session of its own, for the shell's
+// telemetry (`session-signed-out`), which a key page reports when it says to
+// sign in to Boxel from the page that opened it. That page may well be signed
+// in, and these say which way the window's session was lost. Each is a fixed
+// word, with the realm server's status for the request that decided it and
+// the stored session's own end: never the session, its token or its user.
+/**
+ * @typedef {'no-session' | 'check-refused' | 'renewal-refused'
+ *   | 'renewal-ended' | 'renewal-unavailable' | 'changed-elsewhere'
+ *   | 'request-refused' | 'other-account'} SignedOutReason
+ * @typedef {{ reason: SignedOutReason, status: number | null,
+ *   expiresInHours: number | null }} SignedOutCause
+ */
+/** @type {SignedOutCause | undefined} */
+let signedOutCause;
+
+/**
+ * @param {SignedOutReason} reason
+ * @param {{ expiresAt?: string } | undefined} record
+ * @param {number | null} [status]
+ */
+export function noteSignedOut(reason, record, status = null) {
+  let end = record ? Date.parse(record.expiresAt ?? '') : NaN;
+  signedOutCause = {
+    reason,
+    status,
+    expiresInHours: Number.isFinite(end)
+      ? Math.round((end - Date.now()) / (60 * 60 * 1000))
+      : null,
+  };
+}
+
+// The cause noted last, taken so a later loss is never reported with it.
+/** @returns {SignedOutCause | undefined} */
+export function takeSignedOutCause() {
+  let cause = signedOutCause;
+  signedOutCause = undefined;
+  return cause;
+}
+
 // The session stored here, whether or not it has expired: one bound to the
 // app's session can still be renewed.
 function storedRecord() {
@@ -436,6 +476,7 @@ export async function endSession(config, session) {
 export async function liveSession(config) {
   let record = storedRecord();
   if (!record) {
+    noteSignedOut('no-session', undefined);
     return undefined;
   }
   if (Date.parse(record.expiresAt) - RENEWAL_WINDOW_MS <= Date.now()) {
@@ -461,6 +502,7 @@ export async function liveSession(config) {
       if (storedRecord()?.token === session.token) {
         forgetSession();
       }
+      noteSignedOut('check-refused', session, e.status);
       return undefined;
     }
   }
@@ -485,22 +527,42 @@ async function renew(config, record) {
     let renewed = json.data.attributes;
     // Signed out, or signed in as someone else, in another tab meanwhile.
     if (storedRecord()?.token !== record.token) {
-      return storedSession();
+      return storedSessionOr('changed-elsewhere', record);
     }
     storeSession(renewed);
-    return storedSession();
+    return storedSessionOr('renewal-ended', renewed, 200);
   } catch (e) {
     if (e.status === 401) {
       // Another tab of this origin may have renewed the session first, which
       // leaves this token behind; its renewal stands.
       if (storedRecord()?.token !== record.token) {
-        return storedSession();
+        return storedSessionOr('changed-elsewhere', record);
       }
       forgetSession();
+      noteSignedOut('renewal-refused', record, e.status);
       return undefined;
     }
-    return hasExpired(record) ? undefined : record;
+    if (hasExpired(record)) {
+      noteSignedOut('renewal-unavailable', record, e.status);
+      return undefined;
+    }
+    return record;
   }
+}
+
+// The stored session, or, when there is none that lasts, undefined with
+// `reason` noted for it.
+/**
+ * @param {SignedOutReason} reason
+ * @param {{ expiresAt?: string }} record
+ * @param {number | null} [status]
+ */
+function storedSessionOr(reason, record, status = null) {
+  let session = storedSession();
+  if (!session) {
+    noteSignedOut(reason, record, status);
+  }
+  return session;
 }
 
 function signedOut() {
@@ -549,6 +611,7 @@ export async function authorizedRequest(config, path, options = {}) {
       if (storedRecord()?.token === last.token) {
         forgetSession();
       }
+      noteSignedOut('request-refused', last, e.status);
       throw signedOut();
     }
     if (e.status === 403 && !(await liveSession(config))) {
@@ -560,8 +623,8 @@ export async function authorizedRequest(config, path, options = {}) {
 
 // A key write ticket for one change, minted with the window's own session.
 // `action` is 'add'; 'replace' or 'delete' with the id of the key; 'share'
-// with the key and the realm it goes into; or 'swap' with the key and the
-// share it goes into.
+// with the key and the realm it goes into; 'swap' with the key and the
+// share it goes into; or 'resume' with the share.
 /**
  * @param {{ action: string, keyId?: string, realm?: string, shareId?: string }} change
  * @returns {Promise<{ ticket: string, expiresAt: string }>}

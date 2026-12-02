@@ -564,7 +564,7 @@ export default class AiAssistantPanelService extends Service {
     }
     let aiBotFullId = this.matrixService.aiBotUserId;
     let llmMode = this.getPreferredLLMMode();
-    let systemCard = this.matrixService.systemCard;
+    let systemCard = await this.matrixService.systemCardReady();
     let configuration =
       systemCard?.defaultModelConfiguration ??
       systemCard?.modelConfigurations?.[0];

@@ -13,7 +13,11 @@ import {
   insertPermissions,
   archiveRealm,
   createAutomationRun,
+  dbAdapterQuerier,
   getAutomationRun,
+  param,
+  query,
+  recordAIBatch,
   ri,
   rri,
   SupportedMimeType,
@@ -34,7 +38,12 @@ import type {
   SlotKeyApprovalStatus,
 } from '@cardstack/runtime-common/automation-key-approval-status';
 import { MANUAL_RUN_TRIGGER } from '@cardstack/runtime-common/automation-declaration';
-import { recordAutomationRunVersion } from '@cardstack/runtime-common/automation-runs';
+import {
+  recordAutomationRunVersion,
+  startAutomationRunAttempt,
+  waitAutomationRun,
+} from '@cardstack/runtime-common/automation-runs';
+import { saveRunJournal } from '@cardstack/runtime-common/automation-run-journal';
 import { readRunDeclaration } from '@cardstack/runtime-common/automation-run-limits';
 import { MAX_WEBHOOK_PAYLOAD_CHARS } from '@cardstack/runtime-common/automation-run-command';
 import {
@@ -1207,6 +1216,88 @@ module(basename(import.meta.filename), function (hooks) {
         (await post(AUTOMATION_PAUSE_PATH, OWNER, {})).status,
         404,
         'an automation that is not switched on has nothing to pause',
+      );
+    });
+
+    test('a pause leaves a run that waits on a batch waiting, a resume makes the resumer the run’s identity, and a remove cancels the run', async function (assert) {
+      await switchOn(OWNER);
+      await fund(WRITER);
+      // A run whose first pass sent its AI requests as a batch due back in an
+      // hour, so no resume or tick starts its next pass during the test.
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: automationId(),
+        realm: ri(realm.url),
+        trigger: 'manual',
+        slot: randomUUID(),
+        actsAs: OWNER,
+        dryRun: false,
+      });
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      let batchId = `batch_${randomUUID()}`;
+      await recordAIBatch(dbAdapter, {
+        batchId,
+        runId: run.id,
+        actsAs: OWNER,
+        realm: ri(realm.url),
+        automationId: automationId(),
+        model: 'openai/gpt-4.1-mini',
+        requestCount: 1,
+        estimatedUsd: 0.01,
+        runAIReservation: `reservation-${batchId}`,
+        reservedCredits: 2,
+        deadline: new Date(Date.now() + 60 * 60 * 1000),
+        expiresAt: null,
+        state: 'in_progress',
+      });
+      await saveRunJournal(dbAdapterQuerier(dbAdapter), run.id, [
+        {
+          method: 'resolve',
+          args: JSON.stringify([{ prompt: 'Summarize the day' }]),
+          customId: 'request-0',
+        },
+      ]);
+      await waitAutomationRun(dbAdapter, run.id, 1, {
+        runId: run.id,
+        scheduledAt: new Date().toISOString(),
+        dryRun: false,
+        triggerKind: 'manual',
+      });
+
+      let paused = await post(AUTOMATION_PAUSE_PATH, WRITER, {});
+      assert.strictEqual(paused.status, 200, paused.text);
+      assert.deepEqual(
+        [
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          (await getAutomationRun(dbAdapter, run.id))?.actsAs,
+        ],
+        ['waiting', OWNER],
+        'the pause leaves the run waiting on its batch',
+      );
+
+      let resumed = await resume(WRITER);
+      assert.strictEqual(resumed.status, 200, resumed.text);
+      let afterResume = await getAutomationRun(dbAdapter, run.id);
+      assert.deepEqual(
+        [afterResume?.state, afterResume?.actsAs],
+        ['waiting', WRITER],
+        'the run acts as the person who resumed, and waits on its batch until the batch is due',
+      );
+      let [batch] = await query(dbAdapter, [
+        'SELECT acts_as FROM ai_batches WHERE batch_id =',
+        param(batchId),
+      ]);
+      assert.strictEqual(
+        batch?.acts_as,
+        OWNER,
+        'the batch stays billed to whom the run acted as when it sent the batch',
+      );
+
+      let removed = await post(AUTOMATION_REMOVE_PATH, OWNER, {});
+      assert.strictEqual(removed.status, 200, removed.text);
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.state,
+        'canceled',
+        'the remove cancels the waiting run',
       );
     });
 
@@ -2461,10 +2552,16 @@ module(basename(import.meta.filename), function (hooks) {
           'a run that read the card before the edit is admitted',
         );
         let { token: readAfter } = await runReading(KEYED, OWNER, edited);
+        let refused = (await admit(readAfter)).refusal;
         assert.strictEqual(
-          (await admit(readAfter)).refusal?.code,
+          refused?.code,
           'key-approval-ended',
           'a run that read the edited card is refused',
+        );
+        assert.strictEqual(
+          refused?.shareId,
+          undefined,
+          'a refusal of the payer’s own key names no share',
         );
       });
 
@@ -2551,6 +2648,21 @@ module(basename(import.meta.filename), function (hooks) {
             refusal: null,
             operations: 1,
           });
+        });
+
+        test('a run refused by a suspended share is answered with that share', async function (assert) {
+          let suspended = await request
+            .post(`/_key-shares/${shareId}/suspend`)
+            .set('Authorization', auth(OWNER));
+          assert.strictEqual(suspended.status, 200, suspended.text);
+          let { token } = await previewBy(OWNER);
+          let answer = await admit(token);
+          assert.strictEqual(answer.refusal?.code, 'share-suspended');
+          assert.strictEqual(
+            answer.refusal?.shareId,
+            shareId,
+            'the admission names the share, which a notice opens the fix for',
+          );
         });
 
         test('a Preview using a binding approved for interactive use is served, and counts against the share’s budget', async function (assert) {
@@ -3555,6 +3667,71 @@ module(basename(import.meta.filename), function (hooks) {
         [slots[0].state, slots[0].fix, slots[0].actor, slots[0].keyOwner],
         ['key-rejected', undefined, 'key-owner', OWNER],
         'another realm administrator is told the key’s owner replaces the key',
+      );
+    });
+
+    test('a refused share links its key’s owner to replace the key, and any other realm administrator to replace the shared key', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      let share = await approveSharedFor(SHARED, shown.version);
+      await dbAdapter.execute(
+        `UPDATE user_key_grants SET state = 'rejected', rejected_at = now(), last_probe_at = now() WHERE key_id = $1`,
+        { bind: [share.keyId!] },
+      );
+      let [writerView] = (await statusKeyApprovals(SHARED, WRITER)).operations;
+      assert.deepEqual(
+        [
+          writerView.slots[0].state,
+          writerView.slots[0].viewerIsKeyOwner,
+          writerView.slots[0].fix,
+          writerView.slots[0].actor,
+        ],
+        ['key-rejected', true, 'replace-key', undefined],
+        'the key’s owner replaces the key itself',
+      );
+      let [ownerView] = (await statusKeyApprovals(SHARED, OWNER)).operations;
+      assert.deepEqual(
+        [
+          ownerView.slots[0].state,
+          ownerView.slots[0].viewerIsKeyOwner,
+          ownerView.slots[0].fix,
+          ownerView.slots[0].actor,
+          ownerView.slots[0].share?.id,
+        ],
+        ['key-rejected', false, 'swap-key', undefined, share.id],
+        'another realm administrator replaces the shared key with one of their own keys',
+      );
+    });
+
+    test('a shared OAuth app that can’t mint stays its owner’s to fix, with no replace offered to other realm administrators', async function (assert) {
+      let shown = (await switchOn(OWNER, SHARED)).body.meta.keyApprovals;
+      let share = await approveSharedFor(SHARED, shown.version);
+      // The shared key becomes a client_credentials app whose token endpoint
+      // refused its secret.
+      await dbAdapter.execute(
+        `UPDATE user_keys SET kind = 'oauth-client' WHERE id = $1`,
+        {
+          bind: [share.keyId!],
+        },
+      );
+      await dbAdapter.execute(
+        `INSERT INTO oauth_clients (key_id, client_id, grant_type, token_url, token_auth, api_hosts, state, broken_at) VALUES ($1, 'machine', 'client_credentials', $2, 'client_secret_post', ARRAY['127.0.0.1:4547'], 'broken', now())`,
+        { bind: [share.keyId!, `${VENDOR}/token`] },
+      );
+      let [ownerView] = (await statusKeyApprovals(SHARED, OWNER)).operations;
+      assert.deepEqual(
+        [
+          ownerView.slots[0].state,
+          ownerView.slots[0].fix,
+          ownerView.slots[0].actor,
+        ],
+        ['key-rejected', undefined, 'key-owner'],
+        'the swap would refuse the share, so another realm administrator is told the key’s owner fixes it',
+      );
+      let [writerView] = (await statusKeyApprovals(SHARED, WRITER)).operations;
+      assert.deepEqual(
+        [writerView.slots[0].state, writerView.slots[0].fix],
+        ['key-rejected', 'replace-key'],
+        'the app’s owner replaces the app’s secret',
       );
     });
 

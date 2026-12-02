@@ -669,12 +669,12 @@
       ]
     },
     "session.js": {
-      "bytes": 6834,
+      "bytes": 7355,
       "modules": [
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/session.js",
-          "size": 10769
+          "size": 11683
         }
       ]
     },
@@ -1686,7 +1686,7 @@
       ]
     },
     "shell.css": {
-      "bytes": 145274,
+      "bytes": 145763,
       "sources": [
         {
           "package": "@cardstack/boxel-ui@0.0.0",
@@ -1746,6 +1746,10 @@
         },
         {
           "package": "@cardstack/pretui@0.0.0",
+          "module": "components/210c58e176.css"
+        },
+        {
+          "package": "@cardstack/pretui@0.0.0",
           "module": "components/24df79f237.css"
         },
         {
@@ -1771,10 +1775,6 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/919ac9890d.css"
-        },
-        {
-          "package": "@cardstack/pretui@0.0.0",
-          "module": "components/a1ee81ddc6.css"
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2115,7 +2115,7 @@
       ]
     },
     "shell.js": {
-      "bytes": 651849,
+      "bytes": 657187,
       "modules": [
         {
           "package": "@cardstack/boxel-icons@0.0.0",
@@ -2336,8 +2336,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "components/collapsible.gts",
-          "sha256": "1f0363f0025a75ddb93d68dd9fab501a117355296728dc56dbcaafb0c8070b9b",
-          "size": 2954
+          "sha256": "01b27c44abb7b1b76f7f3c60c3fb12c23087ccaf7ff516af3737904e128adf9f",
+          "size": 3003
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2414,8 +2414,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "focus.gts",
-          "sha256": "8718144c91b5fe956e2ca14931f68cad1fd99118116c824d13b209ba0825792a",
-          "size": 2613
+          "sha256": "83331a2994084254f132b95d88b4abd0d12ea843ea03d8d5fd16e6c2b4fcf0f4",
+          "size": 3433
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2444,8 +2444,8 @@
         {
           "package": "@cardstack/pretui@0.0.0",
           "module": "internal/overlay.gts",
-          "sha256": "4bafbe5c2d2a5b7c21d3ca53c031c4b73edea1dc8635dcdd739dbe04b077b1c2",
-          "size": 2501
+          "sha256": "46fad7aebd362999759b5473b3b879ebd7792e3952a1a78601768a4868c3666a",
+          "size": 3346
         },
         {
           "package": "@cardstack/pretui@0.0.0",
@@ -2558,7 +2558,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/security/keys.ts",
-          "size": 9508
+          "size": 9784
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2788,7 +2788,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/keys-window.gts",
-          "size": 5905
+          "size": 6176
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2813,7 +2813,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/oauth-key-status.gts",
-          "size": 4122
+          "size": 5067
         },
         {
           "package": "@cardstack/secure-origin",
@@ -2868,12 +2868,12 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/swap-key-page.gts",
-          "size": 12988
+          "size": 16471
         },
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/keys/trail.ts",
-          "size": 3079
+          "size": 3082
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3018,7 +3018,7 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/shell/telemetry.ts",
-          "size": 680
+          "size": 926
         },
         {
           "package": "@cardstack/secure-origin",
@@ -3033,12 +3033,12 @@
         {
           "package": "@cardstack/secure-origin",
           "module": "src/telemetry/instrument.ts",
-          "size": 13644
+          "size": 13769
         },
         {
           "package": "@cardstack/secure-origin",
           "module": "src/telemetry/labels.ts",
-          "size": 2998
+          "size": 3025
         },
         {
           "package": "@cardstack/secure-origin",

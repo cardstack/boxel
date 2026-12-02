@@ -607,7 +607,10 @@ module(basename(import.meta.filename), function (hooks) {
     let canceled = await runOf();
     await cancelAutomationRun(dbAdapter, canceled.run.id, OWNER);
     let [stopped] = (await logOf(canceled.run.id)).lines;
-    assert.strictEqual(stopped.message, `The run was canceled by ${OWNER}`);
+    assert.strictEqual(
+      stopped.message,
+      'A realm administrator canceled the run',
+    );
     assert.strictEqual(stopped.level, 'warn');
   });
 

@@ -17,6 +17,7 @@ import { getMatrixUsername } from '@cardstack/runtime-common/matrix-client';
 import { getUserByMatrixUserId } from '@cardstack/billing/billing-queries';
 import {
   fetchRequestFromContext,
+  requestUser,
   sendResponseForBadRequest,
   sendResponseForError,
   sendResponseForForbiddenRequest,
@@ -26,7 +27,6 @@ import {
   setContextResponse,
 } from '../middleware/index.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 import { domainHostFromKey } from '../lib/domain-host.ts';
 import { announceHostURLChanges } from '../lib/realm-host-urls.ts';
@@ -85,6 +85,11 @@ interface RealmRow {
   id: string;
   url: string;
   kind: string;
+}
+
+// A realm the caller administers, with the caller's Matrix user id.
+interface AdministeredRealm extends RealmRow {
+  administrator: string;
 }
 
 type Outcome<T> = { ok: T } | { status: number; message: string };
@@ -253,7 +258,6 @@ export function handleMountHostURL(
         return;
       }
 
-      let token = ctxt.state.token as RealmServerTokenClaim;
       let outcome = await changeHostURLs(
         dbAdapter,
         realm.id,
@@ -262,7 +266,7 @@ export function handleMountHostURL(
             let bound = await bindSiteName(
               q,
               dbAdapter,
-              token.user,
+              realm.administrator,
               realm,
               accepted.host,
             );
@@ -284,7 +288,7 @@ export function handleMountHostURL(
             `,`,
             param(existing.length === 0),
             `,`,
-            param(token.user),
+            param(realm.administrator),
             `) ON CONFLICT (host, path_prefix) DO NOTHING`,
             `RETURNING id, realm_id, kind, host, path_prefix, is_canonical`,
           ])) as unknown as HostURLRow[];
@@ -530,9 +534,9 @@ async function administeredRealm(
   ctxt: Koa.Context,
   { dbAdapter, matrixClient, serverURL }: CreateRoutesArgs,
   realmURL: string,
-): Promise<RealmRow | undefined> {
-  let token = ctxt.state.token as RealmServerTokenClaim | undefined;
-  if (!token) {
+): Promise<AdministeredRealm | undefined> {
+  let user = requestUser(ctxt);
+  if (!user) {
     await sendResponseForSystemError(ctxt, 'token is required');
     return undefined;
   }
@@ -548,7 +552,7 @@ async function administeredRealm(
   if (
     !isRealmAdministrator(
       permissions,
-      token.user,
+      user,
       matrixClient.serverName,
       new URL(realm.url),
       new URL(serverURL),
@@ -556,11 +560,11 @@ async function administeredRealm(
   ) {
     await sendResponseForForbiddenRequest(
       ctxt,
-      `${token.user} does not have enough permission to manage the host URLs of this realm`,
+      `${user} does not have enough permission to manage the host URLs of this realm`,
     );
     return undefined;
   }
-  return realm;
+  return { ...realm, administrator: user };
 }
 
 // The host URL `:id` names, and its realm, when the caller administers the
@@ -568,7 +572,7 @@ async function administeredRealm(
 async function administeredHostURL(
   ctxt: Koa.Context,
   args: CreateRoutesArgs,
-): Promise<{ realm: RealmRow; hostURL: HostURLRow } | undefined> {
+): Promise<{ realm: AdministeredRealm; hostURL: HostURLRow } | undefined> {
   let id = ctxt.params.id as string | undefined;
   if (!id || !UUID_RE.test(id)) {
     await sendResponseForNotFound(ctxt, 'Host URL not found');

@@ -39,6 +39,7 @@ export default class LLMSelect extends Component<Signature> {
   <template>
     <PillMenu
       class='llm-select'
+      disabled={{@disabled}}
       @anchorY={{@anchorY}}
       @onExpand={{@onExpand}}
       @onCollapse={{@onCollapse}}
@@ -72,10 +73,12 @@ export default class LLMSelect extends Component<Signature> {
               <button
                 type='button'
                 class='llm-button'
+                disabled={{@disabled}}
                 {{on
                   'click'
                   (fn this.handleOptionClick option.id collapseMenu)
                 }}
+                data-test-llm-select-option-button
               >
                 <span class='llm-name'>{{option.name}}</span>
                 <span class='llm-meta'>
@@ -152,7 +155,7 @@ export default class LLMSelect extends Component<Signature> {
         border: 1px solid var(--boxel-400);
       }
 
-      .llm-option:hover {
+      .llm-option:hover:has(.llm-button:enabled) {
         border: 1px solid var(--boxel-dark);
       }
 
@@ -176,12 +179,15 @@ export default class LLMSelect extends Component<Signature> {
         font-size: var(--type-ui, 12.5px);
         line-height: var(--leading-ui, 18px);
         font-weight: 400;
-        cursor: pointer;
 
         display: flex;
         justify-content: space-between;
         align-items: center;
         gap: var(--boxel-sp-xs);
+      }
+
+      .llm-button:disabled {
+        color: var(--boxel-450);
       }
 
       .llm-name {

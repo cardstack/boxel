@@ -588,7 +588,7 @@ module('Integration | connecting an account', function (hooks) {
             '[data-test-breadcrumbs] [data-test-pretui-breadcrumb-label]',
           ),
         ].map((crumb) => crumb.textContent!.trim()),
-        ['Swap key', 'Your keys', 'Reconnect'],
+        ['Replace key', 'Your keys', 'Reconnect'],
       );
       await click('[data-test-connect-back]');
       assert.deepEqual(navigations, [
@@ -1071,6 +1071,29 @@ module('Integration | connecting an account', function (hooks) {
       assert
         .dom(`${row} [data-test-key-replace]`)
         .doesNotExist('a connection is signed in again, not replaced');
+      await click(`${row} [data-test-key-reconnect]`);
+      assert.deepEqual(navigations, [
+        { how: 'assign', url: '/secure/connect#reconnect=conn-1&back=keys' },
+      ]);
+    });
+
+    test('a connection whose shared app a realm administrator replaced offers Reconnect', async function (assert) {
+      serve({
+        'GET _user-keys': () =>
+          json(200, { data: [connection('app-replaced', 'Team GitHub app')] }),
+      });
+      visitShell('keys');
+      await render(KeyPage);
+      let row = '[data-test-key-row="Work GitHub"]';
+      await waitFor(row);
+      assert
+        .dom(`${row} [data-test-oauth-status="app-replaced"]`)
+        .includesText(
+          'A realm administrator replaced the app this account signs in with.',
+        );
+      assert
+        .dom(`${row} [data-test-oauth-status="needs-admin"]`)
+        .doesNotExist();
       await click(`${row} [data-test-key-reconnect]`);
       assert.deepEqual(navigations, [
         { how: 'assign', url: '/secure/connect#reconnect=conn-1&back=keys' },

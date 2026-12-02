@@ -136,7 +136,7 @@ export interface OAuthKeyDescription {
       ref: OAuthClientRef | null;
     };
     scopes: string;
-    status: 'active' | 'rejected' | 'needs-admin';
+    status: 'active' | 'rejected' | 'app-replaced' | 'needs-admin';
   };
 }
 
@@ -217,6 +217,10 @@ export interface KeyShare {
   // In a realm's listing: the operations the share is approved for there,
   // one per approval.
   operations?: { operation: string }[];
+  // In a realm's listing: whether the service refused the key an active
+  // share holds, which a realm administrator replaces as for a suspended
+  // share.
+  keyRefused?: boolean;
 }
 
 type Config = ReturnType<typeof import('./session.js').readConfig>;
@@ -674,6 +678,26 @@ export async function swapKey(
           meta: { ticket },
         },
       },
+    ),
+  );
+}
+
+// Lifts a suspension a realm administrator made on a share, putting the
+// share's own key back into use. A share suspended for another reason (its
+// owner lost write, or deleted the key) only takes another key (`swapKey`).
+export async function resumeShare(
+  config: Config,
+  { shareId }: { shareId: string },
+): Promise<KeyShare> {
+  let { ticket } = await mintKeyWriteTicket(config, {
+    action: 'resume',
+    shareId,
+  });
+  return resource<KeyShare>(
+    await authorizedRequest(
+      config,
+      `_key-shares/${encodeURIComponent(shareId)}/resume`,
+      { body: { meta: { ticket } } },
     ),
   );
 }

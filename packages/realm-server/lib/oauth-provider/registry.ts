@@ -7,6 +7,7 @@
 // nothing in production can.
 
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
+import type { OAuthProviderMode } from './config.ts';
 import type {
   OAuthRoute,
   OAuthRouteMethod,
@@ -179,6 +180,13 @@ const BOXEL_API_READ_ROUTES: readonly OAuthRoute[] = [
   // The caller's own workspace list and display name.
   server('GET', '/_user-realms'),
   server('GET', '/_user-display-name'),
+  // A realm's host URLs, which only its administrators may list, whether a
+  // site name is free, and the caller's own site name claims. See the writes
+  // below.
+  server('GET', '/_host-urls'),
+  server('GET', '/_host-urls/home-page-check'),
+  server('GET', '/_boxel-claimed-domains'),
+  server('GET', '/_check-boxel-domain-availability'),
   // A capture only reads: its tab tokens allow reading whatever the grant
   // allows. The endpoint's former names are what released clients post to.
   server('POST', '/_capture'),
@@ -217,6 +225,17 @@ const BOXEL_API_WRITE_ROUTES: readonly OAuthRoute[] = [
   server('POST', '/_unpublish-realm'),
   server('POST', '/_archive-realm'),
   server('POST', '/_unarchive-realm'),
+  // Mounting a realm at a host URL, marking one canonical, unmounting it, and
+  // claiming or releasing a site name to mount at. None writes a permission
+  // or mints anything (§1.6), and ADR 033 §1.6 admits a mount only of a realm
+  // whose home page is already public, and only by its administrator. A
+  // claim only holds a site name for its user, and serves nothing until an
+  // administrator mounts a realm there.
+  server('POST', '/_host-urls'),
+  server('PATCH', '/_host-urls/:id'),
+  server('DELETE', '/_host-urls/:id'),
+  server('POST', '/_boxel-claimed-domains'),
+  server('DELETE', '/_boxel-claimed-domains/:claimedDomainId'),
   // A command runs as the user, held to the grant's scopes, with tab tokens
   // in its tab.
   server('POST', '/_run-command'),
@@ -256,7 +275,7 @@ const BOXEL_API: OAuthResourceDefinition = {
     {
       name: 'boxel:write',
       description:
-        'Create and change cards and files, and create, publish, archive and delete workspaces you own.',
+        'Create and change cards and files, and create, publish, archive and delete workspaces you own or administer.',
       label: 'Change',
       caution: true,
       routes: BOXEL_API_WRITE_ROUTES,
@@ -298,33 +317,45 @@ export function oauthIssuer(serverURL: URL | string): string {
 }
 
 // The registry is frozen, all the way down, since it must not change while
-// the server runs (ADR 021 §1.3).
+// the server runs (ADR 021 §1.3). In the `pre-registered` mode it holds only
+// the resources that accept only pre-registered clients, so a resource that
+// accepts open clients (`/mcp`) is absent: not listed, not served, and any
+// request naming it refused as for a resource that doesn't exist.
 export function buildRegistry(
   issuer: string,
   testOnlyResources: readonly OAuthResourceDefinition[] = [],
+  { mode = 'all' }: { mode?: OAuthProviderMode } = {},
 ): readonly OAuthResource[] {
   let base = oauthIssuer(issuer);
   let registry = [
     ...RESOURCES.map((definition) => ({ definition, testOnly: false })),
     ...testOnlyResources.map((definition) => ({ definition, testOnly: true })),
-  ].map(
-    ({ definition: { path, scopes, ...resource }, testOnly }): OAuthResource =>
-      Object.freeze({
-        ...resource,
-        ...(testOnly ? { testOnly: true as const } : {}),
-        scopes: Object.freeze(
-          scopes.map(({ routes, ...scope }) =>
-            Object.freeze({
-              ...scope,
-              routes: Object.freeze(
-                routes.map((route) => Object.freeze({ ...route })),
-              ),
-            }),
+  ]
+    .filter(
+      ({ definition }) =>
+        mode === 'all' || definition.clients === 'pre-registered',
+    )
+    .map(
+      ({
+        definition: { path, scopes, ...resource },
+        testOnly,
+      }): OAuthResource =>
+        Object.freeze({
+          ...resource,
+          ...(testOnly ? { testOnly: true as const } : {}),
+          scopes: Object.freeze(
+            scopes.map(({ routes, ...scope }) =>
+              Object.freeze({
+                ...scope,
+                routes: Object.freeze(
+                  routes.map((route) => Object.freeze({ ...route })),
+                ),
+              }),
+            ),
           ),
-        ),
-        id: oauthIssuer(`${base}${path}`),
-      }),
-  );
+          id: oauthIssuer(`${base}${path}`),
+        }),
+    );
   let seen = new Set<string>();
   for (let { id } of registry) {
     if (seen.has(id)) {

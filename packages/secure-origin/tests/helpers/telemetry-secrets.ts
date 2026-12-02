@@ -8,7 +8,7 @@ import { startTelemetry, stopTelemetry } from '../../src/shell/telemetry.ts';
 
 // The strings in a value, at any depth, long enough that finding one in a
 // beacon can't be chance (a short word could be part of a label), other than
-// the names of resource types.
+// the names of resource types and of the change a key write ticket is for.
 export function stringsIn(value: unknown, minLength = 6): string[] {
   if (typeof value === 'string') {
     return value.length >= minLength ? [value] : [];
@@ -17,9 +17,10 @@ export function stringsIn(value: unknown, minLength = 6): string[] {
     return value.flatMap((item) => stringsIn(item, minLength));
   }
   if (value && typeof value === 'object') {
-    // A JSON:API `type` names the kind of resource, as an endpoint label may.
+    // A JSON:API `type` names the kind of resource, and a key write ticket's
+    // `action` the kind of change, as an endpoint label may.
     return Object.entries(value).flatMap(([key, item]) =>
-      key === 'type' ? [] : stringsIn(item, minLength),
+      key === 'type' || key === 'action' ? [] : stringsIn(item, minLength),
     );
   }
   return [];

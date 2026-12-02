@@ -521,16 +521,26 @@ export default class RealmServerService
 
   // Signs the user's secure windows out, as part of signing out of the app.
   // The app page can neither read the window's storage nor reach the window,
-  // so the realm server ends its session. Best effort, under the session held
-  // when it's called: it is never awaited, so a failing or slow server can't
-  // hold sign-out up, and a failure is only logged.
-  endSecureWindowSessions(): void {
+  // so the realm server ends its session. `deviceId` is the Matrix device the
+  // outgoing session signed in as. The windows bound to it end (the ones that
+  // handed their sign-in to this app session), and so do the windows bound to
+  // no device, in any browser; the user's windows bound to the app sessions of
+  // other browsers, which stay signed in, are left.
+  // Best effort, under the session held when it's called: it is never
+  // awaited, so a failing or slow server can't hold sign-out up, and a
+  // failure is only logged.
+  endSecureWindowSessions(deviceId: string | undefined): void {
     let token = this.token;
     if (!token) {
       return;
     }
+    let url = new URL('_secure-sessions', this.url);
+    url.searchParams.set('client', 'window');
+    if (deviceId) {
+      url.searchParams.set('device', deviceId);
+    }
     this.network
-      .fetch(`${this.url.href}_secure-sessions?client=window`, {
+      .fetch(url.href, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
         keepalive: true,

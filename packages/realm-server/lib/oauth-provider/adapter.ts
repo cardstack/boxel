@@ -35,16 +35,25 @@ export class OAuthProviderStorageError extends Error {
 // The library's `adapter` setting: called with each kind's name the first
 // time the library stores or finds one of that kind. `interactionResumeURL`
 // builds the URL an interaction resumes at, from the issuer.
+// `dynamicClients` is whether open registration is on: off, a client that
+// registered itself is never found, even if its row is still there, so it
+// can neither start a flow nor refresh a token.
 export function oauthProviderAdapter(
   dbAdapter: DBAdapter,
   {
     interactionResumeURL,
-  }: { interactionResumeURL?: (id: string) => string } = {},
+    dynamicClients = true,
+  }: {
+    interactionResumeURL?: (id: string) => string;
+    dynamicClients?: boolean;
+  } = {},
 ): (name: string) => Adapter {
   return function adapterFor(name: string): Adapter {
     switch (name) {
       case 'Client':
-        return new DynamicClientAdapter(dbAdapter);
+        return dynamicClients
+          ? new DynamicClientAdapter(dbAdapter)
+          : new NoDynamicClientsAdapter();
       case 'Interaction':
         if (!interactionResumeURL) {
           break;
@@ -115,6 +124,26 @@ class DynamicClientAdapter extends OAuthProviderAdapter {
       { bind: [id] },
     );
   }
+}
+
+// Where open registration is off: no client is stored or found. The library
+// never stores one then, since registration is off too.
+class NoDynamicClientsAdapter extends OAuthProviderAdapter {
+  constructor() {
+    super('clients');
+  }
+
+  async upsert(): Promise<void> {
+    throw new OAuthProviderStorageError(
+      'open registration is off: no client is registered',
+    );
+  }
+
+  async find(): Promise<undefined> {
+    return undefined;
+  }
+
+  async destroy(): Promise<void> {}
 }
 
 interface GrantRow extends GrantState {

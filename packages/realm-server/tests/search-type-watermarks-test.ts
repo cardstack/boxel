@@ -275,8 +275,8 @@ module(basename(import.meta.filename), function () {
     test('the two channels move the key independently', async function (assert) {
       await stamp(realmA, personKey(), { index: 7, html: 5 });
       // A render landing after the index pass advances only the HTML leg.
-      // Search excludes rows with an effective error and a render error lands
-      // on that leg, so it has to ride the key on its own.
+      // A search reads that leg too (a render error flags a card's renderings
+      // and keeps a file row out), so it has to ride the key on its own.
       await stamp(realmA, personKey(), { index: 7, html: 9 });
 
       assert.deepEqual(

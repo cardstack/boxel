@@ -367,6 +367,7 @@ module(basename(import.meta.filename), function (hooks) {
       '_automation-status',
       `_automation-runs?automation=${automation}`,
       '_automations',
+      '_automations-reading',
       '_automation-webhooks',
     ];
     for (let path of paths) {

@@ -24,8 +24,8 @@ tick enqueues the runs that are due.
 ### 1.1. The definition is a card
 
 An automation's definition MUST be an instance of the catalog's `Automation`
-card type: its script, triggers, declared operations, caps, params and
-`batchedAI`. The definition MUST NOT live in a non-card file or only in a
+card type: its script, triggers, declared operations, caps, params,
+`batchedAI`, and the other realms its runs reach (ADR 026 §1.6). The definition MUST NOT live in a non-card file or only in a
 server table.
 
 The `Automation` type MUST be a system card in the catalog realm, in the
@@ -54,9 +54,11 @@ fields. The payer MUST be set only by a direct writer's call to the route
 that switches an automation on or resumes it, and that caller MUST become the
 payer. A write to the card MUST NOT change the payer.
 
-A card edit that raises a cap above the snapshot, turns on `batchedAI`, or
+A card edit that raises a cap above the snapshot, turns on `batchedAI`,
 names an incoming webhook the snapshot doesn't (a webhook trigger pointed at
-another webhook, or a new webhook trigger), MUST pause the automation. That pause MUST end only through a resume, which
+another webhook, or a new webhook trigger), or names another realm, or more
+access to one, than the snapshot holds (ADR 026 §1.6), MUST pause the
+automation. That pause MUST end only through a resume, which
 makes its caller the payer and takes a new snapshot.
 
 ### 1.4. Triggers

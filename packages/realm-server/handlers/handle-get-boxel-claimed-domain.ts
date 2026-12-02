@@ -2,12 +2,12 @@ import type Koa from 'koa';
 import { param, query, SupportedMimeType } from '@cardstack/runtime-common';
 import { getUserByMatrixUserId } from '@cardstack/billing/billing-queries';
 import {
+  requestUser,
   sendResponseForBadRequest,
   sendResponseForNotFound,
   sendResponseForSystemError,
   setContextResponse,
 } from '../middleware/index.ts';
-import type { RealmServerTokenClaim } from '../utils/jwt.ts';
 import type { CreateRoutesArgs } from '../routes.ts';
 import { normalizeRealmURL } from '../utils/realm-url.ts';
 
@@ -23,8 +23,8 @@ export default function handleGetBoxelClaimedDomainRequest({
         throw new Error('domainsForPublishedRealms.boxelSite is required');
       }
 
-      const token = ctxt.state.token as RealmServerTokenClaim;
-      if (!token) {
+      const matrixUserId = requestUser(ctxt);
+      if (!matrixUserId) {
         await sendResponseForSystemError(
           ctxt,
           'token is required to get claimed domain',
@@ -32,7 +32,6 @@ export default function handleGetBoxelClaimedDomainRequest({
         return;
       }
 
-      const { user: matrixUserId } = token;
       const user = await getUserByMatrixUserId(dbAdapter, matrixUserId);
       if (!user) {
         await sendResponseForNotFound(ctxt, 'user is not found');

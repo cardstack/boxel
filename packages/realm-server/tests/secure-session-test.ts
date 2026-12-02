@@ -1919,6 +1919,88 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test("signing out of the app in one browser leaves only the user's secure windows bound to another browser's app", async function (assert) {
+      let { userId } = await registerPasswordUser(dbAdapter);
+      let here = await secureSessionAuth(dbAdapter, userId);
+      let elsewhere = await secureSessionAuth(dbAdapter, userId);
+      let unbound = await secureSessionAuth(dbAdapter, userId);
+      let bind = async (auth: string, deviceId: string) =>
+        await dbAdapter.execute(
+          `UPDATE secure_sessions SET app_device_id = $2 WHERE id = $1`,
+          {
+            bind: [
+              retrieveTokenClaim(auth, realmSecretSeed).secureSession!,
+              deviceId,
+            ],
+          },
+        );
+      await bind(here, 'HEREDEVICE');
+      await bind(elsewhere, 'ELSEDEVICE');
+      let appSession = `Bearer ${createRealmServerJWT(
+        { user: userId, sessionRoom: 'test-session' },
+        realmSecretSeed,
+      )}`;
+      let endWindows = (query: string) =>
+        request
+          .delete(`/_secure-sessions${query}`)
+          .set('Authorization', appSession);
+
+      for (let query of [
+        '?client=window&device=',
+        `?client=window&device=${'A'.repeat(256)}`,
+        '?client=window&device=A&device=B',
+      ]) {
+        assert.strictEqual(
+          (await endWindows(query)).status,
+          400,
+          `device names one device (${query.slice(0, 40)})`,
+        );
+      }
+      assert.strictEqual(
+        (await mint(here)).status,
+        201,
+        'a refused request ends nothing',
+      );
+
+      let ended = await endWindows('?client=window&device=HEREDEVICE');
+      assert.strictEqual(ended.status, 204);
+      assert.deepEqual(ended.body, {}, 'the answer says nothing');
+      assert.strictEqual(
+        (await mint(here)).status,
+        403,
+        "the window bound to the outgoing app's device is signed out",
+      );
+      assert.strictEqual(
+        (await mint(elsewhere)).status,
+        201,
+        "a window bound to another browser's app is left alone",
+      );
+      assert.strictEqual(
+        (await mint(unbound)).status,
+        403,
+        'a window bound to no app is signed out, as a framed app reaches no sign-out page',
+      );
+      let [row] = (await dbAdapter.execute(
+        `SELECT app_device_id, expires_at <= NOW() AS ended
+           FROM secure_sessions WHERE id = $1`,
+        {
+          bind: [retrieveTokenClaim(here, realmSecretSeed).secureSession!],
+        },
+      )) as { app_device_id: string | null; ended: boolean }[];
+      assert.deepEqual(
+        row,
+        { app_device_id: null, ended: true },
+        'the ended row is expired and unbound, so the device renews nothing',
+      );
+
+      assert.strictEqual(
+        (await endWindows('?client=window&device=NOSUCHDEVI')).status,
+        204,
+        'answered alike when no window is bound to the device',
+      );
+      assert.strictEqual((await mint(elsewhere)).status, 201);
+    });
+
     test("an app session whose refresh came late still signs the user's secure windows out", async function (assert) {
       let { userId } = await registerPasswordUser(dbAdapter);
       let secureWindow = await secureSessionAuth(dbAdapter, userId);

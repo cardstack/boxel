@@ -138,7 +138,7 @@ export interface WebhookRunOptions {
   queue: QueuePublisher;
   // Reads the automation card's declaration from the index.
   readDeclaration: AutomationTickOptions['readDeclaration'];
-  virtualNetwork: Pick<VirtualNetwork, 'toURL' | 'toURLHref'>;
+  virtualNetwork: Pick<VirtualNetwork, 'toURL' | 'toURLHref' | 'unresolveURL'>;
   // The paired Matrix server, whose bot accounts are never direct writers.
   matrixServerName: string;
   reportRunChange?: ReportRunChange;

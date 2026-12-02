@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import sinon from 'sinon';
+import { createHmac } from 'crypto';
 import type { Test, SuperTest } from 'supertest';
 import supertest from 'supertest';
 import { basename, join } from 'path';
@@ -8,7 +9,6 @@ import { dirSync } from 'tmp';
 import fsExtra from 'fs-extra';
 const { copySync, ensureDirSync } = fsExtra;
 import {
-  addAutomationRunTabTime,
   createAutomationRun,
   dropFinishedAIBatchRequests,
   getAIBatch,
@@ -21,16 +21,21 @@ import {
   rri,
   startAutomationRunAttempt,
   finishAutomationRun,
+  waitAutomationRun,
+  type Job,
+  type QueuePublisher,
   revokeUserSessions,
   VirtualNetwork,
   type AutomationRun,
 } from '@cardstack/runtime-common';
+import { switchOnAutomation } from '@cardstack/runtime-common/automations';
+import { MAX_RUN_BATCHES } from '@cardstack/runtime-common/automation-run-journal';
 import {
-  pauseAutomation,
-  resumeAutomation,
-  switchOnAutomation,
-} from '@cardstack/runtime-common/automations';
-import { startResumedAIBatchFollowUps } from '@cardstack/runtime-common/ai-batch-follow-ups';
+  startDueWaitingRuns,
+  startResumedWaitingRuns,
+} from '@cardstack/runtime-common/ai-batch-waits';
+import { pauseAutomation } from '@cardstack/runtime-common/automations';
+import { automationTick } from '@cardstack/runtime-common/tasks/automation-tick';
 import type { AutomationDeclaration } from '@cardstack/runtime-common/automation-declaration';
 import {
   getUserByMatrixUserId,
@@ -56,6 +61,21 @@ import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { mintRunToken } from '../lib/run-token.ts';
 import { BATCHED_AI_RESERVE_FACTOR } from '../lib/automation-ai-spending.ts';
 import { OPENROUTER_MODELS_REALM } from '../lib/ai-batch-estimate.ts';
+import {
+  aiBatchSettlementFor,
+  checkWaitingAIBatches,
+} from '../lib/ai-batch-settle.ts';
+import {
+  AI_BATCH_CALLBACK_PATH,
+  AI_BATCH_WEBHOOK_SECRET_NAME,
+  aiBatchCallbackURL,
+  openRouterBatchSubmitBody,
+  verifyOpenRouterSignature,
+} from '../lib/openrouter-batches.ts';
+import {
+  deletePlatformSecret,
+  setPlatformSecret,
+} from '../lib/platform-secrets.ts';
 
 const SERVER_URL = 'http://127.0.0.1:4445/';
 const MODELS_REALM_URL = `${SERVER_URL}openrouter/`;
@@ -94,6 +114,7 @@ function declaration(
       },
     ],
     operations: [],
+    realms: [],
     caps: {
       callApiCalls: 20,
       responseBytes: 1_000_000,
@@ -143,6 +164,8 @@ module(basename(import.meta.filename), function () {
     let statusAnswer: { status: number; body: unknown };
     // Answers for the next status reads, in order, before `statusAnswer`.
     let statusQueue: { status: number; body: unknown }[];
+    // The queue the realm server publishes to.
+    let queuePublisher: QueuePublisher;
     // `AI_BATCH_SUBMITS_ENABLED` as the test found it.
     let submitsEnabled: string | undefined;
 
@@ -192,6 +215,7 @@ module(basename(import.meta.filename), function () {
       templateDatabase,
       beforeEach: async (_dbAdapter, publisher, runner) => {
         dbAdapter = _dbAdapter;
+        queuePublisher = publisher;
         submitsEnabled = process.env.AI_BATCH_SUBMITS_ENABLED;
         process.env.AI_BATCH_SUBMITS_ENABLED = 'true';
         await insertProxyEndpoints(dbAdapter, [
@@ -392,6 +416,20 @@ module(basename(import.meta.filename), function () {
       return { run: started.run, token };
     }
 
+    // The run's journal a pass's batch carries: a read the pass made, then
+    // each request of the batch, which the batch's answer fills in.
+    function journalFor(requests: { customId: string }[]) {
+      return [
+        { method: 'fs.readText', args: '["cursor.txt"]', value: '"page-1"' },
+        ...requests.map(({ customId }) => ({
+          method: 'resolve',
+          args: JSON.stringify([{ ticket: customId }]),
+          customId,
+        })),
+      ];
+    }
+
+    // Submits `body`, with the journal of its requests when it carries none.
     function submit(token: string | undefined, body: unknown) {
       let req = request
         .post('/_ai-batches')
@@ -400,7 +438,19 @@ module(basename(import.meta.filename), function () {
       if (token) {
         req = req.set('Authorization', `Bearer ${token}`);
       }
-      return req.send(body as object);
+      let payload = body as Record<string, unknown>;
+      if (
+        payload &&
+        typeof payload === 'object' &&
+        !('journal' in payload) &&
+        Array.isArray(payload.requests)
+      ) {
+        payload = {
+          ...payload,
+          journal: journalFor(payload.requests as { customId: string }[]),
+        };
+      }
+      return req.send(payload as object);
     }
 
     function twoRequests() {
@@ -724,7 +774,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a run that has submitted a batch is refused a second, whichever attempt sends it', async function (assert) {
+    test('a run is refused another batch while an earlier one has had no pass read its answers, whichever attempt sends it', async function (assert) {
       await switchOn();
       let { token } = await runningRun();
 
@@ -734,13 +784,91 @@ module(basename(import.meta.filename), function () {
 
       assert.strictEqual(second.status, 409);
       assert.ok(
-        second.body.errors[0].includes('already submitted a batch'),
+        second.body.errors[0].includes('whose answers no pass has read yet'),
         second.body.errors[0],
       );
       assert.strictEqual(
         sent.filter((call) => call.method === 'POST').length,
         1,
         'one batch went to OpenRouter',
+      );
+
+      await dbAdapter.execute(
+        `UPDATE ai_batches SET results_read_at = now() WHERE batch_id = 'batch_123'`,
+      );
+      let third = await submit(token, twoRequests());
+      assert.strictEqual(
+        third.status,
+        202,
+        'once a pass read its answers, the run may send another',
+      );
+    });
+
+    test('a run submits at most its limit of batches', async function (assert) {
+      await switchOn();
+      let { run, token } = await runningRun();
+      for (let index = 0; index < MAX_RUN_BATCHES; index++) {
+        await recordAIBatch(dbAdapter, {
+          batchId: `batch_earlier_${index}`,
+          runId: run.id,
+          actsAs: PAYER,
+          realm: REALM,
+          automationId: AUTOMATION,
+          model: MODEL,
+          requestCount: 1,
+          estimatedUsd: 0,
+          runAIReservation: `reservation-${index}`,
+          reservedCredits: 0,
+          deadline: new Date(Date.now() - 1000),
+          expiresAt: null,
+          state: 'completed',
+        });
+      }
+      await dbAdapter.execute(
+        `UPDATE ai_batches SET results_read_at = now() WHERE run_id = $1`,
+        { bind: [run.id] },
+      );
+
+      let response = await submit(token, twoRequests());
+
+      assert.strictEqual(response.status, 409);
+      assert.ok(
+        response.body.errors[0].includes(`at most ${MAX_RUN_BATCHES}`),
+        response.body.errors[0],
+      );
+      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+    });
+
+    test("a submit keeps the run's journal for its next pass, and refuses one that doesn't wait on each request of the batch", async function (assert) {
+      await switchOn();
+      let { run, token } = await runningRun();
+
+      let missing = await submit(token, { ...twoRequests(), journal: null });
+      assert.strictEqual(missing.status, 400, 'a batch carries a journal');
+      let partial = await submit(token, {
+        ...twoRequests(),
+        journal: journalFor([{ customId: 'ticket-1' }]),
+      });
+      assert.strictEqual(
+        partial.status,
+        400,
+        'the journal waits on every request of the batch',
+      );
+      assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+
+      let response = await submit(token, twoRequests());
+      assert.strictEqual(response.status, 202, response.text);
+      let [row] = await dbAdapter.execute(
+        `SELECT entries FROM automation_run_journals WHERE run_id = $1`,
+        { bind: [run.id] },
+      );
+      let entries =
+        typeof row.entries === 'string' ? JSON.parse(row.entries) : row.entries;
+      assert.deepEqual(entries, journalFor(twoRequests().requests));
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))?.overlayBaseAttempt,
+        1,
+        'the files the submitting attempt staged become the base the journal is replayed over, in the same step',
       );
     });
 
@@ -927,7 +1055,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a status read needs no batched AI opt-in, so a follow-up can read a paid batch', async function (assert) {
+    test('a status read needs no batched AI opt-in, so a run can read a batch already paid for', async function (assert) {
       await switchOn();
       let { token } = await runningRun();
       await submit(token, twoRequests());
@@ -988,8 +1116,8 @@ module(basename(import.meta.filename), function () {
       await switchOn();
       let { token } = await runningRun();
       await submit(token, twoRequests());
-      // The follow-up run reads the batch its automation submitted.
-      let followUp = await runningRun(AUTOMATION, 'batch_123');
+      // Another run of the automation reads the batch too.
+      let followUp = await runningRun(AUTOMATION, '2026-11-12T11:30:00.000Z');
 
       let response = await request
         .get('/_ai-batches/batch_123')
@@ -1102,8 +1230,8 @@ module(basename(import.meta.filename), function () {
       let { token } = await runningRun();
       await submit(token, twoRequests());
       await deadlinePassed();
-      // The follow-up reads the batch still running, so it falls back to the
-      // normal price.
+      // The run reads the batch still running, so it falls back to the normal
+      // price.
       await request
         .get('/_ai-batches/batch_123')
         .set('Authorization', `Bearer ${token}`);
@@ -1146,7 +1274,7 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(
         response.body.results,
         [{ custom_id: 'ticket-1', response: { status_code: 200 } }],
-        'the follow-up that finds it ended uses its results',
+        'the run that finds it ended uses its results',
       );
       assert.strictEqual(
         (await getAIBatch(dbAdapter, 'batch_123'))?.deadlineMissedAt,
@@ -1190,56 +1318,18 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    // The follow-up run of `batch_123`, started by an attempt, and its token.
-    async function followUpRun(): Promise<{
-      run: AutomationRun;
-      token: string;
-    }> {
-      let pending = await createAutomationRun(dbAdapter, {
-        automationId: AUTOMATION,
-        realm: REALM,
-        trigger: 'batch',
-        slot: 'batch_123',
-        actsAs: PAYER,
-      });
-      return await started(pending.id);
-    }
-
-    async function started(
-      runId: string,
-    ): Promise<{ run: AutomationRun; token: string }> {
-      let attempt = await startAutomationRunAttempt(dbAdapter, runId, 1);
-      if (attempt.kind !== 'run') {
-        throw new Error(`expected the attempt to run, got ${attempt.kind}`);
-      }
-      let token = mintRunToken({
-        realmSecretSeed,
-        run: attempt.run,
-        realmURL: REALM_URL,
-        readRealms: [],
-        writesCap: 10,
-        realmServerURL: SERVER_URL,
-        timeLimitSeconds: 600,
-      });
-      return { run: attempt.run, token };
-    }
-
-    function readFollowUp(token: string) {
+    function readJournal(token: string) {
       return request
-        .get('/_ai-batches/batch_123/follow-up')
+        .get('/_run-journal')
         .set('Accept', 'application/json')
         .set('Authorization', `Bearer ${token}`);
     }
 
-    // A submitting run whose script planned three milestones, and the batch
-    // it submitted in the second.
-    async function submitPlanned() {
+    // A run that submitted `batch_123` in its `classify tickets` milestone,
+    // and its token.
+    async function submitted() {
       await switchOn();
       let { run, token } = await runningRun();
-      await dbAdapter.execute(
-        `UPDATE automation_runs SET milestone_plan = ARRAY['fetch tickets', 'classify tickets', 'save labels'] WHERE id = $1`,
-        { bind: [run.id] },
-      );
       let response = await submit(token, {
         ...twoRequests(),
         milestone: 'classify tickets',
@@ -1247,7 +1337,7 @@ module(basename(import.meta.filename), function () {
       if (response.status !== 202) {
         throw new Error(`expected a submit, got ${response.status}`);
       }
-      return run;
+      return { run, token };
     }
 
     function completedWith(results: unknown[]) {
@@ -1273,8 +1363,12 @@ module(basename(import.meta.filename), function () {
       };
     }
 
-    test('a submit keeps the batch’s requests and its milestone for its follow-up', async function (assert) {
-      await submitPlanned();
+    async function resultsRead() {
+      return (await getAIBatch(dbAdapter, 'batch_123'))?.resultsReadAt;
+    }
+
+    test('a submit keeps the batch’s requests and the milestone its pass was in', async function (assert) {
+      await submitted();
 
       let batch = await getAIBatch(dbAdapter, 'batch_123');
       assert.strictEqual(batch?.milestone, 'classify tickets');
@@ -1301,10 +1395,9 @@ module(basename(import.meta.filename), function () {
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
     });
 
-    test('the follow-up of a completed batch gets each request’s result by its customId, and carries on the submitting run’s milestones', async function (assert) {
-      await submitPlanned();
+    test('the journal of a run whose batch completed gives each request its result by its customId', async function (assert) {
+      let { run, token } = await submitted();
       await deadlinePassed();
-      let { run, token } = await followUpRun();
       statusAnswer = completedWith([
         {
           custom_id: 'ticket-2',
@@ -1314,32 +1407,31 @@ module(basename(import.meta.filename), function () {
         { custom_id: 'ticket-1', response: chatAnswer('{"label":"bug"}') },
       ]);
 
-      let response = await readFollowUp(token);
+      let response = await readJournal(token);
 
       assert.strictEqual(response.status, 200, response.text);
       let read = response.body;
-      assert.false(read.late, 'the batch’s results are used');
-      assert.strictEqual(read.state, 'completed');
-      assert.strictEqual(read.id, 'batch_123');
-      assert.strictEqual(read.milestone, 'classify tickets');
       assert.deepEqual(
-        read.plan,
-        ['classify tickets', 'save labels'],
-        'the plan from the batch’s milestone on',
+        read.entries,
+        journalFor(twoRequests().requests),
+        'the journal the batch carried',
       );
+      assert.strictEqual(read.batch.id, 'batch_123');
+      assert.false(read.batch.late, 'the batch’s results are used');
+      assert.strictEqual(read.batch.state, 'completed');
+      let [first, second] = read.batch.requests;
+      assert.strictEqual(first.customId, 'ticket-1');
       assert.deepEqual(
-        read.requests[0].answer,
+        first.answer,
         chatAnswer('{"label":"bug"}').body,
         'the first request gets its result, though it came second',
       );
-      assert.deepEqual(read.requests[0].body, {
+      assert.deepEqual(first.body, {
         ...chatBody('Classify ticket one'),
         model: MODEL,
       });
       assert.true(
-        /max_tokens is greater than the model limit/.test(
-          read.requests[1].error,
-        ),
+        /max_tokens is greater than the model limit/.test(second.error),
         'a request the batch failed keeps its error',
       );
       assert.strictEqual(
@@ -1347,31 +1439,37 @@ module(basename(import.meta.filename), function () {
         null,
         'the batch is not late',
       );
+      assert.ok(
+        await resultsRead(),
+        'the console reads the batch as completed',
+      );
       let lines = await dbAdapter.execute(
         `SELECT message FROM automation_run_log WHERE run_id = $1`,
         { bind: [run.id] },
       );
       assert.true(
         lines.some((line: { message: string }) =>
-          /completed, and this run picks up its 2 results/.test(line.message),
+          /completed, and the run picks up its 2 results/.test(line.message),
         ),
         'the run’s log says the batch completed',
       );
     });
 
-    test('the follow-up of a batch still open past its deadline gets its requests to send at the normal price, and the batch is late from then on', async function (assert) {
-      await submitPlanned();
+    test('the journal of a run whose batch is still open past its deadline gives its requests to send at the normal price, the batch is late from then on, and gives back half its reservation', async function (assert) {
+      let { run, token } = await submitted();
       await deadlinePassed();
-      let { token } = await followUpRun();
+      let reservedBefore = (await getAutomationRun(dbAdapter, run.id))!
+        .aiCreditsReserved;
 
-      let response = await readFollowUp(token);
+      let response = await readJournal(token);
 
       assert.strictEqual(response.status, 200, response.text);
-      assert.true(response.body.late, 'the answers are late');
-      assert.strictEqual(response.body.state, 'in_progress');
+      assert.true(response.body.batch.late, 'the answers are late');
+      assert.strictEqual(response.body.batch.state, 'in_progress');
       assert.deepEqual(
-        response.body.requests,
-        twoRequests().requests.map(({ body }) => ({
+        response.body.batch.requests,
+        twoRequests().requests.map(({ customId, body }) => ({
+          customId,
           body: { ...body, model: MODEL },
         })),
         'each request carries its body and no answer',
@@ -1380,124 +1478,71 @@ module(basename(import.meta.filename), function () {
         (await getAIBatch(dbAdapter, 'batch_123'))?.deadlineMissedAt,
         'the batch is late, so its results are never used',
       );
+      let reservedAfter = (await getAutomationRun(dbAdapter, run.id))!
+        .aiCreditsReserved;
+      assert.ok(
+        Math.abs(reservedAfter - reservedBefore / 2) < 1e-9,
+        `the batch keeps half its reservation, for itself (${reservedAfter} of ${reservedBefore})`,
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))!.resolveCalls,
+        0,
+        'the batch gives back its requests’ count, which the pass counts again as it sends them',
+      );
 
       statusAnswer = completedWith([
         { custom_id: 'ticket-1', response: chatAnswer('{"label":"bug"}') },
       ]);
-      let again = await readFollowUp(token);
+      let again = await readJournal(token);
       assert.true(
-        again.body.late,
+        again.body.batch.late,
         'a batch that ends after it was found late still gives no results',
       );
-      assert.strictEqual(again.body.requests[0].answer, undefined);
+      assert.strictEqual(again.body.batch.requests[0].answer, undefined);
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved,
+        reservedAfter,
+        'a second read gives back nothing more',
+      );
     });
 
-    test('the follow-up of a batch that failed or expired gets its requests to send at the normal price', async function (assert) {
-      await submitPlanned();
-      let { token } = await followUpRun();
+    test('the journal of a run whose batch failed or expired gives its requests to send at the normal price', async function (assert) {
+      let { token } = await submitted();
       for (let status of ['failed', 'expired']) {
         statusAnswer = {
           status: 200,
           body: { id: 'batch_123', status, results: null },
         };
 
-        let response = await readFollowUp(token);
+        let response = await readJournal(token);
 
         assert.strictEqual(response.status, 200, response.text);
-        assert.true(response.body.late, `a batch that ${status} is late`);
-        assert.strictEqual(response.body.state, status);
-        assert.strictEqual(response.body.requests.length, 2);
-        assert.ok(response.body.requests[1].body);
+        assert.true(response.body.batch.late, `a batch that ${status} is late`);
+        assert.strictEqual(response.body.batch.state, status);
+        assert.strictEqual(response.body.batch.requests.length, 2);
+        assert.ok(response.body.batch.requests[1].body);
       }
     });
 
-    test('a follow-up a pause held and a resume started past its deadline uses the batch’s results while OpenRouter holds them, and otherwise falls back', async function (assert) {
-      let submitting = await submitPlanned();
-      await finishAutomationRun(dbAdapter, submitting.id, 1, {
-        state: 'complete',
-      });
-      let options = {
-        matrixServerName: 'localhost',
-        virtualNetwork: new VirtualNetwork(),
-      };
-      let paused = await pauseAutomation(
-        dbAdapter,
-        { automationId: AUTOMATION, user: PAYER },
-        options,
-      );
-      assert.true(paused.ok);
+    test('a batch OpenRouter no longer holds falls back to the normal price', async function (assert) {
+      let { token } = await submitted();
       await deadlinePassed();
-      let resumed = await resumeAutomation(
-        dbAdapter,
-        {
-          automationId: AUTOMATION,
-          user: PAYER,
-          declaration: declaration(),
-          admit: async () => undefined,
-        },
-        options,
-      );
-      assert.true(resumed.ok);
-      let recordingQueue = {
-        publish: async () => ({ id: 1, done: new Promise(() => {}) }) as any,
-        destroy: async () => {},
-      };
-      let [outcome] = await startResumedAIBatchFollowUps(
-        dbAdapter,
-        AUTOMATION,
-        {
-          // A queue that records the follow-up's job rather than running it,
-          // so this test's attempt owns the run.
-          queue: recordingQueue,
-          virtualNetwork,
-        },
-      );
-      if (outcome?.kind !== 'started') {
-        throw new Error(
-          `expected the follow-up to start, got ${outcome?.kind}`,
-        );
-      }
-      let { token } = await started(outcome.runId);
-
-      statusAnswer = completedWith([
-        { custom_id: 'ticket-1', response: chatAnswer('{"label":"bug"}') },
-        { custom_id: 'ticket-2', response: chatAnswer('{"label":"idea"}') },
-      ]);
-      let completed = await readFollowUp(token);
-      assert.strictEqual(completed.status, 200, completed.text);
-      assert.false(
-        completed.body.late,
-        'the completed batch’s results are used',
-      );
-      assert.deepEqual(
-        completed.body.requests.map(
-          (entry: {
-            answer: { choices: { message: { content: string } }[] };
-          }) => entry.answer.choices[0].message.content,
-        ),
-        ['{"label":"bug"}', '{"label":"idea"}'],
-      );
-
       statusAnswer = {
         status: 410,
-        body: {
-          error: { code: 410, message: 'Batch results have expired' },
-        },
+        body: { error: { code: 410, message: 'Batch results have expired' } },
       };
-      let gone = await readFollowUp(token);
+
+      let gone = await readJournal(token);
+
       assert.strictEqual(gone.status, 200, gone.text);
-      assert.true(
-        gone.body.late,
-        'once OpenRouter no longer holds the batch, its requests are sent at the normal price',
-      );
-      assert.strictEqual(gone.body.state, 'gone');
-      assert.ok(gone.body.requests[0].body);
+      assert.true(gone.body.batch.late);
+      assert.strictEqual(gone.body.batch.state, 'gone');
+      assert.ok(gone.body.batch.requests[0].body);
     });
 
     test('a read OpenRouter fails is tried again, and a batch that then answers gives its results', async function (assert) {
-      await submitPlanned();
+      let { token } = await submitted();
       await deadlinePassed();
-      let { token } = await followUpRun();
       let unavailable = { status: 502, body: { error: 'bad gateway' } };
       statusQueue = [unavailable, unavailable];
       statusAnswer = completedWith([
@@ -1506,60 +1551,107 @@ module(basename(import.meta.filename), function () {
       ]);
       let readsBefore = sent.length;
 
-      let response = await readFollowUp(token);
+      let response = await readJournal(token);
 
       assert.strictEqual(response.status, 200, response.text);
-      assert.false(response.body.late, 'the third read gives the results');
+      assert.false(
+        response.body.batch.late,
+        'the third read gives the results',
+      );
       assert.strictEqual(sent.length - readsBefore, 3, 'it read three times');
     });
 
     test('a completed batch that can’t be read is answered 503 for the tab to ask again, and gives its results once it can be read', async function (assert) {
-      await submitPlanned();
+      let { token } = await submitted();
       await deadlinePassed();
       await dbAdapter.execute(
         `UPDATE ai_batches SET state = 'completed' WHERE batch_id = 'batch_123'`,
       );
-      let { token } = await followUpRun();
       statusAnswer = { status: 503, body: { error: 'unavailable' } };
 
-      let again = await readFollowUp(token);
+      let again = await readJournal(token);
       assert.strictEqual(again.status, 503, again.text);
       assert.strictEqual(
         (await getAIBatch(dbAdapter, 'batch_123'))?.deadlineMissedAt,
         null,
         'nothing falls back: the batch’s results must be used',
       );
+      assert.notOk(
+        await resultsRead(),
+        'a read that got no results records no results read',
+      );
 
       statusAnswer = completedWith([
         { custom_id: 'ticket-1', response: chatAnswer('{"label":"bug"}') },
         { custom_id: 'ticket-2', response: chatAnswer('{"label":"idea"}') },
       ]);
-      let after = await readFollowUp(token);
+      let after = await readJournal(token);
       assert.strictEqual(after.status, 200, after.text);
-      assert.false(after.body.late, 'the results are used once read');
+      assert.false(after.body.batch.late, 'the results are used once read');
+      assert.ok(
+        await resultsRead(),
+        'the read that hands over the results records it, which the console reads the batch as completed from',
+      );
+    });
+
+    test('the journal of a run whose batch is still being answered before its deadline answers 425, and nothing falls back', async function (assert) {
+      let { run, token } = await submitted();
+      let reservedBefore = (await getAutomationRun(dbAdapter, run.id))!
+        .aiCreditsReserved;
+
+      let response = await readJournal(token);
+
+      assert.strictEqual(response.status, 425, response.text);
+      assert.strictEqual(
+        (await getAIBatch(dbAdapter, 'batch_123'))?.deadlineMissedAt,
+        null,
+        'the batch is not late',
+      );
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, run.id))!.aiCreditsReserved,
+        reservedBefore,
+        'the batch keeps its whole reservation',
+      );
     });
 
     test('an open batch that can’t be read falls back at once', async function (assert) {
-      await submitPlanned();
+      let { token } = await submitted();
       await deadlinePassed();
-      let { token } = await followUpRun();
       statusAnswer = { status: 503, body: { error: 'unavailable' } };
 
-      let response = await readFollowUp(token);
+      let response = await readJournal(token);
 
       assert.strictEqual(response.status, 200, response.text);
-      assert.true(response.body.late);
-      assert.strictEqual(response.body.state, 'unread');
+      assert.true(response.body.batch.late);
+      assert.strictEqual(response.body.batch.state, 'unread');
+      assert.notOk(await resultsRead(), 'a fallback records no results read');
     });
 
-    test('only the batch’s own follow-up reads it for its results', async function (assert) {
-      await submitPlanned();
-      let { token } = await runningRun(AUTOMATION, '2026-11-12T11:30:00.000Z');
+    test('a run with no journal, or whose journal waits on no batch, reads no batch', async function (assert) {
+      await switchOn();
+      let { run, token } = await runningRun(
+        AUTOMATION,
+        '2026-11-12T11:30:00.000Z',
+      );
       let callsBefore = sent.length;
 
-      let response = await readFollowUp(token);
+      let none = await readJournal(token);
+      assert.strictEqual(none.status, 404, 'a run that never waited has none');
 
-      assert.strictEqual(response.status, 403);
+      await dbAdapter.execute(
+        `INSERT INTO automation_run_journals (run_id, entries, chars) VALUES ($1, $2::jsonb, 10)`,
+        {
+          bind: [
+            run.id,
+            JSON.stringify([
+              { method: 'fs.readText', args: '["a"]', value: '"b"' },
+            ]),
+          ],
+        },
+      );
+      let answered = await readJournal(token);
+      assert.strictEqual(answered.status, 200, answered.text);
+      assert.strictEqual(answered.body.batch, null);
       assert.strictEqual(
         sent.length,
         callsBefore,
@@ -1567,51 +1659,535 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('a batch’s requests are dropped once its follow-up has ended, and kept while it hasn’t', async function (assert) {
-      await submitPlanned();
-      let { run } = await followUpRun();
+    test('a batch’s requests are dropped once its run has ended, and kept while it hasn’t', async function (assert) {
+      let { run } = await submitted();
 
       await dropFinishedAIBatchRequests(dbAdapter);
       assert.ok(
         await getAIBatchRequests(dbAdapter, 'batch_123'),
-        'a running follow-up may still send them',
+        'a run that may go on may still send them',
       );
 
-      // A pause holds the running follow-up that used tab time: it ends in
-      // favor of a new pending run of the batch, which may still send them.
-      await addAutomationRunTabTime(dbAdapter, run.id, 250);
-      let paused = await pauseAutomation(
-        dbAdapter,
-        { automationId: AUTOMATION, user: PAYER },
-        { matrixServerName: 'localhost', virtualNetwork: new VirtualNetwork() },
-      );
-      assert.true(paused.ok);
-      assert.strictEqual(
-        (await getAutomationRun(dbAdapter, run.id))?.state,
-        'canceled',
-      );
+      await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
       await dropFinishedAIBatchRequests(dbAdapter);
-      assert.ok(
+      assert.strictEqual(
         await getAIBatchRequests(dbAdapter, 'batch_123'),
-        'a held follow-up’s replacement may still send them',
-      );
-
-      let replacement = (await getAIBatch(dbAdapter, 'batch_123'))!;
-      let [row] = await dbAdapter.execute(
-        `SELECT follow_up_run_id FROM ai_batches WHERE batch_id = 'batch_123'`,
-      );
-      assert.notStrictEqual(row.follow_up_run_id, run.id);
-      let next = await started(String(row.follow_up_run_id));
-      await finishAutomationRun(dbAdapter, next.run.id, 1, {
-        state: 'complete',
-      });
-      await dropFinishedAIBatchRequests(dbAdapter);
-      assert.strictEqual(
-        await getAIBatchRequests(dbAdapter, replacement.batchId),
         undefined,
-        'the follow-up that ends for good drops them',
+        'the run that ends drops them',
       );
     });
+
+    module("OpenRouter's completion webhook", function (hooks) {
+      const WEBHOOK_SECRET = 'whsec-or-batches-5d1e8a7c42b9f063';
+
+      hooks.beforeEach(async function () {
+        await setPlatformSecret(dbAdapter, {
+          name: AI_BATCH_WEBHOOK_SECRET_NAME,
+          value: WEBHOOK_SECRET,
+          note: 'the batch webhook signing secret',
+        });
+      });
+
+      // A run that submitted `batch_123` and then waits on it, as a pass
+      // that sent its requests as a batch leaves it.
+      async function waiting(): Promise<AutomationRun> {
+        let { run } = await submitted();
+        let waited = await waitAutomationRun(dbAdapter, run.id, 1, {
+          runId: run.id,
+          scheduledAt: '2026-11-11T11:30:00.000Z',
+          dryRun: false,
+        });
+        if (!waited) {
+          throw new Error('expected the run to wait on its batch');
+        }
+        return waited;
+      }
+
+      function signature(
+        body: string,
+        { secret = WEBHOOK_SECRET, at = Date.now() } = {},
+      ) {
+        let t = String(Math.floor(at / 1000));
+        let v1 = createHmac('sha256', secret)
+          .update(`${t},${body}`, 'utf8')
+          .digest('hex');
+        return `t=${t},v1=${v1}`;
+      }
+
+      function deliver(
+        {
+          type = 'batch.completed',
+          batchId = 'batch_123',
+          key,
+          eventId = 'evt_7f3a',
+        }: {
+          type?: string;
+          batchId?: string;
+          key?: string;
+          eventId?: string | null;
+        } = {},
+        sign: (body: string) => string = (body) => signature(body),
+      ) {
+        let idempotencyKey = key ?? `${batchId}-${type.replace('batch.', '')}`;
+        let body = JSON.stringify({
+          ...(eventId === null ? {} : { id: eventId }),
+          object: 'event',
+          type,
+          created_at: Math.floor(Date.now() / 1000),
+          data: { id: batchId },
+        });
+        return request
+          .post(AI_BATCH_CALLBACK_PATH)
+          .set('Content-Type', 'application/json')
+          .set('X-OpenRouter-Signature', sign(body))
+          .set('X-OpenRouter-Idempotency-Key', idempotencyKey)
+          .send(body);
+      }
+
+      function completed() {
+        return {
+          status: 200,
+          body: {
+            id: 'batch_123',
+            status: 'completed',
+            finalized_at: Math.floor(Date.now() / 1000),
+            request_counts: { total: 2, completed: 2, failed: 0 },
+          },
+        };
+      }
+
+      async function runJobs(run: AutomationRun) {
+        return (await dbAdapter.execute(
+          `SELECT id FROM jobs WHERE args->>'dedupeKey' = $1`,
+          {
+            bind: [`automation:${run.automationId}:${run.trigger}:${run.slot}`],
+          },
+        )) as { id: number }[];
+      }
+
+      async function gets() {
+        return sent.filter(
+          ({ method, url }) =>
+            method === 'GET' && url.endsWith('/batches/batch_123'),
+        ).length;
+      }
+
+      test("a signed delivery records the batch's final status and starts the run's next pass at once", async function (assert) {
+        let run = await waiting();
+        let jobsBefore = (await runJobs(run)).length;
+        statusAnswer = completed();
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 200, response.text);
+        assert.deepEqual(response.body, {
+          batchId: 'batch_123',
+          state: 'completed',
+          runStarted: true,
+        });
+
+        let batch = await getAIBatch(dbAdapter, 'batch_123');
+        assert.strictEqual(batch?.state, 'completed', 'the status is recorded');
+        assert.strictEqual(
+          batch?.callbackKey,
+          'evt_7f3a',
+          "the event's id is recorded",
+        );
+        assert.notStrictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+          'the run goes on',
+        );
+        assert.strictEqual(
+          (await runJobs(run)).length,
+          jobsBefore + 1,
+          "the run's own job is enqueued for its next pass",
+        );
+        let [line] = (await dbAdapter.execute(
+          `SELECT message FROM automation_run_log WHERE run_id = $1 AND kind = 'trigger' ORDER BY seq DESC LIMIT 1`,
+          { bind: [run.id] },
+        )) as { message: string }[];
+        assert.true(
+          line?.message.startsWith(
+            'Batch batch_123 of 2 AI requests completed',
+          ),
+          line?.message,
+        );
+      });
+
+      test('a delivery whose signature does not verify is refused, and the run keeps waiting', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        let readsBefore = await gets();
+
+        for (let [why, sign] of [
+          [
+            'another secret',
+            (body: string) => signature(body, { secret: 'whsec-other-0000' }),
+          ],
+          ['no v1', () => `t=${Math.floor(Date.now() / 1000)}`],
+          [
+            'signed too long ago',
+            (body: string) =>
+              signature(body, { at: Date.now() - 10 * 60 * 1000 }),
+          ],
+          [
+            'a body other than the one signed',
+            () =>
+              signature('{"type":"batch.completed","data":{"id":"batch_999"}}'),
+          ],
+          ['no signature', () => ''],
+        ] as [string, (body: string) => string][]) {
+          let response = await deliver({}, sign);
+          assert.strictEqual(response.status, 401, why);
+        }
+
+        assert.strictEqual(
+          await gets(),
+          readsBefore,
+          'OpenRouter is not asked about the batch',
+        );
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+        assert.strictEqual(
+          (await getAIBatch(dbAdapter, 'batch_123'))?.callbackKey,
+          null,
+        );
+      });
+
+      test('a repeat delivery is dropped by its idempotency key', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        assert.strictEqual((await deliver()).status, 200);
+        let readsAfterFirst = await gets();
+        let jobsAfterFirst = (await runJobs(run)).length;
+
+        let repeat = await deliver();
+        assert.strictEqual(
+          repeat.status,
+          200,
+          'OpenRouter stops delivering it',
+        );
+        assert.deepEqual(repeat.body, { batchId: 'batch_123', repeat: true });
+        assert.strictEqual(
+          await gets(),
+          readsAfterFirst,
+          'the repeat reads nothing from OpenRouter',
+        );
+        assert.strictEqual(
+          (await runJobs(run)).length,
+          jobsAfterFirst,
+          'and enqueues nothing',
+        );
+      });
+
+      test('a signed delivery replayed under another idempotency key is still a repeat, since its event id is signed', async function (assert) {
+        await waiting();
+        statusAnswer = completed();
+        assert.strictEqual((await deliver()).status, 200);
+        let readsAfterFirst = await gets();
+
+        let replay = await deliver({ key: 'batch_123-replayed' });
+        assert.strictEqual(replay.status, 200);
+        assert.deepEqual(replay.body, { batchId: 'batch_123', repeat: true });
+        assert.strictEqual(await gets(), readsAfterFirst, 'nothing is read');
+      });
+
+      test('a delivery whose event has no id is deduped by its idempotency key, and one with neither is ignored', async function (assert) {
+        await waiting();
+        statusAnswer = completed();
+        assert.strictEqual((await deliver({ eventId: null })).status, 200);
+        assert.strictEqual(
+          (await getAIBatch(dbAdapter, 'batch_123'))?.callbackKey,
+          'batch_123-completed',
+        );
+        let repeat = await deliver({ eventId: null });
+        assert.true(repeat.body.repeat, 'the same key is a repeat');
+
+        let neither = await deliver({ eventId: null, key: '' });
+        assert.strictEqual(neither.status, 200);
+        assert.deepEqual(neither.body, { ignored: true });
+      });
+
+      test('a delivery whose run fails to start is answered 500 and not recorded, and its redelivery starts the run', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        let publish = sinon
+          .stub(queuePublisher, 'publish')
+          .rejects(new Error('the queue is down'));
+        let failed;
+        try {
+          failed = await deliver();
+        } finally {
+          publish.restore();
+        }
+        assert.strictEqual(failed.status, 500, failed.text);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+          'the run keeps waiting',
+        );
+        let batch = await getAIBatch(dbAdapter, 'batch_123');
+        assert.strictEqual(batch?.state, 'completed', 'the status is recorded');
+        assert.strictEqual(
+          batch?.callbackKey,
+          null,
+          'the delivery is not taken as handled',
+        );
+
+        let redelivered = await deliver();
+        assert.strictEqual(redelivered.status, 200, redelivered.text);
+        assert.true(
+          redelivered.body.runStarted,
+          'the redelivery starts the run',
+        );
+      });
+
+      test("a delivery that arrives before OpenRouter's GET shows the final status reads the batch again", async function (assert) {
+        let run = await waiting();
+        statusQueue = [statusAnswer];
+        statusAnswer = completed();
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 200, response.text);
+        assert.true(response.body.runStarted);
+        assert.notStrictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+      });
+
+      test('a delivery for a batch OpenRouter still shows open is answered 503 for a redelivery, and the run keeps waiting', async function (assert) {
+        let run = await waiting();
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 503, response.text);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+        assert.strictEqual(
+          (await getAIBatch(dbAdapter, 'batch_123'))?.callbackKey,
+          null,
+          'the redelivery is not taken for a repeat',
+        );
+      });
+
+      test('a delivery for a batch with no record is answered 404', async function (assert) {
+        let response = await deliver({ batchId: 'batch_unknown' });
+        assert.strictEqual(response.status, 404, response.text);
+      });
+
+      test('a delivery is answered 503 while the signing secret is not set', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        await deletePlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME, {
+          note: 'removing the batch webhook signing secret',
+        });
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 503, response.text);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+      });
+
+      test("a webhook that never arrives: the tick reads the waiting run's batch and starts its next pass", async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+
+        let checked = await checkWaitingAIBatches(dbAdapter);
+        assert.deepEqual(checked, { ended: 1, open: 0, failed: 0 });
+        assert.strictEqual(
+          (await getAIBatch(dbAdapter, 'batch_123'))?.state,
+          'completed',
+        );
+
+        let published: unknown[] = [];
+        let [pass, ...others] = await startDueWaitingRuns(dbAdapter, {
+          queue: recordingQueue(published),
+          virtualNetwork,
+        });
+        assert.strictEqual(others.length, 0);
+        assert.strictEqual(pass?.kind, 'started');
+        assert.strictEqual(pass?.runId, run.id);
+        assert.strictEqual(published.length, 1, "the run's job is enqueued");
+      });
+
+      test("the tick task reads waiting runs' batches before it looks for due runs, and starts the run whose batch ended", async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        let published: unknown[] = [];
+        let logged: string[] = [];
+        let log = {
+          info: (message: string) => logged.push(message),
+          warn: (message: string) => logged.push(message),
+          error: (message: string) => logged.push(message),
+          debug: () => {},
+        };
+        let result = await automationTick({
+          dbAdapter,
+          queuePublisher: recordingQueue(published),
+          virtualNetwork,
+          definitionLookup: {},
+          log,
+          reportStatus: () => {},
+          reportRealmEvent: () => {},
+          aiBatchSettlement: aiBatchSettlementFor(dbAdapter),
+        } as any)({ jobInfo: { jobId: 1, reservationId: 1 } } as any);
+
+        assert.strictEqual(result.batchesEnded, 1, 'the batch read as ended');
+        assert.strictEqual(result.passesStarted, 1, 'and its run went on');
+        assert.strictEqual(published.length, 1, "the run's job is enqueued");
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'pending',
+        );
+        assert.true(
+          logged.some((line) => line.includes(`run ${run.id}`)),
+          logged.join('\n'),
+        );
+      });
+
+      test("a read that hangs gives up at its timeout, the check stops at its budget, and the batch it couldn't read takes its turn behind the rest", async function (assert) {
+        await waiting();
+        fetchStub.callsFake(
+          (_input: unknown, init?: RequestInit) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () =>
+                reject(init.signal!.reason),
+              );
+            }),
+        );
+        let started = Date.now();
+        let checked = await checkWaitingAIBatches(dbAdapter, {
+          readTimeoutMs: 200,
+          budgetMs: 1_000,
+        });
+        assert.true(
+          Date.now() - started < 5_000,
+          `the check ended in ${Date.now() - started} ms`,
+        );
+        assert.deepEqual(checked, { ended: 0, open: 0, failed: 1 });
+        let [row] = (await dbAdapter.execute(
+          `SELECT waiting_checked_at FROM ai_batches WHERE batch_id = 'batch_123'`,
+        )) as { waiting_checked_at: string | null }[];
+        assert.ok(
+          row?.waiting_checked_at,
+          'the attempt is recorded though the read failed',
+        );
+      });
+
+      test('a delivery for a run whose automation is paused records the batch and leaves the run waiting for a resume', async function (assert) {
+        let run = await waiting();
+        statusAnswer = completed();
+        let paused = await pauseAutomation(
+          dbAdapter,
+          { automationId: AUTOMATION, user: PAYER },
+          {
+            matrixServerName: 'localhost',
+            virtualNetwork: new VirtualNetwork(),
+          },
+        );
+        assert.true(paused.ok, 'the automation is paused');
+
+        let response = await deliver();
+        assert.strictEqual(response.status, 200, response.text);
+        assert.false(response.body.runStarted, 'the run is not started');
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+        let batch = await getAIBatch(dbAdapter, 'batch_123');
+        assert.strictEqual(batch?.state, 'completed');
+        assert.strictEqual(
+          batch?.callbackKey,
+          'evt_7f3a',
+          'the delivery is handled, so OpenRouter stops delivering it',
+        );
+
+        await dbAdapter.execute(
+          `UPDATE automations SET state = 'active', pause_reason = NULL, paused_by = NULL, pause_problems = NULL WHERE automation_id = $1`,
+          { bind: [AUTOMATION] },
+        );
+        let published: unknown[] = [];
+        let [pass] = await startResumedWaitingRuns(dbAdapter, AUTOMATION, {
+          queue: recordingQueue(published),
+          virtualNetwork,
+        });
+        assert.strictEqual(
+          pass?.kind,
+          'started',
+          'a resume starts it from the status the delivery recorded',
+        );
+      });
+
+      test('a signed delivery that is not a batch event is answered 200 and ignored, since no redelivery could be acted on', async function (assert) {
+        let run = await waiting();
+        let readsBefore = await gets();
+        let response = await deliver({ type: 'video.completed' });
+        assert.strictEqual(response.status, 200, response.text);
+        assert.deepEqual(response.body, { ignored: true });
+        assert.strictEqual(await gets(), readsBefore);
+        assert.strictEqual(
+          (await getAutomationRun(dbAdapter, run.id))?.state,
+          'waiting',
+        );
+      });
+
+      test('a delivery body over the limit is refused before its signature is checked', async function (assert) {
+        let response = await request
+          .post(AI_BATCH_CALLBACK_PATH)
+          .set('Content-Type', 'application/json')
+          .set('X-OpenRouter-Signature', 't=1,v1=00')
+          .set('X-OpenRouter-Idempotency-Key', 'batch_123-completed')
+          .send(JSON.stringify({ pad: 'x'.repeat(70 * 1024) }));
+        assert.strictEqual(response.status, 413, response.text);
+      });
+
+      test('the tick reads only open batches that runs wait on before their deadline', async function (assert) {
+        let { run } = await submitted();
+        assert.deepEqual(
+          await checkWaitingAIBatches(dbAdapter),
+          { ended: 0, open: 0, failed: 0 },
+          'a running run’s batch is not read',
+        );
+
+        await waitAutomationRun(dbAdapter, run.id, 1, {
+          runId: run.id,
+          scheduledAt: '2026-11-11T11:30:00.000Z',
+          dryRun: false,
+        });
+        assert.deepEqual(
+          await checkWaitingAIBatches(dbAdapter),
+          { ended: 0, open: 1, failed: 0 },
+          'an open batch a run waits on is read',
+        );
+        assert.deepEqual(
+          await checkWaitingAIBatches(dbAdapter, {
+            now: new Date(Date.now() + 2 * 60 * 60 * 1000),
+          }),
+          { ended: 0, open: 0, failed: 0 },
+          'a batch past its deadline is not: its run goes on at the deadline',
+        );
+      });
+    });
+
+    // A queue that keeps what it is asked to publish.
+    function recordingQueue(published: unknown[] = []) {
+      return {
+        publish: async (args: unknown) => {
+          published.push(args);
+          return {
+            id: published.length,
+            done: new Promise(() => {}),
+          } as unknown as Job<any>;
+        },
+        destroy: async () => {},
+      } as unknown as QueuePublisher;
+    }
 
     test('_request-forward refuses OpenRouter batch URLs', async function (assert) {
       let session = createRealmServerJWT(
@@ -1646,6 +2222,94 @@ module(basename(import.meta.filename), function () {
         );
       }
       assert.strictEqual(sent.length, 0, 'nothing went to OpenRouter');
+    });
+  });
+  module('the completion webhook’s callback URL and signature', function () {
+    test('a deployed HTTPS server submits with its callback URL, and a local one with none', function (assert) {
+      assert.strictEqual(
+        aiBatchCallbackURL('https://app.boxel.ai/'),
+        'https://app.boxel.ai/_ai-batch-callback',
+      );
+      for (let local of [
+        'http://localhost:4201/',
+        'https://localhost:4201/',
+        'https://host.realm.localhost/',
+        'http://127.0.0.1:4445/',
+        'http://app.boxel.ai/',
+      ]) {
+        assert.strictEqual(aiBatchCallbackURL(local), undefined, local);
+      }
+    });
+
+    test('the callback URL comes before the requests in the submit body', function (assert) {
+      let body = openRouterBatchSubmitBody({
+        model: MODEL,
+        requests: [{ customId: 'ticket-1', body: chatBody('one') }],
+        callbackURL: 'https://app.boxel.ai/_ai-batch-callback',
+      });
+      let keys = Object.keys(JSON.parse(body));
+      assert.deepEqual(keys, [
+        'endpoint',
+        'model',
+        'completion_window',
+        'callback_url',
+        'requests',
+      ]);
+      assert.notOk(
+        'callback_url' in
+          JSON.parse(openRouterBatchSubmitBody({ model: MODEL, requests: [] })),
+        'a submit with no callback URL carries none',
+      );
+    });
+
+    test('a signature verifies over the timestamp, a comma and the raw body', function (assert) {
+      let secret = 'whsec-or-batches-5d1e8a7c42b9f063';
+      let rawBody = Buffer.from(
+        '{"type":"batch.completed","data":{"id":"b1"}}',
+      );
+      let now = 1_790_000_000_000;
+      let t = String(now / 1000);
+      let v1 = createHmac('sha256', secret)
+        .update(Buffer.concat([Buffer.from(`${t},`), rawBody]))
+        .digest('hex');
+      assert.true(
+        verifyOpenRouterSignature({
+          header: `t=${t},v1=${v1}`,
+          rawBody,
+          secret,
+          now,
+        }),
+      );
+      assert.true(
+        verifyOpenRouterSignature({
+          header: `t=${t},v1=${'0'.repeat(64)},v1=${v1}`,
+          rawBody,
+          secret,
+          now,
+        }),
+        'any one of several v1 signatures is enough',
+      );
+      assert.false(
+        verifyOpenRouterSignature({
+          header: `t=${t},v1=${v1}`,
+          rawBody,
+          secret,
+          now: now + 6 * 60 * 1000,
+        }),
+        'a signature over five minutes old is refused',
+      );
+      assert.false(
+        verifyOpenRouterSignature({
+          header: `t=${t},v1=${v1.slice(2)}`,
+          rawBody,
+          secret,
+          now,
+        }),
+        'a malformed signature is refused',
+      );
+      assert.false(
+        verifyOpenRouterSignature({ header: undefined, rawBody, secret, now }),
+      );
     });
   });
 });

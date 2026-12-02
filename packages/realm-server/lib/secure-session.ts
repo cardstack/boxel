@@ -1751,15 +1751,40 @@ export async function endSecureSession(
   return rows.length > 0;
 }
 
-// Signs the user's secure windows out, in every browser, when they sign out of
-// the app: the app page can neither read the window's storage nor reach the
-// window, so only the server can end its session. Rows are expired, not
-// deleted, as `endSecureSession` does. The CLI's sessions are left alone; the
-// CLI usually runs on another machine, and `boxel keys sign-out` ends them.
+// Signs the user's secure windows out when they sign out of the app: the app
+// page can neither read the window's storage nor reach the window, so only the
+// server can end its session. Rows are expired, not deleted, as
+// `endSecureSession` does. The CLI's sessions are left alone; the CLI usually
+// runs on another machine, and `boxel keys sign-out` ends them.
+//
+// Given the Matrix device the outgoing app session signed in as
+// (`appDeviceId`), the window rows bound to that device end (the windows that
+// handed their sign-in to this app session, `bindAppDevice`). Rows bound to
+// another device are left: they belong to the user's app sessions in other
+// browsers, which are still signed in, and ending them would leave those apps
+// beside a secure window that says it is signed out. The rows bound to no
+// device end too, since a framed app, which never reaches the secure origin's
+// sign-out page, has only this request to end its browser's windows. That
+// also ends an unbound window in another browser, which can be serving a
+// signed-in app: one signed in on the `authorize` or `device` page, or on
+// `sign-in` without a `return`, beside an app signed in with a CLI-minted
+// token. Its key pages then say to sign in (ADR 005, Rationale). Without a
+// device, every window row of the user ends.
 export async function endWindowSessions(
   dbAdapter: DBAdapter,
   user: string,
+  appDeviceId?: string,
 ): Promise<void> {
+  if (appDeviceId !== undefined) {
+    await dbAdapter.execute(
+      `UPDATE secure_sessions
+          SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL
+        WHERE user_id = $1 AND client = 'window'
+          AND (app_device_id = $2 OR (app_device_id IS NULL AND ${UNENDED}))`,
+      { bind: [user, appDeviceId] },
+    );
+    return;
+  }
   await dbAdapter.execute(
     `UPDATE secure_sessions
         SET expires_at = LEAST(expires_at, NOW()), app_device_id = NULL

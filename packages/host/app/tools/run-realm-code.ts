@@ -40,17 +40,14 @@ import {
   type SearchEntryWireQuery,
   type BaseOperation,
   type OperationWriteResult,
-  type AIBatchFollowUpRead,
 } from '@cardstack/runtime-common';
 import {
   SKILL_FEATURE_REALMS,
   realmsOfDisabledFeatures,
   sessionSkillFeatures,
 } from '@cardstack/runtime-common/ai/debug';
-import {
-  BATCH_RUN_TRIGGER,
-  DEFAULT_BATCH_DEADLINE_MINUTES,
-} from '@cardstack/runtime-common/automation-declaration';
+import { DEFAULT_BATCH_DEADLINE_MINUTES } from '@cardstack/runtime-common/automation-declaration';
+import type { RunJournalRead } from '@cardstack/runtime-common/automation-run-journal';
 import { isWrite } from '@cardstack/runtime-common/card-operations';
 import { LOCAL_SOURCE_URL_PREFIX } from '@cardstack/runtime-common/matrix-constants';
 
@@ -120,11 +117,8 @@ import {
 import {
   DEFAULT_WEB_SEARCH_LLM,
   jsonBytes,
-  readResolveAnswer,
   RESOLVE_LLM,
   resolve as resolveJSON,
-  resolveBatchRequest,
-  resolveChatBody,
   resolveRequest,
   webRead,
   webReadRequest,
@@ -142,11 +136,20 @@ import {
   RoomActions,
   type RequestedRoomChanges,
 } from '../lib/realm-runner/room-actions';
+import {
+  divergedError,
+  journalFromRead,
+  runReplay,
+  type ResolveChat,
+  type SubmitRunBatch,
+} from '../lib/realm-runner/run-batching';
+import { RunJournal } from '../lib/realm-runner/run-journal';
 import { runRealmOf, runRootURL } from '../lib/realm-runner/run-realm';
 import runRealmCode, {
   DeadlineExtension,
   RealmCallFailure,
   RealmScriptError,
+  RunPassEnded,
   scriptLocationOf,
 } from '../lib/realm-runner/runner';
 import {
@@ -207,8 +210,6 @@ import type {
   RunProgressSink,
 } from '../lib/realm-runner/automation';
 import type {
-  AutomationBatch,
-  AutomationBatchResult,
   AutomationRunContext,
   RealmRunnerCallMethod,
   RealmRunnerSurface,
@@ -403,7 +404,6 @@ const RESEARCH_METHODS = new Set<RealmRunnerCallMethod>([
   'web.search',
   'web.read',
   'resolve',
-  'resolve.batch',
 ]);
 
 // The run's research requests. Each goes through the realm server's proxy,
@@ -419,73 +419,8 @@ interface Research {
     signal: AbortSignal,
   ): Promise<WebReadResult>;
   resolve(request: ResolveRequest, signal: AbortSignal): Promise<ResolveResult>;
-  // Sends a chat completion body `resolveChatBody` built, as `realm.resolve`
-  // sends one: a batch's follow-up sends its batch's requests this way when
-  // the batch has no results to give.
-  resolveChat?(
-    body: Record<string, unknown>,
-    signal: AbortSignal,
-  ): Promise<ResolveResult>;
-  // `realm.resolve.batch`, on the automation surface only. A run that
-  // commits submits the batch (`submit`); a Preview sends its requests at
-  // once, at the normal price, instead (`inline`). `refused` says why the
-  // run may not batch at all.
-  batch?:
-    | ({
-        // The deadline of a batch whose script sets none: the automation
-        // card's `batchDeadlineMinutes`.
-        defaultDeadlineMinutes: number;
-      } & ({ submit: SubmitResolveBatch } | { inline: true }))
-    | { refused: string };
 }
 
-// The answers a Preview's `realm.resolve.batch` got by sending its requests
-// at once, at the normal price, which the Preview's follow-up pass reads as
-// `realm.current.automation.batch`.
-export interface InlineResolveBatch {
-  deadline: string;
-  milestone: string;
-  results: AutomationBatchResult[];
-}
-
-// What a late batch came to, as its follow-up's task says it: the deadline
-// passed with the batch still open, or the batch ended with no results.
-function lateBatchOutcome(state: string): string {
-  switch (state) {
-    case 'failed':
-    case 'expired':
-      return `Batch ${state}`;
-    case 'cancelled':
-      return 'Batch canceled';
-    case 'gone':
-      return 'Batch results deleted';
-    case 'unread':
-      return "Batch couldn't be read";
-    default:
-      return 'Deadline reached';
-  }
-}
-
-// How many of a Preview's batched requests are in flight at once.
-const INLINE_BATCH_CONCURRENCY = 4;
-
-// One batch of `realm.resolve` requests, as the realm server's batch path
-// takes it: each request's chat completion body under the position it has in
-// the script's list, and how many seconds after the submit the follow-up
-// run starts at the latest.
-export interface ResolveBatchSubmit {
-  model: string;
-  deadlineSeconds: number;
-  // The run milestone the batch starts, which its follow-up enters again.
-  milestone: string;
-  requests: { customId: string; body: Record<string, unknown> }[];
-}
-
-// Submits a batch with the run's token. Answers OpenRouter's id for it.
-export type SubmitResolveBatch = (
-  submit: ResolveBatchSubmit,
-  signal: AbortSignal,
-) => Promise<{ id: string }>;
 // A file as the realm serves it. `content` is empty unless the file is UTF-8
 // text; `tooLarge` marks a text file whose body was not read.
 type ReadSource = (url: string) => Promise<{
@@ -809,7 +744,6 @@ const REQUIRES_WRITE: Record<RealmRunnerCallMethod, boolean> = {
   'web.search': false,
   'web.read': false,
   resolve: false,
-  'resolve.batch': false,
   transform: false,
   activity: false,
   plan: false,
@@ -873,7 +807,6 @@ const REQUIRES_READ: Record<RealmRunnerCallMethod, boolean> = {
   'web.search': false,
   'web.read': false,
   resolve: false,
-  'resolve.batch': false,
   transform: false,
   activity: false,
   plan: false,
@@ -1415,8 +1348,6 @@ class RealmFsSession {
           return await this.webRead(args[0], args[1]);
         case 'resolve':
           return await this.resolveData(args[0]);
-        case 'resolve.batch':
-          return await this.resolveBatch(args[0], args[1]);
         default:
           throw new Error(`Unknown realm call: ${String(method)}`);
       }
@@ -1521,214 +1452,6 @@ class RealmFsSession {
     }
   }
 
-  // realm.resolve.batch: submits the requests as one batch, which starts
-  // the batch's run milestone and ends the run's part in it. A follow-up run
-  // picks up the answers. A run submits one batch: its milestone is where
-  // the run stops and the follow-up carries on.
-  //
-  // A Preview submits no batch (ADR 030 §1.1): it sends the requests at
-  // once, at the normal price, each counted as a `realm.resolve` call, and
-  // keeps their answers (`inlineBatch`) for the follow-up pass the Preview
-  // runs once the script finishes, so the person sees the whole flow.
-  private batchSubmitted = false;
-  inlineBatch: InlineResolveBatch | undefined;
-
-  private async resolveBatch(rawRequests: unknown, rawOptions: unknown) {
-    let batch = this.research.batch;
-    if (!batch) {
-      throw new Error(
-        "realm.resolve.batch needs an automation run's token to submit a batch, and this run holds none",
-      );
-    }
-    if ('refused' in batch) {
-      throw new Error(batch.refused);
-    }
-    if (this.batchSubmitted) {
-      throw new Error(
-        'An automation run submits at most one batch, and this run has submitted one: put every request that can wait in one realm.resolve.batch call',
-      );
-    }
-    let now = Date.now();
-    let { requests, deadline, milestone } = resolveBatchRequest(
-      rawRequests,
-      rawOptions,
-      {
-        now,
-        defaultDeadlineMinutes: batch.defaultDeadlineMinutes,
-        maxMilestoneChars: MAX_MILESTONE_CHARS,
-      },
-    );
-    this.batchSubmitted = true;
-    this.reportProgress('progress.milestone', [milestone]);
-    let deadlineSeconds = Math.max(1, Math.floor((deadline - now) / 1000));
-    if ('inline' in batch) {
-      return await this.resolveBatchInline(requests, {
-        deadline: new Date(now + deadlineSeconds * 1000).toISOString(),
-        milestone,
-      });
-    }
-    let { submit } = batch;
-    let { id } = await this.withResearchTimeout(
-      'realm.resolve.batch',
-      (signal) =>
-        submit(
-          {
-            model: RESOLVE_LLM,
-            deadlineSeconds,
-            milestone,
-            requests: requests.map((request, index) => ({
-              customId: String(index),
-              body: resolveChatBody(request),
-            })),
-          },
-          signal,
-        ),
-    );
-    let due = new Date(now + deadlineSeconds * 1000).toISOString();
-    this.reportProgress('progress.task', [
-      `Submitted ${requests.length} AI request${requests.length === 1 ? '' : 's'} as one batch, answered by ${due}`,
-    ]);
-    return { batchId: id, requests: requests.length, deadline: due, milestone };
-  }
-
-  // A Preview's batch: each request sent as `realm.resolve` sends it, a few at
-  // a time. A request that fails keeps its error in its place, as a batch
-  // answers each request on its own.
-  private async resolveBatchInline(
-    requests: ResolveRequest[],
-    { deadline, milestone }: { deadline: string; milestone: string },
-  ) {
-    let limit = this.surface.limits.resolveCalls;
-    if (this.resolveCalls + requests.length > limit) {
-      throw new Error(
-        `Realm code may call realm.resolve at most ${limit} times per run, and a Preview sends each of the batch's ${requests.length} requests as one`,
-      );
-    }
-    this.resolveCalls += requests.length;
-    let results: AutomationBatchResult[] = new Array(requests.length);
-    let next = 0;
-    let worker = async () => {
-      while (next < requests.length) {
-        let index = next++;
-        try {
-          let result = await this.withResearchTimeout(
-            'realm.resolve.batch',
-            (signal) => this.research.resolve(requests[index], signal),
-          );
-          this.chargeResearch('realm.resolve.batch', result);
-          results[index] = { output: result.output, model: result.model };
-        } catch (error) {
-          results[index] = {
-            error: coerceErrorMessage(error, 'unknown error'),
-          };
-        }
-      }
-    };
-    await Promise.all(
-      Array.from(
-        { length: Math.min(INLINE_BATCH_CONCURRENCY, requests.length) },
-        worker,
-      ),
-    );
-    this.inlineBatch = { deadline, milestone, results };
-    let failed = results.filter((result) => 'error' in result).length;
-    this.reportProgress('progress.task', [
-      `Preview sent ${requests.length} batched AI request${requests.length === 1 ? '' : 's'} at once, at the normal price${failed ? `; ${failed} failed` : ''}`,
-    ]);
-    return { batchId: null, requests: requests.length, deadline, milestone };
-  }
-
-  // A batch's follow-up, before its script runs: enters the batch's run
-  // milestone again, with the plan the submitting run's script declared from
-  // it on, so the milestones carry on across the two runs, and answers the
-  // batch as `realm.current.automation.batch`. A batch that completed gives
-  // each request its result, read as `realm.resolve` reads its answer. A
-  // late batch has its requests sent again at the normal price, a few at a
-  // time, each counted and charged as a `realm.resolve` call (ADR 030 §1.3).
-  // A request that fails keeps its error in its place.
-  async followUpBatch(read: AIBatchFollowUpRead): Promise<AutomationBatch> {
-    if (read.plan.length > 0) {
-      this.reportProgress('progress.plan', [read.plan]);
-    }
-    this.reportProgress('progress.milestone', [read.milestone]);
-    let count = read.requests.length;
-    let results: AutomationBatchResult[] = new Array(count);
-    if (!read.late) {
-      read.requests.forEach(({ body, answer, error }, index) => {
-        try {
-          if (error !== undefined || !body) {
-            throw new Error(
-              error ?? 'The batch has no answer for this request',
-            );
-          }
-          let result = readResolveAnswer(body, answer);
-          this.chargeResearch('realm.resolve.batch', result);
-          results[index] = { output: result.output, model: result.model };
-        } catch (failure) {
-          results[index] = {
-            error: coerceErrorMessage(failure, 'unknown error'),
-          };
-        }
-      });
-    } else {
-      let resolveChat = this.research.resolveChat;
-      let sent = read.requests.filter(({ body }) => body).length;
-      let limit = this.surface.limits.resolveCalls;
-      if (this.resolveCalls + sent > limit) {
-        throw new Error(
-          `Realm code may call realm.resolve at most ${limit} times per run, and the batch's follow-up sends each of its ${sent} requests as one`,
-        );
-      }
-      this.resolveCalls += sent;
-      let next = 0;
-      let worker = async () => {
-        while (next < count) {
-          let index = next++;
-          let { body, error } = read.requests[index];
-          try {
-            if (!body || !resolveChat) {
-              throw new Error(
-                error ??
-                  "The batch's follow-up has no way to send this request at the normal price",
-              );
-            }
-            let result = await this.withResearchTimeout(
-              'realm.resolve.batch',
-              (signal) => resolveChat!(body!, signal),
-            );
-            this.chargeResearch('realm.resolve.batch', result);
-            results[index] = { output: result.output, model: result.model };
-          } catch (failure) {
-            results[index] = {
-              error: coerceErrorMessage(failure, 'unknown error'),
-            };
-          }
-        }
-      };
-      await Promise.all(
-        Array.from(
-          { length: Math.min(INLINE_BATCH_CONCURRENCY, count) },
-          worker,
-        ),
-      );
-    }
-    let failed = results.filter((result) => 'error' in result).length;
-    let requests = `${count} AI request${count === 1 ? '' : 's'}`;
-    this.reportProgress('progress.task', [
-      (read.late
-        ? `${lateBatchOutcome(read.state)}: sent the batch's ${requests} at the normal price`
-        : `Batch completed: picked up the answers to its ${requests}`) +
-        (failed ? `; ${failed} failed` : ''),
-    ]);
-    return {
-      id: read.id,
-      deadline: read.deadline,
-      milestone: read.milestone,
-      late: read.late,
-      results,
-    };
-  }
-
   private takeWebCall(name: string) {
     if (this.webCalls >= MAX_WEB_CALLS) {
       throw new Error(
@@ -1770,7 +1493,7 @@ class RealmFsSession {
 
   // Runs one research request within RESEARCH_TIMEOUT_MS, and stops it when
   // the run ends.
-  private async withResearchTimeout<T>(
+  async withResearchTimeout<T>(
     name: string,
     request: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
@@ -1807,6 +1530,10 @@ class RealmFsSession {
   ): Promise<unknown> {
     switch (method) {
       case 'fs.readText': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          return await this.readOtherText(other.url);
+        }
         let url = this.resolve(method, args[0]);
         let content = await this.load(url);
         if (content === undefined) {
@@ -1815,6 +1542,20 @@ class RealmFsSession {
         return content;
       }
       case 'fs.exists': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          this.countOtherFile(other.url);
+          let read = await this.otherRealms!.readSource(other.url);
+          if (read.status === 404) {
+            return false;
+          }
+          if (read.status !== 200) {
+            throw new Error(
+              `realm.fs.exists couldn't read ${other.url}: ${read.status}`,
+            );
+          }
+          return true;
+        }
         let url = this.resolve(method, args[0]);
         let found = (await this.lookup(url)) !== undefined;
         // The realm answers a file the user can't read, and that no grant
@@ -1832,6 +1573,24 @@ class RealmFsSession {
       // A listing reads no file content, so it does not count toward
       // MAX_FILES.
       case 'fs.list': {
+        let other = this.inOtherRealm(args[0]);
+        if (other) {
+          let dirURL = other.url.endsWith('/') ? other.url : `${other.url}/`;
+          let listing = await this.otherRealms!.listDirectory(dirURL);
+          if (listing.status === 404) {
+            throw new Error(`Directory not found: ${dirURL}`);
+          }
+          if (listing.status !== 200) {
+            throw new Error(`Unable to list ${dirURL}: ${listing.status}`);
+          }
+          // A path in another realm is its full URL, which every read there
+          // takes.
+          return listing.entries.map(({ name, kind }) => ({
+            name,
+            path: `${dirURL}${name}${kind === 'directory' ? '/' : ''}`,
+            kind,
+          }));
+        }
         let url = this.resolveDirectory(args[0]);
         let listing = await this.listDirectory(url);
         if (listing.status === 404) {
@@ -1975,8 +1734,14 @@ class RealmFsSession {
       // model, and not an instance. The sandbox makes reading `.data` from
       // it, or from a card a search found, throw with this shape.
       case 'cards.get': {
-        let id = this.resolve(method, args[0]).replace(/\.json$/, '');
-        let read = await this.readCard(id);
+        let other = this.inOtherRealm(args[0]);
+        let id = (other ? other.url : this.resolve(method, args[0])).replace(
+          /\.json$/,
+          '',
+        );
+        let read = other
+          ? await this.otherRealms!.readCard(id)
+          : await this.readCard(id);
         if (!('doc' in read)) {
           throw new Error(this.cardReadError(id, read));
         }
@@ -1992,7 +1757,7 @@ class RealmFsSession {
         }
         return {
           id,
-          path: `${this.relative(id)}.json`,
+          path: other ? `${id}.json` : `${this.relative(id)}.json`,
           ...(isResolvedCodeRef(adoptsFrom)
             ? { type: { module: adoptsFrom.module, name: adoptsFrom.name } }
             : {}),
@@ -2748,6 +2513,12 @@ class RealmFsSession {
       url = new URL(path, this.realmURL).href;
     }
     if (!url.startsWith(this.realmURL) || url === this.realmURL) {
+      let other = this.inOtherRealm(url);
+      if (other) {
+        throw new Error(
+          `realm.${method} doesn't reach ${other.realm}: an automation run reads ${other.realm}, and writes only its own realm, ${this.realmURL}`,
+        );
+      }
       throw new Error(`Path is outside this realm: ${path}`);
     }
     return url;
@@ -3201,13 +2972,69 @@ class RealmFsSession {
     return url.slice(this.realmURL.length);
   }
 
+  // The other realms this run reads, set for an automation run whose token
+  // admits them.
+  private otherRealms: OtherRealmReads | undefined;
+
+  readsOtherRealms(reads: OtherRealmReads) {
+    this.otherRealms = {
+      ...reads,
+      realms: reads.realms.map((realm) => ensureTrailingSlash(realm)),
+    };
+  }
+
+  // The URL a path names, and the realm holding it, when the path is an
+  // absolute identifier (a URL or a prefix-form path) in another realm this
+  // run reads. A relative path is always this realm's. The network resolves
+  // the identifier, and `RealmPaths` decides which realm holds it (ADR 002
+  // §1.2).
+  private inOtherRealm(
+    path: unknown,
+  ): { url: string; realm: string } | undefined {
+    if (
+      !this.otherRealms ||
+      typeof path !== 'string' ||
+      !isAbsoluteIdentifier(path)
+    ) {
+      return undefined;
+    }
+    let url: URL;
+    try {
+      url = new URL(this.resolveURL(path));
+    } catch {
+      return undefined;
+    }
+    if (new RealmPaths(new URL(this.realmURL)).inRealm(url)) {
+      return undefined;
+    }
+    let realm = this.otherRealms.realms.find((realm) =>
+      new RealmPaths(new URL(realm)).inRealm(url),
+    );
+    return realm ? { url: url.href, realm } : undefined;
+  }
+
+  // The realm a script names in a search, resolved by the network and
+  // ending in a slash, or undefined when the network can't resolve it.
+  private namedRealm(realm: unknown): string | undefined {
+    if (typeof realm !== 'string' || !isAbsoluteIdentifier(realm)) {
+      return undefined;
+    }
+    try {
+      return ensureTrailingSlash(this.resolveURL(realm));
+    } catch {
+      return undefined;
+    }
+  }
+
   // Why realm.cards.get found no card, with the next step that helps: a read
   // again only for a card a running index pass may still add, and otherwise
   // the call that indexes the file or the fix its error needs. A model that
   // is told to wait for a card no pass will add polls, or edits the card to
   // make the realm index it.
   private cardReadError(id: string, read: Exclude<CardRead, { doc: unknown }>) {
-    let path = `${this.relative(id)}.json`;
+    let path = id.startsWith(this.realmURL)
+      ? `${this.relative(id)}.json`
+      : `${id}.json`;
     switch (read.unread) {
       // The realm-level flag can stay set after a pass whose end event was
       // lost, so the read-again advice carries the same way out as an idle
@@ -3261,10 +3088,26 @@ class RealmFsSession {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new TypeError('realm.cards.search expects a query object');
     }
-    if ('realm' in raw || 'realms' in raw) {
+    let searchIn: string | undefined;
+    if ('realms' in raw || ('realm' in raw && !this.otherRealms)) {
       throw new Error(
-        'realm.cards.search searches only this realm; to search another realm, run code in that realm',
+        this.otherRealms
+          ? 'realm.cards.search searches one realm; name another realm the automation reads with { realm }'
+          : 'realm.cards.search searches only this realm; to search another realm, run code in that realm',
       );
+    }
+    if ('realm' in raw) {
+      let { realm, ...rest } = raw as Record<string, unknown>;
+      raw = rest;
+      let named = this.namedRealm(realm);
+      if (named !== this.realmURL) {
+        if (named === undefined || !this.otherRealms!.realms.includes(named)) {
+          throw new Error(
+            `realm.cards.search searches this realm or another realm the automation reads (${this.otherRealms!.realms.join(', ')}), not ${String(realm)}`,
+          );
+        }
+        searchIn = named;
+      }
     }
     let query = pruneEmptyQueryParts(raw as Query);
     assertQuery(query);
@@ -3278,12 +3121,14 @@ class RealmFsSession {
       { fields: ['item'], scope: 'cards' },
     );
     wireQuery.page = { ...wireQuery.page, size };
-    let doc = await this.search(wireQuery);
+    let doc = searchIn
+      ? await this.otherRealms!.search(searchIn, wireQuery)
+      : await this.search(wireQuery);
     // A realm that fails to answer is reported in the result, not thrown.
     // Answering with no cards would read as a search that found none.
     if (doc.meta.incomplete) {
       throw new Error(
-        `The search in ${this.realmURL} did not answer; no cards were returned`,
+        `The search in ${searchIn ?? this.realmURL} did not answer; no cards were returned`,
       );
     }
 
@@ -3299,7 +3144,8 @@ class RealmFsSession {
       let itemRef = entry.relationships?.item?.data;
       let item =
         itemRef && items.get(resourceIdentity(itemRef.type, itemRef.id));
-      let card = entry.id && item ? this.foundCard(entry.id, item) : undefined;
+      let card =
+        entry.id && item ? this.foundCard(entry.id, item, searchIn) : undefined;
       if (!card) {
         continue;
       }
@@ -3320,15 +3166,19 @@ class RealmFsSession {
     return { cards, total, truncated };
   }
 
+  // A card a search found, in this realm or in `otherRealm`, another realm
+  // the run reads. A card's path in another realm is its full URL.
   private foundCard(
     entryId: string,
     item: CardResource<Saved>,
+    otherRealm?: string,
   ): FoundCard | undefined {
     let id = this.resolveURL(entryId);
-    if (!id.startsWith(this.realmURL)) {
+    let root = otherRealm ?? this.realmURL;
+    if (!id.startsWith(root)) {
       return undefined;
     }
-    let file = this.relative(id);
+    let file = otherRealm ? id : this.relative(id);
     let path = file.endsWith('.json') ? file : `${file}.json`;
     // An item's references are relative to its own id.
     let adoptsFrom = item.meta.adoptsFrom;
@@ -3397,6 +3247,50 @@ class RealmFsSession {
     }
   }
 
+  // A text file in another realm this run reads. It is read fresh each time
+  // and held nowhere: the run never writes it, so no later write needs its
+  // content to check against.
+  private async readOtherText(url: string): Promise<string> {
+    this.countOtherFile(url);
+    let source = await this.otherRealms!.readSource(url);
+    if (source.status === 404) {
+      throw new Error(`File not found: ${url}`);
+    }
+    if (source.binary) {
+      throw new Error(`${url} is a binary file; realm.fs reads only text`);
+    }
+    if (source.status !== 200) {
+      throw new Error(`Unable to read ${url}: ${source.status}`);
+    }
+    if (source.tooLarge || source.content.length > MAX_FILE_SIZE) {
+      throw new Error(`File is too large: ${url}`);
+    }
+    if (!this.readUrls.has(url)) {
+      this.readUrls.add(url);
+      this.bytesRead += source.content.length;
+    }
+    return source.content;
+  }
+
+  // A file another realm holds counts toward the surface's file limit, as a
+  // file in this realm does, the first time the run reads the file.
+  private otherFiles = new Set<string>();
+
+  private countOtherFile(url: string) {
+    if (this.otherFiles.has(url)) {
+      return;
+    }
+    if (
+      this.known.size + this.binary.size + this.otherFiles.size >=
+      this.surface.limits.files
+    ) {
+      throw new Error(
+        `Realm code may touch at most ${this.surface.limits.files} files`,
+      );
+    }
+    this.otherFiles.add(url);
+  }
+
   private async load(url: string): Promise<string | undefined> {
     let content = await this.lookup(url);
     if (content === BINARY) {
@@ -3424,7 +3318,10 @@ class RealmFsSession {
     if (this.binary.has(url)) {
       return BINARY;
     }
-    if (this.known.size + this.binary.size >= this.surface.limits.files) {
+    if (
+      this.known.size + this.binary.size + this.otherFiles.size >=
+      this.surface.limits.files
+    ) {
       throw new Error(
         `Realm code may touch at most ${this.surface.limits.files} files`,
       );
@@ -3630,6 +3527,22 @@ function redactEvent(
   }
 }
 
+// The other realms an automation run reads besides its own (ADR 026 §1.6),
+// and how it reads them. A run reads another realm's files as text and its
+// cards as the realm serves them, as data, so no module of that realm loads
+// into the run's tab (ADR 026 §1.2). A run never writes another realm.
+export interface OtherRealmReads {
+  // Each realm's URL, ending in a slash.
+  realms: string[];
+  readSource: ReadSource;
+  listDirectory: ListDirectory;
+  readCard: ReadCard;
+  search: (
+    realmURL: string,
+    query: SearchEntryWireQuery,
+  ) => Promise<EntryCollectionDocument>;
+}
+
 // What an automation run reads and writes through: the realm, as its run's
 // token admits it. The realm server stages every write in the run's overlay
 // and serves the run's reads through it, so a write lands only when the
@@ -3655,24 +3568,22 @@ export interface AutomationRealmIO {
   searchEntries: SearchEntriesFn;
   // The most bytes a card file may hold, as the realm enforces it.
   cardSizeLimitBytes: number;
+  // The other realms the run's token lets it read, and how it reads them.
+  otherRealms?: OtherRealmReads;
   // realm.resolve's model call, billed to the run's identity and counted
   // against the automation's `resolve` cap.
   resolve: Research['resolve'];
-  // realm.resolve.batch's submit, with the run's token. Without it the
-  // script's batch is refused.
-  resolveBatch?: SubmitResolveBatch;
-  // A batch's follow-up reads its batch with the run's token, before its
-  // script runs (`AIBatchFollowUpRead`).
-  // It throws `BatchNotReadableYet` for a completed batch whose results
-  // couldn't be read yet.
-  readBatchFollowUp?: (
-    batchId: string,
-    signal: AbortSignal,
-  ) => Promise<AIBatchFollowUpRead>;
+  // Submits the batch a pass ends with, with the run's token (ADR 030 §1.2).
+  // Without it the run sends its AI requests at the normal price.
+  submitBatch?: SubmitRunBatch;
+  // Reads the run's journal with the run's token, before a later pass's
+  // script runs (`RunJournalRead`). It throws `BatchNotReadableYet` for a
+  // batch that completed and whose results couldn't be read yet.
+  readRunJournal?: (signal: AbortSignal) => Promise<RunJournalRead>;
   // Sends one of a late batch's requests at the normal price, as
   // `realm.resolve` sends its request: billed to the run's identity and
   // counted against the automation's `resolve` cap.
-  resolveChat?: Research['resolveChat'];
+  resolveChat?: ResolveChat;
 }
 
 export interface AutomationRunOptions {
@@ -3683,17 +3594,18 @@ export interface AutomationRunOptions {
   automation: AutomationRunContext;
   // The automation's `seconds` cap; see `automationTimeLimitMs`.
   secondsCap: number;
-  // The deadline of a batch whose script sets none, in minutes: the
-  // automation card's `batchDeadlineMinutes`.
+  // How long a batch the pass ends with may take, in minutes: the automation
+  // card's `batchDeadlineMinutes`.
   batchDeadlineMinutes?: number;
-  // The automation card's `batchedAI`: whether a Preview's
-  // `realm.resolve.batch` sends its requests, as a run's batch is submitted
-  // only for a card that turns it on.
-  batchedAI?: boolean;
-  // For a batch's follow-up run, the batch's id: the run reads the batch
-  // (`io.readBatchFollowUp`) before its script runs, and the script gets it
-  // as `realm.current.automation.batch`.
-  followUpBatchId?: string;
+  // Whether the pass may send its AI requests as one batch and end (ADR 030
+  // §1.2): a run, not a Preview, whose card turns batched AI on and that has
+  // batches left. Otherwise each `realm.resolve` goes at the normal price.
+  batching?: boolean;
+  // For a later pass of a run that waited on a batch: when the run's first
+  // pass started. The pass reads the run's journal (`io.readRunJournal`)
+  // before its script runs and replays it, and the script's clock reads this
+  // time plus the time the pass has taken (ADR 030 §1.6).
+  replayFrom?: string;
   io: AutomationRealmIO;
   progress: RunProgressSink;
   // Values the run holds that must never reach its progress, such as its
@@ -3703,96 +3615,50 @@ export interface AutomationRunOptions {
 }
 
 export interface AutomationRunResult {
-  // The script's return value, as JSON.
+  // The script's return value, as JSON. Empty for a pass that ended on a
+  // batch.
   scriptResult: string;
-  // The files the run wrote, in the order of their first write.
+  // The files the pass wrote, in the order of their first write.
   written: string[];
-  // Files the run wrote with the content they already held.
+  // Files the pass wrote with the content they already held.
   unchanged: string[];
+  // Set when the pass sent the AI requests its script waits on as one batch
+  // and ended without finishing the script: the run waits on the batch with
+  // this id (ADR 030 §1.2).
+  waitingOn?: string;
 }
 
-// Runs an automation's script on the automation surface (ADR 025): the
-// interactive surface's engine and method names, with the automation's
-// allowlist of methods, its time limit in place of the 100-second deadline,
-// none of the interactive per-run limits, and its progress and console lines
-// sent to `progress` rather than to a chat. A method off the surface rejects
-// in the script with a message that says so. Writes go out through `io`, to
-// be staged; committing them is the caller's step, once this resolves. The
-// script's result, its error and every progress event are redacted with
-// `secrets` before they leave here.
+// Runs one pass of an automation's script on the automation surface (ADR
+// 025): the interactive surface's engine and method names, with the
+// automation's allowlist of methods, its time limit in place of the
+// 100-second deadline, none of the interactive per-run limits, and its
+// progress and console lines sent to `progress` rather than to a chat. A
+// method off the surface rejects in the script with a message that says so.
+// Writes go out through `io`, to be staged; committing them is the caller's
+// step, once the script finishes. The script's result, its error and every
+// progress event are redacted with `secrets` before they leave here.
 //
-// A batch's follow-up (`followUpBatchId`) reads its batch first, within the
-// run's time limit, and its script gets the batch's results, or the answers
-// its requests got at the normal price when the batch has none, in
-// `realm.current.automation.batch` (see `followUpBatch`).
-//
-// A Preview whose script calls `realm.resolve.batch` sends the batch's
-// requests at once, at the normal price, and once the script finishes runs it
-// again as the batch's follow-up, in the same run and within the same time
-// limit, with the answers in `realm.current.automation.batch`. The
-// follow-up reads what the passes before it staged, as a real follow-up
-// reads what its submitting run committed. A follow-up that sends a batch of
-// its own gets a follow-up pass too, so a chain of batches runs to its end
-// unless the time limit stops it first.
+// With `batching`, a script that waits on nothing but `realm.resolve`
+// requests has them sent as one batch, and the pass ends there: the run
+// waits on the batch. A later pass (`replayFrom`) reads the run's journal
+// first, with the batch's answers, and replays it, so the script picks up
+// where the last pass stopped (ADR 030 §1.6, `run-batching.ts`). A Preview
+// never batches: its `realm.resolve` calls go at the normal price, in one
+// pass, as a run without batched AI sends them.
 export async function runAutomationScript(
   options: AutomationRunOptions,
 ): Promise<AutomationRunResult> {
-  let timeoutMs = automationTimeLimitMs(options.secondsCap);
-  let endsAt = Date.now() + timeoutMs;
-  let pass = await runAutomationPass(options, options.automation, timeoutMs, {
-    followUpBatchId: options.followUpBatchId,
-  });
-  let passes = [pass.result];
-  while (pass.inlineBatch) {
-    let { inlineBatch } = pass;
-    options.progress.record({
-      kind: 'activity',
-      at: Date.now(),
-      line: "Preview runs the batch's follow-up now, with the answers its requests got",
-    });
-    pass = await runAutomationPass(
-      options,
-      {
-        ...options.automation,
-        trigger: { label: BATCH_RUN_TRIGGER, kind: 'batch' },
-        scheduledAt: inlineBatch.deadline,
-        batch: {
-          id: null,
-          deadline: inlineBatch.deadline,
-          milestone: inlineBatch.milestone,
-          late: false,
-          results: inlineBatch.results,
-        },
-      },
-      Math.max(1, endsAt - Date.now()),
-    );
-    passes.push(pass.result);
-  }
-  if (passes.length === 1) {
-    return pass.result;
-  }
-  let written = [...new Set(passes.flatMap((result) => result.written))];
-  return {
-    scriptResult: pass.result.scriptResult,
-    written,
-    unchanged: [
-      ...new Set(passes.flatMap((result) => result.unchanged)),
-    ].filter((url) => !written.includes(url)),
-  };
+  return await runAutomationPass(
+    options,
+    automationTimeLimitMs(options.secondsCap),
+  );
 }
 
-// One pass of an automation's script, as `automation` describes the run.
-// Answers what a Preview's `realm.resolve.batch` sent at once, when it did.
 async function runAutomationPass(
   options: AutomationRunOptions,
-  automation: AutomationRunContext,
   timeoutMs: number,
-  { followUpBatchId }: { followUpBatchId?: string } = {},
-): Promise<{
-  result: AutomationRunResult;
-  inlineBatch: InlineResolveBatch | undefined;
-}> {
-  let { code, io, progress, signal } = options;
+): Promise<AutomationRunResult> {
+  let { code, io, progress, signal, automation } = options;
   // The realm server logs each call it makes for the run as it makes it, so
   // the script's lines recorded before a call are sent first, and the run's
   // log keeps one order.
@@ -3809,8 +3675,6 @@ async function runAutomationPass(
     };
   let secrets = options.secrets ?? [];
   let realmURL = ensureTrailingSlash(options.realmURL);
-  let defaultDeadlineMinutes =
-    options.batchDeadlineMinutes ?? DEFAULT_BATCH_DEADLINE_MINUTES;
   let paths = new RealmPaths(new URL(realmURL));
   // Whether a reference, in any form the network resolves, names this realm
   // itself (`root`) or anything in it.
@@ -3837,17 +3701,28 @@ async function runAutomationPass(
     io.readCard,
     afterFlush(io.runOperations),
     io.searchEntries,
-    // Every search stays in the automation's realm.
+    // A search reaches the automation's realm, and the other realms the
+    // run reads that it names.
     (realms) => {
-      let outside = (realms ?? []).filter(
-        (realm) => !inThisRealm(ensureTrailingSlash(realm), true),
+      let readable = new Set(
+        (io.otherRealms?.realms ?? []).map((realm) =>
+          ensureTrailingSlash(realm),
+        ),
+      );
+      let named = (realms ?? []).map((realm) =>
+        ensureTrailingSlash(io.resolveURL(realm, realmURL)),
+      );
+      let outside = named.filter(
+        (realm) => realm !== realmURL && !readable.has(realm),
       );
       if (outside.length > 0) {
         throw new Error(
-          `An automation run searches only its own realm, ${realmURL}, not ${outside.join(', ')}`,
+          readable.size > 0
+            ? `An automation run searches its own realm, ${realmURL}, and the realms it reads (${[...readable].join(', ')}), not ${outside.join(', ')}`
+            : `An automation run searches only its own realm, ${realmURL}, not ${outside.join(', ')}`,
         );
       }
-      return [realmURL];
+      return named.length > 0 ? [...new Set(named)] : [realmURL];
     },
     refused('realm.capture'),
     (reference) => inThisRealm(reference),
@@ -3874,33 +3749,22 @@ async function runAutomationPass(
       search: refused('realm.web.search'),
       read: refused('realm.web.read'),
       resolve: afterFlush(io.resolve),
-      ...(io.resolveChat ? { resolveChat: afterFlush(io.resolveChat) } : {}),
-      // A Preview sends its batch at once, and only when the card turns on
-      // batched AI, as the batch path admits a run's batch only then.
-      ...(automation.dryRun
-        ? {
-            batch: options.batchedAI
-              ? { inline: true as const, defaultDeadlineMinutes }
-              : {
-                  refused:
-                    "realm.resolve.batch needs the automation card to turn on batchedAI, and this card doesn't",
-                },
-          }
-        : io.resolveBatch
-          ? {
-              batch: {
-                submit: afterFlush(io.resolveBatch),
-                defaultDeadlineMinutes,
-              },
-            }
-          : {}),
     },
     () => undefined,
     refused('realm.operations.capabilities'),
     AUTOMATION_SURFACE,
   );
-  let record = (event: RunProgressEvent) =>
+  if (io.otherRealms) {
+    session.readsOtherRealms(io.otherRealms);
+  }
+  // The milestone the script is in, which a batch the pass ends with names.
+  let milestone: string | undefined;
+  let record = (event: RunProgressEvent) => {
+    if (event.kind === 'milestone') {
+      milestone = event.name;
+    }
     progress.record(redactEvent(event, secrets));
+  };
   session.onProgress = record;
   session.onActivity = (line) =>
     record({ kind: 'activity', at: Date.now(), line });
@@ -3929,31 +3793,89 @@ async function runAutomationPass(
     }
   };
   let result;
+  let waitingOn: string | undefined;
+  let stop = signal ?? new AbortController().signal;
   try {
-    if (followUpBatchId !== undefined) {
-      automation = {
-        ...automation,
-        batch: await withinTimeLimit(
-          readFollowUpBatch(session, io, followUpBatchId, signal, endsAt),
-          endsAt,
-          signal,
+    let journal = new RunJournal();
+    let clockOffsetMs: number | undefined;
+    if (options.replayFrom !== undefined) {
+      let read = await withinTimeLimit(
+        readRunJournal(io, stop, endsAt),
+        endsAt,
+        signal,
+      );
+      let resolveChat = io.resolveChat
+        ? afterFlush(io.resolveChat)
+        : async () => {
+            throw new Error(
+              "This run's tab has no way to send a late batch's requests at the normal price",
+            );
+          };
+      let filled = await withinTimeLimit(
+        journalFromRead(read, resolveChat, stop, (work) =>
+          session.withResearchTimeout('realm.resolve', work),
         ),
-      };
+        endsAt,
+        signal,
+      );
+      journal = filled.journal;
+      if (filled.line) {
+        record({ kind: 'task', at: Date.now(), text: filled.line });
+      }
+      clockOffsetMs = Date.parse(options.replayFrom) - Date.now();
     }
-    result = await runRealmCode(
-      {
-        code,
-        // The batch's read and its requests sent at the normal price came
-        // out of the run's time limit.
-        timeoutMs: Math.max(1, endsAt - Date.now()),
-        realmURL,
-        surface: 'automation',
-        automation,
+    let replay = runReplay({
+      journal,
+      batching: options.batching === true && !automation.dryRun,
+      submit: io.submitBatch,
+      resolve: (args) => session.call('resolve', args),
+      deadlineSeconds: Math.max(
+        1,
+        Math.round(
+          (options.batchDeadlineMinutes ?? DEFAULT_BATCH_DEADLINE_MINUTES) * 60,
+        ),
+      ),
+      milestone: () => milestone,
+      // A milestone the script entered before the point where the last pass
+      // stopped is the one a batch from here names.
+      observe: (method, args) => {
+        if (method === 'progress.milestone' && typeof args[0] === 'string') {
+          milestone = args[0];
+        }
       },
-      (method, args) => session.call(method, args),
-      signal,
-      (count) => (session.progressDroppedInWorker = count),
-    );
+      flush: flushProgress,
+      note: (line) => record({ kind: 'task', at: Date.now(), text: line }),
+      signal: stop,
+      onSubmitted: (batchId) => (waitingOn = batchId),
+      model: RESOLVE_LLM,
+    });
+    try {
+      result = await runRealmCode(
+        {
+          code,
+          // The journal's read and a late batch's requests came out of the
+          // run's time limit.
+          timeoutMs: Math.max(1, endsAt - Date.now()),
+          realmURL,
+          surface: 'automation',
+          automation,
+          ...(clockOffsetMs ? { clockOffsetMs } : {}),
+        },
+        (method, args) => session.call(method, args),
+        signal,
+        (count) => (session.progressDroppedInWorker = count),
+        replay,
+      );
+    } catch (error) {
+      if (error instanceof RunPassEnded && waitingOn !== undefined) {
+        await settle();
+        return { scriptResult: '', written: [], unchanged: [], waitingOn };
+      }
+      throw error;
+    }
+    if (journal.untakenEntries > 0) {
+      throw divergedError(journal);
+    }
     await settle();
     // The card updates the script made are saved after it finishes, still
     // inside the run's time limit. A save that fails is the script's
@@ -3991,44 +3913,35 @@ async function runAutomationPass(
     throw redactedError(failure, secrets);
   }
   return {
-    result: {
-      scriptResult: redactSecrets(result.scriptResult, secrets),
-      written: [...session.saved],
-      unchanged: [...session.unchanged],
-    },
-    inlineBatch: session.inlineBatch,
+    scriptResult: redactSecrets(result.scriptResult, secrets),
+    written: [...session.saved],
+    unchanged: [...session.unchanged],
   };
 }
 
-// A batch's follow-up's batch: read with the run's token, then handed to the
-// session, which sends the requests of a late batch at the normal price.
-async function readFollowUpBatch(
-  session: RealmFsSession,
+// The run's journal, read with the run's token before a later pass's script
+// runs. A batch that completed and whose results can't be read yet is asked
+// for again, within at most a third of the pass's time left and ten seconds.
+// A read that never succeeds throws `BatchNotReadableYet`, and the run's tool
+// tells the worker, which puts the run back to waiting for the tick to try
+// again: the batch's results must be used while OpenRouter holds them.
+async function readRunJournal(
   io: AutomationRealmIO,
-  batchId: string,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   endsAt: number,
-): Promise<AutomationBatch> {
-  if (!io.readBatchFollowUp) {
+): Promise<RunJournalRead> {
+  if (!io.readRunJournal) {
     throw new Error(
-      `This run is the follow-up of batch ${batchId}, and its tab has no way to read the batch`,
+      "This run waited on a batch, and its tab has no way to read the run's journal",
     );
   }
-  let readBatch = io.readBatchFollowUp;
-  let stop = signal ?? new AbortController().signal;
-  // A completed batch whose results can't be read yet is asked for again,
-  // within at most a third of the run's time left and ten seconds. A read that
-  // never succeeds throws `BatchNotReadableYet`, and the run's tool tells the
-  // worker, which holds the follow-up for the tick to start again: the
-  // batch's results must be used while OpenRouter holds them.
   let retryUntil =
     Date.now() +
-    Math.min(FOLLOW_UP_READ_RETRY_LIMIT_MS, (endsAt - Date.now()) / 3);
-  let read: AIBatchFollowUpRead | undefined;
-  for (let retry = 0; !read; retry++) {
-    let wait = FOLLOW_UP_READ_BACKOFF_MS[retry];
+    Math.min(JOURNAL_READ_RETRY_LIMIT_MS, (endsAt - Date.now()) / 3);
+  for (let retry = 0; ; retry++) {
+    let wait = JOURNAL_READ_BACKOFF_MS[retry];
     try {
-      read = await readBatch(batchId, stop);
+      return await io.readRunJournal(signal);
     } catch (error) {
       if (
         !(error instanceof BatchNotReadableYet) ||
@@ -4040,19 +3953,23 @@ async function readFollowUpBatch(
       await new Promise((wake) => setTimeout(wake, wait));
     }
   }
-  return await session.followUpBatch(read);
 }
 
-// How long a follow-up waits before each retry of a completed batch it
-// couldn't read yet, and the most it spends retrying. The realm server
-// already retries its own read, so the tab asks once more.
-const FOLLOW_UP_READ_BACKOFF_MS = [2_000];
-const FOLLOW_UP_READ_RETRY_LIMIT_MS = 10_000;
+// How long a pass waits before each retry of a completed batch it couldn't
+// read yet, and the most it spends retrying. The realm server already
+// retries its own read, so the tab asks once more.
+const JOURNAL_READ_BACKOFF_MS = [2_000];
+const JOURNAL_READ_RETRY_LIMIT_MS = 10_000;
 
-// The batch path's answer for a completed batch whose results it couldn't
-// read from OpenRouter: the follow-up asks again, and is held when no try
-// reads it.
+// The realm server's answer for a completed batch whose results it couldn't
+// read from OpenRouter: the pass asks again, and the run goes back to
+// waiting when no try reads it.
 export class BatchNotReadableYet extends Error {}
+
+// The realm server's answer for a batch still being answered and not yet
+// due, as for an attempt that took a pass over right after its submit: the
+// run goes back to waiting on it.
+export class BatchNotDueYet extends Error {}
 
 // Settles as `work` does, or rejects once the run's time limit passes or
 // `signal` aborts, whichever comes first.
@@ -4495,8 +4412,12 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'logLinesMore }, and realm.automations.readPreviewFile(run, path) ' +
     'answers { path, bytes, text?, truncated? } for one file a Preview ' +
     'staged. switchOn answers ' +
-    '{ state, nextRun, keyApprovals: { forYou, byOthers, needShare, ' +
-    'suspended } }: the secure window opens for the approvals in forYou; ' +
+    '{ state, nextRun, keyApprovals: { approved, secureWindow?, forYou, ' +
+    'byOthers, needShare, suspended } }: the Boxel popup opens for the ' +
+    'approvals in forYou, and secureWindow says whether the popup opened ' +
+    '("opened") or the browser blocked the popup ("blocked"); on ' +
+    '"blocked", tell the user to click "Open the popup" in the dialog the ' +
+    'app shows; ' +
     'tell the person who must approve each one in byOthers, that a realm ' +
     'administrator must share a key for each operation in needShare, that ' +
     'each share in suspended waits for its owner to resume the share, and ' +
@@ -4806,8 +4727,8 @@ export default class RunRealmCodeTool extends HostBaseTool<
       estimatedCredits: answer.meta?.estimate?.credits,
       keyApprovals: {
         approved: approvals.approved,
-        // The secure window opened ("opened"), or the browser blocked it and
-        // the app shows the person a button that opens it ("blocked").
+        // The popup opened ("opened"), or the browser blocked the popup and
+        // the app shows the person an "Open the popup" button ("blocked").
         ...(secureWindow ? { secureWindow } : {}),
         forYou: approvals.forYou,
         byOthers: approvals.byOthers,
@@ -5582,23 +5503,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       headers: { Accept: SupportedMimeType.CardSource },
       cache: 'no-store',
     });
-    let { status } = response;
-    if (status !== 200) {
-      await response.body?.cancel();
-      return { status, content: '', binary: false };
-    }
-    if (Number(response.headers.get('content-length')) > MAX_READ_BYTES) {
-      await response.body?.cancel();
-      let contentType = response.headers.get('content-type');
-      let binary = !!contentType && isBinaryContentType(contentType);
-      return { status, content: '', binary, tooLarge: !binary };
-    }
-    let bytes = new Uint8Array(await response.arrayBuffer());
-    try {
-      return { status, content: UTF8.decode(bytes), binary: false };
-    } catch {
-      return { status, content: '', binary: true };
-    }
+    return await sourceRead(response);
   }
 
   // Checks the file still does not exist, and saves the bytes as they are.
@@ -5919,10 +5824,35 @@ export default class RunRealmCodeTool extends HostBaseTool<
   // room. No write is tracked against a chat, and no file is linted, since a
   // run can't write a module. Each call carries the token this tab holds for
   // the realm, which for an automation run is the run's token.
-  automationRealmIO(realmURL: string): AutomationRealmIO {
+  automationRealmIO(
+    realmURL: string,
+    {
+      runToken,
+      otherRealms = [],
+    }: {
+      // The run's token, which a read of another realm carries, since the
+      // tab holds a session for the automation's realm alone (ADR 026 §1.2).
+      runToken?: string;
+      // The other realms the token lets the run read (`run.grantedRealms`,
+      // `run.readRealms`).
+      otherRealms?: string[];
+    } = {},
+  ): AutomationRealmIO {
     let rootURL = ensureTrailingSlash(realmURL);
     let send = this.proxySend();
+    let reads =
+      otherRealms.length > 0
+        ? this.otherRealmReads(
+            otherRealms.map((realm) =>
+              ensureTrailingSlash(
+                this.network.virtualNetwork.resolveURL(realm, rootURL).href,
+              ),
+            ),
+            runToken,
+          )
+        : undefined;
     return {
+      ...(reads ? { otherRealms: reads } : {}),
       readSource: (url) => this.readSource(url),
       writeFile: (url, content, expected) =>
         this.writeFile(undefined, url, content, expected, { lint: false }),
@@ -5936,11 +5866,129 @@ export default class RunRealmCodeTool extends HostBaseTool<
         this.network.virtualNetwork.resolveURL(reference, base).href,
       readCard: (id) => this.readCard(id, rootURL),
       runOperations: (entries) => this.runOperations(entries, rootURL),
-      // The run searches only its own realm, which `runAutomationScript`
-      // holds it to before a search is sent.
-      searchEntries: (query) => this.searchRealm(rootURL, query),
+      // The run searches its own realm and the other realms it reads, which
+      // `runAutomationScript` holds it to before a search is sent. Each realm
+      // answers through its own `_search`, and the answers merge as the
+      // realm server's federated search merges them.
+      searchEntries: async (query, realms) => {
+        let targets = realms?.length ? realms : [rootURL];
+        let docs = await Promise.all(
+          targets.map(async (realm) => {
+            try {
+              let doc =
+                realm === rootURL || !reads
+                  ? await this.searchRealm(rootURL, query)
+                  : await reads.search(realm, query);
+              return {
+                ...doc,
+                meta: {
+                  ...doc.meta,
+                  realmTotals: { [realm]: doc.meta.page.total },
+                },
+              };
+            } catch (error) {
+              if (targets.length === 1) {
+                throw error;
+              }
+              return undefined;
+            }
+          }),
+        );
+        return mergeEntryDocuments(docs);
+      },
       cardSizeLimitBytes: this.environmentService.cardSizeLimitBytes,
       resolve: (request, signal) => resolveJSON(request, send, signal),
+    };
+  }
+
+  // An automation run's reads of other realms. Each request carries the run's
+  // token explicitly, since the tab holds no session for those realms; a
+  // realm the run reads that is public (the base and catalog realms) answers
+  // a run's read the same way. A card is read as the realm serves it, as
+  // card+json data with its computed fields, so the read loads none of the
+  // realm's modules into the tab (ADR 026 §1.2).
+  private otherRealmReads(
+    realms: string[],
+    runToken: string | undefined,
+  ): OtherRealmReads {
+    let authorized = (init: RequestInit = {}): RequestInit =>
+      runToken
+        ? {
+            ...init,
+            headers: { ...(init.headers ?? {}), Authorization: runToken },
+          }
+        : init;
+    return {
+      realms,
+      readSource: async (url) => {
+        let response = await this.network.authedFetch(
+          url,
+          authorized({
+            headers: { Accept: SupportedMimeType.CardSource },
+            cache: 'no-store',
+          }),
+        );
+        return await sourceRead(response);
+      },
+      listDirectory: async (url) =>
+        directoryListing(
+          await this.network.authedFetch(
+            url,
+            authorized({
+              headers: { Accept: SupportedMimeType.DirectoryListing },
+            }),
+          ),
+        ),
+      readCard: async (id) => {
+        let response = await this.network.authedFetch(
+          id,
+          authorized({
+            headers: { Accept: SupportedMimeType.CardJson },
+            cache: 'no-store',
+          }),
+        );
+        if (response.status === 404) {
+          await response.body?.cancel();
+          return { unread: 'not-found' };
+        }
+        if (!response.ok) {
+          return {
+            unread: 'unreadable',
+            message: `${response.status} ${(await response.text()).slice(0, 500)}`,
+          };
+        }
+        let doc = (await response.json()) as LooseSingleCardDocument;
+        if (!doc?.data || doc.data.type !== 'card') {
+          return { unread: 'not-a-card' };
+        }
+        return { doc: absoluteCardDocument(doc, id) };
+      },
+      search: async (realm, query) => {
+        let response = await this.network.authedFetch(
+          new URL('_search', realm).href,
+          authorized({
+            method: 'QUERY',
+            headers: {
+              Accept: SupportedMimeType.CardJson,
+              'Content-Type': 'application/json',
+              [X_BOXEL_LINK_SHAPE_HEADER]: 'links-only',
+            },
+            body: JSON.stringify(query),
+          }),
+        );
+        if (!response.ok) {
+          throw new Error(
+            `Searching ${realm} failed: ${response.status} ${(await response.text()).slice(0, 500)}`,
+          );
+        }
+        let json = await response.json();
+        if (!isEntryCollectionDocument(json)) {
+          throw new Error(
+            `Searching ${realm} answered with something other than an entry collection`,
+          );
+        }
+        return json;
+      },
     };
   }
 
@@ -6049,25 +6097,11 @@ export default class RunRealmCodeTool extends HostBaseTool<
   private async listDirectory(
     url: string,
   ): Promise<{ status: number; entries: DirectoryEntry[] }> {
-    let response = await this.network.authedFetch(url, {
-      headers: { Accept: SupportedMimeType.DirectoryListing },
-    });
-    if (!response.ok) {
-      return { status: response.status, entries: [] };
-    }
-    let { data } = (await response.json()) as {
-      data: {
-        relationships?: Record<string, { meta?: { kind?: string } }>;
-      };
-    };
-    // Directory names carry a trailing slash in the listing.
-    return {
-      status: 200,
-      entries: Object.entries(data.relationships ?? {}).map(([name, info]) => ({
-        name: name.replace(/\/$/, ''),
-        kind: info.meta?.kind === 'directory' ? 'directory' : 'file',
-      })),
-    };
+    return await directoryListing(
+      await this.network.authedFetch(url, {
+        headers: { Accept: SupportedMimeType.DirectoryListing },
+      }),
+    );
   }
 
   // Whether the user may run a script in the realm: they can read or write
@@ -6149,3 +6183,128 @@ export default class RunRealmCodeTool extends HostBaseTool<
 }
 
 export { RunRealmCodeTool as RunRealmCodeCommand };
+
+// A file as a source read answers it. A body past MAX_READ_BYTES isn't read.
+async function sourceRead(response: Response): ReturnType<ReadSource> {
+  let { status } = response;
+  if (status !== 200) {
+    await response.body?.cancel();
+    return { status, content: '', binary: false };
+  }
+  if (Number(response.headers.get('content-length')) > MAX_READ_BYTES) {
+    await response.body?.cancel();
+    let contentType = response.headers.get('content-type');
+    let binary = !!contentType && isBinaryContentType(contentType);
+    return { status, content: '', binary, tooLarge: !binary };
+  }
+  let bytes = new Uint8Array(await response.arrayBuffer());
+  try {
+    return { status, content: UTF8.decode(bytes), binary: false };
+  } catch {
+    return { status, content: '', binary: true };
+  }
+}
+
+// A directory listing's entries. Directory names carry a trailing slash in
+// the listing.
+async function directoryListing(
+  response: Response,
+): Promise<{ status: number; entries: DirectoryEntry[] }> {
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { status: response.status, entries: [] };
+  }
+  let { data } = (await response.json()) as {
+    data: {
+      relationships?: Record<string, { meta?: { kind?: string } }>;
+    };
+  };
+  return {
+    status: 200,
+    entries: Object.entries(data.relationships ?? {}).map(([name, info]) => ({
+      name: name.replace(/\/$/, ''),
+      kind: info.meta?.kind === 'directory' ? 'directory' : 'file',
+    })),
+  };
+}
+
+// A card document as a realm serves it, with its type's module and each
+// link made absolute against the card's id, as `readCard` answers a card.
+function absoluteCardDocument(
+  doc: LooseSingleCardDocument,
+  id: string,
+): LooseSingleCardDocument {
+  let absolute = (reference: string) => new URL(reference, id).href;
+  let adoptsFrom = doc.data.meta?.adoptsFrom;
+  let relationships: Record<string, unknown> = {};
+  for (let [field, value] of Object.entries(doc.data.relationships ?? {})) {
+    let self = (value as Relationship | null)?.links?.self;
+    relationships[field] =
+      typeof self === 'string'
+        ? {
+            ...(value as Relationship),
+            links: { ...(value as Relationship).links, self: absolute(self) },
+          }
+        : value;
+  }
+  return {
+    ...doc,
+    data: {
+      ...doc.data,
+      id,
+      relationships:
+        relationships as LooseSingleCardDocument['data']['relationships'],
+      meta: {
+        ...doc.data.meta,
+        ...(isResolvedCodeRef(adoptsFrom) &&
+        (adoptsFrom.module.startsWith('./') ||
+          adoptsFrom.module.startsWith('../'))
+          ? {
+              adoptsFrom: {
+                ...adoptsFrom,
+                module: absolute(adoptsFrom.module),
+              },
+            }
+          : {}),
+      } as LooseSingleCardDocument['data']['meta'],
+    },
+  };
+}
+
+// Realms' answers to one search, as one: their entries in realm order, the
+// included resources each once, the summed total, and `incomplete` when a
+// realm failed to answer.
+function mergeEntryDocuments(
+  docs: (EntryCollectionDocument | undefined)[],
+): EntryCollectionDocument {
+  let merged: EntryCollectionDocument = {
+    data: [],
+    meta: { page: { total: 0 } },
+  };
+  let included = new Map<
+    string,
+    NonNullable<EntryCollectionDocument['included']>[number]
+  >();
+  for (let doc of docs) {
+    if (!doc) {
+      merged.meta.incomplete = true;
+      continue;
+    }
+    merged.data.push(...doc.data);
+    merged.meta.page.total += doc.meta.page.total;
+    merged.meta.realmTotals = {
+      ...merged.meta.realmTotals,
+      ...doc.meta.realmTotals,
+    };
+    if (doc.meta.incomplete) {
+      merged.meta.incomplete = true;
+    }
+    for (let resource of doc.included ?? []) {
+      included.set(resourceIdentity(resource.type, resource.id), resource);
+    }
+  }
+  if (included.size > 0) {
+    merged.included = [...included.values()];
+  }
+  return merged;
+}

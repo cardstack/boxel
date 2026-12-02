@@ -1004,7 +1004,11 @@ export default function handleSearch(opts: {
       if (e instanceof SearchBoundError) {
         await setContextResponse(
           ctxt,
-          buildSearchErrorResponse(e.message, e.status),
+          buildSearchErrorResponse(e.message, e.status, {
+            code: e.code,
+            title: e.title,
+            retryAfterSeconds: e.retryAfterSeconds,
+          }),
         );
         emitTelemetry();
         return;

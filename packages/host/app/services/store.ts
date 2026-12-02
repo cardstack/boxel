@@ -127,6 +127,7 @@ import {
   isRetryableUnavailable,
   MAX_UNAVAILABLE_RETRY_AFTER_SECONDS,
   retryAfterDelayMs,
+  unavailableReadRetryDelayMs,
 } from '../lib/retry-after';
 import { searchCacheKey } from '../lib/search-cache-key';
 import { searchInFlightKey } from '../lib/search-in-flight-key';
@@ -2252,7 +2253,13 @@ export default class StoreService extends Service implements StoreInterface {
     let [realmServerURL] = realmServerURLs;
     let searchURL = new URL('_federated-search', realmServerURL);
     let response: Response;
-    for (let attempt = 0; ; attempt++) {
+    let firstSentAt = Date.now();
+    let shedRetries = 0;
+    let unavailableRetries = 0;
+    let inRender =
+      (globalThis as { __boxelRenderContext?: boolean })
+        .__boxelRenderContext === true;
+    for (;;) {
       response = await this.realmServer.maybeAuthedFetchForRealms(
         searchURL.href,
         realms,
@@ -2279,15 +2286,35 @@ export default class StoreService extends Service implements StoreInterface {
       // as searches finish), so wait the interval it names and try again,
       // rather than surfacing a burst as a broken query field. Bounded so a
       // server that stays saturated still fails, just later.
-      if (response.status !== 429 || attempt >= MAX_SHED_SEARCH_RETRIES) {
-        break;
+      if (response.status === 429 && shedRetries < MAX_SHED_SEARCH_RETRIES) {
+        shedRetries++;
+        await timeout(
+          retryAfterDelayMs(
+            response.headers.get('Retry-After'),
+            MAX_SHED_RETRY_AFTER_SECONDS,
+          ),
+        );
+        continue;
       }
-      await timeout(
-        retryAfterDelayMs(
+      // A 503 that says when to come back is a search the realm could not
+      // answer for now: a type definition the query needs could not be read
+      // (`definition-not-ready`). It is sent again after the interval named,
+      // within the bounds `unavailableReadRetryDelayMs` sets, as a card read
+      // is. A render tab does not wait: it holds a prerender slot, which the
+      // definition render it would be waiting on may need.
+      if (response.status === 503 && !inRender) {
+        let delayMs = unavailableReadRetryDelayMs(
           response.headers.get('Retry-After'),
-          MAX_SHED_RETRY_AFTER_SECONDS,
-        ),
-      );
+          unavailableRetries,
+          Date.now() - firstSentAt,
+        );
+        if (delayMs !== undefined) {
+          unavailableRetries++;
+          await timeout(delayMs);
+          continue;
+        }
+      }
+      break;
     }
     if (!response.ok) {
       let responseText = await response.text();

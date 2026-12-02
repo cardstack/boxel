@@ -25,9 +25,11 @@ import {
 } from './automations.ts';
 import {
   automationNotices,
+  pausedRealms,
   type AutomationNotice,
   type CredentialNotices,
 } from './automation-notices.ts';
+import { readOpenAIBatchCounts } from './ai-batches.ts';
 import { now as clockNow } from './clock.ts';
 import type { DBAdapter } from './db.ts';
 import {
@@ -84,6 +86,9 @@ export interface AutomationSummaryAttributes {
   // The row's state; null when the automation isn't switched on.
   state: AutomationState | null;
   pauseReason: AutomationPauseReason | null;
+  // The realms the runs can't read, when the automation is paused for them
+  // (`realm-access-lost`, `read-realm-archived`, `read-realm-deleted`).
+  pausedRealms: string[];
   triggers: AutomationSummaryTrigger[];
   // ISO time: the earliest next run across the triggers, or null. Always
   // null for an automation that isn't switched on, since nothing runs it.
@@ -104,6 +109,10 @@ export interface AutomationSummaryAttributes {
   lastFinishedAt: string | null;
   // The automation's run in progress, leaving out a Preview, or null.
   currentRun: AutomationSummaryCurrentRun | null;
+  // The automation's open batches of AI requests (`readOpenAIBatches`): how
+  // many there are and the earliest deadline among them, or null when there
+  // are none.
+  openBatches: { count: number; nextDeadline: string } | null;
   // What tells the realm's direct writers the automation stopped doing its
   // job, and what fixes it (`automation-notices.ts`), or null.
   notice: AutomationNotice | null;
@@ -212,7 +221,7 @@ export async function answerAutomationList({
   // besides a notice's own reads: the failure streak of an automation paused
   // after repeated failures, and the credential of one whose latest run ended
   // on a rejected credential.
-  let [lastRuns, currentRuns, spent, notices] = await Promise.all([
+  let [lastRuns, currentRuns, spent, notices, openBatches] = await Promise.all([
     readLastRunsOf(querier, ids),
     readCurrentRunsOf(querier, ids),
     automationCreditsSinceFor(querier, ids, utcMonthStart(now)),
@@ -220,6 +229,7 @@ export async function answerAutomationList({
       viewer,
       credentialNotices,
     }),
+    readOpenAIBatchCounts(querier, ids),
   ]);
   let payerShown = new Map<string, boolean>();
   let data: AutomationSummaryResource[] = [];
@@ -250,6 +260,7 @@ export async function answerAutomationList({
         switchedOn: Boolean(row),
         state: row?.state ?? null,
         pauseReason: row?.pauseReason ?? null,
+        pausedRealms: row ? pausedRealms(row) : [],
         triggers: instance
           ? cardTriggers(attributes)
           : lastDeclaredLabels(row?.triggerRuns ?? {}).map((label) => ({
@@ -267,6 +278,7 @@ export async function answerAutomationList({
         lastResult: lastRun?.result ?? null,
         lastFinishedAt: lastRun?.finishedAt ?? null,
         currentRun: currentRuns.get(automationId) ?? null,
+        openBatches: openBatches.get(automationId) ?? null,
         notice: notices.get(automationId) ?? null,
       },
     });
@@ -352,7 +364,7 @@ function iso(value: unknown): string | null {
 // lateral join reads one run per automation through the runs'
 // `(automation_id, finished_at)` index, so the cost doesn't grow with an
 // automation's run history.
-async function readLastRunsOf(
+export async function readLastRunsOf(
   querier: Querier,
   ids: string[],
 ): Promise<

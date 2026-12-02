@@ -4,8 +4,29 @@ import { on } from '@ember/modifier';
 import { FreestyleUsage } from './freestyle-usage';
 import { Button } from './button';
 import { CommandPalette } from './command-palette';
+import { IconButton } from './icon-button';
+import { LayoutControl } from './layout-control';
+import type { LayoutControlChoice, LayoutControlForm } from './layout-control';
 import { Kbd } from './kbd';
 import { MenuState } from '../demo-menu';
+import CartIcon from '@cardstack/boxel-icons/shopping-cart';
+
+// rem; one form each, so the row only sizes its controls
+const SEARCH_FORMS: LayoutControlForm[] = [{ name: 'field', minWidth: 9 }];
+// the account and cart controls give way to ⋯ when the row runs out of room;
+// the search trigger has one form, so it stays pinned
+const ACCOUNT_FORMS: LayoutControlForm[] = [
+  { name: 'label', minWidth: 7 },
+  { name: 'menu', minWidth: 0 },
+];
+const CART_FORMS: LayoutControlForm[] = [
+  { name: 'icon', minWidth: 2.5 },
+  { name: 'menu', minWidth: 0 },
+];
+const ACCOUNT_ITEMS: LayoutControlChoice[] = [
+  { label: 'My account', value: 'account' },
+];
+const CART_ITEMS: LayoutControlChoice[] = [{ label: 'Cart', value: 'cart' }];
 
 const SOURCE =
   '<CommandPalette @items={{this.items}} @open={{this.paletteOpen}} @onOpen={{this.openPalette}} @onClose={{this.closePalette}} @hotkey="Mod+K" />';
@@ -42,24 +63,49 @@ class CommandPaletteUsage extends MenuState {
           @label='Sourcing desk commands'
           @placeholder='Search lot commands…'
         />
-        <div class='pal-row'>
-          <CommandPalette
-            @items={{this.items}}
-            @open={{this.signsOpen}}
-            @onOpen={{this.openSigns}}
-            @onClose={{this.closeSigns}}
-            @platform={{this.platformValue}}
-            @label='Search signs'
-            @placeholder='Search signs…'
-            @triggerLabel='Search signs…'
-            @hotkey='Mod+Shift+K'
-            @resultNoun='sign'
-            @match='words'
-          />
-        </div>
+        <LayoutControl
+          class='pal-bar'
+          @label='Shop'
+          @controlHeight='2.5rem'
+          as |lc|
+        >
+          <lc.Slot @id='search' @forms={{SEARCH_FORMS}} @pinned={{true}}>
+            <CommandPalette
+              @items={{this.items}}
+              @open={{this.signsOpen}}
+              @onOpen={{this.openSigns}}
+              @onClose={{this.closeSigns}}
+              @platform={{this.platformValue}}
+              @label='Search signs'
+              @placeholder='Search signs…'
+              @triggerLabel='Search signs…'
+              @hotkey='Mod+Shift+K'
+              @resultNoun='sign'
+              @match='words'
+            />
+          </lc.Slot>
+          <lc.Slot
+            @id='account'
+            @forms={{ACCOUNT_FORMS}}
+            @label='Account'
+            @menuItems={{ACCOUNT_ITEMS}}
+          >
+            <Button @tone='neutral' @appearance='outlined'>My account</Button>
+          </lc.Slot>
+          <lc.Slot
+            @id='cart'
+            @forms={{CART_FORMS}}
+            @label='Cart'
+            @menuItems={{CART_ITEMS}}
+          >
+            <IconButton @label='Cart' @icon={{CartIcon}} />
+          </lc.Slot>
+        </LayoutControl>
         <p class='menu-hint'>The second palette uses
           <code>@triggerLabel</code>
-          for a field-look trigger,
+          for a field-look trigger, which takes the 2.5rem height the row’s
+          <code>@controlHeight</code>
+          sets, like the buttons beside it,
           <code>@resultNoun='sign'</code>
           for the announced count (“4 signs”, “No signs”) and
           <code>@match='words'</code>
@@ -111,8 +157,28 @@ class CommandPaletteUsage extends MenuState {
           @hideControls={{true}}
         />
       </:api>
+      <:cssVars as |Css|>
+        <Css.Basic
+          @name='pretui-palette-trigger-h'
+          @type='length'
+          @description='Height of the @triggerLabel trigger (1.75rem by default). A LayoutControl’s @controlHeight, through --pretui-row-h, is read before it.'
+        />
+        <Css.Basic
+          @name='pretui-palette-trigger-width'
+          @type='length'
+          @description='Width of the @triggerLabel trigger (auto by default); it never grows past its container.'
+        />
+        <Css.Basic
+          @name='pretui-palette-hit'
+          @type='color'
+          @description='Tint of the matched characters in a row (--primary by default).'
+        />
+      </:cssVars>
     </FreestyleUsage>
     <style scoped>
+      .pal-bar {
+        margin-block-start: var(--boxel-sp-xs);
+      }
       .pal-row {
         display: flex;
         align-items: center;
