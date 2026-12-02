@@ -406,6 +406,11 @@ module('Unit | request-limiter | network service', function (hooks) {
     let response = await getService('network').virtualNetwork.fetch(url);
 
     assert.true(response.ok, `the request is answered (${response.status})`);
+    assert.notStrictEqual(
+      queueTimeOf(response),
+      undefined,
+      'the limiter answered the request',
+    );
     assert.strictEqual(response.url, url);
     await response.text();
   });
