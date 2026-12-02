@@ -62,14 +62,24 @@ import { setupMockMatrix } from '../../../helpers/mock-matrix';
 import { renderComponent } from '../../../helpers/render-component';
 import { setupRenderingTest } from '../../../helpers/setup';
 
-// WCAG 2 contrast ratio between two computed rgb() colors, to two places.
+// WCAG 2 contrast ratio between two computed, opaque rgb() colors, to two
+// places. Any other color, a translucent one included, gives a meaningless
+// ratio, so it throws.
 function contrastRatio(a: string, b: string) {
   let luminance = (color: string) => {
-    let [r = 0, g = 0, bl = 0] = (color.match(/[\d.]+/g) ?? []).map((v) => {
-      let c = Number(v) / 255;
+    let [r = 0, g = 0, bl = 0, alpha = 1] = (color.match(/[\d.]+/g) ?? []).map(
+      Number,
+    );
+    if (!color.startsWith('rgb') || alpha < 1) {
+      throw new Error(
+        `contrastRatio reads only opaque rgb() colors, got ${color}`,
+      );
+    }
+    let [lr = 0, lg = 0, lb = 0] = [r, g, bl].map((v) => {
+      let c = v / 255;
       return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
     });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+    return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
   };
   let [hi = 0, lo = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
