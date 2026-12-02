@@ -71,6 +71,7 @@ const genuineError: SerializedError = {
 };
 
 const pageCrash: SerializedError = {
+  id: url('Post/p1'),
   status: 500,
   title: 'Error',
   message: 'the post template threw',
@@ -684,6 +685,11 @@ module(basename(import.meta.filename), function (hooks) {
       file.error_doc?.message,
       pageCrash.message,
       "the row records the page's error, not a missing message",
+    );
+    assert.strictEqual(
+      file.error_doc?.id,
+      url(postName),
+      'the error names the file, not the instance',
     );
     assert.notOk(file.diagnostics?.transientRenderFailure, 'not transient');
     assert.deepEqual(await retriesDue(), [], 'and nothing retries it');

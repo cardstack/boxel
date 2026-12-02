@@ -501,9 +501,11 @@ export async function routeIndexVisitResult(
   // render timeout is transient for the file as it is for the card, and a
   // genuine crash still errors with its own message. That crash is the card's,
   // not the file's: the file's bytes were never extracted, yet its row is in
-  // error and `_indexing-errors` lists it until the card stops crashing. With
-  // no extract and no page error the file indexer's own error-path handling
-  // runs on undefined.
+  // error and `_indexing-errors` lists it until the card stops crashing. The
+  // page's error names the card instance in its `id`; the file row's copy
+  // drops it, so the error isn't read as the instance's. With no extract and
+  // no page error the file indexer's own error-path handling runs on
+  // undefined.
   let extractResult: RenderVisitResponse['fileExtract'] =
     fileExtract ??
     (pageUnusableError
@@ -513,7 +515,10 @@ export async function routeIndexVisitResult(
           status: 'error',
           searchDoc: null,
           deps: pageUnusableError.error.deps ?? [],
-          error: { type: 'file-error', error: pageUnusableError.error },
+          error: {
+            type: 'file-error',
+            error: { ...pageUnusableError.error, id: undefined },
+          },
         }
       : undefined);
   await indexFileWithResults({
