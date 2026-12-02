@@ -107,6 +107,10 @@ import {
   assembledLinkResourceBudget,
 } from './search-bounds.ts';
 import {
+  DEFINITION_NOT_READY_TITLE,
+  DEFINITION_RETRY_AFTER_SECONDS,
+} from './definition-not-ready.ts';
+import {
   capturesMetaFromManifest,
   type CaptureManifest,
 } from './capture-spec.ts';
@@ -1891,7 +1895,28 @@ export class RealmIndexQueryEngine {
           this.#log.warn(
             `[loadLinks ${invocationId}] layer=${layerIndex} cross-realm fetch failed for ${url} status=${response.status}`,
           );
-          throw await CardError.fromFetchResponse(url, response);
+          let error = await CardError.fromFetchResponse(url, response);
+          // The linked card's realm could not read a definition it needed
+          // just now. That is neither the link missing nor the linked card
+          // unindexed, so it stays the retryable 503 it was for whoever asked
+          // for this card. The error keeps the 503's status and title but not
+          // its `meta`, so the wait comes from the linked realm's own
+          // `Retry-After`.
+          if (
+            error instanceof CardError &&
+            error.status === 503 &&
+            error.title === DEFINITION_NOT_READY_TITLE
+          ) {
+            let retryAfter = Number(response.headers.get('Retry-After'));
+            error.meta = {
+              ...error.meta,
+              retryAfterSeconds:
+                Number.isFinite(retryAfter) && retryAfter > 0
+                  ? retryAfter
+                  : DEFINITION_RETRY_AFTER_SECONDS,
+            };
+          }
+          throw error;
         }
         // `links.self` should resolve to a card or file document, but a
         // mistake (human or AI-generated) can leave a non-card URL here.

@@ -51,6 +51,7 @@ import {
   readAutomationDeclaration,
 } from '@cardstack/runtime-common/automation-declaration';
 import { readRunLog } from '@cardstack/runtime-common/automation-run-log';
+import { readAutomationRunSummary } from '@cardstack/runtime-common/automation-manual-runs';
 import {
   MAX_AUTOMATION_SCRIPT_CHARS,
   MAX_AUTOMATION_SCRIPT_ENCODED_CHARS,
@@ -1968,31 +1969,74 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(calls.length, 0, 'the script never ran');
   });
 
-  test('a pass batches only for a run, not a Preview, whose card and automation both turn batched AI on, while the run has batches left', async function (assert) {
-    // Whether the run's pass was given batching.
+  test('a pass batches only for a run, not a Preview, whose card and automation both turn batched AI on, while the run has batches left, and a pass of such a card that can’t batch says why', async function (assert) {
+    // Whether the run's pass was given batching, and the reasons its log
+    // gives for sending its AI requests at the normal price.
     async function batching(run: AutomationRun) {
       let calls: RunCommandArgs[] = [];
       let result = await attempt(run, { calls });
       assert.strictEqual(result.state, 'complete');
-      return inputOf(calls).batching;
+      let lines = (await readRunLog(dbAdapter, run.id))?.lines ?? [];
+      return {
+        batching: inputOf(calls).batching,
+        unbatched: lines
+          .filter((line) => line.data?.unbatchedReason !== undefined)
+          .map((line) => line.data?.unbatchedReason),
+      };
     }
+    // The reason the run's report gives.
+    async function reported(run: AutomationRun) {
+      let read = await readAutomationRunSummary(
+        dbAdapter,
+        { runId: run.id, user: OWNER },
+        { matrixServerName: 'localhost', virtualNetwork },
+      );
+      if (!read.ok) {
+        throw new Error(`the run's report doesn't read: ${read.reason}`);
+      }
+      return read.summary.unbatchedAI?.reason;
+    }
+
+    // A Run now of an automation that isn't switched on.
+    let offRunNow = await newRun(BATCHED);
+    assert.deepEqual(
+      await batching(offRunNow),
+      { batching: false, unbatched: ['not-switched-on'] },
+      'a Run now of an automation that isn’t switched on sends its AI requests at the normal price, and says why',
+    );
+    assert.strictEqual(
+      await reported(offRunNow),
+      'not-switched-on',
+      'its report gives the reason',
+    );
+
     await switchOn(BATCHED);
     await switchOn(CLEAN);
-    assert.true(
+    assert.deepEqual(
       await batching(await newRun(BATCHED, { trigger: 'nightly' })),
+      { batching: true, unbatched: [] },
       'a run of an automation that batches AI',
     );
-    assert.true(
-      await batching(await newRun(BATCHED)),
-      'a Run now of that automation',
+    let onRunNow = await newRun(BATCHED);
+    assert.deepEqual(
+      await batching(onRunNow),
+      { batching: true, unbatched: [] },
+      'a Run now of that automation batches, as its scheduled runs do',
     );
-    assert.false(
+    assert.strictEqual(
+      await reported(onRunNow),
+      undefined,
+      'its report gives no reason',
+    );
+    assert.deepEqual(
       await batching(await newRun(BATCHED, { dryRun: true })),
+      { batching: false, unbatched: ['preview'] },
       'a Preview sends its AI requests at the normal price',
     );
-    assert.false(
+    assert.deepEqual(
       await batching(await newRun(CLEAN, { trigger: 'nightly' })),
-      'a card that doesn’t turn batched AI on',
+      { batching: false, unbatched: [] },
+      'a card that doesn’t turn batched AI on has no reason to give',
     );
 
     // Runs whose earlier passes sent batches.
@@ -2004,9 +2048,14 @@ module(basename(import.meta.filename), function (hooks) {
       }
       await sentBatch(noneLeft, { state: 'completed' });
     }
-    assert.true(await batching(oneLeft), 'a run with a batch left');
-    assert.false(
+    assert.deepEqual(
+      await batching(oneLeft),
+      { batching: true, unbatched: [] },
+      'a run with a batch left',
+    );
+    assert.deepEqual(
       await batching(noneLeft),
+      { batching: false, unbatched: ['no-batches-left'] },
       `a run that has sent ${MAX_RUN_BATCHES} batches sends its AI requests at the normal price`,
     );
 
@@ -2015,10 +2064,35 @@ module(basename(import.meta.filename), function (hooks) {
       "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{batchedAI}', 'false') WHERE automation_id =",
       param(automationId(BATCHED)),
     ]);
-    assert.false(
+    assert.deepEqual(
       await batching(await newRun(BATCHED, { trigger: 'nightly' })),
+      { batching: false, unbatched: ['switched-on-without-batched-ai'] },
       'an automation whose caps snapshot doesn’t turn batched AI on',
     );
+    assert.deepEqual(
+      await batching(await newRun(BATCHED)),
+      { batching: false, unbatched: ['switched-on-without-batched-ai'] },
+      'a Run now of that automation',
+    );
+
+    // A Run now while the automation is paused: a run that waited on a batch
+    // would wait for the resume, so it doesn't batch.
+    await query(dbAdapter, [
+      "UPDATE automations SET caps_snapshot = jsonb_set(caps_snapshot, '{batchedAI}', 'true') WHERE automation_id =",
+      param(automationId(BATCHED)),
+    ]);
+    await pauseAutomation(
+      dbAdapter,
+      { automationId: automationId(BATCHED), user: OWNER },
+      { matrixServerName: 'localhost', virtualNetwork },
+    );
+    let pausedRunNow = await newRun(BATCHED);
+    assert.deepEqual(
+      await batching(pausedRunNow),
+      { batching: false, unbatched: ['automation-not-active'] },
+      'a Run now of a paused automation sends its AI requests at the normal price, and says why',
+    );
+    assert.strictEqual(await reported(pausedRunNow), 'automation-not-active');
   });
 
   test('a script that doesn’t parse is refused before it runs', async function (assert) {

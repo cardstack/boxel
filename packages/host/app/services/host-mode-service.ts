@@ -296,18 +296,16 @@ export default class HostModeService extends Service {
   }
 
   // The URL of the site this page belongs to, ending with `/`: every page
-  // of the site has a URL under it. A site is one published realm, served
-  // at the realm's own URL, so this is the realm's URL: the one the server
-  // put in the page's config with the dynamic routes, or else the URL of
-  // the realm the page's card is in. `undefined` outside host mode and
-  // while neither is known.
+  // of the site has a URL under it. A site is one realm, so this is the URL
+  // the server put in the page's config with the dynamic routes, or else
+  // the URL of the realm the page's card is in. On a page served on a host
+  // URL, both are that host URL: the server translates the realm's URL to
+  // the host URL in every response there (ADR 033 §1.5), so the realm's own
+  // URL never reaches the page. `undefined` outside host mode and while
+  // neither is known.
   //
   // This getter and `sitePath` are the only code that says which URLs are
   // inside the site.
-  //
-  // When Host Mode v2 lands, return the host URL the page is served on, in
-  // both branches below. Until then a site is served at its realm's URL, so
-  // this returns the realm's URL.
   get siteURL(): string | undefined {
     if (!this.isActive) {
       return undefined;
@@ -331,11 +329,8 @@ export default class HostModeService extends Service {
   // The path the index route takes (`resolveRoutedPath`'s `path`, with no
   // leading slash) for a URL inside this site, or `undefined` for a URL
   // outside it. The query string and the fragment are not part of it.
-  //
-  // When Host Mode v2 lands, check that the link is under the host URL the
-  // page is served on, and take its path relative to that host URL. Until
-  // then a site is served at its realm's URL, so this checks the link
-  // against the realm's URL.
+  // On a page served on a host URL, `siteURL` is that host URL, so a link
+  // to the realm's own URL is outside the site.
   sitePath(url: URL): string | undefined {
     let siteURL = this.siteURL;
     let origin = this.hostModeOrigin;
@@ -434,11 +429,10 @@ export default class HostModeService extends Service {
   // The dynamic routes with the realm's mount pathname as the app sees it:
   // the realm URL's pathname taken relative to `hostModeOrigin`, the base
   // the index route resolves a card URL against. Undefined when there are
-  // no dynamic routes, or the realm is not under that origin.
-  //
-  // When Host Mode v2 lands, take the mount pathname from the host URL the
-  // page is served on. Until then a site is served at its realm's URL, so
-  // the mount pathname comes from the realm's URL.
+  // no dynamic routes, or the realm is not under that origin. On a page
+  // served on a host URL, the config's realm URL is that host URL, so the
+  // mount pathname is the host URL's: `/` for a site name, the site's path
+  // for a Boxel Space URL.
   private get dynamicRoutesMount():
     | {
         dynamicRoutes: HostDynamicRoutes;

@@ -1,6 +1,6 @@
 import { withholdsErrorStacks } from './create-response.ts';
 import {
-  definitionNotReady,
+  transientDefinitionRefusal,
   isOperationFailure,
 } from './card-operations/types.ts';
 import { CardError, responseWithError } from './error.ts';
@@ -545,11 +545,7 @@ export class Router {
       // `definition-not-ready` 503 with `Retry-After`.
       let refusal =
         isTransientDefinitionLookupError(err) || isDefinitionNotReadyError(err)
-          ? definitionNotReady(
-              undefined,
-              err.codeRef,
-              'could not be read just now (its module did not finish rendering)',
-            )
+          ? transientDefinitionRefusal(err.codeRef)
           : err;
       // A refusal from the operation core that reaches a route answering in
       // statuses rather than an operations envelope, saying the realm can't do

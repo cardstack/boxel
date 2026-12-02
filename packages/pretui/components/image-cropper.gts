@@ -657,7 +657,7 @@ export class ImageCropper extends Component<ImageCropperSignature> implements Cr
           gap: 6px;
           margin: 0;
           font-size: var(--text-ui-sm, 11.5px);
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-crop-out {
           margin: 0;

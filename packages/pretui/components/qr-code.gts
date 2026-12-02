@@ -33,13 +33,13 @@
 //     DOM-free, so the matrix is a `@cached get` and the symbol is
 //     declarative markup. Zero timers, zero observers, zero engine to dispose.
 //
-// THE THEMING TENSION, AND HOW IT IS RESOLVED. Pretui law says every colour
+// THE THEMING TENSION, AND HOW IT IS RESOLVED. Pretui law says every color
 // flows through tokens so a theme change re-dresses everything, with zero
 // dark branches. Scanners require dark-on-light at high contrast, or the
 // symbol does not decode. These cannot both win, so the boundary is drawn
 // explicitly:
 //
-//   The SYMBOL is data, not chrome. Its two colours default to literal
+//   The SYMBOL is data, not chrome. Its two colors default to literal
 //   #000000 on #ffffff — deliberately outside the token system — and a caller
 //   override is accepted only as an opaque hex literal that passes a 3:1
 //   contrast gate in the dark-on-light direction. `var(--foreground)` is
@@ -55,7 +55,7 @@
 //   chrome, which is what every ticketing and banking app already does. There
 //   are no dark branches in this file.
 //
-//   Bonus: because the only accepted colour form is `#rgb`/`#rrggbb`, no
+//   Bonus: because the only accepted color form is `#rgb`/`#rrggbb`, no
 //   caller string can ever reach a style declaration. The injection guard and
 //   the scannability guard are the same guard.
 import Component from '@glimmer/component';
@@ -112,15 +112,15 @@ export interface QrRenderInfo {
   errorCorrection: QrErrorCorrection;
   foreground: string;
   background: string;
-  /** true when a caller colour pair was discarded for failing the gate */
+  /** true when a caller color pair was discarded for failing the gate */
   contrastRejected: boolean;
 }
 
 // ── validation helpers ───────────────────────────────────────────────────
 
 /**
- * The ONLY accepted colour form for the symbol: an opaque hex literal.
- * Anything else — `var(…)`, `rgb(…)`, `color-mix(…)`, a named colour, an
+ * The ONLY accepted color form for the symbol: an opaque hex literal.
+ * Anything else — `var(…)`, `rgb(…)`, `color-mix(…)`, a named color, an
  * 8-digit hex carrying alpha — returns undefined and the caller's value is
  * discarded. We must be able to compute a luminance, and a translucent module
  * does not binarise reliably.
@@ -326,7 +326,7 @@ export class QrCode extends Component<QrCodeSignature> {
   }
 
   /**
-   * The colour decision, in one place: the pair actually used, plus whether a
+   * The color decision, in one place: the pair actually used, plus whether a
    * caller pair was thrown away for failing the gate.
    */
   @cached
@@ -543,7 +543,7 @@ export class QrCode extends Component<QrCodeSignature> {
             class='pretui-qr-warning'
             role='status'
             data-test-pretui-qr-contrast-warning
-          >Requested colours were rejected — a QR symbol must be dark on light
+          >Requested colors were rejected — a QR symbol must be dark on light
             at
             {{QR_MIN_CONTRAST}}:1 or better. Rendered black on white so it still
             scans.</span>
@@ -608,7 +608,7 @@ export class QrCode extends Component<QrCodeSignature> {
           padding: var(--space-3, 8px);
           text-align: center;
           font-size: var(--text-ui-sm, 11.5px);
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-qr-caption {
           display: flex;
@@ -641,7 +641,7 @@ export class QrCode extends Component<QrCodeSignature> {
         }
         .pretui-qr-warning {
           font-size: var(--text-ui-sm, 11.5px);
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-sr {
           position: absolute;

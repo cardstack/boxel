@@ -10,6 +10,7 @@ import {
   RESOLVE_REASONING_EFFORTS,
   type ResolveReasoningEffort,
 } from '@cardstack/runtime-common/automation-resolve-models';
+import { describeError } from '@cardstack/runtime-common/describe-error';
 
 const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const FIRECRAWL_SCRAPE_URL = 'https://api.firecrawl.dev/v2/scrape';
@@ -114,7 +115,7 @@ export interface ResolveResult {
 // OpenRouter `{ error: { message } }`. The reason is never dropped; a body
 // that is not JSON is kept as text.
 export function serviceError(service: string, error: unknown): Error {
-  let message = error instanceof Error ? error.message : String(error);
+  let message = describeError(error);
   let match = /^Request forward failed: (\d+) - ([\s\S]*)$/.exec(message);
   if (!match) {
     return new Error(`${service}: ${message}`);
@@ -590,7 +591,7 @@ const EXECUTABLE_TEXT = new RegExp(
 
 // Sizes in the errors an author reads: whole KiB and MiB where a limit is
 // one, and counts with thousands separators.
-function sizeText(bytes: number): string {
+export function sizeText(bytes: number): string {
   if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) {
     return `${bytes / (1024 * 1024)} MiB`;
   }
@@ -600,7 +601,7 @@ function sizeText(bytes: number): string {
   return `${countText(bytes)} bytes`;
 }
 
-function countText(n: unknown): string {
+export function countText(n: unknown): string {
   return typeof n === 'number' ? n.toLocaleString('en-US') : String(n);
 }
 

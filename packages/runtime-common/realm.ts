@@ -702,6 +702,7 @@ import {
   fileSizeLimitFor,
   validateByteLength,
   validateWriteSize,
+  writeSizeTypeOf,
 } from './write-size-validation.ts';
 import {
   isSplicedSource,
@@ -2651,10 +2652,8 @@ function writeSizeType(
   if (isSplicedSource(content)) {
     return 'card';
   }
-  return localPath.endsWith('.json') &&
-    typeof content === 'string' &&
-    isCardDocumentString(content)
-    ? 'card'
+  return typeof content === 'string'
+    ? writeSizeTypeOf(localPath, content)
     : 'file';
 }
 
@@ -6961,11 +6960,7 @@ export class Realm {
           }
         }
         let sizeType: 'card' | 'file' =
-          typeof content === 'string' &&
-          path.endsWith('.json') &&
-          isCardDocumentString(content)
-            ? 'card'
-            : 'file';
+          typeof content === 'string' ? writeSizeTypeOf(path, content) : 'file';
         this.assertWriteSize(content, sizeType, path);
         // The stored file is opened before it is read, so its length can rule
         // the comparison out without any of it being held. Only a file of
@@ -21678,10 +21673,19 @@ export class Realm {
       return notIndexedYet(request, requestContext);
     }
     if (assembly.kind === 'definition-not-ready') {
-      // The card's type is still being rendered into the realm's definition
-      // cache. That says nothing about the card, which may be indexed and
-      // healthy, and nothing about the index. The render keeps going, so the
-      // retry `Retry-After` asks for finds the definition cached.
+      // The card's type definition can't be read just now: its render is
+      // still running past the read's deadline, or the lookup failed
+      // transiently. That says nothing about the card, which may be indexed
+      // and healthy, and nothing about the index. The retry `Retry-After`
+      // asks for gets a fresh answer either way: a running render populates
+      // the definition cache, and a transient failure's cached error expires
+      // within the same interval. That holds until the module's renders have
+      // failed to finish `TRANSIENT_MODULE_FAILURE_LIMIT` times in a row. Past
+      // that, its error row is an ordinary one and the lookup no longer fails
+      // transiently, so the read takes the type for one that does not exist:
+      // a caller the realm's permissions admit is served the card from its
+      // index row, with no 503, until a render succeeds or the module is
+      // edited.
       let error = new CardError(assembly.detail, {
         status: 503,
         title: assembly.title,
@@ -22448,7 +22452,7 @@ export class Realm {
           if (!isOperationFailure(err)) {
             throw err;
           }
-          // A definition the policy names that is still being rendered is told
+          // A definition the policy names that can't be read just now is told
           // to this caller, who may not read the realm, without naming it.
           let error =
             err.error.code === 'definition-not-ready'
@@ -24196,7 +24200,7 @@ export class Realm {
       );
       return unshareableFormats;
     } catch (err: unknown) {
-      // A type whose definition is still being rendered withholds every
+      // A type whose definition can't be read just now withholds every
       // format, as a type that cannot be resolved does: nothing can say which
       // of its formats it withholds, and the page is served without markup
       // rather than refused.
