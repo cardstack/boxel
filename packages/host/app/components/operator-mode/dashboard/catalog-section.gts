@@ -19,7 +19,7 @@ interface Signature {
   Element: HTMLElement;
   Args: {
     realmIdentifiers: RealmIdentifier[];
-    // Shown in place of the tiles when there are none.
+    // Shown in place of the tiles when there are none and no shelf.
     emptyMessage: string;
     // Shown above the tiles while it has a catalog.
     shelf: CatalogShelfStories;
@@ -37,6 +37,11 @@ export default class CatalogSection extends Component<Signature> {
   // Named by the title span in its heading, so the count stays out of the
   // name.
   private headingId = `${guidFor(this)}-catalogs`;
+
+  // With no tiles, the section is empty only while there's no shelf.
+  private get isEmptyMessageShown() {
+    return !this.args.shelf.isShown;
+  }
 
   <template>
     <section
@@ -84,7 +89,7 @@ export default class CatalogSection extends Component<Signature> {
             {{/let}}
           {{/each}}
         </ul>
-      {{else}}
+      {{else if this.isEmptyMessageShown}}
         <p class='group-empty' data-test-catalog-empty>{{@emptyMessage}}</p>
       {{/if}}
     </section>
