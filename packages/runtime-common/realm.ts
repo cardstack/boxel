@@ -23207,8 +23207,8 @@ export class Realm {
   // it are dropped, and a stored tree with `retryTypeReads` dropped a route
   // whose type read may pass. In both cases a read starts an index of
   // realm.json that stores the whole tree. The commit that stores a tree
-  // with other routes than the one before it has the realm's stored HTML
-  // rendered again (`Batch.renderAgainAtCommit`). The validation's warnings
+  // with other routes than the one before it has the stored HTML that read
+  // the routes rendered again (`Batch.renderAgainAtCommit`). The validation's warnings
   // are for the server's log, not for a reader.
   //
   // When the index can't be read, this answers 503 with `Retry-After`, as a

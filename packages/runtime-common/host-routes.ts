@@ -114,6 +114,15 @@ export function realmConfigCardURL(realmURL: URL): URL {
   return new URL('realm', realmURL);
 }
 
+// The URL of a realm's routes endpoint. An HTML visit reads the routes from
+// it, and a render that gives a link its address records this URL as a
+// dependency of the row it renders. No file is behind it, so no change to a
+// file reaches the row through it: the commit that stores other routes looks
+// the rows up by it.
+export function hostRoutesReadURL(realmURL: URL | string): string {
+  return `${typeof realmURL === 'string' ? realmURL : realmURL.href}_host-routes`;
+}
+
 // The most dynamic routes a realm may have. Routes after the limit, in
 // depth-first authored order, are dropped.
 export const MAX_DYNAMIC_HOST_ROUTES = 20;

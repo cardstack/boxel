@@ -177,8 +177,12 @@ that host URL. The stored HTML MUST carry the address. Whether the realm has
 a host URL MUST NOT change the routed path of an address. The server MUST NOT work
 out a routed address when a response leaves it. Translating between the
 realm's URL and a host URL at that boundary is ADR 033 §1.5: it changes the
-URL an address is on, never its routed path. A change to the realm's routes MUST run the realm's HTML visits
-again. A link into another realm MUST keep that card's own URL.
+URL an address is on, never its routed path. A render that works out an
+address MUST record that its card read the realm's routes. A change to the
+realm's routes MUST run again the HTML visit of each card that holds that
+record. While a realm's stored HTML may come from a render that made no such
+record, the change MUST run the realm's HTML visits again. A link into
+another realm MUST keep that card's own URL.
 
 ### 1.8. Links are portable across realms
 
@@ -234,8 +238,7 @@ request after a restart serves the page instead of not-found [15].
 A type whose module has an error keeps its route on the last definition
 read, as a card with an error keeps its last good data. Dropped, the route
 would come back when the module is corrected, and each of the two changes
-would run the realm's HTML visits again (§1.7), with card URLs stored in
-between [18].
+would run HTML visits again (§1.7), with card URLs stored in between [18].
 A link can't tell cards with the same value apart, because it doesn't
 search, but the resolver's search returns them all and can warn at no extra
 cost [13]. The route tree endpoint gives no more than the realm does to the
@@ -264,7 +267,11 @@ realm's URL opens its page, because the realm server resolves a publicly
 readable realm's routes at the realm's URL too, as it does for a published
 realm, which has no host URL [17]. So the stored path depends only on the
 realm's routes, whose change already runs the HTML visits again, and not on
-whether a host URL exists [17]. A change to a realm's host URLs that changes
+whether a host URL exists [17]. Only the cards that read the routes have a
+visit run again, because only their stored HTML can hold a routed address,
+and a realm of thousands of cards has few with links [19]. The record is
+made for a link that gets no routed address too, because a route added later
+can give it one. A change to a realm's host URLs that changes
 the URL its stored HTML is on runs the HTML visits again too (ADR 033 §1.8),
 but it changes only that URL, never a path.
 
@@ -301,8 +308,11 @@ A hand-written redirect is explicit [10].
 - **A uniqueness check on field values at indexing.** It needs a search for
   each card that a field match serves [13].
 - **A module error makes its route invalid, as a missing module does.** One
-  save of a route type's module with an error would run the realm's HTML
-  visits twice; see Rationale [18].
+  save of a route type's module with an error would run HTML visits twice;
+  see Rationale [18].
+- **Every HTML visit of the realm runs again on a route change.** It needs
+  no record of which cards read the routes, but it renders every card of
+  the realm for a change that reaches the few with links [19].
 - **A realm with no host URL keeps card URLs [16].** The realm's URL serves
   its routes when the realm is publicly readable, so this would take the
   `href` from links to pages that work. A realm gaining its first host URL
@@ -346,6 +356,8 @@ A hand-written redirect is explicit [10].
     and adding or removing a host URL runs no HTML visit.
 18. Matic Jurglic, 2026-12-02: chose that a type whose module has an error
     keeps its route, validated with the definition the stored tree holds.
+19. Matic Jurglic, 2026-12-02: chose that a route change renders again only
+    the cards that read the routes, not the whole realm.
 
 ## 5. Remediation
 

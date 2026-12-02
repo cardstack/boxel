@@ -6,6 +6,7 @@ import {
   IndexWriter,
   VirtualNetwork,
   getQueueJobCoalesceHandler,
+  hostRoutesReadURL,
   markVisitRequestFailure,
   renderScopeFor,
   systemInitiatedPrerenderHtmlPriority,
@@ -1008,6 +1009,7 @@ module(basename(import.meta.filename), function () {
         'edited-1',
         'edited-2',
         'edited-3',
+        'edited-4',
         'page-a',
         'page-b',
       ]) {
@@ -1023,6 +1025,26 @@ module(basename(import.meta.filename), function () {
             `${testRealm}realm`,
             testRealm,
             JSON.stringify({ hostRoutingRules: rules }),
+          ],
+        },
+      );
+    }
+
+    // Stands in for the HTML job: the stored HTML of `name` catches up with
+    // its index row. `readsRoutes` is whether the render gave a link its
+    // address, and so recorded its read of the realm's routes.
+    async function storeHTMLOf(name: string, readsRoutes = false) {
+      await adapter.execute(
+        `INSERT INTO prerendered_html (url, file_alias, realm_url, type, generation, deps)
+         SELECT url, file_alias, realm_url, type, generation, $3 FROM boxel_index
+          WHERE realm_url = $1 AND url = $2
+         ON CONFLICT (url, realm_url, type)
+         DO UPDATE SET generation = EXCLUDED.generation, deps = EXCLUDED.deps`,
+        {
+          bind: [
+            testRealm,
+            url(name),
+            JSON.stringify(readsRoutes ? [hostRoutesReadURL(testRealm)] : []),
           ],
         },
       );
@@ -1069,13 +1091,21 @@ module(basename(import.meta.filename), function () {
     const postsRoute = { path: '/posts/:slug', card: './Post/:slug' };
     const pagesRoute = { path: '/pages/:slug', card: './Page/:slug' };
 
-    test('a commit that changes the host routes hands every other row of the realm to the HTML job', async function (assert) {
+    test('a commit that changes the host routes hands every other row of the realm to the HTML job, until the stored HTML records its reads of the routes', async function (assert) {
       await seedRealmWithRoutes([postsRoute]);
 
       let first = await commitEditOf('edited-1');
+      let others = urls(
+        'edited-2',
+        'edited-3',
+        'edited-4',
+        'page-a',
+        'page-b',
+        'realm',
+      );
       assert.deepEqual(
         first.renderAgainAtCommit.sort(),
-        urls('edited-2', 'edited-3', 'page-a', 'page-b', 'realm'),
+        others,
         'the first commit that stores routes renders every row it did not visit again',
       );
       assert.strictEqual(
@@ -1090,7 +1120,7 @@ module(basename(import.meta.filename), function () {
       )) as { render_only_urls: string[] | null }[];
       assert.deepEqual(
         commit.render_only_urls,
-        urls('edited-2', 'edited-3', 'page-a', 'page-b', 'realm'),
+        others,
         "the commit's ledger row lists the rows it restamped",
       );
 
@@ -1106,17 +1136,79 @@ module(basename(import.meta.filename), function () {
         'a row outside that commit is untouched',
       );
 
+      // The HTML job renders the rows, and none of them has a link.
+      for (let name of ['edited-3', 'edited-4', 'page-a', 'page-b', 'realm']) {
+        await storeHTMLOf(name);
+      }
       await setRoutingRules([postsRoute, pagesRoute]);
       let third = await commitEditOf('edited-3');
       assert.deepEqual(
         third.renderAgainAtCommit.sort(),
-        urls('page-a', 'page-b', 'realm'),
-        'a commit that stores other routes renders every live row it did not visit again',
+        urls('edited-4', 'page-a', 'page-b', 'realm'),
+        'while no stored HTML records a read of the routes, a commit that stores other routes renders every live row it did not visit again',
       );
       assert.strictEqual(
         await indexGenerationOf('page-a'),
         third.committedGeneration,
         'the rows carry the generation of the commit that changed the routes',
+      );
+    });
+
+    test('a commit that changes the host routes hands only the rows that read the routes to the HTML job, once the stored HTML records those reads', async function (assert) {
+      await seedRealmWithRoutes([postsRoute]);
+      // The HTML job has rendered the realm, and only page-a has a link.
+      await storeHTMLOf('realm');
+      await storeHTMLOf('page-a', true);
+
+      let first = await commitEditOf('edited-1');
+      assert.deepEqual(
+        first.renderAgainAtCommit.sort(),
+        urls('edited-2', 'edited-3', 'edited-4', 'page-a', 'page-b', 'realm'),
+        'the first commit that stores routes renders every row: HTML stored before it may hold a link with no record',
+      );
+
+      for (let name of [
+        'edited-2',
+        'edited-3',
+        'edited-4',
+        'page-b',
+        'realm',
+      ]) {
+        await storeHTMLOf(name);
+      }
+      await storeHTMLOf('page-a', true);
+      await setRoutingRules([postsRoute, pagesRoute]);
+      let second = await commitEditOf('edited-2');
+      assert.deepEqual(
+        second.renderAgainAtCommit,
+        urls('page-a'),
+        'a later commit that stores other routes renders only the row that read the routes',
+      );
+      assert.strictEqual(
+        await indexGenerationOf('page-a'),
+        second.committedGeneration,
+        "that row carries the commit's generation",
+      );
+      assert.strictEqual(
+        await indexGenerationOf('page-b'),
+        first.committedGeneration,
+        'a row with no link is untouched',
+      );
+
+      // page-a's HTML is now behind its index row: its HTML job has not
+      // stored it. page-b is edited, and its job has not stored its HTML
+      // either, so nothing says yet whether it has a link.
+      await adapter.execute(
+        `UPDATE boxel_index SET generation = generation + 1
+          WHERE realm_url = $1 AND url = $2`,
+        { bind: [testRealm, url('page-b')] },
+      );
+      await setRoutingRules([postsRoute]);
+      let third = await commitEditOf('edited-3');
+      assert.deepEqual(
+        third.renderAgainAtCommit.sort(),
+        urls('page-a', 'page-b'),
+        'a row whose HTML job has not stored its HTML is rendered again too: the job may have read the routes before the commit',
       );
     });
 

@@ -265,6 +265,12 @@ export interface StoredHostRoutes extends HostRoutesValidation {
   // definition stood in for it, so its route was dropped. A read of the
   // routes then starts an index of realm.json, which reads the type again.
   retryTypeReads?: true;
+  // Set once the stored HTML of every live row of the realm comes from a
+  // render that records its read of the routes as a dependency
+  // (`hostRoutesReadURL`). A change to the routes then renders only the
+  // rows that hold that dependency again. Without it, stored HTML may hold
+  // a link with no such record, so the change renders every row.
+  rendersRecordRouteReads?: true;
 }
 
 export interface RealmMetaTable {
@@ -325,7 +331,7 @@ export function storedHostRoutes(raw: unknown): StoredHostRoutes | undefined {
   ) {
     return undefined;
   }
-  let { types, retryTypeReads } = hostRoutes;
+  let { types, retryTypeReads, rendersRecordRouteReads } = hostRoutes;
   return {
     routes: hostRoutes.routes,
     warnings: hostRoutes.warnings,
@@ -333,6 +339,7 @@ export function storedHostRoutes(raw: unknown): StoredHostRoutes | undefined {
       ? { types }
       : {}),
     ...(retryTypeReads === true ? { retryTypeReads } : {}),
+    ...(rendersRecordRouteReads === true ? { rendersRecordRouteReads } : {}),
   };
 }
 

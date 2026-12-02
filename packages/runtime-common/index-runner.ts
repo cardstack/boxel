@@ -951,8 +951,8 @@ export class IndexRunner {
   }
 
   // Announce what the commit added to the pass's HTML work after the pass
-  // had announced its invalidation set: every other row of the realm, when
-  // the commit changed the realm's host routes (see
+  // had announced its invalidation set: the rows whose stored HTML read the
+  // realm's host routes, when the commit changed them (see
   // `Batch.renderAgainAtCommit`). The pass has committed, so the HTML job
   // renders them against the routes it stored.
   #notifyRenderAgainAtCommit() {

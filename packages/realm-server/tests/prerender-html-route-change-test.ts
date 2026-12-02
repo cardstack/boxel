@@ -19,8 +19,9 @@ const testRealm = new URL('http://127.0.0.1:4445/test/');
 // A shelf whose isolated template links its post with `hrefTo`, in a realm
 // with one route for posts. The link's address comes from the realm's routes
 // when the shelf renders, and the stored HTML carries it. The shelf reads
-// nothing else from realm.json, so only a render of the whole realm brings a
-// changed route into its row.
+// nothing from realm.json itself, so an edit to that file doesn't reach its
+// row as a dependency: the commit that stores other routes renders it again.
+// The post has no link.
 const SITE_GTS = `
       import { contains, field, linksTo, CardDef, Component } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
@@ -116,12 +117,42 @@ module(basename(import.meta.filename), function (hooks) {
     return rows[0];
   }
 
-  test('a change to a route renders the stored HTML of a card that links through it again', async function (assert) {
-    // The wait below carries its own budget, whose timeout message quotes
+  const shelfURL = `${testRealm}shelf.json`;
+  const postURL = `${testRealm}Post/hello.json`;
+
+  // Waits until the shelf's stored HTML links its post at `postsPath`. The
+  // commit hands the rows to an HTML job of its own, announced once the
+  // commit is done, so the wait is on the row and not on the job the write
+  // itself started.
+  async function shelfLinkedThrough(postsPath: string) {
+    let lastHTML: string | null | undefined;
+    let row = await waitUntil(
+      async () => {
+        let row = await prerenderedHtmlRowFor(testDbAdapter, shelfURL);
+        lastHTML = row?.isolated_html;
+        return lastHTML?.includes(`${testRealm}${postsPath}/hello`)
+          ? row
+          : undefined;
+      },
+      {
+        timeout: 120_000,
+        timeoutMessage: () =>
+          `the shelf's stored HTML never got the address under ${postsPath} (html: ${compactHTML(
+            lastHTML,
+          )})`,
+      },
+    );
+    await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
+      timeout: 60_000,
+    });
+    return row;
+  }
+
+  test('a change to a route renders the stored HTML of a card that links through it again, and of no card without a link', async function (assert) {
+    // The waits below carry their own budget, whose timeout message quotes
     // the stored HTML. QUnit's default test timeout would end the test first
     // and discard it.
-    assert.timeout(240_000);
-    let shelfURL = `${testRealm}shelf.json`;
+    assert.timeout(420_000);
 
     let before = await prerenderedHtmlRowFor(testDbAdapter, shelfURL);
     assert.true(
@@ -136,30 +167,7 @@ module(basename(import.meta.filename), function (hooks) {
       'realm.json',
       JSON.stringify(realmConfig('/articles/:id')),
     );
-
-    // The commit hands the realm's other rows to an HTML job of its own,
-    // announced once the commit is done, so the wait is on the row and not
-    // on the job the write itself started.
-    let lastHTML: string | null | undefined;
-    let after = await waitUntil(
-      async () => {
-        let row = await prerenderedHtmlRowFor(testDbAdapter, shelfURL);
-        lastHTML = row?.isolated_html;
-        return lastHTML?.includes(`${testRealm}articles/hello`)
-          ? row
-          : undefined;
-      },
-      {
-        timeout: 120_000,
-        timeoutMessage: () =>
-          `the shelf's stored HTML never got the new address (html: ${compactHTML(
-            lastHTML,
-          )})`,
-      },
-    );
-    await settlePrerenderHtmlJobs(testDbAdapter, realm.url, {
-      timeout: 60_000,
-    });
+    let after = await shelfLinkedThrough('articles');
 
     assert.false(
       after?.isolated_html?.includes(`${testRealm}posts/hello`),
@@ -173,6 +181,26 @@ module(basename(import.meta.filename), function (hooks) {
     assert.false(
       (indexJob?.result?.invalidations ?? [shelfURL]).includes(shelfURL),
       `the index pass did not visit the shelf (job ${indexJob?.id})`,
+    );
+
+    // The realm's stored HTML now records which rows read the routes: the
+    // shelf did, the post did not. The next change renders only the shelf.
+    let postBefore = await prerenderedHtmlRowFor(testDbAdapter, postURL);
+    await realm.write(
+      'realm.json',
+      JSON.stringify(realmConfig('/stories/:id')),
+    );
+    let last = await shelfLinkedThrough('stories');
+
+    assert.true(
+      (last?.generation ?? 0) > (after?.generation ?? 0),
+      'the shelf was rendered again',
+    );
+    let postAfter = await prerenderedHtmlRowFor(testDbAdapter, postURL);
+    assert.strictEqual(
+      postAfter?.generation,
+      postBefore?.generation,
+      'the post, which has no link, was not rendered again',
     );
   });
 });
