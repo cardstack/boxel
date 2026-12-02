@@ -360,11 +360,17 @@ module('Acceptance | automation view', function (hooks) {
     assert.dom('[data-test-automation-header-state]').doesNotExist();
     assert.dom('[data-test-automation-trigger-progress]').doesNotExist();
     assert
-      .dom('[data-test-automation]')
+      .dom('[data-test-automation-trigger-schedule]')
       .includesText(
-        'This trigger stops after 30 runs or at the end of Jan 15, 2030, whichever comes first.',
-        "the card's own bounds still read",
+        '30 runs in all or until the end of Jan 15, 2030, whichever comes first.',
+        "the card's own bounds still read, in the schedule's sentence",
       );
+    assert
+      .dom('[data-test-automation-trigger-schedule]')
+      .exists({ count: 2 }, 'each schedule reads as a sentence');
+    assert
+      .dom('[data-test-automation-trigger-schedule]')
+      .includesText('Every day at 2:30 AM', 'the sentence says when it fires');
 
     await openFormat('embedded');
     assert.dom('[data-test-automation-embedded-state]').doesNotExist();
@@ -490,6 +496,31 @@ module('Acceptance | automation view', function (hooks) {
     assert.dom('[data-test-automation-trigger-progress]').doesNotExist();
   });
 
+  test("a schedule with few runs left lists them in the schedule's sentence", async function (assert) {
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        triggers: ACTIVE.triggers.map((t) =>
+          t.label === 'nightly' ? { ...t, runs: 28, runsLeft: 2 } : t,
+        ),
+      },
+    };
+    await openIsolated();
+    await waitForStatus();
+    await waitUntil(
+      () =>
+        text('[data-test-automation-trigger-schedule]')?.includes('the last 2'),
+      { timeout: 10000 },
+    );
+    assert
+      .dom('[data-test-automation-trigger-schedule]')
+      .includesText(
+        '30 runs in all or until the end of Jan 15, 2030, whichever comes first, the last 2 at 2:30 AM on Jan 2, 2030 and Jan 3, 2030.',
+        'the runs left read from the next run on, in the trigger’s zone',
+      );
+  });
+
   test("an active automation shows its payer, next run and each trigger's progress", async function (assert) {
     answer = { status: 200, attributes: ACTIVE };
     await openIsolated();
@@ -514,6 +545,12 @@ module('Acceptance | automation view', function (hooks) {
 
     let kickoff = text('[data-test-automation-trigger-progress="kickoff"]');
     assert.ok(kickoff?.includes('Runs left 1'), kickoff);
+    assert
+      .dom('[data-test-automation-trigger-schedule]')
+      .doesNotIncludeText(
+        'the last',
+        'a schedule with many runs left lists none of them',
+      );
 
     let push = text('[data-test-automation-trigger-progress="push"]');
     assert.ok(push?.includes('Runs so far 3'), push);
