@@ -1,5 +1,6 @@
 import {
   MAX_RUN_JOURNAL_CHARS,
+  runJournalChars,
   type RunBatchAnswers,
   type RunJournalEntry,
   type RunJournalRead,
@@ -26,8 +27,9 @@ import type { HeldCall, HeldCallAnswers, RunReplay } from './runner';
 // its batches or its journal's size) sends each request at the normal
 // price, as it comes.
 
-// How many of a late batch's requests are sent at the normal price at once.
-const LATE_REQUEST_CONCURRENCY = 4;
+// How many of a late batch's requests are sent at the normal price at once:
+// as many as the realm server lets one person have in flight.
+const LATE_REQUEST_CONCURRENCY = 8;
 
 // One batch of `realm.resolve` requests, as the realm server's batch path
 // takes it: each request's chat completion body under its id within the
@@ -81,10 +83,12 @@ export async function journalFromRead(
   let byId = new Map(
     batch?.requests.map((request) => [request.customId, request]),
   );
+  // Expands the requests' shared texts for a request sent again.
+  let readJournal = new RunJournal(read.entries);
   let answers = new Map<string, { value: string } | { error: string }>();
   let sendLate = async (entry: RunJournalEntry) => {
     let request = byId.get(entry.customId!);
-    let body = request?.body ?? bodyOf(entry);
+    let body = request?.body ?? bodyOf(entry, readJournal);
     if (!body) {
       throw new Error(
         request?.error ??
@@ -175,10 +179,15 @@ function lateBatchOutcome(batch: RunBatchAnswers | null): string {
 
 // The chat completion body of a journaled `realm.resolve` request, built
 // again from its arguments.
-function bodyOf(entry: RunJournalEntry): Record<string, unknown> | undefined {
+function bodyOf(
+  entry: RunJournalEntry,
+  journal: RunJournal,
+): Record<string, unknown> | undefined {
   try {
-    let [raw] = JSON.parse(entry.args) as unknown[];
-    return resolveChatBody(resolveRequest(raw));
+    let [raw] = JSON.parse(
+      journal.expand(entry.method, entry.args),
+    ) as unknown[];
+    return resolveChatBody(resolveRequest(raw, { modelOptions: true }));
   } catch {
     return undefined;
   }
@@ -207,15 +216,16 @@ export interface RunBatchingOptions {
   signal: AbortSignal;
   // Told the batch's id once the batch is submitted, before the pass ends.
   onSubmitted: (batchId: string) => void;
-  model: string;
 }
 
 // The replay a pass's script runs under: the journal answers what it holds,
 // and, while the pass may batch, each `realm.resolve` request the journal
 // doesn't answer is held until the script waits on nothing else, then sent
-// with the rest as one batch. A batch the realm server refuses, or one that
-// would take the journal past its size, is sent at the normal price instead,
-// and the pass goes on.
+// with the rest as one batch to the model they name. A batch the realm server
+// refuses, or one that would take the journal past its size, is sent at the
+// normal price instead, and the pass goes on. A batch goes to one model, so
+// requests held together that name different models are sent at the normal
+// price, and the pass goes on and may batch the requests it holds next.
 export function runReplay(options: RunBatchingOptions): RunReplay {
   let { journal } = options;
   let batching = options.batching && !!options.submit;
@@ -232,7 +242,7 @@ export function runReplay(options: RunBatchingOptions): RunReplay {
         return false;
       }
       try {
-        resolveRequest(args[0]);
+        resolveRequest(args[0], { modelOptions: true });
         return true;
       } catch {
         // A request `realm.resolve` refuses goes to it, which says why.
@@ -243,13 +253,28 @@ export function runReplay(options: RunBatchingOptions): RunReplay {
       if (journal.untakenEntries > 0) {
         throw divergedError(journal);
       }
-      let requests = held.map((call, index) => ({
+      let parsed = held.map((call) =>
+        resolveRequest(call.args[0], { modelOptions: true }),
+      );
+      let models = [...new Set(parsed.map((request) => request.model))];
+      if (models.length > 1) {
+        options.note(
+          `The run's ${held.length} AI requests waiting together ask ${models.length} models (${models.join(', ')}), and a batch goes to one model, so they go at the normal price`,
+        );
+        return await sendNow(held, options.resolve);
+      }
+      let requests = parsed.map((request, index) => ({
         customId: String(index),
-        body: resolveChatBody(resolveRequest(call.args[0])),
+        body: resolveChatBody(request),
       }));
-      let size =
-        journal.size +
-        held.reduce((sum, call) => sum + call.argsJSON.length, 0);
+      let heldEntries = journal.entriesFor(
+        held.map((call, index) => ({
+          method: call.method,
+          argsJSON: call.argsJSON,
+          customId: String(index),
+        })),
+      );
+      let size = journal.size + runJournalChars(heldEntries);
       if (size > MAX_RUN_JOURNAL_CHARS) {
         batching = false;
         journal.stopRecording();
@@ -263,18 +288,11 @@ export function runReplay(options: RunBatchingOptions): RunReplay {
       try {
         ({ id } = await options.submit!(
           {
-            model: options.model,
+            model: models[0],
             deadlineSeconds: options.deadlineSeconds,
             ...(options.milestone() ? { milestone: options.milestone() } : {}),
             requests,
-            journal: [
-              ...journal.entries,
-              ...held.map((call, index) => ({
-                method: call.method,
-                args: call.argsJSON,
-                customId: String(index),
-              })),
-            ],
+            journal: [...journal.entries, ...heldEntries],
           },
           options.signal,
         ));

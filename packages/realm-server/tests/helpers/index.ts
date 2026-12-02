@@ -1402,6 +1402,40 @@ export function setupSecretsKeyring(hooks: NestedHooks) {
   });
 }
 
+// Indexes the catalog's default system card, which lists the models the AI
+// assistant offers, with a model configuration for each of `modelIds`: the
+// models an automation run's AI requests may name besides the default
+// `realm.resolve` model.
+export async function insertAutomationModels(
+  dbAdapter: DBAdapter,
+  modelIds: string[],
+): Promise<void> {
+  let insert = async (url: string, doc: Record<string, unknown>) =>
+    await dbAdapter.execute(
+      `INSERT INTO boxel_index (url, file_alias, type, generation, realm_url, pristine_doc)
+       VALUES ($1, $2, 'instance', 1, $3, $4)`,
+      {
+        bind: [
+          `${url}.json`,
+          url,
+          localCatalogRealm,
+          JSON.stringify({ type: 'card', ...doc }),
+        ],
+      },
+    );
+  let relationships: Record<string, unknown> = {};
+  for (let [index, modelId] of modelIds.entries()) {
+    let slug = modelId.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    await insert(`${localCatalogRealm}ModelConfiguration/${slug}`, {
+      attributes: { modelId },
+    });
+    relationships[`modelConfigurations.${index}`] = {
+      links: { self: `../ModelConfiguration/${slug}` },
+    };
+  }
+  await insert(`${localCatalogRealm}SystemCard/default`, { relationships });
+}
+
 // Adds proxy endpoints as the application writes them, each key sealed under
 // the installed keyring.
 export async function insertProxyEndpoints(

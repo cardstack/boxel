@@ -67,8 +67,11 @@ on and off.
 
 A pass MUST submit a batch only when every call its script is waiting on is
 a `realm.resolve` call and the script can make no progress without an answer.
-It MUST submit every such outstanding request in that one batch. The pass
-then ends: its tab MUST stop the script, and the run MUST NOT commit. A
+A batch goes to one model: when every such outstanding request names the
+same model, the pass MUST submit them all in that one batch. When they name
+more than one model, the pass MUST send them at the normal price instead and
+go on, and MAY batch the requests it waits on later. When it submits a batch,
+the pass then ends: its tab MUST stop the script, and the run MUST NOT commit. A
 worker or a tab MUST NOT wait on a batch.
 
 The run MUST then wait, in a state of its own, holding no tab, no time limit
@@ -245,6 +248,12 @@ the realm.
 The interactive surface has a person waiting for an answer, so a batch there
 would only be slower. Limiting batch calls to run tokens keeps them tied to a
 run that the platform will bill and replay.
+
+A script can name the model each `realm.resolve` asks, and a provider's batch
+holds requests to one model. Sending requests that wait together on different
+models at the normal price keeps one batch per pass, so the run waits
+on one batch at a time, and a script that names one model, which is the usual
+case, batches exactly as one that names none.
 
 ## 3. Considered options
 

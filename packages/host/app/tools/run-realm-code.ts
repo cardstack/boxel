@@ -119,7 +119,6 @@ import {
 import {
   DEFAULT_WEB_SEARCH_LLM,
   jsonBytes,
-  RESOLVE_LLM,
   resolve as resolveJSON,
   resolveRequest,
   webRead,
@@ -324,6 +323,12 @@ const RESEARCH_TIMEOUT_MS = 30_000;
 // They run beside the run's other calls, a few at a time, so a script can read
 // several pages at once.
 const MAX_PARALLEL_RESEARCH = 4;
+// An automation run's `realm.resolve` may ask a model that reasons for
+// minutes over a long prompt. Each one may take as long as the realm server
+// waits on OpenRouter, and as many go out at once as the realm server lets
+// one person have in flight; a call past that waits there for a slot.
+const AUTOMATION_RESOLVE_TIMEOUT_MS = 10 * 60_000;
+const AUTOMATION_PARALLEL_RESEARCH = 8;
 // A run that names one of these calls gets this much more time, as a run that
 // names realm.images.generate does: a few pages read one after another
 // outlast the usual limit.
@@ -348,6 +353,10 @@ export interface SessionSurface {
     operations: number;
     resolveCalls: number;
     researchBytes: number;
+    // How long one realm.resolve may take.
+    resolveTimeoutMs: number;
+    // How many realm.web and realm.resolve calls run at once.
+    parallelResearch: number;
     // realm.transform's per-run limits
     transforms: TransformRunLimits;
     // characters of file content the session holds at once
@@ -369,6 +378,8 @@ export const INTERACTIVE_SURFACE: SessionSurface = {
     operations: MAX_OPERATIONS,
     resolveCalls: MAX_RESOLVE_CALLS,
     researchBytes: MAX_RESEARCH_BYTES_PER_RUN,
+    resolveTimeoutMs: RESEARCH_TIMEOUT_MS,
+    parallelResearch: MAX_PARALLEL_RESEARCH,
     transforms: INTERACTIVE_TRANSFORM_LIMITS,
     heldChars: Infinity,
   },
@@ -384,6 +395,8 @@ export const AUTOMATION_SURFACE: SessionSurface = {
     operations: Infinity,
     resolveCalls: Infinity,
     researchBytes: Infinity,
+    resolveTimeoutMs: AUTOMATION_RESOLVE_TIMEOUT_MS,
+    parallelResearch: AUTOMATION_PARALLEL_RESEARCH,
     // The run's time limit bounds how many transforms it runs.
     transforms: AUTOMATION_TRANSFORM_LIMITS,
     heldChars: MAX_AUTOMATION_HELD_CHARS,
@@ -949,7 +962,7 @@ class RealmFsSession {
   // holds in `known` and `edits`: the version first read and the latest one.
   private heldChars = 0;
   private heldByFile = new Map<string, number>();
-  private researchSlots = MAX_PARALLEL_RESEARCH;
+  private researchSlots: number;
   private researchWaiters: (() => void)[] = [];
   // Research calls and transforms run outside the queue: they touch no file,
   // so they cannot race one. `idle` still waits for them.
@@ -1038,6 +1051,7 @@ class RealmFsSession {
   ) {
     this.captures = new RealmCaptures(captureURL);
     this.transformer = new RealmTransformer(surface.limits.transforms);
+    this.researchSlots = surface.limits.parallelResearch;
   }
 
   // What the run's realm.transform calls came to so far.
@@ -1437,7 +1451,9 @@ class RealmFsSession {
   private async resolveData(raw: unknown) {
     // A refused request asks no model, so it does not count toward the
     // limit.
-    let request = resolveRequest(raw);
+    let request = resolveRequest(raw, {
+      modelOptions: this.surface.name === 'automation',
+    });
     if (this.resolveCalls >= this.surface.limits.resolveCalls) {
       throw new Error(
         `Realm code may call realm.resolve at most ${this.surface.limits.resolveCalls} times per run`,
@@ -1445,8 +1461,10 @@ class RealmFsSession {
     }
     this.resolveCalls += 1;
     try {
-      let result = await this.withResearchTimeout('realm.resolve', (signal) =>
-        this.research.resolve(request, signal),
+      let result = await this.withResearchTimeout(
+        'realm.resolve',
+        (signal) => this.research.resolve(request, signal),
+        this.surface.limits.resolveTimeoutMs,
       );
       this.chargeResearch('realm.resolve', result);
       this.noteActivity(
@@ -1500,19 +1518,18 @@ class RealmFsSession {
     }
   }
 
-  // Runs one research request within RESEARCH_TIMEOUT_MS, and stops it when
-  // the run ends.
+  // Runs one research request within `timeoutMs`, and stops it when the run
+  // ends.
   async withResearchTimeout<T>(
     name: string,
     request: (signal: AbortSignal) => Promise<T>,
+    timeoutMs = RESEARCH_TIMEOUT_MS,
   ): Promise<T> {
     let stop = new AbortController();
     let timer = setTimeout(
       () =>
-        stop.abort(
-          new Error(`${name} took longer than ${RESEARCH_TIMEOUT_MS / 1000} s`),
-        ),
-      RESEARCH_TIMEOUT_MS,
+        stop.abort(new Error(`${name} took longer than ${timeoutMs / 1000} s`)),
+      timeoutMs,
     );
     let onRunEnd = () =>
       stop.abort(new Error(`The run has ended; ${name} was stopped`));
@@ -3868,7 +3885,11 @@ async function runAutomationPass(
           };
       let filled = await withinTimeLimit(
         journalFromRead(read, resolveChat, stop, (work) =>
-          session.withResearchTimeout('realm.resolve', work),
+          session.withResearchTimeout(
+            'realm.resolve',
+            work,
+            session.surface.limits.resolveTimeoutMs,
+          ),
         ),
         endsAt,
         signal,
@@ -3902,7 +3923,6 @@ async function runAutomationPass(
       note: (line) => record({ kind: 'task', at: Date.now(), text: line }),
       signal: stop,
       onSubmitted: (batchId) => (waitingOn = batchId),
-      model: RESOLVE_LLM,
     });
     try {
       result = await runRealmCode(

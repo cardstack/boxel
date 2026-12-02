@@ -1144,6 +1144,7 @@ Before the server sends an AI request for a run, `admitAutomationRunAIRequest` (
 - **The worst case** is `aiRequestCostCeiling(body, price)` in `packages/runtime-common/automation-ai-cost.ts`: one input token per byte of the request body (no tokenizer encodes text in fewer bytes than tokens), plus `TOOL_PROMPT_ALLOWANCE_TOKENS` (1,000) when the request has `tools` for the tool-use system prompt a provider adds outside the body, at the input price, the request's `max_completion_tokens` or `max_tokens` plus any `reasoning.max_tokens` (the model's context window when it sets none, and never more than that window) at the output price, plus the per-request price. The prices are the highest of the model's base rates and each tier in its `pricing.overrides` (synced onto its `OpenRouterModel` card) the request can reach: a prompt-length tier once the input bound passes its `minPromptTokens`, and a time-of-day tier always. A provider's own output limit isn't used, since OpenRouter can route to a provider with a higher one.
 - **What it refuses rather than prices**: a body that names another model or lists fallback `models` (`model-mismatch`); web search (`:online`, `plugins`, `web_search_options`) any non-text content part, and audio or image output (`modalities` beyond `text`, or `audio`), which bill in ways the body's bytes and the completion rate don't bound (`unpriced-input`); and a request with no output limit to a model with no listed context window (`unbounded-output`).
 - **Media goes through the author's own key.** Boxel's AI requests carry text only, and the refusal says so. An automation that sends or receives images, audio or files declares a `callApi` operation to the AI vendor with a `{{userKey}}` slot (the `call-api` skill). The vendor bills the key's owner directly, and the run's `callApiCalls` and `responseBytes` caps bound those calls in place of `aiCredits`.
+- **The model** is the default `realm.resolve` model (`DEFAULT_RESOLVE_MODEL` in `packages/runtime-common/automation-resolve-models.ts`) or one the AI assistant offers: a `ModelConfiguration` the catalog's default system card (`AUTOMATION_MODELS_SYSTEM_CARD`) links to, as its default or in its list. `checkAutomationModel` (`packages/realm-server/lib/automation-models.ts`) reads the card and its configurations from the index on each forward and each batch submit, after pricing and before the reservation; any other model is a `422` naming the ones offered, and a server that hasn't indexed the card answers `503` for every model but the default. Adding a model to the system card is what lets runs ask it.
 - **The price** is the model's OpenRouter listing, read from its indexed `OpenRouterModel` card with `readOpenRouterModelPrice`. The prompt and completion prices are required; a missing one, or a variable price (`-1`, as `openrouter/auto` lists), can't be read, so that model can't be priced.
 - **A batched request** reserves `BATCHED_AI_RESERVE_FACTOR` (2) times its worst case, once for the batch and once for its normal-price fallback (ADR 030 §1.4). When a later pass of the run sends a late batch's requests at the normal price, the journal read gives back the batch's second half (`shrinkAutomationRunAIReservation`), and each request reserves on its own as `realm.resolve` does.
 - **The reservation** is `reserveAutomationRunAICredits`, one conditional `UPDATE`: it holds the worst case in `ai_reservations` under a new reservation id and adds it to `ai_credits_reserved`, only while the run is running and `ai_credits_spent + ai_credits_reserved` plus the worst case stays within the cap. Otherwise the request is refused (`over-cap`), so requests in flight at once can't between them pass the cap.
@@ -1288,7 +1289,14 @@ where it stopped. The console shows one run.
   chat completions `realm.resolve` would send (`resolveChatBody`), keyed
   `"0"`, `"1"`, …; the deadline from the card's `batchDeadlineMinutes`; the
   milestone the script is in; and the run's journal, with one unanswered
-  `resolve` entry per request carrying its `customId`. The handler
+  `resolve` entry per request carrying its `customId`. A `system` text of
+  1,024 characters or more that the requests share is held once, as a
+  `journal.text` entry (its id in `args`, the text in `value`), and each
+  request's arguments name it as `{ "journalText": "<id>" }`; `RunJournal`
+  keys, replays and rebuilds late requests with the text back in place, and
+  the server sees ordinary entries. The requests go to the one model they
+  name; requests waiting together on more than one model go at the normal
+  price (ADR 030 §1.2). The handler
   (`handle-ai-batches.ts`) refuses it when `AI_BATCH_SUBMITS_ENABLED` is
   `false` on the realm server (`aiBatchSubmitsEnabled`; on otherwise), for a
   Preview, for an automation whose caps snapshot has `batchedAI` off, for a
@@ -1475,6 +1483,15 @@ the runner's own timer stops one that waits past it. Either way
 `runAutomationScript` rejects with `The automation run reached its time limit
 of N s (its seconds cap)`. A script error rejects with `RealmScriptError`,
 which names the script's line.
+
+Inside that limit, the automation surface gives each `realm.resolve` up to
+`AUTOMATION_RESOLVE_TIMEOUT_MS` (10 minutes, the outbound guard's whole-exchange
+timeout) and runs `AUTOMATION_PARALLEL_RESEARCH` (8) research calls at once,
+which is `MAX_IN_FLIGHT_CALLS_PER_USER` in the realm server's billable-call
+admission: a ninth call in flight for the same person waits there for a slot.
+A late batch's requests go out at the normal price the same 8 at a time
+(`LATE_REQUEST_CONCURRENCY`). The interactive surface keeps its 30-second,
+4-at-a-time research limits.
 
 ### `realm.transform` in a run
 
