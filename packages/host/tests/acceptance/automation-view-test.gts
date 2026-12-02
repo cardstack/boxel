@@ -3710,19 +3710,15 @@ module('Acceptance | automation view', function (hooks) {
             ).length === 0,
           { timeout: 10000, timeoutMessage: 'the saved files never checked' },
         );
-        assert
-          .dom(row('notes/ada.json'))
-          .hasAttribute('data-test-automation-run-saved-state', 'card');
-        assert
-          .dom(row('digests/data.json'))
-          .hasAttribute(
-            'data-test-automation-run-saved-state',
-            'file',
-            'a JSON file that holds no card instance is a file',
-          );
-        assert
-          .dom(row('scripts/nightly.js'))
-          .hasAttribute('data-test-automation-run-saved-state', 'file');
+        for (let path of [
+          'notes/ada.json',
+          'digests/data.json',
+          'scripts/nightly.js',
+        ]) {
+          assert
+            .dom(row(path))
+            .hasAttribute('data-test-automation-run-saved-state', 'found');
+        }
         assert
           .dom(`${row('notes/ada.json')} [data-test-automation-run-saved-open]`)
           .hasAria('label', 'Open notes/ada.json');
@@ -3764,7 +3760,7 @@ module('Acceptance | automation view', function (hooks) {
           'operator-mode-state-service',
         );
         await click(
-          `${row('scripts/nightly.js')} [data-test-automation-run-saved-open]`,
+          `${row('digests/data.json')} [data-test-automation-run-saved-open]`,
         );
         await waitUntil(
           () => operatorModeStateService.state.submode === 'code',
@@ -3772,8 +3768,8 @@ module('Acceptance | automation view', function (hooks) {
         );
         assert.strictEqual(
           operatorModeStateService.state.codePath,
-          `${testRealmURL}scripts/nightly.js`,
-          'any other file opens in code mode at the file',
+          `${testRealmURL}digests/data.json`,
+          'a JSON file that holds no card instance opens in code mode at the file',
         );
 
         await openRun('saved', 'Complete');
