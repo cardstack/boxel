@@ -1433,8 +1433,7 @@ export class IndexQueryEngine {
       // row passed the effective check, so both channels are clear for it.
       // `deps` is file-gated like the file-only columns: it is a toasted jsonb
       // of a few hundred dependency URLs per row, and nothing in the item-only
-      // assembly of an instance row reads it — selecting it for every row made
-      // it the whole of a list page's prerendered_html TOAST read.
+      // assembly of an instance row reads it.
       let dataOnly = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${INDEX_HAS_ERROR}) as has_error, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.error_doc) as error_doc, ANY_VALUE(i.generation) as generation`;
       selectClauseExpression =
         entryType !== 'instance'

@@ -6,7 +6,10 @@ import type { PgAdapter } from '@cardstack/postgres';
 import {
   IndexQueryEngine,
   VirtualNetwork,
+  param,
   type DefinitionLookup,
+  type Expression,
+  type PgPrimitive,
 } from '@cardstack/runtime-common';
 
 import { setupDB } from './helpers/index.ts';
@@ -15,8 +18,7 @@ import { setupDB } from './helpers/index.ts';
 // for `fields[entry]=item...` runs — must not read `prerendered_html.deps` for
 // card-instance rows. `deps` is a toasted jsonb holding a few hundred
 // dependency URLs per row, and nothing in the item-only assembly of an
-// instance row reads it: on a 200-card list it was the whole of the
-// prerendered_html toast read. File rows keep it.
+// instance row reads it. File rows keep it.
 
 const realmURL = 'http://deps-overfetch-test/';
 const instanceCount = 300;
@@ -134,21 +136,13 @@ interface BlockCounts {
 async function runCountingBlocks(
   dbAdapter: PgAdapter,
   sql: string,
-  bind: unknown[] | undefined,
+  bind: PgPrimitive[] | undefined,
 ): Promise<{ rows: Record<string, unknown>[]; blocks: BlockCounts }> {
-  let pool = (
-    dbAdapter as unknown as {
-      pool: {
-        connect(): Promise<{
-          query(
-            q: string | { text: string; values?: unknown[] },
-          ): Promise<{ rows: Record<string, unknown>[] }>;
-          release(): void;
-        }>;
-      };
-    }
-  ).pool;
-  let client = await pool.connect();
+  // The engine's statement arrives as text with `$n` placeholders; rebuild it
+  // as an expression so its binds ride the pinned connection's query.
+  let statement: Expression = sql
+    .split(/\$(\d+)/)
+    .map((part, i) => (i % 2 === 0 ? part : param(bind![Number(part) - 1])));
   let counters = `
     WITH tables AS (
       SELECT oid, relname, reltoastrelid FROM pg_class
@@ -170,15 +164,17 @@ async function runCountingBlocks(
         AS index_toast,
       COALESCE(SUM(pg_stat_get_xact_blocks_fetched(rel)), 0)::int AS total
     FROM rels`;
-  try {
-    await client.query('BEGIN');
+  return await dbAdapter.withConnection(async (query) => {
+    await query(['BEGIN']);
     // The test Postgres boots with track_counts off; turn it on for this
     // transaction so the counters below record the statement's reads.
-    await client.query('SET LOCAL track_counts = on');
-    let [before] = (await client.query(counters)).rows;
-    let { rows } = await client.query({ text: sql, values: bind });
-    let [after] = (await client.query(counters)).rows;
-    await client.query('COMMIT');
+    // track_counts is a superuser setting, so this needs the test suite's
+    // superuser connection.
+    await query(['SET LOCAL track_counts = on']);
+    let [before] = await query([counters]);
+    let rows = await query(statement);
+    let [after] = await query([counters]);
+    await query(['COMMIT']);
     return {
       rows,
       blocks: {
@@ -188,12 +184,7 @@ async function runCountingBlocks(
         total: Number(after.total) - Number(before.total),
       },
     };
-  } catch (e) {
-    await client.query('ROLLBACK');
-    throw e;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 module(basename(import.meta.filename), function () {
@@ -232,7 +223,7 @@ module(basename(import.meta.filename), function () {
           let { rows, blocks } = await runCountingBlocks(
             dbAdapter,
             sql,
-            opts?.bind as unknown[] | undefined,
+            opts?.bind as PgPrimitive[] | undefined,
           );
           pageBlocks = blocks;
           return rows;
@@ -249,7 +240,7 @@ module(basename(import.meta.filename), function () {
           { kind: 'dataOnly' },
           'all',
         );
-        return { result, executed, pageBlocks: pageBlocks! };
+        return { result, executed, pageBlocks };
       } finally {
         dbAdapter.execute = originalExecute;
       }
@@ -296,13 +287,11 @@ module(basename(import.meta.filename), function () {
         'the projection reads ph.deps only through the file-row gate',
       );
 
-      console.log(
-        `[deps over-fetch] 200-row instance list page (warm): prerendered_html toast ${pageBlocks.prerenderedToast} blocks, boxel_index toast ${pageBlocks.indexToast} blocks, both tables total ${pageBlocks.total} blocks`,
-      );
+      assert.ok(pageBlocks, "counted the page statement's blocks");
       assert.strictEqual(
-        pageBlocks.prerenderedToast,
+        pageBlocks!.prerenderedToast,
         0,
-        'the page statement touches no prerendered_html TOAST block',
+        `the page statement touches no prerendered_html TOAST block (boxel_index TOAST ${pageBlocks!.indexToast} blocks, both tables ${pageBlocks!.total} blocks)`,
       );
     });
 
