@@ -276,6 +276,25 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(failures, []);
   });
 
+  test('deleting a realm whose recording was turned off still removes the history it kept', async function (assert) {
+    let owner = `@user-${uuidv4()}:localhost`;
+    let realm = await createRealm(owner, `realm-${uuidv4()}`);
+    await waitForRevision(realm.id);
+    // What `scripts/enable.ts off` does: the flag goes, the history stays.
+    await query(dbAdapter, [
+      'UPDATE realm_history_state SET enabled = false WHERE realm_id =',
+      param(realm.id),
+    ]);
+
+    assert.strictEqual(await realmRequest('delete', owner, realm.url), 204);
+
+    assert.deepEqual(await deleteEvents(realm.url), [
+      { realmId: realm.id, author: owner, channel: 'system' },
+    ]);
+    await waitForRemoval(realm.id);
+    assert.deepEqual(failures, []);
+  });
+
   test("archiving and unarchiving a realm keeps its history, and the realm's next write is its next revision", async function (assert) {
     let owner = `@user-${uuidv4()}:localhost`;
     let realm = await createRealm(owner, `realm-${uuidv4()}`);

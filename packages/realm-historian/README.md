@@ -175,7 +175,8 @@ the event, stops the realm's recorder and removes the history
 still had open is dropped, not committed: its revision would go with the repo
 a moment later. Each time a task loads its realms, it also removes the history
 of any realm deleted while no task read its event, such as while the service
-was down.
+was down. A realm whose recording is off still gets its `delete-realm` event
+when it has history, so the history it kept is removed too.
 
 A history is removed only when both of these hold:
 
@@ -185,9 +186,8 @@ A history is removed only when both of these hold:
 A realm whose registry row is gone without that event keeps its history,
 because a migration, a test harness or a registry rebuilt with new ids removes
 rows without deleting realms. Kept history can still be removed later; removed
-history can't be brought back. A deleted realm whose event was never written,
-because its recording was off or the append failed, keeps its history the
-same way. Each load logs these realms' ids, in an error that starts `<n>
+history can't be brought back. A deleted realm whose event failed to append
+keeps its history the same way. Each load logs these realms' ids, in an error that starts `<n>
 realm(s) have history but neither a realm_registry row nor a delete-realm
 event`. Once the realm is confirmed gone, remove its history by hand, the repo
 first:

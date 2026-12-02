@@ -456,6 +456,30 @@ module(basename(import.meta.filename), function () {
       ]);
     });
 
+    test("a realm whose recording is off still gets its deletion's event, and no other", async function (assert) {
+      let realmId = await setRecording(false);
+      let event = (kind: 'scan' | 'delete-realm') => ({
+        realmURL: realmHref,
+        author: '@user:localhost',
+        channel: 'system' as const,
+        intent: { kind },
+        changes: [],
+      });
+      let written = await dbAdapter.withTransaction(async (querier) => ({
+        scan: await journal.append(querier, event('scan')),
+        deletion: await journal.append(querier, event('delete-realm')),
+      }));
+      assert.deepEqual(written, { scan: false, deletion: true });
+      let rows = await query(dbAdapter, [
+        "SELECT realm_id::text AS realm_id, intent->>'kind' AS kind FROM realm_change_events WHERE realm_url =",
+        param(realmHref),
+      ]);
+      assert.deepEqual(
+        rows.map(({ realm_id, kind }) => ({ realm_id, kind })),
+        [{ realm_id: realmId, kind: 'delete-realm' }],
+      );
+    });
+
     test('every primitive that changes a file leaves exactly one event', async function (assert) {
       let count = 0;
       async function expectOneEvent(what: string) {
