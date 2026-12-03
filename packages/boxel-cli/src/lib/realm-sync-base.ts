@@ -289,6 +289,31 @@ export abstract class RealmSyncBase {
     return files;
   }
 
+  // Keys a realm `_mtimes` body by relative path. The realm sends URL-encoded
+  // hrefs (spaces → %20) while local listings use decoded paths
+  // (`Knowledge Articles/foo.json`), so a key left encoded reads as a second
+  // file beside the decoded one, and a sync or watch would download a
+  // duplicate. A malformed escape keeps its raw form, so one bad entry doesn't
+  // fail the whole read. Files the remote listing ignores are left out.
+  protected relativeMtimes(
+    mtimesByUrl: Record<string, number>,
+  ): Map<string, number> {
+    const mtimes = new Map<string, number>();
+    for (const [fileUrl, mtime] of Object.entries(mtimesByUrl)) {
+      const rawRelativePath = fileUrl.replace(this.normalizedRealmUrl, '');
+      let relativePath: string;
+      try {
+        relativePath = decodeURIComponent(rawRelativePath);
+      } catch {
+        relativePath = rawRelativePath;
+      }
+      if (!this.shouldIgnoreRemoteFile(relativePath)) {
+        mtimes.set(relativePath, mtime);
+      }
+    }
+    return mtimes;
+  }
+
   protected async getRemoteMtimes(): Promise<Map<string, number>> {
     const mtimes = new Map<string, number>();
 
@@ -333,27 +358,7 @@ export abstract class RealmSyncBase {
             );
           }
         }
-        for (const [fileUrl, mtime] of remoteMtimeEntries) {
-          const rawRelativePath = fileUrl.replace(this.normalizedRealmUrl, '');
-          // Realm `_mtimes` keys are URL-encoded (e.g. spaces → %20).
-          // The local file listing uses decoded paths
-          // (`Knowledge Articles/foo.json`), so leaving the remote
-          // form encoded makes the diff treat the encoded and decoded
-          // variants as two separate files — sync then "downloads"
-          // the remote copy alongside the existing local one and
-          // duplicates the workspace.
-          let relativePath: string;
-          try {
-            relativePath = decodeURIComponent(rawRelativePath);
-          } catch {
-            // Malformed percent escape — fall back to the raw value
-            // so a single bad entry doesn't kill the whole sync.
-            relativePath = rawRelativePath;
-          }
-          if (!this.shouldIgnoreRemoteFile(relativePath)) {
-            mtimes.set(relativePath, mtime);
-          }
-        }
+        return this.relativeMtimes(data.data.attributes.mtimes);
       } else if (process.env.DEBUG) {
         console.log(
           'No mtimes in response:',
