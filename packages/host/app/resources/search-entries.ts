@@ -18,6 +18,8 @@ import {
   subscribeToRealm,
   Deferred,
   htmlQueryRenderingSelection,
+  HashedScopedCSSLoadError,
+  importHashedScopedCSS,
   isCardResource,
   isCssResource,
   isFileMetaResource,
@@ -26,12 +28,14 @@ import {
   logger as runtimeLogger,
   resourceIdentity,
   rri,
+  scopedCSSContentHash,
   stringifyErrorForLog,
   wireFilterHasMatches,
   wireFilterTypeAnchors,
   RealmPaths,
   type CardResource,
   type ErrorEntry,
+  type ScopedCSSCopyFailure,
   type FileMetaResource,
   type HtmlResource,
   type IconResource,
@@ -916,19 +920,57 @@ export class SearchEntriesResource extends Resource<Args> {
   // document, so entries are paint-ready when exposed. An inline-form href
   // resolves locally, but a hashed-form href is a network fetch that can fail
   // (a post-sweep orphan, an unreachable realm) — a missing stylesheet
-  // degrades that entry's styling, never the result list.
+  // degrades that entry's styling, never the result list. A hashed stylesheet
+  // that several searched realms share arrives once per realm, each copy under
+  // its realm's path with the same content hash, and loads once.
   private async loadStylesheets(doc: EntryCollectionDocument) {
-    let hrefs = (doc.included ?? [])
-      .filter(isCssResource)
-      .map((resource) => resource.attributes.href);
-    let results = await Promise.allSettled(
-      hrefs.map((href) => this.loaderService.loader.import(href)),
-    );
+    let { loader } = this.loaderService;
+    let importModule = (href: string) => loader.import(href);
+    let hrefsByHash = new Map<string, Set<string>>();
+    let loads: { label: string; load: Promise<ScopedCSSCopyFailure[]> }[] = [];
+    for (let resource of (doc.included ?? []).filter(isCssResource)) {
+      let { href } = resource.attributes;
+      let cssHash = scopedCSSContentHash(href);
+      if (cssHash === undefined) {
+        loads.push({
+          label: href,
+          load: importModule(href).then(() => []),
+        });
+      } else {
+        let hrefs = hrefsByHash.get(cssHash) ?? new Set<string>();
+        hrefs.add(href);
+        hrefsByHash.set(cssHash, hrefs);
+      }
+    }
+    for (let [cssHash, hrefs] of hrefsByHash) {
+      loads.push({
+        label: [...hrefs].join(', '),
+        load: importHashedScopedCSS(cssHash, [...hrefs], importModule),
+      });
+    }
+    let results = await Promise.allSettled(loads.map(({ load }) => load));
     for (let [i, result] of results.entries()) {
-      if (result.status === 'rejected') {
+      if (result.status === 'fulfilled') {
+        for (let { href, error } of result.value) {
+          this.#log.warn(
+            `could not load scoped stylesheet ${href}; loaded another ` +
+              `realm's copy instead: ${stringifyErrorForLog(error)}`,
+          );
+        }
+      } else {
+        let reason = result.reason;
+        let errors =
+          reason instanceof HashedScopedCSSLoadError
+            ? reason.failures
+                .map(
+                  ({ href, error }) =>
+                    `${href}: ${stringifyErrorForLog(error)}`,
+                )
+                .join('; ')
+            : stringifyErrorForLog(reason);
         this.#log.warn(
-          `could not load scoped stylesheet ${hrefs[i]}; results render ` +
-            `unstyled: ${stringifyErrorForLog(result.reason)}`,
+          `could not load scoped stylesheet ${loads[i].label}; results ` +
+            `render unstyled: ${errors}`,
         );
       }
     }
