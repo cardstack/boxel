@@ -168,8 +168,9 @@ the model asks for in the same reply as the write was not in front of it when
 it wrote. A run with no write reports `n/a`. A group read only on or after the
 first write, or never read, is not met; a group whose files the skills don't
 serve, or whose feature is off, is unchecked. The run's notes give one line per group, and the result
-JSON carries the outcome as `readBeforeWrite`. Like the routing check, it does
-not change the verdict.
+JSON carries the outcome as `readBeforeWrite`. Unlike the routing check, it
+changes the verdict: a run that would pass but wrote before a group was met is a
+`model-failure`.
 
 Add one by adding a JSON file under `eval-realm/Evaluation/` and running setup
 again. An evaluation that wants a card or a file already in the test workspace

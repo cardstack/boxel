@@ -1635,6 +1635,16 @@ async function runModel(
         routingOptions,
       );
       result.reasons.push(...readBeforeWriteLines(result.readBeforeWrite));
+      // The evaluation exists to test this order, so a run that wrote before
+      // reading a group fails it. Any other failure keeps its own verdict.
+      let { met, checked, firstWriteTurn } = result.readBeforeWrite;
+      if (
+        result.verdict === 'pass' &&
+        firstWriteTurn !== undefined &&
+        met < checked
+      ) {
+        result.verdict = 'model-failure';
+      }
     }
     for (let feature of featureSkills) {
       let read = result.analysis.filesRead.some(

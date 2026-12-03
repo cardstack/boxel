@@ -13,7 +13,7 @@
       "cardInfo": {
         "name": "Single card: read the design skill before writing",
         "summary": "A short request for one user-facing card, with no design words and no feel. A single card is not a design build, so nothing in the request points the assistant at design. This eval tests whether it reads `boxel-design` or the design-playbook before its first write, and ships the card on a Theme with only theme tokens in its styles.",
-        "notes": "The runner checks the read order (readBeforeFirstWrite). Theme and colour literals are judged from the workspace snapshot.",
+        "notes": "The runner checks the read order (readBeforeFirstWrite): a run that writes before reading the design skill is a model-failure. Theme and colour literals are judged from the workspace snapshot.",
         "cardThumbnailURL": null
       }
     },
