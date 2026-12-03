@@ -77,6 +77,18 @@ module(basename(import.meta.filename), function () {
     await runSharedTest(pathSpecifierTests, assert, {});
   });
 
+  test('pathPrefixesOverlap: two prefixes overlap when one contains the other', async function (assert) {
+    await runSharedTest(pathSpecifierTests, assert, {});
+  });
+
+  test('pathSpecifiersOverlap: overlap when any pair of prefixes does', async function (assert) {
+    await runSharedTest(pathSpecifierTests, assert, {});
+  });
+
+  test('pathSpecifiersOverlap: an empty specifier overlaps everything', async function (assert) {
+    await runSharedTest(pathSpecifierTests, assert, {});
+  });
+
   test('path-specifier serializer: reads back a list exactly as written', async function (assert) {
     await runSharedTest(pathSpecifierTests, assert, {});
   });

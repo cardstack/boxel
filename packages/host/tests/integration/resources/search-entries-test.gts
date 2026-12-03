@@ -2022,6 +2022,70 @@ module('Integration | search-entries resource', function (hooks) {
     }
   });
 
+  test("a realm a refresh leaves out has no total, and the answer stays marked incomplete through another realm's refresh", async function (assert) {
+    let realm1Fails = false;
+    let originalSearchEntries = storeService.searchEntries.bind(storeService);
+    storeService.searchEntries = async (query, realms) => {
+      // As the server answers a search of one realm that fails to mount or
+      // search: a success with no rows, no per-realm totals, marked
+      // incomplete.
+      if (realm1Fails && realms?.length === 1 && realms[0] === testRealmURL) {
+        return { data: [], meta: { page: { total: 0 }, incomplete: true } };
+      }
+      return await originalSearchEntries(query, realms);
+    };
+
+    try {
+      let search = getResourceForTest(storeService, () => ({
+        named: {
+          query: {
+            filter: { 'item.on': bookRef },
+            realms: [testRealmURL, testRealm2URL],
+          },
+        },
+      }));
+      await search.loaded;
+      assert.strictEqual(search.meta.realmTotals?.[testRealmURL], 2);
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 1);
+
+      realm1Fails = true;
+      await realm.write('books/3.json', bookDoc('Ink'));
+      await waitUntil(() => search.meta.incomplete === true, {
+        timeout: 10_000,
+      });
+      await settled();
+
+      assert.deepEqual(
+        search.entries.map((entry) => entry.realmUrl),
+        [testRealm2URL],
+        'the realm left out has no rows',
+      );
+      assert.strictEqual(
+        search.meta.realmTotals?.[testRealmURL],
+        undefined,
+        'the realm left out has no total',
+      );
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 1);
+
+      await realm2.write('books/more.json', bookDoc('Quill'));
+      await waitUntil(() => search.entries.length === 2, { timeout: 10_000 });
+      await settled();
+
+      assert.true(
+        search.meta.incomplete,
+        "another realm's full answer leaves the answer marked incomplete",
+      );
+      assert.strictEqual(
+        search.meta.realmTotals?.[testRealmURL],
+        undefined,
+        'the realm left out still has no total',
+      );
+      assert.strictEqual(search.meta.realmTotals?.[testRealm2URL], 2);
+    } finally {
+      storeService.searchEntries = originalSearchEntries;
+    }
+  });
+
   test('a paginated query takes a full re-run on an incremental event, keeping the server total', async function (assert) {
     let fetchedRealms: string[][] = [];
     let originalSearchEntries = storeService.searchEntries.bind(storeService);
