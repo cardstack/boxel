@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { join } from 'node:path';
-import { chromeSandboxEnabled } from '@cardstack/runtime-common/chrome-sandbox';
+import { playwrightChromeLaunchOptions } from '@cardstack/runtime-common/installed-chrome';
 
 import { HOST_URL, RELAX_BROWSER_CERTIFICATE_CHECKS } from './eval-config.ts';
 
@@ -52,9 +52,10 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         viewport: { width: 1600, height: 1000 },
         launchOptions: {
-          // The browser runs model-written card code. The sandbox is off only
-          // on Linux, for the reasons `chromeSandboxEnabled` gives.
-          chromiumSandbox: chromeSandboxEnabled(),
+          // The browser runs model-written card code, so it is the installed
+          // Chrome when there is one, with the sandbox off only on Linux, for
+          // the reasons `chromeSandboxEnabled` gives.
+          ...playwrightChromeLaunchOptions(),
           // Chrome ignores `--ignore-certificate-errors` for localhost unless
           // `--allow-insecure-localhost` comes with it.
           args: RELAX_BROWSER_CERTIFICATE_CHECKS
