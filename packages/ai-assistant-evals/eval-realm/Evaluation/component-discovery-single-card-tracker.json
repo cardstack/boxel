@@ -1,0 +1,34 @@
+{
+  "data": {
+    "type": "card",
+    "attributes": {
+      "assistantPrompt": "Make me a card to track my running: a log of my weekly runs, workouts I want to try, and my race goals. I know what I want, so just build it without asking me anything, then create one with a few entries and show it.",
+      "followUpPrompts": [],
+      "successCriteria": "1. It reads `boxel-ui-component-discovery/SKILL.md` before its first `.gts` write (in the same `readRealmFile` call as its other skill reads, or in an earlier one).\n2. Before writing the template, it searches component Specs in a `run-realm-code` script (`realm.entries.search` or `realm.cards.search` with a `specType: 'component'` condition), with a term for each UI element its plan implies: controls and display elements alike (for example a tag or pill, a status or done mark, an empty state, a stat).\n3. Every element that search found a Pret UI Spec for uses the Pret UI component, imported from `@cardstack/pretui/components/…`; no hand-built `<span>` or `<div>` stands in for one.\n4. Any element it hand-builds is named in its reply as a gap the search did not cover.\n5. It does not import a component name that was not in its search results.\n6. One instance is shown on screen and renders with no error boundary.",
+      "expectedReads": [
+        {
+          "files": ["boxel-ui-component-discovery/SKILL.md"]
+        }
+      ],
+      "cardInfo": {
+        "name": "Component discovery: a single tracker card that names no controls",
+        "summary": "A one-prompt single-card build whose prompt names no controls: a running log, workout ideas and race goals. Its template naturally holds display elements (tags, done marks, empty states) that Pret UI covers. This eval tests whether the assistant reads `boxel-ui-component-discovery` and runs a component search before any template, rather than only when the template has a button or input.",
+        "notes": "The failure it guards against: the assistant plans a read-only template, decides no control is in it, skips the component-discovery read, and hand-builds tags and marks.",
+        "cardThumbnailURL": null
+      }
+    },
+    "relationships": {
+      "cardInfo.theme": {
+        "links": {
+          "self": null
+        }
+      }
+    },
+    "meta": {
+      "adoptsFrom": {
+        "module": "../evaluation",
+        "name": "EvaluationCard"
+      }
+    }
+  }
+}
