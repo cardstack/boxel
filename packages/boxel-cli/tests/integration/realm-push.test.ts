@@ -1159,6 +1159,12 @@ describe('realm push (integration)', () => {
     let localDir = makeLocalDir();
     let pull = await runPull(realmUrl, localDir);
     expect(pull.ok, pull.stderr).toBe(true);
+    // This test server can't write back the realm's own index.json and
+    // realm.json, because it can't load the base card definition they rely
+    // on. Leaving them out of the local copy keeps --force to the files under
+    // test.
+    fs.rmSync(path.join(localDir, 'index.json'));
+    fs.rmSync(path.join(localDir, 'realm.json'));
 
     // An approval made in the app, then local edits to the same file and
     // another one.
