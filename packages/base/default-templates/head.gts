@@ -43,8 +43,10 @@ export default class DefaultHeadTemplate extends GlimmerComponent<{
 
     <meta property='og:title' content={{this.title}} />
     <meta name='twitter:title' content={{this.title}} />
-    {{! The card's canonical address: its routed address where the realm's
-        routes serve it, else the card's own URL. }}
+    {{! The card's address on the realm's URL: its routed address where the
+        realm's routes serve it, else the card's own URL. Where a host URL
+        serves the realm, the server gives og:url the canonical host URL in
+        the realm URL's place when the head leaves it. }}
     <meta property='og:url' content={{hrefTo @model}} />
 
     {{#if this.description}}

@@ -246,9 +246,11 @@ class StubHostURLHostModeService extends HostModeService {
   }
 }
 
-// Registers `Stub` as the host mode service. The link service is made again
-// too: the realm's index renders each card's head, whose og:url is a link,
-// so the link service may already hold the host mode service from before.
+// Registers `Stub` as the host mode service. The services that hold it are
+// made again too: the realm's index renders each card's head, whose og:url
+// is a link, so the link service may already hold the host mode service from
+// before, and the link navigation service may hold both. The link service is
+// looked up at once, as the app's boot does, so that `hrefTo` finds it.
 function useHostModeService(context: object, Stub: typeof HostModeService) {
   let owner = getOwner(context)!;
   let ownerWithUnregister = owner as {
@@ -256,6 +258,7 @@ function useHostModeService(context: object, Stub: typeof HostModeService) {
   };
   ownerWithUnregister.unregister?.('service:host-mode-service');
   owner.register('service:host-mode-service', Stub);
+  ownerWithUnregister.unregister?.('service:host-link-navigation');
   ownerWithUnregister.unregister?.('service:host-route-links');
   owner.lookup('service:host-route-links');
 }
