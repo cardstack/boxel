@@ -21,6 +21,7 @@ import {
 import {
   canonicalizeMatrixMediaKey,
   fetchMatrixMedia,
+  matrixMediaKey,
 } from '@cardstack/runtime-common/ai/matrix-utils';
 import {
   basicMappings,
@@ -291,6 +292,11 @@ export default class FileDefManagerImpl
     // Same rule as the upload path: only a whole-content fingerprint is a
     // safe key for content-addressed reuse.
     if (isSampledContentHash(contentHash)) {
+      return;
+    }
+    // A URL that names no Matrix media item has nothing on the homeserver to
+    // check against, and its download would be refused.
+    if (!matrixMediaKey(url)) {
       return;
     }
     const canonicalKey = canonicalizeMatrixMediaKey(url) || url;

@@ -261,7 +261,7 @@ function mediaResponseError(status: number) {
 // item. A server name of `.` or `..` names none: `mxcUrlToHttp`'s
 // server-name check accepts it, but it becomes a dot segment in the download
 // URL's path, which URL resolution collapses.
-function matrixMediaKey(url: string): string | undefined {
+export function matrixMediaKey(url: string): string | undefined {
   let key = canonicalizeMatrixMediaKey(url);
   if (!key?.startsWith('mxc://')) {
     return undefined;

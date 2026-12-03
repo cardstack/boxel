@@ -732,19 +732,25 @@ module('Unit | file-def-manager media downloads', function (hooks) {
     media.set(mediaPath('example.test', 'recached-card'), content);
     let contentHash = await manager.getContentHash(content);
 
+    let unnamedContentHash = await manager.getContentHash(
+      cardDocument('Not media'),
+    );
+
     await manager.recacheContentHash(
       contentHash,
       'https://files.example.test/_matrix/media/v3/download/example.test/recached-card',
     );
-    await assert.rejects(
-      manager.recacheContentHash(
-        contentHash,
-        'https://files.example.test/_matrix/media/recached-card.json',
-      ),
-      /Not a Matrix media URL/,
-      'a url naming no media item is refused',
+    // Room events reach this unawaited, so a URL naming no media item is
+    // skipped rather than rejected.
+    await manager.recacheContentHash(
+      unnamedContentHash,
+      'https://files.example.test/_matrix/media/recached-card.json',
     );
 
+    assert.false(
+      manager.contentHashCache.has(unnamedContentHash),
+      'a url naming no media item is skipped',
+    );
     assert.deepEqual(
       requests.map(({ url, authorization }) => ({
         origin: new URL(url).origin,
