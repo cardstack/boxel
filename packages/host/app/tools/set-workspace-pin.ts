@@ -206,6 +206,7 @@ export default class SetWorkspacePinTool extends HostBaseTool<
           ]
             .filter(Boolean)
             .join(' '),
+          { cause: saveError },
         );
       }
     }

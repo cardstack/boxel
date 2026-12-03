@@ -235,6 +235,20 @@ export default class SubmodeLayout extends Component<Signature> {
     this.savedAiPanelWidth = readSavedAiPanelWidth();
   });
 
+  // The observer reports after layout, never during a render.
+  private reportAiPanelWidth = modifier((element: HTMLElement) => {
+    let observer = new ResizeObserver(() => {
+      this.aiAssistantPanelService.panelWidth = element.offsetWidth;
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      queueMicrotask(() => {
+        this.aiAssistantPanelService.panelWidth = 0;
+      });
+    };
+  });
+
   // The handle reports only the widths the user sets.
   @action
   private resizeAiPanel(width: number) {
@@ -719,6 +733,7 @@ export default class SubmodeLayout extends Component<Signature> {
           style={{cssVar ai-assistant-column-width=this.aiPanelWidthCss}}
           data-theme='dark'
           {{this.readSavedAiPanelWidthOnOpen}}
+          {{this.reportAiPanelWidth}}
         >
           <ResizeHandle
             class='ai-assistant-resize-handle'
