@@ -311,7 +311,8 @@ finish. An exchange the provider refuses MUST NOT spend the record, so the
 exchange that follows compares against it too. The provider MUST NOT log
 either network or send it to error reporting: it logs how they compared, and
 MUST name a network in a log line, here or anywhere else, only by a pseudonym
-keyed with a secret only the server holds.
+keyed with a secret only the server holds. It MUST NOT send the address of the
+finish or of the exchange to error reporting either.
 
 In the device authorization grant, the user MUST enter the user code on the
 secure origin's device page, under a secure session, and see the same consent.
@@ -492,9 +493,9 @@ error into a lockout. A per-user opt-out was rejected in favour of the device
 sign-in, which every user already has. The other address family isn't
 refused either, since a browser and an app on one computer often differ in
 it; that holds only while the realm server is reached over IPv4 alone, since
-where it accepts IPv6 an attacker can pick the family their exchange uses. The record is never
-sent to error reporting, though an error report carries the caller's address
-among its request's headers, on this route as on every other.
+where it accepts IPv6 an attacker can pick the family their exchange uses. The
+record is never sent to error reporting, and neither is the caller's address,
+since the network can be worked out from it.
 
 A network's pseudonym lets the alerts on the provider's events count refusals
 and denied consents per network without the logs naming one. It is keyed

@@ -351,10 +351,10 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  // A Sentry event's request context keeps the request's own headers other
-  // than credentials (`lib/request-telemetry.ts`), the caller's address among
-  // them, as for every request; the recorded network is never sent.
-  test('no network is logged or sent to Sentry, and no address is logged', async function (assert) {
+  // `/_oauth-provider/*` keeps only its method and path in Sentry
+  // (`lib/request-telemetry.ts`), so neither the network nor the address it is
+  // worked out from reaches it, in a request's headers or a span's data.
+  test('no network or address is logged or sent to Sentry', async function (assert) {
     let telemetry = await telemetryDuring(async () => {
       let code = await cliCodeFinishedAt(HOME);
       let exchanged = await cliExchangeFrom(ELSEWHERE, code);
@@ -364,16 +364,22 @@ module(basename(import.meta.filename), function (hooks) {
       telemetry.logs.includes('network other'),
       'precondition: the comparison was logged',
     );
+    let transactionNames = telemetry.transactions.map((t) => t.transaction);
+    for (let name of [
+      'GET /_oauth-provider/interaction/:uid/finish',
+      'POST /_oauth-provider/token',
+    ]) {
+      assert.true(
+        transactionNames.includes(name),
+        `precondition: ${name} was recorded as a transaction`,
+      );
+    }
     assertNoSecrets(assert, telemetry, {
       "browser's network": '203.0.113.0',
       "app's network": '198.51.100.0',
+      "browser's address": HOME,
+      "app's address": ELSEWHERE,
     });
-    for (let address of [HOME, ELSEWHERE]) {
-      assert.false(
-        telemetry.logs.includes(address),
-        `no log line carries ${address}`,
-      );
-    }
   });
 
   module('enforced', function () {
@@ -457,7 +463,7 @@ module(basename(import.meta.filename), function (hooks) {
       }
     });
 
-    test('a refusal logs no address or network', async function (assert) {
+    test('a refusal logs no address or network, or sends one to Sentry', async function (assert) {
       await enforcing();
       let telemetry = await telemetryDuring(async () => {
         let code = await cliCodeFinishedAt(HOME);
@@ -471,13 +477,9 @@ module(basename(import.meta.filename), function (hooks) {
       assertNoSecrets(assert, telemetry, {
         "browser's network": '203.0.113.0',
         "app's network": '198.51.100.0',
+        "browser's address": HOME,
+        "app's address": ELSEWHERE,
       });
-      for (let address of [HOME, ELSEWHERE]) {
-        assert.false(
-          telemetry.logs.includes(address),
-          `no log line carries ${address}`,
-        );
-      }
     });
 
     test('an exchange from the same network, the other family, or with nothing recorded still succeeds', async function (assert) {
