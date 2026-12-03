@@ -27,13 +27,24 @@ export const BOXEL_API_SCOPES = ['boxel:read', 'boxel:write'];
 // the user's balance.
 export const SPEND_CREDIT_SCOPE = 'boxel:spend-credit';
 
-// The scopes a sign-in asks for.
+// Lets the CLI sign in to Boxel as the user: a Matrix sign-in that expires in
+// minutes, for what an OAuth token can't do on its own, such as opening the
+// app already signed in (`boxel browse`). Asked for whenever the realm server
+// offers it.
+export const SIGN_IN_AS_YOU_SCOPE = 'boxel:sign-in-as-you';
+
+// The scopes a sign-in asks for. `signInAsYou` is false only against a realm
+// server that doesn't offer the scope, which would refuse a sign-in asking for
+// it.
 export function boxelApiScopes({
   allowAiCredits = false,
-}: { allowAiCredits?: boolean } = {}): string[] {
-  return allowAiCredits
-    ? [...BOXEL_API_SCOPES, SPEND_CREDIT_SCOPE]
-    : [...BOXEL_API_SCOPES];
+  signInAsYou = true,
+}: { allowAiCredits?: boolean; signInAsYou?: boolean } = {}): string[] {
+  return [
+    ...BOXEL_API_SCOPES,
+    ...(allowAiCredits ? [SPEND_CREDIT_SCOPE] : []),
+    ...(signInAsYou ? [SIGN_IN_AS_YOU_SCOPE] : []),
+  ];
 }
 
 // Whether a connection's granted scopes, as the token endpoint reported them,
@@ -106,7 +117,7 @@ export class OAuthNotOfferedError extends Error {
       (notServed
         ? `${realmServerUrl} doesn't offer OAuth sign-in for boxel-cli yet (${why}). `
         : `${realmServerUrl} didn't offer OAuth sign-in for boxel-cli (${why}). Try again later. `) +
-        'To sign in with Matrix instead, run `BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`.',
+        'A job with nobody to sign in can sign in with a password instead: `BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`.',
     );
     this.name = 'OAuthNotOfferedError';
     this.notServed = notServed;
@@ -127,6 +138,9 @@ export interface BoxelApiProvider {
   // Where to ask for a device code, for a sign-in with no browser here
   // (RFC 8628). Absent on a server that doesn't offer one.
   deviceAuthorizationEndpoint?: string;
+  // Whether the Boxel API offers `boxel:sign-in-as-you`. Taken as offered
+  // when unknown.
+  offersSignInAsYou?: boolean;
 }
 
 export function boxelApiResource(realmServerUrl: string): string {
@@ -258,6 +272,7 @@ export async function discoverBoxelApi(
     ...(typeof body.device_authorization_endpoint === 'string'
       ? { deviceAuthorizationEndpoint: body.device_authorization_endpoint }
       : {}),
+    offersSignInAsYou: scopes.includes(SIGN_IN_AS_YOU_SCOPE),
   };
 }
 
@@ -633,8 +648,15 @@ export async function oauthLogin(
     deviceFallback = false,
   } = options;
 
-  let scopes = boxelApiScopes({ allowAiCredits });
-  let provider = await discoverBoxelApi(realmServerUrl, fetchFn, scopes);
+  let provider = await discoverBoxelApi(
+    realmServerUrl,
+    fetchFn,
+    boxelApiScopes({ allowAiCredits }),
+  );
+  let scopes = boxelApiScopes({
+    allowAiCredits,
+    signInAsYou: provider.offersSignInAsYou !== false,
+  });
   let callback = await startLoopbackCallback({
     timeoutMs,
     oauthRedirect: true,
@@ -811,10 +833,17 @@ export async function oauthDeviceLogin(
     sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = options;
 
-  let scopes = boxelApiScopes({ allowAiCredits });
   let provider =
     options.provider ??
-    (await discoverBoxelApi(realmServerUrl, fetchFn, scopes));
+    (await discoverBoxelApi(
+      realmServerUrl,
+      fetchFn,
+      boxelApiScopes({ allowAiCredits }),
+    ));
+  let scopes = boxelApiScopes({
+    allowAiCredits,
+    signInAsYou: provider.offersSignInAsYou !== false,
+  });
   if (!provider.deviceAuthorizationEndpoint) {
     throw new OAuthNotOfferedError(
       realmServerUrl,

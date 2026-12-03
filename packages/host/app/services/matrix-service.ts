@@ -48,6 +48,7 @@ import {
 
 import { getPromptParts } from '@cardstack/runtime-common/ai';
 import { restoreExternalFields } from '@cardstack/runtime-common/ai/external-fields';
+import { fetchMatrixMedia } from '@cardstack/runtime-common/ai/matrix-utils';
 import {
   type AppBoxelDashboardContent,
   type DashboardAgent,
@@ -2466,13 +2467,13 @@ export default class MatrixService extends Service {
     return await this.client.prefetchLocalFileContent(file, bytes, contentType);
   }
 
+  // Downloads a Matrix media item with the user's Matrix access token. The URL
+  // comes from room content, so it is never fetched as given: only the
+  // homeserver's media endpoint for the item it names is requested, and a URL
+  // that names no item is refused (see `fetchMatrixMedia`). Throws when the
+  // download fails.
   async fetchMatrixHostedFile(matrixFileUrl: string) {
-    let response = await fetch(matrixFileUrl, {
-      headers: {
-        Authorization: `Bearer ${this.client.getAccessToken()}`,
-      },
-    });
-    return response;
+    return await fetchMatrixMedia(this.client, matrixFileUrl);
   }
 
   // Synthesize a user-message event at click-time and push it into the room's
@@ -3633,22 +3634,7 @@ export default class MatrixService extends Service {
 
   private async restoreExternalFields(event: TempEvent) {
     let errors = await restoreExternalFields(event.content, async (mxcUrl) => {
-      let url = this.client.mxcUrlToHttp(
-        mxcUrl,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        true,
-      );
-      if (!url) {
-        throw new Error(`no download URL for ${mxcUrl}`);
-      }
-      let response = await this.fetchMatrixHostedFile(url);
-      if (!response.ok) {
-        throw new Error(`download failed with status ${response.status}`);
-      }
+      let response = await this.fetchMatrixHostedFile(mxcUrl);
       return await response.text();
     });
     for (let error of errors) {

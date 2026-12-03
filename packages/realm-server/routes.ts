@@ -162,6 +162,7 @@ import {
   KEY_SHARES_PATH,
   KEY_WRITE_TICKETS_PATH,
   OAUTH_PATH,
+  OAUTH_SIGN_IN_TOKEN_PATH,
   OPENROUTER_PASSTHROUGH_PATH,
   PLATFORM_OAUTH_CLIENTS_PATH,
   PLATFORM_SECRETS_PATH,
@@ -180,6 +181,7 @@ import {
   handleGoogleSignIn,
   handleGoogleSignInStart,
   handleMintLoginToken,
+  handleOAuthSignInToken,
   handleRenewSecureSession,
   handlePasswordChange,
   handlePasswordSignIn,
@@ -532,6 +534,12 @@ export function createRoutes(args: CreateRoutesArgs) {
     `${SECURE_SESSION_PATH}/login-token`,
     jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
     handleMintLoginToken(args),
+  );
+  // Only an OAuth token reaches this: `boxel:sign-in-as-you` maps it.
+  router.post(
+    OAUTH_SIGN_IN_TOKEN_PATH,
+    jwtMiddleware(args.realmSecretSeed, args.dbAdapter),
+    handleOAuthSignInToken(args),
   );
   router.post(
     `${SECURE_SESSION_PATH}/renewal`,

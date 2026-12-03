@@ -201,7 +201,19 @@ describe('makePkce', () => {
 describe('discoverBoxelApi', () => {
   it("reads the Boxel API's provider from the realm server's discovery", async () => {
     let { fetchFn } = realmServer();
-    expect(await discoverBoxelApi(REALM_SERVER_URL, fetchFn)).toEqual(PROVIDER);
+    expect(await discoverBoxelApi(REALM_SERVER_URL, fetchFn)).toEqual({
+      ...PROVIDER,
+      offersSignInAsYou: false,
+    });
+  });
+
+  it('notes whether the Boxel API offers boxel:sign-in-as-you', async () => {
+    let { fetchFn } = realmServer({
+      scopes: ['boxel:read', 'boxel:write', 'boxel:sign-in-as-you'],
+    });
+    expect(
+      (await discoverBoxelApi(REALM_SERVER_URL, fetchFn)).offersSignInAsYou,
+    ).toBe(true);
   });
 
   it("refuses a realm server whose provider is off, saying it doesn't offer OAuth sign-in", async () => {
@@ -259,12 +271,20 @@ describe('discoverBoxelApi', () => {
 
 describe('spending AI credits', () => {
   it('is asked for only with allowAiCredits', () => {
-    expect(boxelApiScopes()).toEqual(['boxel:read', 'boxel:write']);
+    expect(boxelApiScopes()).toEqual([
+      'boxel:read',
+      'boxel:write',
+      'boxel:sign-in-as-you',
+    ]);
     expect(boxelApiScopes({ allowAiCredits: true })).toEqual([
       'boxel:read',
       'boxel:write',
       SPEND_CREDIT_SCOPE,
+      'boxel:sign-in-as-you',
     ]);
+    expect(
+      boxelApiScopes({ allowAiCredits: true, signInAsYou: false }),
+    ).toEqual(['boxel:read', 'boxel:write', SPEND_CREDIT_SCOPE]);
   });
 
   it('reads whether a connection may spend from the scopes it was granted', () => {

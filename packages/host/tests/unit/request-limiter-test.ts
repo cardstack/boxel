@@ -1,10 +1,17 @@
+import { getService } from '@universal-ember/test-support';
+
 import { module, test } from 'qunit';
+
+import { baseRealmAliasURL } from '@cardstack/runtime-common';
 
 import {
   RequestLimiter,
   priorityOf,
   queueTimeOf,
 } from '@cardstack/host/lib/request-limiter';
+
+import { setupFeatureFlag } from '../helpers/feature-flags';
+import { setupRenderingTest } from '../helpers/setup';
 
 const ORIGIN = 'https://realms.example.test';
 
@@ -383,5 +390,28 @@ module('Unit | request-limiter', function () {
 
     network.respond('/b', new Response(null, { status: 204 }));
     assert.strictEqual(queueTimeOf(await b), 250);
+  });
+});
+
+module('Unit | request-limiter | network service', function (hooks) {
+  setupRenderingTest(hooks);
+  setupFeatureFlag(hooks, 'LIMIT_REQUESTS_IN_FLIGHT');
+
+  // The base realm's alias is a URL mapping, so a request by the alias reaches
+  // the limiter at the realm's served URL and comes back to the caller under
+  // the alias.
+  test('answers a request by a URL-mapped alias under the alias', async function (assert) {
+    let url = `${baseRealmAliasURL}string`;
+
+    let response = await getService('network').virtualNetwork.fetch(url);
+
+    assert.true(response.ok, `the request is answered (${response.status})`);
+    assert.notStrictEqual(
+      queueTimeOf(response),
+      undefined,
+      'the limiter answered the request',
+    );
+    assert.strictEqual(response.url, url);
+    await response.text();
   });
 });

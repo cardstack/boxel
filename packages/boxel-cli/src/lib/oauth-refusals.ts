@@ -1,14 +1,7 @@
+import { SIGN_IN_AS_YOU_SCOPE } from './oauth-login.ts';
+
 // What the CLI says when a profile signed in with OAuth asks for something an
 // OAuth token can't do. Each is refused before any request is made.
-
-export const OAUTH_REFUSALS = {
-  captureUrlOnly:
-    "`boxel capture --url-only` doesn't work on a profile signed in with OAuth: the realm server answers an OAuth app's capture with its bytes and no served URL. " +
-    'Run it without --url-only to save the capture.',
-  serverToken:
-    'getServerToken() needs a profile signed in with Matrix: a profile signed in with OAuth has no realm-server session to give out. ' +
-    'Call the realm server through authedServerFetch() instead, on a profile that may spend AI credits for the routes that spend them.',
-} as const;
 
 // What the CLI says when a profile signed in with OAuth may not spend AI
 // credits. `signInAgain` is the command that signs it in again with that
@@ -32,18 +25,30 @@ export class AiCreditsNotAllowedError extends Error {
 // The same limits, said up front: in each command's help, and beside a profile
 // signed in with OAuth in `boxel profile list`.
 export const OAUTH_HELP_NOTES = {
-  capture:
-    "\n--url-only doesn't work on a profile signed in with OAuth: the realm server answers an OAuth app's capture with its bytes and no served URL.\n",
   browse:
-    "\nOn a profile signed in with OAuth, the app opens as the profile's account and asks you to sign in when the browser isn't already that account: the profile has no Matrix login token to sign it in with. A profile signed in with Matrix opens it already signed in. A published-realm card URL opens on any profile.\n",
+    "\nOn a profile signed in with OAuth, the realm server hands the CLI a single-use login token for the profile's account, when the profile's sign-in lets the CLI sign in as you (`boxel:sign-in-as-you`, which `boxel profile add` asks for). A profile signed in before that is told to sign in again. A published-realm card URL opens on any profile.\n",
 } as const;
 
-// What a profile signed in with OAuth can't do yet, by command.
-export const OAUTH_UNAVAILABLE_COMMANDS = [
+// What a profile signed in with OAuth can do only when its connection holds
+// `boxel:sign-in-as-you`, by command. A connection without it signs in again
+// for these.
+export const SIGN_IN_AS_YOU_COMMANDS = [
+  'browse',
   'capture --url-only',
   'realm list --hidden',
   'realm list --all-accessible',
 ] as const;
+
+// Whether a connection's granted scope (space-separated) holds
+// `boxel:sign-in-as-you`. Undefined when the scope wasn't recorded.
+export function grantsSignInAsYou(
+  scope: string | undefined,
+): boolean | undefined {
+  if (scope === undefined) {
+    return undefined;
+  }
+  return scope.split(/\s+/).includes(SIGN_IN_AS_YOU_SCOPE);
+}
 
 // A realm server refuses an OAuth token whose connection doesn't allow what a
 // route needs with `403` and a bearer challenge naming `insufficient_scope`

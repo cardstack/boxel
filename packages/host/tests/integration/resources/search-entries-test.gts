@@ -345,6 +345,58 @@ module('Integration | search-entries resource', function (hooks) {
     );
   });
 
+  test('a search naming only cards in a realm still being looked up reports loading until the lookup ends, then settles', async function (assert) {
+    const nowhereRealmURL = 'http://test-realm/nowhere/';
+    let lookupStarted = false;
+    let answerLookup = () => {};
+    let lookupAnswered = new Promise<void>((resolve) => {
+      answerLookup = resolve;
+    });
+    let { virtualNetwork } = getService('network');
+    let noRealmAnswers = async (request: Request) => {
+      if (!request.url.startsWith(nowhereRealmURL)) {
+        return null;
+      }
+      if (request.method === 'HEAD') {
+        lookupStarted = true;
+        await lookupAnswered;
+      }
+      return new Response(null, { status: 404 });
+    };
+    virtualNetwork.mount(noRealmAnswers, { prepend: true });
+    try {
+      let query: SearchEntryWireQuery = {
+        cardUrls: [`${nowhereRealmURL}books/1.json`],
+        scope: 'cards',
+      };
+      let search = getResourceForTest(storeService, () => ({
+        named: { query },
+      }));
+      search.isLoading;
+      await waitUntil(() => lookupStarted);
+
+      assert.true(search.isLoading, 'the search is loading during the lookup');
+      assert.strictEqual(
+        search.entriesQuery,
+        undefined,
+        'no answer is recorded during the lookup',
+      );
+
+      answerLookup();
+      await settled();
+
+      assert.false(search.isLoading, 'the search settles once the lookup ends');
+      assert.deepEqual(
+        search.entriesQuery,
+        query,
+        'the search records its answer',
+      );
+      assert.strictEqual(search.entries.length, 0, 'no card matched');
+    } finally {
+      virtualNetwork.unmount(noRealmAnswers);
+    }
+  });
+
   test('registers file result URLs so clicks/overlay classify them as files', async function (assert) {
     // A file row's `file-meta` serialization is HTML-only / never stored, so
     // the operator-mode click + overlay path consults `knownFileMetaUrls` to

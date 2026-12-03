@@ -19,8 +19,11 @@ import {
 import { analyzeRoom } from './room-analysis.ts';
 import { REALM_SERVER_URL } from './eval-config.ts';
 import {
+  readBeforeWriteLines,
+  readBeforeWriteVerdict,
   routingLines,
   routingSummary,
+  scoreReadBeforeWrite,
   scoreRouting,
   skillsPath,
   underFeature,
@@ -1593,21 +1596,26 @@ async function runModel(
           paths.some((path) => underFeature(path, feature)),
         ),
     );
+    let readBeforeFirstWrite = evaluation?.readBeforeFirstWrite ?? [];
     let skillsRealmURL =
-      expectedReads.length || featureSkills.length
+      expectedReads.length ||
+      featureSkills.length ||
+      readBeforeFirstWrite.length
         ? await skillsRealmURLFor(result.reasons)
         : undefined;
+    let skillsCloned = existsSync(SKILLS_DIR);
+    let routingOptions = {
+      skillsRealmURL,
+      exists: (path: string) =>
+        !skillsCloned || existsSync(join(SKILLS_DIR, path)),
+      featuresOff: SKILL_FEATURES_OFF,
+    };
     if (evaluation && expectedReads.length) {
-      let skillsCloned = existsSync(SKILLS_DIR);
       result.routing = scoreRouting(
         prompts.slice(0, result.promptsSent),
         expectedReads,
         result.analysis.readsByPrompt,
-        {
-          skillsRealmURL,
-          exists: (path) => !skillsCloned || existsSync(join(SKILLS_DIR, path)),
-          featuresOff: SKILL_FEATURES_OFF,
-        },
+        routingOptions,
       );
       result.reasons.push(
         routingSummary(result.routing),
@@ -1618,6 +1626,28 @@ async function runModel(
           `routing may credit reads to the wrong question: ${result.routing.mismatch}`,
         );
       }
+    }
+    if (readBeforeFirstWrite.length) {
+      result.readBeforeWrite = scoreReadBeforeWrite(
+        readBeforeFirstWrite,
+        result.analysis.readsBeforeFirstWrite,
+        [...result.analysis.filesRead, ...result.analysis.realmCodeReads],
+        result.analysis.firstWriteRequestTurn,
+        { ...routingOptions, enabledSkills: result.skillsUsed },
+      );
+      result.reasons.push(...readBeforeWriteLines(result.readBeforeWrite));
+      if (skillsRealmURL === undefined) {
+        result.reasons.push(
+          'read before first write left out of the verdict: the skills realm URL is unknown, so reads by URL cannot be matched',
+        );
+      }
+      // The evaluation exists to test this order, so a run that wrote before
+      // reading a group fails it.
+      result.verdict = readBeforeWriteVerdict(
+        result.verdict,
+        result.readBeforeWrite,
+        skillsRealmURL,
+      );
     }
     for (let feature of featureSkills) {
       let read = result.analysis.filesRead.some(

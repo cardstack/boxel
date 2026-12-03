@@ -352,7 +352,7 @@ export function oauthRealmRequestHandlers(
 export function describeRefusedForOAuth(refused: string[]): string {
   return (
     `The realm server refused this profile's OAuth token on ${refused.join(', ')}. ` +
-    "An OAuth token doesn't reach every route the app uses; run this suite with a profile signed in with Matrix (`BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`)."
+    "An OAuth token doesn't reach every route the app uses; run this suite with a profile signed in with a password (`BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`)."
   );
 }
 
