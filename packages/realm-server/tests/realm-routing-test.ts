@@ -911,15 +911,43 @@ module(basename(import.meta.filename), function () {
     function (hooks) {
       let realmURL = new URL('http://127.0.0.1:4444/routing-other-realm-type/');
       let testRealm: Realm;
+      let dbAdapter: PgAdapter;
 
       setupPermissionedRealmCached(hooks, {
         realmURL,
         permissions: { '*': ['read'] },
         fileSystem: makeOtherRealmTypeFixture(),
-        onRealmSetup({ testRealm: realm }) {
+        onRealmSetup({ testRealm: realm, dbAdapter: adapter }) {
           testRealm = realm;
+          dbAdapter = adapter;
         },
       });
+
+      // Reads the routes as a request does, then lets the comparison with
+      // the definitions cache that the read started, and any index of
+      // realm.json it started, finish.
+      async function readRoutesAndSettle() {
+        testRealm.__testOnlyAllowHostRoutesIndexNow();
+        let validation = await testRealm.getHostRoutes();
+        await testRealm.__testOnlyHostRouteTypesChecked();
+        await testRealm.incrementalIndexing();
+        return validation;
+      }
+
+      async function storedCardDefFields(): Promise<Record<string, unknown>> {
+        let [row] = (await dbAdapter.execute(
+          `SELECT rm.value->'hostRoutes'->'types'->'@cardstack/base/card-api/CardDef'->'fields' AS fields
+           FROM realm_meta rm
+           JOIN realm_generations rg
+             ON rg.realm_url = rm.realm_url
+            AND rg.current_generation = rm.generation
+           WHERE rm.realm_url = $1`,
+          { bind: [realmURL.href] },
+        )) as { fields: unknown }[];
+        return (
+          typeof row?.fields === 'string' ? JSON.parse(row.fields) : row?.fields
+        ) as Record<string, unknown>;
+      }
 
       hooks.beforeEach(async function () {
         await testRealm.indexing();
@@ -932,6 +960,79 @@ module(basename(import.meta.filename), function () {
           [['field-match', '/cards/:name']],
         );
         assert.deepEqual(warnings, []);
+      });
+
+      test('the stored routes follow a change to the definition of a route type in another realm', async function (assert) {
+        // The definitions cache may not hold the type's module when the
+        // server starts; the read then starts an index of realm.json, which
+        // renders it.
+        await readRoutesAndSettle();
+        let settled = await readRoutesAndSettle();
+        assert.deepEqual(
+          settled.routes.map((route) => route.fullPath),
+          ['/cards/:name'],
+        );
+        assert.strictEqual(
+          await testRealm.getHostRoutes(),
+          settled,
+          'a type whose cached definition is the stored one keeps the stored routes',
+        );
+
+        // What the index stored when the type in the other realm had no
+        // `cardInfo` field: the route on it was dropped. The type has one
+        // now, as the definitions cache holds it, and nothing indexed this
+        // realm since.
+        await dbAdapter.execute(
+          `UPDATE realm_meta
+           SET value = jsonb_set(
+             jsonb_set(
+               jsonb_set(
+                 value,
+                 '{hostRoutes,types,"@cardstack/base/card-api/CardDef",fields}',
+                 (value #> '{hostRoutes,types,"@cardstack/base/card-api/CardDef",fields}') - 'cardInfo'
+               ),
+               '{hostRoutes,routes}',
+               '[]'::jsonb
+             ),
+             '{hostRoutes,warnings}',
+             $2::jsonb
+           )
+           WHERE realm_url = $1`,
+          {
+            bind: [
+              realmURL.href,
+              JSON.stringify([
+                {
+                  code: 'unknown-field',
+                  message: 'CardDef has no field cardInfo',
+                  position: [0],
+                  path: '/cards/:name',
+                  dropped: true,
+                },
+              ]),
+            ],
+          },
+        );
+        testRealm.clearRealmIndexCaches();
+        assert.false('cardInfo' in (await storedCardDefFields()));
+
+        let stale = await readRoutesAndSettle();
+        assert.deepEqual(
+          stale.routes,
+          [],
+          'the read that finds the change answers with the stored routes',
+        );
+        let followed = await testRealm.getHostRoutes();
+        assert.deepEqual(
+          followed.routes.map((route) => [route.kind, route.fullPath]),
+          [['field-match', '/cards/:name']],
+          'an index of realm.json validated the routes with the definition the type has now',
+        );
+        assert.deepEqual(followed.warnings, []);
+        assert.true(
+          'cardInfo' in (await storedCardDefFields()),
+          'and stored that definition',
+        );
       });
     },
   );

@@ -117,6 +117,12 @@ pass (a render timeout, a server that can't be reached) MUST use the
 definition the stored tree was validated with, when there is one. When
 there is none, the stored tree MUST say so, and a read of the routes MUST
 start an index of realm.json, at most once a minute, to read the type again.
+A change to a type in another realm doesn't index the routing realm, so a
+read of the routes MUST also compare the definitions cache with the
+definitions the stored tree holds for its types in other realms, without
+rendering a module and without delaying the answer, whenever that cache may
+have changed. When one differs, the read MUST start an index of realm.json,
+at most once a minute, which validates the routes again.
 An index pass that changes neither realm.json nor a module SHOULD keep the
 stored tree without reading a type. A reader MUST read the stored tree,
 and MUST NOT read a type to answer a request, so a reader always gets the
@@ -220,6 +226,10 @@ admits, limits and refuses each one as it would the visitor's own request
 [6], and a failed lookup isn't a not-found, so a crawler keeps the page [6].
 Route validation reads a type's definition as a search does, so the first
 request after a restart serves the page instead of not-found [15].
+A route type in another realm is followed from the routing realm's own reads
+because the routes are read in every process that serves them, and the
+comparison is against definitions the index stored, so no counter of one
+process has to be stored [18].
 A link can't tell cards with the same value apart, because it doesn't
 search, but the resolver's search returns them all and can warn at no extra
 cost [13]. The route tree endpoint gives no more than the realm does to the
@@ -289,6 +299,9 @@ A hand-written redirect is explicit [10].
   `href` from links to pages that work. A realm gaining its first host URL
   or losing its last would also change the path of its stored links, not
   only the URL they are on [17].
+- **The other realm's index starting an index of each realm whose routes
+  name its types.** It needs a search across every realm's stored tree on
+  each module change, and a realm that indexes another realm's files [18].
 - **A link that searches for its card when no route fits.** It makes each
   such link slow and async [10].
 - **Card types that declare the route names they need, which each realm maps
@@ -325,6 +338,9 @@ A hand-written redirect is explicit [10].
     https://github.com/cardstack/boxel/pull/7645#discussion_r4663634509:
     `serve-index.ts` resolves routes at the URL of a publicly readable realm,
     and adding or removing a host URL runs no HTML visit.
+18. https://github.com/cardstack/boxel/pull/7699#discussion_r4667030952:
+    a change to a route type in another realm leaves the stored tree's
+    validation as it was.
 
 ## 5. Remediation
 

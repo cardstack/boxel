@@ -252,6 +252,16 @@ export function typeLookupKey(ref: ResolvedCodeRef): string {
   return `${ref.module}/${ref.name}`;
 }
 
+// The code ref a `typeLookupKey` spells, or undefined when `key` isn't one.
+// An export name never holds a `/`, so the last one splits the two.
+export function typeRefFromLookupKey(key: string): ResolvedCodeRef | undefined {
+  let slash = key.lastIndexOf('/');
+  if (slash <= 0 || slash === key.length - 1) {
+    return undefined;
+  }
+  return { module: rri(key.slice(0, slash)), name: key.slice(slash + 1) };
+}
+
 interface HostRouteBase {
   // Where the authored route sits: its index in the list at each level,
   // starting at the top. Stable for as long as the realm.json doesn't

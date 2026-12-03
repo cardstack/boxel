@@ -93,6 +93,26 @@ const LINK_SHAPE_VARY = [X_BOXEL_LINK_SHAPE_HEADER];
 // routes, or to read a route type again, it may start another one.
 const HOST_ROUTES_INDEX_INTERVAL_MS = 60_000;
 
+// A read of the host routes the realm's index stored, kept until the next
+// index (`Realm.getHostRoutes`).
+interface HostRoutesRead {
+  validation: HostRoutesValidation;
+  // The types in other realms the routes were validated with, and the
+  // definitions the index read for them (`null` for no such export).
+  otherRealmTypes: {
+    ref: ResolvedCodeRef;
+    stored: HostRouteTypeInfo | null;
+  }[];
+  // The `definitionGeneration` at which the definitions cache last held the
+  // same definitions for `otherRealmTypes`.
+  checkedGeneration?: number;
+  // A comparison with the definitions cache that is running.
+  checking?: Promise<void>;
+  // Set once the definitions cache held a different definition for one of
+  // `otherRealmTypes`.
+  changed?: true;
+}
+
 // The cache directive a card+json response carries when a declared `output`
 // projected its body.
 //
@@ -169,13 +189,16 @@ import type {
 import { HtmlResourceType } from './resource-types.ts';
 import type { HostRoutingRule } from './host-routing-validation.ts';
 import {
+  hostRouteTypeInfo,
   hostRouteTypeRefs,
   hostRoutingMapFromRoutes,
   readRawHostRoutingRules,
   realmConfigCardURL,
+  typeRefFromLookupKey,
   validateHostRoutes,
   HOST_ROUTES_RETRY_AFTER_SECONDS,
   HostRoutesReadError,
+  type HostRouteTypeInfo,
   type HostRoutesValidation,
   type RawHostRoutingRule,
 } from './host-routes.ts';
@@ -3830,7 +3853,7 @@ export class Realm {
   // here and on peer replicas through the realm_index_updated broadcast.
   // `getHostRoutes()` and `getHostRoutingMap()` are called on every host-mode
   // index request (serve-index), so the index isn't read each time.
-  #cachedHostRoutes: Promise<HostRoutesValidation> | undefined;
+  #cachedHostRoutes: Promise<HostRoutesRead> | undefined;
   // The routing map built from the cached host routes, with the routes it was
   // built from.
   #cachedHostRoutingMap:
@@ -24233,27 +24256,31 @@ export class Realm {
   // (`realm_meta`), so this is always the whole tree the last index
   // validated, and reading it never reads a type. A route whose type
   // couldn't be read then was dropped with a `type-unavailable` warning.
-  // Kept until the next index. When the index can't be read, this rejects
-  // with a `HostRoutesReadError`, and nothing is kept: an empty tree would
-  // read as a realm with no routes.
+  // Kept until the next index. A change to a route type in another realm
+  // doesn't index this one, so a read also checks those types, off the
+  // request (`#checkOtherRealmRouteTypes`). When the index can't be read,
+  // this rejects with a `HostRoutesReadError`, and nothing is kept: an empty
+  // tree would read as a realm with no routes.
   async getHostRoutes(): Promise<HostRoutesValidation> {
-    let cached = this.#cachedHostRoutes;
-    if (cached) {
-      return await cached;
+    let read = this.#cachedHostRoutes;
+    if (!read) {
+      read = this.#readHostRoutes();
+      this.#cachedHostRoutes = read;
     }
-    let read = this.#readHostRoutes();
-    this.#cachedHostRoutes = read;
+    let result: HostRoutesRead;
     try {
-      return await read;
+      result = await read;
     } catch (e) {
       if (this.#cachedHostRoutes === read) {
         this.#cachedHostRoutes = undefined;
       }
       throw e;
     }
+    this.#checkOtherRealmRouteTypes(read, result);
+    return result.validation;
   }
 
-  async #readHostRoutes(): Promise<HostRoutesValidation> {
+  async #readHostRoutes(): Promise<HostRoutesRead> {
     let stored: StoredHostRoutes | undefined;
     let rules: RawHostRoutingRule[] = [];
     try {
@@ -24274,7 +24301,10 @@ export class Realm {
         // realm for a long time, so an index of realm.json reads it again.
         this.#indexRealmConfigForHostRoutes();
       }
-      return { routes: stored.routes, warnings: stored.warnings };
+      return {
+        validation: { routes: stored.routes, warnings: stored.warnings },
+        otherRealmTypes: this.#otherRealmRouteTypes(stored.types),
+      };
     }
     // An index written before the index stored host routes. Its rules are
     // validated without type definitions, so each field-match route is
@@ -24289,16 +24319,122 @@ export class Realm {
     ) {
       this.#indexRealmConfigForHostRoutes();
     }
-    return validateHostRoutes(rules, {
-      realmURL: new URL(this.url),
-      virtualNetwork: this.#virtualNetwork,
-      lookupType: () => 'unavailable',
-    });
+    return {
+      validation: validateHostRoutes(rules, {
+        realmURL: new URL(this.url),
+        virtualNetwork: this.#virtualNetwork,
+        lookupType: () => 'unavailable',
+      }),
+      otherRealmTypes: [],
+    };
+  }
+
+  // The types in other realms that the stored tree was validated with, each
+  // with the definition the index read for it (`null` for a module with no
+  // such export). A change to one indexes another realm, not this one.
+  #otherRealmRouteTypes(
+    types: StoredHostRoutes['types'],
+  ): HostRoutesRead['otherRealmTypes'] {
+    let paths = new RealmPaths(new URL(this.url));
+    let result: HostRoutesRead['otherRealmTypes'] = [];
+    for (let [key, stored] of Object.entries(types ?? {})) {
+      let ref = typeRefFromLookupKey(key);
+      if (!ref) {
+        continue;
+      }
+      let inRealm: boolean;
+      try {
+        inRealm = paths.inRealm(this.#virtualNetwork.toURL(ref.module));
+      } catch {
+        continue;
+      }
+      if (!inRealm) {
+        result.push({ ref, stored });
+      }
+    }
+    return result;
+  }
+
+  // Starts an index of realm.json when the definition of a type in another
+  // realm that the stored tree was validated with has changed, so the tree
+  // follows that type. The definitions cache is compared with the stored
+  // definitions, with no module render, off the request: the request is
+  // answered with the stored tree. The check runs again whenever the
+  // definitions cache may have changed (`definitionGeneration`, which moves
+  // for a change in a peer process too); a lookup without that counter is
+  // checked on every read. Once a check finds a change, each read asks for
+  // the index until it replaces the tree, as the index starts at most once
+  // every `HOST_ROUTES_INDEX_INTERVAL_MS`.
+  #checkOtherRealmRouteTypes(
+    read: Promise<HostRoutesRead>,
+    result: HostRoutesRead,
+  ): void {
+    if (result.otherRealmTypes.length === 0 || result.checking) {
+      return;
+    }
+    if (result.changed) {
+      this.#indexRealmConfigForHostRoutes();
+      return;
+    }
+    let generation = this.#definitionLookup.definitionGeneration?.();
+    if (generation !== undefined && generation === result.checkedGeneration) {
+      return;
+    }
+    result.checking = this.#otherRealmRouteTypeChanged(result.otherRealmTypes)
+      .then((changed) => {
+        if (!changed) {
+          result.checkedGeneration = generation;
+          return;
+        }
+        result.changed = true;
+        if (this.#cachedHostRoutes === read) {
+          this.#log.info(
+            `the definition of a host route type in another realm changed; indexing realm.json of ${this.url} to validate its host routes again`,
+          );
+          this.#indexRealmConfigForHostRoutes();
+        }
+      })
+      .catch((e: unknown) => {
+        this.#log.warn(
+          `could not compare the host route types of ${this.url} with the definitions cache: ${e}`,
+        );
+      })
+      .finally(() => {
+        result.checking = undefined;
+      });
+  }
+
+  // Whether the definitions cache holds a different definition for one of
+  // `types` than the stored tree was validated with. A module that isn't
+  // cached counts as a change when the tree has a definition for it: the
+  // index renders it. One the tree has none for stays as it is unless the
+  // cache now has a definition, so a type that can't be read doesn't start
+  // an index on every check.
+  async #otherRealmRouteTypeChanged(
+    types: HostRoutesRead['otherRealmTypes'],
+  ): Promise<boolean> {
+    let keyFor = (ref: CodeRef) =>
+      internalKeyFor(ref, undefined, this.#virtualNetwork);
+    let changes = await Promise.all(
+      types.map(async ({ ref, stored }) => {
+        let cached =
+          await this.#definitionLookup.lookupCachedDefinitionEntry(ref);
+        if (cached.status === 'found') {
+          return (
+            stored === null ||
+            !isEqual(hostRouteTypeInfo(cached.entry, keyFor), stored)
+          );
+        }
+        return stored !== null;
+      }),
+    );
+    return changes.some(Boolean);
   }
 
   // Starts an index of realm.json, which stores the host routes with the
-  // types it reads: for an index written before the index stored them, or a
-  // stored tree that dropped a route for a type read that may pass. At most
+  // types it reads: for an index written before the index stored them, a
+  // stored tree that dropped a route for a type read that may pass, or one
+  // validated with a type in another realm that has changed since. At most
   // one runs at a time in this process, and one starts at most once every
   // `HOST_ROUTES_INDEX_INTERVAL_MS`, so a type that still can't be read
   // isn't read on every request.
@@ -24336,6 +24472,14 @@ export class Realm {
   // once `HOST_ROUTES_INDEX_INTERVAL_MS` has passed.
   __testOnlyAllowHostRoutesIndexNow(): void {
     this.#hostRoutesIndexStartedAt = undefined;
+  }
+
+  // Resolves once the comparison of the stored host route types with the
+  // definitions cache that a read started has finished.
+  async __testOnlyHostRouteTypesChecked(): Promise<void> {
+    let read = this.#cachedHostRoutes;
+    let result = read ? await read.catch(() => undefined) : undefined;
+    await result?.checking;
   }
 
   // Drops the cached host routes and the map built from them.
