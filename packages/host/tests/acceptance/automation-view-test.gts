@@ -3662,6 +3662,132 @@ module('Acceptance | automation view', function (hooks) {
           .exists();
       });
 
+      test('each file a run saved opens from the Writes tab: a card as the card, any other file in code mode', async function (assert) {
+        // The viewer's session knows no such workspace, so the viewer can't
+        // read the workspace.
+        let roster = 'http://test-realm/roster/';
+        await realm.write('note.gts', NOTE_MODULE);
+        await realm.write(
+          'notes/ada.json',
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { body: 'Saved by the run' },
+              meta: { adoptsFrom: { module: '../note', name: 'Note' } },
+            },
+          }),
+        );
+        await realm.write('digests/data.json', JSON.stringify({ rows: 2 }));
+        let saved = milestones('saved', 'complete', [
+          { name: 'Fetch open issues', ms: 3000 },
+        ]);
+        list([run('saved', { milestones: saved })]);
+        reports.set(
+          'saved',
+          report({
+            milestones: saved,
+            writes: {
+              count: 5,
+              committed: [
+                'notes/ada.json',
+                'digests/data.json',
+                'scripts/nightly.js',
+                'digests/gone.md',
+              ],
+              committedRealms: [{ realm: roster, paths: ['Student/ada.json'] }],
+            },
+          }),
+        );
+        await openRun('saved', 'Complete');
+        await showTab('Writes');
+
+        let row = (path: string, realmKey = 'own') =>
+          `[data-test-automation-run-committed-realm="${realmKey}"] [data-test-automation-run-saved="${path}"]`;
+        await waitUntil(
+          () =>
+            document.querySelectorAll(
+              '[data-test-automation-run-saved-state="checking"]',
+            ).length === 0,
+          { timeout: 10000, timeoutMessage: 'the saved files never checked' },
+        );
+        for (let path of [
+          'notes/ada.json',
+          'digests/data.json',
+          'scripts/nightly.js',
+        ]) {
+          assert
+            .dom(row(path))
+            .hasAttribute('data-test-automation-run-saved-state', 'found');
+        }
+        assert
+          .dom(`${row('notes/ada.json')} [data-test-automation-run-saved-open]`)
+          .hasAria('label', 'Open notes/ada.json');
+
+        assert
+          .dom(row('digests/gone.md'))
+          .hasAttribute('data-test-automation-run-saved-state', 'gone');
+        assert
+          .dom(
+            `${row('digests/gone.md')} [data-test-automation-run-saved-gone]`,
+          )
+          .hasText('digests/gone.md', 'a file no longer there keeps its path');
+        assert
+          .dom(row('digests/gone.md'))
+          .includesText('The workspace no longer has the file.');
+        assert
+          .dom(
+            `${row('digests/gone.md')} [data-test-automation-run-saved-open]`,
+          )
+          .doesNotExist('a file no longer there opens nothing');
+
+        assert
+          .dom(row('Student/ada.json', roster))
+          .hasAttribute(
+            'data-test-automation-run-saved-state',
+            'unknown',
+            'a workspace the session doesn’t know is never asked about the file',
+          );
+        assert
+          .dom(row('Student/ada.json', roster))
+          .hasText('Student/ada.json', 'the row shows only the path');
+        assert
+          .dom(
+            `${row('Student/ada.json', roster)} [data-test-automation-run-saved-open]`,
+          )
+          .doesNotExist('a file the row can’t ask about opens nothing');
+
+        let operatorModeStateService = getService(
+          'operator-mode-state-service',
+        );
+        await click(
+          `${row('digests/data.json')} [data-test-automation-run-saved-open]`,
+        );
+        await waitUntil(
+          () => operatorModeStateService.state.submode === 'code',
+          { timeout: 10000, timeoutMessage: 'code mode never opened' },
+        );
+        assert.strictEqual(
+          operatorModeStateService.state.codePath,
+          `${testRealmURL}digests/data.json`,
+          'a JSON file that holds no card instance opens in code mode at the file',
+        );
+
+        await openRun('saved', 'Complete');
+        await showTab('Writes');
+        await waitFor(
+          `${row('notes/ada.json')} [data-test-automation-run-saved-open]`,
+          { timeout: 10000 },
+        );
+        await click(
+          `${row('notes/ada.json')} [data-test-automation-run-saved-open]`,
+        );
+        let openedCard = `[data-test-stack-card="${testRealmURL}notes/ada"] [data-test-note]`;
+        await waitFor(openedCard, { timeout: 10000 });
+        assert
+          .dom(openedCard)
+          .hasText('Saved by the run', 'a card instance opens as the card');
+      });
+
       test('a failed run names the milestone the run failed in', async function (assert) {
         let failed = milestones(
           'failed',
