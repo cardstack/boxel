@@ -475,7 +475,11 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       assert
         .dom(pins)
         .hasAttribute('data-test-pinned-card', `${realmURL}notes`);
-      assert.true(lookupsBefore > 0, "the pin's realm was looked up");
+      assert.strictEqual(
+        lookupsBefore,
+        1,
+        "the desk's two searches share one lookup of the pin's realm",
+      );
       assert.true(
         pinnedCardSearches.length > searchesBefore,
         'the edit searched the pins again',

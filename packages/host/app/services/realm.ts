@@ -880,6 +880,9 @@ export default class RealmService extends Service {
   // Each realm's last sign-in, which its sign-in cooldown is measured from.
   private lastSignIns = new Map<string, LastSignIn>();
   private bulkInfoPromise: Promise<void> | undefined;
+  // The `findRealmURLOf` lookups in flight, by lookup URL, so callers asking
+  // for the same URL at once share one request.
+  private realmLookups = new Map<string, Promise<string | undefined>>();
   // Lazily-loaded tile counts, keyed by trailing-slashed realm URL. A
   // TrackedMap so a tile re-renders when its counts land. `inFlightIndexCounts`
   // dedupes concurrent requests for the same realm — the dashboard can ask on
@@ -926,6 +929,7 @@ export default class RealmService extends Service {
     this.reauthentications.clear();
     this.lastSignIns.clear();
     this.bulkInfoPromise = undefined;
+    this.realmLookups.clear();
     this.identifyRealmTracker++;
     this.realmPathsCache.clear();
     this.realmOfCache.clear();
@@ -1495,15 +1499,32 @@ export default class RealmService extends Service {
   }
 
   // The realm a URL belongs to, looking it up when it isn't known yet:
-  // undefined when no realm answers for it.
-  async findRealmURLOf(url: string): Promise<string | undefined> {
+  // undefined when no realm answers for it. A lookup already in flight for
+  // the URL is shared rather than sent again.
+  findRealmURLOf(url: string): Promise<string | undefined> {
     let lookupURL = this.toLookupURL(url);
-    if (this.knownRealmKey(lookupURL) === undefined) {
-      try {
-        await this.identifyRealm.perform(lookupURL);
-      } catch (error) {
-        this.swallowBackgroundInfoError(lookupURL, 'identify', error);
+    let known = this.knownRealmKey(lookupURL);
+    if (known !== undefined) {
+      return Promise.resolve(known);
+    }
+    let inFlight = this.realmLookups.get(lookupURL);
+    if (inFlight) {
+      return inFlight;
+    }
+    let lookup = this.lookUpRealmURL(lookupURL).finally(() => {
+      if (this.realmLookups.get(lookupURL) === lookup) {
+        this.realmLookups.delete(lookupURL);
       }
+    });
+    this.realmLookups.set(lookupURL, lookup);
+    return lookup;
+  }
+
+  private async lookUpRealmURL(lookupURL: string): Promise<string | undefined> {
+    try {
+      await this.identifyRealm.perform(lookupURL);
+    } catch (error) {
+      this.swallowBackgroundInfoError(lookupURL, 'identify', error);
     }
     return this.knownRealmKey(lookupURL);
   }
