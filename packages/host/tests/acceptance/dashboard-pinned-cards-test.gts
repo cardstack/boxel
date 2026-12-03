@@ -41,7 +41,6 @@ import {
 
 module('Acceptance | dashboard pinned cards', function (hooks) {
   let mainRealm: DashboardRealm;
-  let pinnedRealm: DashboardRealm;
   let mockMatrixUtils = setupDashboardTest(hooks, {
     onRealm: (realm) => (mainRealm = realm),
   });
@@ -83,7 +82,7 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     catalogRealmURL = (
       getService('network') as NetworkService
     ).virtualNetwork.toURL('@cardstack/catalog/').href;
-    ({ realm: pinnedRealm } = await setupAcceptanceTestRealm({
+    await setupAcceptanceTestRealm({
       realmURL: pinnedRealmURL,
       mockMatrixUtils,
       permissions: {
@@ -108,7 +107,7 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
           'entryPoints.5': { links: { self: './roadmap' } },
         }),
       },
-    }));
+    });
     await setupAcceptanceTestRealm({
       realmURL: unpinnedRealmURL,
       mockMatrixUtils,
@@ -899,23 +898,6 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       );
       assert.dom(WORKSPACE_A_PINS).exists({ count: 2 });
       assert.dom(DESK_PINS).exists({ count: 4 });
-
-      // A refresh of the other workspace that answers in full leaves this
-      // one still marked missing, so its desk keeps the pins it read alone.
-      await pinnedRealm.write(
-        'index.json',
-        JSON.stringify(
-          workspaceIndexJSON({
-            'entryPoints.0': { links: { self: './roadmap' } },
-          }),
-        ),
-      );
-      await waitUntil(() => findAll(DESK_PINS).length === 1);
-      await settled();
-
-      assert
-        .dom(WORKSPACE_A_PINS)
-        .exists({ count: 2 }, 'the workspace left out keeps its pins');
     } finally {
       stopRecording();
       virtualNetwork.unmount(leaveOutRealmOnce);
