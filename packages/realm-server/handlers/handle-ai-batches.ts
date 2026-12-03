@@ -56,6 +56,7 @@ import {
   MAX_AI_BATCH_DEADLINE_SECONDS,
   OPENROUTER_BATCHES_URL,
   callOpenRouterBatchAPI,
+  callbackURLForStoredSecret,
   openRouterBatchSubmitBody,
   openRouterBatchURL,
   readOpenRouterBatch,
@@ -148,8 +149,8 @@ export interface AIBatchHandlerArgs {
   reportRunChange?: ReportRunChange;
   // Whether this server submits batches. `aiBatchSubmitsEnabled` when absent.
   submitsEnabled?: () => boolean;
-  // The `callback_url` a submit carries (`aiBatchCallbackURL`); none when
-  // absent.
+  // The `callback_url` a submit carries (`aiBatchCallbackURL`), naming the
+  // stored signing secret (`callbackURLForStoredSecret`); none when absent.
   callbackURL?: string;
 }
 
@@ -303,14 +304,13 @@ export function handleSubmitAIBatch(args: AIBatchHandlerArgs) {
     };
 
     let deadline = new Date(Date.now() + deadlineSeconds * 1000);
+    let callbackURL = args.callbackURL
+      ? await callbackURLForStoredSecret(dbAdapter, args.callbackURL)
+      : undefined;
     let answer = await sendToOpenRouter(ctxt, dbAdapter, {
       url: OPENROUTER_BATCHES_URL,
       method: 'POST',
-      body: openRouterBatchSubmitBody({
-        model,
-        requests,
-        callbackURL: args.callbackURL,
-      }),
+      body: openRouterBatchSubmitBody({ model, requests, callbackURL }),
     });
     if (answer.kind === 'not-sent') {
       await release();

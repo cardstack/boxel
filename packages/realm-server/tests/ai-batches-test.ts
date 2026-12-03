@@ -71,8 +71,10 @@ import {
   AI_BATCH_CALLBACK_PATH,
   AI_BATCH_WEBHOOK_SECRET_NAME,
   aiBatchCallbackURL,
+  callbackURLForStoredSecret,
   describeSignatureRefusal,
   openRouterBatchSubmitBody,
+  signingSecretFingerprint,
   verifyOpenRouterSignature,
 } from '../lib/openrouter-batches.ts';
 import {
@@ -2136,6 +2138,106 @@ module(basename(import.meta.filename), function () {
       test('a delivery for a batch with no record is answered 404', async function (assert) {
         let response = await deliver({ batchId: 'batch_unknown' });
         assert.strictEqual(response.status, 404, response.text);
+      });
+
+      test('a submit’s callback URL names the stored signing secret, and a new secret makes a new URL', async function (assert) {
+        let base = 'https://app.boxel.ai/_ai-batch-callback';
+        let first = await callbackURLForStoredSecret(dbAdapter, base);
+        assert.strictEqual(
+          first,
+          `${base}?signing-key=${signingSecretFingerprint(WEBHOOK_SECRET)}`,
+        );
+        assert.true(
+          /\?signing-key=[0-9a-f]{8}$/.test(first),
+          'the URL names the secret by 8 hex digits',
+        );
+        assert.false(first.includes(WEBHOOK_SECRET), 'the URL holds no secret');
+
+        await setPlatformSecret(dbAdapter, {
+          name: AI_BATCH_WEBHOOK_SECRET_NAME,
+          value: 'whsec-or-batches-regenerated-91c4e02b',
+          note: 'the regenerated batch webhook signing secret',
+        });
+        let second = await callbackURLForStoredSecret(dbAdapter, base);
+        assert.notStrictEqual(second, first, 'a new secret, a new URL');
+
+        await deletePlatformSecret(dbAdapter, AI_BATCH_WEBHOOK_SECRET_NAME, {
+          note: 'removing the batch webhook signing secret',
+        });
+        assert.strictEqual(
+          await callbackURLForStoredSecret(dbAdapter, base),
+          base,
+          'with no secret stored, the URL names none',
+        );
+      });
+
+      test('a delivery to a callback URL that names the stored secret verifies, and a refused one names the secret its batch was submitted under', async function (assert) {
+        let callbackLog = logger('ai-batch-callback');
+        let logged: string[] = [];
+        let warn = sinon
+          .stub(callbackLog, 'warn')
+          .callsFake((...args: unknown[]) => {
+            logged.push(args.map(String).join(' '));
+          });
+        let earlier = 'whsec-or-batches-earlier-7d20c3aa';
+        let body = JSON.stringify({
+          id: 'evt_9c41',
+          object: 'event',
+          type: 'batch.completed',
+          created_at: Math.floor(Date.now() / 1000),
+          data: { id: 'batch_unknown' },
+        });
+        let current;
+        let stale;
+        try {
+          current = await request
+            .post(
+              `${AI_BATCH_CALLBACK_PATH}?signing-key=${signingSecretFingerprint(WEBHOOK_SECRET)}`,
+            )
+            .set('Content-Type', 'application/json')
+            .set('X-OpenRouter-Signature', signature(body))
+            .set('X-OpenRouter-Idempotency-Key', 'batch_unknown-completed')
+            .send(body);
+          stale = await request
+            .post(
+              `${AI_BATCH_CALLBACK_PATH}?signing-key=${signingSecretFingerprint(earlier)}`,
+            )
+            .set('Content-Type', 'application/json')
+            .set('X-OpenRouter-Signature', signature(body, { secret: earlier }))
+            .set('X-OpenRouter-Idempotency-Key', 'batch_unknown-completed')
+            .send(body);
+        } finally {
+          warn.restore();
+        }
+        assert.strictEqual(
+          current.status,
+          404,
+          `the signature verifies, and the batch has no record: ${current.text}`,
+        );
+        assert.strictEqual(stale.status, 401, stale.text);
+        let refusal =
+          logged.find((line) =>
+            line.startsWith(
+              "refused a batch webhook whose signature doesn't verify:",
+            ),
+          ) ?? '';
+        assert.ok(refusal, logged.join('\n'));
+        assert.strictEqual(
+          logged.filter((line) => line.startsWith('refused')).length,
+          1,
+          'only the delivery signed with the earlier secret is refused',
+        );
+        assert.true(
+          refusal.includes(
+            `; its callback URL names signing key ${signingSecretFingerprint(earlier)}, and the stored secret's is ${signingSecretFingerprint(WEBHOOK_SECRET)}, so its batch was submitted while another secret was stored (body `,
+          ),
+          refusal,
+        );
+        assert.false(refusal.includes(earlier), 'the line names no secret');
+        assert.false(
+          refusal.includes(WEBHOOK_SECRET),
+          'the line names no secret',
+        );
       });
 
       test('a delivery is answered 503 while the signing secret is not set', async function (assert) {

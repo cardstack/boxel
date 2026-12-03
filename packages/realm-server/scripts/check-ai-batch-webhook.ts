@@ -1,6 +1,7 @@
 // Checks that a deployed realm server verifies OpenRouter's batch completion
 // webhook with the right signing secret, end to end: it submits a one-request
-// probe batch to OpenRouter with the environment's `callback_url`, waits for
+// probe batch to OpenRouter with a `callback_url` on the environment's
+// callback route that OpenRouter has never seen, waits for
 // the batch to end, and reads the realm server's log for the delivery's
 // outcome. It reports one of:
 //
@@ -36,7 +37,7 @@
 //     Checks a captured delivery against a secret typed at a hidden prompt,
 //     offline, and prints which check fails.
 
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { readFileSync } from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -264,10 +265,19 @@ function printCleanup(batchId: string) {
 async function check(env: Environment, model: string) {
   let apiKey = required('OPENROUTER_API_KEY');
   let { serverURL, logGroup } = ENVIRONMENTS[env];
-  let callbackURL = aiBatchCallbackURL(serverURL);
-  if (!callbackURL) {
+  let baseURL = aiBatchCallbackURL(serverURL);
+  if (!baseURL) {
     throw new Error(`${serverURL} has no public callback URL`);
   }
+  // OpenRouter signs a callback URL's deliveries with the workspace secret it
+  // held when it first saw that URL, so the probe goes to a URL it has never
+  // seen and is signed with the workspace's current secret. The server's own
+  // submits name the stored secret in their URL for the same reason
+  // (`callbackURLForStoredSecret`), and a probe that verifies shows the
+  // stored secret is the workspace's current one.
+  let probeURL = new URL(baseURL);
+  probeURL.searchParams.set('probe', randomBytes(6).toString('hex'));
+  let callbackURL = probeURL.href;
   // CloudWatch's clock and this one can differ a little.
   let since = Date.now() - 60_000;
 
