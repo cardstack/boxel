@@ -7,7 +7,8 @@
 // lock is held briefly.
 //
 // `down()` puts the columns back and fills them from `unreadable_count` and
-// `retry_at`, so code reading either pair sees the same backoff.
+// `retry_at`, so code reading either pair starts from the same backoff.
+// Nothing keeps the two pairs in step after that copy.
 
 exports.shorthands = undefined;
 
