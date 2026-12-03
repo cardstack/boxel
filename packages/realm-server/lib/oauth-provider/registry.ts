@@ -256,10 +256,10 @@ const BOXEL_API_SPEND_CREDIT_ROUTES: readonly OAuthRoute[] = [
 // The scope that lets a token spend the user's AI credits.
 export const SPEND_CREDIT_SCOPE = 'boxel:spend-credit';
 
-// The route that hands a Matrix sign-in to the grant's user: a single-use
-// login token for a browser, or a Matrix access token that expires after ten
-// minutes (`handleOAuthSignInToken`). A Matrix sign-in does anything the user
-// can do in Boxel, so this is the one route that mints for an OAuth token
+// The route that signs the app in as the grant's user: a single-use Matrix
+// login token for a browser, or a realm-server session that lasts a day
+// (`handleOAuthSignInToken`). Either does anything the user can do in Boxel,
+// so this is the one route that mints for an OAuth token
 // (ADR 021 §1.5, §1.6), behind a scope of its own that no other scope
 // implies, on an entry that accepts only pre-registered clients.
 const BOXEL_API_SIGN_IN_AS_YOU_ROUTES: readonly OAuthRoute[] = [
@@ -307,7 +307,7 @@ const BOXEL_API: OAuthResourceDefinition = {
     {
       name: SIGN_IN_AS_YOU_SCOPE,
       description:
-        "Sign in to Boxel as you, in a browser or in this app. While signed in this way it can do anything you can do in Boxel, beyond the permissions above. Disconnecting the app doesn't end that: a browser it signed in stays signed in until you sign out there, and anything else for up to a day.",
+        "Sign in to Boxel as you, in a browser or in this app. While signed in this way it can do anything you can do in Boxel, beyond the permissions above. Disconnecting the app doesn't end that: anything it signed in stays signed in until you sign out there.",
       label: 'Sign in as you',
       caution: true,
       routes: BOXEL_API_SIGN_IN_AS_YOU_ROUTES,

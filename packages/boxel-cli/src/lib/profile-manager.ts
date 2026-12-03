@@ -8,7 +8,7 @@ import {
   matrixLogin,
   matrixLogout,
   requestLoginToken,
-  requestOAuthMatrixSignIn,
+  requestOAuthSignIn,
   type LoginToken,
   getRealmServerToken as fetchRealmServerToken,
   getRealmTokens,
@@ -857,15 +857,12 @@ export class ProfileManager implements RealmAuthenticator {
   }
 
   // Run `fn` with a Matrix sign-in for the active profile, and log that sign-in
-  // out when `fn` is done, whatever it did. Nothing of it is stored. It acts
-  // only as the active profile because an OAuth profile's calls carry the
-  // active profile's OAuth token (`authedRealmServerFetch`); `--profile` makes
-  // the profile it names the active one for the command.
+  // out when `fn` is done, whatever it did. Nothing of it is stored.
   //
-  // - An OAuth profile asks the realm server for a Matrix access token that
-  //   expires on its own in ten minutes, which needs a connection holding
-  //   `boxel:sign-in-as-you`.
   // - A password profile signs in with the password in `PASSWORD_ENV_VARS`.
+  // - An OAuth profile has no Matrix sign-in: the realm server hands it a
+  //   session or a login token instead (`requestOAuthSignIn`), so nothing it
+  //   holds can be traded for a longer sign-in (ADR 021 §1.6).
   // - A profile that still stores a Matrix token is refused: it signs in again.
   async withMatrixAuth<T>(fn: (auth: MatrixAuth) => Promise<T>): Promise<T> {
     const targetId = this.getActiveProfileId() ?? undefined;
@@ -875,18 +872,10 @@ export class ProfileManager implements RealmAuthenticator {
     }
     let auth: MatrixAuth;
     if (profile.oauth) {
-      let minted = await requestOAuthMatrixSignIn(
-        profile.realmServerUrl,
-        (url, init) => this.authedRealmServerFetch(url, init),
-        'cli',
-        signInAgainCommand(profile),
+      throw new Error(
+        `Profile "${targetId}" signs in with OAuth, which has no Matrix ` +
+          `sign-in of its own.`,
       );
-      auth = {
-        accessToken: minted.accessToken,
-        userId: minted.userId,
-        deviceId: '',
-        matrixUrl: profile.matrixUrl,
-      };
     } else if (profile.passwordFromEnv) {
       let password = passwordFromEnv();
       if (!password) {
@@ -933,7 +922,7 @@ export class ProfileManager implements RealmAuthenticator {
       throw new Error(NO_ACTIVE_PROFILE_ERROR);
     }
     if (profile.oauth) {
-      return await requestOAuthMatrixSignIn(
+      return await requestOAuthSignIn(
         profile.realmServerUrl,
         (url, init) => this.authedRealmServerFetch(url, init),
         'browser',
@@ -960,13 +949,13 @@ export class ProfileManager implements RealmAuthenticator {
 
   // A realm-server session token for the active profile. A password profile
   // keeps the one it minted until it is about to expire. An OAuth profile's own
-  // calls carry its OAuth token instead, so for it this mints one from a
-  // short-lived Matrix sign-in each time, and keeps none: it serves only what
-  // an OAuth token can't do.
+  // calls carry its OAuth token instead, so for it this asks the realm server
+  // for one each time, lasting at most a day, and keeps none: it serves only
+  // what an OAuth token can't do.
   async getOrRefreshServerToken(): Promise<string> {
     this.refuseMatrixTokenProfile();
     if (this.getActiveProfile()?.profile.oauth) {
-      return await this.mintServerTokenFromMatrix();
+      return await this.requestOAuthServerSession();
     }
     let cached = this.getRealmServerToken();
     if (cached && !isJwtNearExpiry(cached)) {
@@ -978,7 +967,7 @@ export class ProfileManager implements RealmAuthenticator {
   async refreshServerToken(): Promise<string> {
     this.refuseMatrixTokenProfile();
     if (this.getActiveProfile()?.profile.oauth) {
-      return await this.mintServerTokenFromMatrix();
+      return await this.requestOAuthServerSession();
     }
     return this.fetchAndStoreRealmServerToken();
   }
@@ -1002,30 +991,42 @@ export class ProfileManager implements RealmAuthenticator {
     }
   }
 
-  private async mintServerTokenFromMatrix(
-    options: { extendedLifetime?: boolean } = {},
-  ): Promise<string> {
+  // A realm-server session for the active OAuth profile, which the realm
+  // server mints at the default lifetime, a day (`requestOAuthSignIn`).
+  private async requestOAuthServerSession(): Promise<string> {
     const active = this.getActiveProfile();
     if (!active) {
       throw new Error(NO_ACTIVE_PROFILE_ERROR);
     }
-    const realmServerUrl = active.profile.realmServerUrl.replace(/\/$/, '');
-    return await this.withMatrixAuth((auth) =>
-      fetchRealmServerToken(auth, realmServerUrl, options),
+    let { token } = await requestOAuthSignIn(
+      active.profile.realmServerUrl,
+      (url, init) => this.authedRealmServerFetch(url, init),
+      'session',
+      signInAgainCommand(active.profile),
     );
+    return token;
   }
 
   // Mint a long-lived realm-server token for a consumer that will hold the bare
   // string and cannot re-mint when it lapses. Deliberately not cached: the
   // cached slot feeds the CLI's own fetch wrappers, which recover from a 401 and
   // so should keep taking the shorter default rather than inherit this one's
-  // lifetime. The token outlives the Matrix sign-in it was minted from. On an
-  // OAuth profile it outlives the OAuth connection too, so there it gets the
-  // default lifetime, a day, the longest ADR 021 §1.6 lets a session minted
-  // under `boxel:sign-in-as-you` outlive a disconnect.
+  // lifetime. The token outlives the Matrix sign-in it was minted from. An
+  // OAuth profile gets the session the realm server mints for it, which lasts a
+  // day (ADR 021 §1.6).
   async mintExtendedServerToken(): Promise<string> {
-    let oauth = Boolean(this.getActiveProfile()?.profile.oauth);
-    return await this.mintServerTokenFromMatrix({ extendedLifetime: !oauth });
+    this.refuseMatrixTokenProfile();
+    const active = this.getActiveProfile();
+    if (!active) {
+      throw new Error(NO_ACTIVE_PROFILE_ERROR);
+    }
+    if (active.profile.oauth) {
+      return await this.requestOAuthServerSession();
+    }
+    const realmServerUrl = active.profile.realmServerUrl.replace(/\/$/, '');
+    return await this.withMatrixAuth((auth) =>
+      fetchRealmServerToken(auth, realmServerUrl, { extendedLifetime: true }),
+    );
   }
 
   // The command that signs the active profile in again with OAuth, on its own
@@ -1526,24 +1527,23 @@ export class ProfileManager implements RealmAuthenticator {
       return edit.removed.length > 0;
     }
     this.refuseMatrixFallbackOnOAuth(edit);
-    let removed = await this.withMatrixAuth((auth) =>
-      removeRealmFromMatrixAccountData(auth, realmUrl),
-    );
-    if (removed || edit.outcome === 'not-kept') {
-      return removed;
-    }
-    // The request to the realm server failed, and may have removed the
-    // entry before it did: an entry that is gone now counts as removed. The
-    // read is strict, since a failed read must not pass for an empty list.
-    let remaining: string[];
-    try {
-      remaining = await this.withMatrixAuth((auth) =>
-        requireUserRealmsFromMatrixAccountData(auth),
-      );
-    } catch {
-      return false;
-    }
-    return !remaining.some((url) => ensureTrailingSlash(url) === withSlash);
+    // One Matrix sign-in for the removal and the check after it.
+    return await this.withMatrixAuth(async (auth) => {
+      let removed = await removeRealmFromMatrixAccountData(auth, realmUrl);
+      if (removed || edit.outcome === 'not-kept') {
+        return removed;
+      }
+      // The request to the realm server failed, and may have removed the
+      // entry before it did: an entry that is gone now counts as removed. The
+      // read is strict, since a failed read must not pass for an empty list.
+      let remaining: string[];
+      try {
+        remaining = await requireUserRealmsFromMatrixAccountData(auth);
+      } catch {
+        return false;
+      }
+      return !remaining.some((url) => ensureTrailingSlash(url) === withSlash);
+    });
   }
 
   private async editListOnRealmServer(edit: {

@@ -196,13 +196,14 @@ when the grant ends finishes and is charged. `boxel:sign-in-as-you` maps only
 `POST /_oauth-sign-in-token` (`handleOAuthSignInToken`), which answers an OAuth
 token alone, never a session or a tab token: `{"for": "browser"}` gets a
 single-use Matrix login token for the grant's user (one a minute per user, the
-Matrix server's limit, refused as 429 `rate-limited`), `{"for": "cli"}` a
-Matrix access token from Synapse's admin API that expires within 10 minutes.
-Either signs in as the user with everything the user can do, so consent marks
-the scope with caution. What it signs in outlives the grant: a browser stays
-signed in until signed out there, and a realm-server session the app mints
-from the Matrix access token lasts until it expires; boxel-cli takes the
-default lifetime, a day, even from `getServerToken()` (ADR 021 §1.6). boxel-cli asks for it on every sign-in where
+Matrix server's limit, refused as 429 `rate-limited`), `{"for": "session"}` a
+realm-server session for the grant's user, which the realm server mints at the
+default lifetime, a day; an app never gets a Matrix access token. Either signs
+in as the user with everything the user can do, so consent marks the scope
+with caution, and says that what it signs in outlives the grant: a browser
+stays signed in until signed out there, and a session lasts until it expires
+(ADR 021 §1.6). A grant whose user has no Matrix or Boxel account is answered
+401 `signed-out`. boxel-cli asks for it on every sign-in where
 discovery lists it. The `realm-auth` skill covers how those controllers judge
 the caller, tab tokens included.
 

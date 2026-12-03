@@ -41,7 +41,7 @@ import {
  * capture returned inline-only has `url: null` and is reported as an error
  * in that mode. The server answers a capture made with an OAuth token with
  * its bytes and no URL, so on a profile signed in with OAuth `--url-only`
- * captures with a session minted from a short-lived Matrix sign-in.
+ * captures with a realm-server session the realm server mints for it.
  */
 
 const DEFAULT_MAX_WAIT_SECONDS = 120;
@@ -285,8 +285,9 @@ export async function capture(
         realmServerUrl ??= active.profile.realmServerUrl;
         if (options.urlOnly) {
           // The realm server answers an OAuth capture with its bytes and no
-          // served URL, so `--url-only` captures with a session minted from a
-          // short-lived Matrix sign-in instead (`boxel:sign-in-as-you`).
+          // served URL, so `--url-only` captures with a realm-server session
+          // the realm server mints for the profile instead
+          // (`boxel:sign-in-as-you`).
           let session: string;
           try {
             session = await pm.getOrRefreshServerToken();

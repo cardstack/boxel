@@ -343,16 +343,16 @@ Three layers, in decreasing proactivity:
   reactively on a 401 by clearing _all_ cached realm tokens plus the server token
   and re-fetching. Correct but blunt, and the thinnest of the three.
 
-Re-minting needs a Matrix sign-in, not the realm token, and the CLI keeps no
-Matrix token. A password profile signs in with `BOXEL_PASSWORD` (or
-`MATRIX_PASSWORD`) and signs out straight after; a profile signed in with
-OAuth gets a Matrix access token that expires within 10 minutes from
-`POST /_oauth-sign-in-token`, which needs `boxel:sign-in-as-you`, and signs it
-out after use (`ProfileManager.withMatrixAuth`). An OAuth profile's own calls
-send its access token and need no realm-server session at all; the sessions it
-mints this way (`capture --url-only`, `realm list --hidden`, `getServerToken()`)
-take the 24h default, never `extended`, since disconnecting the app doesn't end
-them (ADR 021 §1.6).
+Re-minting needs a realm-server session, not the realm token, and the CLI
+keeps no Matrix token. A password profile signs in to Matrix with
+`BOXEL_PASSWORD` (or `MATRIX_PASSWORD`) and signs out straight after
+(`ProfileManager.withMatrixAuth`). A profile signed in with OAuth never signs
+in to Matrix: its own calls send its access token and need no realm-server
+session at all, and where one is needed (`capture --url-only`,
+`realm list --hidden`, `getServerToken()`) it asks
+`POST /_oauth-sign-in-token` with `{"for": "session"}`, which needs
+`boxel:sign-in-as-you`, and the realm server mints it at the 24h default,
+never `extended`, since disconnecting the app doesn't end it (ADR 021 §1.6).
 
 ## Client-side token storage
 

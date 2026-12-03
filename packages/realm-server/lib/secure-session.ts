@@ -19,8 +19,6 @@ import {
   appendRealmToUserAccountData,
   fetchAccountData,
   getMatrixAdminToken,
-  impersonateAsMatrixAdmin,
-  MatrixAdminLoginError,
   resolveAdminCreds,
   withImpersonatedUser,
 } from '../synapse.ts';
@@ -30,7 +28,9 @@ import {
   type CreateRealmDeps,
 } from '../handlers/create-realm.ts';
 import {
+  createJWT,
   createSecureSessionJWT,
+  retrieveTokenClaim,
   type RealmServerTokenClaim,
 } from '../utils/jwt.ts';
 import {
@@ -1583,39 +1583,27 @@ export async function mintLoginTokenFor(
   });
 }
 
-// A Matrix access token for `user` that stops working on its own
-// `lifetimeMs` from now (Synapse's `valid_until_ms`), minted through the admin
-// API. It has no device, so logging it out ends only it. The caller has
-// already decided `user` may have one. Undefined when the Matrix server has no
-// such account.
-export async function mintExpiringAccessTokenFor(
+// A realm-server session for `user`, minted here rather than from a Matrix
+// sign-in, at the default lifetime (`SESSION_TOKEN_TTL`): an OAuth app that
+// may sign in as its user gets this, never a Matrix access token, so nothing
+// it holds can be traded for a longer session (ADR 021 §1.6). Undefined when
+// the user has never signed in to Boxel, so has no session room.
+export async function mintRealmServerSessionFor(
   deps: SecureSessionDeps,
   user: string,
-  lifetimeMs: number,
-): Promise<ExpiringAccessToken | undefined> {
-  let validUntilMs = Date.now() + lifetimeMs;
-  try {
-    let accessToken = await impersonateAsMatrixAdmin({
-      ...adminCreds(deps),
-      userId: user,
-      validUntilMs,
-    });
-    return { accessToken, validUntilMs };
-  } catch (e: any) {
-    if (
-      !(e instanceof MatrixAdminLoginError) &&
-      (e?.status === 404 || e?.status === 400)
-    ) {
-      return undefined;
-    }
-    throw e;
+): Promise<RealmServerSession | undefined> {
+  let sessionRoom = await fetchSessionRoom(deps.dbAdapter, user);
+  if (!sessionRoom) {
+    return undefined;
   }
+  let token = createJWT({ user, sessionRoom }, deps.realmSecretSeed);
+  let { exp } = retrieveTokenClaim(token, deps.realmSecretSeed);
+  return { token, expiresAt: new Date(exp * 1000).toISOString() };
 }
 
-export interface ExpiringAccessToken {
-  accessToken: string;
-  // When the token stops working, in milliseconds since the epoch.
-  validUntilMs: number;
+export interface RealmServerSession {
+  token: string;
+  expiresAt: string;
 }
 
 // A window's session lasts as long as the app session it hands a sign-in to.

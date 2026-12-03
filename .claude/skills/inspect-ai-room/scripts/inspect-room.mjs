@@ -103,27 +103,32 @@ async function signOutProfileSession() {
   }).catch(() => {});
 }
 
-// A profile signed in with OAuth asks its realm server for a Matrix access
-// token that expires on its own in ten minutes, which needs its connection to
-// hold `boxel:sign-in-as-you`.
+// A profile signed in with OAuth asks its realm server for a single-use login
+// token, as `boxel browse` does, and redeems it for a Matrix session of its
+// own, which needs its connection to hold `boxel:sign-in-as-you`.
 async function oauthLogin() {
-  let res = await fetch(
-    new URL('_oauth-sign-in-token', profile.realmServerUrl),
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${profile.oauth.accessToken}`,
-        'content-type': 'application/vnd.api+json',
-      },
-      body: JSON.stringify({
-        data: { type: 'oauth-sign-in-token', attributes: { for: 'cli' } },
-      }),
+  let realmServerUrl = profile.realmServerUrl.endsWith('/')
+    ? profile.realmServerUrl
+    : `${profile.realmServerUrl}/`;
+  let res = await fetch(new URL('_oauth-sign-in-token', realmServerUrl), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${profile.oauth.accessToken}`,
+      'content-type': 'application/vnd.api+json',
     },
-  );
+    body: JSON.stringify({
+      data: { type: 'oauth-sign-in-token', attributes: { for: 'browser' } },
+    }),
+  });
   if (res.status === 401) {
     throw new Error(
       `${profile.matrixUserId}'s OAuth access token has expired: run any boxel command ` +
         `with --profile ${profile.matrixUserId} to renew it, then try again`,
+    );
+  }
+  if (res.status === 429) {
+    throw new Error(
+      `Matrix makes one login token per account a minute: try again in a minute`,
     );
   }
   if (!res.ok) {
@@ -132,7 +137,16 @@ async function oauthLogin() {
         `(a connection without boxel:sign-in-as-you signs in again with boxel profile add)`,
     );
   }
-  return (await res.json()).data.attributes.accessToken;
+  let { loginToken } = (await res.json()).data.attributes;
+  let login = await fetch(new URL('/_matrix/client/v3/login', MATRIX_URL), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'm.login.token', token: loginToken }),
+  });
+  if (!login.ok) {
+    throw new Error(`login: ${login.status} ${await login.text()}`);
+  }
+  return (await login.json()).access_token;
 }
 
 async function login() {

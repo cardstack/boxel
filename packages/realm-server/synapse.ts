@@ -159,21 +159,15 @@ export async function loginAsMatrixAdmin({
 // token on behalf of `userId`. Requires an existing admin access token.
 // Synapse rejects this for the admin's own user-id ("Cannot use admin API
 // to login as self"), so callers shouldn't pass the admin's user-id here.
-//
-// `validUntilMs`, an epoch time in milliseconds, makes the token stop working
-// at that time on its own (Synapse's `valid_until_ms`), whether or not anyone
-// logs it out.
 export async function adminImpersonateUser({
   matrixURL,
   adminAccessToken,
   userId,
-  validUntilMs,
   signal,
 }: {
   matrixURL: URL;
   adminAccessToken: string;
   userId: string;
-  validUntilMs?: number;
   signal?: AbortSignal;
 }): Promise<string> {
   let response = await fetch(
@@ -184,9 +178,7 @@ export async function adminImpersonateUser({
         Authorization: `Bearer ${adminAccessToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(
-        validUntilMs === undefined ? {} : { valid_until_ms: validUntilMs },
-      ),
+      body: JSON.stringify({}),
       signal,
     },
   );
@@ -280,20 +272,17 @@ export async function getMatrixAdminToken({
 // Mint an access token for `userId` through the process's shared admin token,
 // logging the admin in again if synapse no longer accepts it. The returned
 // token has no device, so logging it out deletes only that token.
-// `validUntilMs` is passed on to `adminImpersonateUser`.
 export async function impersonateAsMatrixAdmin({
   matrixURL,
   adminUsername,
   adminPassword,
   userId,
-  validUntilMs,
   signal,
 }: {
   matrixURL: URL;
   adminUsername: string;
   adminPassword: string;
   userId: string;
-  validUntilMs?: number;
   signal?: AbortSignal;
 }): Promise<string> {
   let admin = { matrixURL, adminUsername, adminPassword };
@@ -303,7 +292,6 @@ export async function impersonateAsMatrixAdmin({
       matrixURL,
       adminAccessToken,
       userId,
-      validUntilMs,
       signal,
     });
   } catch (e) {
@@ -317,7 +305,6 @@ export async function impersonateAsMatrixAdmin({
         stale: adminAccessToken,
       }),
       userId,
-      validUntilMs,
       signal,
     });
   }

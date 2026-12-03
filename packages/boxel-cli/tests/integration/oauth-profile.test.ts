@@ -262,7 +262,7 @@ describe('a profile signed in with OAuth (integration)', () => {
     });
   });
 
-  it('lists the hidden workspaces through a Matrix sign-in it keeps nowhere', async () => {
+  it('lists the hidden workspaces with a session it keeps nowhere', async () => {
     let listed = await runBoxel(
       ['realm', 'list', '--all-accessible', '--json'],
       {
@@ -605,7 +605,7 @@ describe('commands a profile signed in with OAuth runs on the realm server (inte
     expect(after.json<{ hostURLs: unknown[] }>().hostURLs).toEqual([]);
   });
 
-  it('captures with --url-only as the user, through a Matrix sign-in', async () => {
+  it('captures with --url-only as the user, with a session the realm server mints', async () => {
     let run = await runBoxel(
       ['capture', `${PRIVATE_REALM}capture-target`, '--url-only', '--json'],
       { home: home.home },

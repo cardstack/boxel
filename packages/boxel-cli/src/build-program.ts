@@ -171,8 +171,8 @@ Sign-in (for 'add'):
   The connection also lets the CLI sign in to Boxel as you
   (boxel:sign-in-as-you), and consent says so on a line of its own: 'boxel
   browse' opens the app already signed in, and the commands an OAuth token
-  can't do on its own get a Matrix sign-in that ends within ten minutes.
-  No Matrix token is stored.
+  can't do on its own get a realm-server session that lasts a day. The CLI
+  never gets a Matrix token.
 
   -u with BOXEL_PASSWORD (or MATRIX_PASSWORD) set saves a password profile,
   for a job with nobody to sign in, such as CI. It never opens a browser and

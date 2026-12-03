@@ -112,33 +112,15 @@ function realmServer(
           return Response.json(
             {
               data: {
-                type: 'matrix-access-token',
+                type: 'realm-server-session',
                 attributes: {
-                  accessToken: 'short-lived-matrix-token',
-                  userId: USER,
-                  validUntilMs: Date.now() + 600_000,
+                  token: 'server-session',
+                  expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
                 },
               },
             },
             { status: 201 },
           );
-        }
-        if (url.pathname.endsWith('/openid/request_token')) {
-          return Response.json({
-            access_token: 'openid-token',
-            matrix_server_name: 'example.test',
-            token_type: 'Bearer',
-            expires_in: 3600,
-          });
-        }
-        if (url.pathname === '/_server-session') {
-          return new Response('{}', {
-            status: 201,
-            headers: { Authorization: 'Bearer server-session' },
-          });
-        }
-        if (url.pathname === '/_matrix/client/v3/logout') {
-          return Response.json({});
         }
         if (url.pathname === '/_realm-auth') {
           return Response.json({
@@ -319,10 +301,11 @@ describe('the workspace list on a profile signed in with OAuth', () => {
       expect.objectContaining({ url: SHARED, hidden: true }),
     ]);
     let realmAuth = server.requests.find((r) => r.path === '/_realm-auth');
-    expect(realmAuth?.authorization).toBe('Bearer server-session');
-    expect(server.requests.map((r) => r.path)).toContain(
-      '/_matrix/client/v3/logout',
-    );
+    expect(realmAuth?.authorization).toBe('server-session');
+    // The session comes from the realm server: no Matrix request is made.
+    expect(
+      server.requests.filter((r) => r.path.startsWith('/_matrix/')),
+    ).toEqual([]);
   });
 
   it('says to sign in again for --hidden and --all-accessible when the connection may not sign in as its user', async () => {

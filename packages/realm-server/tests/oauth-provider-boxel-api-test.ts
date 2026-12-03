@@ -38,11 +38,7 @@ import {
 } from '@cardstack/billing/billing-queries';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
-import {
-  impersonateAsMatrixAdmin,
-  logoutMatrixAccessToken,
-  registerUser,
-} from '../synapse.ts';
+import { logoutMatrixAccessToken, registerUser } from '../synapse.ts';
 import {
   OAUTH_TEST_ISSUER,
   OAUTH_TEST_MCP,
@@ -1435,17 +1431,6 @@ module(basename(import.meta.filename), function (hooks) {
         });
     }
 
-    async function whoami(accessToken: string) {
-      let response = await fetch(
-        new URL('_matrix/client/v3/account/whoami', matrixURL),
-        { headers: { Authorization: `Bearer ${accessToken}` } },
-      );
-      return {
-        status: response.status,
-        body: (await response.json()) as Record<string, any>,
-      };
-    }
-
     test('a token without boxel:sign-in-as-you is refused, naming the scope', async function (assert) {
       let { token } = await oauthToken(matrixUser);
       let response = await signInToken(`Bearer ${token}`, 'browser');
@@ -1500,48 +1485,37 @@ module(basename(import.meta.filename), function (hooks) {
       assert.true(retryAfterMs <= 60_000, 'within a minute');
     });
 
-    test('for the CLI, it answers a Matrix access token that expires in ten minutes', async function (assert) {
+    test('for a session, it answers a realm-server session of at most a day, and no Matrix token', async function (assert) {
       let { token } = await oauthToken(matrixUser, { scope: SIGN_IN });
-      let before = Date.now();
-      let response = await signInToken(`Bearer ${token}`, 'cli');
+      let response = await signInToken(`Bearer ${token}`, 'session');
       assert.strictEqual(response.status, 201, response.text);
-      assert.strictEqual(response.body.data.type, 'matrix-access-token');
-      let { accessToken, userId, validUntilMs } = response.body.data.attributes;
-      assert.strictEqual(userId, matrixUser);
+      assert.strictEqual(response.body.data.type, 'realm-server-session');
+      let attributes = response.body.data.attributes;
+      assert.deepEqual(
+        Object.keys(attributes).sort(),
+        ['expiresAt', 'token'],
+        'only the session and when it ends',
+      );
+      let claims = jwt.verify(attributes.token, realmSecretSeed) as {
+        user: string;
+        iat: number;
+        exp: number;
+      };
+      assert.strictEqual(claims.user, matrixUser, 'for the grant’s user');
       assert.true(
-        validUntilMs >= before + 10 * 60_000,
-        'it works for ten minutes',
+        claims.exp - claims.iat <= 24 * 60 * 60,
+        'it lasts no more than a day',
       );
-      assert.true(
-        validUntilMs <= Date.now() + 10 * 60_000,
-        'and stops working then',
-      );
-      let me = await whoami(accessToken);
-      assert.strictEqual(me.status, 200, 'the token works');
-      assert.strictEqual(me.body.user_id, matrixUser, 'as the grant’s user');
-      await logoutMatrixAccessToken({ matrixURL, accessToken });
       assert.strictEqual(
-        (await whoami(accessToken)).status,
-        401,
-        'and ends when logged out',
+        new Date(attributes.expiresAt).getTime(),
+        claims.exp * 1000,
+        'and says when it ends',
       );
-    });
-
-    test('a Matrix access token minted with an expiry stops working on its own', async function (assert) {
-      let accessToken = await impersonateAsMatrixAdmin({
-        matrixURL,
-        adminUsername: 'admin',
-        adminPassword: 'password',
-        userId: matrixUser,
-        validUntilMs: Date.now() + 1_000,
-      });
-      assert.strictEqual((await whoami(accessToken)).status, 200, 'it works');
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
-      assert.strictEqual(
-        (await whoami(accessToken)).status,
-        401,
-        'until its time is up',
-      );
+      let list = await request()
+        .get('/_user-realms')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', `Bearer ${attributes.token}`);
+      assert.strictEqual(list.status, 200, `the session works: ${list.text}`);
     });
 
     test('it answers neither a session nor a tab token', async function (assert) {
@@ -1549,12 +1523,12 @@ module(basename(import.meta.filename), function (hooks) {
         { user: matrixUser, sessionRoom: 'a-room' },
         realmSecretSeed,
       );
-      let bySession = await signInToken(`Bearer ${session}`, 'cli');
+      let bySession = await signInToken(`Bearer ${session}`, 'session');
       assert.strictEqual(bySession.status, 403, bySession.text);
       assert.strictEqual(bySession.body.errors[0].code, 'oauth-only');
 
       let { token: tab } = await tabToken(matrixUser, { scope: SIGN_IN });
-      let byTab = await signInToken(`Bearer ${tab}`, 'cli');
+      let byTab = await signInToken(`Bearer ${tab}`, 'session');
       assert.strictEqual(byTab.status, 401, `a tab token: ${byTab.text}`);
     });
 
@@ -1582,7 +1556,7 @@ module(basename(import.meta.filename), function (hooks) {
         scope: SIGN_IN,
       });
       await endGrant(dbAdapter, grantId, 'user');
-      let response = await signInToken(`Bearer ${token}`, 'cli');
+      let response = await signInToken(`Bearer ${token}`, 'session');
       assert.strictEqual(response.status, 401, response.text);
     });
 
@@ -1590,17 +1564,16 @@ module(basename(import.meta.filename), function (hooks) {
       let { token } = await oauthToken(matrixUser, { scope: SIGN_IN });
       let minted: string[] = [];
       let telemetry = await telemetryDuring(async () => {
-        let cli = await signInToken(`Bearer ${token}`, 'cli');
-        minted.push(cli.body.data.attributes.accessToken);
+        let session = await signInToken(`Bearer ${token}`, 'session');
+        minted.push(session.body.data.attributes.token);
         let browser = await signInToken(`Bearer ${token}`, 'browser');
         minted.push(browser.body.data.attributes.loginToken);
       });
       assertNoSecrets(assert, telemetry, {
         'the OAuth token': token,
-        'the Matrix access token': minted[0],
+        'the realm-server session': minted[0],
         'the Matrix login token': minted[1],
       });
-      await logoutMatrixAccessToken({ matrixURL, accessToken: minted[0] });
     });
   });
 

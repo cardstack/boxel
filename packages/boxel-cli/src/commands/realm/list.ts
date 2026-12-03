@@ -81,8 +81,8 @@ export async function listRealms(
     (options.allAccessible || options.hidden)
   ) {
     // The realms an OAuth profile can reach beyond its workspace list come
-    // from minting a token for each, which only a session can do: one minted
-    // from a short-lived Matrix sign-in (`boxel:sign-in-as-you`).
+    // from minting a token for each, which only a session can do: one the
+    // realm server mints for the profile (`boxel:sign-in-as-you`).
     let serverToken: string;
     try {
       serverToken = await pm.getOrRefreshServerToken();

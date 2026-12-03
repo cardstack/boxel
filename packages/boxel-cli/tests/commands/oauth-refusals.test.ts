@@ -25,8 +25,8 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
   let dir: string;
   let pm: ProfileManager;
   let requests: { method: string; url: string; authorization: string | null }[];
-  let serverSessionBodies: Record<string, unknown>[];
   let signInAsYou: () => Response;
+  let signInBodies: unknown[];
 
   function addProfile(scope: string) {
     pm.addOAuthProfile(
@@ -56,15 +56,14 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
     pm = new ProfileManager(dir);
     addProfile('boxel:read boxel:write boxel:sign-in-as-you');
     requests = [];
-    serverSessionBodies = [];
+    signInBodies = [];
     signInAsYou = () =>
       jsonApi(201, {
         data: {
-          type: 'matrix-access-token',
+          type: 'realm-server-session',
           attributes: {
-            accessToken: 'short-lived-matrix-token',
-            userId: USER_ID,
-            validUntilMs: Date.now() + 600_000,
+            token: 'server-session',
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
           },
         },
       });
@@ -79,7 +78,9 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
           authorization: new Headers(init?.headers).get('Authorization'),
         });
         if (url === `${REALM_SERVER_URL}_oauth-sign-in-token`) {
-          let purpose = JSON.parse(String(init?.body)).data.attributes.for;
+          let body = JSON.parse(String(init?.body));
+          signInBodies.push(body);
+          let purpose = body.data.attributes.for;
           if (purpose === 'browser') {
             let refused = signInAsYou();
             return refused.ok
@@ -96,26 +97,16 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
           }
           return signInAsYou();
         }
-        if (url.endsWith('/openid/request_token')) {
+        if (url === `${REALM_SERVER_URL}_oauth-provider/token`) {
           return new Response(
             JSON.stringify({
-              access_token: 'openid-token',
-              matrix_server_name: 'example.test',
+              access_token: 'renewed-access-token',
+              refresh_token: 'renewed-refresh-token',
+              expires_in: 600,
               token_type: 'Bearer',
-              expires_in: 3600,
             }),
-            { status: 200 },
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
-        }
-        if (url === `${REALM_SERVER_URL}_server-session`) {
-          serverSessionBodies.push(JSON.parse(String(init?.body)));
-          return new Response('{}', {
-            status: 201,
-            headers: { Authorization: 'Bearer server-session' },
-          });
-        }
-        if (url === `${MATRIX_URL}_matrix/client/v3/logout`) {
-          return new Response('{}', { status: 200 });
         }
         if (url === `${REALM_SERVER_URL}_capture`) {
           return jsonApi(201, {
@@ -147,32 +138,22 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('mints a realm-server session for getServerToken, then signs the Matrix token out', async () => {
+  it('asks the realm server for a session for getServerToken, and keeps none', async () => {
     let token = await new BoxelCLIClient(pm).getServerToken();
 
-    expect(token).toBe('Bearer server-session');
-    expect(requests.map((r) => [r.url, r.authorization])).toEqual([
-      [
-        `${REALM_SERVER_URL}_oauth-sign-in-token`,
-        'Bearer access-token-placeholder',
-      ],
-      [
-        `${MATRIX_URL}_matrix/client/v3/user/${encodeURIComponent(USER_ID)}/openid/request_token`,
-        'Bearer short-lived-matrix-token',
-      ],
-      [`${REALM_SERVER_URL}_server-session`, null],
-      [
-        `${MATRIX_URL}_matrix/client/v3/logout`,
-        'Bearer short-lived-matrix-token',
-      ],
+    expect(token).toBe('server-session');
+    expect(requests).toEqual([
+      {
+        method: 'POST',
+        url: `${REALM_SERVER_URL}_oauth-sign-in-token`,
+        authorization: 'Bearer access-token-placeholder',
+      },
     ]);
-    // A session the grant can't end lasts the default day, not the long
-    // lifetime a password profile's getServerToken takes (ADR 021 §1.6).
-    expect(serverSessionBodies).toHaveLength(1);
-    expect(serverSessionBodies[0]).not.toHaveProperty('lifetime');
+    expect(signInBodies).toEqual([
+      { data: { type: 'oauth-sign-in-token', attributes: { for: 'session' } } },
+    ]);
     // Nothing it minted is kept in the profiles file.
     let saved = fs.readFileSync(path.join(dir, 'profiles.json'), 'utf8');
-    expect(saved).not.toContain('short-lived-matrix-token');
     expect(saved).not.toContain('server-session');
   });
 
@@ -191,7 +172,7 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
     let captureRequest = requests.find(
       (r) => r.url === `${REALM_SERVER_URL}_capture`,
     );
-    expect(captureRequest?.authorization).toBe('Bearer server-session');
+    expect(captureRequest?.authorization).toBe('server-session');
   });
 
   it('opens boxel browse signed in, with a login token', async () => {
@@ -253,6 +234,35 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
       `The realm server at ${REALM_SERVER_URL} doesn't let the CLI sign in to Boxel as you: it may be older than this CLI.`,
     );
     expect(error.message).not.toContain('Sign in again');
+  });
+
+  it("says to sign in again when the profile's account no longer exists", async () => {
+    signInAsYou = () =>
+      jsonApi(401, {
+        errors: [
+          {
+            status: '401',
+            code: 'signed-out',
+            detail: 'this account no longer exists',
+          },
+        ],
+      });
+
+    let error = await new BoxelCLIClient(pm).getServerToken().catch((e) => e);
+    // The 401 could have been an expired access token, so the CLI renews it
+    // and asks once more before it says so.
+    expect(
+      requests
+        .filter((r) => r.url === `${REALM_SERVER_URL}_oauth-sign-in-token`)
+        .map((r) => r.authorization),
+    ).toEqual([
+      'Bearer access-token-placeholder',
+      'Bearer renewed-access-token',
+    ]);
+    expect(error.message).toBe(
+      `The account this profile signed in as no longer exists on ${REALM_SERVER_URL}. ` +
+        'Sign in again with `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/`.',
+    );
   });
 });
 

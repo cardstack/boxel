@@ -17,9 +17,9 @@ import {
   endWindowSessions,
   googleSignInStart,
   isSecureSession,
-  mintExpiringAccessTokenFor,
   mintLoginToken,
   mintLoginTokenFor,
+  mintRealmServerSessionFor,
   renewSecureSession,
   resumeDeviceSweeps,
   SecureSessionError,
@@ -398,20 +398,18 @@ export function handleMintLoginToken(args: CreateRoutesArgs): Handler {
   });
 }
 
-// How long a Matrix access token handed to an OAuth caller works: long enough
-// for one CLI command, which asks again if it runs longer.
-export const OAUTH_MATRIX_ACCESS_TOKEN_LIFETIME_MS = 10 * 60 * 1000;
-
-// POST /_oauth-sign-in-token: a Matrix sign-in for the user of an OAuth token
-// whose grant holds `boxel:sign-in-as-you` (ADR 021 §1.5), the only scope
-// that maps this route. `for: "browser"` answers a single-use Matrix login
-// token, for the app to redeem when a top-level navigation brings it there
-// (ADR 005 §1.7); `for: "cli"` answers a Matrix access token that stops
-// working on its own after `OAUTH_MATRIX_ACCESS_TOKEN_LIFETIME_MS`, which the
-// app holds in memory for one command and logs out. Only an OAuth token is
-// answered: a session token is refused `oauth-only`, since a session's user
-// has its own ways to sign in. A login token is limited by the Matrix server to
-// one a minute per user, answered 429 `rate-limited` with when to try again.
+// POST /_oauth-sign-in-token: a sign-in as the user of an OAuth token whose
+// grant holds `boxel:sign-in-as-you` (ADR 021 §1.5, §1.6), the only scope that
+// maps this route. `for: "browser"` answers a single-use Matrix login token,
+// for the app to redeem when a top-level navigation brings it there (ADR 005
+// §1.7). `for: "session"` answers a realm-server session at the default
+// lifetime, minted here: the app never gets a Matrix access token, which it
+// could trade for a longer session. Only an OAuth token is answered: a session
+// token is refused `oauth-only`, since a session's user has its own ways to
+// sign in. A login token is limited by the Matrix server to one a minute per
+// user, answered 429 `rate-limited` with when to try again. A user who has
+// never signed in to Boxel, or whose Matrix account is gone, is answered 401
+// `signed-out`.
 export function handleOAuthSignInToken(args: CreateRoutesArgs): Handler {
   return secureSessionHandler(async (ctxt) => {
     let user = requestUser(ctxt);
@@ -434,37 +432,26 @@ export function handleOAuthSignInToken(args: CreateRoutesArgs): Handler {
       });
       return;
     }
-    if (purpose === 'cli') {
-      let minted = await mintExpiringAccessTokenFor(
-        deps(args),
-        user,
-        OAUTH_MATRIX_ACCESS_TOKEN_LIFETIME_MS,
-      );
+    if (purpose === 'session') {
+      let minted = await mintRealmServerSessionFor(deps(args), user);
       if (!minted) {
         throw noMatrixAccount();
       }
       await sendJSON(ctxt, 201, {
-        data: {
-          type: 'matrix-access-token',
-          attributes: {
-            accessToken: minted.accessToken,
-            userId: user,
-            validUntilMs: minted.validUntilMs,
-          },
-        },
+        data: { type: 'realm-server-session', attributes: minted },
       });
       return;
     }
     throw new SecureSessionError(
       400,
       'bad-request',
-      'for must be "browser" or "cli"',
+      'for must be "browser" or "session"',
     );
   });
 }
 
-// The grant's user has no Matrix account: it was deleted after the grant was
-// made.
+// The grant's user has no Matrix account, deleted after the grant was made, or
+// no Boxel account to give a session for.
 function noMatrixAccount() {
   return new SecureSessionError(
     401,
