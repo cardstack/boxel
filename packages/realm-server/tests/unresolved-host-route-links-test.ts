@@ -115,8 +115,15 @@ module(basename(import.meta.filename), function (hooks) {
       )})`,
     );
     let diagnostics = (row?.diagnostics ?? {}) as Record<string, unknown>;
+    let records = (diagnostics.unresolvedHostRouteLinks ?? []) as {
+      target: string;
+      reason: string;
+      format?: string;
+    }[];
+    // Each format that renders the isolated template (the markdown format
+    // does too) records the link under its own name.
     assert.deepEqual(
-      diagnostics.unresolvedHostRouteLinks,
+      records.filter((record) => record.format === 'isolated'),
       [
         {
           form: 'type',
@@ -126,7 +133,12 @@ module(basename(import.meta.filename), function (hooks) {
           format: 'isolated',
         },
       ],
-      'only the author link is stored, with its reason and format',
+      'the author link is stored for the isolated format, with its reason',
+    );
+    assert.deepEqual(
+      records.filter((record) => record.target !== 'Author (slug)'),
+      [],
+      `only the author link is stored (records: ${JSON.stringify(records)})`,
     );
   });
 
