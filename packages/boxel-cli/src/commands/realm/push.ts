@@ -78,8 +78,9 @@ function realmChangeSinceLastSync(
 
 class RealmPusher extends RealmSyncBase {
   hasError = false;
-  // Set when the push stopped before writing anything because a file it
-  // would upload changed on the realm since the last pull or push.
+  // Set when the push stopped before writing anything: a file it would upload
+  // changed on the realm since the last pull or push, or the realm's mtimes
+  // couldn't be read to tell.
   refused = false;
   private pushOptions: PushOptions;
 
@@ -237,6 +238,25 @@ class RealmPusher extends RealmSyncBase {
           ),
         ),
       ]);
+
+      // The realm's mtimes are how push tells a file changed on the realm.
+      // When the last pull or push recorded them but none came back, such a
+      // change can't be told apart from an unchanged file, so the push stops
+      // rather than risk overwriting one.
+      if (
+        remoteMtimes.size === 0 &&
+        initialRemoteFiles.size > 0 &&
+        Object.keys(manifest!.remoteMtimes ?? {}).length > 0
+      ) {
+        this.refused = true;
+        console.error(
+          "Push stopped: couldn't read the realm's modification times, so changes made on the realm since your last pull or push can't be detected. Nothing was uploaded or deleted.",
+        );
+        console.error(
+          "Try again, or push with --force to replace the realm's copies with yours.",
+        );
+        return;
+      }
 
       // A file that changed on the realm since the last pull or push is never
       // overwritten here: when the local copy is unchanged the realm's version

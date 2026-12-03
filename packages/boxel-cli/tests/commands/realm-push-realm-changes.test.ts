@@ -86,6 +86,34 @@ describe('realm push → changes made on the realm', () => {
     expect(next.stderr).not.toContain('a.gts');
   });
 
+  it("stops without uploading when the realm's mtimes can't be read", async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    await runPull();
+    realm.write('a.gts', 'approved\n');
+    writeLocal('a.gts', 'a2\n');
+    realm.mtimesStatus = 503;
+
+    const result = await runPush();
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain(
+      "couldn't read the realm's modification times",
+    );
+    expect(realm.files.get('a.gts')).toBe('approved\n');
+  });
+
+  it('pushes local changes to a realm that has never served mtimes', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
+    realm.mtimesStatus = 404;
+    await runPull();
+    writeLocal('a.gts', 'a2\n');
+
+    const result = await runPush();
+
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(realm.files.get('a.gts')).toBe('a2\n');
+  });
+
   it('treats the same edit made on both sides as in sync', async () => {
     realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
     await runPull();
