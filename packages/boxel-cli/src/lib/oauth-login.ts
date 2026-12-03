@@ -310,6 +310,10 @@ interface TokenResponse {
   scope?: unknown;
   error?: unknown;
   error_description?: unknown;
+  // Boxel's own extension to an OAuth error answer, telling apart refusals
+  // that share an error code. `network`: the code was exchanged from another
+  // network than the browser that allowed the sign-in.
+  boxel_reason?: unknown;
 }
 
 // How long a token request may take, the response body included. A renewal
@@ -398,6 +402,17 @@ export async function exchangeCode(
   return issuedTokens(body, { requestedAt, startedAt });
 }
 
+// The realm server refused a sign-in's code because this computer exchanged
+// it from another network than the browser that allowed the sign-in. In the
+// paste attack, that is someone else's computer; for the user it is usually a
+// VPN or proxy covering only the browser, or boxel-cli running on another
+// machine than the browser. Retrying the same way fails the same way, so the
+// message names what to change, and the sign-in that has no such check.
+export const NETWORK_REFUSAL_MESSAGE =
+  "The realm server refused this sign-in: it was allowed in a browser on another network than this computer's. " +
+  'A VPN or proxy that covers only the browser is the likely cause, or boxel-cli running on another machine than the browser. ' +
+  'Turn the VPN or proxy off and sign in again, or sign in with a code instead: boxel profile add --no-browser';
+
 // The tokens a sign-in's token response issued. A connection that renews
 // ends 30 days after consent, which came after `startedAt`, so counting from
 // `startedAt` is never later than the real end.
@@ -405,6 +420,13 @@ function issuedTokens(
   body: TokenResponse & { status: number },
   { requestedAt, startedAt }: { requestedAt: number; startedAt: number },
 ): OAuthTokens {
+  if (
+    body.status === 400 &&
+    body.error === 'invalid_grant' &&
+    body.boxel_reason === 'network'
+  ) {
+    throw new Error(NETWORK_REFUSAL_MESSAGE);
+  }
   if (
     body.status !== 200 ||
     typeof body.access_token !== 'string' ||

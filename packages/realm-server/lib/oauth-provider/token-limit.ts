@@ -45,7 +45,12 @@
 // An admitted exchange of a code issued to a pre-registered app on the user's
 // computer also compares the caller's network with the one whose browser
 // finished the flow (`network-binding.ts`), for the library's `token issued`
-// line to report. Nothing is refused by it.
+// line to report. Under `enforce`, an exchange from another network is
+// refused with `invalid_grant` and `boxel_reason: network`, its grant is
+// ended (`network`), and it counts as a failure: in the paste attack it is
+// the attacker's exchange, and the user's app never holds the code to retry.
+// The grant is ended first, so a caller whose failures are spent can't keep
+// the code alive by being told to retry later.
 
 import { createHash, timingSafeEqual } from 'crypto';
 import { parse as parseQuery } from 'node:querystring';
@@ -75,7 +80,10 @@ import { endGrant } from './grants.ts';
 import {
   callerNetwork,
   compareNetworks,
+  DEFAULT_LOOPBACK_NETWORK_CHECK,
   noteNetworkMatch,
+  refusesNetworkMatch,
+  type LoopbackNetworkCheck,
   type NetworkMatch,
 } from './network-binding.ts';
 import { deviceCodeForPoll, findFinishNetwork, sha256Hex } from './objects.ts';
@@ -190,6 +198,7 @@ export function tokenHandler({
   limit,
   alert = failureAlert(limit),
   preRegistered = PRE_REGISTERED_CLIENTS,
+  networkCheck = DEFAULT_LOOPBACK_NETWORK_CHECK,
 }: {
   provider: Provider;
   dbAdapter: DBAdapter;
@@ -197,6 +206,7 @@ export function tokenHandler({
   limit: TokenLimit;
   alert?: CallerLimitAlert;
   preRegistered?: PreRegisteredClients;
+  networkCheck?: LoopbackNetworkCheck;
 }): Koa.Middleware {
   let perGrant = tokenBucket(limit.perGrant);
   let devicePolls = tokenBucket(DEVICE_CODE_POLLS);
@@ -296,10 +306,36 @@ export function tokenHandler({
         !exchange.reused &&
         preRegistered.get(param('client_id')!)?.place === 'this-computer'
       ) {
-        noteNetworkMatch(
-          ctxt.req,
-          await exchangeNetworkMatch(dbAdapter, exchange.grantId, ctxt),
+        let match = await exchangeNetworkMatch(
+          dbAdapter,
+          exchange.grantId,
+          ctxt,
         );
+        if (refusesNetworkMatch(networkCheck, match)) {
+          let clientId = param('client_id')!;
+          await endGrant(dbAdapter, exchange.grantId, 'network');
+          logOAuthEvent(
+            'info',
+            {
+              event: 'token-refused',
+              error: 'invalid_grant',
+              client: clientIdForLogs(clientId),
+              network: networkOf(ctxt),
+              networkMatch: match,
+            },
+            `token refused: invalid_grant, client ${clientId}, network ${match}`,
+          );
+          if (!(await charge(answer))) {
+            return;
+          }
+          return answer(400, {
+            error: 'invalid_grant',
+            error_description:
+              'the sign-in was allowed from another network than this one',
+            boxel_reason: 'network',
+          });
+        }
+        noteNetworkMatch(ctxt.req, match);
       }
     } else if (!(await charge(answer))) {
       return;
@@ -474,10 +510,17 @@ function pkceCanPass(
 }
 
 // Writes an error answer of Boxel's own, with the CORS its request allows.
-export type Answer = (
-  status: number,
-  error: { error: string; error_description: string },
-) => Promise<void>;
+export type Answer = (status: number, error: ErrorBody) => Promise<void>;
+
+// An OAuth error answer (RFC 6749 §5.2). `boxel_reason` is Boxel's own
+// extension, for a client to tell apart refusals that share an error code:
+// `network`, a code exchanged from another network than the browser that
+// allowed the flow (`network-binding.ts`).
+export interface ErrorBody {
+  error: string;
+  error_description: string;
+  boxel_reason?: 'network';
+}
 
 // Counts a request that can never succeed against the failure limits, per
 // address, per network and overall, shared by the token and revocation
@@ -642,11 +685,7 @@ async function readBody(req: Koa.Context['req']): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function respond(
-  ctxt: Koa.Context,
-  status: number,
-  body: { error: string; error_description: string },
-) {
+export function respond(ctxt: Koa.Context, status: number, body: ErrorBody) {
   ctxt.status = status;
   ctxt.set('Cache-Control', 'no-store');
   ctxt.body = body;

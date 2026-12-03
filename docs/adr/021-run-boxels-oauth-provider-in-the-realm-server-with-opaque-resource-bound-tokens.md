@@ -298,7 +298,14 @@ When a flow of a pre-registered app on the user's computer finishes with
 Allow, the provider MUST record the network of the browser that finished it,
 as the IPv4 /24 or IPv6 /48 its address is in (the grouping of the rate
 limits' `network` limit), and the exchange of its code MUST compare its own
-network with that record. The record MUST expire within a few minutes of the
+network with that record. Where the environment's loopback network check is
+`enforce`, an exchange from another network of the same address family MUST
+be refused with `invalid_grant`, MUST end its grant, and MUST count as a
+failed token request; the refusal SHOULD say so with `boxel_reason`
+`network`, so the app can tell the user what to change. An exchange from the
+other address family, or with no record to compare, MUST NOT be refused for
+its network. Where the check is `log`, the default, the comparison MUST NOT
+refuse anything. The record MUST expire within a few minutes of the
 finish. An exchange the provider refuses MUST NOT spend the record, so the
 exchange that follows compares against it too. The provider MUST NOT log
 either network or send it to error reporting: it logs how they compared, and
@@ -468,8 +475,16 @@ for the other, a VPN that covers only the browser, a proxy). The app can also
 run on another machine than the browser, as in a development container, a
 cloud workspace, or over SSH with its callback port forwarded, and its
 exchange then always comes from another network. A user refused in either
-case can't fix it by retrying. So the comparison is logged, not enforced,
-until its outcomes show how often a real sign-in differs. The record is never
+case can't fix it by retrying. So the comparison only logs by default, and an
+environment enforces it once its outcomes show how often a real sign-in
+differs. A refused user is pointed to the device sign-in, which has no such
+check: its user approves on another device by design. The refusal ends the
+grant, because in the attack the exchange is the attacker's, and the user's
+app never held the code, so nobody honest is left to retry it. It counts as a
+failure so that refusals cost the attacker as guesses do. `invalid_grant`
+alone can't tell it apart from an expired or spent code, and an app that
+can't tell them apart can't say what to change, so the refusal adds
+`boxel_reason`. The record is never
 sent to error reporting, though an error report carries the caller's address
 among its request's headers, on this route as on every other.
 

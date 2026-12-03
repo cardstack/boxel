@@ -14,6 +14,7 @@ import {
   grantsSpendCredit,
   exchangeCode,
   makeConfirmationCode,
+  NETWORK_REFUSAL_MESSAGE,
   makePkce,
   oauthLogin,
   refreshTokens,
@@ -366,6 +367,49 @@ describe('exchangeCode', () => {
     );
 
     expect(tokens.accessExpiresAt).toBe('2026-11-24T00:10:00.000Z');
+  });
+
+  const EXCHANGE = {
+    code: 'code-placeholder',
+    codeVerifier: 'verifier-placeholder',
+    redirectUri: 'http://127.0.0.1:1234/callback',
+  };
+
+  it('explains a refusal for coming from another network, and names the sign-in with a code', async () => {
+    let fetchFn = (async () =>
+      jsonResponse(
+        {
+          error: 'invalid_grant',
+          error_description:
+            'the sign-in was allowed from another network than this one',
+          boxel_reason: 'network',
+        },
+        400,
+      )) as typeof fetch;
+
+    let refused = exchangeCode(PROVIDER, EXCHANGE, {
+      fetchFn,
+      startedAt: Date.now(),
+    });
+    await expect(refused).rejects.toThrow(NETWORK_REFUSAL_MESSAGE);
+    await expect(refused).rejects.toThrow(/boxel profile add --no-browser/);
+  });
+
+  it('reports any other refused code as the realm server said it', async () => {
+    let fetchFn = (async () =>
+      jsonResponse(
+        {
+          error: 'invalid_grant',
+          error_description: 'grant request is invalid',
+        },
+        400,
+      )) as typeof fetch;
+
+    await expect(
+      exchangeCode(PROVIDER, EXCHANGE, { fetchFn, startedAt: Date.now() }),
+    ).rejects.toThrow(
+      "The realm server didn't issue tokens for the sign-in: invalid_grant (grant request is invalid)",
+    );
   });
 });
 
