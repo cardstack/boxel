@@ -1712,6 +1712,163 @@ module('Acceptance | automation view', function (hooks) {
       .hasText('Running Group by label');
   });
 
+  module('limits', function () {
+    // The card's caps allow 1 save and 60 seconds a run, 5 credits a day and
+    // 10 a month. The first run saved once and ran 50 seconds: at the save
+    // limit, and near the time limit. The next run stayed well within both.
+    // Today's and this month's spend stay at and near their caps throughout,
+    // since they add up every run.
+    // A run that completed every milestone the script planned.
+    const COMPLETE_RUN = {
+      ...FAILED_RUN,
+      state: 'complete',
+      milestones: [
+        ...FAILED_RUN.milestones.filter((milestone) => milestone.planned),
+        {
+          name: 'Write digest',
+          planned: true,
+          startedAt: '2030-01-01T08:59:55.000Z',
+          endedAt: '2030-01-01T09:00:00.000Z',
+          ms: 5_000,
+        },
+      ],
+      ahead: [],
+      failedIn: null,
+    };
+    const OVER = {
+      ...ACTIVE,
+      lastRun: { ...COMPLETE_RUN, runId: 'run-1' },
+      lastRunUsage: {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 1,
+        seconds: 50,
+      },
+      dailyCredits: 5,
+      spentToday: 5,
+      monthlyCredits: 10,
+      spentThisMonth: 9,
+    };
+    const WITHIN = {
+      ...OVER,
+      lastRun: { ...OVER.lastRun, runId: 'run-2' },
+      lastRunUsage: { ...OVER.lastRunUsage, writes: 0, seconds: 10 },
+    };
+
+    // A run ending changes the automation's row and not its card, so the
+    // realm tells its direct writers with a `job` event.
+    function simulateRunEnded() {
+      mockMatrixUtils.simulateRemoteMessage(
+        mockMatrixUtils.getRoomIdForRealmAndUser(
+          testRealmURL,
+          '@testuser:localhost',
+        ),
+        testRealmInfo.realmUserId!,
+        {
+          eventName: 'job',
+          runId: 'run-2',
+          automation: AUTOMATION,
+          state: 'complete',
+          step: 'script',
+          milestone: null,
+          realmURL: testRealmURL,
+        },
+        { type: APP_BOXEL_REALM_EVENT_TYPE },
+      );
+    }
+
+    test('the embedded view shows the limits the last run reached or came near, and none once a later run stays within its limits', async function (assert) {
+      answer = { status: 200, attributes: OVER };
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-limit]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-limit]')
+        .hasAttribute(
+          'data-test-automation-embedded-limit',
+          'danger',
+          'a limit the last run reached shows as the alert',
+        )
+        .hasText(
+          'Saves at limit +1',
+          'the chip names the limit reached first, and counts the one the run came near',
+        );
+
+      answer = { status: 200, attributes: WITHIN };
+      simulateRunEnded();
+      await waitUntil(
+        () => !document.querySelector('[data-test-automation-embedded-limit]'),
+        {
+          timeout: 10000,
+          timeoutMessage: 'the limit chip stayed after a run within limits',
+        },
+      );
+      assert
+        .dom('[data-test-automation-embedded-limit]')
+        .doesNotExist(
+          'a last run within its limits shows no limit warning or alert, however near the day’s and month’s spend are to their caps',
+        );
+    });
+
+    test('the fitted view shows the limits the last run reached or came near, and none once a later run stays within its limits', async function (assert) {
+      answer = { status: 200, attributes: OVER };
+      await openFormat('fitted');
+      await waitFor('[data-test-automation-fitted-limit]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-fitted-limit="danger"]')
+        .exists('a limit the last run reached shows as the alert');
+      assert
+        .dom('[data-test-automation-fitted-limit="danger"]')
+        .hasText('Saves at limit +1');
+      let items = () => [
+        ...new Set(
+          [
+            ...document.querySelectorAll(
+              '[data-test-automation-fitted-limit-item]',
+            ),
+          ].map(
+            (item) =>
+              `${item.getAttribute('data-test-automation-fitted-limit-item')}: ${item.getAttribute('data-reached')}`,
+          ),
+        ),
+      ];
+      await waitUntil(() => items().length > 0, {
+        timeout: 10000,
+        timeoutMessage: 'no fitted size listed the limits',
+      });
+      assert.deepEqual(
+        items(),
+        ['Saves: true', 'Run time: false'],
+        'the sizes with room list only the last run’s limits: the one reached, then the one it came near',
+      );
+
+      answer = { status: 200, attributes: WITHIN };
+      simulateRunEnded();
+      await waitUntil(
+        () => !document.querySelector('[data-test-automation-fitted-limit]'),
+        {
+          timeout: 10000,
+          timeoutMessage: 'the limit chip stayed after a run within limits',
+        },
+      );
+      assert
+        .dom('[data-test-automation-fitted-limit]')
+        .doesNotExist(
+          'a last run within its limits shows no limit warning or alert',
+        );
+      assert
+        .dom('[data-test-automation-fitted-limit-item]')
+        .doesNotExist(
+          'nor lists a limit, however near the day’s and month’s spend are to their caps',
+        );
+    });
+  });
+
   test('a run that has reached no milestone yet reads as running', async function (assert) {
     answer = {
       status: 200,
