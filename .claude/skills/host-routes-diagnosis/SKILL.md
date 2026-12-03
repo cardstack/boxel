@@ -61,17 +61,17 @@ For each page request a route answered, the realm server writes one line that jo
 
 Each element of `steps`:
 
-| key                         | meaning                                                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `route`, `position`, `kind` | the route tried                                                                                                           |
-| `outcome`                   | `resolved`, `redirect`, `miss`, `error`                                                                                   |
-| `reason`                    | for a miss: `no-results`, `not-found`, `not-in-parent`, `outside-realm`, `invalid-card-id`, `invalid-redirect-target`     |
-| `lookup`                    | `load` (card id template) or `search` (field match)                                                                       |
-| `loadURL`, `found`, `read`  | a load: the URL the template filled in, whether a card came back, and the read check (`allowed`, `denied`, `not-found`)   |
-| `filter`, `results`         | a search: the whole filter it ran (the `eq` on the matched fields, and the route's `where`), and how many cards came back |
-| `ms`                        | the lookup's time                                                                                                         |
-| `membership`                | a child route's check that its card links to its parent's card: `passed` or `failed`                                      |
-| `card`                      | the card the route resolved                                                                                               |
+| key                         | meaning                                                                                                                                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `route`, `position`, `kind` | the route tried                                                                                                                                                                                                    |
+| `outcome`                   | `resolved`, `redirect`, `miss`, `error`                                                                                                                                                                            |
+| `reason`                    | for a miss: `no-results`, `not-found`, `not-in-parent`, `outside-realm`, `invalid-card-id`, `invalid-redirect-target`                                                                                              |
+| `lookup`                    | `load` (card id template) or `search` (field match)                                                                                                                                                                |
+| `loadURL`, `found`, `read`  | a load: the URL the template filled in, whether a card came back, and the read check (`allowed`, `denied`, `not-found`). No test covers `denied`, because the test realms let an anonymous visitor read every card |
+| `filter`, `results`         | a search: the whole filter it ran (the `eq` on the matched fields, and the route's `where`), and how many cards came back                                                                                          |
+| `ms`                        | the lookup's time                                                                                                                                                                                                  |
+| `membership`                | a child route's check that its card links to its parent's card: `passed` or `failed`                                                                                                                               |
+| `card`                      | the card the route resolved                                                                                                                                                                                        |
 
 No line carries the query string, a header, a cookie or anything else about the visitor. The `filter` values are the request path's own segments and the route's authored `where`.
 
@@ -89,9 +89,9 @@ No line carries the query string, a header, a cookie or anything else about the 
 
 A card the visitor can't read counts as a miss, so the next sibling tries. Only a `load` step tells the two apart, by `read: "denied"` against `read: "not-found"`. A `search` step can't: the realm leaves the cards the visitor can't read out of the results, so both read as `results: 0`. To tell them apart for a search, check the realm's permissions and the card's read policy.
 
-### 4. A 503 or 429 with no line
+### 4. A 503 with no line
 
-A request whose routes couldn't be read from the index (`HostRoutesReadError`), or whose path only a route dropped for an unreadable type matches, answers 503 before the resolver runs. Neither writes a line here. Both write a `realm-server:host-routes` warning (`… answers 503: …`). Search for that text.
+A path that only a route dropped for an unreadable type matches answers 503. When the realm still has a dynamic route, the resolver runs first, so the line shows `resolution: "nothing"` and `outcome: "unavailable"`. When no dynamic route remains, or when the routes can't be read from the index (`HostRoutesReadError`), the resolver doesn't run and there is no line. Both cases write a `realm-server:host-routes` warning (`… answers 503: …`); search for that text. A 429 always has a line: a rate-limited lookup ends the resolution with `resolution: "error"`.
 
 ### 5. Only the first resolution is the request's
 
@@ -182,12 +182,12 @@ With the local stack up (`packages/observability`, `docker compose up -d`), the 
 
 ### Longer windows
 
-Loki keeps a short query window and every query shares one small task with the alert rules (the `tail-logs` skill's caveats). For counts over days, use CloudWatch Logs Insights (each message there is the JSON line) on `ecs-boxel-realm-server-staging` or `ecs-boxel-realm-server-production`:
+Loki keeps a short query window and every query shares one small task with the alert rules (the `tail-logs` skill's caveats). For counts over days, use CloudWatch Logs Insights on `ecs-boxel-realm-server-staging` or `ecs-boxel-realm-server-production`. The pattern skips any quotes and escapes around a value, so it matches whether the message is the record or a wrapped copy of it:
 
-```
-fields @timestamp, @message
+```text
+fields @message
 | filter @message like /boxel:host-routes/
-| parse @message '"outcome":"*"' as outcome
+| parse @message /outcome\W+(?<outcome>[a-z-]+)/
 | stats count(*) by outcome
 ```
 

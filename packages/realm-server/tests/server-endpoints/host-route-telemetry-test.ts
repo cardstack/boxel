@@ -17,11 +17,13 @@ const realmPath = realmURL.pathname;
 function card(
   name: string,
   attributes: Record<string, unknown>,
+  relationships?: Record<string, { links: { self: string } }>,
 ): LooseSingleCardDocument {
   return {
     data: {
       type: 'card',
       attributes,
+      ...(relationships ? { relationships } : {}),
       meta: { adoptsFrom: { module: rri('../site'), name } },
     },
   };
@@ -30,7 +32,7 @@ function card(
 function makeSiteFixture(): Record<string, string | LooseSingleCardDocument> {
   return {
     'site.gts': `
-      import { CardDef, field, contains } from "@cardstack/base/card-api";
+      import { CardDef, field, contains, linksTo } from "@cardstack/base/card-api";
       import StringField from "@cardstack/base/string";
       export class Person extends CardDef {
         @field slug = contains(StringField);
@@ -41,10 +43,24 @@ function makeSiteFixture(): Record<string, string | LooseSingleCardDocument> {
       export class Page extends CardDef {
         @field slug = contains(StringField);
       }
+      export class Category extends CardDef {
+        @field slug = contains(StringField);
+      }
+      export class Product extends CardDef {
+        @field slug = contains(StringField);
+        @field category = linksTo(() => Category);
+      }
     `,
     'Person/sample-person.json': card('Person', { slug: 'sample-person' }),
     'Post/hello.json': card('Post', { slug: 'hello' }),
     'Page/about.json': card('Page', { slug: 'about' }),
+    'Category/shoes.json': card('Category', { slug: 'shoes' }),
+    'Category/hats.json': card('Category', { slug: 'hats' }),
+    'Product/trail.json': card(
+      'Product',
+      { slug: 'trail-runner' },
+      { category: { links: { self: '../Category/shoes' } } },
+    ),
     'realm.json': {
       data: {
         type: 'card',
@@ -66,6 +82,18 @@ function makeSiteFixture(): Record<string, string | LooseSingleCardDocument> {
               path: '/:slug',
               type: { module: './site', name: 'Page' },
               match: { slug: ':slug' },
+            },
+            {
+              path: '/c/:category',
+              type: { module: './site', name: 'Category' },
+              match: { slug: ':category' },
+              routes: [
+                {
+                  path: '/:product',
+                  type: { module: './site', name: 'Product' },
+                  match: { slug: ':product' },
+                },
+              ],
             },
           ],
         },
@@ -222,6 +250,35 @@ module(`server-endpoints/${basename(import.meta.filename)}`, function () {
         assert.strictEqual(event.cardURL, null);
         assert.strictEqual(event.missedSiblings, 1);
         assertTimings(assert, event);
+      });
+
+      test('a nested route records the membership check that passed', async function (assert) {
+        let { response, recorded } = await page('c/shoes/trail-runner');
+        assert.strictEqual(response.status, 200);
+        let [event] = recorded;
+        assert.strictEqual(event.outcome, 'served');
+        assert.strictEqual(event.routePosition, '4.0');
+        assert.strictEqual(event.membershipFailures, 0);
+        let steps = stepsOf(event);
+        assert.deepEqual(
+          steps.map((step) => [step.position, step.outcome, step.membership]),
+          [
+            ['4', 'resolved', undefined],
+            ['4.0', 'resolved', 'passed'],
+          ],
+        );
+      });
+
+      test('a child card under the wrong parent records the membership check that failed', async function (assert) {
+        let { response, recorded } = await page('c/hats/trail-runner');
+        assert.strictEqual(response.status, 404);
+        let [event] = recorded;
+        assert.strictEqual(event.outcome, 'not-found');
+        assert.strictEqual(event.membershipFailures, 1);
+        let child = stepsOf(event).find((step) => step.position === '4.0');
+        assert.strictEqual(child?.outcome, 'miss');
+        assert.strictEqual(child?.reason, 'not-in-parent');
+        assert.strictEqual(child?.membership, 'failed');
       });
     },
   );
