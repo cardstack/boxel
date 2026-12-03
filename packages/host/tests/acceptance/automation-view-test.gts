@@ -2706,6 +2706,11 @@ module('Acceptance | automation view', function (hooks) {
       list([
         refused('balance', 'insufficient-credits', 'balance 2 below 5'),
         refused('month', 'monthly-credit-cap-reached', 'cap 500 reached'),
+        refused(
+          'day',
+          'daily-credit-cap-reached',
+          'This automation’s runs today (UTC) would reach its daily limit of 3,000 credits.',
+        ),
         refused('access', 'not-a-direct-writer', 'not a direct writer'),
         refused(
           'operation',
@@ -2725,6 +2730,7 @@ module('Acceptance | automation view', function (hooks) {
           'Didn’t start',
           'Didn’t start',
           'Didn’t start',
+          'Didn’t start',
         ],
       );
       assert.ok(
@@ -2735,6 +2741,24 @@ module('Acceptance | automation view', function (hooks) {
       assert.ok(
         runText('month').includes(
           'Boxel didn’t start the run because the automation reached the monthly credit limit.',
+        ),
+      );
+      assert
+        .dom(
+          '[data-test-automation-run="day"] [data-test-automation-run-explanation]',
+        )
+        .hasText(
+          'This automation’s runs today (UTC) would reach its daily limit of 3,000 credits.',
+          'a credit limit’s refusal says what holds the limit in plain words',
+        );
+      assert
+        .dom(
+          '[data-test-automation-run="day"] [data-test-automation-run-detail]',
+        )
+        .doesNotExist('as prose, not in a code box');
+      assert.ok(
+        runText('day').includes(
+          'Boxel didn’t start the run because the automation reached the daily credit limit.',
         ),
       );
       assert.ok(
@@ -3984,12 +4008,12 @@ module('Acceptance | automation view', function (hooks) {
             },
             cost: {
               credits: 3,
-              creditsByKind: { run: 1, ai: 2 },
+              creditsByKind: { run: 0.4, ai: 2.2, run_indexing: 0.4 },
               callApiCalls: 2,
               callApiResponseBytes: 2048,
               resolveCalls: 1,
               writes: 1,
-              aiCreditsSpent: 2,
+              aiCreditsSpent: 2.2,
               aiCreditsReserved: 0,
             },
           }),
@@ -4056,7 +4080,7 @@ module('Acceptance | automation view', function (hooks) {
         assert.strictEqual(
           charge('total'),
           'Total charged for the run 3',
-          'the total is the sum of the lines above the total',
+          'the total is the sum of the lines above the total, in whole credits: 0.4, 2.2 and 0.4 read as 1, 2 and 0',
         );
         await waitUntil(
           () =>
@@ -4070,7 +4094,7 @@ module('Acceptance | automation view', function (hooks) {
           .includesText('The run saved 1 file (4 KB) that still exists.')
           .includesText('The automation’s runs keep 2 files in all (10 KB).')
           .includesText(
-            'A day of storage for those files costs 0.0042 credits.',
+            'A day of storage for those files costs less than 1 credit.',
           );
         await showTab('Limits');
         assert
@@ -7861,7 +7885,10 @@ module('Acceptance | automation view', function (hooks) {
       assert.ok(section.includes('Files 2'), section);
       assert.ok(section.includes('On disk 8 kB'), section);
       assert.ok(section.includes('In the index 2 kB'), section);
-      assert.ok(section.includes('Daily charge 0.0042 credits a day'), section);
+      assert.ok(
+        section.includes('Daily charge less than 1 credit a day'),
+        section,
+      );
       assert.ok(
         section.includes('Boxel charged this month 0 credits'),
         section,
@@ -8002,7 +8029,7 @@ module('Acceptance | automation view', function (hooks) {
 
       assert.ok(
         text('[data-test-automation-storage]')?.includes(
-          'Daily charge 0.0042 credits a day',
+          'Daily charge less than 1 credit a day',
         ),
       );
       assert
