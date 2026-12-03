@@ -12,7 +12,8 @@
 // got to. The plan is `automation_runs.milestone_plan`; each milestone the
 // run reaches is one `automation_run_milestones` row, in the order reached,
 // and each task one `automation_run_tasks` row, under the milestone the run
-// was in. A milestone lasts until the next one starts, or until the run ends.
+// was in. A milestone lasts until the next one starts, or until the script is
+// over: when the run claims its commit, or when the run ends without one.
 //
 // When a run ends, each of its milestones is written once to the
 // `boxel:automation-milestones` telemetry channel with the time spent in it
@@ -61,7 +62,8 @@ export interface RunMilestone {
   name: string;
   // The plan the script declared names this milestone.
   planned: boolean;
-  // ISO times. `endedAt` is null for the milestone a running run is in.
+  // ISO times. `endedAt` is null for the milestone a running run's script is
+  // in.
   startedAt: string;
   endedAt: string | null;
   // Time spent in the milestone: to its end, or, while the run is in it, to
@@ -87,8 +89,11 @@ export interface RunMilestones {
   plan: string[];
   // The milestones the run reached, in the order it reached them.
   milestones: RunMilestone[];
-  // The milestone a running run is in.
+  // The milestone a running run is in. A run committing is in none.
   current: string | null;
+  // The run is running, its script is over, and Boxel is committing what the
+  // script wrote.
+  committing: boolean;
   // The plan's milestones the run hasn't reached.
   ahead: string[];
   // For a run that ended with an error, the milestone it was in.
@@ -292,7 +297,7 @@ export async function readRunMilestones(
   { now = Date.now() }: { now?: number } = {},
 ): Promise<RunMilestones | undefined> {
   let [run] = (await query(dbAdapter, [
-    'SELECT id, state, started_at, finished_at, milestone_plan, milestones_dropped, tasks_dropped FROM automation_runs WHERE id =',
+    'SELECT id, state, started_at, finished_at, commit_started_at, milestone_plan, milestones_dropped, tasks_dropped FROM automation_runs WHERE id =',
     param(runId),
   ])) as unknown as RunRow[];
   return run ? await milestonesOf(dbAdapter, run, now) : undefined;
@@ -307,7 +312,7 @@ export async function readLastRunMilestones(
   automationId: RealmResourceIdentifier,
 ): Promise<RunMilestones | undefined> {
   let [run] = (await query(dbAdapter, [
-    'SELECT id, state, started_at, finished_at, milestone_plan, milestones_dropped, tasks_dropped FROM automation_runs WHERE automation_id =',
+    'SELECT id, state, started_at, finished_at, commit_started_at, milestone_plan, milestones_dropped, tasks_dropped FROM automation_runs WHERE automation_id =',
     param(automationId),
     'AND finished_at IS NOT NULL AND started_at IS NOT NULL AND NOT dry_run',
     'ORDER BY finished_at DESC, id LIMIT 1',
@@ -324,7 +329,7 @@ export async function readCurrentRunMilestones(
   { now = Date.now() }: { now?: number } = {},
 ): Promise<RunMilestones | undefined> {
   let [run] = (await query(dbAdapter, [
-    'SELECT id, state, started_at, finished_at, milestone_plan, milestones_dropped, tasks_dropped FROM automation_runs WHERE automation_id =',
+    'SELECT id, state, started_at, finished_at, commit_started_at, milestone_plan, milestones_dropped, tasks_dropped FROM automation_runs WHERE automation_id =',
     param(automationId),
     "AND state = 'running' AND NOT dry_run",
     'ORDER BY started_at DESC NULLS LAST, id LIMIT 1',
@@ -426,6 +431,7 @@ interface RunRow {
   state: AutomationRunState;
   started_at: string | Date | null;
   finished_at: string | Date | null;
+  commit_started_at: string | Date | null;
   milestone_plan: string[] | null;
   milestones_dropped: number;
   tasks_dropped: number;
@@ -475,7 +481,7 @@ export async function readRunMilestonesFor(
   }
   let ids = separatedByCommas(runIds.map((id) => [param(id)]));
   let runs = (await query(dbAdapter, [
-    'SELECT id, state, started_at, finished_at, milestone_plan, milestones_dropped, tasks_dropped FROM automation_runs WHERE id IN',
+    'SELECT id, state, started_at, finished_at, commit_started_at, milestone_plan, milestones_dropped, tasks_dropped FROM automation_runs WHERE id IN',
     ...(addExplicitParens(ids) as Expression),
   ])) as unknown as RunRow[];
   let rows = (await query(dbAdapter, [
@@ -535,17 +541,23 @@ function milestonesFrom(
   }
   let planned = new Set(plan);
   let finishedAt = run.finished_at ? new Date(run.finished_at) : undefined;
+  // The script is over once the run claims its commit, so the last milestone
+  // ends there, and the commit's time is not the milestone's.
+  let scriptEndedAt = run.commit_started_at
+    ? new Date(run.commit_started_at)
+    : finishedAt;
   let milestones: RunMilestone[] = rows.map((row, index) => {
     let startedAt = new Date(row.started_at);
     let next = rows[index + 1];
-    let endedAt = next ? new Date(next.started_at) : finishedAt;
+    let endedAt = next ? new Date(next.started_at) : scriptEndedAt;
     return {
       name: row.name,
       planned: planned.has(row.name),
       startedAt: startedAt.toISOString(),
       endedAt: endedAt ? endedAt.toISOString() : null,
       // The tab stamps a milestone's start and the realm server stamps the
-      // run's end, so the two clocks can disagree by a little.
+      // commit's start and the run's end, so the two clocks can disagree by a
+      // little.
       ms: Math.max(0, (endedAt?.getTime() ?? now) - startedAt.getTime()),
       tasks: tasksByMilestone.get(Number(row.position)) ?? [],
     };
@@ -565,6 +577,7 @@ function milestonesFrom(
     return true;
   });
   let last = milestones.at(-1);
+  let committing = run.state === 'running' && Boolean(run.commit_started_at);
   return {
     runId: String(run.id),
     state: run.state,
@@ -572,7 +585,8 @@ function milestonesFrom(
     finishedAt: finishedAt ? finishedAt.toISOString() : null,
     plan,
     milestones,
-    current: run.state === 'running' && last ? last.name : null,
+    current: run.state === 'running' && !committing && last ? last.name : null,
+    committing,
     ahead,
     failedIn: run.state === 'error' && last ? last.name : null,
     dropped: Number(run.milestones_dropped),

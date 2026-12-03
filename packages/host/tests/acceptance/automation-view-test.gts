@@ -1201,6 +1201,101 @@ module('Acceptance | automation view', function (hooks) {
     }
   });
 
+  test("once a run reaches its commit, every view shows the script's last milestone as done with the time it took, and the clock leaves it alone", async function (assert) {
+    let clock = globalThis as { __boxelNow?: number };
+    let pinned = clock.__boxelNow!;
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        lastRun: null,
+        currentRun: {
+          runId: 'run-committing',
+          state: 'running',
+          current: null,
+          committing: true,
+          startedAt: '2030-01-01T08:59:00.000Z',
+          finishedAt: null,
+          plan: ['Fetch issues', 'Write the digest'],
+          milestones: [
+            {
+              name: 'Fetch issues',
+              planned: true,
+              startedAt: '2030-01-01T08:59:00.000Z',
+              endedAt: '2030-01-01T08:59:04.000Z',
+              ms: 4_000,
+            },
+            {
+              // The script ended the milestone when the run claimed its
+              // commit.
+              name: 'Write the digest',
+              planned: true,
+              startedAt: '2030-01-01T08:59:04.000Z',
+              endedAt: '2030-01-01T09:01:10.000Z',
+              ms: 126_000,
+            },
+          ],
+          ahead: [],
+          failedIn: null,
+          dropped: 0,
+        },
+      },
+    };
+    function milestonesText() {
+      return text('[data-test-automation-milestones]') ?? '';
+    }
+    try {
+      await openIsolated();
+      await waitForStatus();
+      let states = [
+        ...document.querySelectorAll(
+          '[data-test-automation-milestones] [data-test-milestone-state]',
+        ),
+      ].map((step) => step.getAttribute('data-test-milestone-state'));
+      assert.deepEqual(
+        states,
+        ['reached', 'reached'],
+        "the script's last milestone reads as done",
+      );
+      assert.true(
+        milestonesText().includes('Took 2 min 6 s'),
+        'the last milestone shows the time it took',
+      );
+      assert.false(
+        milestonesText().includes('Running for'),
+        'no milestone reads as running',
+      );
+
+      clock.__boxelNow = pinned + 5_000;
+      // Wait out more than one tick of the live clock.
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      assert.true(
+        milestonesText().includes('Took 2 min 6 s'),
+        "the clock doesn't count on the last milestone's time",
+      );
+
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-milestones="running"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-embedded-milestones]')
+        .includesText('Saving the script’s changes');
+      assert
+        .dom('[data-test-automation-embedded-milestones]')
+        .includesText('2 of 2');
+      await openFormat('fitted');
+      await waitFor('[data-test-automation-fitted-milestones="running"]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-fitted-focus]')
+        .hasText('Saving the script’s changes');
+    } finally {
+      clock.__boxelNow = pinned;
+    }
+  });
+
   test('the milestone a stopped run was in reads as stopped, and the ones after it as not started', async function (assert) {
     let milestone = (name: string, ms: number) => ({
       name,
