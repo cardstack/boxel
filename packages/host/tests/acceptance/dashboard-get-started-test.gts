@@ -12,12 +12,13 @@ import { getService } from '@universal-ember/test-support';
 
 import { module, test } from 'qunit';
 
-import { Deferred } from '@cardstack/runtime-common';
+import { Deferred, ri } from '@cardstack/runtime-common';
 import { APP_BOXEL_MESSAGE_MSGTYPE } from '@cardstack/runtime-common/matrix-constants';
 
 import { isOffScreen } from '@cardstack/host/lib/workspace-list';
 import type LocalPersistenceService from '@cardstack/host/services/local-persistence-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
+import type RealmService from '@cardstack/host/services/realm';
 
 import { percySnapshot, visitOperatorMode } from '../helpers';
 import {
@@ -578,7 +579,7 @@ module('Acceptance | dashboard get started', function (hooks) {
   module('with workspaces that could share a name', function (hooks) {
     setupMoreWorkspaces(hooks, mockMatrixUtils);
 
-    async function promptFromWorkspaceA(alsoNamedWorkspaceA?: string) {
+    async function openStepsInWorkspaceA(alsoNamedWorkspaceA?: string) {
       await visitOperatorMode({
         stacks: [[{ id: `${realmURL}index`, format: 'isolated' }]],
         workspaceChooserOpened: true,
@@ -590,11 +591,17 @@ module('Acceptance | dashboard get started', function (hooks) {
       await settled();
       await reopenDashboard();
       await openSteps();
+    }
 
-      let roomId = await openBoxelAiSession();
+    function promptIn(roomId: string) {
       return (
         find(`[data-test-message-field="${roomId}"]`) as HTMLTextAreaElement
       ).value;
+    }
+
+    async function promptFromWorkspaceA(alsoNamedWorkspaceA?: string) {
+      await openStepsInWorkspaceA(alsoNamedWorkspaceA);
+      return promptIn(await openBoxelAiSession());
     }
 
     test('the prompt names a workspace no other shares a name with by its name alone', async function (assert) {
@@ -616,6 +623,76 @@ module('Acceptance | dashboard get started', function (hooks) {
         await promptFromWorkspaceA(sharedRealmURL),
         `In Workspace A (${realmURL}), build me a card to track my reading list, with a title, author, status and rating for each book.`,
       );
+    });
+
+    test('the prompt waits for the name of a workspace whose info is still loading', async function (assert) {
+      await openStepsInWorkspaceA();
+
+      // Workspace B's info is loading when the user asks Boxel AI. Its
+      // request is held until released, and the info arrives named
+      // Workspace A.
+      let realm = getService('realm') as RealmService;
+      let { virtualNetwork } = getService('network');
+      let infoHeld = new Deferred<void>();
+      const PASS_THROUGH = 'x-test-pass-through';
+      let holdWorkspaceB = async (request: Request) => {
+        let isInfo =
+          request.url.endsWith('/_federated-info') ||
+          request.url === `${ownedRealmURL}_info`;
+        if (request.headers.has(PASS_THROUGH) || !isInfo) {
+          return null;
+        }
+        let { realms } = JSON.parse(await request.clone().text()) as {
+          realms: string[];
+        };
+        if (realms.length !== 1 || realms[0] !== ownedRealmURL) {
+          return null;
+        }
+        await infoHeld.promise;
+        let headers = new Headers(request.headers);
+        headers.set(PASS_THROUGH, 'true');
+        let response = await virtualNetwork.fetch(
+          new Request(request.url, {
+            method: request.method,
+            headers,
+            body: JSON.stringify({ realms }),
+          }),
+        );
+        let body = await response.text();
+        return new Response(body.replaceAll('Workspace B', 'Workspace A'), {
+          status: response.status,
+          headers: response.headers,
+        });
+      };
+      virtualNetwork.mount(holdWorkspaceB, { prepend: true });
+      realm.removeRealm(ownedRealmURL);
+      try {
+        let loading = realm.ensureRealmMeta(ownedRealmURL);
+        assert.false(
+          realm.isInfoLoaded(ri(ownedRealmURL)),
+          "Workspace B's info is still loading",
+        );
+
+        // settled() waits for the held request, so the click stays unawaited
+        // until it's released. One macrotask lets the click reach the action
+        // first.
+        let opened = click('[data-test-get-started-action="ask-ai"]');
+        await new Promise((resolve) => setTimeout(resolve));
+        infoHeld.fulfill();
+        await opened;
+        await loading;
+
+        let matrixService = getService('matrix-service') as MatrixService;
+        await waitUntil(() => matrixService.currentRoomId);
+        await settled();
+        assert.strictEqual(
+          promptIn(matrixService.currentRoomId!),
+          `In Workspace A (${realmURL}), build me a card to track my reading list, with a title, author, status and rating for each book.`,
+        );
+      } finally {
+        infoHeld.fulfill();
+        virtualNetwork.unmount(holdWorkspaceB);
+      }
     });
   });
 

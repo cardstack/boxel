@@ -408,13 +408,12 @@ export default class GetStarted extends Component<Signature> {
   }
 
   @action private async askBoxelAi() {
-    await this.aiAssistantPanelService.openNewSessionWithPrompt(
-      aiStarterPrompt(
-        this.realm,
-        this.realmServer,
-        this.operatorModeStateService,
-      ),
+    let prompt = await aiStarterPrompt(
+      this.realm,
+      this.realmServer,
+      this.operatorModeStateService,
     );
+    await this.aiAssistantPanelService.openNewSessionWithPrompt(prompt);
   }
 
   <template>
