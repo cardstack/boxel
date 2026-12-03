@@ -45,7 +45,12 @@
 // An admitted exchange of a code issued to a pre-registered app on the user's
 // computer also compares the caller's network with the one whose browser
 // finished the flow (`network-binding.ts`), for the library's `token issued`
-// line to report. Nothing is refused by it.
+// line to report (ADR 021 §1.7). Under `enforce`, an exchange from another network is
+// refused with `invalid_grant` and `boxel_reason: network`, its grant is
+// ended (`network`), and it counts as a failure: in the paste attack it is
+// the attacker's exchange, and the user's app never holds the code to retry.
+// The grant is ended first, so a caller whose failures are spent can't keep
+// the code alive by being told to retry later.
 
 import { createHash, timingSafeEqual } from 'crypto';
 import { parse as parseQuery } from 'node:querystring';
@@ -75,7 +80,10 @@ import { endGrant } from './grants.ts';
 import {
   callerNetwork,
   compareNetworks,
+  DEFAULT_LOOPBACK_NETWORK_CHECK,
   noteNetworkMatch,
+  refusesNetworkMatch,
+  type LoopbackNetworkCheck,
   type NetworkMatch,
 } from './network-binding.ts';
 import { deviceCodeForPoll, findFinishNetwork, sha256Hex } from './objects.ts';
@@ -190,6 +198,7 @@ export function tokenHandler({
   limit,
   alert = failureAlert(limit),
   preRegistered = PRE_REGISTERED_CLIENTS,
+  networkCheck = DEFAULT_LOOPBACK_NETWORK_CHECK,
 }: {
   provider: Provider;
   dbAdapter: DBAdapter;
@@ -197,6 +206,7 @@ export function tokenHandler({
   limit: TokenLimit;
   alert?: CallerLimitAlert;
   preRegistered?: PreRegisteredClients;
+  networkCheck?: LoopbackNetworkCheck;
 }): Koa.Middleware {
   let perGrant = tokenBucket(limit.perGrant);
   let devicePolls = tokenBucket(DEVICE_CODE_POLLS);
@@ -296,10 +306,38 @@ export function tokenHandler({
         !exchange.reused &&
         preRegistered.get(param('client_id')!)?.place === 'this-computer'
       ) {
-        noteNetworkMatch(
-          ctxt.req,
-          await exchangeNetworkMatch(dbAdapter, exchange.grantId, ctxt),
+        let match = await exchangeNetworkMatch(
+          dbAdapter,
+          exchange.grantId,
+          ctxt,
         );
+        if (refusesNetworkMatch(networkCheck, match)) {
+          let clientId = param('client_id')!;
+          await endGrant(dbAdapter, exchange.grantId, 'network');
+          // A caller with no failures left is answered 429 by `charge`,
+          // which logs it; its grant is ended all the same.
+          if (!(await charge(answer))) {
+            return;
+          }
+          logOAuthEvent(
+            'info',
+            {
+              event: 'token-refused',
+              error: 'invalid_grant',
+              client: clientIdForLogs(clientId),
+              network: networkOf(ctxt),
+              networkMatch: match,
+            },
+            `token refused: invalid_grant, client ${clientId}, network ${match}`,
+          );
+          return answer(400, {
+            error: 'invalid_grant',
+            error_description:
+              'the sign-in was allowed from another network than this one',
+            boxel_reason: 'network',
+          });
+        }
+        noteNetworkMatch(ctxt.req, match);
       }
     } else if (!(await charge(answer))) {
       return;
@@ -344,16 +382,19 @@ export async function allowClientOrigin(
 // they name no grant here and count as failures. That includes a request that
 // doesn't name its client once: every client here is public, and names
 // itself only by the body's `client_id`. A code exchange that leaves out
-// `redirect_uri` still names its grant, since the library fills in the
-// client's one registered redirect URI, when it has only one, and Boxel
-// doesn't look up the client.
+// `redirect_uri`, or sends it empty, still names its grant: the library reads
+// an empty parameter as missing, and then fills in the client's one
+// registered redirect URI, when it has only one. Boxel doesn't look up the
+// client, so it lets the library refuse a code issued to another URI. A
+// grant left unnamed here would skip the network comparison, which `enforce`
+// relies on to refuse the paste attack.
 //
 // A device code poll names the code's grant once the user allowed it. Before
 // that, it names the code itself, as `pendingDeviceCode` (its hash), which
 // the poll counts against instead.
 async function grantOfExchange(
   dbAdapter: DBAdapter,
-  { param, named }: Form,
+  { param }: Form,
 ): Promise<
   | {
       grantId: string;
@@ -393,7 +434,8 @@ async function grantOfExchange(
     }[];
     return row?.grant_id &&
       row.client_id === clientId &&
-      (!named('redirect_uri') || param('redirect_uri') === row.redirect_uri) &&
+      (param('redirect_uri') === undefined ||
+        param('redirect_uri') === row.redirect_uri) &&
       pkceCanPass(param('code_verifier'), row.challenge, row.method)
       ? { grantId: row.grant_id, reused: row.reused, what: 'code' }
       : undefined;
@@ -429,9 +471,9 @@ async function grantOfExchange(
 }
 
 // How the network of a code exchange compares with the network whose browser
-// finished the flow. Only the exchange's log line reads the outcome, so a
-// failure to read the record is logged and the exchange goes on, as
-// `unknown`.
+// finished the flow. A failure to read the record is logged and the
+// exchange goes on, as `unknown`, which is never refused: a database error
+// must not lock users out, and the record is written best-effort anyway.
 async function exchangeNetworkMatch(
   dbAdapter: DBAdapter,
   grantId: string,
@@ -474,10 +516,17 @@ function pkceCanPass(
 }
 
 // Writes an error answer of Boxel's own, with the CORS its request allows.
-export type Answer = (
-  status: number,
-  error: { error: string; error_description: string },
-) => Promise<void>;
+export type Answer = (status: number, error: ErrorBody) => Promise<void>;
+
+// An OAuth error answer (RFC 6749 §5.2). `boxel_reason` is Boxel's own
+// extension, for a client to tell apart refusals that share an error code:
+// `network`, a code exchanged from another network than the browser that
+// allowed the flow (`network-binding.ts`).
+export interface ErrorBody {
+  error: string;
+  error_description: string;
+  boxel_reason?: 'network';
+}
 
 // Counts a request that can never succeed against the failure limits, per
 // address, per network and overall, shared by the token and revocation
@@ -642,11 +691,7 @@ async function readBody(req: Koa.Context['req']): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function respond(
-  ctxt: Koa.Context,
-  status: number,
-  body: { error: string; error_description: string },
-) {
+export function respond(ctxt: Koa.Context, status: number, body: ErrorBody) {
   ctxt.status = status;
   ctxt.set('Cache-Control', 'no-store');
   ctxt.body = body;
