@@ -108,7 +108,10 @@ export function buildBoxelProgram(version: string): Command {
     .argument('[arg]', 'Profile ID (for switch/remove)')
     .option('-u, --user <matrixId>', 'Matrix user ID (e.g., @user:boxel.ai)')
     .option('-p, --password <password>', 'Password (for add command)')
-    .option('-n, --name <displayName>', 'Display name (for add command)')
+    .option(
+      '-n, --name <displayName>',
+      'Display name for the profile; defaults to "<username> · <domain>", or the name the profile already has (for add command)',
+    )
     .option(
       '-m, --matrix-url <url>',
       'Matrix server URL (for add command with non-standard domains)',
@@ -161,6 +164,11 @@ Sign-in (for 'add'):
   and calls to AI models through Boxel need; consent then shows it on a line
   of its own. Without it, those calls are refused until you sign in again
   with it. A realm server that doesn't offer OAuth sign-in fails it.
+
+  Once you sign in, in the browser or with a code, the profile is saved
+  without further questions, replacing one already saved for that account,
+  and becomes the active profile. The terminal says which profile was active
+  before and how to switch back to it.
 
   -u with a password (or BOXEL_PASSWORD) and --host-url sign in with Matrix
   instead. The profile then keeps a Matrix token, which never expires and

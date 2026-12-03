@@ -170,17 +170,12 @@ describe('boxel profile add --oauth', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('stores the OAuth connection and no Matrix token', async () => {
-    let { deps: d } = deps({
-      tty: true,
-      answers: {
-        'Save this profile? [Y/n]: ': '',
-        'Display name [example-user · stack.cards]: ': 'Example',
-      },
-    });
+  it('stores the OAuth connection and no Matrix token, without asking anything', async () => {
+    let { prompt, deps: d } = deps({ tty: true });
 
-    await addOAuthProfile(manager, environment, d);
+    await addOAuthProfile(manager, environment, d, { name: 'Example' });
 
+    expect(prompt).not.toHaveBeenCalled();
     expect(d.oauthLogin).toHaveBeenCalledWith({
       realmServerUrl: environment.realmServerUrl,
       allowAiCredits: false,
@@ -286,18 +281,42 @@ describe('boxel profile add --oauth', () => {
     );
   });
 
-  it('ends the connection when the user declines to save the profile', async () => {
-    let { deps: d } = deps({
-      tty: true,
-      answers: { 'Save this profile? [Y/n]: ': 'n' },
+  it('replaces a profile signed in again in a terminal without asking, keeping its name', async () => {
+    await addOAuthProfile(manager, environment, deps({ tty: false }).deps, {
+      name: 'Example Name',
     });
+    let { prompt, deps: d } = deps({
+      tty: true,
+      oauthLogin: async () => signedIn({ accessToken: 'new-access-token' }),
+    });
+    let log = vi.spyOn(console, 'log');
 
     await addOAuthProfile(manager, environment, d);
 
-    expect(manager.getProfile(matrixId)).toBeUndefined();
-    expect(d.revokeConnection).toHaveBeenCalledWith(
-      provider,
-      signedIn().tokens,
+    expect(prompt).not.toHaveBeenCalled();
+    let profile = manager.getProfile(matrixId)!;
+    expect(profile.oauth?.accessToken).toBe('new-access-token');
+    expect(profile.displayName).toBe('Example Name');
+    expect(log.mock.calls.flat().join('\n')).toContain('Profile updated:');
+  });
+
+  it('makes the new profile active in a terminal without asking, and names the one that was active', async () => {
+    let otherId = '@other-example-user:stack.cards';
+    await manager.addProfileWithAuth(
+      otherId,
+      { ...matrixAuth(), userId: otherId },
+      undefined,
+      environment.realmServerUrl,
+    );
+    let { prompt, deps: d } = deps({ tty: true });
+    let log = vi.spyOn(console, 'log');
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(manager.getActiveProfileId()).toBe(matrixId);
+    expect(log.mock.calls.flat().join('\n')).toContain(
+      `${otherId} was active before. To go back: boxel profile switch ${otherId}`,
     );
   });
 
@@ -784,6 +803,19 @@ describe('boxel profile add, choosing the sign-in from its flags', () => {
     expect(d.oauthLogin).toHaveBeenCalledOnce();
     expect(d.browserLogin).not.toHaveBeenCalled();
     expect(manager.getProfile(matrixId)?.oauth).toBeDefined();
+  });
+
+  it('names the profile with -n', async () => {
+    let { deps: d } = deps({ tty: false });
+
+    await profileCommand(
+      'add',
+      undefined,
+      { staging: true, name: 'Chosen Name' },
+      { ...d, manager },
+    );
+
+    expect(manager.getProfile(matrixId)?.displayName).toBe('Chosen Name');
   });
 
   it('never signs in with Matrix without -u, -p or --host-url, with --oauth or without it', async () => {

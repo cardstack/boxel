@@ -109,7 +109,7 @@ describe('boxel profile add through the browser', () => {
       expect(profile.displayName).toBe('Example Name');
     });
 
-    it('leaves a different active profile active, and names the switch command', async () => {
+    it('makes the new profile active, and names the one that was active and how to go back', async () => {
       let otherId = '@other-example-user:stack.cards';
       await manager.addProfileWithAuth(
         otherId,
@@ -122,11 +122,36 @@ describe('boxel profile add through the browser', () => {
       await addProfile(manager, environment, true, d);
 
       expect(prompt).not.toHaveBeenCalled();
-      expect(manager.getProfile(matrixId)).toBeDefined();
-      expect(manager.getActiveProfileId()).toBe(otherId);
+      expect(manager.getActiveProfileId()).toBe(matrixId);
       expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining(`boxel profile switch ${matrixId}`),
+        expect.stringContaining('is now the active profile'),
       );
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `${otherId} was active before. To go back: boxel profile switch ${otherId}`,
+        ),
+      );
+    });
+
+    it('names a new profile with --name', async () => {
+      let { deps: d } = deps({ tty: false });
+      await addProfile(manager, environment, true, d, { name: 'Chosen Name' });
+
+      expect(manager.getProfile(matrixId)!.displayName).toBe('Chosen Name');
+    });
+
+    it('renames a stored profile it replaces with --name', async () => {
+      await manager.addProfileWithAuth(
+        matrixId,
+        authFor(matrixId, 'old-token'),
+        'Example Name',
+        environment.realmServerUrl,
+      );
+
+      let { deps: d } = deps({ tty: false });
+      await addProfile(manager, environment, true, d, { name: 'New Name' });
+
+      expect(manager.getProfile(matrixId)!.displayName).toBe('New Name');
     });
 
     it('fails instead of falling back to a terminal password sign-in when the browser times out', async () => {
@@ -316,22 +341,6 @@ describe('boxel profile add through the browser', () => {
       );
     });
 
-    it('ends the secure session when saving the profile is declined', async () => {
-      let { deps: d } = deps({
-        tty: true,
-        secureOrigin: SECURE_ORIGIN,
-        answers: { 'Save this profile? [Y/n]: ': 'n' },
-        browserLogin: async () => ({ ...authFor(matrixId), secureSession }),
-      });
-      await addProfile(manager, environment, true, d);
-
-      expect(manager.getProfile(matrixId)).toBeUndefined();
-      expect(d.secureSignOut).toHaveBeenCalledWith(
-        environment.realmServerUrl,
-        'secure-session-token',
-      );
-    });
-
     it('opens the page --host-url names instead', async () => {
       let { environment: hostEnvironment } = resolveEnvironment({
         staging: true,
@@ -367,21 +376,20 @@ describe('boxel profile add through the browser', () => {
   });
 
   describe('with a TTY', () => {
-    it('asks before saving, and saves under the name given', async () => {
-      let { prompt, deps: d } = deps({
-        tty: true,
-        answers: {
-          'Save this profile? [Y/n]: ': '',
-          'Display name [example-user · stack.cards]: ': 'Chosen Name',
-        },
-      });
+    it('saves the signed-in account without asking anything', async () => {
+      let { prompt, deps: d } = deps({ tty: true });
       await addProfile(manager, environment, true, d);
 
-      expect(prompt).toHaveBeenCalledTimes(2);
-      expect(manager.getProfile(matrixId)!.displayName).toBe('Chosen Name');
+      expect(prompt).not.toHaveBeenCalled();
+      let profile = manager.getProfile(matrixId)!;
+      expect(profile.matrixAccessToken).toBe('browser-token');
+      expect(profile.displayName).toBe('example-user · stack.cards');
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining('Profile created:'),
+      );
     });
 
-    it('leaves a stored profile alone when replacing it is declined', async () => {
+    it('replaces a stored profile for the same account without asking, keeps its name, and says so', async () => {
       await manager.addProfileWithAuth(
         matrixId,
         authFor(matrixId, 'old-token'),
@@ -389,17 +397,60 @@ describe('boxel profile add through the browser', () => {
         environment.realmServerUrl,
       );
 
+      let { prompt, deps: d } = deps({ tty: true });
+      await addProfile(manager, environment, true, d);
+
+      expect(prompt).not.toHaveBeenCalled();
+      let profile = manager.getProfile(matrixId)!;
+      expect(profile.matrixAccessToken).toBe('browser-token');
+      expect(profile.displayName).toBe('Example Name');
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining('Profile updated:'),
+      );
+    });
+
+    it('makes the new profile active without asking', async () => {
+      let otherId = '@other-example-user:stack.cards';
+      await manager.addProfileWithAuth(
+        otherId,
+        authFor(otherId),
+        undefined,
+        environment.realmServerUrl,
+      );
+
+      let { prompt, deps: d } = deps({ tty: true });
+      await addProfile(manager, environment, true, d);
+
+      expect(prompt).not.toHaveBeenCalled();
+      expect(manager.getActiveProfileId()).toBe(matrixId);
+    });
+
+    it('asks before making a profile signed in with a password active', async () => {
+      let otherId = '@other-example-user:stack.cards';
+      await manager.addProfileWithAuth(
+        otherId,
+        authFor(otherId),
+        undefined,
+        environment.realmServerUrl,
+      );
+      let passwordManager = new ProfileManager(tmpDir, {
+        matrixLogin: vi.fn(async () => authFor(matrixId, 'password-token')),
+      });
       let { deps: d } = deps({
         tty: true,
         answers: {
-          'Save this profile? [Y/n]: ': 'y',
-          'Overwrite? [y/N]: ': '',
+          'Username: ': 'example-user',
+          'Display name [example-user · stack.cards]: ': '',
+          'Switch to this profile now? [Y/n]: ': 'n',
         },
       });
-      await addProfile(manager, environment, true, d);
+      await addProfile(passwordManager, environment, false, {
+        ...d,
+        promptPassword: async () => 'example-password',
+      });
 
-      expect(manager.getProfile(matrixId)!.matrixAccessToken).toBe('old-token');
-      expect(d.matrixLogout).not.toHaveBeenCalled();
+      expect(passwordManager.getProfile(matrixId)).toBeDefined();
+      expect(passwordManager.getActiveProfileId()).toBe(otherId);
     });
   });
 
