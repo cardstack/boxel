@@ -400,8 +400,14 @@ module('Acceptance | realm config | Automations', function (hooks) {
       let section =
         '[data-test-realm-config-edit] [data-test-realm-automations]';
       assert
+        .dom(`${section} [data-test-field="automations"]`)
+        .containsText(
+          'Automations',
+          'the edit view has the Automations section as one of its field rows',
+        );
+      assert
         .dom(`${section} h2`)
-        .hasText('Automations', 'the edit view has the Automations section');
+        .doesNotExist('the section is a field row, not a titled section');
       assert.deepEqual(
         [
           ...document.querySelectorAll(
@@ -462,6 +468,33 @@ module('Acceptance | realm config | Automations', function (hooks) {
       assert
         .dom('[data-test-realm-config-edit]')
         .exists('the edit view stays open');
+
+      // Asking again for the same automation reveals it again: Show moves
+      // the list's focus back to the automation's row.
+      (document.activeElement as HTMLElement | null)?.blur();
+      assert.notOk(
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+        'the row has no focus before the second Show',
+      );
+      await click(
+        `[data-test-realm-config-automation-notice-show="${NIGHTLY}"]`,
+      );
+      await waitUntil(() =>
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+      );
+      assert.ok(
+        document
+          .querySelector(`${section} [data-test-automation-slot="${NIGHTLY}"]`)
+          ?.closest('li')
+          ?.contains(document.activeElement),
+        'a second Show for the same automation moves focus to its row again',
+      );
     });
 
     test('a notice about a workspace the automation reads names that workspace', async function (assert) {
