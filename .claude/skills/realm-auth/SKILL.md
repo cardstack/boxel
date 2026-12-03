@@ -26,19 +26,19 @@ Boxel tokens are derived credentials with their own, weaker retirement story.
 
 ## The token families
 
-| Token                | Minted by                                              | Claims                                                                                      | Lifetime                                                                   |
-| -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| matrix access token  | Synapse                                                | n/a                                                                                         | no expiry by default                                                       |
-| realm-server session | `POST /_server-session`                                | `{user, sessionRoom}`                                                                       | `SESSION_TOKEN_TTL` (24h), or `EXTENDED_SESSION_TOKEN_TTL` (7d) on request |
-| per-realm session    | `POST /_realm-auth`, and the realm's own session route | `{user, realm, permissions, sessionRoom, realmServerURL}`                                   | `SESSION_TOKEN_TTL`                                                        |
-| delegated            | `POST /_delegate-session`                              | same, plus `delegated: true`, `permissions: ['read']`                                       | `DELEGATED_TOKEN_TTL` (30m)                                                |
-| prerender service    | `buildCreatePrerenderAuth` (in-process)                | per-realm session shape (a person's own render)                                             | `1d`                                                                       |
-| render session       | `buildCreatePrerenderAuth` with `realmAuthority`       | per-realm session shape, plus `realmAuthority: true`, `renderSession: {scope}` (see below)  | the longest index job's time limit plus five minutes                       |
-| publish-realm        | `handle-publish-realm` (in-process)                    | per-realm session shape                                                                     | `1h`                                                                       |
-| diagnostic           | `POST /_diagnostic-render-token` (operator token)      | prerender shape, plus `diagnostic: {id, note, card, scope, realm}`, `permissions: ['read']` | `DIAGNOSTIC_SESSION_LIFETIME_SEC` (15m)                                    |
-| run token            | `mintRunToken` (in-process, one per run attempt)       | `{user, realm, run: {id, attempt, readRealms, writesCap}}`, `permissions: []`               | the run's time limit                                                       |
-| tab token            | `buildCreateOAuthTabAuth` (in-process, one per realm)  | per-realm session shape, plus `oauthTab: {grant, scopes, purpose}`                          | one prerender request's time limit plus a minute                           |
-| OAuth access token   | `POST /_oauth-provider/token` (Boxel's OAuth provider) | none: an opaque value, looked up by its hash                                                | 10m on a renewing grant, 60m otherwise, never past the grant               |
+| Token                | Minted by                                              | Claims                                                                                            | Lifetime                                                                   |
+| -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| matrix access token  | Synapse                                                | n/a                                                                                               | no expiry by default                                                       |
+| realm-server session | `POST /_server-session`                                | `{user, sessionRoom}`                                                                             | `SESSION_TOKEN_TTL` (24h), or `EXTENDED_SESSION_TOKEN_TTL` (7d) on request |
+| per-realm session    | `POST /_realm-auth`, and the realm's own session route | `{user, realm, permissions, sessionRoom, realmServerURL}`                                         | `SESSION_TOKEN_TTL`                                                        |
+| delegated            | `POST /_delegate-session`                              | same, plus `delegated: true`, `permissions: ['read']`                                             | `DELEGATED_TOKEN_TTL` (30m)                                                |
+| prerender service    | `buildCreatePrerenderAuth` (in-process)                | per-realm session shape (a person's own render)                                                   | `1d`                                                                       |
+| render session       | `buildCreatePrerenderAuth` with `realmAuthority`       | per-realm session shape, plus `realmAuthority: true`, `renderSession: {scope, realm}` (see below) | the longest index job's time limit plus five minutes                       |
+| publish-realm        | `handle-publish-realm` (in-process)                    | per-realm session shape                                                                           | `1h`                                                                       |
+| diagnostic           | `POST /_diagnostic-render-token` (operator token)      | prerender shape, plus `diagnostic: {id, note, card, scope, realm}`, `permissions: ['read']`       | `DIAGNOSTIC_SESSION_LIFETIME_SEC` (15m)                                    |
+| run token            | `mintRunToken` (in-process, one per run attempt)       | `{user, realm, run: {id, attempt, readRealms, writesCap}}`, `permissions: []`                     | the run's time limit                                                       |
+| tab token            | `buildCreateOAuthTabAuth` (in-process, one per realm)  | per-realm session shape, plus `oauthTab: {grant, scopes, purpose}`                                | one prerender request's time limit plus a minute                           |
+| OAuth access token   | `POST /_oauth-provider/token` (Boxel's OAuth provider) | none: an opaque value, looked up by its hash                                                      | 10m on a renewing grant, 60m otherwise, never past the grant               |
 
 A **diagnostic session** is what an operator renders a live card under to see
 it as the indexer does (`boxel realm-server render-token`; the
@@ -69,7 +69,14 @@ the permission match, and never reads its `permissions` claim, which is only
 what the host reads to decide what it shows. `multiRealmAuthorization` accepts
 it as its user; every other realm-server route refuses it on its signature, so
 it can't be exchanged at `/_realm-auth`. `renderSession.scope` is
-`owner-read-set` (any realm the user may read when it is used). It lasts as
+`writers-read-set` and `renderSession.realm` names the realm being rendered:
+besides that realm, the session reads only a realm its user may read and every
+writer of the rendered realm may read too, worked out on each read by
+`renderReadScope` (`runtime-common/render-read-scope.ts`, ADR 051 §1.3). The
+writers are the people whose row grants `write` (service accounts left out),
+every signed-in user when the `users` row grants `write`, and anyone when the
+`*` row does or `realm.json` names a policy. The mint sites hand a render
+sessions only for that scope (`narrowToRenderReadScope`). It lasts as
 long as the longest index job (`renderSessionLifetimeSeconds` in
 `prerender/auth.ts`). The tab that holds it never moves to another affinity
 (ADR 051 §1.2). Only a render session and a diagnostic session carry
@@ -197,7 +204,8 @@ and permissions route. A route that checks a session token itself
 (`/_download-realm`, which shares `retrieveUserSessionClaim`) never calls the
 lookup and refuses it as an invalid JWT. A `boxel:write` caller can write card
 and module code, which the indexer renders on read-only render sessions in a
-tab that never changes hands (ADR 051). Its revocation is its grant's: see
+tab that never changes hands, reading no realm a writer of the rendered realm
+couldn't read (ADR 051). No render holds `realm-owner`. Its revocation is its grant's: see
 "Revoking a user's sessions" below.
 
 ## What verification enforces

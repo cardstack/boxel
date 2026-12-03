@@ -3,6 +3,7 @@ status: proposed
 date: 2026-11-27
 scope:
   - packages/runtime-common/render-session.ts
+  - packages/runtime-common/render-read-scope.ts
   - packages/runtime-common/realm.ts
   - packages/realm-server/prerender/auth.ts
   - packages/realm-server/prerender/page-pool.ts
@@ -18,17 +19,19 @@ A realm renders its own cards and modules (indexing, the HTML it serves, a
 module's definition, skill validation) in a pooled prerender tab, and that tab
 runs whatever code the realm holds. Anyone who may write the realm can put
 code there, an OAuth app with `boxel:write` among them (ADR 021). So the
-session such a render holds reads and does nothing else, works nowhere but a
-realm's reads and the federated reads, and lasts only as long as the job, and
-a tab never moves to another affinity, where code an earlier render left in
-the page would read what the next one is handed.
+session such a render holds reads and does nothing else, reads no realm that a
+writer of the rendered realm couldn't read, works nowhere but a realm's reads
+and the federated reads, and lasts only as long as the job, and a tab never
+moves to another affinity, where code an earlier render left in the page would
+read what the next one is handed.
 
 ## 1. Decision
 
 ### 1.1. The render session
 
 A render whose output a realm keeps and serves to others MUST hold only render
-sessions (`runtime-common/render-session.ts`), one per realm it may read. A
+sessions (`runtime-common/render-session.ts`), one per realm in its read scope
+(§1.3). A
 render session MUST be signed under `renderSessionSecret`, which no verifier
 of any other session accepts. A realm MUST refuse a render session for
 anything that needs more than read, before any `X-Boxel-Assume-User`
@@ -42,12 +45,31 @@ since a capture renders on its reader's own sessions. A realm-server route MUST 
 it, except the federated reads `multiRealmAuthorization` serves. It MUST
 expire when the longest job that renders under it would be given up on.
 
+Only a render session and a diagnostic session MAY carry `realmAuthority`. A
+realm and every realm-server route MUST refuse any other session that carries
+it as an invalid token.
+
 ### 1.2. A tab never changes hands
 
 A prerender tab, its page and its BrowserContext MUST serve only the affinity
 they were first handed to. The page pool MUST NOT move a tab to another
 affinity, nor give a caller another affinity's tab, even when it has no fresh
 tab to give: the caller MUST wait for a fresh standby, or fail.
+
+### 1.3. A render reads only what every writer could
+
+A render session MUST name the realm it renders. Besides that realm, it MUST
+read only a realm that its user may read and that every writer of the rendered
+realm may read (`runtime-common/render-read-scope.ts`), where the writers are:
+
+- each person whose permission row on the rendered realm grants `write`, the
+  platform's service accounts left out;
+- every signed-in user, when its `users` row grants `write`;
+- anyone, when its `*` row grants `write` or its `realm.json` names a policy,
+  since a policy can admit writers by a rule that names no one.
+
+A realm and `multiRealmAuthorization` MUST enforce this on each read. A render
+SHOULD be handed sessions only for the realms in this scope.
 
 ## 2. Rationale
 
@@ -59,6 +81,14 @@ code. For a person signed in to Boxel that gains nothing, since they can mint
 such a session anyway; for an OAuth app it breaks ADR 021 §1.5 and §1.6. A render never legitimately writes (the host refuses writes from a
 render), and its reads travel as `GET` or `QUERY`, so a read-only session
 costs a render nothing.
+
+A read-only session still reads, and code a writer put in the realm reads
+whatever the session does. Bounding the session by the rendered realm's
+writers means that code reads nothing its writer couldn't read already, so a
+person who may write a realm they don't own gains nothing from the owner's
+render. A realm one person writes, the common case, keeps every link it had. A
+policy's rules decide at request time who they admit, so a realm that names
+one is treated as written by anyone.
 
 The session's key alone isn't enough if tabs move between affinities: a pool
 that hands an idle tab of one affinity to a caller of another when no standby
@@ -72,20 +102,25 @@ so warm renders stay warm.
 ## 3. Considered options
 
 - **A read-only session under its own key, and tabs that never change
-  hands.** Chosen: it closes the exchange and the cross-affinity reads with
-  no change to what a render can see, and reuses the shape of the diagnostic
-  session, which already renders cards as the indexer does on a read-only
-  session. What a render can read is still its owner's read set (see the
-  next-but-one option and ADR 021's remediation file).
+  hands, reading what every writer of the realm could.** Chosen: it closes
+  the exchange, the cross-affinity reads and the reads a writer couldn't make
+  themselves, reuses the shape of the diagnostic session, and changes nothing
+  a single-owner realm renders.
+- **The owner's whole read set.** A person who may write a realm they don't
+  own could read the owner's other private realms through its render.
 - **Bound the render's session by the grant that wrote the code**, as a tab
   token is. An index render renders the whole realm, whoever wrote each file,
   and nothing records which grant wrote which module.
-- **Narrow the session to the rendered realm and public realms.** Stronger,
-  but a card that links to another of its owner's private realms would lose
-  the link. Left until a count of such cards shows what it would break.
-- **Tabs that hold no credential, with the server making their requests.**
-  Strongest, and a large change to how the host fetches and how the auth
-  service worker draws images.
+- **Narrow the session to the rendered realm and public realms.** Every card
+  that links to, or is defined in, another of its owner's private realms would
+  lose that link or fail to index, in single-owner realms too, to stop a read
+  that only a second writer could exploit.
+- **Tabs that hold no credential, with the server making their requests.** The
+  host reads each session's `permissions` to decide what it shows, and the
+  auth service worker draws images from the sessions in storage, so both would
+  change, and intercepting every request changes caching and render speed. With
+  the session read-only and bounded by its writers' reads, what code in the tab
+  can do with it is what its writer could do already.
 - **Hand the sessions to the page in memory instead of `localStorage`.** Once
   a BrowserContext serves one affinity, its storage holds only that
   affinity's sessions, so this adds nothing, and the auth service worker
