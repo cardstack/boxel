@@ -953,8 +953,37 @@ describe('migrateFromEnv', () => {
 
     let result = await manager.migrateFromEnv();
 
-    expect(result).toEqual({ profileId: '@alice:localhost', created: false });
+    expect(result).toMatchObject({
+      profileId: '@alice:localhost',
+      created: false,
+    });
     expect(manager.getProfile('@alice:localhost')!.displayName).toBe('Alice');
+  });
+
+  it('answers the profile it saved over, so its caller can end what that held', async () => {
+    writeProfiles(tmpDir, {
+      profiles: {
+        '@alice:localhost': legacyMatrixProfile('@alice:localhost', {
+          matrixUrl: 'http://localhost:8008',
+          realmServerUrl: 'http://localhost:4201/',
+          matrixAccessToken: 'stored-matrix-token',
+        }),
+      },
+      activeProfile: '@alice:localhost',
+    });
+    let manager = new ProfileManager(tmpDir, {
+      matrixLogin: vi.fn(async (matrixUrl: string) =>
+        fakeAuth('@alice:localhost', matrixUrl),
+      ),
+      matrixLogout: vi.fn(async () => {}),
+    });
+
+    let result = await manager.migrateFromEnv();
+
+    expect(result?.replaced?.matrixAccessToken).toBe('stored-matrix-token');
+    expect(
+      manager.getProfile('@alice:localhost')!.matrixAccessToken,
+    ).toBeUndefined();
   });
 });
 

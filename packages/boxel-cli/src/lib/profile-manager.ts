@@ -117,7 +117,7 @@ function noSessionMessage(profileId: string): string {
   );
 }
 
-// A profile saved before the CLI stopped storing Matrix tokens.
+// A profile that stores a Matrix token, which only an older CLI wrote.
 export function matrixProfileRetiredMessage(
   profileId: string,
   signInAgain = 'boxel profile add',
@@ -170,14 +170,14 @@ function aliasedRealmName(realmUrl: string): string | undefined {
 //   `MATRIX_PASSWORD` each time it needs to, and logs that sign-in out
 //   straight after. It keeps the realm-server and per-realm tokens it minted.
 //
-// Both keep the user's Matrix ID, which names the profile. A profile saved
-// before the CLI stopped storing Matrix tokens still has `matrixAccessToken`;
-// it is refused until it signs in again, which logs that token out.
+// Both keep the user's Matrix ID, which names the profile. A profile an older
+// CLI saved may have `matrixAccessToken`; it is refused until it signs in
+// again, which logs that token out.
 export interface Profile {
   displayName: string;
   matrixUrl: string;
   realmServerUrl: string;
-  // Only on a profile saved before Matrix tokens were retired. Never written.
+  // Only on a profile an older CLI saved. Never written.
   matrixAccessToken?: string;
   matrixUserId: string;
   matrixDeviceId?: string;
@@ -212,7 +212,7 @@ export interface OAuthSessionRecord {
   scope?: string;
 }
 
-// `matrix` is a profile saved before Matrix tokens were retired, which is
+// `matrix` is a profile an older CLI saved with a Matrix token, which is
 // refused until it signs in again.
 export type SignInKind = 'oauth' | 'password' | 'matrix';
 
@@ -235,6 +235,18 @@ export function signInAgainCommand(
     parts.push('--allow-ai-credits');
   }
   return parts.join(' ');
+}
+
+// A fetch that sends `token` (a realm-server session, as `Bearer …`) as its
+// Authorization, keeping every other header the caller set.
+export function fetchWithSession(
+  token: string,
+): (url: string | URL | Request, init?: RequestInit) => Promise<Response> {
+  return (url, init) => {
+    let headers = new Headers(init?.headers);
+    headers.set('Authorization', token);
+    return fetch(url, { ...init, headers });
+  };
 }
 
 export function signInKind(profile: Profile): SignInKind {
@@ -542,8 +554,8 @@ export class ProfileManager implements RealmAuthenticator {
   }
 
   // Resolve {matrixUrl, realmServerUrl, displayName} from environment defaults
-  // and caller-provided overrides. Shared by `addProfile` and
-  // `addProfileWithAuth` so both paths agree on naming + URL inference.
+  // and caller-provided overrides, so every way of saving a profile agrees on
+  // naming and URL inference.
   private resolveProfileSlots(
     matrixId: string,
     displayName: string | undefined,
@@ -591,7 +603,7 @@ export class ProfileManager implements RealmAuthenticator {
   // `realmServerToken`, minted by the sign-in that made the profile, is kept so
   // later commands sign in to Matrix only once it runs out. Signing in again on
   // the same servers keeps the profile's realm tokens; anything else it held
-  // (an OAuth connection, a retired Matrix token) is replaced, and the caller
+  // (an OAuth connection, a stored Matrix token) is replaced, and the caller
   // ends it on the server. The profile becomes the active one when no profile
   // is.
   addPasswordProfile(
@@ -844,20 +856,19 @@ export class ProfileManager implements RealmAuthenticator {
     });
   }
 
-  // Run `fn` with a Matrix sign-in for a profile (the active one by default),
-  // and log that sign-in out when `fn` is done, whatever it did. Nothing of it
-  // is stored.
+  // Run `fn` with a Matrix sign-in for the active profile, and log that sign-in
+  // out when `fn` is done, whatever it did. Nothing of it is stored. It acts
+  // only as the active profile because an OAuth profile's calls carry the
+  // active profile's OAuth token (`authedRealmServerFetch`); `--profile` makes
+  // the profile it names the active one for the command.
   //
   // - An OAuth profile asks the realm server for a Matrix access token that
   //   expires on its own in ten minutes, which needs a connection holding
   //   `boxel:sign-in-as-you`.
   // - A password profile signs in with the password in `PASSWORD_ENV_VARS`.
   // - A profile that still stores a Matrix token is refused: it signs in again.
-  async withMatrixAuth<T>(
-    fn: (auth: MatrixAuth) => Promise<T>,
-    profileId?: string,
-  ): Promise<T> {
-    const targetId = profileId ?? this.getActiveProfileId() ?? undefined;
+  async withMatrixAuth<T>(fn: (auth: MatrixAuth) => Promise<T>): Promise<T> {
+    const targetId = this.getActiveProfileId() ?? undefined;
     const profile = targetId ? this.config.profiles[targetId] : undefined;
     if (!targetId || !profile) {
       throw new Error(NO_ACTIVE_PROFILE_ERROR);
@@ -912,11 +923,11 @@ export class ProfileManager implements RealmAuthenticator {
     }
   }
 
-  // Mint a single-use Matrix login token, to sign a browser in as a profile
-  // (the active one by default). An OAuth profile asks the realm server for one;
-  // a password profile mints it from a Matrix sign-in of its own.
-  async mintLoginToken(profileId?: string): Promise<LoginToken> {
-    const targetId = profileId ?? this.getActiveProfileId() ?? undefined;
+  // Mint a single-use Matrix login token, to sign a browser in as the active
+  // profile. An OAuth profile asks the realm server for one; a password profile
+  // mints it from a Matrix sign-in of its own.
+  async mintLoginToken(): Promise<LoginToken> {
+    const targetId = this.getActiveProfileId() ?? undefined;
     const profile = targetId ? this.config.profiles[targetId] : undefined;
     if (!targetId || !profile) {
       throw new Error(NO_ACTIVE_PROFILE_ERROR);
@@ -929,10 +940,7 @@ export class ProfileManager implements RealmAuthenticator {
         signInAgainCommand(profile),
       );
     }
-    return await this.withMatrixAuth(
-      (auth) => this.requestLoginTokenFn(auth),
-      targetId,
-    );
+    return await this.withMatrixAuth((auth) => this.requestLoginTokenFn(auth));
   }
 
   // Mint a realm-server token from a Matrix sign-in and keep it, for a
@@ -956,6 +964,7 @@ export class ProfileManager implements RealmAuthenticator {
   // short-lived Matrix sign-in each time, and keeps none: it serves only what
   // an OAuth token can't do.
   async getOrRefreshServerToken(): Promise<string> {
+    this.refuseMatrixTokenProfile();
     if (this.getActiveProfile()?.profile.oauth) {
       return await this.mintServerTokenFromMatrix();
     }
@@ -967,10 +976,30 @@ export class ProfileManager implements RealmAuthenticator {
   }
 
   async refreshServerToken(): Promise<string> {
+    this.refuseMatrixTokenProfile();
     if (this.getActiveProfile()?.profile.oauth) {
       return await this.mintServerTokenFromMatrix();
     }
     return this.fetchAndStoreRealmServerToken();
+  }
+
+  // An active profile that still stores a Matrix token is refused, as
+  // `selectProfile` refuses it, before any token cached for it is served.
+  private refuseMatrixTokenProfile(): void {
+    let active = this.getActiveProfile();
+    if (
+      active &&
+      !active.profile.oauth &&
+      !active.profile.passwordFromEnv &&
+      active.profile.matrixAccessToken
+    ) {
+      throw new Error(
+        matrixProfileRetiredMessage(
+          active.id,
+          signInAgainCommand(active.profile),
+        ),
+      );
+    }
   }
 
   private async mintServerTokenFromMatrix(
@@ -1321,6 +1350,7 @@ export class ProfileManager implements RealmAuthenticator {
   // A realm's own token. An OAuth profile has none: its access token reaches
   // every realm itself.
   async getRealmTokenForUrl(url: string): Promise<string | undefined> {
+    this.refuseMatrixTokenProfile();
     if (this.getActiveProfile()?.profile.oauth) {
       return undefined;
     }
@@ -1460,13 +1490,6 @@ export class ProfileManager implements RealmAuthenticator {
     return token;
   }
 
-  // Run a Matrix call with a sign-in of its own (`withMatrixAuth`).
-  private async withMatrixAuthRecovery<T>(
-    fn: (matrixAuth: MatrixAuth) => Promise<T>,
-  ): Promise<T> {
-    return await this.withMatrixAuth(fn);
-  }
-
   // The account's realm list (the workspaces the app shows). The realm
   // server edits it when it keeps one for this user, holding the same lock as
   // its own edits of it (creating and deleting a realm with an OAuth token,
@@ -1484,7 +1507,7 @@ export class ProfileManager implements RealmAuthenticator {
     this.refuseMatrixFallbackOnOAuth(edit);
     // Adds the realm only when it's missing, so a failed request that added
     // it already leaves no duplicate.
-    await this.withMatrixAuthRecovery((auth) =>
+    await this.withMatrixAuth((auth) =>
       addRealmToMatrixAccountData(auth, realmUrl),
     );
   }
@@ -1500,7 +1523,7 @@ export class ProfileManager implements RealmAuthenticator {
       return edit.removed.length > 0;
     }
     this.refuseMatrixFallbackOnOAuth(edit);
-    let removed = await this.withMatrixAuthRecovery((auth) =>
+    let removed = await this.withMatrixAuth((auth) =>
       removeRealmFromMatrixAccountData(auth, realmUrl),
     );
     if (removed || edit.outcome === 'not-kept') {
@@ -1511,7 +1534,7 @@ export class ProfileManager implements RealmAuthenticator {
     // read is strict, since a failed read must not pass for an empty list.
     let remaining: string[];
     try {
-      remaining = await this.withMatrixAuthRecovery((auth) =>
+      remaining = await this.withMatrixAuth((auth) =>
         requireUserRealmsFromMatrixAccountData(auth),
       );
     } catch {
@@ -1568,7 +1591,7 @@ export class ProfileManager implements RealmAuthenticator {
         ),
       );
     }
-    return this.withMatrixAuthRecovery((auth) =>
+    return this.withMatrixAuth((auth) =>
       getUserRealmsFromMatrixAccountData(auth),
     );
   }
@@ -1598,9 +1621,12 @@ export class ProfileManager implements RealmAuthenticator {
     return Boolean(this.getActiveProfile()?.profile.oauth);
   }
 
+  // `replaced` is the profile it saved over, if any, whose sign-ins the
+  // caller ends (it may have held an OAuth connection or a Matrix token).
   async migrateFromEnv(): Promise<{
     profileId: string;
     created: boolean;
+    replaced?: Profile;
   } | null> {
     const matrixUrl = process.env.MATRIX_URL;
     const username = process.env.MATRIX_USERNAME;
@@ -1637,7 +1663,9 @@ export class ProfileManager implements RealmAuthenticator {
       existing?.displayName,
       realmServerToken,
     );
-    return { profileId: matrixId, created: !existing };
+    return existing
+      ? { profileId: matrixId, created: false, replaced: existing }
+      : { profileId: matrixId, created: true };
   }
 
   printStatus(): void {

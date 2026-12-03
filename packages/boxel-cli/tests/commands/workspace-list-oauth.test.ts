@@ -37,6 +37,9 @@ function realmServer(
     // Answers as a realm server that predates `reachableRealms`.
     withoutReachable?: boolean;
     createStatus?: number;
+    // The connection holds `boxel:sign-in-as-you`, so the server signs it in
+    // to Matrix, and `_realm-auth` answers the session minted from that.
+    signsInAsYou?: boolean;
   } = {},
 ) {
   let realms = [...(options.realms ?? [MINE])];
@@ -103,6 +106,53 @@ function realmServer(
       }
       if (url.pathname === '/someone-else/shared/_info') {
         return Response.json({ data: { id: SHARED } });
+      }
+      if (options.signsInAsYou) {
+        if (url.pathname === '/_oauth-sign-in-token') {
+          return Response.json(
+            {
+              data: {
+                type: 'matrix-access-token',
+                attributes: {
+                  accessToken: 'short-lived-matrix-token',
+                  userId: USER,
+                  validUntilMs: Date.now() + 600_000,
+                },
+              },
+            },
+            { status: 201 },
+          );
+        }
+        if (url.pathname.endsWith('/openid/request_token')) {
+          return Response.json({
+            access_token: 'openid-token',
+            matrix_server_name: 'example.test',
+            token_type: 'Bearer',
+            expires_in: 3600,
+          });
+        }
+        if (url.pathname === '/_server-session') {
+          return new Response('{}', {
+            status: 201,
+            headers: { Authorization: 'Bearer server-session' },
+          });
+        }
+        if (url.pathname === '/_matrix/client/v3/logout') {
+          return Response.json({});
+        }
+        if (url.pathname === '/_realm-auth') {
+          return Response.json({
+            [MINE]: 'mine-token',
+            [SHARED]: 'shared-token',
+          });
+        }
+      }
+      if (url.pathname === '/_oauth-sign-in-token') {
+        // A connection without `boxel:sign-in-as-you`.
+        return Response.json(
+          { errors: [{ status: '403', detail: 'insufficient scope' }] },
+          { status: 403 },
+        );
       }
       // `_realm-auth` included: the Boxel API doesn't offer it.
       return new Response(null, { status: 404 });
@@ -257,6 +307,22 @@ describe('the workspace list on a profile signed in with OAuth', () => {
         { url: MINE, hidden: false, archived: false },
       ],
     });
+  });
+
+  it('lists the realms beyond the workspace list with a session from signing in as its user', async () => {
+    let server = serve({ signsInAsYou: true });
+
+    let result = await listRealms({ profileManager: pm, hidden: true });
+
+    expect(result.error).toBeUndefined();
+    expect(result.realms).toEqual([
+      expect.objectContaining({ url: SHARED, hidden: true }),
+    ]);
+    let realmAuth = server.requests.find((r) => r.path === '/_realm-auth');
+    expect(realmAuth?.authorization).toBe('Bearer server-session');
+    expect(server.requests.map((r) => r.path)).toContain(
+      '/_matrix/client/v3/logout',
+    );
   });
 
   it('says to sign in again for --hidden and --all-accessible when the connection may not sign in as its user', async () => {

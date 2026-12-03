@@ -30,8 +30,8 @@ export const OAUTH_HELP_NOTES = {
 } as const;
 
 // What a profile signed in with OAuth can do only when its connection holds
-// `boxel:sign-in-as-you`, by command. A profile signed in before the CLI asked
-// for it signs in again for these.
+// `boxel:sign-in-as-you`, by command. A connection without it signs in again
+// for these.
 export const SIGN_IN_AS_YOU_COMMANDS = [
   'browse',
   'capture --url-only',

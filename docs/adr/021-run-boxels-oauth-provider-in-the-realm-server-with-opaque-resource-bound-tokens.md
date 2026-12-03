@@ -435,9 +435,10 @@ only by its domain. A command an OAuth app runs may spend through its tab,
 since the app could spend directly with the same grant, but a capture only
 reads.
 
-Boxel's own apps once held the user's Matrix sign-in, and some of what they do
-still needs one: opening the app in a browser already signed in, which an agent
-needs to switch between accounts, and the calls no Boxel API route serves yet.
+Some of what Boxel's own apps do needs the user's Matrix sign-in: opening the
+app in a browser already signed in, which an agent needs to switch between
+accounts, and the calls only a realm-server session can make, such as listing
+every realm the user can reach.
 `boxel:sign-in-as-you` lets an app the user trusts that much get one when it
 needs it, rather than storing a Matrix token that never expires. It sits on a
 consent line of its own, saying plainly that it lifts every other limit, so a

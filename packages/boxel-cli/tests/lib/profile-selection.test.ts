@@ -191,6 +191,27 @@ describe('selectProfile', () => {
     expect(pm.getActiveProfileId()).toBe(ALICE);
   });
 
+  it('refuses an active profile signed in with Matrix before serving the tokens it cached', async () => {
+    let store = readStore();
+    delete store.profiles[ALICE].passwordFromEnv;
+    store.profiles[ALICE].matrixAccessToken = 'stored-matrix-token';
+    store.profiles[ALICE].realmServerToken = 'cached-server-token';
+    store.profiles[ALICE].realmTokens = {
+      'https://alice-realms.example.test/alice/realm/': 'cached-realm-token',
+    };
+    fs.writeFileSync(
+      path.join(configDir, 'profiles.json'),
+      JSON.stringify(store),
+    );
+    let pm = new ProfileManager(configDir);
+    let refusal = `Profile "${ALICE}" was signed in with Matrix, which the CLI no longer supports.`;
+
+    await expect(pm.getOrRefreshServerToken()).rejects.toThrow(refusal);
+    await expect(
+      pm.getRealmTokenForUrl('https://alice-realms.example.test/alice/realm/'),
+    ).rejects.toThrow(refusal);
+  });
+
   it('refuses when the profiles file cannot be read', () => {
     fs.writeFileSync(path.join(configDir, 'profiles.json'), '{ not json');
     let pm = new ProfileManager(configDir);

@@ -330,10 +330,21 @@ export async function requestOAuthMatrixSignIn(
       validUntilMs: attributes.validUntilMs,
     };
   }
-  // An older realm server has no such route, and a connection without the
-  // scope is refused for it; both mean signing in again (on an up-to-date
-  // server) is the way through.
-  if (response.status === 403 || response.status === 404) {
+  // A realm server older than the route doesn't serve it: an OAuth token is
+  // refused on a route the Boxel API doesn't map (401, after the renewal
+  // `authedFetch` already tried) or the route is unknown (404). Signing in
+  // again wouldn't help there.
+  if (response.status === 401 || response.status === 404) {
+    throw new SignInAsYouNotAllowedError(
+      `The realm server at ${realmServerUrl} doesn't let the CLI sign in to ` +
+        `Boxel as you: it may be older than this CLI. Use a profile that signs ` +
+        `in with a password (\`boxel profile add -u\` with BOXEL_PASSWORD) ` +
+        `until it is updated.`,
+    );
+  }
+  // A connection without the scope is refused for it: signing in again asks
+  // for the scope.
+  if (response.status === 403) {
     throw new SignInAsYouNotAllowedError(
       `This profile's sign-in doesn't let the CLI sign in to Boxel as you. ` +
         `Sign in again with \`${signInAgain}\`.`,

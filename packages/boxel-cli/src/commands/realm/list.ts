@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import {
+  fetchWithSession,
   getProfileManager,
   NO_ACTIVE_PROFILE_ERROR,
   type ProfileManager,
@@ -94,14 +95,7 @@ export async function listRealms(
     let accessible = await listAccessibleRealms(
       pm,
       realmServerUrl,
-      (url, init) =>
-        fetch(url, {
-          ...init,
-          headers: {
-            ...(init.headers as Record<string, string>),
-            Authorization: serverToken,
-          },
-        }),
+      fetchWithSession(serverToken),
     );
     if ('error' in accessible) {
       return { realms: [], error: accessible.error };

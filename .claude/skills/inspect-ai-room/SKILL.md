@@ -24,9 +24,17 @@ node scripts/inspect-room.mjs raw <roomId> [str]  # full event JSON, filtered by
 The aibot password for deployed environments is not readable by the
 `boxel-claude-readonly` AWS role (checked; `ssm:GetParameter` on
 `BOXEL_AIBOT_PASSWORD` is denied by design). Instead the script signs in as
-the user of a boxel-cli profile in `~/.boxel-cli/profiles.json`, with that
-user's password in `BOXEL_PASSWORD` (or `MATRIX_PASSWORD`), and signs that
-session out when it finishes:
+the user of a boxel-cli profile in `~/.boxel-cli/profiles.json`, and signs
+that session out when it finishes:
+
+- A profile signed in with OAuth asks its realm server for a Matrix token that
+  expires on its own in ten minutes. Its connection must allow
+  `boxel:sign-in-as-you`, which `boxel profile add` asks for. If its access
+  token has expired, run any `boxel` command with `--profile <id>` first to
+  renew it.
+- A password profile signs in with the password already in `BOXEL_PASSWORD`
+  (or `MATRIX_PASSWORD`). Never ask the user for their password to set it:
+  use a profile signed in with OAuth instead.
 
 ```sh
 node scripts/inspect-room.mjs --profile staging timeline '!abc:stack.cards'

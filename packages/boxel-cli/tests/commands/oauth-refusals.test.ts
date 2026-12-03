@@ -237,6 +237,16 @@ describe('commands an OAuth profile runs by signing in as its user', () => {
       ),
     ).toEqual([]);
   });
+
+  it("says the realm server may be older than the CLI when it doesn't serve the route", async () => {
+    signInAsYou = () => new Response('Not Found', { status: 404 });
+
+    let error = await new BoxelCLIClient(pm).getServerToken().catch((e) => e);
+    expect(error.message).toContain(
+      `The realm server at ${REALM_SERVER_URL} doesn't let the CLI sign in to Boxel as you: it may be older than this CLI.`,
+    );
+    expect(error.message).not.toContain('Sign in again');
+  });
 });
 
 // The bearer challenge a realm server sends with a `403` when the OAuth

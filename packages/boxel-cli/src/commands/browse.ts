@@ -182,7 +182,7 @@ export async function browse(
   let mintToken = () =>
     options.mintLoginToken
       ? options.mintLoginToken(profileId)
-      : pm.mintLoginToken(profileId);
+      : pm.mintLoginToken();
 
   // A 429 rate limit is per account, so signing in again wouldn't help.
   // Wait+retry once when the wait is short or `--wait` was given; otherwise

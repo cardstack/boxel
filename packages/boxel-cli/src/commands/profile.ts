@@ -567,8 +567,7 @@ function addProfileContext(deps: AddProfileDeps): AddProfileContext {
   };
 }
 
-// Said when an OAuth sign-in replaces a profile saved before Matrix tokens
-// were retired.
+// Said when an OAuth sign-in replaces a profile that stores a Matrix token.
 const OAUTH_REPLACES_MATRIX =
   'This replaces a profile signed in with Matrix, and signs its Matrix token out.';
 
@@ -658,9 +657,9 @@ export interface SignInEnderDeps {
   secureSignOut?: typeof secureSignOut;
 }
 
-type SignInEnders = Required<SignInEnderDeps>;
+export type SignInEnders = Required<SignInEnderDeps>;
 
-function signInEnders(deps: SignInEnderDeps): SignInEnders {
+export function signInEnders(deps: SignInEnderDeps = {}): SignInEnders {
   return {
     revokeConnection: deps.revokeConnection ?? revokeConnection,
     matrixLogout: deps.matrixLogout ?? matrixLogout,
@@ -677,9 +676,9 @@ function signInEnders(deps: SignInEnderDeps): SignInEnders {
 // A sign-in `kept` still holds is left alone, so signing in again can't end
 // the new session. Each is best-effort, since the caller has already saved
 // or removed the profile: one that couldn't be ended gets a warning saying
-// how to end it. A Matrix token is only on a profile saved before the CLI
-// stopped storing them.
-async function endDroppedSignIns(
+// how to end it. The CLI never writes a Matrix token: one is only on a
+// profile an older CLI saved.
+export async function endDroppedSignIns(
   previous: Profile | undefined,
   kept: Profile | undefined,
   enders: SignInEnders,
@@ -934,8 +933,8 @@ function describeConnectionEnd(tokens: {
   );
 }
 
-// `boxel profile`: when the active profile was saved with a Matrix token,
-// which the CLI no longer uses, says how to sign it in again.
+// `boxel profile`: when the active profile stores a Matrix token, which the
+// CLI refuses, says how to sign it in again.
 export async function suggestOAuthSignIn(
   manager: ProfileManager,
 ): Promise<void> {
@@ -1165,6 +1164,11 @@ async function migrateFromEnv(manager: ProfileManager): Promise<void> {
 
   const result = await manager.migrateFromEnv();
   if (result) {
+    await endDroppedSignIns(
+      result.replaced,
+      manager.getProfile(result.profileId),
+      signInEnders(),
+    );
     if (result.created) {
       console.log(
         `${FG_GREEN}\u2713${RESET} Created profile: ${formatProfileBadge(result.profileId)}`,

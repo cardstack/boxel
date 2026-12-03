@@ -146,8 +146,8 @@ page's URL fragment, or to the CLI's loopback listener (§1.5); never by
 `postMessage` or to an opener. The realm server MUST mint it only for a live
 secure session, and only for a request whose `Origin` is the secure
 origin's, or for an OAuth token whose grant holds `boxel:sign-in-as-you`
-(ADR 021 §1.6). The app MAY redeem a login token such a token's app hands it
-in the URL of a top-level navigation.
+(ADR 021 §1.6). The Boxel app MAY redeem a login token that such a token's
+OAuth client hands it in the URL of a top-level navigation.
 
 The page to come back to MUST travel to the secure origin in the URL's
 fragment, never its query string. The secure origin MUST hand a token only to

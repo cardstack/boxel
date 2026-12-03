@@ -45,6 +45,7 @@ import {
 } from '../commands/realm/indexing-errors.ts';
 import { waitForReady as coreWaitForReady } from '../commands/realm/wait-for-ready.ts';
 import { getProfileManager, type ProfileManager } from './profile-manager.ts';
+import { endDroppedSignIns, signInEnders } from '../commands/profile.ts';
 import { resolveRealmNetwork } from './resolve-realm-identifier.ts';
 import { describeFetchError } from './describe-fetch-error.ts';
 import { describeInsufficientScope } from './oauth-refusals.ts';
@@ -188,6 +189,13 @@ export class BoxelCLIClient {
     let pm = getProfileManager();
     let result = await pm.migrateFromEnv();
     if (result?.profileId) {
+      // The profile it saved over may have held an OAuth connection or a
+      // Matrix token, which the profiles file no longer names: end them.
+      await endDroppedSignIns(
+        result.replaced,
+        pm.getProfile(result.profileId),
+        signInEnders(),
+      );
       pm.switchProfile(result.profileId);
     }
   }

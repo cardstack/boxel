@@ -12,6 +12,7 @@ import { cliLog } from '../lib/cli-log.ts';
 import { FG_CYAN, FG_GREEN, FG_RED, RESET } from '../lib/colors.ts';
 import { describeFetchError } from '../lib/describe-fetch-error.ts';
 import {
+  fetchWithSession,
   getProfileManager,
   type ProfileManager,
 } from '../lib/profile-manager.ts';
@@ -266,12 +267,9 @@ export async function capture(
           `${e instanceof Error ? e.message : String(e)} — pass --as-user`,
         );
       }
-      let token = mintRealmServerToken(options.realmSecretSeed, asUser);
-      serverFetch = async (url, init) => {
-        let headers = new Headers(init?.headers);
-        headers.set('Authorization', token);
-        return fetch(url, { ...init, headers });
-      };
+      serverFetch = fetchWithSession(
+        mintRealmServerToken(options.realmSecretSeed, asUser),
+      );
     } else if (resolution.mode === 'injected') {
       // Test fakes route every URL through the one injected authenticator.
       serverFetch = (url, init) => authenticator.authedRealmFetch(url, init);
@@ -295,11 +293,7 @@ export async function capture(
           } catch (e) {
             return topLevelError(e instanceof Error ? e.message : String(e));
           }
-          serverFetch = async (url, init) => {
-            let headers = new Headers(init?.headers);
-            headers.set('Authorization', session);
-            return fetch(url, { ...init, headers });
-          };
+          serverFetch = fetchWithSession(session);
         }
       }
     }
