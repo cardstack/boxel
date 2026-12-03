@@ -43,6 +43,54 @@ async function waitUntil(condition: () => boolean, message: string) {
 }
 
 module(basename(import.meta.filename), function () {
+  module('answersWithin', function () {
+    // `version` answers the launch's version log; `getVersion` answers the
+    // probe's `Browser.getVersion`, sent on a session of its own.
+    function managerWith(getVersion: () => Promise<unknown>) {
+      let fake = {
+        process: () => null,
+        version: async () => 'fake',
+        close: async () => {},
+        target: () => ({
+          createCDPSession: async () => ({
+            send: getVersion,
+            detach: async () => {},
+          }),
+        }),
+      };
+      return new BrowserManager({
+        launchChrome: async () => fake as unknown as Browser,
+      });
+    }
+
+    test('a browser that answers is responsive', async function (assert) {
+      let manager = managerWith(async () => 'fake');
+      await manager.getBrowser();
+      assert.true(await manager.answersWithin(1000));
+    });
+
+    test('a browser that does not answer in time is not', async function (assert) {
+      let manager = managerWith(() => new Promise<never>(() => {}));
+      await manager.getBrowser();
+      let start = Date.now();
+      assert.false(await manager.answersWithin(50));
+      assert.true(Date.now() - start < 1000, 'gave up at the timeout');
+    });
+
+    test('a browser whose connection fails is not', async function (assert) {
+      let manager = managerWith(async () => {
+        throw new Error('Connection closed');
+      });
+      await manager.getBrowser();
+      assert.false(await manager.answersWithin(1000));
+    });
+
+    test('with no browser running there is nothing to kill', async function (assert) {
+      let manager = managerWith(async () => 'fake');
+      assert.true(await manager.answersWithin(1000));
+    });
+  });
+
   test('concurrent getBrowser calls share one launch', async function (assert) {
     let { launches, launchChrome } = makeLauncher();
     let manager = new BrowserManager({ launchChrome });

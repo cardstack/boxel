@@ -44,6 +44,7 @@ import {
   PRERENDER_REQUEST_ID_HEADER,
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
+  PRERENDER_SERVER_STATUS_HEALTHY,
   PRERENDER_SERVER_STATUS_HEADER,
   commandTimeoutMs,
   sanitizePrerenderJobId,
@@ -1109,6 +1110,17 @@ export function buildPrerenderApp(options: {
           );
           return;
         }
+        // A transient failure of the prerender path, not a verdict on the
+        // card (see `RendererCrashedTabError`).
+        if ((err as { name?: string })?.name === 'RendererCrashedTabError') {
+          ctxt.status = 503;
+          ctxt.set(
+            PRERENDER_SERVER_STATUS_HEADER,
+            PRERENDER_SERVER_STATUS_HEALTHY,
+          );
+          ctxt.body = { errors: [{ status: 503, message: err.message }] };
+          return;
+        }
         Sentry.captureException(err);
         log.error(`Unhandled error in ${options.errorContext}:`, err);
         ctxt.status = 500;
@@ -1697,6 +1709,17 @@ export function buildPrerenderApp(options: {
         log.debug(
           `prerender-visit cancelled before completion requestId=${requestId}`,
         );
+        return;
+      }
+      // A transient failure of the prerender path, not a verdict on the
+      // card (see `RendererCrashedTabError`).
+      if ((err as { name?: string })?.name === 'RendererCrashedTabError') {
+        ctxt.status = 503;
+        ctxt.set(
+          PRERENDER_SERVER_STATUS_HEADER,
+          PRERENDER_SERVER_STATUS_HEALTHY,
+        );
+        ctxt.body = { errors: [{ status: 503, message: err.message }] };
         return;
       }
       Sentry.captureException(err);

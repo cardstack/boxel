@@ -40,16 +40,23 @@ import { formatHeapTelemetry, heapTelemetry } from './heap-telemetry.ts';
 import {
   CHROME_MEMORY_READ_BUDGET_MS,
   formatChromeProcessMemory,
+  readCgroupMemory,
   readChromeProcessMemory,
+  readMemoryLimitMB,
   type VisitMemory,
 } from './chrome-memory.ts';
+import { RendererMemoryGuard } from './renderer-memory-guard.ts';
+import { RendererCrashedTabError } from './renderer-crash.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
 import { maybeAutoCaptureHeapSnapshot } from './heap-snapshot.ts';
 import {
   type BatchOwner,
   computeBatchClearCacheGate,
 } from './batch-ownership-gate.ts';
-import { batchStaleAfterMs } from './prerender-constants.ts';
+import {
+  batchStaleAfterMs,
+  BROWSER_RESTART_PROBE_TIMEOUT_MS,
+} from './prerender-constants.ts';
 import { cardRenderTimeout } from './utils.ts';
 import {
   AffinitySnapshotSampler,
@@ -95,6 +102,9 @@ export class Prerenderer {
   // Decides when timeouts on unresponsive tabs call for a browser recycle
   // rather than just the tab retirements their evictions already do.
   #unresponsiveTabs = new UnresponsiveTabTracker();
+  // Kills a runaway renderer before it takes the task to its memory limit.
+  // See renderer-memory-guard.ts.
+  #memoryGuard: RendererMemoryGuard;
   // `clearCache` batch ownership. Maps affinityKey to the batches holding the
   // affinity's warm loader, batch id → when each last started a visit there.
   // Several at once is normal: index passes of one realm run one per writer
@@ -176,6 +186,18 @@ export class Prerenderer {
     this.#affinityIdleEvictMs = this.#resolveAffinityIdleEvictMs();
     this.#startCleanupLoop();
     this.#startQueueSnapshotLoop();
+    this.#memoryGuard = new RendererMemoryGuard({
+      readCgroup: () => readCgroupMemory('/sys/fs/cgroup'),
+      readMemory: async () => {
+        let memory = await raceNodeTimeout(
+          readChromeProcessMemory(this.#browserManager.browserPid()),
+          CHROME_MEMORY_READ_BUDGET_MS,
+        );
+        return memory === TIMED_OUT ? null : memory;
+      },
+      readLimit: () => readMemoryLimitMB('/sys/fs/cgroup'),
+    });
+    this.#memoryGuard.start();
     void this.#pagePool.warmStandbys().catch((e) => {
       if (e instanceof StandbyTargetNotReadyError) {
         log.debug(
@@ -277,6 +299,7 @@ export class Prerenderer {
       clearInterval(this.#queueSnapshotInterval);
       this.#queueSnapshotInterval = undefined;
     }
+    this.#memoryGuard.stop();
     this.#affinitySnapshotSampler.shutdown();
     await this.#pagePool.closeAll();
     await this.#browserManager.stop();
@@ -561,6 +584,14 @@ export class Prerenderer {
               affinityKey,
               overallStart,
               url,
+            );
+            throw e;
+          }
+          // The pool had only a crashed tab to give. The browser is fine, so
+          // a restart would only cost every other affinity its warm tabs.
+          if (e instanceof RendererCrashedTabError) {
+            log.warn(
+              `module prerender of ${url} (realm ${realm}): ${e.message}`,
             );
             throw e;
           }
@@ -992,6 +1023,14 @@ export class Prerenderer {
             );
             throw e;
           }
+          // The pool had only a crashed tab to give. The browser is fine, so
+          // a restart would only cost every other affinity its warm tabs.
+          if (e instanceof RendererCrashedTabError) {
+            log.warn(
+              `visit prerender of ${url} (realm ${realm}): ${e.message}`,
+            );
+            throw e;
+          }
           log.error(
             `visit prerender attempt for ${url} (realm ${realm}) failed with error, restarting browser`,
             e,
@@ -1192,6 +1231,22 @@ export class Prerenderer {
   async #runRestart(): Promise<void> {
     log.warn('Restarting prerender browser');
     this.#browserRestartCount++;
+    // The teardown below closes every tab and context over CDP, and against a
+    // browser that is connected but hung each call waits out the protocol
+    // timeout in turn, holding the restart (and every request routed to this
+    // server meanwhile) for many minutes. So a browser that does not answer
+    // the probe is killed first, as the unresponsive-tab recycle does; the
+    // pending calls then reject at once and the teardown runs through.
+    if (
+      !(await this.#browserManager.answersWithin(
+        BROWSER_RESTART_PROBE_TIMEOUT_MS,
+      ))
+    ) {
+      log.warn(
+        `Prerender browser did not answer within ${BROWSER_RESTART_PROBE_TIMEOUT_MS}ms; killing it before the restart tears the pool down`,
+      );
+      this.#browserManager.killBrowserProcess();
+    }
     await this.#pagePool.closeAll();
     if (this.#stopped) {
       // `stop()` arrived while this restart was in flight. Bringing a browser
