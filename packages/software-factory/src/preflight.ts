@@ -23,6 +23,10 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+// Node builtins only, like the boxel-skills script below: safe to import on a
+// checkout where nothing has been built.
+import { installedChromePath } from '@cardstack/runtime-common/installed-chrome';
+
 // A plain script on Node builtins, not the boxel-cli bundle: safe to import on
 // a checkout where nothing has been built.
 import {
@@ -178,8 +182,9 @@ export function playwrightHeadlessShellDirName(): string | undefined {
 }
 
 /**
- * `boxel test` runs `chromium.launch({ headless: true })`, which uses
- * Playwright's `chromium-headless-shell` binary. This is a cheap check — the
+ * On a machine with no installed Chrome, `boxel test` and the screenshot tool
+ * fall back to `chromium.launch({ headless: true })` with no channel, which
+ * uses Playwright's `chromium-headless-shell` binary. This is a cheap check — the
  * presence of the installed Playwright's headless-shell revision in the browser
  * cache — rather than an actual browser launch. `npx playwright install
  * chromium` also downloads the headless shell, so this covers both install
@@ -189,6 +194,18 @@ export function playwrightHeadlessShellDirName(): string | undefined {
  * be determined (PLAYWRIGHT_BROWSERS_PATH set to '0'), assume present so we
  * don't block on a false negative.
  */
+/**
+ * Whether `boxel test` and the screenshot tool have a browser to launch: the
+ * installed Chrome, which they prefer, or Playwright's headless shell, their
+ * fallback on a machine without one.
+ */
+export function boxelTestBrowserPresent(expected: string | undefined): boolean {
+  return (
+    installedChromePath() !== undefined ||
+    playwrightHeadlessShellPresent(expected)
+  );
+}
+
 export function playwrightHeadlessShellPresent(
   expected: string | undefined,
 ): boolean {
@@ -237,10 +254,10 @@ export function checkPrerequisites(): Prerequisite[] {
     },
     {
       id: 'playwright-chromium',
-      label: `Playwright Chromium headless-shell binary (${
+      label: `Google Chrome, or Playwright's Chromium headless-shell binary (${
         headlessShellDirName ?? 'chromium_headless_shell-*'
       })`,
-      satisfied: playwrightHeadlessShellPresent(headlessShellDirName),
+      satisfied: boxelTestBrowserPresent(headlessShellDirName),
       // This package's own Playwright, so the install fetches the revision
       // the check looks for.
       fix: 'pnpm --filter @cardstack/software-factory exec playwright install chromium-headless-shell',
