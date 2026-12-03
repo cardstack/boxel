@@ -677,40 +677,27 @@ export function isToolResult(
   );
 }
 
-// Normalize a Matrix media URL (HTTP download URL or mxc://) into a canonical key.
-// Returns an mxc://host/id style canonical key when possible; otherwise returns the input URL.
+// The path a homeserver serves a media item at, with the item's server name
+// and media id captured: the media API (`/_matrix/media/<version>/…`) or the
+// authenticated one (`/_matrix/client/<version>/media/…`), then `download` or
+// `thumbnail`, `<server>/<id>`, and an optional file name or thumbnail size.
+const MATRIX_MEDIA_PATH =
+  /^\/_matrix\/(?:media\/[^/]+|client\/(?:[^/]+\/)+media)\/(?:download|thumbnail)\/([^/]+)\/([^/]+)(?:\/|$)/;
+
+// Normalize a Matrix media URL (HTTP download URL or mxc://) into a canonical
+// key. Returns an mxc://<server>/<id> key when the URL is an mxc:// URL or its
+// path is a homeserver media path (see MATRIX_MEDIA_PATH), whatever its host,
+// query or trailing file name. Otherwise returns the input URL unchanged.
 export function canonicalizeMatrixMediaKey(url?: string | null): string | null {
   if (!url) return null;
-  // If it's already an mxc URL, return as-is
   if (url.startsWith('mxc://')) return url;
 
+  let pathname: string;
   try {
-    const u = new URL(url);
-
-    // Strip query params and trailing filename segments for normalization
-    // so that URLs like /download/<host>/<id>/<fileName>?v=1 and
-    // /download/<host>/<id> map to the same canonical key.
-    const pathname = u.pathname.replace(/\/+$|\?.*$/g, '');
-    const parts = pathname.split('/').filter(Boolean);
-
-    // Look for the download segment
-    const downloadIdx = parts.indexOf('download');
-    if (downloadIdx !== -1 && parts.length >= downloadIdx + 3) {
-      const host = parts[downloadIdx + 1];
-      const id = parts[downloadIdx + 2];
-      return `mxc://${host}/${id}`;
-    }
-
-    // Handle thumbnail path variants
-    const thumbIdx = parts.indexOf('thumbnail');
-    if (thumbIdx !== -1 && parts.length >= thumbIdx + 3) {
-      const host = parts[thumbIdx + 1];
-      const id = parts[thumbIdx + 2];
-      return `mxc://${host}/${id}`;
-    }
+    pathname = new URL(url).pathname;
   } catch (e) {
-    // fall through and return original URL
+    return url;
   }
-
-  return url;
+  let match = MATRIX_MEDIA_PATH.exec(pathname);
+  return match ? `mxc://${match[1]}/${match[2]}` : url;
 }

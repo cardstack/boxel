@@ -50,11 +50,33 @@ module('Unit | file-def-manager canonicalize', function () {
         in: 'http://localhost/_matrix/media/v3/thumbnail/localhost/abc123/256',
         out: 'mxc://localhost/abc123',
       },
+      {
+        in: 'http://localhost/_matrix/client/v1/media/download/localhost/abc123?allow_redirect=true',
+        out: 'mxc://localhost/abc123',
+      },
+      {
+        in: 'http://localhost/_matrix/client/v1/media/thumbnail/localhost/abc123?width=96',
+        out: 'mxc://localhost/abc123',
+      },
     ];
 
     for (let c of cases) {
       let got = canonicalizeMatrixMediaKey(c.in);
       assert.strictEqual(got, c.out, `canonicalized ${c.in} => ${got}`);
+    }
+  });
+
+  test('canonicalizeMatrixMediaKey leaves a URL whose path is not a Matrix media path unchanged', function (assert) {
+    let urls = [
+      'http://test-realm/reports/download/quarterly/latest',
+      'http://test-realm/images/thumbnail/localhost/abc123/256',
+      'http://test-realm/proxy/_matrix/media/v3/download/localhost/abc123',
+      'http://localhost/_matrix/media/v3/config',
+      'http://localhost/_matrix/media/v3/download/localhost',
+    ];
+
+    for (let url of urls) {
+      assert.strictEqual(canonicalizeMatrixMediaKey(url), url, url);
     }
   });
 
@@ -712,18 +734,25 @@ module('Unit | file-def-manager media downloads', function (hooks) {
   });
 
   test('a url that names no Matrix media item is refused without a request', async function (assert) {
-    let url = 'https://files.example.test/skills/skill.json';
+    let urls = [
+      'https://files.example.test/skills/skill.json',
+      // A `download/<a>/<b>` path outside a homeserver media path names no
+      // media item.
+      'https://files.example.test/exports/download/example.test/stored-card',
+    ];
 
-    await assert.rejects(
-      manager.downloadCardFileDef(cardFile(url)),
-      /Not a Matrix media URL/,
-      'card download is refused',
-    );
-    await assert.rejects(
-      manager.downloadContentAsBlob(cardFile(url)),
-      /Not a Matrix media URL/,
-      'blob download is refused',
-    );
+    for (let url of urls) {
+      await assert.rejects(
+        manager.downloadCardFileDef(cardFile(url)),
+        /Not a Matrix media URL/,
+        `card download of ${url} is refused`,
+      );
+      await assert.rejects(
+        manager.downloadContentAsBlob(cardFile(url)),
+        /Not a Matrix media URL/,
+        `blob download of ${url} is refused`,
+      );
+    }
     assert.deepEqual(requests, [], 'no request is made');
   });
 
