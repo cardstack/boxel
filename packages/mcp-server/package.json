@@ -1,0 +1,30 @@
+{
+  "name": "@cardstack/mcp-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Boxel's MCP server: the handler that answers MCP clients at /mcp.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json",
+    "./src/*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0"
+  },
+  "devDependencies": {
+    "@glint/ember-tsc": "catalog:",
+    "@types/node": "catalog:",
+    "concurrently": "catalog:",
+    "eslint": "catalog:",
+    "typescript": "catalog:"
+  },
+  "scripts": {
+    "test": "NODE_NO_WARNINGS=1 node --test 'tests/**/*.test.ts'",
+    "lint": "concurrently \"pnpm:lint:*(!fix)\" --names \"lint:\"",
+    "lint:fix": "concurrently \"pnpm:lint:*:fix\" --names \"fix:\"",
+    "lint:js": "eslint . --report-unused-disable-directives --cache",
+    "lint:js:fix": "eslint . --report-unused-disable-directives --fix",
+    "lint:types": "ember-tsc --noEmit"
+  }
+}
