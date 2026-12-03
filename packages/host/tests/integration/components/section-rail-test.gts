@@ -150,7 +150,7 @@ module('Integration | section-rail', function (hooks) {
       .hasAttribute('aria-expanded', 'false');
   });
 
-  test('resting the mouse on an entry opens its flyout and hides its tooltip, and leaves focus where it was', async function (assert) {
+  test('resting the mouse on an entry opens its flyout and leaves focus where it was, and only keyboard focus shows the tooltip of an entry with a flyout', async function (assert) {
     let sections = new DashboardSections();
     let shelf: DashboardSection = {
       id: 'shelf',
@@ -179,6 +179,9 @@ module('Integration | section-rail', function (hooks) {
     const NOTES_TIP =
       '[data-test-section-rail-item="notes"] [data-test-pretui-tooltip]';
 
+    const SHELF_BUBBLE = `${SHELF_TIP} [data-test-pretui-tooltip-bubble]`;
+    const NOTES_BUBBLE = `${NOTES_TIP} [data-test-pretui-tooltip-bubble]`;
+
     await triggerEvent(SHELF_TIP, 'mouseenter');
     pointer(SHELF_ITEM, 'pointerenter');
     await rerender();
@@ -186,18 +189,14 @@ module('Integration | section-rail', function (hooks) {
       .dom('[data-test-section-rail-flyout]')
       .doesNotExist('the flyout waits for the pointer to rest');
     assert
-      .dom(`${SHELF_TIP} [role="tooltip"]`)
-      .hasAttribute(
-        'data-open',
-        'true',
-        'the tooltip names the entry meanwhile',
-      );
+      .dom(SHELF_BUBBLE)
+      .doesNotHaveAttribute('data-open', 'hover shows no tooltip meanwhile');
 
     await settled();
     assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
     assert
-      .dom(`${SHELF_TIP} [role="tooltip"]`)
-      .doesNotHaveAttribute('data-open', 'the flyout names it instead');
+      .dom(SHELF_BUBBLE)
+      .doesNotHaveAttribute('data-open', 'the flyout names the section');
     assert
       .dom('[data-test-section-rail-entry="shelf"]')
       .isNotFocused('hover moves no focus');
@@ -216,7 +215,7 @@ module('Integration | section-rail', function (hooks) {
     await triggerEvent(NOTES_TIP, 'mouseenter');
     assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
     assert
-      .dom(`${NOTES_TIP} [role="tooltip"]`)
+      .dom(NOTES_BUBBLE)
       .doesNotHaveAttribute(
         'data-open',
         'no tooltip shows over the open flyout',
@@ -225,62 +224,55 @@ module('Integration | section-rail', function (hooks) {
     await triggerKeyEvent(document.body, 'keydown', 'Escape');
     assert.dom('[data-test-section-rail-flyout]').doesNotExist();
     assert
-      .dom(`${NOTES_TIP} [role="tooltip"]`)
-      .doesNotHaveAttribute(
-        'data-open',
-        'nor, after Escape, on the entry the mouse rests on',
-      );
-    await focus('[data-test-section-rail-entry="shelf"]');
-    assert
-      .dom(`${SHELF_TIP} [role="tooltip"]`)
+      .dom(NOTES_BUBBLE)
       .hasAttribute(
         'data-open',
         'true',
-        'other tooltips come back once it closes',
+        'once it closes, hover names an entry with no flyout',
       );
 
-    await click('[data-test-section-rail-entry="shelf"]');
-    assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
-    await triggerKeyEvent(document.body, 'keydown', 'Escape');
-    assert
-      .dom(`${NOTES_TIP} [role="tooltip"]`)
-      .doesNotHaveAttribute('data-open');
-    await focus('[data-test-section-rail-entry="notes"]');
-    assert
-      .dom(`${NOTES_TIP} [role="tooltip"]`)
-      .hasAttribute(
-        'data-open',
-        'true',
-        'keyboard focus names that entry all the same',
-      );
     await focus('[data-test-section-rail-entry="shelf"]');
-
-    pointer(NOTES_ITEM, 'pointerleave');
-    await triggerEvent(NOTES_TIP, 'mouseleave');
-    pointer(NOTES_ITEM, 'pointerenter');
-    await triggerEvent(NOTES_TIP, 'mouseenter');
     assert
-      .dom(`${NOTES_TIP} [role="tooltip"]`)
+      .dom(SHELF_BUBBLE)
       .hasAttribute(
         'data-open',
         'true',
-        'its tooltip shows again once the mouse leaves and comes back',
+        'keyboard focus names an entry with a flyout',
       );
 
     pointer(NOTES_ITEM, 'pointerleave');
     await triggerEvent(NOTES_TIP, 'mouseleave');
+    await triggerEvent(SHELF_TIP, 'mouseenter');
     pointer(SHELF_ITEM, 'pointerenter');
     await settled();
     assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
     pointer(SHELF_ITEM, 'pointerleave');
+    await triggerEvent(SHELF_TIP, 'mouseleave');
     pointer(NOTES_ITEM, 'pointerenter');
     await triggerEvent(NOTES_TIP, 'mouseenter');
     assert
       .dom('[data-test-section-rail-flyout]')
       .doesNotExist('moving to an entry with no flyout closes it');
     assert
-      .dom(`${NOTES_TIP} [role="tooltip"]`)
-      .hasAttribute('data-open', 'true', 'and that entry is named');
+      .dom(NOTES_BUBBLE)
+      .hasAttribute('data-open', 'true', 'and hover names that entry');
+
+    pointer(NOTES_ITEM, 'pointerleave');
+    await triggerEvent(NOTES_TIP, 'mouseleave');
+    await triggerEvent(SHELF_TIP, 'mouseenter');
+    pointer(SHELF_ITEM, 'pointerenter');
+    await settled();
+    // A mouse's click, which counts presses, keeps the flyout hover opened.
+    await click('[data-test-section-rail-entry="shelf"]', { detail: 1 });
+    assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
+    await triggerKeyEvent(document.body, 'keydown', 'Escape');
+    assert.dom('[data-test-section-rail-flyout]').doesNotExist();
+    assert
+      .dom(SHELF_BUBBLE)
+      .doesNotHaveAttribute(
+        'data-open',
+        'nor does a click on it, once its flyout closes',
+      );
   });
 
   test('a sweep across the rail opens nothing, and neither do touch or a pen', async function (assert) {
