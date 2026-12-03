@@ -1035,7 +1035,7 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(
         ended.milestones[1].endedAt,
         commitStartedAt,
-        'the last milestone still ends where the commit started',
+        "an ended run's last milestone ends where its commit started",
       );
     });
 
