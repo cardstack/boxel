@@ -232,7 +232,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Code exchanges by boxel-cli from another network than the browser that finished the flow (networkMatch other), issued or, where BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK is enforce, refused. Honest causes exist: the CLI in a dev container, cloud workspace or SSH session, or a VPN on the browser alone. Alert: 3 in 30 minutes.",
+        "description": "Code exchange attempts by boxel-cli from another network than the browser that finished the flow (networkMatch other), issued or, where BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK is enforce, refused (each retry of a refused code counts again). Honest causes exist: the CLI in a dev container, cloud workspace or SSH session, or a VPN on the browser alone. Alert: 3 in 30 minutes.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -446,7 +446,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Made: code and device-code exchanges (token-issued). Ended: grants ended, by reason (user disconnected it, client revoked a token, reuse, sessions-revoked). A session revocation that ends several of a user's grants counts each.",
+        "description": "Made: code and device-code exchanges (token-issued). Ended: grants ended, by reason (user disconnected it, client revoked a token, reuse, sessions-revoked, network: a boxel-cli code exchanged from another network under enforce). A session revocation that ends several of a user's grants counts each.",
         "fieldConfig": {
           "defaults": {
             "color": {
@@ -720,7 +720,7 @@
           "type": "loki",
           "uid": "loki"
         },
-        "description": "Code exchanges by boxel-cli over the time range, by how the exchange's network compared with the browser's that finished the flow: same, other (another network of the same address family), other-family (IPv4 against IPv6) or unknown (nothing recorded). Issued and, where BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK is enforce, refused. Read other's share before enforcing: about 1% or less.",
+        "description": "Code exchange attempts by boxel-cli over the time range, by how the exchange's network compared with the browser's that finished the flow: same, other (another network of the same address family), other-family (IPv4 against IPv6) or unknown (nothing recorded). Issued and, where BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK is enforce, refused. Read other's share before enforcing: about 1% or less. Over hours only: for two weeks, count with Logs Insights (the oauth-provider skill).",
         "fieldConfig": {
           "defaults": {
             "color": {

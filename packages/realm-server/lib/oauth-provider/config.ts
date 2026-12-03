@@ -29,7 +29,7 @@ import {
 } from './token-limit.ts';
 import {
   DEFAULT_LOOPBACK_NETWORK_CHECK,
-  LOOPBACK_NETWORK_CHECK_VAR,
+  OAUTH_LOOPBACK_NETWORK_CHECK_VAR,
   type LoopbackNetworkCheck,
 } from './network-binding.ts';
 import {
@@ -246,13 +246,13 @@ export function readDeviceCodeLimit(
 export function readLoopbackNetworkCheck(
   env: Record<string, string | undefined>,
 ): LoopbackNetworkCheck {
-  let value = env[LOOPBACK_NETWORK_CHECK_VAR]?.trim();
+  let value = env[OAUTH_LOOPBACK_NETWORK_CHECK_VAR]?.trim();
   if (!value) {
     return DEFAULT_LOOPBACK_NETWORK_CHECK;
   }
   if (value !== 'log' && value !== 'enforce') {
     throw new OAuthProviderConfigError(
-      `${LOOPBACK_NETWORK_CHECK_VAR} must be log or enforce, not "${value}"`,
+      `${OAUTH_LOOPBACK_NETWORK_CHECK_VAR} must be log or enforce, not "${value}"`,
     );
   }
   return value;

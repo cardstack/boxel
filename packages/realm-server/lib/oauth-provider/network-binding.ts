@@ -17,7 +17,7 @@
 // either way.
 //
 // The outcome is logged with the exchange (`token issued`), never the
-// address or network themselves. Under `enforce` (`LoopbackNetworkCheck`),
+// address or network themselves (ADR 021 §1.7). Under `enforce` (`LoopbackNetworkCheck`),
 // an exchange from another network of the same family is refused and its
 // grant ended (`token-limit.ts`); under `log`, the default, nothing is.
 
@@ -30,7 +30,8 @@ import { networkRateLimitKey, parseIP } from '@cardstack/runtime-common';
 // or either address couldn't be read.
 export type NetworkMatch = 'same' | 'other' | 'other-family' | 'unknown';
 
-export const LOOPBACK_NETWORK_CHECK_VAR = 'BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK';
+export const OAUTH_LOOPBACK_NETWORK_CHECK_VAR =
+  'BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK';
 
 // What the comparison does with `other`: `log` only logs it, `enforce` also
 // refuses the exchange. `other-family` and `unknown` are never refused: the

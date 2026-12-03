@@ -298,14 +298,15 @@ When a flow of a pre-registered app on the user's computer finishes with
 Allow, the provider MUST record the network of the browser that finished it,
 as the IPv4 /24 or IPv6 /48 its address is in (the grouping of the rate
 limits' `network` limit), and the exchange of its code MUST compare its own
-network with that record. Where the environment's loopback network check is
-`enforce`, an exchange from another network of the same address family MUST
-be refused with `invalid_grant`, MUST end its grant, and MUST count as a
-failed token request; the refusal SHOULD say so with `boxel_reason`
-`network`, so the app can tell the user what to change. An exchange from the
-other address family, or with no record to compare, MUST NOT be refused for
-its network. Where the check is `log`, the default, the comparison MUST NOT
-refuse anything. The record MUST expire within a few minutes of the
+network with that record. Every exchange of such a code that the library
+could accept MUST be compared, however it names its redirect URI. Where the
+check is `log`, the default, the comparison MUST NOT refuse anything. Where
+the environment sets it to `enforce`, an exchange from another network of the
+same address family MUST be refused with `invalid_grant`. Such a refusal MUST
+end its grant. It MUST count as a failed token request. It SHOULD carry
+`boxel_reason` `network`, so the app can tell the user what to change. An
+exchange from the other address family, or with no record to compare, MUST
+NOT be refused for its network. The record MUST expire within a few minutes of the
 finish. An exchange the provider refuses MUST NOT spend the record, so the
 exchange that follows compares against it too. The provider MUST NOT log
 either network or send it to error reporting: it logs how they compared, and
@@ -484,7 +485,14 @@ app never held the code, so nobody honest is left to retry it. It counts as a
 failure so that refusals cost the attacker as guesses do. `invalid_grant`
 alone can't tell it apart from an expired or spent code, and an app that
 can't tell them apart can't say what to change, so the refusal adds
-`boxel_reason`. The record is never
+`boxel_reason`; matching the error's description instead would break
+silently when it is reworded. An exchange with no record isn't refused: the
+record is written best-effort, and refusing its absence would turn a database
+error into a lockout. A per-user opt-out was rejected in favour of the device
+sign-in, which every user already has. The other address family isn't
+refused either, since a browser and an app on one computer often differ in
+it; that holds only while the realm server is reached over IPv4 alone, since
+where it accepts IPv6 an attacker can pick the family their exchange uses. The record is never
 sent to error reporting, though an error report carries the caller's address
 among its request's headers, on this route as on every other.
 

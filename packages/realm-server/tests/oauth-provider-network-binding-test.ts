@@ -428,6 +428,58 @@ module(basename(import.meta.filename), function (hooks) {
       assert.false('access_token' in retried.body, 'no token');
     });
 
+    // The library reads an empty `redirect_uri` as missing, and fills in the
+    // client's one registered redirect URI: for boxel-cli, the portless
+    // `http://127.0.0.1/callback`. Whoever starts the flow picks the redirect
+    // URI, so each way of naming it must still be compared.
+    test('a code for the registered redirect URI is compared however the exchange names it', async function (assert) {
+      await enforcing();
+      let registered = 'http://127.0.0.1/callback';
+      for (let [how, redirect] of [
+        ['exactly', registered],
+        ['left out', undefined],
+        ['empty', ''],
+      ] as const) {
+        let code = await codeFinishedAt(HOME, BOXEL_CLI_CLIENT_ID, {
+          redirectUri: registered,
+          confirmationCode: 'WDJB-MJHT',
+        });
+        let refused = await tokenRequest(server!, {
+          grant_type: 'authorization_code',
+          client_id: BOXEL_CLI_CLIENT_ID,
+          code,
+          code_verifier: OAUTH_TEST_CODE_VERIFIER,
+          ...(redirect === undefined ? {} : { redirect_uri: redirect }),
+        }).set('X-Forwarded-For', ELSEWHERE);
+        assert.strictEqual(refused.status, 400, `${how}: ${refused.text}`);
+        assert.strictEqual(refused.body.boxel_reason, 'network', how);
+        assert.false('access_token' in refused.body, `${how}: no token`);
+      }
+    });
+
+    test('a refusal logs no address or network', async function (assert) {
+      await enforcing();
+      let telemetry = await telemetryDuring(async () => {
+        let code = await cliCodeFinishedAt(HOME);
+        let refused = await cliExchangeFrom(ELSEWHERE, code);
+        assert.strictEqual(refused.status, 400, refused.text);
+      });
+      assert.true(
+        telemetry.logs.includes('network other'),
+        'precondition: the refusal was logged',
+      );
+      assertNoSecrets(assert, telemetry, {
+        "browser's network": '203.0.113.0',
+        "app's network": '198.51.100.0',
+      });
+      for (let address of [HOME, ELSEWHERE]) {
+        assert.false(
+          telemetry.logs.includes(address),
+          `no log line carries ${address}`,
+        );
+      }
+    });
+
     test('an exchange from the same network, the other family, or with nothing recorded still succeeds', async function (assert) {
       await enforcing();
       assert.strictEqual(

@@ -45,7 +45,7 @@
 // An admitted exchange of a code issued to a pre-registered app on the user's
 // computer also compares the caller's network with the one whose browser
 // finished the flow (`network-binding.ts`), for the library's `token issued`
-// line to report. Under `enforce`, an exchange from another network is
+// line to report (ADR 021 §1.7). Under `enforce`, an exchange from another network is
 // refused with `invalid_grant` and `boxel_reason: network`, its grant is
 // ended (`network`), and it counts as a failure: in the paste attack it is
 // the attacker's exchange, and the user's app never holds the code to retry.
@@ -314,6 +314,11 @@ export function tokenHandler({
         if (refusesNetworkMatch(networkCheck, match)) {
           let clientId = param('client_id')!;
           await endGrant(dbAdapter, exchange.grantId, 'network');
+          // A caller with no failures left is answered 429 by `charge`,
+          // which logs it; its grant is ended all the same.
+          if (!(await charge(answer))) {
+            return;
+          }
           logOAuthEvent(
             'info',
             {
@@ -325,9 +330,6 @@ export function tokenHandler({
             },
             `token refused: invalid_grant, client ${clientId}, network ${match}`,
           );
-          if (!(await charge(answer))) {
-            return;
-          }
           return answer(400, {
             error: 'invalid_grant',
             error_description:
@@ -380,16 +382,19 @@ export async function allowClientOrigin(
 // they name no grant here and count as failures. That includes a request that
 // doesn't name its client once: every client here is public, and names
 // itself only by the body's `client_id`. A code exchange that leaves out
-// `redirect_uri` still names its grant, since the library fills in the
-// client's one registered redirect URI, when it has only one, and Boxel
-// doesn't look up the client.
+// `redirect_uri`, or sends it empty, still names its grant: the library reads
+// an empty parameter as missing, and then fills in the client's one
+// registered redirect URI, when it has only one. Boxel doesn't look up the
+// client, so it lets the library refuse a code issued to another URI. A
+// grant left unnamed here would skip the network comparison, which `enforce`
+// relies on to refuse the paste attack.
 //
 // A device code poll names the code's grant once the user allowed it. Before
 // that, it names the code itself, as `pendingDeviceCode` (its hash), which
 // the poll counts against instead.
 async function grantOfExchange(
   dbAdapter: DBAdapter,
-  { param, named }: Form,
+  { param }: Form,
 ): Promise<
   | {
       grantId: string;
@@ -429,7 +434,8 @@ async function grantOfExchange(
     }[];
     return row?.grant_id &&
       row.client_id === clientId &&
-      (!named('redirect_uri') || param('redirect_uri') === row.redirect_uri) &&
+      (param('redirect_uri') === undefined ||
+        param('redirect_uri') === row.redirect_uri) &&
       pkceCanPass(param('code_verifier'), row.challenge, row.method)
       ? { grantId: row.grant_id, reused: row.reused, what: 'code' }
       : undefined;
@@ -465,9 +471,9 @@ async function grantOfExchange(
 }
 
 // How the network of a code exchange compares with the network whose browser
-// finished the flow. Only the exchange's log line reads the outcome, so a
-// failure to read the record is logged and the exchange goes on, as
-// `unknown`.
+// finished the flow. A failure to read the record is logged and the
+// exchange goes on, as `unknown`, which is never refused: a database error
+// must not lock users out, and the record is written best-effort anyway.
 async function exchangeNetworkMatch(
   dbAdapter: DBAdapter,
   grantId: string,

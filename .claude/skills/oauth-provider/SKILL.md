@@ -1,6 +1,6 @@
 ---
 name: oauth-provider
-description: Operate and diagnose Boxel as an OAuth provider — outside apps (an MCP client such as Claude, a CLI, a connector) signing in to Boxel and calling it with a Boxel access token. Boxel signing in to outside vendors is the other direction, in the `oauth-connections` skill. Covers the provider's routes under `/_oauth-provider` and the discovery documents, its tables (`oauth_provider_dynamic_clients`, `oauth_provider_objects`, `oauth_provider_grants`, `oauth_provider_tokens`, `users.oauth_grants_revoked_at`) and which values are stored only as a hash, the `BOXEL_OAUTH_PROVIDER_ENABLED` flag and its `pre-registered` mode, `BOXEL_OAUTH_CONFIG` (`cookieKeys`, `jwks`), the three rate-limit settings and the daily cleanup, every line on the `boxel:oauth-provider` log channel and what to do about it, tracing a connection that failed at registration, authorize, consent, finish, token, refresh or a call, ending a user's connections (the Connected apps routes, the operator's session revocation, or one grant by hand), and rotating `cookieKeys` and `jwks`. Use when a user reports an app that can't connect to Boxel or stopped working, a "Something went wrong" on the authorize page, an OAuth token a resource refused, an alert from the provider's rate limits, when turning the provider on in an environment, or when changing anything in `packages/realm-server/lib/oauth-provider/`.
+description: Operate and diagnose Boxel as an OAuth provider — outside apps (an MCP client such as Claude, a CLI, a connector) signing in to Boxel and calling it with a Boxel access token. Boxel signing in to outside vendors is the other direction, in the `oauth-connections` skill. Covers the provider's routes under `/_oauth-provider` and the discovery documents, its tables (`oauth_provider_dynamic_clients`, `oauth_provider_objects`, `oauth_provider_grants`, `oauth_provider_tokens`, `users.oauth_grants_revoked_at`) and which values are stored only as a hash, the `BOXEL_OAUTH_PROVIDER_ENABLED` flag and its `pre-registered` mode, `BOXEL_OAUTH_CONFIG` (`cookieKeys`, `jwks`), the three rate-limit settings and the daily cleanup, every line on the `boxel:oauth-provider` log channel and what to do about it, tracing a connection that failed at registration, authorize, consent, finish, token, refresh or a call, ending a user's connections (the Connected apps routes, the operator's session revocation, or one grant by hand), and rotating `cookieKeys` and `jwks`. Use when a user reports an app that can't connect to Boxel or stopped working, a "Something went wrong" on the authorize page, an OAuth token a resource refused, an alert from the provider's rate limits, a boxel-cli sign-in refused for coming from another network (`BOXEL_OAUTH_LOOPBACK_NETWORK_CHECK`), when turning the provider on or the network check to `enforce` in an environment, or when changing anything in `packages/realm-server/lib/oauth-provider/`.
 ---
 
 # Boxel's OAuth provider (operators)
@@ -129,10 +129,28 @@ other value stops the server. `other-family` and `unknown` are never refused.
 boxel-cli tells a refused user that the browser was on another network, most
 likely a VPN or proxy covering only the browser, and to sign in with a code
 instead (`boxel profile add --no-browser`, Device sign-in), which has no such
-check. Like `BOXEL_OAUTH_PROVIDER_ENABLED`, it's a Parameter Store value an
-environment sets in `cardstack/infra`; before setting `enforce`, read the
-dashboard's "boxel-cli code exchanges, by network" panel over two weeks:
-`other` should be about 1% of exchanges or less.
+check. An environment that sets it does so in `cardstack/infra`, as a
+Parameter Store value like `BOXEL_OAUTH_PROVIDER_ENABLED`; unset, it is
+`log`.
+
+Before setting `enforce`, count the outcomes over about two weeks: `other`
+should be about 1% of exchanges or less. The dashboard's "boxel-cli code
+exchanges, by network" panel shows the share over hours. For two weeks, use
+Logs Insights on `ecs-boxel-realm-server-<env>` rather than Loki
+(`packages/observability/README.md`, query cost):
+
+```text
+fields @message
+| filter @message like /token-(issued|refused)/ and @message like /networkMatch/
+| parse @message /networkMatch\W+(?<networkMatch>[a-z-]+)/
+| stats count(*) by networkMatch
+```
+
+Under `enforce`, each retry of a refused code is refused and counted again,
+so these count exchange attempts, not sign-ins. Every environment's realm
+server is reached over IPv4 only today, so `other-family` never happens. If
+its load balancer accepts IPv6, an attacker can pick the other address family
+than the user's browser, land in `other-family`, and not be refused.
 
 ### Device sign-in
 
