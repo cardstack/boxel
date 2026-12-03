@@ -296,7 +296,7 @@ export async function startLoopbackCallback(opts?: {
         if (!WINDOW_OUTCOMES.includes(outcome)) {
           fail(
             res,
-            'That response from the secure window was not recognized.',
+            'That response from the Boxel popup was not recognized.',
             'callback POST named an unknown window_outcome',
           );
           return;

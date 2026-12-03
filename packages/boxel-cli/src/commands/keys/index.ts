@@ -292,7 +292,7 @@ export function registerKeysCommand(program: Command): void {
     .requiredOption('--key <name>', 'Your key')
     .option(
       '--timeout <seconds>',
-      'How long to wait for the secure window, when the swap is confirmed there',
+      'How long to wait for the Boxel popup, when the swap is confirmed there',
     )
     .option('--json', 'Output JSON')
     .action(
@@ -311,7 +311,7 @@ export function registerKeysCommand(program: Command): void {
     keys
       .command('approve')
       .description(
-        "Approve a card's operations to send one of your keys, or your share in the realm, from its automations, and with --interactive also when a card is opened. Without .<operation>, every operation on the class that needs your approval is approved as one batch. Every request is printed before you confirm; one that sends a key somewhere it has never been sent is confirmed in the secure window",
+        "Approve a card's operations to send one of your keys, or your share in the realm, from its automations, and with --interactive also when a card is opened. Without .<operation>, every operation on the class that needs your approval is approved as one batch. Every request is printed before you confirm; one that sends a key somewhere it has never been sent is confirmed in the Boxel popup",
       )
       .argument(
         '<name>',
@@ -324,7 +324,7 @@ export function registerKeysCommand(program: Command): void {
     )
     .option(
       '--daily-budget <calls>',
-      "With --interactive, the daily budget of a share allowed in open cards for the first time: calls a day across every reader of the realm. In the secure window it's asked for there",
+      "With --interactive, the daily budget of a share allowed in open cards for the first time: calls a day across every reader of the realm. In the Boxel popup it's asked for there",
     )
     .option(
       '--anonymous',
@@ -332,7 +332,7 @@ export function registerKeysCommand(program: Command): void {
     )
     .option(
       '--timeout <seconds>',
-      'How long to wait for the secure window, when the approval is confirmed there',
+      'How long to wait for the Boxel popup, when the approval is confirmed there',
     )
     .action((name: string, options: Parameters<typeof keysApprove>[1]) =>
       runKeysCommand(options.json, () => keysApprove(name, options)),
@@ -555,7 +555,7 @@ function oauthClientOptions(command: Command): Command {
     )
     .option(
       '--api-host <url>',
-      'An OAuth client: an API address it serves, so the secure window offers it for operations sent there (repeat for more)',
+      'An OAuth client: an API address it serves, so the Boxel popup offers it for operations sent there (repeat for more)',
       collect,
     );
 }
