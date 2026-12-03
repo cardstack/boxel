@@ -374,7 +374,8 @@ class Isolated extends Component<typeof CardsGrid> {
     if (!realm) {
       return;
     }
-    let response = await fetch(`${realm}_types`, {
+    // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+    let response = await import.meta.loader.fetch(`${realm}_types`, {
       headers: {
         Accept: SupportedMimeType.CardTypeSummary,
       },

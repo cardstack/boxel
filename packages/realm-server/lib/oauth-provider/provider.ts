@@ -45,7 +45,11 @@ import {
 } from './consent.ts';
 import { openRegistration, type OAuthProviderConfig } from './config.ts';
 import { finishHandler, resumeHandler, userExists } from './finish.ts';
-import { networkMatchOf } from './network-binding.ts';
+import {
+  DEFAULT_LOOPBACK_NETWORK_CHECK,
+  networkMatchOf,
+  type LoopbackNetworkCheck,
+} from './network-binding.ts';
 import {
   NON_RENEWING_GRANT_TTL_SECONDS,
   readGrantTerms,
@@ -259,6 +263,7 @@ export function startOAuthProvider({
   authorizationLimit = DEFAULT_AUTHORIZATION_LIMIT,
   tokenLimit = DEFAULT_TOKEN_LIMIT,
   deviceCodeLimit = DEFAULT_DEVICE_CODE_LIMIT,
+  loopbackNetworkCheck = DEFAULT_LOOPBACK_NETWORK_CHECK,
   rateLimitStore = new DBRateLimitStore(dbAdapter),
   testOnlyResources,
   testOnlyDocumentOrigins,
@@ -276,6 +281,7 @@ export function startOAuthProvider({
   authorizationLimit?: CallerLimit;
   tokenLimit?: TokenLimit;
   deviceCodeLimit?: DeviceCodeLimit;
+  loopbackNetworkCheck?: LoopbackNetworkCheck;
   rateLimitStore?: RateLimitStore;
   testOnlyResources?: readonly OAuthResourceDefinition[];
   // See `clientMetadataDocuments`.
@@ -373,6 +379,7 @@ export function startOAuthProvider({
       limit: tokenLimit,
       alert: tokenFailureAlert,
       preRegistered,
+      networkCheck: loopbackNetworkCheck,
     }),
     handleRevocation: revocationHandler({
       provider,

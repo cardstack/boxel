@@ -16,6 +16,7 @@ import {
   OAUTH_TEST_CODE_VERIFIER,
   OAUTH_TEST_SERVER_URL,
   OAUTH_TEST_WEB_REDIRECT_URI,
+  ROOMY_TOKEN_LIMIT,
   decideOAuthFlow,
   exchangeOAuthCode,
   finishOAuthFlow,
@@ -34,8 +35,10 @@ import {
   readableMessage,
 } from './helpers/oauth-provider-events.ts';
 import { secureSessionAuth } from './helpers/secure-session.ts';
+import type { LoopbackNetworkCheck } from '../lib/oauth-provider/network-binding.ts';
 import { FINISH_NETWORK_TTL_SECONDS } from '../lib/oauth-provider/objects.ts';
 import { BOXEL_CLI_CLIENT_ID } from '../lib/oauth-provider/pre-registered-clients.ts';
+import type { TokenLimit } from '../lib/oauth-provider/token-limit.ts';
 import type { RealmHttpServer as Server } from '../server.ts';
 
 const CLI_REDIRECT_URI = 'http://127.0.0.1:51234/callback';
@@ -54,19 +57,33 @@ const HOME_V6 = '2001:db8:1234:1::17';
 const HOME_V6_OTHER_SUBNET = '2001:db8:1234:ff::99';
 const ELSEWHERE_V6 = '2001:db8:9999::1';
 
-function start(args: {
+interface StartArgs {
   dbAdapter: PgAdapter;
   publisher: QueuePublisher;
   runner: QueueRunner;
-}): Promise<Server> {
+}
+
+function start(
+  args: StartArgs,
+  {
+    loopbackNetworkCheck,
+    tokenLimit,
+  }: {
+    loopbackNetworkCheck?: LoopbackNetworkCheck;
+    tokenLimit?: TokenLimit;
+  } = {},
+): Promise<Server> {
   return startOAuthProviderServer(args, 'realm_server_oauth_network', {
     trustedProxyHops: 1,
+    loopbackNetworkCheck,
+    tokenLimit,
   });
 }
 
 module(basename(import.meta.filename), function (hooks) {
   let server: Server | undefined;
   let db: PgAdapter;
+  let startArgs: StartArgs;
 
   let templateDatabase = setupTestDatabaseTemplate(hooks, {
     key: import.meta.filename,
@@ -79,7 +96,8 @@ module(basename(import.meta.filename), function (hooks) {
     templateDatabase,
     beforeEach: async (dbAdapter, publisher, runner) => {
       db = dbAdapter;
-      server = await start({ dbAdapter, publisher, runner });
+      startArgs = { dbAdapter, publisher, runner };
+      server = await start(startArgs);
     },
     afterEach: async () => {
       if (server) {
@@ -88,6 +106,27 @@ module(basename(import.meta.filename), function (hooks) {
       }
     },
   });
+
+  // Replaces the module's server, which runs the default check (`log`), with
+  // one that enforces it.
+  async function enforcing({
+    tokenLimit,
+  }: { tokenLimit?: TokenLimit } = {}): Promise<void> {
+    await closeServer(server!);
+    server = undefined;
+    server = await start(startArgs, {
+      loopbackNetworkCheck: 'enforce',
+      tokenLimit,
+    });
+  }
+
+  async function grantEnds(): Promise<
+    { client_id: string; ended_reason: string | null }[]
+  > {
+    return (await db.execute(
+      `SELECT client_id, ended_reason FROM oauth_provider_grants`,
+    )) as { client_id: string; ended_reason: string | null }[];
+  }
 
   // A secure window session's `Authorization` header, for a new user.
   async function session(): Promise<string> {
@@ -340,6 +379,182 @@ module(basename(import.meta.filename), function (hooks) {
       "app's network": '198.51.100.0',
       "browser's address": HOME,
       "app's address": ELSEWHERE,
+    });
+  });
+
+  module('enforced', function () {
+    test('an exchange from another network is refused, its grant ended, and the code is no use afterwards', async function (assert) {
+      await enforcing();
+      let code = await cliCodeFinishedAt(HOME);
+      let refused: supertest.Response | undefined;
+      let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
+        refused = await cliExchangeFrom(ELSEWHERE, code);
+      });
+      assert.strictEqual(refused!.status, 400, refused!.text);
+      assert.deepEqual(refused!.body, {
+        error: 'invalid_grant',
+        error_description:
+          'the sign-in was allowed from another network than this one',
+        boxel_reason: 'network',
+      });
+      assert.deepEqual(await grantEnds(), [
+        { client_id: BOXEL_CLI_CLIENT_ID, ended_reason: 'network' },
+      ]);
+
+      let readable = lines.map(({ message }) => readableMessage(message));
+      assert.true(
+        readable.includes(
+          'token refused: invalid_grant, client boxel-cli, network other',
+        ),
+        readable.join('\n'),
+      );
+      assert.true(
+        readable.includes('grant ended: network, client boxel-cli'),
+        readable.join('\n'),
+      );
+      assert.false(
+        readable.some((line) => line.startsWith('token issued:')),
+        'no token issued',
+      );
+      let [event, ...others] = oauthEvents(lines).filter(
+        ({ event }) => event === 'token-refused',
+      );
+      assert.strictEqual(others.length, 0, 'one token-refused event');
+      assert.strictEqual(event.error, 'invalid_grant');
+      assert.strictEqual(event.client, 'boxel-cli');
+      assert.strictEqual(event.networkMatch, 'other');
+
+      let retried = await cliExchangeFrom(HOME, code);
+      assert.strictEqual(
+        retried.status,
+        400,
+        'not even from the network that allowed it',
+      );
+      assert.strictEqual(retried.body.error, 'invalid_grant');
+      assert.false('access_token' in retried.body, 'no token');
+    });
+
+    // The library reads an empty `redirect_uri` as missing, and fills in the
+    // client's one registered redirect URI: for boxel-cli, the portless
+    // `http://127.0.0.1/callback`. Whoever starts the flow picks the redirect
+    // URI, so each way of naming it must still be compared.
+    test('a code for the registered redirect URI is compared however the exchange names it', async function (assert) {
+      await enforcing();
+      let registered = 'http://127.0.0.1/callback';
+      for (let [how, redirect] of [
+        ['exactly', registered],
+        ['left out', undefined],
+        ['empty', ''],
+      ] as const) {
+        let code = await codeFinishedAt(HOME, BOXEL_CLI_CLIENT_ID, {
+          redirectUri: registered,
+          confirmationCode: 'WDJB-MJHT',
+        });
+        let refused = await tokenRequest(server!, {
+          grant_type: 'authorization_code',
+          client_id: BOXEL_CLI_CLIENT_ID,
+          code,
+          code_verifier: OAUTH_TEST_CODE_VERIFIER,
+          ...(redirect === undefined ? {} : { redirect_uri: redirect }),
+        }).set('X-Forwarded-For', ELSEWHERE);
+        assert.strictEqual(refused.status, 400, `${how}: ${refused.text}`);
+        assert.strictEqual(refused.body.boxel_reason, 'network', how);
+        assert.false('access_token' in refused.body, `${how}: no token`);
+      }
+    });
+
+    test('a refusal logs no address or network, or sends one to Sentry', async function (assert) {
+      await enforcing();
+      let telemetry = await telemetryDuring(async () => {
+        let code = await cliCodeFinishedAt(HOME);
+        let refused = await cliExchangeFrom(ELSEWHERE, code);
+        assert.strictEqual(refused.status, 400, refused.text);
+      });
+      assert.true(
+        telemetry.logs.includes('network other'),
+        'precondition: the refusal was logged',
+      );
+      assertNoSecrets(assert, telemetry, {
+        "browser's network": '203.0.113.0',
+        "app's network": '198.51.100.0',
+        "browser's address": HOME,
+        "app's address": ELSEWHERE,
+      });
+    });
+
+    test('an exchange from the same network, the other family, or with nothing recorded still succeeds', async function (assert) {
+      await enforcing();
+      assert.strictEqual(
+        await issuedLine(assert, HOME, HOME_OTHER_HOST),
+        'token issued: client boxel-cli, network same',
+      );
+      assert.strictEqual(
+        await issuedLine(assert, HOME_V6, HOME),
+        'token issued: client boxel-cli, network other-family',
+      );
+      let code = await cliCodeFinishedAt(HOME);
+      await db.execute(
+        `DELETE FROM oauth_provider_objects WHERE kind = 'FinishNetwork'`,
+      );
+      let exchanged = await cliExchangeFrom(ELSEWHERE, code);
+      assert.strictEqual(exchanged.status, 200, 'unknown is not refused');
+      assert.deepEqual(
+        (await grantEnds()).map(({ ended_reason }) => ended_reason),
+        [null, null, null],
+        'no grant ended',
+      );
+    });
+
+    test('a refusal counts against the failure limit of the address that sent it', async function (assert) {
+      await enforcing({
+        tokenLimit: {
+          ...ROOMY_TOKEN_LIMIT,
+          failures: {
+            ...ROOMY_TOKEN_LIMIT.failures,
+            perAddress: { requests: 1, windowSeconds: 600 },
+          },
+        },
+      });
+      let code = await cliCodeFinishedAt(HOME);
+      let refused = await cliExchangeFrom(ELSEWHERE, code);
+      assert.strictEqual(refused.status, 400, refused.text);
+      let next = await tokenRequest(server!, {
+        grant_type: 'authorization_code',
+        client_id: BOXEL_CLI_CLIENT_ID,
+        code: 'not-a-code',
+        code_verifier: OAUTH_TEST_CODE_VERIFIER,
+        redirect_uri: CLI_REDIRECT_URI,
+      }).set('X-Forwarded-For', ELSEWHERE);
+      assert.strictEqual(
+        next.status,
+        429,
+        'the address has no failures left after the refusal',
+      );
+    });
+
+    test("a client that isn't a pre-registered app on the user's computer is never refused for its network", async function (assert) {
+      await enforcing();
+      let registered = await supertest(server!)
+        .post('/_oauth-provider/reg')
+        .set('Host', OAUTH_TEST_SERVER_URL.host)
+        .set('X-Forwarded-For', HOME)
+        .set('Content-Type', 'application/json')
+        .send(
+          JSON.stringify({
+            client_name: 'Test App',
+            redirect_uris: [OAUTH_TEST_WEB_REDIRECT_URI],
+          }),
+        );
+      assert.strictEqual(registered.status, 201, registered.text);
+      let clientId = registered.body.client_id as string;
+      let code = await codeFinishedAt(HOME, clientId, {
+        redirectUri: OAUTH_TEST_WEB_REDIRECT_URI,
+      });
+      let exchanged = await exchangeOAuthCode(server!, clientId, code).set(
+        'X-Forwarded-For',
+        ELSEWHERE,
+      );
+      assert.strictEqual(exchanged.status, 200, exchanged.text);
     });
   });
 });

@@ -1,6 +1,7 @@
 import type Koa from 'koa';
 import {
   DAYS_PER_AVERAGE_MONTH,
+  dbAdapterQuerier,
   getAutomationRun,
   getAutomationStorage,
   isAutomationRunId,
@@ -67,6 +68,7 @@ import {
   AUTOMATION_NOTICE_RESOURCE_TYPE,
   AUTOMATION_RESOURCE_TYPE,
   AUTOMATION_ROUTE_AUTOMATION_PARAM,
+  AUTOMATION_ROUTE_SPAN_PARAM,
   AUTOMATION_ROUTE_PATH_PARAM,
   AUTOMATION_ROUTE_STAGED_REALM_PARAM,
   AUTOMATION_ROUTE_REALM_PARAM,
@@ -81,8 +83,20 @@ import {
   AUTOMATION_RUN_REPORT_RESOURCE_TYPE,
   AUTOMATION_RUN_RESOURCE_TYPE,
   AUTOMATION_STORAGE_RESOURCE_TYPE,
+  AUTOMATION_COST_DAYS,
+  AUTOMATION_COST_MONTHS,
+  AUTOMATION_COST_RESOURCE_TYPE,
+  type AutomationCostChange,
+  type AutomationCostDocument,
+  type AutomationCostSpan,
   type AutomationRunLogDocument,
 } from '@cardstack/runtime-common/automation-routes';
+import {
+  automationCreditsByDay,
+  utcDayStart,
+  type AutomationCostKind,
+  type AutomationDayCredits,
+} from '@cardstack/runtime-common/automation-spend';
 import {
   sendResponseForError,
   setContextResponse,
@@ -1732,5 +1746,200 @@ export function handleAutomationStorage(args: CreateRoutesArgs): Handler {
         },
       },
     });
+  });
+}
+
+// The automation's changes since `since` (unix seconds), oldest first, each
+// with what it changed from the change before it: the history's last row
+// before `since` is read too, so the first change in the span is told from
+// the state the span began in. A row with nothing before it, or with a
+// switch-off before it, is a switch-on, and a row in state `off` is a
+// switch-off.
+async function automationCostChanges(
+  dbAdapter: DBAdapter,
+  automationId: RealmResourceIdentifier,
+  since: number,
+): Promise<AutomationCostChange[]> {
+  let rows = await query(dbAdapter, [
+    `SELECT * FROM (
+       (SELECT id, payer, state, pause_reason, daily_credits, monthly_credits,
+          changed_at
+        FROM automation_changes WHERE automation_id =`,
+    param(automationId),
+    'AND changed_at < to_timestamp(',
+    param(since),
+    `) ORDER BY changed_at DESC, id DESC LIMIT 1)
+       UNION ALL
+       (SELECT id, payer, state, pause_reason, daily_credits, monthly_credits,
+          changed_at
+        FROM automation_changes WHERE automation_id =`,
+    param(automationId),
+    'AND changed_at >= to_timestamp(',
+    param(since),
+    `))
+     ) c ORDER BY changed_at, id`,
+  ]);
+  let credits = (value: unknown) => (value == null ? null : Number(value));
+  let changes: AutomationCostChange[] = [];
+  let previous: (typeof rows)[number] | undefined;
+  for (let row of rows) {
+    let at = new Date(row.changed_at as string);
+    if (at.getTime() / 1000 >= since) {
+      let kinds: AutomationCostChange['kinds'] = [];
+      if (!previous || previous.state === 'off') {
+        kinds.push('switched-on');
+      } else if (row.state === 'off') {
+        kinds.push('switched-off');
+      } else {
+        if (
+          row.state !== previous.state ||
+          row.pause_reason !== previous.pause_reason
+        ) {
+          kinds.push('state');
+        }
+        if (row.payer !== previous.payer) {
+          kinds.push('payer');
+        }
+        if (
+          credits(row.daily_credits) !== credits(previous.daily_credits) ||
+          credits(row.monthly_credits) !== credits(previous.monthly_credits)
+        ) {
+          kinds.push('limits');
+        }
+      }
+      changes.push({
+        at: at.toISOString(),
+        day: at.toISOString().slice(0, 10),
+        kinds,
+        state: row.state as AutomationCostChange['state'],
+        pauseReason: (row.pause_reason as string | null) ?? null,
+        dailyCredits: credits(row.daily_credits),
+        monthlyCredits: credits(row.monthly_credits),
+      });
+    }
+    previous = row;
+  }
+  return changes;
+}
+
+// What one UTC day or month was charged, from the days it covers.
+function costSpan(entries: AutomationDayCredits[]): AutomationCostSpan {
+  let credits: AutomationCostSpan['credits'] = {};
+  let runs = 0;
+  for (let entry of entries) {
+    runs += entry.runs;
+    for (let [kind, amount] of Object.entries(entry.credits) as [
+      AutomationCostKind,
+      number,
+    ][]) {
+      credits[kind] = (credits[kind] ?? 0) + amount;
+    }
+  }
+  let total = Object.values(credits).reduce((sum, n) => sum + n, 0);
+  return { credits, total, runs };
+}
+
+// `GET /_automation-cost?realm=<realm URL>&automation=<card URL>`: what the
+// automation was charged on each of the last `AUTOMATION_COST_DAYS` UTC days
+// and in each of the last `AUTOMATION_COST_MONTHS` UTC months, by kind, every
+// span listed even when nothing was charged in it; the daily and monthly caps
+// its payer agreed to; and the changes in those months that a chart marks
+// (see `AutomationCostDocument`). The days and months are the UTC ones the
+// caps count, and the charges are the ones the caps count
+// (`automationCreditsByDay`), so a span's total is what a cap compared for
+// it. A Preview or a Run now is charged to whoever clicked, so neither is
+// counted. With `span=days` it answers the days alone, with no months, so a
+// 30-day spark reads 30 days of charges and not up to a year's.
+export function handleAutomationCost(args: CreateRoutesArgs): Handler {
+  return automationHandler(async (ctxt) => {
+    let caller = callerOf(ctxt);
+    let realmURL = await directlyWrittenRealm(
+      args.dbAdapter,
+      args.matrixClient.serverName,
+      caller,
+      ctxt.URL.searchParams.get(AUTOMATION_ROUTE_REALM_PARAM),
+    );
+    let automationId = automationIn(
+      realmURL,
+      ctxt.URL.searchParams.get(AUTOMATION_ROUTE_AUTOMATION_PARAM),
+      args.virtualNetwork,
+    );
+    // A card URL under this realm's URL can belong to another realm mounted
+    // beneath it, so the automation's row counts only where it records the
+    // realm the caller writes. A card with no row there has no spending to
+    // show: every charge the caps count names a switched-on automation.
+    let automationRow = await getAutomation(args.dbAdapter, automationId);
+    let row =
+      automationRow &&
+      args.virtualNetwork.toURLHref(automationRow.realm) === realmURL.href
+        ? automationRow
+        : undefined;
+
+    let today = new Date(utcDayStart(Math.floor(now() / 1000)) * 1000);
+    let dayMs = 24 * 60 * 60 * 1000;
+    let firstDay = today.getTime() - (AUTOMATION_COST_DAYS - 1) * dayMs;
+    let monthStart = (offset: number) =>
+      new Date(
+        Date.UTC(
+          today.getUTCFullYear(),
+          today.getUTCMonth() - (AUTOMATION_COST_MONTHS - 1) + offset,
+          1,
+        ),
+      );
+    let span = ctxt.URL.searchParams.get(AUTOMATION_ROUTE_SPAN_PARAM);
+    if (span !== null && span !== 'days') {
+      throw new AutomationRouteError(400, '`span` is `days` or left out');
+    }
+    let daysOnly = span === 'days';
+    let since =
+      (daysOnly ? firstDay : Math.min(firstDay, monthStart(0).getTime())) /
+      1000;
+    let [byDay, changes] = row
+      ? await Promise.all([
+          automationCreditsByDay(
+            dbAdapterQuerier(args.dbAdapter),
+            automationId,
+            since,
+          ),
+          automationCostChanges(args.dbAdapter, automationId, since),
+        ])
+      : [new Map<string, AutomationDayCredits>(), []];
+
+    let days = Array.from({ length: AUTOMATION_COST_DAYS }, (_, i) => {
+      let day = new Date(firstDay + i * dayMs).toISOString().slice(0, 10);
+      let entry = byDay.get(day);
+      return { day, ...costSpan(entry ? [entry] : []) };
+    });
+    let months = Array.from(
+      { length: daysOnly ? 0 : AUTOMATION_COST_MONTHS },
+      (_, i) => {
+        let month = monthStart(i).toISOString().slice(0, 7);
+        return {
+          month,
+          ...costSpan(
+            [...byDay.entries()]
+              .filter(([day]) => day.startsWith(`${month}-`))
+              .map(([, entry]) => entry),
+          ),
+        };
+      },
+    );
+
+    let document: AutomationCostDocument = {
+      data: {
+        type: AUTOMATION_COST_RESOURCE_TYPE,
+        id: args.virtualNetwork.toURLHref(automationId),
+        attributes: {
+          today: today.toISOString().slice(0, 10),
+          switchedOn: row !== undefined,
+          dailyCredits: row?.capsSnapshot.dailyCredits ?? null,
+          monthlyCredits: row?.capsSnapshot.monthlyCredits ?? null,
+          days,
+          months,
+          changes,
+        },
+      },
+    };
+    await sendJSON(ctxt, 200, document);
   });
 }

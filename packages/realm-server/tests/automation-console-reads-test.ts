@@ -42,6 +42,12 @@ import {
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
 import {
+  automationCreditsSince,
+  utcDayStart,
+  utcMonthStart,
+} from '@cardstack/runtime-common/automation-spend';
+import {
+  AUTOMATION_COST_PATH,
   AUTOMATION_PREVIEW_FILE_PATH,
   AUTOMATION_RUN_LOG_PATH,
   AUTOMATION_RUN_REPORT_PATH,
@@ -54,7 +60,7 @@ import {
 } from './helpers/index.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 import { resolveLogLine } from '../handlers/handle-request-forward.ts';
-import { exactMeteredCredits } from '../lib/metered-charge.ts';
+import { exactMeteredCredits, recordPricing } from '../lib/metered-charge.ts';
 import { BYTES_PER_GB, currentPricing } from '../lib/pricing.ts';
 
 // What the automations console reads: a run's report, a Preview's staged
@@ -1230,6 +1236,362 @@ module(basename(import.meta.filename), function (hooks) {
       });
       assert.strictEqual(reader.status, 403, reader.text);
       let outside = await get(AUTOMATION_STORAGE_PATH, WRITER, {
+        automation: `${OTHER_REALM}automation/x`,
+      });
+      assert.strictEqual(outside.status, 400, outside.text);
+    });
+  });
+
+  module('an automation’s cost', function () {
+    const CAPS = { dailyCredits: 500, monthlyCredits: 10_000 };
+
+    async function switchOn(payer = OWNER, realmId = ri(realm.url)) {
+      await query(dbAdapter, [
+        'INSERT INTO automations (automation_id, realm, payer, state, caps_snapshot, trigger_runs, scheduled_since) VALUES (',
+        param(rri(automationURL())),
+        ',',
+        param(realmId),
+        ',',
+        param(payer),
+        ", 'active',",
+        param(JSON.stringify(CAPS)),
+        "::jsonb, '{}'::jsonb, now())",
+      ]);
+    }
+
+    // A run's charge splits between run time and outside calls in fractions
+    // of a credit, so sums are compared to within rounding.
+    function near(
+      assert: Assert,
+      actual: number,
+      expected: number,
+      message?: string,
+    ) {
+      assert.true(
+        Math.abs(actual - expected) < 1e-6,
+        `${message ?? 'equal'}: ${actual} ≈ ${expected}`,
+      );
+    }
+
+    // A run of one of the automation's own triggers, started.
+    async function triggerRun(): Promise<AutomationRun> {
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(realm.url),
+        trigger: 'nightly',
+        slot: randomUUID(),
+        actsAs: OWNER,
+        dryRun: false,
+      });
+      await setRun(run.id, 'started_at = created_at');
+      return run;
+    }
+
+    // Moves a run, and every ledger row that names it, `days` days back.
+    async function backdate(runId: string, days: number) {
+      await setRun(runId, `created_at = created_at - interval '${days} days'`);
+      await dbAdapter.execute(
+        `UPDATE credits_ledger SET created_at = created_at - $2 WHERE run_id = $1`,
+        { bind: [runId, days * 24 * 60 * 60] },
+      );
+    }
+
+    function costGet(user: string) {
+      return get(AUTOMATION_COST_PATH, user, { automation: automationURL() });
+    }
+
+    test('a direct writer reads each day’s and month’s charges by kind, the ones the caps count', async function (assert) {
+      await switchOn();
+      let owner = await ownerUser();
+      let pricing = currentPricing()!;
+      await recordPricing(dbAdapter, pricing);
+
+      // Today: a run whose charge prices tab time and a download, its AI and
+      // the indexing of its saved files.
+      let today = await triggerRun();
+      let usage = { prerender_tab_seconds: 600, downloaded_gb: 0.05 };
+      let runCredits = Math.ceil(exactMeteredCredits(usage, pricing));
+      assert.strictEqual(
+        await spendCredits(
+          dbAdapter,
+          owner.id,
+          runCredits,
+          {
+            kind: 'run',
+            runId: today.id,
+            realm: ri(realm.url),
+            pricingVersion: pricing.version,
+          },
+          usage,
+        ),
+        'charged',
+      );
+      await spendCredits(dbAdapter, owner.id, 7, {
+        kind: 'ai',
+        runId: today.id,
+        realm: ri(realm.url),
+      });
+      await spendCredits(dbAdapter, owner.id, 2, {
+        kind: 'run_indexing',
+        runId: today.id,
+        realm: ri(realm.url),
+        pricingVersion: pricing.version,
+      });
+      // Today's storage charge, for yesterday's storage.
+      await spendCredits(dbAdapter, owner.id, 1, {
+        kind: 'storage',
+        realm: ri(realm.url),
+        automationId: rri(automationURL()),
+        day: daysAgo(1),
+        pricingVersion: 'test',
+      });
+      // A Run now is charged to whoever clicked, so it isn't counted.
+      let runNow = await newRun(OWNER);
+      await spendCredits(dbAdapter, owner.id, 40, {
+        kind: 'ai',
+        runId: runNow.id,
+        realm: ri(realm.url),
+      });
+      // Three days ago: a run whose charge names a pricing version with no
+      // recorded rates, so the whole charge is run time.
+      let earlier = await triggerRun();
+      await spendCredits(dbAdapter, owner.id, 5, {
+        kind: 'run',
+        runId: earlier.id,
+        realm: ri(realm.url),
+        pricingVersion: 'unrecorded',
+      });
+      await backdate(earlier.id, 3);
+
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.strictEqual(response.headers['cache-control'], 'no-store');
+      let { data } = response.body;
+      assert.strictEqual(data.type, 'automation-cost');
+      assert.strictEqual(data.id, automationURL());
+      let a = data.attributes;
+      assert.strictEqual(a.today, daysAgo(0));
+      assert.true(a.switchedOn);
+      assert.strictEqual(a.dailyCredits, 500);
+      assert.strictEqual(a.monthlyCredits, 10_000);
+      assert.strictEqual(a.days.length, 30, 'thirty days are listed');
+      assert.strictEqual(a.days[0].day, daysAgo(29), 'oldest first');
+      assert.strictEqual(a.months.length, 12, 'twelve months are listed');
+      assert.strictEqual(a.months[11].month, daysAgo(0).slice(0, 7));
+
+      let todays = a.days[29];
+      let tabUsd =
+        usage.prerender_tab_seconds * pricing.prerenderTabUsdPerSecond;
+      let downloadUsd = usage.downloaded_gb * pricing.values.usdPerDownloadedGb;
+      let outside = (runCredits * downloadUsd) / (tabUsd + downloadUsd);
+      assert.strictEqual(todays.runs, 1, 'the Run now is not counted');
+      near(assert, todays.credits.outsideCalls, outside);
+      near(assert, todays.credits.runTime, runCredits - outside);
+      assert.strictEqual(todays.credits.ai, 7);
+      assert.strictEqual(todays.credits.indexing, 2);
+      assert.strictEqual(todays.credits.storage, 1);
+      near(assert, todays.total, runCredits + 10);
+
+      let threeDaysAgo = a.days[26];
+      assert.deepEqual(threeDaysAgo.credits, { runTime: 5 });
+      assert.strictEqual(threeDaysAgo.runs, 1);
+      assert.deepEqual(a.days[27].credits, {}, 'a day with no charge is 0');
+      assert.strictEqual(a.days[27].total, 0);
+
+      let spentToday = await automationCreditsSince(
+        dbAdapterQuerier(dbAdapter),
+        rri(automationURL()),
+        utcDayStart(Math.floor(Date.now() / 1000)),
+      );
+      near(assert, todays.total, spentToday, 'the daily cap counts it');
+      let spentThisMonth = await automationCreditsSince(
+        dbAdapterQuerier(dbAdapter),
+        rri(automationURL()),
+        utcMonthStart(Math.floor(Date.now() / 1000)),
+      );
+      near(
+        assert,
+        a.months[11].total,
+        spentThisMonth,
+        'the monthly cap counts it',
+      );
+      let summed = a.days
+        .filter((d: { day: string }) => d.day.startsWith(a.months[11].month))
+        .reduce((sum: number, d: { total: number }) => sum + d.total, 0);
+      near(assert, a.months[11].total, summed, 'a month sums its days');
+    });
+
+    test('each change to the payer, the state or the caps is listed with what it changed', async function (assert) {
+      await switchOn();
+      let id = rri(automationURL());
+      let update = async (set: string) =>
+        await dbAdapter.execute(
+          `UPDATE automations SET ${set} WHERE automation_id = $1`,
+          { bind: [id] },
+        );
+      await update(`state = 'paused', pause_reason = 'requested'`);
+      await update(
+        `state = 'active', pause_reason = NULL, payer = '${WRITER}', caps_snapshot = '{"dailyCredits": 800, "monthlyCredits": 10000}'::jsonb`,
+      );
+      // A change to anything else is not one the chart marks.
+      await update(`next_run = now() + interval '1 hour'`);
+
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      let a = response.body.data.attributes;
+      assert.deepEqual(
+        a.changes.map(
+          (c: {
+            kinds: string[];
+            state: string;
+            pauseReason: string | null;
+            dailyCredits: number | null;
+          }) => [c.kinds, c.state, c.pauseReason, c.dailyCredits],
+        ),
+        [
+          [['switched-on'], 'active', null, 500],
+          [['state'], 'paused', 'requested', 500],
+          [['state', 'payer', 'limits'], 'active', null, 800],
+        ],
+      );
+      assert.strictEqual(a.changes[0].day, daysAgo(0));
+      assert.notOk(response.text.includes(WRITER), 'no payer is named');
+      assert.notOk(response.text.includes(OWNER), 'no payer is named');
+      assert.strictEqual(a.dailyCredits, 800, 'the caps are the current ones');
+    });
+
+    test('a batch of AI counts once it settles, on the day it was charged, and a Run now’s batch never counts', async function (assert) {
+      await switchOn();
+      let owner = await ownerUser();
+      let batch = async (runId: string, batchId: string) => {
+        await recordAIBatch(dbAdapter, {
+          batchId,
+          runId,
+          actsAs: OWNER,
+          realm: ri(realm.url),
+          automationId: rri(automationURL()),
+          model: 'test/model',
+          requestCount: 1,
+          estimatedUsd: 0.01,
+          runAIReservation: `reservation-${batchId}`,
+          reservedCredits: 10,
+          deadline: new Date(Date.now() + 60 * 60 * 1000),
+          expiresAt: null,
+          state: 'completed',
+        });
+        await spendCredits(dbAdapter, owner.id, 9, {
+          kind: 'batched_ai',
+          realm: ri(realm.url),
+          runId,
+          batchId,
+        });
+      };
+      let settled = await triggerRun();
+      await batch(settled.id, 'batch-settled');
+      await recordAIBatchSettled(dbAdapter, 'batch-settled', {
+        usd: 0.009,
+        estimated: false,
+      });
+      // Charged, but not settled yet: the caps don't count it until it is.
+      let unsettled = await triggerRun();
+      await batch(unsettled.id, 'batch-unsettled');
+      // A Run now's batch is charged to whoever clicked.
+      let runNow = await newRun(OWNER);
+      await batch(runNow.id, 'batch-run-now');
+      await recordAIBatchSettled(dbAdapter, 'batch-run-now', {
+        usd: 0.009,
+        estimated: false,
+      });
+
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      let todays = response.body.data.attributes.days[29];
+      assert.deepEqual(todays.credits, { ai: 9 }, 'the settled batch alone');
+      let spentToday = await automationCreditsSince(
+        dbAdapterQuerier(dbAdapter),
+        rri(automationURL()),
+        utcDayStart(Math.floor(Date.now() / 1000)),
+      );
+      near(assert, todays.total, spentToday, 'the daily cap counts the same');
+    });
+
+    test('an automation switched off and on again keeps its history, with the off and the on listed', async function (assert) {
+      await switchOn();
+      await dbAdapter.execute(
+        `DELETE FROM automations WHERE automation_id = $1`,
+        { bind: [rri(automationURL())] },
+      );
+      await switchOn(WRITER);
+
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      assert.deepEqual(
+        response.body.data.attributes.changes.map(
+          (c: { kinds: string[]; state: string }) => [c.kinds, c.state],
+        ),
+        [
+          [['switched-on'], 'active'],
+          [['switched-off'], 'off'],
+          [['switched-on'], 'active'],
+        ],
+      );
+    });
+
+    test('`span=days` answers the days alone', async function (assert) {
+      await switchOn();
+      let response = await get(AUTOMATION_COST_PATH, WRITER, {
+        automation: automationURL(),
+        span: 'days',
+      });
+      assert.strictEqual(response.status, 200, response.text);
+      let a = response.body.data.attributes;
+      assert.strictEqual(a.days.length, 30);
+      assert.deepEqual(a.months, [], 'no months');
+      assert.strictEqual(a.changes.length, 1, 'today’s switch-on');
+
+      let bad = await get(AUTOMATION_COST_PATH, WRITER, {
+        automation: automationURL(),
+        span: 'weeks',
+      });
+      assert.strictEqual(bad.status, 400, bad.text);
+    });
+
+    test('an automation that isn’t switched on, or whose row records another realm, has no spending', async function (assert) {
+      let response = await costGet(WRITER);
+      assert.strictEqual(response.status, 200, response.text);
+      let a = response.body.data.attributes;
+      assert.false(a.switchedOn);
+      assert.strictEqual(a.dailyCredits, null);
+      assert.strictEqual(a.monthlyCredits, null);
+      assert.strictEqual(a.days.length, 30);
+      assert.true(
+        a.days.every((d: { total: number }) => d.total === 0),
+        'every day is 0',
+      );
+      assert.strictEqual(a.months.length, 12);
+      assert.deepEqual(a.changes, []);
+
+      await switchOn(OWNER, ri(OTHER_REALM));
+      let owner = await ownerUser();
+      await spendCredits(dbAdapter, owner.id, 3, {
+        kind: 'storage',
+        realm: ri(OTHER_REALM),
+        automationId: rri(automationURL()),
+        day: daysAgo(1),
+        pricingVersion: 'test',
+      });
+      let elsewhere = await costGet(WRITER);
+      assert.strictEqual(elsewhere.status, 200, elsewhere.text);
+      let e = elsewhere.body.data.attributes;
+      assert.false(e.switchedOn, 'a row of another realm reads as no row');
+      assert.strictEqual(e.days[29].total, 0);
+      assert.deepEqual(e.changes, []);
+    });
+
+    test('a caller who is not a direct writer is refused, and an automation outside the realm is a bad request', async function (assert) {
+      let reader = await costGet(READER);
+      assert.strictEqual(reader.status, 403, reader.text);
+      let outside = await get(AUTOMATION_COST_PATH, WRITER, {
         automation: `${OTHER_REALM}automation/x`,
       });
       assert.strictEqual(outside.status, 400, outside.text);

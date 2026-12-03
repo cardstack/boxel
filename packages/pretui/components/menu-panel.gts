@@ -254,7 +254,7 @@ export class MenuPanel extends Component<MenuPanelSignature> {
           font-weight: 600;
         }
         .pretui-menuitem[data-destructive='true'] {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
         }
         .pretui-menuitem[aria-disabled='true'] {
           /* dimmed, still focusable, still announced — HIG's "dim, don't
