@@ -965,10 +965,13 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
         matchedNothing = true;
       }
     }
-    // On a host URL, a card's own path answers 301 to the card's canonical
+    // On a host URL, a card's own path answers 302 to the card's canonical
     // address, so old links and pasted card URLs reach the address the site
-    // links to. A card no route fits is served at its own path, as is every
-    // card off a host URL. The reverse lookup of a card id template or a
+    // links to. It is a 302, not a 301, because a browser keeps a 301: the
+    // card's own path is stable, but its address moves when a route or a
+    // value changes, and a kept redirect would then send the visitor to an
+    // address that no longer serves the card. A card no route fits is served
+    // at its own path, as is every card off a host URL. The reverse lookup of a card id template or a
     // fixed card route reads only the path; a field match searches for the
     // card only once the path is known to be a card's own. While a route is
     // dropped because its type couldn't be read, the card is served at its
@@ -1005,7 +1008,7 @@ export function createServeIndex(deps: ServeIndexDeps): ServeIndexHandlers {
       });
       if (target && (await cardPathOnce())) {
         ctxt.redirect(target.href);
-        ctxt.status = 301;
+        ctxt.status = 302;
         return;
       }
     }
@@ -1429,12 +1432,12 @@ function routeRedirectTarget(
 }
 
 // Where a request for one of a card's paths that isn't its address (an
-// alias, or on a host URL the card's own path) sends it with its 301: the
-// canonical address of the card, worked out from the index as the visitor.
-// `routes` is the whole validated tree, and `servedPathname` the path the
-// card is served at when there is no redirect. `undefined` when the card is
-// served there instead, which it is whenever a permanent redirect could be
-// wrong or can't be worked out:
+// alias, or on a host URL the card's own path) redirects it: the canonical
+// address of the card, worked out from the index as the visitor. `routes` is
+// the whole validated tree, and `servedPathname` the path the card is served
+// at when there is no redirect. `undefined` when the card is served there
+// instead, which it is whenever the redirect could be wrong or can't be
+// worked out:
 // - the card has no canonical address, or it is `servedPathname`;
 // - the address resolves to another card, which has the same value;
 // - a lookup fails or is refused.

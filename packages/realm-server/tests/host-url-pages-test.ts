@@ -414,9 +414,13 @@ module(basename(import.meta.filename), function (hooks) {
     ]);
   });
 
-  test("a routed card's own path on a host URL answers 301 to its address, and is served as before off a host URL", async function (assert) {
+  test("a routed card's own path on a host URL answers 302 to its address, and is served as before off a host URL", async function (assert) {
     let ownPath = await page('/team/ada?ref=newsletter', GOVERNED_HOST);
-    assert.strictEqual(ownPath.status, 301, ownPath.text.slice(0, 300));
+    assert.strictEqual(ownPath.status, 302, ownPath.text.slice(0, 300));
+    assert.true(
+      /\b(no-store|no-cache)\b/.test(ownPath.headers['cache-control'] ?? ''),
+      'the redirect is checked again before each use',
+    );
     assert.strictEqual(
       ownPath.headers.location,
       `http://${GOVERNED_HOST}/people/ada?ref=newsletter`,
