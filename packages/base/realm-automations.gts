@@ -985,7 +985,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                 data-test-realm-automation-readers
               >
                 <h3 id='realm-automation-readers-title' class='readers-title'>
-                  Automations in other workspaces that read this workspace
+                  Automations in other workspaces that read or write this
+                  workspace
                 </h3>
                 {{#if this.readersFailed}}
                   <Alert
@@ -1022,7 +1023,7 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                   </p>
                   <List
                     @items={{this.readers}}
-                    @label='Automations in other workspaces that read this workspace'
+                    @label='Automations in other workspaces that read or write this workspace'
                     @rowLabel={{readerTitle}}
                     @divided={{false}}
                     data-test-realm-automation-readers-list
@@ -1040,7 +1041,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                     @size='s'
                     data-test-realm-automation-readers-empty
                   >
-                    No automation in another workspace reads this workspace.
+                    No automation in another workspace reads or writes this
+                    workspace.
                   </EmptyState>
                 {{/if}}
               </section>

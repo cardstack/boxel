@@ -1086,6 +1086,48 @@ module('Acceptance | automation edit format', function (hooks) {
       'removing it is saved',
     );
   });
+  test('another workspace is added as Read, and the workspace’s row switches the workspace to Read and write', async function (assert) {
+    const OTHER = 'https://other.example/team/';
+    await openEdit();
+    assert
+      .dom('[data-test-automation-edit-realms]')
+      .includesText(
+        'Boxel adds each workspace set to Read, and the switch on the workspace’s row sets Read or Read and write.',
+      );
+    assert.dom('[data-test-automation-edit-realm]').doesNotExist();
+
+    await fillIn('[data-test-automation-realm-url]', OTHER);
+    await click('[data-test-automation-add-realm-url]');
+    await waitForSave(
+      (d) =>
+        d.attributes.realms?.length === 1 &&
+        d.attributes.realms[0].realm === OTHER &&
+        d.attributes.realms[0].access === 'read',
+      'the workspace is saved with read access',
+    );
+    let access = '[data-test-automation-edit-realm-access="0"]';
+    assert
+      .dom(`${access} [data-test-pretui-segmented-option="read"]`)
+      .isChecked('the new row shows Read');
+    assert
+      .dom('[data-test-automation-remove-realm="0"]')
+      .hasAria('label', `Remove the workspace ${OTHER}`);
+
+    await click(`${access} [data-test-pretui-segmented-option="write"]`);
+    await waitForSave(
+      (d) => d.attributes.realms?.[0]?.access === 'write',
+      'the switch saves write access',
+    );
+    assert
+      .dom(`${access} [data-test-pretui-segmented-option="write"]`)
+      .isChecked('the row shows Read and write');
+
+    await click('[data-test-automation-remove-realm="0"]');
+    await waitForSave(
+      (d) => (d.attributes.realms ?? []).length === 0,
+      'removing the workspace is saved',
+    );
+  });
   test('the fitted view says when it runs, and flags a missing script and batched AI', async function (assert) {
     await visitOperatorMode({
       submode: 'code',

@@ -605,7 +605,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
-    test('sees the automations in other workspaces that read this workspace', async function (assert) {
+    test('sees the automations in other workspaces that read or write this workspace', async function (assert) {
       let roster = 'http://localhost:4202/test/roster/';
       let calendar = 'http://localhost:4202/test/calendar/';
       let untitled = `${roster}Automation/5f0c3a52-8e1b-4c1e-9a43-0d7f2b6e91aa`;
@@ -668,7 +668,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
 
       assert
         .dom('[data-test-realm-automation-readers] h3')
-        .hasText('Automations in other workspaces that read this workspace');
+        .hasText(
+          'Automations in other workspaces that read or write this workspace',
+        );
       assert
         .dom('[data-test-realm-automation-readers-hint]')
         .containsText(
@@ -723,14 +725,14 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
-    test('sees that no automation in another workspace reads this workspace', async function (assert) {
+    test('sees that no automation in another workspace reads or writes this workspace', async function (assert) {
       answer = { status: 200, data: [] };
       await visitConfig();
       await waitFor('[data-test-realm-automation-readers-empty]');
       assert
         .dom('[data-test-realm-automation-readers-empty]')
         .containsText(
-          'No automation in another workspace reads this workspace.',
+          'No automation in another workspace reads or writes this workspace.',
         );
       assert
         .dom('[data-test-realm-automation-readers-hint]')
