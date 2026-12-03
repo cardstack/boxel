@@ -116,9 +116,7 @@ export async function deleteWorkspace(
   realm.removeRealm(realmURL);
 
   if (isActiveWorkspace) {
-    operatorModeStateService.clearStacks();
-    await operatorModeStateService.updateCodePath(null);
-    operatorModeStateService.openWorkspaceChooser();
+    await operatorModeStateService.leaveRemovedWorkspace();
   }
   return { url: realmURL };
 }

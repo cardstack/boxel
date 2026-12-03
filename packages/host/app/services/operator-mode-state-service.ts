@@ -1695,6 +1695,19 @@ export default class OperatorModeStateService extends Service {
     this.schedulePersist();
   }
 
+  // Leaves a workspace that was removed while on screen, for the dashboard,
+  // in interact mode as opening a workspace does. With nothing open, the
+  // current realm falls back to the workspace last opened, so that is
+  // forgotten too. It is cleared first: `openRealmURL` doesn't track it, and
+  // recomputes only when the stacks, code path or submode change.
+  async leaveRemovedWorkspace() {
+    this.cachedRealmURL = null;
+    this.clearStacks();
+    await this.updateCodePath(null);
+    this.updateSubmode(Submodes.Interact);
+    this.openWorkspaceChooser();
+  }
+
   closeWorkspaceChooser() {
     this._state.workspaceChooserOpened = false;
     this.schedulePersist();
