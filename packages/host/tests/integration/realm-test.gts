@@ -3587,6 +3587,11 @@ posts/ignore-me.gts
       null,
       'includePrerenderedDefaultRealmIndex',
     );
+    assert.strictEqual(
+      attributes.realmExtensionModules,
+      null,
+      'realmExtensionModules',
+    );
   });
 
   test('realm can serve info requests if the RealmConfig card is missing', async function (assert) {

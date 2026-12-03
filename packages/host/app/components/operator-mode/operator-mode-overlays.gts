@@ -68,6 +68,7 @@ import type {
   BaseDef,
   CardCrudFunctions,
   CardDef,
+  FileDef,
   Format,
 } from '@cardstack/base/card-api';
 
@@ -657,8 +658,8 @@ export default class OperatorModeOverlays extends Overlays {
       return this.actionFailures.menuItems(menuItems, { subject });
     }
 
-    const cardMenuItems = this.realmExtensions.cardMenuItems(
-      cardDefOrId as CardDef,
+    const cardMenuItems = this.realmExtensions.menuItems(
+      cardDefOrId as CardDef | FileDef,
       {
         canEdit: this.realm.canWrite(cardId),
         // A field overlay offers no Delete, so it asks the realm nothing.
