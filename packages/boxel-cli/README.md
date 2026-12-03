@@ -85,6 +85,8 @@ A realm server that doesn't offer OAuth sign-in fails it. These sign in with Mat
 - `--host-url` opens the host app's own `/cli-auth` page at that origin; with `--no-browser` it asks for a username and password in the terminal.
 - `boxel profile migrate` builds a profile from `MATRIX_URL`, `MATRIX_USERNAME`, `MATRIX_PASSWORD` and `REALM_SERVER_URL`.
 
+Once you sign in, in the browser, with a code or on the `--host-url` page, the profile is saved without further questions, replacing one already saved for that account (`-n` names it; otherwise it keeps its name, or a new one is named `<username> · <domain>`). The exception is an OAuth sign-in over a profile signed in with Matrix, which the terminal asks about first, since getting the Matrix profile back takes a password sign-in. It becomes the active profile only when no profile is active; otherwise the terminal asks whether to switch to it, and without a terminal it prints the `boxel profile switch` command. The terminal password sign-in still asks before it replaces a profile, and for its display name, offering `-n` as the answer.
+
 `--oauth` is accepted and does nothing. Profiles you already have keep working. `boxel profile` suggests signing a Matrix profile in again with OAuth where its realm server offers it; signing in again as the same account signs the Matrix token out.
 
 ### Acting as another profile with `--profile`
