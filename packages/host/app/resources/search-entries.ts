@@ -140,6 +140,8 @@ export class SearchEntriesResource extends Resource<Args> {
   // The cards whose realm has been looked up. Each is looked up once, so a
   // card whose realm doesn't answer isn't looked up again on every refresh.
   #lookedUpCardURLs = new Set<string>();
+  // The lookups of those cards' realms still in flight, by card URL.
+  #pendingRealmLookups = new Map<string, Promise<void>>();
   private subscriptions: { realm: string; unsubscribe: () => void }[] = [];
   private _entries = new TrackedArray<SearchEntry>();
   @tracked private _meta: EntryCollectionDocument['meta'] = {
@@ -462,7 +464,7 @@ export class SearchEntriesResource extends Resource<Args> {
     }
     this.#lookedUpCardURLs.add(url);
     let token = waiter.beginAsync();
-    void this.realm
+    let lookup = this.realm
       .findRealmURLOf(url)
       .then((realmURL) => {
         if (
@@ -473,7 +475,19 @@ export class SearchEntriesResource extends Resource<Args> {
           this.#flushEventRefresh();
         }
       })
-      .finally(() => waiter.endAsync(token));
+      .finally(() => {
+        this.#pendingRealmLookups.delete(url);
+        waiter.endAsync(token);
+      });
+    this.#pendingRealmLookups.set(url, lookup);
+  }
+
+  // The lookups still pending for these cards' realms.
+  #pendingRealmLookupsOf(cardUrls: string[]): Promise<void>[] {
+    return cardUrls.flatMap((cardUrl) => {
+      let lookup = this.#pendingRealmLookups.get(stripJsonSuffix(cardUrl));
+      return lookup ? [lookup] : [];
+    });
   }
 
   // Listens to each realm for the events that can move this query's results.
@@ -626,7 +640,21 @@ export class SearchEntriesResource extends Resource<Args> {
     this.#refreshEpoch++;
     try {
       if (this.#findsRealmsOfCards) {
-        let realms = this.#realmsOfCards(query.cardUrls ?? []);
+        let cardUrls = query.cardUrls ?? [];
+        let realms = this.#realmsOfCards(cardUrls);
+        // With no card's realm known, an answer now would read as "none of
+        // these cards exist", so the run waits for the lookups, then searches
+        // the realms they found, or answers that nothing matched.
+        let lookups = this.#pendingRealmLookupsOf(cardUrls);
+        if (realms.length === 0 && lookups.length > 0) {
+          await Promise.all(lookups);
+          // A query set meanwhile owns the realms and subscriptions; its own
+          // run starts next.
+          if (this.#previousQuery !== query || !this.#findsRealmsOfCards) {
+            return;
+          }
+          realms = this.#realmsOfCards(cardUrls);
+        }
         if (
           this.subscriptions.length === 0 ||
           !isEqual(realms, this.realmsToSearch)
