@@ -2,11 +2,16 @@
 // MCP request over Streamable HTTP, statelessly: plain JSON responses, no
 // session and no event stream, so any replica can answer any request.
 //
-// It answers `initialize`, `ping` and `tools/list`. It serves no tools, so the
-// list is empty and every tool call is refused.
+// It answers `initialize`, `ping`, `tools/list` and `tools/call`. Each tool
+// names the scope it needs (ADR 021 §1.3): `tools/list` lists only the tools
+// whose scope the caller holds, and a request that calls any other tool is
+// refused whole, before anything in it runs, as an `McpScopeRefusal` for
+// whoever mounted the handler to answer. A tool that names no scope is never
+// served.
 //
-// The handler reads no credentials. Whoever mounts it verifies the caller first
-// and limits the size of the body it passes in.
+// The handler reads no credentials. Whoever mounts it verifies the caller
+// first, passes in only the caller's scopes, and limits the size of the body
+// it passes in.
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
@@ -17,13 +22,24 @@ import {
   McpError,
 } from '@modelcontextprotocol/sdk/types.js';
 
-import type { McpHandler, McpHandlerOptions } from './types.ts';
+import { MCP_TOOLS } from './tools.ts';
+import type {
+  McpCaller,
+  McpHandler,
+  McpHandlerOptions,
+  McpScopeRefusal,
+  McpTool,
+} from './types.ts';
 
 export const MCP_SERVER_NAME = 'boxel';
 export const MCP_SERVER_VERSION = '0.0.0';
 
-export function createMcpHandler(_options: McpHandlerOptions): McpHandler {
-  return async function handleMcpRequest(request: Request): Promise<Response> {
+export function createMcpHandler(options: McpHandlerOptions): McpHandler {
+  let tools = servedTools(options.tools ?? MCP_TOOLS);
+  return async function handleMcpRequest(
+    request: Request,
+    caller: McpCaller,
+  ): Promise<Response | McpScopeRefusal> {
     // A stateless server opens no event stream and has no session to end, so
     // only `POST` is served. The SDK's transport would answer `GET` with an
     // empty stream, which a client reopens again and again, and `DELETE` with
@@ -31,9 +47,13 @@ export function createMcpHandler(_options: McpHandlerOptions): McpHandler {
     if (request.method !== 'POST') {
       return methodNotAllowed();
     }
+    let refusal = await scopeRefusal(request, tools, caller);
+    if (refusal) {
+      return refusal;
+    }
     // A new server and transport answer each request, since nothing is kept
     // between requests.
-    let server = buildServer();
+    let server = buildServer(tools, caller);
     let transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -61,17 +81,91 @@ function methodNotAllowed(): Response {
   );
 }
 
-function buildServer(): Server {
+// The tools that may be served, by name: each that names a scope. The type
+// requires one, but a tool built outside TypeScript may still lack it.
+function servedTools(tools: readonly McpTool[]): Map<string, McpTool> {
+  let served = new Map<string, McpTool>();
+  for (let tool of tools) {
+    if (typeof tool.scope === 'string' && tool.scope.length > 0) {
+      served.set(tool.definition.name, tool);
+    }
+  }
+  return served;
+}
+
+function holds(caller: McpCaller, tool: McpTool): boolean {
+  return caller.scopes.includes(tool.scope);
+}
+
+// The refusal for a request that calls a served tool whose scope the caller
+// doesn't hold, looking at every message in it, since the transport accepts a
+// JSON-RPC batch. A body that isn't JSON, a message that isn't a tool call,
+// and a call to a tool that isn't served are left for the transport and the
+// server to answer.
+async function scopeRefusal(
+  request: Request,
+  tools: Map<string, McpTool>,
+  caller: McpCaller,
+): Promise<McpScopeRefusal | undefined> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await request.clone().text());
+  } catch {
+    return undefined;
+  }
+  for (let message of Array.isArray(parsed) ? parsed : [parsed]) {
+    let name = toolCallName(message);
+    let tool = name === undefined ? undefined : tools.get(name);
+    if (tool && !holds(caller, tool)) {
+      return {
+        refused: 'insufficient-scope',
+        scope: tool.scope,
+        tool: tool.definition.name,
+      };
+    }
+  }
+  return undefined;
+}
+
+function toolCallName(message: unknown): string | undefined {
+  if (typeof message !== 'object' || message === null) {
+    return undefined;
+  }
+  let { method, params } = message as { method?: unknown; params?: unknown };
+  if (method !== 'tools/call' || typeof params !== 'object' || !params) {
+    return undefined;
+  }
+  let { name } = params as { name?: unknown };
+  return typeof name === 'string' ? name : undefined;
+}
+
+function buildServer(tools: Map<string, McpTool>, caller: McpCaller): Server {
   let server = new Server(
     { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [...tools.values()]
+      .filter((tool) => holds(caller, tool))
+      .map((tool) => tool.definition),
+  }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    throw new McpError(
-      ErrorCode.InvalidParams,
-      `Unknown tool: ${request.params.name}`,
-    );
+    let tool = tools.get(request.params.name);
+    if (!tool) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Unknown tool: ${request.params.name}`,
+      );
+    }
+    // `scopeRefusal` has refused the request already; this holds even if a
+    // call reaches the server some other way.
+    if (!holds(caller, tool)) {
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        `Tool ${tool.definition.name} needs the scope ${tool.scope}`,
+      );
+    }
+    return tool.call(request.params.arguments ?? {}, caller);
   });
   return server;
 }

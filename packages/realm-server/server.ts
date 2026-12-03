@@ -1,3 +1,4 @@
+import type { McpTool } from '@cardstack/mcp-server/src/types';
 import Koa from 'koa';
 import cors from '@koa/cors';
 import http from 'http';
@@ -811,6 +812,7 @@ export class RealmServer {
     oauthDeviceCodeLimit,
     __testOnlyOAuthResources,
     __testOnlyOAuthDocumentOrigins,
+    __testOnlyMcpTools,
   }: {
     serverURL: URL;
     realms: Realm[];
@@ -912,6 +914,9 @@ export class RealmServer {
     // each `https://` origin is downloaded from the plain HTTP origin it maps
     // to, still through the outbound guard. main.ts never passes it.
     __testOnlyOAuthDocumentOrigins?: ReadonlyMap<string, string>;
+    // Tools a test adds to the MCP server at `/mcp`. main.ts never passes
+    // it: the server's tools are declared in `@cardstack/mcp-server`.
+    __testOnlyMcpTools?: readonly McpTool[];
   }) {
     if (!matrixRegistrationSecret && !getRegistrationSecret) {
       throw new Error(
@@ -1025,6 +1030,7 @@ export class RealmServer {
         deviceCodeLimit: oauthDeviceCodeLimit,
         testOnlyResources: __testOnlyOAuthResources,
         testOnlyDocumentOrigins: __testOnlyOAuthDocumentOrigins,
+        testOnlyMcpTools: __testOnlyMcpTools,
       });
     }
   }

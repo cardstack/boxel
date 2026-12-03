@@ -1,3 +1,5 @@
+import { MCP_TOOLS } from '@cardstack/mcp-server/src/tools';
+import type { McpTool } from '@cardstack/mcp-server/src/types';
 import type Koa from 'koa';
 import * as Sentry from '@sentry/node';
 import Provider, { errors, interactionPolicy } from 'oidc-provider';
@@ -230,6 +232,8 @@ export interface OAuthProviderService {
   registry: readonly OAuthResource[];
   // A resource's controller, for a route its scopes map (`resource.ts`).
   resourceController(resource: OAuthResource): Koa.Middleware;
+  // The tools the MCP server at `/mcp` serves (`handlers/handle-mcp.ts`).
+  mcpTools: readonly McpTool[];
 }
 
 export interface ConsentRouteDeps {
@@ -259,6 +263,7 @@ export function startOAuthProvider({
   rateLimitStore = new DBRateLimitStore(dbAdapter),
   testOnlyResources,
   testOnlyDocumentOrigins,
+  testOnlyMcpTools = [],
 }: {
   serverURL: URL;
   config: OAuthProviderConfig;
@@ -277,6 +282,8 @@ export function startOAuthProvider({
   testOnlyResources?: readonly OAuthResourceDefinition[];
   // See `clientMetadataDocuments`.
   testOnlyDocumentOrigins?: ReadonlyMap<string, string>;
+  // Tools a test adds to the MCP server's own.
+  testOnlyMcpTools?: readonly McpTool[];
 }): OAuthProviderService {
   if (!secureOriginURL) {
     throw new OAuthProviderConfigError(
@@ -354,6 +361,7 @@ export function startOAuthProvider({
     registry,
     resourceController: (resource) =>
       oauthResourceController({ dbAdapter, issuer, resource }),
+    mcpTools: [...MCP_TOOLS, ...testOnlyMcpTools],
     handleAuthorization: authorizationHandler({
       provider,
       registry,

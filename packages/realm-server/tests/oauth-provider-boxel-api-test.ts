@@ -1,7 +1,6 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 import { basename, join } from 'path';
-import { randomBytes } from 'node:crypto';
 import fsExtra from 'fs-extra';
 import { dirSync } from 'tmp';
 
@@ -43,6 +42,7 @@ import {
   OAUTH_TEST_SERVER_URL,
   ROOMY_LIMIT,
   ROOMY_TOKEN_LIMIT,
+  mintOAuthToken,
 } from './helpers/oauth-provider-flow.ts';
 import {
   testOAuthProviderConfig,
@@ -57,7 +57,6 @@ import {
   revokeUserOAuthGrants,
 } from '../lib/oauth-provider/grants.ts';
 import { pseudonym } from '../lib/oauth-provider/events.ts';
-import { sha256Hex } from '../lib/oauth-provider/objects.ts';
 import { logLinesDuring } from './helpers/log-capture.ts';
 import { oauthEvents } from './helpers/oauth-provider-events.ts';
 import {
@@ -189,38 +188,19 @@ module(basename(import.meta.filename), function (hooks) {
     },
   });
 
-  // An access token as the provider stores one: its hash, bound to one
-  // resource, on a grant of its own.
-  async function oauthToken(
+  // An access token as the provider stores one, on a grant of its own.
+  function oauthToken(
     user: string,
     {
       scope = 'boxel:read boxel:write',
       resource = BOXEL_API,
     }: { scope?: string; resource?: string } = {},
   ): Promise<{ token: string; grantId: string }> {
-    let grantId = randomBytes(16).toString('base64url');
-    let token = randomBytes(32).toString('base64url');
-    await dbAdapter.execute(
-      `INSERT INTO oauth_provider_grants
-         (id, user_id, client_id, resources, renewing, expires_at)
-         VALUES ($1, $2::uuid, 'boxel-cli', $3::jsonb, false,
-                 now() + interval '1 hour')`,
-      {
-        bind: [
-          grantId,
-          userIds[user],
-          JSON.stringify({ [resource]: scope.split(' ') }),
-        ],
-      },
-    );
-    await dbAdapter.execute(
-      `INSERT INTO oauth_provider_tokens
-         (id_hash, kind, grant_id, resource, scope, payload, expires_at)
-         VALUES (decode($1, 'hex'), 'AccessToken', $2, $3, $4, '{}'::jsonb,
-                 now() + interval '10 minutes')`,
-      { bind: [sha256Hex(token), grantId, resource, scope] },
-    );
-    return { token, grantId };
+    return mintOAuthToken(dbAdapter, {
+      userId: userIds[user],
+      resource,
+      scope,
+    });
   }
 
   // A tab token as `/_run-command` or a capture mints one, for the realm

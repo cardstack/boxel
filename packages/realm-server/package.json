@@ -12,6 +12,7 @@
     "@cardstack/bxl": "workspace:*",
     "@cardstack/eslint-plugin-boxel": "workspace:*",
     "@cardstack/local-types": "workspace:*",
+    "@cardstack/mcp-server": "workspace:*",
     "@cardstack/postgres": "workspace:*",
     "@cardstack/realm-test-harness": "workspace:*",
     "@cardstack/runtime-common": "workspace:*",
