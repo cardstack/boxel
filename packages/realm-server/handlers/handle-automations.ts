@@ -1453,6 +1453,9 @@ export function handleAutomationRunReport(args: CreateRoutesArgs): Handler {
               : {}),
           },
           cost: summary.cost,
+          // The per-run caps the run was held to, which `cost` is measured
+          // against; null for a run no attempt admitted.
+          heldCaps: run.heldCaps,
         },
       },
     });

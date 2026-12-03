@@ -4194,6 +4194,55 @@ module('Acceptance | automation view', function (hooks) {
           );
       });
 
+      test('a run’s limits read against the limits the run was held to, not the ones the card sets after it', async function (assert) {
+        // The card allows 1 save and no outside calls a run; the run was held
+        // to 5 saves and 10 calls, and saved once after 2 calls.
+        let held = milestones('held', 'complete', [
+          { name: 'Fetch open issues', ms: 3000 },
+        ]);
+        list([run('held', { step: 'commit', milestones: held })]);
+        reports.set(
+          'held',
+          report({
+            milestones: held,
+            writes: { count: 1, committed: ['digests/2030-01-01.md'] },
+            cost: {
+              credits: 1,
+              creditsByKind: { run: 1 },
+              callApiCalls: 2,
+              callApiResponseBytes: 2048,
+              resolveCalls: 0,
+              writes: 1,
+              aiCreditsSpent: 0,
+              aiCreditsReserved: 0,
+            },
+            heldCaps: {
+              callApiCalls: 10,
+              responseBytes: 1_000_000,
+              resolveCalls: 0,
+              aiCredits: 0,
+              writes: 5,
+              seconds: 600,
+            },
+          }),
+        );
+        await openRun('held', 'Complete');
+        await showTab('Limits');
+        assert
+          .dom('[data-test-automation-run-limit="writes"]')
+          .hasText('Saves 1 of 5')
+          .doesNotHaveAttribute(
+            'data-test-automation-run-limit-reached',
+            'a run within the limits it was held to doesn’t read as reaching them',
+          );
+        assert
+          .dom('[data-test-automation-run-limit="callApiCalls"]')
+          .hasText(
+            'Outside calls 2 of 10',
+            'each limit reads as the run was held to it',
+          );
+      });
+
       test('a run whose decided commit hasn’t reached every workspace yet says Boxel keeps saving', async function (assert) {
         let roster = 'http://test-realm/roster/';
         let pending = milestones('pending', 'error', [

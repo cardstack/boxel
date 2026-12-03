@@ -56,7 +56,6 @@ import {
   finishAutomationRun,
   getAutomationRun,
   recordAutomationRunAdmitted,
-  recordAutomationRunHeldCaps,
   startAutomationRunAttempt,
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
@@ -515,7 +514,7 @@ module(basename(import.meta.filename), function (hooks) {
         writes: 5,
         seconds: 300,
       };
-      await recordAutomationRunHeldCaps(dbAdapter, run.id, 1, held);
+      await recordAutomationRunAdmitted(dbAdapter, run.id, 1, held);
       await addAutomationRunCounts(dbAdapter, run.id, { writes: 5 });
       await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
 

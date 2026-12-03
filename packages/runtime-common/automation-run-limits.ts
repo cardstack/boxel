@@ -135,10 +135,15 @@ export async function readRunDeclaration({
 // What a run is held to: the operations its automation declares, and the
 // per-run caps. Each cap is the card's, but never more than the automation's
 // caps snapshot, what its payer agreed to when they switched it on or last
-// resumed it. Raising a cap pauses the automation, which stops new runs, but
-// a run already going reads the card as it is now, so the snapshot is what
-// keeps that run to what was agreed. A run of an automation with no row (a
-// Preview) is held to the card's caps.
+// resumed it. A run of an automation with no row (a Preview) is held to the
+// card's caps.
+//
+// An attempt's admission reads them from the card and records them on the
+// run (`held_caps`); given the run (`runId`), every call the run makes is
+// held to the caps recorded there. So a card edited while a run goes changes
+// later runs and not that one, and the automation's view judges a run
+// against the caps the run was held to. Raising a cap above the snapshot
+// pauses the automation, which stops new runs.
 export interface RunLimits {
   operations: AutomationOperationDeclaration[];
   caps: AutomationCaps;
@@ -153,12 +158,21 @@ export async function readRunLimits(args: {
   definitionLookup: DefinitionLookup;
   virtualNetwork: VirtualNetwork;
   automationId: RealmResourceIdentifier;
+  // The run whose calls are held: its recorded caps, once admission has
+  // recorded them, take the place of the card's per-run caps.
+  runId?: string;
 }): Promise<RunLimitsRead> {
   let read = await readRunDeclaration(args);
   if (!read.ok) {
     return read;
   }
   let { operations, caps } = read.declaration;
+  let held = args.runId
+    ? (await getAutomationRun(args.dbAdapter, args.runId))?.heldCaps
+    : undefined;
+  if (held) {
+    return { ok: true, operations, caps: { ...caps, ...held } };
+  }
   let row = await getAutomation(args.dbAdapter, args.automationId);
   return {
     ok: true,
@@ -336,6 +350,7 @@ export function automationRunCallApiMeter({
       definitionLookup,
       virtualNetwork,
       automationId: run.automationId,
+      runId: run.runId,
     }));
     if (!read.ok) {
       log.warn(`run ${run.runId}'s callApi refused: ${read.message}`);

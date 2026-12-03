@@ -568,34 +568,33 @@ export type AutomationRunHeldCaps = Pick<
   | 'seconds'
 >;
 
-// Records the per-run caps `attempt` holds the run to, which outlast the
-// attempt: the automation's view reads them back for the run once it has
-// ended, so what the card sets later doesn't change what the run was held
-// to. Refused unless the run is running and `attempt` owns it.
-export async function recordAutomationRunHeldCaps(
-  dbAdapter: DBAdapter,
-  id: string,
-  attempt: number,
-  caps: AutomationRunHeldCaps,
-): Promise<AutomationRun | undefined> {
-  let held = Object.fromEntries(
-    HELD_CAP_NAMES.map((name) => [name, caps[name]]),
-  ) as AutomationRunHeldCaps;
-  return await updateOwned(dbAdapter, id, attempt, [
-    'held_caps =',
-    param(JSON.stringify(held)),
-    '::jsonb',
-  ]);
-}
-
-// Records that `attempt` admitted the run. Refused unless the run is running
+// Records that `attempt` admitted the run, with the per-run caps it holds the
+// run to (`heldCaps`), in one write. The caps outlast the attempt: every call
+// the run makes is held to them (`readRunLimits`), and the automation's view
+// reads them back once the run has ended. Refused unless the run is running
 // and `attempt` owns it.
 export async function recordAutomationRunAdmitted(
   dbAdapter: DBAdapter,
   id: string,
   attempt: number,
+  heldCaps?: AutomationRunHeldCaps,
 ): Promise<AutomationRun | undefined> {
-  return await updateOwned(dbAdapter, id, attempt, ['admitted_at = now()']);
+  return await updateOwned(dbAdapter, id, attempt, [
+    'admitted_at = now()',
+    ...(heldCaps
+      ? [
+          ', held_caps =',
+          param(
+            JSON.stringify(
+              Object.fromEntries(
+                HELD_CAP_NAMES.map((name) => [name, heldCaps[name]]),
+              ),
+            ),
+          ),
+          '::jsonb',
+        ]
+      : []),
+  ]);
 }
 
 // Holds `credits`, the most the run can cost, against its identity's balance

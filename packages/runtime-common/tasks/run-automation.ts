@@ -50,7 +50,6 @@ import {
   getAutomationRun,
   returnAutomationRunToWaiting,
   recordAutomationRunAdmitted,
-  recordAutomationRunHeldCaps,
   recordAutomationRunScript,
   recordAutomationRunVersion,
   startAutomationRunAttempt,
@@ -699,8 +698,7 @@ async function attemptRun(
     );
   }
   if (
-    !(await recordAutomationRunAdmitted(dbAdapter, runId, attempt)) ||
-    !(await recordAutomationRunHeldCaps(dbAdapter, runId, attempt, {
+    !(await recordAutomationRunAdmitted(dbAdapter, runId, attempt, {
       ...caps,
       seconds: runLimitSeconds,
     }))
