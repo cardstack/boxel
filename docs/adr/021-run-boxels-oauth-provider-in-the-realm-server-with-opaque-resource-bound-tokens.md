@@ -301,9 +301,11 @@ limits' `network` limit), and the exchange of its code MUST compare its own
 network with that record. The record MUST expire within a few minutes of the
 finish. An exchange the provider refuses MUST NOT spend the record, so the
 exchange that follows compares against it too. The provider MUST NOT log
-either network or send it to error reporting: it logs how they compared, and
-MUST name a network in a log line, here or anywhere else, only by a pseudonym
-keyed with a secret only the server holds.
+either network or send it to error reporting, and MUST NOT send to error
+reporting the address of either request, since the network can be worked out
+from it: it logs how they compared, and MUST name a network in a log line,
+here or anywhere else, only by a pseudonym keyed with a secret only the server
+holds.
 
 In the device authorization grant, the user MUST enter the user code on the
 secure origin's device page, under a secure session, and see the same consent.
@@ -469,9 +471,8 @@ run on another machine than the browser, as in a development container, a
 cloud workspace, or over SSH with its callback port forwarded, and its
 exchange then always comes from another network. A user refused in either
 case can't fix it by retrying. So the comparison is logged, not enforced,
-until its outcomes show how often a real sign-in differs. The record is never
-sent to error reporting, though an error report carries the caller's address
-among its request's headers, on this route as on every other.
+until its outcomes show how often a real sign-in differs. Neither the record
+nor the address it was worked out from is sent to error reporting.
 
 A network's pseudonym lets the alerts on the provider's events count refusals
 and denied consents per network without the logs naming one. It is keyed

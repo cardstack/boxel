@@ -6,8 +6,9 @@
 //
 // - An event raised during a request to the secure origin, to a proxy route,
 //   to a system-key route or to a key route keeps only the method and the
-//   URL's origin and path. The secure origin is where credentials are typed. A
-//   proxy route's body is the caller's own content (a forwarded request's URL,
+//   URL's origin and path, and no address of the caller's (see the last
+//   bullet). The secure origin is where credentials are typed. A proxy route's
+//   body is the caller's own content (a forwarded request's URL,
 //   headers and body, or a whole prompt), and its query string can carry a
 //   token. A system-key route's body carries a key's value, and a key route's
 //   body can carry a key's value or the ticket that authorizes writing one.
@@ -36,8 +37,13 @@
 //   route, each keeps only its origin and path, with no query string or
 //   fragment; on any other, each keeps its query with any `token` parameter
 //   masked. A URL attribute that itself names the secure origin, a proxy route
-//   or a key route keeps only its origin and path either way. A transaction's
-//   name and its spans' descriptions are the method and path alone already.
+//   or a key route keeps only its origin and path either way. The spans' data
+//   also records the peer's address (`http.client_ip`, read from
+//   `X-Forwarded-For`, and the socket's), from which the caller's network can
+//   be worked out. A span that keeps only its origin and path drops those too,
+//   as the event's request context drops the headers that carry them. A
+//   transaction's name and its spans' descriptions are the method and path
+//   alone already.
 //
 // Kept free of imports so `instrument.ts`, which runs before anything else,
 // can install it.
@@ -513,6 +519,18 @@ const fullURLAttributes = ['url', 'http.url', 'url.full'];
 const pathAndQueryAttributes = ['http.target'];
 const queryAttributes = ['http.query', 'url.query'];
 const fragmentAttributes = ['http.fragment', 'url.fragment'];
+// The span attributes that record the address of the request's peer: the
+// caller's, as `X-Forwarded-For` names it (`http.client_ip`, `client.address`),
+// or the socket's (`net.peer.ip` and its successors). A network can be worked
+// out from an address, and the OAuth provider never sends a caller's network
+// to error reporting (ADR 021 §1.7).
+const addressAttributes = [
+  'http.client_ip',
+  'client.address',
+  'net.peer.ip',
+  'net.sock.peer.addr',
+  'network.peer.address',
+];
 
 // The request a span's attributes describe, as `event.request` would.
 function spanRequest(data: SpanData): SentryRequestData {
@@ -562,7 +580,9 @@ function scrubURLAttributes(
   let pathOnly = methodAndPathOnly || keepsMethodAndPathOnly(spanRequest(data));
   let scrubbed: SpanData = {};
   for (let [name, value] of Object.entries(data)) {
-    if (typeof value !== 'string') {
+    if (pathOnly && addressAttributes.includes(name)) {
+      continue;
+    } else if (typeof value !== 'string') {
       scrubbed[name] = scrubbedStrings(value);
     } else if (fullURLAttributes.includes(name)) {
       let parsed = parseURL(value);

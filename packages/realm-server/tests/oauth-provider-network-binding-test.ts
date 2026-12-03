@@ -312,10 +312,10 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  // A Sentry event's request context keeps the request's own headers other
-  // than credentials (`lib/request-telemetry.ts`), the caller's address among
-  // them, as for every request; the recorded network is never sent.
-  test('no network is logged or sent to Sentry, and no address is logged', async function (assert) {
+  // The provider's routes keep only their method and path in Sentry
+  // (`lib/request-telemetry.ts`), so neither the network nor the address it is
+  // worked out from reaches it, in a request's headers or a span's data.
+  test('no network or address is logged or sent to Sentry', async function (assert) {
     let telemetry = await telemetryDuring(async () => {
       let code = await cliCodeFinishedAt(HOME);
       let exchanged = await cliExchangeFrom(ELSEWHERE, code);
@@ -325,15 +325,15 @@ module(basename(import.meta.filename), function (hooks) {
       telemetry.logs.includes('network other'),
       'precondition: the comparison was logged',
     );
+    assert.true(
+      telemetry.transactions.length > 0,
+      'precondition: the requests were recorded as transactions',
+    );
     assertNoSecrets(assert, telemetry, {
       "browser's network": '203.0.113.0',
       "app's network": '198.51.100.0',
+      "browser's address": HOME,
+      "app's address": ELSEWHERE,
     });
-    for (let address of [HOME, ELSEWHERE]) {
-      assert.false(
-        telemetry.logs.includes(address),
-        `no log line carries ${address}`,
-      );
-    }
   });
 });

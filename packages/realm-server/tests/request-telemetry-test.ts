@@ -871,6 +871,41 @@ module(basename(import.meta.filename), function () {
       });
     });
 
+    test("a transaction for an OAuth provider route keeps no address of the caller's in its spans", function (assert) {
+      let addresses = {
+        'http.client_ip': '203.0.113.7',
+        'client.address': '203.0.113.7',
+        'net.peer.ip': '198.51.100.9',
+        'net.sock.peer.addr': '198.51.100.9',
+        'network.peer.address': '198.51.100.9',
+      };
+      let event = scrubRequestTelemetry({
+        type: 'transaction',
+        transaction: 'POST /_oauth-provider/token',
+        contexts: {
+          trace: {
+            data: {
+              'sentry.op': 'http.server',
+              'http.method': 'POST',
+              'http.host': 'app.telemetry.test',
+              'http.url': 'https://app.telemetry.test/_oauth-provider/token',
+              'http.status_code': 200,
+              ...addresses,
+            },
+          },
+        },
+        spans: [{ data: { 'sentry.op': 'db', ...addresses } }],
+      });
+      assert.deepEqual(event.contexts.trace.data as unknown, {
+        'sentry.op': 'http.server',
+        'http.method': 'POST',
+        'http.host': 'app.telemetry.test',
+        'http.url': 'https://app.telemetry.test/_oauth-provider/token',
+        'http.status_code': 200,
+      });
+      assert.deepEqual(event.spans[0].data as unknown, { 'sentry.op': 'db' });
+    });
+
     test("a transaction for a proxy route keeps only the origin and path of its spans' URLs", function (assert) {
       let event = scrubRequestTelemetry({
         type: 'transaction',
