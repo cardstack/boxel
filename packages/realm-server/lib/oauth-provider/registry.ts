@@ -8,6 +8,7 @@
 
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
 import type { OAuthProviderMode } from './config.ts';
+import { MCP_RESOURCE_PATH } from '../request-telemetry.ts';
 import type {
   OAuthRoute,
   OAuthRouteMethod,
@@ -52,7 +53,7 @@ export interface OAuthResource extends Omit<OAuthResourceDefinition, 'path'> {
   testOnly?: true;
 }
 
-export const MCP_RESOURCE_PATH = '/mcp';
+export { MCP_RESOURCE_PATH };
 
 // `/mcp` is one route for every tool, so each scope maps it, and each tool
 // names the scope it needs where it is defined (ADR 021 §1.3).
