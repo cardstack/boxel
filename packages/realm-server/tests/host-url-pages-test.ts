@@ -28,9 +28,10 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 // Pages served on host URLs, from two realms:
 // - Governed: only its owner may read it, and its policy, in the Org realm,
 //   opens its Home cards to visitors who aren't signed in, and nothing else.
-//   A routing rule serves its About card at `/about`, and a card id route
-//   serves the cards under `docs/` at `/docs/:id`. It is served at the root of
-//   one host.
+//   A routing rule serves its About card at `/about`, a card id route
+//   serves the cards under `docs/` at `/docs/:id`, and another serves the
+//   cards under `team/` at `/people/:id`. It is served at the root of one
+//   host.
 // - Open: everyone may read it. It is served at the root of its canonical
 //   host, and under a path prefix on another host.
 const GOVERNED = 'http://127.0.0.1:4444/governed-site/';
@@ -102,7 +103,8 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
 });
 
 // The governed site's config: its policy, a routing rule that serves the
-// About card at `/about`, and a card id route for the cards under `docs/`.
+// About card at `/about`, and card id routes for the cards under `docs/` and
+// `team/`.
 function governedRealmConfig() {
   let doc = JSON.parse(
     realmConfigCardJSON({ name: 'Governed', policy: GOVERNED_POLICY }),
@@ -110,6 +112,7 @@ function governedRealmConfig() {
   doc.data.attributes.hostRoutingRules = [
     { path: '/about' },
     { path: '/docs/:id', card: './docs/:id' },
+    { path: '/people/:id', card: './team/:id' },
   ];
   doc.data.relationships = {
     'hostRoutingRules.0.instance': { links: { self: './about' } },
@@ -174,6 +177,7 @@ module(basename(import.meta.filename), function (hooks) {
             'notes/release-2.0.json': card('../home', 'Home', {
               headline: 'Release notes',
             }),
+            'team/ada.json': card('../home', 'Home', { headline: 'Ada' }),
           },
           permissions: { ...ownerOnly },
         },
@@ -408,6 +412,36 @@ module(basename(import.meta.filename), function (hooks) {
     assert.deepEqual(routingMap, [
       { path: '/about', id: `http://${GOVERNED_HOST}/about` },
     ]);
+  });
+
+  test("a routed card's own path on a host URL answers 301 to its address, and is served as before off a host URL", async function (assert) {
+    let ownPath = await page('/team/ada?ref=newsletter', GOVERNED_HOST);
+    assert.strictEqual(ownPath.status, 301, ownPath.text.slice(0, 300));
+    assert.strictEqual(
+      ownPath.headers.location,
+      `http://${GOVERNED_HOST}/people/ada?ref=newsletter`,
+      'to the address on the host URL, with the query string',
+    );
+
+    let address = await page('/people/ada', GOVERNED_HOST);
+    assert.strictEqual(address.status, 200, address.text.slice(0, 300));
+    assert.true(address.text.includes('Ada'), 'the address serves the card');
+
+    let unrouted = await page('/notes/release-2.0', GOVERNED_HOST);
+    assert.strictEqual(
+      unrouted.status,
+      200,
+      'a card no route fits is served at its own path',
+    );
+
+    let offHostURL = await request
+      .get(`${new URL(GOVERNED).pathname}team/ada`)
+      .set('Accept', 'text/html');
+    assert.strictEqual(
+      offHostURL.status,
+      200,
+      "off a host URL the card's own path is served",
+    );
   });
 
   test('a page names its address on the canonical host URL as canonical, on every host URL', async function (assert) {
