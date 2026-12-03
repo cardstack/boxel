@@ -298,8 +298,9 @@ export type CreateRoutesArgs = {
   // MediaCache object store; absent means the POST capture endpoint
   // captures without persisting (and returns no served URL).
   mediaCacheAdapter?: MediaCacheAdapter;
-  // The change journal create-realm appends a new realm's `scan` event to;
-  // absent, the server records no history.
+  // The change journal create-realm appends a new realm's `scan` event to,
+  // and delete-realm a deleted realm's `delete-realm` event; absent, the
+  // server records no history.
   changeJournal?: ChangeJournal;
   // Bounded sync-wait budget for the POST capture endpoint. Defaults to
   // CAPTURE_SYNC_WAIT_BUDGET_MS; tests shrink it to exercise the

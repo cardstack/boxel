@@ -1346,8 +1346,15 @@ where it stopped. The console shows one run.
     platform secret `openrouter-batch-webhook-signing` (the OpenRouter
     workspace's webhook signing secret; see the `secrets-at-rest` skill for
     setting it), and refuses a timestamp more than 5 minutes off with 401.
-    With the secret unset it answers 503, logging an error once per process
-    and a warning after that, since anyone can post to the route.
+    A refusal's log line names the check that failed (no header, a malformed
+    header, the timestamp out of tolerance and by how much, no matching
+    HMAC, an empty body) with the body's length and the batch id it names,
+    never the secret or an HMAC; a delivery that verifies logs
+    `a batch webhook's signature verified`. With the secret unset it answers
+    503, logging an error once per process and a warning after that, since
+    anyone can post to the route. The `automation-diagnostics` skill, _The
+    completion webhook's signing secret_, reads these lines and checks the
+    secret end to end.
   - A delivery whose event `id` (shared by every delivery of the event and
     covered by the signature; for an event without one, its
     `X-OpenRouter-Idempotency-Key`, `<batch id>-<status>`) the batch already

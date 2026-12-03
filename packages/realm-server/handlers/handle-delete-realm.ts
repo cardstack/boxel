@@ -16,6 +16,9 @@ import {
   ri,
   SupportedMimeType,
   update,
+  withChangeEvent,
+  type ChangeEventInput,
+  type ChangeJournal,
   type RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import { pauseReadersOfRealm } from '@cardstack/runtime-common/automations';
@@ -223,6 +226,7 @@ export default function handleDeleteRealm(
           realmURL,
           registryId: sourceRow[0].id,
           diskId: sourceRow[0].disk_id,
+          deletedBy: ownerUserId,
         });
       } catch (error) {
         if (listEdit.changed) {
@@ -290,30 +294,54 @@ export interface SourceRealmDeletionDeps {
   matrixClient: MatrixClient;
   realmsRootPath: string;
   hostURLResolver: HostURLResolver;
+  // The journal the realm's `delete-realm` event goes to. Absent when the
+  // realm server records no history (`REALM_HISTORY_JOURNAL=off`).
+  changeJournal?: ChangeJournal;
 }
 
 // Deletes a source realm and its published realms: their registry rows,
 // permissions, index rows and host URLs in one transaction, then their files
-// and event room. Returns the automations in other realms whose runs read the
-// source realm, which the transaction took the realm from, for the caller to
-// pause (`pauseReadersOfRealm`). It throws only when that transaction fails, and then
-// nothing was deleted; every step after the commit reports its failure
-// instead of throwing, so a realm this deleted is never answered as one that
-// wasn't. It checks nothing: the caller decides who may delete the realm.
+// and event room. The transaction also appends the realm's `delete-realm`
+// event, by `deletedBy`, which realm-historian reads as the signal to remove
+// the realm's history. Returns the automations in other realms whose runs
+// read the source realm, which the transaction took the realm from, for the
+// caller to pause (`pauseReadersOfRealm`). It throws only when that
+// transaction fails, and then nothing was deleted; every step after the
+// commit reports its failure instead of throwing, so a realm this deleted is
+// never answered as one that wasn't. It checks nothing: the caller decides
+// who may delete the realm.
 export async function deleteSourceRealm(
   {
     dbAdapter,
     matrixClient,
     realmsRootPath,
     hostURLResolver,
+    changeJournal,
   }: SourceRealmDeletionDeps,
   {
     realmURL,
     registryId,
     diskId,
-  }: { realmURL: string; registryId: string; diskId: string },
+    deletedBy,
+  }: {
+    realmURL: string;
+    registryId: string;
+    diskId: string;
+    // The user the realm's `delete-realm` event names as its author.
+    deletedBy: string;
+  },
 ): Promise<RealmResourceIdentifier[]> {
   let sourceRealmPath = join(realmsRootPath, diskId);
+
+  // The journal finds the realm through its registry row, so the event is
+  // appended before that row goes, on the same transaction.
+  let deletion: ChangeEventInput = {
+    realmURL,
+    author: deletedBy,
+    channel: 'system',
+    intent: { kind: 'delete-realm' },
+    changes: [],
+  };
 
   // Captured inside the lock from `deletePublishedRowsBySourceUrl`'s
   // RETURNING so the post-commit FS sweep matches the rows the tx
@@ -339,75 +367,87 @@ export async function deleteSourceRealm(
   // soft-delete, source permissions + DB artifacts) commits atomically
   // or rolls back atomically. A failure halfway through no longer
   // leaves the realm half-deleted.
-  await dbAdapter.withWriteLock(realmURL, async (txQuerier) => {
-    // Delete the published rows first so the RETURNING set is the
-    // authoritative list of rows the tx will commit. Driving the
-    // per-published cleanup off this set (instead of a pre-lock
-    // SELECT) closes a TOCTOU race where a publish completing
-    // between SELECT and lock would have its registry row deleted
-    // here while its permissions + DB artifacts were never cleaned.
-    // Within the tx, ordering is invisible to other connections —
-    // the NOTIFY queues until COMMIT — so deleting before the
-    // per-row cleanup is safe.
-    publishedRealms = await deletePublishedRowsBySourceUrl(
-      dbAdapter,
-      realmURL,
-      txQuerier,
-    );
+  await withChangeEvent(changeJournal, deletion, (appendChangeEvent) =>
+    dbAdapter.withWriteLock(realmURL, async (txQuerier) => {
+      // Only an adapter with no cross-connection locking passes no
+      // transaction, and the realm server never runs on one.
+      if (txQuerier) {
+        await appendChangeEvent(txQuerier);
+      }
 
-    for (let publishedRealm of publishedRealms) {
-      await removeRealmPermissions(
+      // Delete the published rows first so the RETURNING set is the
+      // authoritative list of rows the tx will commit. Driving the
+      // per-published cleanup off this set (instead of a pre-lock
+      // SELECT) closes a TOCTOU race where a publish completing
+      // between SELECT and lock would have its registry row deleted
+      // here while its permissions + DB artifacts were never cleaned.
+      // Within the tx, ordering is invisible to other connections —
+      // the NOTIFY queues until COMMIT — so deleting before the
+      // per-row cleanup is safe.
+      publishedRealms = await deletePublishedRowsBySourceUrl(
         dbAdapter,
-        new URL(publishedRealm.url),
+        realmURL,
         txQuerier,
       );
-      await removeRealmDatabaseArtifacts({
+
+      for (let publishedRealm of publishedRealms) {
+        await removeRealmPermissions(
+          dbAdapter,
+          new URL(publishedRealm.url),
+          txQuerier,
+        );
+        await removeRealmDatabaseArtifacts({
+          dbAdapter,
+          realmURL: publishedRealm.url,
+          querier: txQuerier,
+        });
+      }
+
+      // The realm's host URLs. Deleting the registry row would delete them
+      // too, but this keeps their hosts to announce.
+      hostURLHosts = await deleteRealmHostURLs(
+        txQuerier ?? dbAdapterQuerier(dbAdapter),
+        registryId,
+      );
+
+      // The realm's site-name claims, found by its registry id, so their
+      // site names are free again. They are marked removed before the
+      // registry row goes, because deleting the row clears their realm id.
+      let { nameExpressions, valueExpressions } = asExpressions({
+        removed_at: Math.floor(Date.now() / 1000),
+      });
+      let q = txQuerier ?? dbAdapterQuerier(dbAdapter);
+      await q([
+        ...update(
+          'claimed_domains_for_sites',
+          nameExpressions,
+          valueExpressions,
+        ),
+        ` WHERE realm_id = `,
+        param(registryId),
+        ` AND removed_at IS NULL`,
+      ]);
+
+      // Source realm's registry row.
+      await deleteRegistryRowByUrl(dbAdapter, realmURL, txQuerier);
+
+      // Server-issued unlisted-link slug for this realm. Hard-delete it so a
+      // realm later recreated at the same endpoint can't reuse the old
+      // unguessable slug — which would expose the new realm to anyone holding
+      // the previous unlisted URL.
+      await q([
+        `DELETE FROM unlisted_realm_paths WHERE source_realm_url = `,
+        param(realmURL),
+      ]);
+
+      await removeRealmPermissions(dbAdapter, new URL(realmURL), txQuerier);
+      readers = await removeRealmDatabaseArtifacts({
         dbAdapter,
-        realmURL: publishedRealm.url,
+        realmURL,
         querier: txQuerier,
       });
-    }
-
-    // The realm's host URLs. Deleting the registry row would delete them
-    // too, but this keeps their hosts to announce.
-    hostURLHosts = await deleteRealmHostURLs(
-      txQuerier ?? dbAdapterQuerier(dbAdapter),
-      registryId,
-    );
-
-    // The realm's site-name claims, found by its registry id, so their
-    // site names are free again. They are marked removed before the
-    // registry row goes, because deleting the row clears their realm id.
-    let { nameExpressions, valueExpressions } = asExpressions({
-      removed_at: Math.floor(Date.now() / 1000),
-    });
-    let q = txQuerier ?? dbAdapterQuerier(dbAdapter);
-    await q([
-      ...update('claimed_domains_for_sites', nameExpressions, valueExpressions),
-      ` WHERE realm_id = `,
-      param(registryId),
-      ` AND removed_at IS NULL`,
-    ]);
-
-    // Source realm's registry row.
-    await deleteRegistryRowByUrl(dbAdapter, realmURL, txQuerier);
-
-    // Server-issued unlisted-link slug for this realm. Hard-delete it so a
-    // realm later recreated at the same endpoint can't reuse the old
-    // unguessable slug — which would expose the new realm to anyone holding
-    // the previous unlisted URL.
-    await q([
-      `DELETE FROM unlisted_realm_paths WHERE source_realm_url = `,
-      param(realmURL),
-    ]);
-
-    await removeRealmPermissions(dbAdapter, new URL(realmURL), txQuerier);
-    readers = await removeRealmDatabaseArtifacts({
-      dbAdapter,
-      realmURL,
-      querier: txQuerier,
-    });
-  });
+    }),
+  );
 
   // FS removals run after the DB transaction commits. If a removeRealmFiles
   // throws here we capture it but don't re-throw — orphan disk files are

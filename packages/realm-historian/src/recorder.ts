@@ -178,7 +178,7 @@ import {
   type ReadPosition,
   type RealmRecorder,
 } from './consumer.ts';
-import { LeaseLostError } from './lease.ts';
+import { checkLease, LeaseLostError } from './lease.ts';
 import { Semaphore } from './semaphore.ts';
 import type { RecordedRealm } from './realms.ts';
 import {
@@ -836,16 +836,7 @@ export class Recorder implements ManagedRecorder {
   // transaction, and throws `LeaseLostError` unless this task holds it.
   async #checkLease(query: Querier): Promise<void> {
     let { realm, holder } = this.#options;
-    let lease = await query([
-      'SELECT 1 FROM realm_historian_leases WHERE shard =',
-      param(String(realm.shard)),
-      'AND holder =',
-      param(holder),
-      'AND expires_at > now() FOR SHARE',
-    ]);
-    if (lease.length === 0) {
-      throw new LeaseLostError([realm.shard]);
-    }
+    await checkLease(query, realm.shard, holder);
   }
 
   async #query(
@@ -1210,8 +1201,10 @@ export class Recorder implements ManagedRecorder {
     }
 
     if (first.intent && first.intent.kind !== 'revert') {
-      // A realm deletion asks for the repo's removal, which the recorder
-      // doesn't do: the cursor moves past the event and nothing is recorded.
+      // A realm deletion asks for the repo's removal, which the task does
+      // (`historian.ts`) before any recorder sees the event. A recorder
+      // handed one anyway, as in a test, moves the cursor past it and
+      // records nothing.
       log.warn(
         `event ${first.seq} for ${this.#options.realm.url} asks for a ${first.intent.kind}, which the recorder doesn't perform; moving past it`,
       );
