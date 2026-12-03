@@ -74,17 +74,21 @@ async function namesPolicy(
   dbAdapter: DBAdapter,
   realm: string,
 ): Promise<boolean> {
+  // The pointer is tested here rather than in SQL, as the realm also runs on
+  // SQLite, which has no regular-expression operator.
   let rows = (await query(dbAdapter, [
-    `SELECT 1 AS named FROM boxel_index
+    `SELECT COALESCE(search_doc->>'policy', pristine_doc->'attributes'->>'policy', '') AS policy
+     FROM boxel_index
      WHERE url =`,
     param(`${realm}realm.json`),
     `AND realm_url =`,
     param(realm),
     `AND type = 'instance'
-     AND (is_deleted = FALSE OR is_deleted IS NULL)
-     AND COALESCE(search_doc->>'policy', pristine_doc->'attributes'->>'policy', '') ~ '[^[:space:]]'`,
-  ])) as { named: number }[];
-  return rows.length > 0;
+     AND (is_deleted = FALSE OR is_deleted IS NULL)`,
+  ])) as { policy: unknown }[];
+  return rows.some(
+    ({ policy }) => typeof policy === 'string' && /\S/.test(policy),
+  );
 }
 
 // The realm a published realm was published from, whose writers put the code
