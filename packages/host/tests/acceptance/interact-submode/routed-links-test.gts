@@ -39,6 +39,9 @@ function validRoutes(rules: RawHostRoutingRule[]): readonly HostRoute[] {
   return routes;
 }
 
+// A second realm, with no routes, that the user can read.
+const otherRealmURL = 'http://test-realm/test2/';
+
 // One route that serves authors at `path`, a redirect to it, and a redirect
 // out of the realm.
 function rulesServingAuthorsAt(path: string): RawHostRoutingRule[] {
@@ -88,7 +91,7 @@ module('Acceptance | interact submode | routed links', function (hooks) {
 
   let mockMatrixUtils = setupMockMatrix(hooks, {
     loggedInAs: '@testuser:localhost',
-    activeRealms: [testRealmURL],
+    activeRealms: [testRealmURL, otherRealmURL],
   });
 
   // A click the app does not take over would load another page in the
@@ -155,6 +158,7 @@ module('Acceptance | interact submode | routed links', function (hooks) {
 
       static isolated = class Isolated extends Component<typeof this> {
         realm = testRealmURL;
+        otherRealm = otherRealmURL;
         routedHref = (card: CardDefType | null | undefined) =>
           linkHrefTo?.(card);
 
@@ -192,6 +196,17 @@ module('Acceptance | interact submode | routed links', function (hooks) {
             data-test-link='routed-dotted'
             href='{{this.realm}}people/v1.2'
           >Version, routed</a>
+          <a
+            data-test-link='other-realm'
+            href='{{this.otherRealm}}Author/sam'
+          >Sam</a>
+          <a
+            data-test-link='around-card'
+            href={{this.routedHref @model.author}}
+          >
+            <@fields.author @format='fitted' />
+            <span>About the author</span>
+          </a>
         </template>
       };
     }
@@ -238,6 +253,21 @@ module('Acceptance | interact submode | routed links', function (hooks) {
       },
     });
 
+    await setupAcceptanceTestRealm({
+      mockMatrixUtils,
+      realmURL: otherRealmURL,
+      contents: {
+        'Author/sam.json': {
+          data: {
+            attributes: { name: 'Sam' },
+            meta: {
+              adoptsFrom: { module: `${testRealmURL}blog`, name: 'Author' },
+            },
+          },
+        },
+      },
+    });
+
     leftToBrowser = [];
     globalThis.addEventListener('click', stopNavigation);
   });
@@ -259,6 +289,18 @@ module('Acceptance | interact submode | routed links', function (hooks) {
     });
     // The link has its routed address once the app has read the routes.
     await waitFor(`${link('routed')}[href="${testRealmURL}people/jane"]`);
+    await settled();
+  }
+
+  // The post, in a realm whose routes endpoint answers no routes. Its links
+  // keep card URLs.
+  async function openPostInRealmWithNoRoutes() {
+    otherRules = [];
+    await visitOperatorMode({
+      stacks: [[{ id: `${testRealmURL}Post/hello`, format: 'isolated' }]],
+    });
+    await waitUntil(() => routesReads > 0);
+    await waitFor(`${link('routed')}[href="${testRealmURL}Author/jane"]`);
     await settled();
   }
 
@@ -331,6 +373,87 @@ module('Acceptance | interact submode | routed links', function (hooks) {
     assert
       .dom('[data-test-operator-mode-stack="0"] [data-test-stack-card]')
       .exists({ count: 2 }, 'only the linked card was added to the stack');
+    assert.deepEqual(leftToBrowser, [], 'the app took the click');
+    assert.strictEqual(window.location.href, pageURL, 'no page load');
+  });
+
+  test("in a realm with no routes, a click on a link to another card's URL opens the card in the stack, with no page load", async function (assert) {
+    await openPostInRealmWithNoRoutes();
+    let pageURL = window.location.href;
+
+    await click(link('routed'));
+
+    assert.dom(`[data-test-operator-mode-stack="0"] ${author}`).exists();
+    assert.deepEqual(leftToBrowser, [], 'the app took the click');
+    assert.strictEqual(window.location.href, pageURL, 'no page load');
+  });
+
+  test("in a realm with no routes, a click with a modifier key on a link to a card's URL is left to the browser", async function (assert) {
+    await openPostInRealmWithNoRoutes();
+
+    await click(link('routed'), { metaKey: true });
+
+    assert.deepEqual(leftToBrowser, ['routed']);
+    assert.dom(author).doesNotExist();
+  });
+
+  test("in a realm with no routes, a link to a card's file is loaded by the browser", async function (assert) {
+    await openPostInRealmWithNoRoutes();
+    let href = (document.querySelector(link('file')) as HTMLAnchorElement).href;
+
+    await click(link('file'));
+
+    assert.strictEqual(window.location.href, href);
+  });
+
+  test('a click on a link to a card in another realm opens the card in the stack, with no page load', async function (assert) {
+    await openPost();
+    let pageURL = window.location.href;
+
+    await click(link('other-realm'));
+
+    assert
+      .dom(
+        `[data-test-operator-mode-stack="0"] [data-test-stack-card="${otherRealmURL}Author/sam"]`,
+      )
+      .exists();
+    assert.deepEqual(leftToBrowser, [], 'the app took the click');
+    assert.strictEqual(window.location.href, pageURL, 'no page load');
+  });
+
+  test('a click on the part of a link around a card that is outside the card opens the card in the stack once, with no page load', async function (assert) {
+    await openPostInRealmWithNoRoutes();
+    await waitFor(`${link('around-card')}[href="${testRealmURL}Author/jane"]`);
+    let pageURL = window.location.href;
+
+    // The test helper clicks the link itself, not the card inside it.
+    await click(link('around-card'));
+
+    assert
+      .dom(`[data-test-operator-mode-stack="0"] ${author}`)
+      .exists({ count: 1 }, 'the linked card is on the stack once');
+    assert
+      .dom('[data-test-operator-mode-stack="0"] [data-test-stack-card]')
+      .exists({ count: 2 }, 'only the linked card was added to the stack');
+    assert.deepEqual(leftToBrowser, [], 'the app took the click');
+    assert.strictEqual(window.location.href, pageURL, 'no page load');
+  });
+
+  test('a keyboard activation of a link around a card opens the card in the stack, with no page load', async function (assert) {
+    await openPostInRealmWithNoRoutes();
+    await waitFor(`${link('around-card')}[href="${testRealmURL}Author/jane"]`);
+    let pageURL = window.location.href;
+    let anchor = document.querySelector(link('around-card')) as HTMLElement;
+
+    // Enter on a focused link makes the browser dispatch a click on the link
+    // itself, with no pointer position, as this does.
+    anchor.focus();
+    anchor.click();
+    await settled();
+
+    assert
+      .dom(`[data-test-operator-mode-stack="0"] ${author}`)
+      .exists({ count: 1 }, 'the linked card is on the stack once');
     assert.deepEqual(leftToBrowser, [], 'the app took the click');
     assert.strictEqual(window.location.href, pageURL, 'no page load');
   });
@@ -587,6 +710,26 @@ module('Acceptance | interact submode | routed links', function (hooks) {
       assert
         .dom('[data-test-card-url-bar-input]')
         .hasValue(`${testRealmURL}Author/v1.2.json`);
+      assert.deepEqual(leftToBrowser, [], 'the app took the click');
+      assert.strictEqual(window.location.href, pageURL, 'no page load');
+    });
+
+    test("in a realm with no routes, a link to another card's URL in the preview opens the card's file", async function (assert) {
+      otherRules = [];
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${testRealmURL}Post/hello.json`,
+      });
+      await waitUntil(() => routesReads > 0);
+      await waitFor(`${link('routed')}[href="${testRealmURL}Author/jane"]`);
+      await settled();
+      let pageURL = window.location.href;
+
+      await click(link('routed'));
+
+      assert
+        .dom('[data-test-card-url-bar-input]')
+        .hasValue(`${testRealmURL}Author/jane.json`);
       assert.deepEqual(leftToBrowser, [], 'the app took the click');
       assert.strictEqual(window.location.href, pageURL, 'no page load');
     });

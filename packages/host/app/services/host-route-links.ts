@@ -39,6 +39,7 @@ import type HostModeService from './host-mode-service';
 import type MessageService from './message-service';
 import type NetworkService from './network';
 import type OperatorModeStateService from './operator-mode-state-service';
+import type RealmService from './realm';
 import type RenderStoreService from './render-store';
 import type SessionService from './session';
 import type StoreService from './store';
@@ -134,6 +135,7 @@ export default class HostRouteLinksService
   @service declare private messageService: MessageService;
   @service declare private network: NetworkService;
   @service declare private operatorModeStateService: OperatorModeStateService;
+  @service declare private realm: RealmService;
   @service('render-store') declare private renderStore: RenderStoreService;
   @service declare private session: SessionService;
   @service('store') declare private appStore: StoreService;
@@ -236,14 +238,19 @@ export default class HostRouteLinksService
   // gets a routed address from the open realm's routes, and a plain click
   // on a link to a routed address, anywhere on `page`, opens the card the
   // address resolves to, with no page load, as a page load of the address
-  // would serve it. The view says how, in `follower`.
+  // would serve it. A plain click on a link to a card's own URL opens that
+  // card the same way, in any realm the app knows, whether or not that
+  // realm has routes. The view says how, in `follower`.
   //
   // A redirect inside the realm is followed in the app. A lookup that fails
   // keeps the app where it is, and opens the card whose load failed when
   // there is one, which shows the failure. An address no route serves
   // opens its card when it is a card's own URL. A redirect out of the realm,
-  // and any other address no route serves, go to the view's `load`. Any
-  // other click keeps the browser's default: see `lib/link-clicks`.
+  // and any other address in a known realm that is not a card's URL, such
+  // as a file's, go to the view's `load`. Any other click keeps the
+  // browser's default: see `lib/link-clicks`. A keyboard activation of a
+  // link arrives as a click too, and so does a click on the part of a link
+  // around a card that is outside the card.
   //
   // A click is dropped when another click follows it before its card is
   // known, when another realm was opened meanwhile, and when the view no
@@ -251,10 +258,16 @@ export default class HostRouteLinksService
   followRoutedLinks(page: Document, follower: RoutedLinkFollower): () => void {
     let follows = 0;
     let shown = true;
-    let follow = async (url: URL, open: (cardHref: string) => void) => {
+    let follow = async (
+      url: URL,
+      routed: boolean,
+      open: (cardHref: string) => void,
+    ) => {
       let mine = ++follows;
       let realm = this.operatorModeStateService.openRealmURL;
-      let target = await this.followAddress(url);
+      let target = routed
+        ? await this.followAddress(url)
+        : await this.followCardURL(url);
       if (
         !target ||
         !shown ||
@@ -273,11 +286,15 @@ export default class HostRouteLinksService
     };
     let onClick = (event: MouseEvent) => {
       let url = plainLinkClickURL(event);
-      if (!url || !this.holdsRoutesFor(url)) {
+      if (!url) {
+        return;
+      }
+      let routed = this.holdsRoutesFor(url);
+      if (!routed && !this.inKnownRealm(url)) {
         return;
       }
       event.preventDefault();
-      void follow(url, follower.opener(event));
+      void follow(url, routed, follower.opener(event));
     };
     page.addEventListener('click', onClick);
     this.linkViews++;
@@ -696,6 +713,22 @@ export default class HostRouteLinksService
       `host route redirects from ${url.href} go on past ${MAX_REDIRECT_HOPS} hops`,
     );
     return { kind: 'failed', cardHref: undefined };
+  }
+
+  // What a click on a link to a URL in a known realm that no routes the app
+  // holds cover does in the app: it opens the card when the URL is a card's
+  // own URL, and is the browser's to load otherwise.
+  private async followCardURL(url: URL): Promise<RoutedAddressFollow> {
+    return (await this.isCardURL(url))
+      ? { kind: 'card', cardHref: url.href }
+      : { kind: 'load', href: url.href };
+  }
+
+  // Whether a URL is in a realm the app knows, so it may be a card's own
+  // URL. A URL in no such realm is never asked for, so a click on a link
+  // out of the app keeps the browser's default with no wait.
+  private inKnownRealm(url: URL): boolean {
+    return this.realm.realmOf(url) !== undefined;
   }
 
   // Whether an address no route serves is a card's own URL, which the app
