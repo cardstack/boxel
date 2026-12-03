@@ -1213,7 +1213,7 @@ module('Acceptance | automation view', function (hooks) {
           runId: 'run-committing',
           state: 'running',
           current: null,
-          committing: true,
+          commitStarted: true,
           startedAt: '2030-01-01T08:59:00.000Z',
           finishedAt: null,
           plan: ['Fetch issues', 'Write the digest'],
@@ -1294,6 +1294,59 @@ module('Acceptance | automation view', function (hooks) {
     } finally {
       clock.__boxelNow = pinned;
     }
+  });
+
+  test('a run whose commit failed reads as failed while saving, with every milestone the script reached done', async function (assert) {
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        currentRun: null,
+        lastRun: {
+          runId: 'run-commit-failed',
+          state: 'error',
+          current: null,
+          commitStarted: true,
+          startedAt: '2030-01-01T08:59:00.000Z',
+          finishedAt: '2030-01-01T09:01:20.000Z',
+          plan: ['Fetch issues', 'Write the digest'],
+          milestones: [
+            {
+              name: 'Fetch issues',
+              planned: true,
+              startedAt: '2030-01-01T08:59:00.000Z',
+              endedAt: '2030-01-01T08:59:04.000Z',
+              ms: 4_000,
+            },
+            {
+              name: 'Write the digest',
+              planned: true,
+              startedAt: '2030-01-01T08:59:04.000Z',
+              endedAt: '2030-01-01T09:01:10.000Z',
+              ms: 126_000,
+            },
+          ],
+          ahead: [],
+          failedIn: null,
+          dropped: 0,
+        },
+      },
+    };
+    await openIsolated();
+    await waitForStatus();
+    let states = [
+      ...document.querySelectorAll(
+        '[data-test-automation-milestones] [data-test-milestone-state]',
+      ),
+    ].map((step) => step.getAttribute('data-test-milestone-state'));
+    assert.deepEqual(states, ['reached', 'reached']);
+    await openFormat('embedded');
+    await waitFor('[data-test-automation-embedded-milestones="failed"]', {
+      timeout: 10000,
+    });
+    assert
+      .dom('[data-test-automation-embedded-milestones]')
+      .includesText('Failed while saving the script’s changes');
   });
 
   test('the milestone a stopped run was in reads as stopped, and the ones after it as not started', async function (assert) {

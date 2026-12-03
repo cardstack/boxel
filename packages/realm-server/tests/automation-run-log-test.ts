@@ -986,7 +986,7 @@ module(basename(import.meta.filename), function (hooks) {
       );
     });
 
-    test("once a run claims its commit, the script's last milestone has ended and the run is committing, in no milestone", async function (assert) {
+    test("once a run claims its commit, the script's last milestone has ended and the run is past its script, in no milestone", async function (assert) {
       let { token, run } = await runOf();
       let t0 = Date.now() - 10_000;
       await sendLog(token, {
@@ -997,7 +997,7 @@ module(basename(import.meta.filename), function (hooks) {
         ],
       });
       let running = await milestonesOf(run.id);
-      assert.false(running.committing, 'a run in its script is not committing');
+      assert.false(running.commitStarted, 'a run in its script is not past it');
       assert.strictEqual(running.current, 'Write');
 
       let claimed = await claimAutomationRunCommit(
@@ -1008,7 +1008,7 @@ module(basename(import.meta.filename), function (hooks) {
       let commitStartedAt = claimed!.commitStartedAt!;
       let committing = await milestonesOf(run.id, Date.now() + 60_000);
       assert.strictEqual(committing.state, 'running');
-      assert.true(committing.committing);
+      assert.true(committing.commitStarted);
       assert.strictEqual(
         committing.current,
         null,
@@ -1031,7 +1031,12 @@ module(basename(import.meta.filename), function (hooks) {
         reason: 'commit-interrupted',
       });
       let ended = await milestonesOf(run.id);
-      assert.false(ended.committing, 'a run that ended is not committing');
+      assert.true(ended.commitStarted, 'an ended run keeps its claimed commit');
+      assert.strictEqual(
+        ended.failedIn,
+        null,
+        "a run whose commit failed didn't fail in a milestone",
+      );
       assert.strictEqual(
         ended.milestones[1].endedAt,
         commitStartedAt,
