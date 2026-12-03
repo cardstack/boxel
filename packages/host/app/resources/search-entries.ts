@@ -134,6 +134,14 @@ export class SearchEntriesResource extends Resource<Args> {
   @service declare private store: StoreService;
 
   private realmsToSearch: string[] = [];
+  // Whether the realms to search are those of the query's `cardUrls`, found
+  // by the search task rather than named by the query.
+  #findsRealmsOfCards = false;
+  // The cards whose realm has been looked up. Each is looked up once, so a
+  // card whose realm doesn't answer isn't looked up again on every refresh.
+  #lookedUpCardURLs = new Set<string>();
+  // The lookups of those cards' realms still in flight, by card URL.
+  #pendingRealmLookups = new Map<string, Promise<void>>();
   private subscriptions: { realm: string; unsubscribe: () => void }[] = [];
   private _entries = new TrackedArray<SearchEntry>();
   @tracked private _meta: EntryCollectionDocument['meta'] = {
@@ -360,88 +368,35 @@ export class SearchEntriesResource extends Resource<Args> {
     // its URL; `realmUrlResolver` folds both sides to the form card ids carry
     // before matching, and realm events reach a subscription under any
     // spelling (MessageService keys them the same way).
-    let realms = dedupeRealmsByIdentity(
-      this.network.virtualNetwork,
-      query.realms && query.realms.length > 0
-        ? query.realms
-        : this.#cardInitiated
-          ? this.#currentRealmList()
-          : this.realmServer.availableRealmIdentifiers,
-    );
-    this.realmsToSearch = realms;
-
-    let realmsChanged = !isEqual(realms, this.#previousRealms);
-    if (this.subscriptions.length === 0 || realmsChanged) {
-      for (let subscription of this.subscriptions) {
-        subscription.unsubscribe();
+    //
+    // A host search that names cards by `cardUrls` and no realms searches the
+    // cards' own realms instead, which the search task finds before each run,
+    // looking up any the app hasn't loaded. Until then the realms it found
+    // last stay subscribed.
+    let findsRealmsOfCards =
+      !this.#cardInitiated &&
+      !(query.realms && query.realms.length > 0) &&
+      (query.cardUrls?.length ?? 0) > 0;
+    let realms: string[] | undefined;
+    let realmsChanged: boolean;
+    if (findsRealmsOfCards) {
+      realmsChanged = !this.#findsRealmsOfCards;
+    } else {
+      realms = dedupeRealmsByIdentity(
+        this.network.virtualNetwork,
+        query.realms && query.realms.length > 0
+          ? query.realms
+          : this.#cardInitiated
+            ? this.#currentRealmList()
+            : this.realmServer.availableRealmIdentifiers,
+      );
+      this.realmsToSearch = realms;
+      realmsChanged = !isEqual(realms, this.#previousRealms);
+      if (this.subscriptions.length === 0 || realmsChanged) {
+        this.#subscribeTo(realms);
       }
-      this.subscriptions = realms.map((realm) => ({
-        realm,
-        unsubscribe: subscribeToRealm(realm, (event: RealmEventContent) => {
-          if (this.#previousQuery === undefined) {
-            return;
-          }
-          if (this.#refreshOn && !this.#refreshOn(event)) {
-            return;
-          }
-          // Two triggers re-run a subscribed search: an incremental index
-          // event (the search doc — and so membership — changed) and a
-          // prerender_html event (fresh HTML / corrected full-text membership
-          // landed on its own channel after the index pass).
-          let isIncrementalIndex =
-            event.eventName === 'index' &&
-            (!('indexType' in event) || event.indexType === 'incremental');
-          if (!isIncrementalIndex && event.eventName !== 'prerender_html') {
-            return;
-          }
-
-          // An incremental index event that provably can't have moved this
-          // query's membership costs nothing: without the test, a write to a
-          // type this query isn't anchored on re-runs it in full — on every
-          // client holding it, for every such query each of them holds.
-          if (
-            isIncrementalIndex &&
-            this.#typeGate.indexEventCannotMatch(event)
-          ) {
-            this.#log.info(
-              `incremental index event on ${realm} touched no type this query is anchored on; skipping refresh`,
-            );
-            return;
-          }
-
-          // A prerender_html event can't change a structured query's
-          // membership — only its members' renderings. So for a structured,
-          // refreshable query, refresh just the members the event carries
-          // newer HTML for, through a conditional card+html GET, instead of
-          // re-querying the whole realm. Full-text (matches) queries,
-          // paginated queries, composite/sparse selections, and a malformed
-          // event (no usable generation to judge staleness by) can't refresh
-          // in isolation and fall through to the coarse re-run. So does an
-          // event from a realm the session may not read: the realm answers
-          // the card+html GET on its own permissions alone, so a member a
-          // policy grant let the search return is refused there.
-          if (
-            event.eventName === 'prerender_html' &&
-            typeof event.generation === 'number' &&
-            this.#canSelectivelyRefresh() &&
-            !this.#sessionCannotRead(realm)
-          ) {
-            this.#log.info(
-              `prerender_html event on ${realm}; scheduling selective per-member refresh`,
-            );
-            this.#recordSelectiveRefresh(event);
-            this.#refreshScheduler.schedule({ prompt: this.#refreshPromptly });
-            return;
-          }
-
-          this.#log.info(
-            `${event.eventName === 'prerender_html' ? 'prerender_html' : 'incremental index'} event on ${realm}; scheduling partial refresh`,
-          );
-          this.realmsNeedingRefresh.add(realm);
-          this.#refreshScheduler.schedule({ prompt: this.#refreshPromptly });
-        }),
-      }));
     }
+    this.#findsRealmsOfCards = findsRealmsOfCards;
 
     let queryChanged = !isEqual(query, this.#previousQuery);
     if (!queryChanged && !realmsChanged) {
@@ -485,6 +440,124 @@ export class SearchEntriesResource extends Resource<Args> {
         () => loaded.fulfill(),
       );
     });
+  }
+
+  // The known realms holding these cards, in the order the cards first name
+  // them. A card whose realm isn't known yet is looked up, and the search
+  // runs again once that finds it, so the cards in known realms needn't wait.
+  #realmsOfCards(cardUrls: string[]): string[] {
+    let realms: string[] = [];
+    for (let url of cardUrls.map((cardUrl) => stripJsonSuffix(cardUrl))) {
+      let realmURL = this.realm.realmURLOf(url);
+      if (realmURL) {
+        realms.push(realmURL);
+      } else {
+        this.#lookUpRealmOf(url);
+      }
+    }
+    return dedupeRealmsByIdentity(this.network.virtualNetwork, realms);
+  }
+
+  #lookUpRealmOf(url: string): void {
+    if (this.#lookedUpCardURLs.has(url)) {
+      return;
+    }
+    this.#lookedUpCardURLs.add(url);
+    let token = waiter.beginAsync();
+    let lookup = this.realm
+      .findRealmURLOf(url)
+      .then((realmURL) => {
+        if (
+          realmURL &&
+          this.#findsRealmsOfCards &&
+          !this.realmsToSearch.includes(realmURL)
+        ) {
+          this.#flushEventRefresh();
+        }
+      })
+      .finally(() => {
+        this.#pendingRealmLookups.delete(url);
+        waiter.endAsync(token);
+      });
+    this.#pendingRealmLookups.set(url, lookup);
+  }
+
+  // The lookups still pending for these cards' realms.
+  #pendingRealmLookupsOf(cardUrls: string[]): Promise<void>[] {
+    return cardUrls.flatMap((cardUrl) => {
+      let lookup = this.#pendingRealmLookups.get(stripJsonSuffix(cardUrl));
+      return lookup ? [lookup] : [];
+    });
+  }
+
+  // Listens to each realm for the events that can move this query's results.
+  #subscribeTo(realms: string[]): void {
+    for (let subscription of this.subscriptions) {
+      subscription.unsubscribe();
+    }
+    this.subscriptions = realms.map((realm) => ({
+      realm,
+      unsubscribe: subscribeToRealm(realm, (event: RealmEventContent) => {
+        if (this.#previousQuery === undefined) {
+          return;
+        }
+        if (this.#refreshOn && !this.#refreshOn(event)) {
+          return;
+        }
+        // Two triggers re-run a subscribed search: an incremental index
+        // event (the search doc — and so membership — changed) and a
+        // prerender_html event (fresh HTML / corrected full-text membership
+        // landed on its own channel after the index pass).
+        let isIncrementalIndex =
+          event.eventName === 'index' &&
+          (!('indexType' in event) || event.indexType === 'incremental');
+        if (!isIncrementalIndex && event.eventName !== 'prerender_html') {
+          return;
+        }
+
+        // An incremental index event that provably can't have moved this
+        // query's membership costs nothing: without the test, a write to a
+        // type this query isn't anchored on re-runs it in full — on every
+        // client holding it, for every such query each of them holds.
+        if (isIncrementalIndex && this.#typeGate.indexEventCannotMatch(event)) {
+          this.#log.info(
+            `incremental index event on ${realm} touched no type this query is anchored on; skipping refresh`,
+          );
+          return;
+        }
+
+        // A prerender_html event can't change a structured query's
+        // membership — only its members' renderings. So for a structured,
+        // refreshable query, refresh just the members the event carries
+        // newer HTML for, through a conditional card+html GET, instead of
+        // re-querying the whole realm. Full-text (matches) queries,
+        // paginated queries, composite/sparse selections, and a malformed
+        // event (no usable generation to judge staleness by) can't refresh
+        // in isolation and fall through to the coarse re-run. So does an
+        // event from a realm the session may not read: the realm answers
+        // the card+html GET on its own permissions alone, so a member a
+        // policy grant let the search return is refused there.
+        if (
+          event.eventName === 'prerender_html' &&
+          typeof event.generation === 'number' &&
+          this.#canSelectivelyRefresh() &&
+          !this.#sessionCannotRead(realm)
+        ) {
+          this.#log.info(
+            `prerender_html event on ${realm}; scheduling selective per-member refresh`,
+          );
+          this.#recordSelectiveRefresh(event);
+          this.#refreshScheduler.schedule({ prompt: this.#refreshPromptly });
+          return;
+        }
+
+        this.#log.info(
+          `${event.eventName === 'prerender_html' ? 'prerender_html' : 'incremental index'} event on ${realm}; scheduling partial refresh`,
+        );
+        this.realmsNeedingRefresh.add(realm);
+        this.#refreshScheduler.schedule({ prompt: this.#refreshPromptly });
+      }),
+    }));
   }
 
   // The realm a no-realm card search targets: the current realm from the
@@ -566,6 +639,34 @@ export class SearchEntriesResource extends Resource<Args> {
     let token = waiter.beginAsync();
     this.#refreshEpoch++;
     try {
+      if (this.#findsRealmsOfCards) {
+        let cardUrls = query.cardUrls ?? [];
+        let realms = this.#realmsOfCards(cardUrls);
+        // With no card's realm known, an answer now would read as "none of
+        // these cards exist", so the run waits for the lookups, then searches
+        // the realms they found, or answers that nothing matched.
+        let lookups = this.#pendingRealmLookupsOf(cardUrls);
+        if (realms.length === 0 && lookups.length > 0) {
+          await Promise.all(lookups);
+          // A query set meanwhile owns the realms and subscriptions; its own
+          // run starts next.
+          if (this.#previousQuery !== query || !this.#findsRealmsOfCards) {
+            return;
+          }
+          realms = this.#realmsOfCards(cardUrls);
+        }
+        if (
+          this.subscriptions.length === 0 ||
+          !isEqual(realms, this.realmsToSearch)
+        ) {
+          this.realmsToSearch = realms;
+          this.#subscribeTo(realms);
+          // A refresh of only some realms would miss the cards in one just
+          // found, so the realms are searched in full.
+          this.hasCompletedFullRun = false;
+        }
+      }
+
       // A prerender_html event queued a selective per-member refresh. Perform
       // the targeted card+html GETs when no index event is also pending (an
       // index event changes membership and supersedes it) and the query still
@@ -637,10 +738,16 @@ export class SearchEntriesResource extends Resource<Args> {
         // has already resolved a no-realm card search to the current realm (see
         // modify); the flag keeps `searchEntries` from re-expanding an empty
         // list back to all realms.
-        let fetchEntries = (realms: string[]) =>
-          this.runtimeStore.searchEntries(query, realms, {
-            cardInitiated: this.#cardInitiated,
-          });
+        // Cards in no realm that could be found match nothing, rather than
+        // widening the search to every realm.
+        let fetchEntries = async (
+          realms: string[],
+        ): Promise<EntryCollectionDocument> =>
+          realms.length === 0 && this.#findsRealmsOfCards
+            ? { data: [], meta: { page: { total: 0 } } }
+            : await this.runtimeStore.searchEntries(query, realms, {
+                cardInitiated: this.#cardInitiated,
+              });
         let doc = await fetchEntries(realmsToFetch);
         // A realm-subset answer that came back short of its own total is a
         // first page, not every row those realms hold, so merging it would

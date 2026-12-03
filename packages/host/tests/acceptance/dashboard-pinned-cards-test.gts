@@ -334,7 +334,7 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     );
   });
 
-  test("a pin in a realm the app hasn't loaded is drawn once that realm is found", async function (assert) {
+  test("a pin in a realm the app hasn't loaded is found and drawn with one search for each of its titles and previews", async function (assert) {
     const elsewhereRealmURL = 'http://test-realm/testuser/elsewhere/';
     // Readable by anyone and not one of the user's realms, so the app
     // learns of it only by looking it up.
@@ -370,25 +370,133 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
       elsewhereRealmURL,
     ]);
 
-    await visitWithFavorites([elsewhereRealmURL], () => {
-      // Indexing its cards can already have taught the app the realm, so
-      // it's forgotten here, and only the desk's lookup can find it again.
-      let realmService = getService('realm') as RealmService;
-      realmService.removeRealm(unlistedRealmURL);
-      assert.strictEqual(
-        realmService.realmOf(rri(`${unlistedRealmURL}notes`)),
-        undefined,
-        "the pin's realm isn't known when the desk first searches",
-      );
-    });
-    let pins =
-      '[data-test-favorites-list] [data-test-workspace="Elsewhere Workspace"] [data-test-pinned-card]';
-    await waitUntil(() => findAll(pins).length === 1);
+    // The pinned cards' searches, by the realms each names.
+    let pinnedCardSearches: string[][] = [];
+    let { virtualNetwork } = getService('network');
+    let recordPinnedCardSearches = async (request: Request) => {
+      if (request.url.endsWith('/_federated-search')) {
+        let body = await request.clone().json();
+        if ((body.cardUrls ?? []).includes(`${unlistedRealmURL}notes.json`)) {
+          pinnedCardSearches.push(body.realms ?? []);
+        }
+      }
+      return null;
+    };
+    virtualNetwork.mount(recordPinnedCardSearches, { prepend: true });
+    try {
+      await visitWithFavorites([elsewhereRealmURL], () => {
+        // Indexing its cards can already have taught the app the realm, so
+        // it's forgotten here, and only the search's lookup can find it again.
+        let realmService = getService('realm') as RealmService;
+        realmService.removeRealm(unlistedRealmURL);
+        assert.strictEqual(
+          realmService.realmOf(rri(`${unlistedRealmURL}notes`)),
+          undefined,
+          "the pin's realm isn't known when the desk first searches",
+        );
+      });
+      let pins =
+        '[data-test-favorites-list] [data-test-workspace="Elsewhere Workspace"] [data-test-pinned-card]';
+      await waitUntil(() => findAll(pins).length === 1);
 
-    assert
-      .dom(pins)
-      .hasAttribute('data-test-pinned-card', `${unlistedRealmURL}notes`);
-    assert.dom(pins).hasAttribute('aria-label', 'Open Notes');
+      assert
+        .dom(pins)
+        .hasAttribute('data-test-pinned-card', `${unlistedRealmURL}notes`);
+      assert.dom(pins).hasAttribute('aria-label', 'Open Notes');
+      assert.deepEqual(
+        pinnedCardSearches,
+        [[unlistedRealmURL], [unlistedRealmURL]],
+        "the pin's titles and previews are each searched once, in its own realm",
+      );
+    } finally {
+      virtualNetwork.unmount(recordPinnedCardSearches);
+    }
+  });
+
+  test("a pin whose realm doesn't answer doesn't hold back the desk's other pins, widens no search, and isn't looked up again on a refresh", async function (assert) {
+    const nowhereRealmURL = 'http://test-realm/testuser/nowhere/';
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+          'entryPoints.1': { links: { self: `${nowhereRealmURL}notes` } },
+        }),
+      ),
+    );
+
+    let pins =
+      '[data-test-favorites-list] [data-test-workspace="Workspace A"] [data-test-pinned-card]';
+    let lookups = 0;
+    let drawnDuringLookup = false;
+    // The pinned cards' searches, by the realms each names.
+    let pinnedCardSearches: string[][] = [];
+    let { virtualNetwork } = getService('network');
+    let noRealmAnswers = async (request: Request) => {
+      if (request.url.startsWith(nowhereRealmURL)) {
+        if (request.method === 'HEAD') {
+          let isFirstLookup = ++lookups === 1;
+          // The first lookup answers only once the other pin is drawn, or
+          // after five seconds.
+          for (let i = 0; isFirstLookup && i < 100 && !drawnDuringLookup; i++) {
+            drawnDuringLookup = findAll(pins).length === 1;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        }
+        return new Response(null, { status: 404 });
+      }
+      if (request.url.endsWith('/_federated-search')) {
+        let body = await request.clone().json();
+        if ((body.cardUrls ?? []).includes(`${realmURL}notes.json`)) {
+          pinnedCardSearches.push(body.realms ?? []);
+        }
+      }
+      return null;
+    };
+    virtualNetwork.mount(noRealmAnswers, { prepend: true });
+    try {
+      await visitWithFavorites([realmURL]);
+      await waitUntil(() => findAll(pins).length === 1);
+      await settled();
+      assert.true(
+        drawnDuringLookup,
+        "the other pin is drawn while the pin's realm is looked up",
+      );
+      let lookupsBefore = lookups;
+      let searchesBefore = pinnedCardSearches.length;
+
+      await mainRealm.write(
+        'notes.json',
+        JSON.stringify(cardJSON('Notes', 'Edited')),
+      );
+      await settled();
+
+      assert
+        .dom(pins)
+        .hasAttribute('data-test-pinned-card', `${realmURL}notes`);
+      assert.strictEqual(
+        lookupsBefore,
+        1,
+        "the desk's two searches share one lookup of the pin's realm",
+      );
+      assert.true(
+        pinnedCardSearches.length > searchesBefore,
+        'the edit searched the pins again',
+      );
+      assert.strictEqual(
+        lookups,
+        lookupsBefore,
+        "the pin's realm isn't looked up again",
+      );
+      assert.deepEqual(
+        [...new Set(pinnedCardSearches.map((realms) => realms.join(' ')))],
+        [realmURL],
+        'every search names only the realm that answered',
+      );
+    } finally {
+      virtualNetwork.unmount(noRealmAnswers);
+    }
   });
 
   // The test realms index a card's data and render it in one pass, where a
