@@ -1793,8 +1793,13 @@ module('Acceptance | automation view', function (hooks) {
           'a limit the last run reached shows as the alert',
         )
         .hasText(
-          'Saves at limit +1',
-          'the chip names the limit reached first, and counts the one the run came near',
+          'Last run: Saves at limit +1',
+          'the chip names the run, the limit reached first, and counts the one the run came near',
+        )
+        .hasAttribute(
+          'title',
+          'Saves: 1 of 1 last run. Run time: 50 s of 1 min last run',
+          'the tooltip names every limit the chip counts',
         );
 
       answer = { status: 200, attributes: WITHIN };
@@ -1811,6 +1816,9 @@ module('Acceptance | automation view', function (hooks) {
         .doesNotExist(
           'a last run within its limits shows no limit warning or alert, however near the day’s and month’s spend are to their caps',
         );
+      assert
+        .dom('[data-test-automation-embedded-state="On"]')
+        .exists('the view still has the automation’s status');
     });
 
     test('the fitted view shows the limits the last run reached or came near, and none once a later run stays within its limits', async function (assert) {
@@ -1824,7 +1832,12 @@ module('Acceptance | automation view', function (hooks) {
         .exists('a limit the last run reached shows as the alert');
       assert
         .dom('[data-test-automation-fitted-limit="danger"]')
-        .hasText('Saves at limit +1');
+        .hasText('Saves at limit +1')
+        .hasAttribute(
+          'title',
+          'Saves: 1 of 1 last run. Run time: 50 s of 1 min last run',
+          'the tooltip names every limit the chip counts',
+        );
       let items = () => [
         ...new Set(
           [
@@ -1866,6 +1879,20 @@ module('Acceptance | automation view', function (hooks) {
         .doesNotExist(
           'nor lists a limit, however near the day’s and month’s spend are to their caps',
         );
+      // The month's spend still shows, amber at 9 of 10 credits: the bar
+      // reads the month's spend, not the last run.
+      assert
+        .dom('[data-test-automation-fitted-spending]')
+        .hasText('9 of 10 credits', 'the view still has the month’s spend');
+      assert.strictEqual(
+        document
+          .querySelector<HTMLElement>(
+            '[data-test-automation-fitted-money] [data-test-pretui-progress]',
+          )
+          ?.style.getPropertyValue('--pretui-progress-hue'),
+        'var(--warning)',
+        'the month’s bar stays amber from 80% of the monthly cap',
+      );
     });
   });
 
