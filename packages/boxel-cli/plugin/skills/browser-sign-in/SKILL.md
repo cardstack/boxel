@@ -4,10 +4,12 @@ description: Sign a browser into the Boxel app as a boxel-cli profile with `boxe
 
 # Signing a browser in
 
-Wraps `boxel browse`. What it does depends on how the profile signed in (`boxel profile list` shows it):
+Wraps `boxel browse`. It gets a single-use Matrix login token for the profile's account and builds a host-app URL that redeems it on load. The browser comes up signed in as that profile, optionally deep-linked to a card, and never touches the sign-in page. Running it with another `--profile` switches the browser to that account, with no password.
 
-- **Matrix:** it mints a Matrix login token from the profile and builds a host-app URL that redeems it on load. The browser comes up signed in as that profile, optionally deep-linked to a card. It never touches the sign-in page.
-- **OAuth** (what `boxel profile add` makes): the profile has no Matrix token, and its OAuth token never becomes a browser's sign-in. `browse` opens the app with `?signInAs=<the profile's account>`. A browser already signed in as that account opens straight away. Otherwise the app sends it to Boxel's sign-in page, which signs in only that account, so a person signs in there once per browser. The URL holds no credential. See "On a profile signed in with OAuth" below.
+Where the token comes from depends on how the profile signed in (`boxel profile list` shows it):
+
+- **OAuth** (what `boxel profile add` makes): the realm server hands it out for the profile's OAuth connection, when the connection allows `boxel:sign-in-as-you`, which `boxel profile add` asks for. A profile signed in before that says to sign in again (`boxel profile list` shows it under "Sign in again to use").
+- **Password** (`boxel profile add -u` with `BOXEL_PASSWORD`, for unattended jobs): the CLI signs in to Matrix with the password in `BOXEL_PASSWORD` or `MATRIX_PASSWORD`, mints the token, and signs out again. Without the variable set, `browse` fails and names it.
 
 ## When to use it
 
@@ -28,22 +30,16 @@ When the user wants a browser signed in, run `boxel browse` for them. Don't hand
 | Local or custom host                  | `boxel browse [card-path] --profile <id> --host-url https://localhost:<port>/` |
 | Rate-limited                          | add `--wait`                                                           |
 
-`boxel profile list` shows the profiles; match an account the user names ("my test account") to its ID there, and pass `--profile` even when it is the active one. To skip the sign-in page entirely, pick a profile whose sign-in is Matrix; one signed in with OAuth opens the app and leaves signing in to the browser (below). A staging profile is `@<user>:stack.cards`, with realm server `https://realms-staging.stack.cards/`; a production one is `@<user>:boxel.ai`, with `https://app.boxel.ai/`. Without `--host-url`, the token is redeemed on the profile's realm-server origin (`https://localhost:4200/` for standard local dev).
+`boxel profile list` shows the profiles; match an account the user names ("my test account") to its ID there, and pass `--profile` even when it is the active one. A staging profile is `@<user>:stack.cards`, with realm server `https://realms-staging.stack.cards/`; a production one is `@<user>:boxel.ai`, with `https://app.boxel.ai/`. Without `--host-url`, the token is redeemed on the profile's realm-server origin (`https://localhost:4200/` for standard local dev).
 
 The browser that opens is the user's default browser, not one you drive. You can't see it, so a clean exit ("Opening <host> as <id>") is all the confirmation you get: tell the user which account should be signed in and to say if the page shows otherwise.
 
 A published-realm card URL needs no sign-in: `boxel browse <published-url>` opens it as-is.
 
-## On a profile signed in with OAuth
+## After it signs in
 
-The browser signs in on Boxel's own sign-in page, with the account's password or Google, never from the CLI. Plan for it:
-
-- **One sign-in per browser.** After the first, that browser opens as the account with no prompt, for as long as it stays signed in. Never type the password yourself: ask the user to sign in in the browser that opened.
-- **Several accounts:** keep one persistent browser profile per account (a separate Chrome profile, or a separate user data directory for a browser you drive), signed in once each. Switching one browser between accounts asks for a password every time.
-- **A browser you drive** can be navigated to the URL directly, since it holds no credential: `--print-url` prints it, and it is safe in your output. It lands on the sign-in page until the user signs in there.
-- **Looking at a card with nobody there to sign in:** use `boxel capture`, which renders on the server with the profile's access and saves the image. On a profile signed in with OAuth it can't print a capture URL instead (`--url-only`).
-- **A host given with `--host-url`** may be a build that doesn't know `signInAs` yet (a preview or a local build of another branch). It then opens as whichever account the browser holds. `browse` warns of this on every `--host-url` open: check the account the app shows.
-- **A host Boxel's sign-in page doesn't list** (a Railway deployment, a custom domain) can't be signed in from an OAuth profile at all. Use a Matrix profile there, or run the host locally against the environment (the `local-host-against-remote` skill).
+- **The browser stays signed in** after the profile's OAuth connection ends or is ended on the Connected apps page. Sign it out in the app when it should no longer act as the account.
+- **Looking at a card with nobody there to look:** `boxel capture` renders on the server with the profile's access and saves the image; `--url-only` prints a capture URL instead.
 
 ## Pick the browser
 
@@ -80,7 +76,7 @@ _Generated from the boxel-cli Commander tree by_ `pnpm build:plugin`. _Edit pros
 
 ### `boxel browse [card-path]`
 
-Open the Boxel app in your browser as your active profile or the one --profile names: already signed in on a profile signed in with Matrix, and asking you to sign in, if the browser is not already, on one signed in with OAuth (a published-realm card URL opens directly, no sign-in needed)
+Open the Boxel app in your browser already signed in as your active profile or the one --profile names (a published-realm card URL opens directly, no sign-in needed)
 
 **Arguments:**
 
@@ -88,16 +84,17 @@ Open the Boxel app in your browser as your active profile or the one --profile n
 
 **Options:**
 
-- `--host-url <url>` — Override the host app URL to open (where a Matrix profile’s login token is redeemed)
-- `--print-url` — Print the URL instead of opening a browser (for remote shells / agents); for a Matrix profile it carries a single-use login token
+- `--host-url <url>` — Override the host app URL to open (where the login token is redeemed)
+- `--print-url` — Print the URL instead of opening a browser (for remote shells / agents); it carries a single-use login token
 - `--wait` — If login-token minting is rate-limited (~1/min per account), wait out the reported delay (or a full window when none is reported) and retry once instead of erroring
 
 <!-- generated:commands:end -->
 
 ## Pitfalls
 
-- **"has no stored Matrix access token".** The profile was saved before boxel-cli stored tokens instead of passwords, so it can't mint a login token. `browse` won't fall back to the stored password. The user has to sign the profile in again with `boxel profile add -u <id> --staging` (or `--production`), which asks for the password: don't type or reuse it yourself. Try another profile meanwhile.
-- **"Stored Matrix token … is no longer valid".** The profile's token was rejected, and the CLI can't prompt for the password in your shell. The error suggests `boxel profile add -u <id> -p <password>`: don't run that, and don't ask the user for the password. Handle it like the case above: the user runs `boxel profile add -u <id> --staging` (or `--production`) themselves, which prompts for the password.
+- **"doesn't let the CLI sign in to Boxel as you".** The profile's OAuth connection was made without `boxel:sign-in-as-you`. The user signs it in again with the command the error names (`boxel profile add --staging`, say), which opens their browser to allow it: don't do the sign-in for them. Try another profile meanwhile.
+- **"was signed in with Matrix, which the CLI no longer supports".** The profile was saved by an older CLI with a Matrix token. Same as above: the user signs it in again with `boxel profile add`.
+- **"signs in with a password, and neither BOXEL_PASSWORD nor MATRIX_PASSWORD is set".** A password profile needs its password in the environment of every command. Don't ask the user for the password to set it yourself; use a profile signed in with OAuth instead.
 - **The token lands on the wrong origin.** Browser sessions are origin-scoped. Pass `--host-url` with exactly the origin you'll test on: `http://localhost:4300/` and `https://localhost:4300/` are different origins.
 - **Signed in as someone else.** The browser holds the account in the URL's token, not whatever it held before. Check `--profile` before minting.
 - **The host and the profile must share a Matrix server.** The host redeems the token against the Matrix server it was built for, so a local host built against staging needs a staging profile, not a local one.

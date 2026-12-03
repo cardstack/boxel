@@ -23,10 +23,12 @@ import { Alert } from '@cardstack/pretui/components/alert';
 import { Button } from '@cardstack/pretui/components/button';
 import { Chip } from '@cardstack/pretui/components/chip';
 import { EmptyState } from '@cardstack/pretui/components/empty-state';
+import { Field } from '@cardstack/pretui/components/field';
 import { FormatDate } from '@cardstack/pretui/components/format-date';
 import { Item } from '@cardstack/pretui/components/item';
 import { List } from '@cardstack/pretui/components/list';
 import { Spinner } from '@cardstack/pretui/components/spinner';
+import CalendarClockIcon from '@cardstack/boxel-icons/calendar-clock';
 import PlusIcon from '@cardstack/boxel-icons/plus';
 import AuthedFetchTool from '@cardstack/boxel-host/tools/authed-fetch';
 import ShowCardTool from '@cardstack/boxel-host/tools/show-card';
@@ -47,7 +49,7 @@ import { provide } from 'ember-provide-consume-context';
 // direct writers too, and on each index event, since a card edit changes the
 // triggers and an added card adds an automation.
 
-type Automation = AutomationSummaryResource;
+export type Automation = AutomationSummaryResource;
 type Tone = 'neutral' | 'success' | 'warning' | 'info';
 
 // The route's path, as `AUTOMATION_LIST_PATH` in runtime-common's
@@ -526,6 +528,78 @@ function glanceText(automation: Automation): string | undefined {
   }
 }
 
+interface AutomationsFrameSignature {
+  Args: { format: 'edit' | 'isolated' | undefined };
+  Blocks: { action: []; default: [] };
+}
+
+// The section as one of the config card's field rows, or as one of its
+// sections, around the same body, with the section's action (New automation)
+// leading the body in a field row and beside the title in a section.
+class AutomationsFrame extends GlimmerComponent<AutomationsFrameSignature> {
+  <template>
+    {{#if (eq @format 'edit')}}
+      {{! The body is a list rather than one control, so the label is a span
+          the body names itself by, and sits level with the body's first
+          line. }}
+      <Field
+        class='field'
+        @label='Automations'
+        @icon={{CalendarClockIcon}}
+        @orientation='horizontal'
+        @labelTag='span'
+        @reserveMessage={{false}}
+        data-test-field='automations'
+      >
+        <:default as |_controlId _messageId labelId|>
+          <div class='field-body' role='group' aria-labelledby={{labelId}}>
+            <div class='field-action'>{{yield to='action'}}</div>
+            {{yield}}
+          </div>
+        </:default>
+      </Field>
+    {{else}}
+      <header class='header'>
+        <h2 class='section-title'>Automations</h2>
+        {{yield to='action'}}
+      </header>
+      {{yield}}
+    {{/if}}
+    <style scoped>
+      /* The row lines up with the config card's other field rows, which
+         the edit scaffold draws: their content starts one outline width past
+         the label column, and their labels set in the body size. */
+      .field {
+        --pretui-field-label-offset: 0;
+        --pretui-field-column-gap: var(--boxel-outline-width);
+        --boxel-ui-label-font-size: var(--boxel-body-font-size);
+        --boxel-ui-label-line-height: 1.1;
+        --boxel-ui-label-letter-spacing: var(--boxel-lsp-xs);
+      }
+      .field-body {
+        display: grid;
+        gap: var(--boxel-sp-xs);
+      }
+      /* Whitespace-only text never counts as empty, so "holds no element"
+         is the test for an action cell with no action in it. */
+      .field-action:not(:has(*)) {
+        display: none;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--boxel-sp-xs);
+      }
+      .section-title {
+        font-weight: 600;
+        font-size: var(--boxel-font-size);
+        margin: 0;
+      }
+    </style>
+  </template>
+}
+
 interface RealmAutomationsSignature {
   Args: {
     // The realm's URL.
@@ -535,7 +609,26 @@ interface RealmAutomationsSignature {
     // in the stack the realm config is in. Without one, there's no New
     // automation button.
     createCard?: CreateCardFn;
+    // The section as one of the config card's field rows (`edit`), or as one
+    // of its sections (`isolated`, the default).
+    format?: 'edit' | 'isolated';
+    // Takes the automations with a notice for the viewer, in the list's
+    // order, each time the section reads the list, so the view around the
+    // section lists the notices itself from the section's own read. The
+    // section then leaves out its own list of those notices, and marks each
+    // such automation's row.
+    onNotices?: (noticed: Automation[]) => void;
+    // A request from the view around the section to reveal an automation:
+    // the section scrolls the automation's row into view, moves the list's
+    // focus to the row, and marks the row. Each request is a fresh object, so
+    // asking twice for the same automation reveals the automation twice.
+    revealRequest?: RevealRequest;
   };
+}
+
+export interface RevealRequest {
+  // The automation card's id.
+  automation: string;
 }
 
 // The realm config's Automations section, the automations console: each
@@ -564,6 +657,10 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
   // automation card opened the console on, or the one a notice's Show asked
   // for.
   @tracked private toReveal: string | undefined;
+
+  // The last reveal request the section took, so a re-render never takes
+  // the same request again.
+  private takenRevealRequest: RevealRequest | undefined;
 
   constructor(owner: Owner, args: RealmAutomationsSignature['Args']) {
     super(owner, args);
@@ -634,11 +731,13 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               : [];
           this.readersFailed = this.visible && !readers.ok;
           this.loadFailed = false;
+          this.args.onNotices?.(this.noticed);
         } else if (result.status === 401 || result.status === 403) {
           this.visible = false;
           this.automations = [];
           this.readers = [];
           this.loadFailed = false;
+          this.args.onNotices?.(this.noticed);
         } else {
           // A failed read says so with a way to try again, but only in a
           // section already showing: until the realm says the viewer is a
@@ -703,18 +802,39 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     );
   }
 
-  private noticeHappened = (automation: Automation) => {
-    let notice = automation.attributes.notice;
-    return notice
-      ? automationNoticeText(notice, automationTitle(automation)).happened
-      : undefined;
-  };
+  // Whether the section lists the notices for the viewer itself: only when
+  // some automation needs the viewer and no view around the section takes
+  // the notices.
+  private get listsNotices(): boolean {
+    return this.noticed.length > 0 && !this.args.onNotices;
+  }
+
+  // Whether the section says the realm has no automations: only once a read
+  // answered with none, never in place of a failed read's error.
+  private get listsEmptyState(): boolean {
+    return !this.loadFailed && this.automations.length === 0;
+  }
 
   // A notice's Show: scrolls the automation's row into view, moves the list's
   // focus to the row, and marks the row.
-  private showNoticed = (automation: Automation) => {
-    this.toReveal = automation.id;
+  private revealNoticed = (automation: string) => {
+    this.toReveal = automation;
   };
+
+  // Takes each reveal request from the view around the section once, after
+  // the render that passed the request, so taking a request never updates
+  // state that render read.
+  private takeRevealRequest = modifier(
+    (_element: HTMLElement, [request]: [RevealRequest | undefined]) => {
+      if (!request || request === this.takenRevealRequest) {
+        return;
+      }
+      this.takenRevealRequest = request;
+      schedule('afterRender', () => {
+        this.toReveal = request.automation;
+      });
+    },
+  );
 
   // When this console opened for one of the listed automations, scrolls that
   // automation's row into view, moves the list's focus to the row, and marks
@@ -763,137 +883,59 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
       class='realm-automations'
       data-test-realm-automations
       {{this.follow @realm}}
+      {{this.takeRevealRequest @revealRequest}}
     >
       {{#if this.visible}}
-        <header class='header'>
-          <h2 class='section-title'>Automations</h2>
-          {{#if @createCard}}
-            {{! Styled like the realm config's other section actions, such as
-                "Share one of my keys". }}
-            <Button
-              @tone='primary'
-              @appearance='accent'
-              @size='s'
-              @icon={{PlusIcon}}
-              @busy={{this.createAutomation.isRunning}}
-              {{on 'click' this.newAutomation}}
-              data-test-new-automation
-            >
-              New automation
-            </Button>
-          {{/if}}
-        </header>
-        {{#if this.createFailed}}
-          <Alert
-            @tone='danger'
-            @title='Boxel couldn’t make the automation'
-            data-test-new-automation-error
-          >
-            <:default>Check your connection, then try again.</:default>
-            <:action>
+        <AutomationsFrame @format={{@format}}>
+          <:action>
+            {{#if @createCard}}
+              {{! Styled like the realm config's other section actions, such as
+                  "Share one of my keys". }}
               <Button
+                @tone='primary'
+                @appearance='accent'
                 @size='s'
+                @icon={{PlusIcon}}
                 @busy={{this.createAutomation.isRunning}}
                 {{on 'click' this.newAutomation}}
-                data-test-new-automation-retry
+                data-test-new-automation
               >
-                Try again
+                New automation
               </Button>
-            </:action>
-          </Alert>
-        {{/if}}
-        {{#if this.noticed.length}}
-          <Alert
-            @tone='warning'
-            @title={{if
-              (eq this.noticed.length 1)
-              'An automation needs attention'
-              (concat this.noticed.length ' automations need attention')
-            }}
-            data-test-realm-automations-notices
-          >
-            <ul class='notices'>
-              {{#each this.noticed as |automation|}}
-                <li
-                  class='notice'
-                  data-test-realm-automations-notice={{automation.id}}
-                >
-                  <span>{{this.noticeHappened automation}}</span>
-                  <Button
-                    @size='s'
-                    @appearance='link'
-                    {{on 'click' (fn this.showNoticed automation)}}
-                    data-test-realm-automations-notice-show={{automation.id}}
-                  >
-                    Show
-                    {{automationTitle automation}}
-                  </Button>
-                </li>
-              {{/each}}
-            </ul>
-          </Alert>
-        {{/if}}
-        {{#if this.loadFailed}}
-          <Alert
-            @tone='danger'
-            @title='Boxel couldn’t read the automations'
-            data-test-realm-automations-error
-          >
-            <:default>Check your connection, then try again.</:default>
-            <:action>
-              <Button
-                @size='s'
-                @busy={{this.load.isRunning}}
-                {{on 'click' this.retryLoad}}
-                data-test-realm-automations-retry
-              >
-                Try again
-              </Button>
-            </:action>
-          </Alert>
-        {{else if this.automations.length}}
-          <List
-            @items={{this.automations}}
-            @label='Automations'
-            @rowLabel={{this.rowLabel}}
-            @divided={{false}}
-            @onActivate={{this.openAutomation}}
-            data-test-realm-automations-list
-          >
-            <:item as |automation|>
-              <AutomationSlot
-                @automation={{automation}}
-                @context={{@context}}
-                @focused={{this.isFocused automation}}
-                {{this.reveal automation.id this.toReveal}}
-              />
-            </:item>
-          </List>
-        {{else}}
-          <EmptyState
-            @title='No automations'
-            @size='s'
-            data-test-realm-automations-empty
-          >
-            This workspace has no automation cards. Make an automation with New
-            automation, or ask the AI assistant to write an automation, and
-            Boxel lists the automation here.
-          </EmptyState>
-        {{/if}}
-        {{#unless this.loadFailed}}
-          <section
-            class='readers'
-            aria-labelledby='realm-automation-readers-title'
-            data-test-realm-automation-readers
-          >
-            <h3 id='realm-automation-readers-title' class='readers-title'>
-              Automations in other workspaces that read this workspace
-            </h3>
-            {{#if this.readersFailed}}
+            {{/if}}
+          </:action>
+          <:default>
+            {{#if this.createFailed}}
               <Alert
                 @tone='danger'
-                @title='Boxel couldn’t read the automations in other workspaces'
-                data-test-realm-automation-readers-error
+                @title='Boxel couldn’t make the automation'
+                data-test-new-automation-error
+              >
+                <:default>Check your connection, then try again.</:default>
+                <:action>
+                  <Button
+                    @size='s'
+                    @busy={{this.createAutomation.isRunning}}
+                    {{on 'click' this.newAutomation}}
+                    data-test-new-automation-retry
+                  >
+                    Try again
+                  </Button>
+                </:action>
+              </Alert>
+            {{/if}}
+            {{#if this.listsNotices}}
+              <RealmAutomationNotices
+                @noticed={{this.noticed}}
+                @onShow={{this.revealNoticed}}
+                data-test-realm-automations-notices
+              />
+            {{/if}}
+            {{#if this.loadFailed}}
+              <Alert
+                @tone='danger'
+                @title='Boxel couldn’t read the automations'
+                data-test-realm-automations-error
               >
                 <:default>Check your connection, then try again.</:default>
                 <:action>
@@ -901,48 +943,114 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
                     @size='s'
                     @busy={{this.load.isRunning}}
                     {{on 'click' this.retryLoad}}
-                    data-test-realm-automation-readers-retry
+                    data-test-realm-automations-retry
                   >
                     Try again
                   </Button>
                 </:action>
               </Alert>
-            {{else if this.readers.length}}
-              <p class='readers-hint' data-test-realm-automation-readers-hint>
-                Each automation here lives in another workspace, and the runs of
-                each automation read the cards and files of this workspace. The
-                runs of an automation marked “Reads and writes” also save cards
-                and files in this workspace, together, once each run ends. Boxel
-                runs each automation only while the payer of the automation is a
-                realm administrator of this workspace. To stop an automation
-                from reaching this workspace, remove the payer as a realm
-                administrator of this workspace.
-              </p>
+            {{/if}}
+            {{! A failed re-read keeps the last rows listed under the error, so
+                the rows agree with the notices a view lists from the
+                same reads. }}
+            {{#if this.automations.length}}
               <List
-                @items={{this.readers}}
-                @label='Automations in other workspaces that read this workspace'
-                @rowLabel={{readerTitle}}
+                @items={{this.automations}}
+                @label='Automations'
+                @rowLabel={{this.rowLabel}}
                 @divided={{false}}
-                data-test-realm-automation-readers-list
+                @onActivate={{this.openAutomation}}
+                data-test-realm-automations-list
               >
-                <:item as |reader|>
-                  <ReaderGlance
-                    @reader={{reader}}
-                    @onOpen={{this.openReader}}
+                <:item as |automation|>
+                  <AutomationSlot
+                    @automation={{automation}}
+                    @context={{@context}}
+                    @focused={{this.isFocused automation}}
+                    {{this.reveal automation.id this.toReveal}}
                   />
                 </:item>
               </List>
-            {{else}}
+            {{else if this.listsEmptyState}}
               <EmptyState
-                @title='No automations in other workspaces'
+                @title='No automations'
                 @size='s'
-                data-test-realm-automation-readers-empty
+                data-test-realm-automations-empty
               >
-                No automation in another workspace reads this workspace.
+                This workspace has no automation cards. Make an automation with
+                New automation, or ask the AI assistant to write an automation,
+                and Boxel lists the automation here.
               </EmptyState>
             {{/if}}
-          </section>
-        {{/unless}}
+            {{#unless this.loadFailed}}
+              <section
+                class='readers'
+                aria-labelledby='realm-automation-readers-title'
+                data-test-realm-automation-readers
+              >
+                <h3 id='realm-automation-readers-title' class='readers-title'>
+                  Automations in other workspaces that read this workspace
+                </h3>
+                {{#if this.readersFailed}}
+                  <Alert
+                    @tone='danger'
+                    @title='Boxel couldn’t read the automations in other workspaces'
+                    data-test-realm-automation-readers-error
+                  >
+                    <:default>Check your connection, then try again.</:default>
+                    <:action>
+                      <Button
+                        @size='s'
+                        @busy={{this.load.isRunning}}
+                        {{on 'click' this.retryLoad}}
+                        data-test-realm-automation-readers-retry
+                      >
+                        Try again
+                      </Button>
+                    </:action>
+                  </Alert>
+                {{else if this.readers.length}}
+                  <p
+                    class='readers-hint'
+                    data-test-realm-automation-readers-hint
+                  >
+                    Each automation here lives in another workspace, and the
+                    runs of each automation read the cards and files of this
+                    workspace. The runs of an automation marked “Reads and
+                    writes” also save cards and files in this workspace,
+                    together, once each run ends. Boxel runs each automation
+                    only while the payer of the automation is a realm
+                    administrator of this workspace. To stop an automation from
+                    reaching this workspace, remove the payer as a realm
+                    administrator of this workspace.
+                  </p>
+                  <List
+                    @items={{this.readers}}
+                    @label='Automations in other workspaces that read this workspace'
+                    @rowLabel={{readerTitle}}
+                    @divided={{false}}
+                    data-test-realm-automation-readers-list
+                  >
+                    <:item as |reader|>
+                      <ReaderGlance
+                        @reader={{reader}}
+                        @onOpen={{this.openReader}}
+                      />
+                    </:item>
+                  </List>
+                {{else}}
+                  <EmptyState
+                    @title='No automations in other workspaces'
+                    @size='s'
+                    data-test-realm-automation-readers-empty
+                  >
+                    No automation in another workspace reads this workspace.
+                  </EmptyState>
+                {{/if}}
+              </section>
+            {{/unless}}
+          </:default>
+        </AutomationsFrame>
       {{/if}}
     </section>
     <style scoped>
@@ -950,19 +1058,8 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         display: grid;
         gap: var(--boxel-sp-xs);
       }
-      .realm-automations:empty {
+      .realm-automations:not(:has(*)) {
         display: none;
-      }
-      .header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--boxel-sp-xs);
-      }
-      .section-title {
-        font-weight: 600;
-        font-size: var(--boxel-font-size);
-        margin: 0;
       }
       .readers {
         display: grid;
@@ -979,90 +1076,36 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-sm);
       }
-      .notices {
-        display: grid;
-        gap: var(--boxel-sp-4xs);
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-      .notice {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        column-gap: var(--boxel-sp-xs);
-      }
     </style>
   </template>
 }
 
 interface RealmAutomationNoticesSignature {
   Args: {
-    // The realm's URL.
-    realm: string | undefined;
-    context: CardContext | undefined;
+    // The automations with a notice for the viewer, in the list's order, as
+    // the Automations section reads them.
+    noticed: Automation[];
+    // Reveals the automation, by the automation card's id, in the
+    // Automations section.
+    onShow: (automation: string) => void;
+    // Whether the notices lead a view that holds the Automations section
+    // further down, rather than sitting in the section: Show then names the
+    // section it reveals the automation in, and the notices take the view's
+    // side margins.
+    leadsView?: boolean;
   };
+  Element: HTMLElement;
 }
 
-// The realm's automation notices for the viewer, on a view of the realm
-// config that has no Automations console (the edit view, which the
-// dashboard's Realm Settings opens): a call to action listing each automation
-// that needs the viewer, with Show, which opens the realm config on its
-// Automations console with that automation in view and marked. Renders
-// nothing while no automation needs the viewer. It reads the same route the
-// console reads, again on each realm event that can change a notice.
+// The realm's automation notices for the viewer: a call to action listing
+// each automation that needs the viewer, with Show, which brings that
+// automation into view and marks it in the Automations section. Renders
+// nothing while no automation needs the viewer. The Automations section lists
+// the notices itself, and the realm config's edit view (the view the
+// dashboard's Realm Settings opens) lists them at its top instead, from the
+// section's own read of the list, so the notices and the section's rows
+// always agree.
 export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoticesSignature> {
-  @tracked private noticed: Automation[] = [];
-
-  private follow = modifier((element, [realm]: [string | undefined]) => {
-    if (!realm || !isLiveRender(element)) {
-      return;
-    }
-    this.load.perform(realm);
-    let unsubscribe = subscribeToRealm(realm, (event) => {
-      // A notice changes only when an automation's row changes, or one of
-      // its runs ends.
-      if (
-        event.eventName === 'automation' ||
-        (event.eventName === 'job' &&
-          (event.state === 'complete' || event.state === 'error'))
-      ) {
-        this.load.perform(realm, { settle: true });
-      }
-    });
-    return () => unsubscribe();
-  });
-
-  private load = restartableTask(
-    async (realm: string, { settle = false }: { settle?: boolean } = {}) => {
-      let toolContext = this.args.context?.toolContext;
-      if (!toolContext) {
-        return;
-      }
-      if (settle) {
-        await timeout(250);
-      }
-      try {
-        let result = await new AuthedFetchTool(toolContext).execute({
-          url: `${realm}${AUTOMATION_LIST_PATH}`,
-          acceptHeader: 'application/json',
-        });
-        let document = result.ok
-          ? (result.body as AutomationListDocument)
-          : undefined;
-        this.noticed =
-          document?.meta?.directWriter === true
-            ? (document.data ?? []).filter(
-                (automation) => automation.attributes.notice?.forViewer,
-              )
-            : [];
-      } catch {
-        // The notices are a pointer to the console: a failed read leaves the
-        // last ones shown, and the console says when it can't read the list.
-      }
-    },
-  );
-
   private happened = (automation: Automation) => {
     let notice = automation.attributes.notice;
     return notice
@@ -1070,57 +1113,43 @@ export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoti
       : undefined;
   };
 
-  private show = task(async (automation: Automation) => {
-    let realm = this.args.realm;
-    let toolContext = this.args.context?.toolContext;
-    if (!realm || !toolContext) {
-      return;
-    }
-    await showAutomationInConsole(toolContext, realm, automation.id);
-  });
-
   private showAutomation = (automation: Automation) => {
-    this.show.perform(automation);
+    this.args.onShow(automation.id);
   };
 
   <template>
-    <div {{this.follow @realm}}>
-      {{#if this.noticed.length}}
-        <Alert
-          class='realm-automation-notices'
-          @tone='warning'
-          @title={{if
-            (eq this.noticed.length 1)
-            'An automation needs attention'
-            (concat this.noticed.length ' automations need attention')
-          }}
-          data-test-realm-config-automation-notices
-        >
-          <ul class='notices'>
-            {{#each this.noticed as |automation|}}
-              <li
-                class='notice'
-                data-test-realm-config-automation-notice={{automation.id}}
+    {{#if @noticed.length}}
+      <Alert
+        class={{if @leadsView 'leads-view'}}
+        @tone='warning'
+        @title={{if
+          (eq @noticed.length 1)
+          'An automation needs attention'
+          (concat @noticed.length ' automations need attention')
+        }}
+        ...attributes
+      >
+        <ul class='notices'>
+          {{#each @noticed as |automation|}}
+            <li class='notice' data-test-automation-notice={{automation.id}}>
+              <span>{{this.happened automation}}</span>
+              <Button
+                @size='s'
+                @appearance='link'
+                {{on 'click' (fn this.showAutomation automation)}}
+                data-test-automation-notice-show={{automation.id}}
               >
-                <span>{{this.happened automation}}</span>
-                <Button
-                  @size='s'
-                  @appearance='link'
-                  {{on 'click' (fn this.showAutomation automation)}}
-                  data-test-realm-config-automation-notice-show={{automation.id}}
-                >
-                  Show
-                  {{automationTitle automation}}
-                  in Automations
-                </Button>
-              </li>
-            {{/each}}
-          </ul>
-        </Alert>
-      {{/if}}
-    </div>
+                Show
+                {{automationTitle automation}}
+                {{#if @leadsView}}in Automations{{/if}}
+              </Button>
+            </li>
+          {{/each}}
+        </ul>
+      </Alert>
+    {{/if}}
     <style scoped>
-      .realm-automation-notices {
+      .leads-view {
         margin: var(--boxel-sp) var(--boxel-sp-lg) 0;
       }
       .notices {

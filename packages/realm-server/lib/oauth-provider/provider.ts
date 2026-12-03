@@ -12,7 +12,10 @@ import {
   type DBAdapter,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
-import { OAUTH_PROVIDER_PATH } from '../request-telemetry.ts';
+import {
+  OAUTH_DISCOVERY_PATH,
+  OAUTH_PROVIDER_PATH,
+} from '../request-telemetry.ts';
 import { oauthProviderAdapter } from './adapter.ts';
 import { newDynamicClientId } from './dynamic-client-id.ts';
 import type { CallerLimit } from './caller-limit.ts';
@@ -105,7 +108,7 @@ export const log = logger('boxel:oauth-provider');
 // Every endpoint of the provider is beneath this prefix, which request telemetry
 // strips of its query strings and bodies.
 export const OAUTH_PROVIDER_PATH_PREFIX = OAUTH_PROVIDER_PATH;
-export const OAUTH_DISCOVERY_PATH = '/.well-known/oauth-authorization-server';
+export { OAUTH_DISCOVERY_PATH };
 export const OAUTH_REGISTRATION_PATH = `${OAUTH_PROVIDER_PATH_PREFIX}/reg`;
 export const OAUTH_TOKEN_PATH = `${OAUTH_PROVIDER_PATH_PREFIX}/token`;
 export const OAUTH_REVOCATION_PATH = `${OAUTH_TOKEN_PATH}/revocation`;

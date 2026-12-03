@@ -89,6 +89,17 @@ function shelfSearchOf(body: {
   return undefined;
 }
 
+// Takes the server's catalogs out of the Catalogs section, so it has no
+// tiles.
+function removeCatalogTiles() {
+  let realmServer = getService('realm-server') as any;
+  for (let i = realmServer.availableRealms.length - 1; i >= 0; i--) {
+    if (realmServer.availableRealms[i].type === 'catalog') {
+      realmServer.availableRealms.splice(i, 1);
+    }
+  }
+}
+
 // The shelf on its own, with a cursor that marks no story, so none takes
 // focus.
 class ShelfOf extends GlimmerComponent<{ Args: { realmURL: string } }> {
@@ -370,7 +381,74 @@ module('Integration | dashboard | catalog shelf', function (hooks) {
         "focus on a story's own button selects the story",
       );
   });
+
+  test('with no catalog tiles, Catalogs says it is empty only once the shelf is gone', async function (assert) {
+    removeCatalogTiles();
+    await settled();
+
+    assert.dom('[data-test-catalog-list]').doesNotExist();
+    assert.dom('[data-test-catalog-shelf]').exists();
+    assert
+      .dom('[data-test-catalog-empty]')
+      .doesNotExist('the shelf fills the section');
+
+    await clickScopeOption('hosted');
+
+    assert.dom('[data-test-catalog-shelf]').doesNotExist();
+    assert
+      .dom('[data-test-catalog-empty]')
+      .hasText('No catalogs yet. Switch to All to add one.');
+  });
 });
+
+// A catalog realm with no listings leaves the shelf with no stories.
+module(
+  'Integration | dashboard | catalog shelf with no stories',
+  function (hooks) {
+    setupRenderingTest(hooks);
+    setupLocalIndexing(hooks);
+
+    let mockMatrixUtils = setupMockMatrix(hooks, {
+      loggedInAs: '@testuser:localhost',
+      activeRealms: [testRealmURL],
+      autostart: true,
+    });
+
+    hooks.beforeEach(async function () {
+      await setupIntegrationTestRealm({
+        mockMatrixUtils,
+        permissions: {
+          '@testuser:localhost': ['read', 'write', 'realm-owner'],
+        },
+        contents: {
+          'realm.json': realmConfigCardJSON({ name: 'Workspace A' }),
+        },
+      });
+    });
+
+    test('with no catalog tiles, Catalogs says it is empty', async function (assert) {
+      let sections = new DashboardSections();
+      await renderComponent(
+        class TestDriver extends GlimmerComponent {
+          <template>
+            <Dashboard
+              @sections={{sections}}
+              @catalogRealmURL={{testRealmURL}}
+            />
+          </template>
+        },
+      );
+      removeCatalogTiles();
+      await waitFor('[data-test-catalog-empty]');
+
+      assert.dom('[data-test-catalog-shelf]').doesNotExist();
+      assert.dom('[data-test-catalog-shelf-pending]').doesNotExist();
+      assert
+        .dom('[data-test-catalog-empty]')
+        .hasText('No catalogs yet. Add public realms with the gear.');
+    });
+  },
+);
 
 // What the shelf asks the catalog for, and when.
 module('Integration | dashboard | catalog shelf loading', function (hooks) {
@@ -473,6 +551,38 @@ module('Integration | dashboard | catalog shelf loading', function (hooks) {
       },
     };
   }
+
+  test('with no catalog tiles, Catalogs has no empty text while the shelf holds its place', async function (assert) {
+    // A catalog no other test answers for, so no remembered stories end the
+    // shelf's wait.
+    let pendingCatalogURL = `${testRealmURL}pending-catalog/`;
+    let searches = watchShelfSearches('index');
+    let sections = new DashboardSections();
+    let rendered = renderComponent(
+      class TestDriver extends GlimmerComponent {
+        <template>
+          <Dashboard
+            @sections={{sections}}
+            @catalogRealmURL={{pendingCatalogURL}}
+          />
+        </template>
+      },
+    );
+    try {
+      await waitFor('[data-test-catalog-shelf-pending]');
+      removeCatalogTiles();
+      await waitUntil(() => !find('[data-test-catalog-list]'));
+
+      assert.dom('[data-test-catalog-list]').doesNotExist();
+      assert.dom('[data-test-catalog-shelf-pending]').exists();
+      assert
+        .dom('[data-test-catalog-empty]')
+        .doesNotExist('the pending shelf fills the section');
+    } finally {
+      searches.stop();
+      await rendered;
+    }
+  });
 
   test('asks for the other listings without waiting for the index card', async function (assert) {
     let searches = watchShelfSearches('index');
