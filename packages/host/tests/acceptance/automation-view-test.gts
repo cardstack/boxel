@@ -1265,6 +1265,11 @@ module('Acceptance | automation view', function (hooks) {
         milestonesText().includes('Running for'),
         'no milestone reads as running',
       );
+      assert
+        .dom('[data-test-automation-milestones-lead]')
+        .includesText(
+          'The script has ended, and Boxel is saving the script’s changes.',
+        );
 
       clock.__boxelNow = pinned + 5_000;
       // Wait out more than one tick of the live clock.
