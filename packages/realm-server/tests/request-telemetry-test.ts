@@ -1177,6 +1177,34 @@ module(basename(import.meta.filename), function () {
       );
     });
 
+    test("the request log line names the request's own URL, not one the caller put in its Accept header or query string", function (assert) {
+      let headerLine = JSON.stringify({ 'x-forwarded-for': '203.0.113.7' });
+      let masked = JSON.stringify({ 'x-forwarded-for': 'REDACTED' });
+      for (let [line, expected] of [
+        [
+          '--> POST https://elsewhere.telemetry.test/y https://app.telemetry.test/mcp: 200 dur=1ms',
+          masked,
+        ],
+        [
+          '<-- POST https://elsewhere.telemetry.test/y https://app.telemetry.test:4201/mcp [job: 12.3] corr=abc-1',
+          masked,
+        ],
+        [
+          '--> GET https://elsewhere.telemetry.test/y https://app.telemetry.test/_oauth-provider/auth: 302 corr=abc-1 dur=1ms',
+          masked,
+        ],
+        [
+          '--> GET */* https://app.telemetry.test/test/card?next=https://app.telemetry.test/mcp: 200 dur=1ms',
+          headerLine,
+        ],
+      ]) {
+        let event = scrubRequestTelemetry({
+          breadcrumbs: [{ message: line }, { message: headerLine }],
+        });
+        assert.strictEqual(event.breadcrumbs?.[1]?.message, expected, line);
+      }
+    });
+
     test("a transaction for a proxy route keeps only the origin and path of its spans' URLs", function (assert) {
       let event = scrubRequestTelemetry({
         type: 'transaction',

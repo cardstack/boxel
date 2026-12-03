@@ -718,8 +718,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 // `--> METHOD accept URL: status…` as it finishes, just before the debug
 // header line. An event raised after the response finishes carries no request
 // context, so these lines are what tell the route of the breadcrumbs after
-// them.
-const requestLogLineURL = /^(?:<--|-->) .*?(https?:\/\/\S+?)(?=:? |:?$)/;
+// them. The caller writes the `Accept` header, which can hold a URL of its
+// own, so the request's URL is the last one that whitespace comes before and
+// the status, job tag, correlation tag or end of line follows. The request's
+// URL holds no whitespace, and neither do the tags after it.
+const requestLogLineURL =
+  /^(?:<--|-->) .*\s(https?:\/\/\S+?)(?=: \d{3}(?: |$)| \[job: | corr=|$)/;
 
 function requestNamedBy(breadcrumb: Breadcrumb): SentryRequestData | undefined {
   let match =
