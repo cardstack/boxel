@@ -461,7 +461,7 @@ describe('boxel keys: managing keys', () => {
           key: 'weather',
           interactive: false,
         }),
-      ).rejects.toThrow(/confirmed in the Boxel popup/);
+      ).rejects.toThrow(/confirmed on a Boxel page in your browser/);
     } finally {
       stdout.restore();
     }

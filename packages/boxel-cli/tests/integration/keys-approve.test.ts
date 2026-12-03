@@ -601,7 +601,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
           realm,
           yes: true,
         }),
-      ).rejects.toThrow(/^Not approved: the Boxel popup was closed/);
+      ).rejects.toThrow(/^Not approved: the Boxel page was closed/);
       expect(
         Date.now() - started,
         'it does not wait for the window to time out',
@@ -640,7 +640,7 @@ describe('boxel keys approve, revoke, pending, ungrant and operations invoke (in
       ]);
       let printed = log.mock.calls.map((c) => String(c[0])).join('\n');
       expect(printed).toMatch(
-        /The Boxel popup approved .+ \(userKey\) with spare key, not my key\./,
+        /The Boxel page approved .+ \(userKey\) with spare key, not my key\./,
       );
     } finally {
       windowFillsWith = undefined;
