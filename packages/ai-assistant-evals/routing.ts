@@ -224,6 +224,7 @@ export interface ReadBeforeWriteGroup {
 export interface ReadBeforeWriteResult {
   met: number;
   checked: number;
+  // The first turn that asked for a write, applied or not.
   firstWriteTurn: number | undefined;
   groups: ReadBeforeWriteGroup[];
 }
@@ -277,16 +278,16 @@ const READ_BEFORE_WRITE_TEXT: Record<ReadBeforeWriteOutcome, string> = {
   before: 'read before the first write',
   after: 'read only on or after the first write',
   missed: 'never read',
-  unchecked: 'unchecked: not in the served skills',
+  unchecked: 'unchecked: not in the served skills, or its feature is off',
 };
 
 export function readBeforeWriteLines(result: ReadBeforeWriteResult): string[] {
-  let write =
+  let summary =
     result.firstWriteTurn === undefined
-      ? 'no write'
-      : `first write on turn ${result.firstWriteTurn}`;
+      ? 'read before first write: n/a (no write)'
+      : `read before first write: ${result.met} of ${result.checked} groups (first write on turn ${result.firstWriteTurn})`;
   return [
-    `read before first write: ${result.met} of ${result.checked} groups (${write})`,
+    summary,
     ...result.groups.map(
       (group) =>
         `  ${group.expected.join(' or ')}: ${READ_BEFORE_WRITE_TEXT[group.outcome]}`,

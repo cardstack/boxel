@@ -45,6 +45,12 @@ export interface RoomAnalysis {
   // The turn whose call made the first applied write, by run-realm-code or by
   // another writing tool.
   firstWriteTurn: number | undefined;
+  // The turn whose call first asked for a write, whatever its result. A
+  // run-realm-code script that writes and then throws reports failed, yet the
+  // files it wrote before throwing are saved, so `firstWriteTurn` can miss the
+  // real first write. A rejected write counts here too, which errs on the
+  // strict side for a check that asks for a read before it.
+  firstWriteRequestTurn: number | undefined;
   // Prompt tokens on the turn after the first skill read (turn one without a
   // read): the first prompt that carries the full tool list and no
   // conversation beyond the skills, so it tracks the size of the tool list.
@@ -57,11 +63,11 @@ export interface RoomAnalysis {
   // what was read after the nth prompt and before the next. The runner's
   // `boxel-debug:` commands and edits of earlier messages are not prompts.
   readsByPrompt: string[][];
-  // The same reads, kept only when they came on a turn before the turn of
-  // the first applied write, so the model had the file in front of it when
-  // it wrote. A read asked for in the same reply as the write doesn't count:
-  // the model sent both at once, without the file. With no write at all,
-  // every read counts.
+  // The same reads, kept only when they came on a turn before
+  // `firstWriteRequestTurn`, so the model had the file in front of it when it
+  // wrote. A read asked for in the same reply as the write doesn't count: the
+  // model sent both at once, without the file. With no write at all, every
+  // read counts.
   readsBeforeFirstWrite: string[];
   filesWritten: string[];
   showCardIds: string[];
@@ -142,6 +148,7 @@ export function analyzeRoom(
     toolWrites: 0,
     realmActions: {},
     firstWriteTurn: undefined,
+    firstWriteRequestTurn: undefined,
     coldPromptTokens: undefined,
     filesRead: [],
     readsByPrompt: [],
@@ -152,8 +159,8 @@ export function analyzeRoom(
   };
 
   // Each applied read with the turn that asked for it, to compare with
-  // `firstWriteTurn` once every turn is counted.
-  let readTurnsByUrl: { url: string; turn: number }[] = [];
+  // `firstWriteRequestTurn` once every turn is counted.
+  let appliedReads: { url: string; turn: number }[] = [];
   // Tool results are keyed by the request id they answer.
   let firstSkillReadTurn: number | undefined;
   // Turns that read files: a read can add a skill's tools, and tools lead the
@@ -287,11 +294,14 @@ export function analyzeRoom(
             (u: unknown): u is string => typeof u === 'string',
           );
           result.filesRead.push(...read);
-          readTurnsByUrl.push(
+          appliedReads.push(
             ...read.map((url: string) => ({ url, turn: result.turns })),
           );
           result.readsByPrompt[result.readsByPrompt.length - 1]?.push(...read);
         }
+      }
+      if (WRITE_TOOL.test(name)) {
+        result.firstWriteRequestTurn ??= result.turns;
       }
       if (WRITE_TOOL.test(name) && outcome?.key === 'applied') {
         result.toolWrites++;
@@ -306,6 +316,9 @@ export function analyzeRoom(
             result.realmActions[action] =
               (result.realmActions[action] ?? 0) + 1;
           }
+        }
+        if (typeof code === 'string' && code.search(REALM_CODE_WRITE) !== -1) {
+          result.firstWriteRequestTurn ??= result.turns;
         }
         let realmLabel = searchRealmLabel(args.attributes?.realm ?? args.realm);
         for (let match of typeof code === 'string'
@@ -369,13 +382,11 @@ export function analyzeRoom(
     }
   }
 
-  let firstWriteTurn = result.firstWriteTurn;
+  let firstWrite = result.firstWriteRequestTurn;
   result.readsBeforeFirstWrite = [
     ...new Set(
-      readTurnsByUrl
-        .filter(
-          ({ turn }) => firstWriteTurn === undefined || turn < firstWriteTurn,
-        )
+      appliedReads
+        .filter(({ turn }) => firstWrite === undefined || turn < firstWrite)
         .map(({ url }) => url),
     ),
   ];

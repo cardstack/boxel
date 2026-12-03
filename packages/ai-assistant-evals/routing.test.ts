@@ -293,7 +293,10 @@ test('paths under a feature the run turned off are unchecked', () => {
 
 // A finished bot turn whose run-realm-code call writes a file, with an
 // applied tool result. With `reads`, the same reply also asks to read them.
-function botWriteTurn(reads: string[] = []): MatrixEvent[] {
+function botWriteTurn(
+  reads: string[] = [],
+  writeKey = 'applied',
+): MatrixEvent[] {
   let writeId = `write-${++clock}`;
   let readId = `read-${clock}`;
   let requests: unknown[] = [
@@ -332,7 +335,10 @@ function botWriteTurn(reads: string[] = []): MatrixEvent[] {
         origin_server_ts: ++clock,
         content: {
           commandRequestId: id,
-          'm.relates_to': { rel_type: 'app.boxel.toolResult', key: 'applied' },
+          'm.relates_to': {
+            rel_type: 'app.boxel.toolResult',
+            key: id === writeId ? writeKey : 'applied',
+          },
         },
       }) as unknown as MatrixEvent,
   );
@@ -360,7 +366,7 @@ test('a read on a turn before the first write meets its group', () => {
     [DESIGN_GROUP, DISCOVERY_GROUP],
     analysis.readsBeforeFirstWrite,
     analysis.filesRead,
-    analysis.firstWriteTurn,
+    analysis.firstWriteRequestTurn,
     { skillsRealmURL: SKILLS },
   );
   assert.equal(result.met, 1);
@@ -384,7 +390,7 @@ test('a read asked for in the same reply as the first write does not count', () 
     [DESIGN_GROUP],
     analysis.readsBeforeFirstWrite,
     analysis.filesRead,
-    analysis.firstWriteTurn,
+    analysis.firstWriteRequestTurn,
     { skillsRealmURL: SKILLS },
   );
   assert.equal(result.groups[0]!.outcome, 'after');
@@ -407,7 +413,7 @@ test('with no write, every read counts; a group never read is missed; an absent 
     [DESIGN_GROUP, DISCOVERY_GROUP, ['no-such-skill/']],
     analysis.readsBeforeFirstWrite,
     analysis.filesRead,
-    analysis.firstWriteTurn,
+    analysis.firstWriteRequestTurn,
     {
       skillsRealmURL: SKILLS,
       exists: (path) => path !== 'no-such-skill/',
@@ -418,4 +424,30 @@ test('with no write, every read counts; a group never read is missed; an absent 
     ['before', 'missed', 'unchecked'],
   );
   assert.equal(result.checked, 2);
+});
+
+test('a write script that throws after writing is still the first write', () => {
+  let analysis = analyzeRoom(
+    [
+      userMessage('Make me a card'),
+      ...botWriteTurn([], 'failed'),
+      ...botTurn([`${SKILLS}boxel-design/SKILL.md`]),
+      ...botWriteTurn(),
+    ],
+    BOT,
+  );
+  assert.equal(analysis.firstWriteTurn, 3);
+  assert.equal(analysis.firstWriteRequestTurn, 1);
+  assert.deepEqual(analysis.readsBeforeFirstWrite, []);
+  let result = scoreReadBeforeWrite(
+    [DESIGN_GROUP],
+    analysis.readsBeforeFirstWrite,
+    analysis.filesRead,
+    analysis.firstWriteRequestTurn,
+    { skillsRealmURL: SKILLS },
+  );
+  assert.deepEqual(readBeforeWriteLines(result), [
+    'read before first write: 0 of 1 groups (first write on turn 1)',
+    '  boxel-design/ or boxel/references/design-playbook.md: read only on or after the first write',
+  ]);
 });

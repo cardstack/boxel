@@ -1602,17 +1602,19 @@ async function runModel(
       readBeforeFirstWrite.length
         ? await skillsRealmURLFor(result.reasons)
         : undefined;
+    let skillsCloned = existsSync(SKILLS_DIR);
+    let routingOptions = {
+      skillsRealmURL,
+      exists: (path: string) =>
+        !skillsCloned || existsSync(join(SKILLS_DIR, path)),
+      featuresOff: SKILL_FEATURES_OFF,
+    };
     if (evaluation && expectedReads.length) {
-      let skillsCloned = existsSync(SKILLS_DIR);
       result.routing = scoreRouting(
         prompts.slice(0, result.promptsSent),
         expectedReads,
         result.analysis.readsByPrompt,
-        {
-          skillsRealmURL,
-          exists: (path) => !skillsCloned || existsSync(join(SKILLS_DIR, path)),
-          featuresOff: SKILL_FEATURES_OFF,
-        },
+        routingOptions,
       );
       result.reasons.push(
         routingSummary(result.routing),
@@ -1625,17 +1627,12 @@ async function runModel(
       }
     }
     if (readBeforeFirstWrite.length) {
-      let skillsCloned = existsSync(SKILLS_DIR);
       result.readBeforeWrite = scoreReadBeforeWrite(
         readBeforeFirstWrite,
         result.analysis.readsBeforeFirstWrite,
         result.analysis.filesRead,
-        result.analysis.firstWriteTurn,
-        {
-          skillsRealmURL,
-          exists: (path) => !skillsCloned || existsSync(join(SKILLS_DIR, path)),
-          featuresOff: SKILL_FEATURES_OFF,
-        },
+        result.analysis.firstWriteRequestTurn,
+        routingOptions,
       );
       result.reasons.push(...readBeforeWriteLines(result.readBeforeWrite));
     }
