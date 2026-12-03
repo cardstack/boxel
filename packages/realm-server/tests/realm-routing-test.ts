@@ -694,7 +694,8 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    // The generation of a card's index row. A commit that changes the
+    // The generation of a card's index row. While no stored HTML records a
+    // read of the routes, as in this realm, a commit that changes the
     // realm's routes restamps every row, so a row that no write reaches
     // keeps its generation only while the routes stay as they are.
     async function indexGenerationOf(path: string) {
