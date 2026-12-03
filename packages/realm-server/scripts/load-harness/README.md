@@ -840,7 +840,14 @@ what every other client of it did in the window. `--idle-window` reads the
 rate the stack produces with no requests from the driver and takes it off
 each phase. On a shared development stack that background is large and
 changes, so read the per-request figures as approximate and repeat a run
-before trusting a small difference. `--server-pid` reads the realm server's
+before trusting a small difference. Transactions per request is the figure
+that separates the route forms; rows returned is dominated by work that every
+page request does, fixed routes included, so it says little about routing.
+Don't sample `pg_stat_activity` in a loop while a phase runs: each sample is a
+transaction too, and it lands in the figures.
+
+Afterwards, delete the realm's host URL (`DELETE /_host-urls/<id>` as the
+owner) and the realm itself (`boxel realm remove --yes <realm url>`). `--server-pid` reads the realm server's
 CPU and memory, and works only when the driver runs on the server's machine.
 
 ## Safety
