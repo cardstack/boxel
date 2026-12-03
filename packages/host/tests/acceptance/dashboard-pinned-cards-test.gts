@@ -828,10 +828,9 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
         'none',
         'the title has no line limit',
       );
-      assert.ok(
-        title.getBoundingClientRect().height >= fullHeight - 1,
-        'the whole title shows',
-      );
+      // Layout heights, as fullHeight is: outside devmode the test container
+      // is scaled, and a bounding rect would be too.
+      assert.ok(title.offsetHeight >= fullHeight - 1, 'the whole title shows');
     } finally {
       restoreSaves();
     }
