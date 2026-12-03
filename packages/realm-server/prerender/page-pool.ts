@@ -1225,6 +1225,11 @@ export class PagePool {
     return this.#pageCreationFailingSince !== undefined;
   }
 
+  // When the current failure began, or undefined while the pool makes pages.
+  get pageCreationFailingSince(): number | undefined {
+    return this.#pageCreationFailingSince;
+  }
+
   // Starts a refill when page creation is failing and none is running. A
   // server whose pool is failing gets no new work from the manager, so no
   // request arrives to kick the refill that would show it has recovered.

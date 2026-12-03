@@ -3,8 +3,10 @@ import { logger } from '@cardstack/runtime-common';
 const log = logger('prerenderer');
 
 export interface PageCreationRecoveryHooks {
-  // Whether the page pool still reports page creation failing.
-  isFailing: () => boolean;
+  // When the page pool started reporting page creation failing, or
+  // undefined while it is making pages. A new value is a new failure, which
+  // gets its own refills.
+  failingSince: () => number | undefined;
   // Whether recovery must not start: the prerenderer is stopping, or a
   // browser restart is already under way.
   isBlocked: () => boolean;
@@ -41,9 +43,10 @@ export const REFILLS_BEFORE_RESTART = 3;
 // way does nothing, so heartbeats don't stack probes on a hung browser.
 export class PageCreationRecovery {
   #inFlight = false;
-  // Refills started since page creation last worked or the browser was last
-  // restarted.
+  // Refills started in the current failure since the browser was last
+  // restarted, and the failure they belong to.
   #refills = 0;
+  #failure: number | undefined;
   private hooks: PageCreationRecoveryHooks;
   private refillsBeforeRestart: number;
 
@@ -57,8 +60,7 @@ export class PageCreationRecovery {
   }
 
   async run(): Promise<PageCreationRecoveryOutcome> {
-    if (!this.hooks.isFailing()) {
-      this.#refills = 0;
+    if (!this.#isFailing()) {
       return 'not-failing';
     }
     if (this.hooks.isBlocked()) {
@@ -72,8 +74,7 @@ export class PageCreationRecovery {
       let answers = await this.hooks.browserAnswers();
       // The probe can take its whole timeout; the pool may have recovered,
       // or a restart begun, meanwhile.
-      if (!this.hooks.isFailing()) {
-        this.#refills = 0;
+      if (!this.#isFailing()) {
         return 'not-failing';
       }
       if (this.hooks.isBlocked()) {
@@ -97,5 +98,16 @@ export class PageCreationRecovery {
     } finally {
       this.#inFlight = false;
     }
+  }
+
+  // Reads the pool's failure, starting the refill count over when it is a
+  // different one from the last run's.
+  #isFailing(): boolean {
+    let since = this.hooks.failingSince();
+    if (since !== this.#failure) {
+      this.#failure = since;
+      this.#refills = 0;
+    }
+    return since !== undefined;
   }
 }

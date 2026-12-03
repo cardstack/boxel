@@ -18,7 +18,7 @@ function makeHooks(overrides: Partial<PageCreationRecoveryHooks> = {}): {
 } {
   let calls: Recorded = { probes: 0, refills: 0, restarts: 0 };
   let hooks: PageCreationRecoveryHooks = {
-    isFailing: () => true,
+    failingSince: () => 1,
     isBlocked: () => false,
     browserAnswers: async () => true,
     refill: () => true,
@@ -57,7 +57,7 @@ module(basename(import.meta.filename), function () {
   });
 
   test('does nothing while page creation works', async function (assert) {
-    let { hooks, calls } = makeHooks({ isFailing: () => false });
+    let { hooks, calls } = makeHooks({ failingSince: () => undefined });
     let outcome = await new PageCreationRecovery(hooks).run();
     assert.strictEqual(outcome, 'not-failing');
     assert.deepEqual(calls, { probes: 0, refills: 0, restarts: 0 });
@@ -95,7 +95,7 @@ module(basename(import.meta.filename), function () {
   test('a pool that recovers during the probe is left alone', async function (assert) {
     let failing = true;
     let { hooks, calls } = makeHooks({
-      isFailing: () => failing,
+      failingSince: () => (failing ? 1 : undefined),
       browserAnswers: async () => {
         failing = false;
         return false;
@@ -156,7 +156,9 @@ module(basename(import.meta.filename), function () {
 
   test('page creation working again starts the refill count over', async function (assert) {
     let failing = true;
-    let { hooks, calls } = makeHooks({ isFailing: () => failing });
+    let { hooks, calls } = makeHooks({
+      failingSince: () => (failing ? 1 : undefined),
+    });
     let recovery = new PageCreationRecovery(hooks, {
       refillsBeforeRestart: 1,
     });
@@ -170,6 +172,25 @@ module(basename(import.meta.filename), function () {
       'a new failure gets its own refills',
     );
     assert.deepEqual(calls, { probes: 2, refills: 2, restarts: 0 });
+  });
+
+  test('a new failure gets its own refills without a run between that saw none', async function (assert) {
+    let since = 1;
+    let { hooks, calls } = makeHooks({ failingSince: () => since });
+    let recovery = new PageCreationRecovery(hooks, {
+      refillsBeforeRestart: 1,
+    });
+    assert.strictEqual(await recovery.run(), 'refilled');
+    // The pool recovered and failed again between heartbeats, so no run saw
+    // it making pages.
+    since = 2;
+    assert.strictEqual(
+      await recovery.run(),
+      'refilled',
+      'the earlier failure’s refills do not carry over',
+    );
+    assert.strictEqual(await recovery.run(), 'restarted');
+    assert.deepEqual(calls, { probes: 3, refills: 2, restarts: 1 });
   });
 
   test('a failed restart does not leave recovery stuck', async function (assert) {

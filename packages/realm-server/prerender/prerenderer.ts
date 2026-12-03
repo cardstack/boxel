@@ -96,7 +96,7 @@ export class Prerenderer {
   #semaphore: AsyncSemaphore;
   #restartInFlight: Promise<void> | null = null;
   #pageCreationRecovery = new PageCreationRecovery({
-    isFailing: () => this.#pagePool.pageCreationFailing,
+    failingSince: () => this.#pagePool.pageCreationFailingSince,
     isBlocked: () => this.#stopped || this.#restartInFlight !== null,
     browserAnswers: () =>
       this.#browserManager.answersWithin(BROWSER_RESTART_PROBE_TIMEOUT_MS),
