@@ -97,8 +97,10 @@ export interface RunMilestones {
   commitStarted: boolean;
   // The plan's milestones the run hasn't reached.
   ahead: string[];
-  // For a run that ended with an error inside its script, the milestone it was
-  // in. A run whose commit failed failed in no milestone.
+  // For a run that ended with an error, the milestone it was in. A run that
+  // claimed its commit and failed there failed in no milestone. A commit
+  // refused before the claim, or whose claim was released, leaves no mark
+  // here, so that failure lands on the last milestone.
   failedIn: string | null;
   // Milestones marked past `RUN_MAX_MILESTONES`, not recorded.
   dropped: number;
@@ -549,7 +551,9 @@ function milestonesFrom(
   let planned = new Set(plan);
   let finishedAt = run.finished_at ? new Date(run.finished_at) : undefined;
   // The script is over once the run claims its commit, so the last milestone
-  // ends there, and the commit's time is not the milestone's.
+  // ends there, and the commit's time is not the milestone's. A commit refused
+  // before the claim, or whose claim was released, leaves no claim to end at,
+  // so the last milestone runs to the run's end.
   let scriptEndedAt = run.commit_started_at
     ? new Date(run.commit_started_at)
     : finishedAt;
