@@ -510,9 +510,7 @@ export class WorkspaceActions {
 
   private async leaveRemovedWorkspace(wasActive: boolean) {
     if (wasActive) {
-      this.operatorModeStateService.clearStacks();
-      await this.operatorModeStateService.updateCodePath(null);
-      this.operatorModeStateService.openWorkspaceChooser();
+      await this.operatorModeStateService.leaveRemovedWorkspace();
     }
   }
 
