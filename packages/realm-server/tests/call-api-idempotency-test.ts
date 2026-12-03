@@ -25,6 +25,7 @@ import {
 } from '@cardstack/runtime-common/card-operations/call-api';
 import { lowerCallApiRequest } from '@cardstack/runtime-common/card-operations/lowering';
 import { createDbCallApiIdempotencyStore } from '../lib/outbound/call-api-idempotency.ts';
+import { bindingSnapshot, fingerprintOf } from '../lib/key-bindings.ts';
 import { setupDB } from './helpers/index.ts';
 
 const REALM = 'https://example.invalid/workspace/';
@@ -250,6 +251,70 @@ module(basename(import.meta.filename), function () {
       });
       assert.deepEqual(issues, []);
       assert.true(callApiReadsActor(lowered!));
+    });
+
+    test('key-binding snapshot and fingerprint cover idempotency without changing non-idempotent bindings', function (assert) {
+      let { lowered: plain } = lower(
+        {
+          method: 'POST',
+          url: 'https://api.example.invalid/v1/transfers',
+          headers: { authorization: 'Bearer {{userKey}}' },
+          json: { amount: { $ref: 'params', key: 'amount' } },
+        },
+        ['amount'],
+      );
+      let { lowered: withIdem } = lower(
+        {
+          method: 'POST',
+          url: 'https://api.example.invalid/v1/transfers',
+          headers: { authorization: 'Bearer {{userKey}}' },
+          json: { amount: { $ref: 'params', key: 'amount' } },
+          idempotency: {
+            key: { $ref: 'params', key: 'reqId' },
+            header: 'X-Idempotency-Key',
+          },
+        },
+        ['amount', 'reqId'],
+      );
+      let { lowered: changedIdem } = lower(
+        {
+          method: 'POST',
+          url: 'https://api.example.invalid/v1/transfers',
+          headers: { authorization: 'Bearer {{userKey}}' },
+          json: { amount: { $ref: 'params', key: 'amount' } },
+          idempotency: {
+            key: { $ref: 'params', key: 'reqId' },
+            header: 'X-Idempotency-Key',
+            onReplay: 'refuse',
+          },
+        },
+        ['amount', 'reqId'],
+      );
+
+      let slot = plain!.slots[0]!;
+      let plainSnap = bindingSnapshot(plain!, slot);
+      let idemSnap = bindingSnapshot(withIdem!, withIdem!.slots[0]!);
+      let changedSnap = bindingSnapshot(changedIdem!, changedIdem!.slots[0]!);
+
+      assert.strictEqual(
+        plainSnap.idempotencyTemplate,
+        undefined,
+        'non-idempotent request omits idempotencyTemplate',
+      );
+      assert.ok(
+        idemSnap.idempotencyTemplate,
+        'idempotent request records canonical idempotencyTemplate',
+      );
+      assert.notStrictEqual(
+        fingerprintOf(plainSnap),
+        fingerprintOf(idemSnap),
+        'adding idempotency changes binding fingerprint',
+      );
+      assert.notStrictEqual(
+        fingerprintOf(idemSnap),
+        fingerprintOf(changedSnap),
+        'changing idempotency settings changes binding fingerprint',
+      );
     });
   });
 
