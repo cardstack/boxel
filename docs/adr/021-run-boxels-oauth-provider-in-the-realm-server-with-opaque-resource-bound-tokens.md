@@ -13,6 +13,7 @@ scope:
   - packages/realm-server/lib/request-telemetry.ts
   - packages/realm-server/tests/oauth-provider-*
   - packages/realm-server/lib/secure-session.ts
+  - packages/realm-server/handlers/handle-secure-session.ts
   - packages/realm-server/handlers/handle-revoke-user-sessions.ts
   - packages/runtime-common/realm.ts
   - packages/runtime-common/oauth-tab-token.ts
@@ -216,7 +217,8 @@ token with the same user a session token gives, so every permission check after 
 token's scopes MUST only narrow what its caller may do: the
 user's current realm permissions MUST still decide each call, and a scope MUST
 NOT grant what they don't (ADR 006). An OAuth token MUST NOT be exchanged for a
-realm-server session, a realm session, a delegated session or a Matrix login.
+realm-server session, a realm session, a delegated session or a Matrix login,
+except for what `boxel:sign-in-as-you` hands out (§1.6).
 A session the realm server mints in process for work a route starts, such as
 publishing a realm, is not an exchange when it never reaches the caller, nor
 any code the caller chose, and acts only for that work. A route that runs code
@@ -247,8 +249,9 @@ to give.
 
 A verified caller MUST NOT carry `secureSession` (ADR 005 §1.2). An entry
 MUST NOT map a scope to key management, reads included, to a route that needs a
-secure session, to a route that mints a token or a signed URL, or to a route
-that changes a realm's permissions. Creating a realm, which writes only its
+secure session, to a route that mints a token or a signed URL other than the
+Matrix sign-in route below, or to a route that changes a realm's permissions.
+Creating a realm, which writes only its
 creator's own permissions on a realm that didn't exist, doesn't change a
 realm's permissions. Nor does publishing one: it writes read for everyone
 only on the published copy, a separate read-only realm it creates, and the
@@ -256,6 +259,19 @@ realm published from keeps the permissions it had. Nor does mounting a realm at
 a host URL: it writes no permission, and ADR 033 §1.6 admits a mount only of a
 realm whose home page is already public. Each of these refusals MUST be tested on
 the realm server, and each that names a realm route in the realm too.
+
+A route that signs an app in as the grant's user MUST be mapped only by
+`boxel:sign-in-as-you`, a scope which no other scope implies and which admits
+nothing else, and only by an entry that accepts only pre-registered clients.
+Consent MUST say on that scope's line that it lets the app do anything the user
+can do. The route MUST answer only an OAuth token, never a session or a tab
+token. It MUST hand out either a single-use Matrix login token, which reaches a
+browser only as ADR 005 §1.7 allows, or a realm-server session it mints itself
+at the default lifetime, a day. It MUST NOT hand out a Matrix access token, a
+realm-server session of any longer lifetime, or a secure session (ADR 005
+§1.3). A browser that redeems such a login token keeps its session when the
+grant ends, and a realm-server session lasts until it expires. Consent MUST say
+on the scope's line that what it signs in outlives disconnecting the app.
 
 A route that spends the user's AI credits MUST be mapped only by a scope of its
 own, which no other scope implies and which admits nothing else, and only by an
@@ -430,6 +446,26 @@ only by its domain. A command an OAuth app runs may spend through its tab,
 since the app could spend directly with the same grant, but a capture only
 reads.
 
+Some of what Boxel's own apps do needs the user's Matrix sign-in: opening the
+app in a browser already signed in, which an agent needs to switch between
+accounts, and the calls only a realm-server session can make, such as listing
+every realm the user can reach.
+`boxel:sign-in-as-you` lets an app the user trusts that much get one when it
+needs it, rather than storing a Matrix token that never expires. It sits on a
+consent line of its own, saying plainly that it lifts every other limit, so a
+grant without it keeps its scopes' ceiling. A browser can only be handed a
+sign-in in a URL, which outlives the navigation in history and logs, so it gets
+a login token that works once. The app's own calls get a realm-server session
+the realm server mints at a day, never a Matrix access token: any Matrix access
+token can mint a realm-server session of a week, or a login token that makes a
+Matrix device which never expires, so an access token that expires on its own
+would bound nothing. Ending the grant can't end the browser's session, which
+has its own Matrix device, so a user who disconnects the app signs that browser
+out themselves. Nor can it end the realm-server session, which is stateless;
+the day it lasts bounds that. A grant with this scope holds what the user's own sessions hold,
+so the reasons below for keeping those sessions out of a prerender tab don't
+protect it: a capture its app asks for with such a session renders with it.
+
 Running a command or capturing a card renders in a prerender tab, which runs
 code the caller may have written, so whatever the tab holds can reach the
 caller. With the user's sessions there, an OAuth token would buy a day-long
@@ -567,7 +603,15 @@ it, and the provider warns before it does.
   the proxy.
 - **Exchanging the OAuth token for a realm session.** A realm session is
   stateless and outlives the grant, so revoking one grant would mean revoking
-  every session the user has.
+  every session the user has. This is about every OAuth token buying a
+  session: only `boxel:sign-in-as-you`, which consent marks as lifting every
+  limit, gets one, a day long, and its consent line says it outlives the
+  grant (§1.6).
+- **Handing an app under `boxel:sign-in-as-you` a Matrix access token that
+  expires on its own.** The token can mint a realm-server session of a week,
+  or a login token whose Matrix device never expires, so its expiry bounds
+  nothing; it also hands the app the user's Matrix rooms, which no Boxel API
+  call needs.
 - **Handing the tab the OAuth access token.** It may outlive the work, it
   identifies the caller's token, and code in the tab could present it at the
   token and revocation endpoints.
@@ -641,6 +685,14 @@ it, and the provider warns before it does.
 - **Spending AI credits through `/mcp`.** MCP clients bring their own model,
   and `/mcp` takes openly registered clients, so any app that registers could
   ask to spend.
+- **Storing a Matrix access token beside the OAuth tokens in boxel-cli.** It
+  never expires, can't be ended from Connected apps, and makes the OAuth
+  grant's scopes meaningless for whoever reads the file.
+- **Handing a browser a Matrix access token in its URL.** A copy left in
+  history or a transcript would sign anyone in until the token expires, and a
+  short-lived one would sign the user out mid-work.
+- **Mapping the sign-in route under `boxel:write`.** Every app that may change
+  workspaces would also get the user's whole account.
 - **A spending cap on each grant.** A stolen token is already held to the
   user's balance and to the calls one user may have in flight, and a cap needs
   each charge to name its grant, a cap chosen at consent, and settlement

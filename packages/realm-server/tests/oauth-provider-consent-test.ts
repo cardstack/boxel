@@ -488,6 +488,33 @@ module(basename(import.meta.filename), function (hooks) {
       assert.strictEqual(response.body.confirmationCode, 'WDJB-MJHT');
     });
 
+    test("boxel:sign-in-as-you carries a caution and the registry's text", async function (assert) {
+      let user = await matrixAccount();
+      let uid = await startFlow(BOXEL_CLI_CLIENT_ID, {
+        redirectUri: 'http://127.0.0.1:51234/callback',
+        confirmationCode: 'WDJB-MJHT',
+        resources: [ISSUER],
+        scope: 'boxel:read boxel:write boxel:sign-in-as-you',
+      });
+      let response = await details(uid, {
+        authorization: await secureSessionAuth(db, user),
+      });
+      assert.strictEqual(response.status, 200, response.text);
+      let entry = buildRegistry(ISSUER).find(({ id }) => id === ISSUER)!;
+      let expected = entry.scopes.find(
+        ({ name }) => name === 'boxel:sign-in-as-you',
+      )!;
+      let shown = response.body.resources[0].scopes.find(
+        ({ name }: { name: string }) => name === 'boxel:sign-in-as-you',
+      );
+      assert.deepEqual(shown, {
+        name: expected.name,
+        description: expected.description,
+        label: expected.label,
+        caution: true,
+      });
+    });
+
     test('a client that sends no confirmation code has none in its details', async function (assert) {
       let user = await matrixAccount();
       let uid = await startFlow(await register());
