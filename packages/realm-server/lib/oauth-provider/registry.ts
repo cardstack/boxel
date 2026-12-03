@@ -8,6 +8,7 @@
 
 import { SupportedMimeType } from '@cardstack/runtime-common/supported-mime-type';
 import type { OAuthProviderMode } from './config.ts';
+import { MCP_RESOURCE_PATH } from '../request-telemetry.ts';
 import type {
   OAuthRoute,
   OAuthRouteMethod,
@@ -52,7 +53,7 @@ export interface OAuthResource extends Omit<OAuthResourceDefinition, 'path'> {
   testOnly?: true;
 }
 
-export const MCP_RESOURCE_PATH = '/mcp';
+export { MCP_RESOURCE_PATH };
 
 // `/mcp` is one route for every tool, so each scope maps it, and each tool
 // names the scope it needs where it is defined (ADR 021 §1.3).
@@ -74,14 +75,19 @@ const MCP: OAuthResourceDefinition = {
       label: 'Read',
       caution: false,
       routes: MCP_ROUTES,
+      realmPermission: 'read',
     },
     {
       name: 'boxel:write',
+      // A tool that names this scope may do only what this sentence tells
+      // the user, which leaves out archiving, publishing and deleting a
+      // workspace.
       description:
-        'Create and change cards and files, create workspaces, and archive the ones you own.',
+        'Create, change and delete cards and files, upload files, and create workspaces.',
       label: 'Change',
       caution: true,
       routes: MCP_ROUTES,
+      realmPermission: 'write',
     },
   ],
   clients: 'open',

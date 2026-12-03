@@ -83,6 +83,8 @@ The sign-in also asks to let the CLI sign in to Boxel as you (`boxel:sign-in-as-
 
 For unattended jobs such as CI, `-u <Matrix ID>` with the password in `BOXEL_PASSWORD` (or `MATRIX_PASSWORD`) saves a **password profile**. It stores no Matrix token and no password: every command that needs a Matrix sign-in signs in with the password from its environment and signs out again straight after, so keep the variable set for every command the profile runs. `boxel profile migrate` builds one from `MATRIX_URL`, `MATRIX_USERNAME`, `MATRIX_PASSWORD` and `REALM_SERVER_URL`. `-p` and `--host-url` are no longer accepted.
 
+Once you sign in, in the browser or with a code, the profile is saved without further questions, replacing one already saved for that account (`-n` names it; otherwise it keeps its name, or a new one is named `<username> · <domain>`). The exception is a profile signed in with Matrix, which the terminal asks about first. It becomes the active profile only when no profile is active; otherwise the terminal asks whether to switch to it, and without a terminal it prints the `boxel profile switch` command.
+
 A profile signed in with Matrix by an earlier CLI, which kept a Matrix token, is refused until you sign it in again; `boxel profile remove` signs its token out. `--oauth` is accepted and does nothing.
 
 ### Acting as another profile with `--profile`

@@ -317,6 +317,7 @@ export async function profileCommand(
         await addOAuthProfile(manager, environment, signInDeps, {
           browser: options?.browser,
           allowAiCredits: options?.allowAiCredits === true,
+          name: options?.name,
         });
       } else {
         // A -u Matrix ID whose domain we don't recognize, with nothing else
@@ -581,47 +582,34 @@ function passwordProfileNote(): string {
   );
 }
 
-function replacesMatrixProfile(
-  manager: ProfileManager,
-  matrixId: string,
-): boolean {
-  let existing = manager.getProfile(matrixId);
-  return Boolean(existing) && signInKind(existing!) === 'matrix';
-}
-
-// Returns false when the user declined to replace an existing profile.
-async function confirmOverwrite(
-  manager: ProfileManager,
-  matrixId: string,
-  ctx: AddProfileContext,
-): Promise<boolean> {
-  if (!manager.getProfile(matrixId)) {
-    return true;
-  }
-  console.log(`\n${FG_YELLOW}Profile ${matrixId} already exists.${RESET}`);
-  const overwrite = await ctx.prompt('Overwrite? [y/N]: ');
-  if (overwrite.toLowerCase() !== 'y') {
-    console.log('Cancelled.');
-    return false;
-  }
-  return true;
-}
-
-async function promptDisplayName(
-  matrixId: string,
-  ctx: AddProfileContext,
-): Promise<string> {
-  const defaultDisplayName = `${getUsernameFromMatrixId(matrixId)} \u00b7 ${getDomainFromMatrixId(matrixId)}`;
-  const displayNameInput = await ctx.prompt(
-    `Display name [${defaultDisplayName}]: `,
-  );
-  return displayNameInput || defaultDisplayName;
-}
-
 type AddProfileOutcome =
-  | { status: 'added'; matrixId: string }
+  | { status: 'added'; matrixId: string; replaced: boolean }
   | { status: 'cancelled' };
 
+// After an OAuth sign-in the profile is saved without asking anything, with
+// a TTY or without one: the person signed in to keep it, and a question in
+// between only lets Enter throw the sign-in away. A profile already saved for
+// the account is replaced, since the browser has just proven it is that
+// account, and signing in again is how a profile whose sign-in ended is
+// renewed. The one question is a terminal's before it replaces a profile
+// signed in with Matrix (see `addProfileViaOAuth`). The "Signed in as" line
+// names the account before anything is written, so an unexpected account is
+// visible, and `announceAdded` leaves which profile is active to the person.
+//
+// The display name is `--name`, else the one the profile already has;
+// undefined for a new profile, which the profile manager names
+// `<username> · <domain>`.
+function displayNameAfterSignIn(
+  manager: ProfileManager,
+  matrixId: string,
+  name: string | undefined,
+): string | undefined {
+  return name || manager.getProfile(matrixId)?.displayName;
+}
+
+// Reports the personal-workspace bootstrap, which only warns when it fails:
+// the profile works without one, and signing in to the web app offers
+// workspace creation.
 async function reportPersonalRealm(
   bootstrap: Promise<EnsurePersonalRealmResult>,
   realmServerUrl: string,
@@ -778,7 +766,8 @@ export async function addOAuthProfile(
   {
     browser,
     allowAiCredits = false,
-  }: { browser?: boolean; allowAiCredits?: boolean } = {},
+    name,
+  }: { browser?: boolean; allowAiCredits?: boolean; name?: string } = {},
 ): Promise<void> {
   const ctx = addProfileContext(deps);
   console.log(`\n${BOLD}Add New Profile${RESET}\n`);
@@ -789,11 +778,12 @@ export async function addOAuthProfile(
   const outcome = await addProfileViaOAuth(manager, environment, ctx, {
     withCode,
     allowAiCredits,
+    name,
   });
   if (outcome.status !== 'added') {
     return;
   }
-  await announceAdded(manager, outcome.matrixId, ctx);
+  await announceAdded(manager, outcome, ctx);
 }
 
 async function addProfileViaOAuth(
@@ -803,7 +793,8 @@ async function addProfileViaOAuth(
   {
     withCode,
     allowAiCredits = false,
-  }: { withCode: boolean; allowAiCredits?: boolean },
+    name,
+  }: { withCode: boolean; allowAiCredits?: boolean; name?: string },
 ): Promise<AddProfileOutcome> {
   const { realmServerUrl, matrixUrl } = environment;
   let result;
@@ -828,31 +819,30 @@ async function addProfileViaOAuth(
   };
 
   // As with the Matrix browser sign-in, the account is named before anything
-  // is written: the browser may have been signed in as someone unexpected.
+  // is written, and nothing is asked (see `displayNameAfterSignIn`) unless it
+  // would replace a Matrix profile: the browser may have been signed in as
+  // someone unexpected.
   console.log(
     `\n${FG_GREEN}\u2713${RESET} Signed in as ${formatProfileBadge(user.userId)}`,
   );
-  let displayName: string | undefined;
-  if (ctx.interactive) {
-    const proceed = await ctx.prompt('Save this profile? [Y/n]: ');
-    if (proceed.toLowerCase() === 'n') {
-      await endUnused();
-      console.log('Cancelled.');
-      return { status: 'cancelled' };
-    }
-    if (replacesMatrixProfile(manager, user.userId)) {
-      console.log(`\n${FG_YELLOW}${OAUTH_REPLACES_MATRIX}${RESET}`);
-    }
-    if (!(await confirmOverwrite(manager, user.userId, ctx))) {
-      await endUnused();
-      return { status: 'cancelled' };
-    }
-    displayName = await promptDisplayName(user.userId, ctx);
-  } else {
-    displayName = manager.getProfile(user.userId)?.displayName;
-  }
-
+  const displayName = displayNameAfterSignIn(manager, user.userId, name);
   const previous = manager.getProfile(user.userId);
+  // Replacing a Matrix profile is the one replacement another browser sign-in
+  // can't undo: its token is signed out, and getting it back takes a password.
+  // So a terminal asks first; Enter keeps the new sign-in.
+  if (previous && signInKind(previous) === 'matrix') {
+    console.log(`\n${FG_YELLOW}${OAUTH_REPLACES_MATRIX}${RESET}`);
+    if (ctx.interactive) {
+      const answer = await ctx.prompt('Replace your Matrix profile? [Y/n]: ');
+      if (answer.trim().toLowerCase().startsWith('n')) {
+        await endUnused();
+        console.log(
+          'Kept the profile signed in with Matrix. The new connection was ended.',
+        );
+        return { status: 'cancelled' };
+      }
+    }
+  }
   try {
     manager.addOAuthProfile(
       user.userId,
@@ -879,10 +869,6 @@ async function addProfileViaOAuth(
     process.exitCode = 1;
     return { status: 'cancelled' };
   }
-  if (!ctx.interactive && previous && signInKind(previous) === 'matrix') {
-    console.log(`\n${FG_YELLOW}${OAUTH_REPLACES_MATRIX}${RESET}`);
-  }
-
   // What the profile held before is ended on the server that issued it,
   // rather than left live with nothing holding it: an earlier OAuth
   // connection, and a Matrix token and secure session, which an OAuth
@@ -902,7 +888,11 @@ async function addProfileViaOAuth(
     ),
     realmServerUrl,
   );
-  return { status: 'added', matrixId: user.userId };
+  return {
+    status: 'added',
+    matrixId: user.userId,
+    replaced: Boolean(previous),
+  };
 }
 
 // Whether the new connection may spend AI credits, said once it is saved.
@@ -952,11 +942,11 @@ export async function suggestOAuthSignIn(
 
 async function announceAdded(
   manager: ProfileManager,
-  matrixId: string,
+  { matrixId, replaced }: { matrixId: string; replaced: boolean },
   ctx: AddProfileContext,
 ): Promise<void> {
   console.log(
-    `\n${FG_GREEN}\u2713${RESET} Profile created: ${formatProfileBadge(matrixId)}`,
+    `\n${FG_GREEN}\u2713${RESET} Profile ${replaced ? 'updated' : 'created'}: ${formatProfileBadge(matrixId)}`,
   );
   let saved = manager.getProfile(matrixId);
   if (saved && signInKind(saved) === 'password') {

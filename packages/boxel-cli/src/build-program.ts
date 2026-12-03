@@ -114,7 +114,10 @@ export function buildBoxelProgram(version: string): Command {
       '-p, --password <password>',
       'No longer accepted: set BOXEL_PASSWORD',
     )
-    .option('-n, --name <displayName>', 'Display name (for add command)')
+    .option(
+      '-n, --name <displayName>',
+      'Display name for the profile; defaults to "<username> · <domain>", or the name the profile already has (for add command)',
+    )
     .option(
       '-m, --matrix-url <url>',
       'Matrix server URL (for add command with non-standard domains)',
@@ -167,6 +170,13 @@ Sign-in (for 'add'):
   and calls to AI models through Boxel need; consent then shows it on a line
   of its own. Without it, those calls are refused until you sign in again
   with it. A realm server that doesn't offer OAuth sign-in fails it.
+
+  Once you sign in, in the browser or with a code, the profile is saved
+  without further questions, replacing one already saved for that account.
+  The exception is a profile signed in with Matrix: the terminal asks before
+  replacing it. It becomes the active profile only when no profile is
+  active; otherwise the terminal asks whether to switch to it, and without a
+  terminal it prints the 'boxel profile switch' command.
 
   The connection also lets the CLI sign in to Boxel as you
   (boxel:sign-in-as-you), and consent says so on a line of its own: 'boxel

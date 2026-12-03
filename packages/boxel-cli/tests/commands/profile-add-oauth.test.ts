@@ -183,6 +183,16 @@ describe('boxel profile add --oauth, signing in with a code', () => {
     );
   });
 
+  it('asks nothing in a terminal either', async () => {
+    let { prompt, deps: d } = deps({ tty: true });
+    await addOAuthProfile(manager, environment, d, { browser: false });
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(manager.getProfile(matrixId)?.oauth?.accessToken).toBe(
+      'access-token-placeholder',
+    );
+  });
+
   it('finds no browser over SSH, or on Linux with no display', () => {
     expect(noBrowserHere({ SSH_CONNECTION: '1 2 3 4' }, 'darwin')).toBe(true);
     expect(noBrowserHere({ SSH_TTY: '/dev/pts/0' }, 'linux')).toBe(true);
@@ -220,17 +230,12 @@ describe('boxel profile add --oauth', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('stores the OAuth connection and no Matrix token', async () => {
-    let { deps: d } = deps({
-      tty: true,
-      answers: {
-        'Save this profile? [Y/n]: ': '',
-        'Display name [example-user · stack.cards]: ': 'Example',
-      },
-    });
+  it('stores the OAuth connection and no Matrix token, without asking anything', async () => {
+    let { prompt, deps: d } = deps({ tty: true });
 
-    await addOAuthProfile(manager, environment, d);
+    await addOAuthProfile(manager, environment, d, { name: 'Example' });
 
+    expect(prompt).not.toHaveBeenCalled();
     expect(d.oauthLogin).toHaveBeenCalledWith({
       realmServerUrl: environment.realmServerUrl,
       allowAiCredits: false,
@@ -320,6 +325,40 @@ describe('boxel profile add --oauth', () => {
     );
   });
 
+  it('asks in a terminal before replacing a Matrix profile, and keeps it when told no', async () => {
+    manager = saveMatrixProfile(tmpDir);
+    let { prompt, deps: d } = deps({
+      tty: true,
+      answers: { 'Replace your Matrix profile? [Y/n]: ': 'n' },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(prompt).toHaveBeenCalledOnce();
+    let profile = new ProfileManager(tmpDir).getProfile(matrixId)!;
+    expect(profile.matrixAccessToken).toBe('matrix-token');
+    expect(profile.oauth).toBeUndefined();
+    expect(d.matrixLogout).not.toHaveBeenCalled();
+    expect(d.revokeConnection).toHaveBeenCalledOnce();
+  });
+
+  it('replaces a Matrix profile in a terminal when Enter answers', async () => {
+    manager = saveMatrixProfile(tmpDir);
+    let { prompt, deps: d } = deps({
+      tty: true,
+      answers: { 'Replace your Matrix profile? [Y/n]: ': '' },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(prompt).toHaveBeenCalledOnce();
+    let profile = manager.getProfile(matrixId)!;
+    expect(profile.oauth?.accessToken).toBe('access-token-placeholder');
+    expect(profile.matrixAccessToken).toBeUndefined();
+    expect(profile.displayName).toBe('Example Name');
+    expect(d.matrixLogout).toHaveBeenCalledOnce();
+  });
+
   it('asks nothing without a TTY', async () => {
     let { prompt, deps: d } = deps({ tty: false });
 
@@ -331,19 +370,64 @@ describe('boxel profile add --oauth', () => {
     );
   });
 
-  it('ends the connection when the user declines to save the profile', async () => {
-    let { deps: d } = deps({
+  it('replaces a profile signed in again in a terminal without asking, keeping its name', async () => {
+    await addOAuthProfile(manager, environment, deps({ tty: false }).deps, {
+      name: 'Example Name',
+    });
+    let { prompt, deps: d } = deps({
       tty: true,
-      answers: { 'Save this profile? [Y/n]: ': 'n' },
+      oauthLogin: async () => signedIn({ accessToken: 'new-access-token' }),
+    });
+    let log = vi.spyOn(console, 'log');
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(prompt).not.toHaveBeenCalled();
+    let profile = manager.getProfile(matrixId)!;
+    expect(profile.oauth?.accessToken).toBe('new-access-token');
+    expect(profile.displayName).toBe('Example Name');
+    expect(log.mock.calls.flat().join('\n')).toContain('Profile updated:');
+  });
+
+  it('renames a profile signed in again in a terminal with --name', async () => {
+    await addOAuthProfile(manager, environment, deps({ tty: false }).deps, {
+      name: 'Example Name',
+    });
+    let { prompt, deps: d } = deps({ tty: true });
+
+    await addOAuthProfile(manager, environment, d, { name: 'New Name' });
+
+    expect(prompt).not.toHaveBeenCalled();
+    expect(manager.getProfile(matrixId)!.displayName).toBe('New Name');
+  });
+
+  it('asks in a terminal only whether to switch to the new profile', async () => {
+    let otherId = '@other-example-user:stack.cards';
+    fs.writeFileSync(
+      path.join(tmpDir, 'profiles.json'),
+      JSON.stringify({
+        profiles: {
+          [otherId]: {
+            displayName: 'Other Example',
+            matrixUrl: environment.matrixUrl,
+            realmServerUrl: environment.realmServerUrl,
+            matrixUserId: otherId,
+            passwordFromEnv: true,
+          },
+        },
+        activeProfile: otherId,
+      }),
+    );
+    manager = new ProfileManager(tmpDir);
+    let { prompt, deps: d } = deps({
+      tty: true,
+      answers: { 'Switch to this profile now? [Y/n]: ': '' },
     });
 
     await addOAuthProfile(manager, environment, d);
 
-    expect(manager.getProfile(matrixId)).toBeUndefined();
-    expect(d.revokeConnection).toHaveBeenCalledWith(
-      provider,
-      signedIn().tokens,
-    );
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(manager.getActiveProfileId()).toBe(matrixId);
   });
 
   it('replaces a Matrix profile, signing out its Matrix token and ending its secure session', async () => {
@@ -804,6 +888,19 @@ describe('boxel profile add, choosing the sign-in from its flags', () => {
 
     expect(d.oauthLogin).toHaveBeenCalledOnce();
     expect(manager.getProfile(matrixId)?.oauth).toBeDefined();
+  });
+
+  it('names the profile with -n', async () => {
+    let { deps: d } = deps({ tty: false });
+
+    await profileCommand(
+      'add',
+      undefined,
+      { staging: true, name: 'Chosen Name' },
+      { ...d, manager },
+    );
+
+    expect(manager.getProfile(matrixId)?.displayName).toBe('Chosen Name');
   });
 
   it('fails without saving anything where OAuth sign-in is not offered, with --oauth or without it', async () => {

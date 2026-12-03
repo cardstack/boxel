@@ -77,9 +77,9 @@ What a profile signed in with OAuth can't do, and what to tell the user instead:
 - With `--no-browser`, over SSH, or when no browser opens here, an OAuth sign-in prints a page address and a short code instead. Give the user both: they open the page on any device, sign in, and type the code. 
 
 - Run it once, in the background or with the longest timeout your shell tool allows, so the tool doesn't kill it while the user is signing in. Read its output when it exits.
-- Don't re-run it while it's waiting, and don't re-run it after the user reports "You're signed in" in the browser. Each run opens another sign-in. `Profile created` in its output means it is done. If it was killed before printing that, the sign-in did not complete.
-- With no terminal attached, as when an agent runs it, it asks nothing after the sign-in. It saves the account the user signed in as, and replaces a profile already stored for that account (keeping its display name). It becomes the active profile only if no other profile is active; otherwise it prints the `boxel profile switch` command to use.
-- Check the `Signed in as` line against the account the user meant. A Google sign-in whose email matches no account creates a new one. If it isn't the account they meant, tell the user before switching to it.
+- Don't re-run it while it's waiting, and don't re-run it after the user reports "You're signed in" in the browser. Each run opens another sign-in. `Profile created` (or `Profile updated`) in its output means it is done. If it was killed before printing that, the sign-in did not complete.
+- It saves the profile right after the sign-in, with a terminal or without one, without asking to confirm. It saves the account the user signed in as, and replaces a profile already stored for that account (keeping its display name unless `-n` gives one). In a terminal, it asks before it replaces a profile an earlier CLI signed in with Matrix; with no terminal it replaces it. The profile becomes the active profile only if no other profile is active. Otherwise a terminal asks whether to switch to it, and with no terminal attached, as when an agent runs it, it prints the `boxel profile switch` command to use.
+- Check the `Signed in as` line against the account the user meant. A Google sign-in whose email matches no account creates a new one. If it isn't the account they meant, tell the user before switching to it; `boxel profile remove <id>` deletes the unwanted profile and ends its sign-in.
 - If the browser wait runs out with no terminal attached, it exits with an error. It never asks for a username and password.
 
 ## Adding profiles non-interactively
@@ -123,7 +123,7 @@ Manage saved profiles for different users/environments
 
 - `-u, --user <matrixId>` — Matrix user ID (e.g., @user:boxel.ai): sign in with the password in BOXEL_PASSWORD, for a job with nobody to sign in (for add command)
 - `-p, --password <password>` — No longer accepted: set BOXEL_PASSWORD
-- `-n, --name <displayName>` — Display name (for add command)
+- `-n, --name <displayName>` — Display name for the profile; defaults to "<username> · <domain>", or the name the profile already has (for add command)
 - `-m, --matrix-url <url>` — Matrix server URL (for add command with non-standard domains)
 - `-r, --realm-server-url <url>` — Realm server URL (for add command with non-standard domains)
 - `--no-browser` — Sign in without opening a browser here, with a code on any device (for add command)

@@ -314,12 +314,21 @@ When a flow of a pre-registered app on the user's computer finishes with
 Allow, the provider MUST record the network of the browser that finished it,
 as the IPv4 /24 or IPv6 /48 its address is in (the grouping of the rate
 limits' `network` limit), and the exchange of its code MUST compare its own
-network with that record. The record MUST expire within a few minutes of the
+network with that record. Every exchange of such a code that the library
+could accept MUST be compared, however it names its redirect URI. Where the
+check is `log`, the default, the comparison MUST NOT refuse anything. Where
+the environment sets it to `enforce`, an exchange from another network of the
+same address family MUST be refused with `invalid_grant`. Such a refusal MUST
+end its grant. It MUST count as a failed token request. It SHOULD carry
+`boxel_reason` `network`, so the app can tell the user what to change. An
+exchange from the other address family, or with no record to compare, MUST
+NOT be refused for its network. The record MUST expire within a few minutes of the
 finish. An exchange the provider refuses MUST NOT spend the record, so the
 exchange that follows compares against it too. The provider MUST NOT log
 either network or send it to error reporting: it logs how they compared, and
 MUST name a network in a log line, here or anywhere else, only by a pseudonym
-keyed with a secret only the server holds.
+keyed with a secret only the server holds. It MUST NOT send the address of the
+finish or of the exchange to error reporting either.
 
 In the device authorization grant, the user MUST enter the user code on the
 secure origin's device page, under a secure session, and see the same consent.
@@ -504,10 +513,25 @@ for the other, a VPN that covers only the browser, a proxy). The app can also
 run on another machine than the browser, as in a development container, a
 cloud workspace, or over SSH with its callback port forwarded, and its
 exchange then always comes from another network. A user refused in either
-case can't fix it by retrying. So the comparison is logged, not enforced,
-until its outcomes show how often a real sign-in differs. The record is never
-sent to error reporting, though an error report carries the caller's address
-among its request's headers, on this route as on every other.
+case can't fix it by retrying. So the comparison only logs by default, and an
+environment enforces it once its outcomes show how often a real sign-in
+differs. A refused user is pointed to the device sign-in, which has no such
+check: its user approves on another device by design. The refusal ends the
+grant, because in the attack the exchange is the attacker's, and the user's
+app never held the code, so nobody honest is left to retry it. It counts as a
+failure so that refusals cost the attacker as guesses do. `invalid_grant`
+alone can't tell it apart from an expired or spent code, and an app that
+can't tell them apart can't say what to change, so the refusal adds
+`boxel_reason`; matching the error's description instead would break
+silently when it is reworded. An exchange with no record isn't refused: the
+record is written best-effort, and refusing its absence would turn a database
+error into a lockout. A per-user opt-out was rejected in favour of the device
+sign-in, which every user already has. The other address family isn't
+refused either, since a browser and an app on one computer often differ in
+it; that holds only while the realm server is reached over IPv4 alone, since
+where it accepts IPv6 an attacker can pick the family their exchange uses. The
+record is never sent to error reporting, and neither is the caller's address,
+since the network can be worked out from it.
 
 A network's pseudonym lets the alerts on the provider's events count refusals
 and denied consents per network without the logs naming one. It is keyed
