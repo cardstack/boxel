@@ -29,8 +29,8 @@ type Answer = { isWorkspace: boolean; cardIds: RealmResourceIdentifier[] };
 
 // Each workspace's pins, kept current for the session, for the desks that
 // show them and the card menus that pin and unpin. One search reads every
-// workspace asked for, and each workspace is added to it once. While that
-// search fails, each workspace is read on its own.
+// workspace asked for, and each workspace is added to it once. A workspace
+// that search fails for, alone or with the others, is read on its own.
 export default class WorkspacePinsService extends Service {
   @service declare private network: NetworkService;
   @service declare private realm: RealmService;
@@ -47,8 +47,8 @@ export default class WorkspacePinsService extends Service {
   // Each reader has its own owner, so logging out, or searching again after
   // a failure, can end its search and realm subscriptions.
   #combined: Reader | undefined;
-  // While the combined search fails, and until it answers again, each
-  // workspace is read on its own, so one failing workspace doesn't take the
+  // A workspace the combined search fails for is read on its own until that
+  // search answers for it again, so one failing workspace doesn't take the
   // others' pins with it.
   #realmReaders = new Map<string, Reader>();
   // The readers aren't tracked, so a lookup reads this to learn that one was
@@ -125,7 +125,10 @@ export default class WorkspacePinsService extends Service {
     let pins = this.pinsFor(realmURL);
     let isWorkspace = pins.isWorkspace(realmURL);
     if (isWorkspace === undefined) {
-      if (pins.failed || !this.realmURLsToSearch.includes(realmURL)) {
+      if (
+        pins.failedFor(realmURL) ||
+        !this.realmURLsToSearch.includes(realmURL)
+      ) {
         this.#lastAnswers.delete(realmURL);
       }
       return this.#lastAnswers.get(realmURL);
@@ -144,30 +147,38 @@ export default class WorkspacePinsService extends Service {
     this.#combined = this.#current(
       this.#combined,
       () => this.realmURLsToSearch,
+      (pins) => pins.failed,
     );
     let combined = this.#combined.pins;
-    if (this.#realmReaders.size === 0 && !combined.failed) {
-      return combined;
-    }
+    let reader = this.#realmReaders.get(realmURL);
+    // A workspace gets a reader of its own only once the combined search
+    // fails for it, and keeps it until that search answers for it again.
     if (
       combined.isWorkspace(realmURL) !== undefined ||
-      !this.realmURLsToSearch.includes(realmURL)
+      !this.realmURLsToSearch.includes(realmURL) ||
+      (!reader && !combined.failedFor(realmURL))
     ) {
       if (this.#realmReaders.size > 0) {
         scheduleOnce('afterRender', this, this.dropRealmReaders);
       }
       return combined;
     }
-    let reader = this.#current(this.#realmReaders.get(realmURL), () =>
-      this.realmURLsToSearch.includes(realmURL) ? [realmURL] : [],
+    reader = this.#current(
+      reader,
+      () => (this.realmURLsToSearch.includes(realmURL) ? [realmURL] : []),
+      (pins) => pins.failedFor(realmURL),
     );
     this.#realmReaders.set(realmURL, reader);
     return reader.pins;
   }
 
   // The reader, or a new one when it failed long enough ago to try again.
-  #current(reader: Reader | undefined, getRealmURLs: () => string[]): Reader {
-    if (reader?.pins.failed) {
+  #current(
+    reader: Reader | undefined,
+    getRealmURLs: () => string[],
+    hasFailed: (pins: WorkspacePins) => boolean,
+  ): Reader {
+    if (reader && hasFailed(reader.pins)) {
       reader.failedAt ??= Date.now();
       if (Date.now() - reader.failedAt >= RETRY_FAILED_SEARCH_MS) {
         destroy(reader.owner);

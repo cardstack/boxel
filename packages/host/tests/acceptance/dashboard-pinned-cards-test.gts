@@ -754,6 +754,79 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     }
   });
 
+  test('a workspace the one search leaves out while the others answer is read on its own', async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    // As the server answers when one realm fails to mount or search and the
+    // others answer: a success that leaves that realm out and is marked
+    // incomplete.
+    let { virtualNetwork } = getService('network');
+    let leaveOutPinnedRealm = async (request: Request) => {
+      if (!request.url.endsWith('/_federated-search')) {
+        return null;
+      }
+      let body = await request.clone().json();
+      let realms: string[] = body.realms ?? [];
+      if (
+        !JSON.stringify(body).includes('item.entryPoints') ||
+        realms.length < 2 ||
+        !realms.includes(pinnedRealmURL)
+      ) {
+        return null;
+      }
+      let response = await virtualNetwork.fetch(
+        new Request(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: JSON.stringify({
+            ...body,
+            realms: realms.filter((realm) => realm !== pinnedRealmURL),
+          }),
+        }),
+      );
+      let doc = await response.json();
+      doc.meta = { ...doc.meta, incomplete: true };
+      return new Response(JSON.stringify(doc), {
+        status: 200,
+        headers: response.headers,
+      });
+    };
+    virtualNetwork.mount(leaveOutPinnedRealm, { prepend: true });
+    let { searches, stopRecording } = recordPinSearches();
+    try {
+      await visitWithFavorites([realmURL, pinnedRealmURL]);
+      await waitUntil(
+        () =>
+          findAll(DESK_PINS).length === 4 &&
+          findAll(WORKSPACE_A_PINS).length === 1,
+      );
+      await settled();
+
+      assert.true(
+        searches.some((realms) => realms.length === 2),
+        'both desks were read with one search first',
+      );
+      assert.true(
+        searches.some(
+          (realms) => realms.length === 1 && realms[0] === pinnedRealmURL,
+        ),
+        'the workspace left out is read on its own',
+      );
+      assert.dom(DESK_PINS).exists({ count: 4 });
+      assert.dom(WORKSPACE_A_PINS).exists({ count: 1 });
+    } finally {
+      stopRecording();
+      virtualNetwork.unmount(leaveOutPinnedRealm);
+    }
+  });
+
   test("a workspace added once the desks' pins are read whose search fails never takes the other desks' pins", async function (assert) {
     await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
     await mainRealm.write(

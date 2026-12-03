@@ -75,9 +75,31 @@ export class WorkspacePins {
     if (this.#resource.isLoading || this.failed) {
       return undefined;
     }
-    return this.#resource.entriesQuery?.realms?.includes(realmURL)
+    return this.#resource.entriesQuery?.realms?.includes(realmURL) &&
+      !this.#leftOut(realmURL)
       ? false
       : undefined;
+  }
+
+  // Whether the search failed for the realm: the whole search failed, or the
+  // realm alone failed while the others answered.
+  failedFor(realmURL: string): boolean {
+    return (
+      this.failed ||
+      (!this.#resource.isLoading &&
+        this.#resource.entriesQuery?.realms?.includes(realmURL) === true &&
+        !this.#indexCardOf(realmURL) &&
+        this.#leftOut(realmURL))
+    );
+  }
+
+  // A realm that fails to mount or search while the others answer leaves the
+  // answer marked incomplete, and leaves itself out of the per-realm totals.
+  #leftOut(realmURL: string): boolean {
+    let { meta } = this.#resource;
+    return (
+      meta.incomplete === true && meta.realmTotals?.[realmURL] === undefined
+    );
   }
 
   // Whether the search has answered, and holds that answer: a refresh keeps
