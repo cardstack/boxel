@@ -34,7 +34,7 @@ import {
 } from '@cardstack/host/lib/workspace-actions';
 import focusWhenSelected from '@cardstack/host/modifiers/focus-when-selected';
 import type AutomationNoticesService from '@cardstack/host/services/automation-notices';
-import type NetworkService from '@cardstack/host/services/network';
+import type WorkspacePinsService from '@cardstack/host/services/workspace-pins';
 
 import {
   ArchiveWorkspaceModal,
@@ -46,7 +46,6 @@ import { WorkspaceIconCount } from './automation-notice-count';
 import HostedPill from './hosted-pill';
 import ItemContainer from './item-container';
 import PinnedCards from './pinned-cards';
-import { WorkspacePins } from './workspace-pins';
 
 import type { MenuEntry } from '@cardstack/pretui/internal/menu';
 
@@ -228,7 +227,7 @@ export default class Workspace extends Component<Signature> {
             {{#if this.hasPins}}
               <PinnedCards
                 class='desk-pins'
-                @cardIds={{this.pins.cardIds}}
+                @cardIds={{this.pinnedCardIds}}
                 @realmIdentifier={{@realmIdentifier}}
                 @workspaceName={{this.workspace.name}}
               />
@@ -1320,7 +1319,7 @@ export default class Workspace extends Component<Signature> {
     </style>
   </template>
 
-  @service declare private network: NetworkService;
+  @service declare private workspacePins: WorkspacePinsService;
   @service declare private automationNotices: AutomationNoticesService;
 
   // How many of the user's automation notices are about automations in this
@@ -1343,15 +1342,11 @@ export default class Workspace extends Component<Signature> {
   );
 
   // Only a desk shows pins, so only a desk reads them.
-  private pins = new WorkspacePins(this, () =>
-    this.args.variant === 'desk'
-      ? {
-          realm: this.args.realmIdentifier,
-          realmURL: this.network.virtualNetwork.toURL(this.args.realmIdentifier)
-            .href,
-        }
-      : undefined,
-  );
+  private get pinnedCardIds() {
+    return this.args.variant === 'desk'
+      ? this.workspacePins.cardIdsOf(this.args.realmIdentifier)
+      : [];
+  }
 
   private get visibilityDescriptionId() {
     return `${guidFor(this)}-visibility`;
@@ -1453,11 +1448,11 @@ export default class Workspace extends Component<Signature> {
   // A desk counts its pins as well.
   private get tileStats() {
     return this.workspace.tileStatsWith([
-      { label: 'Pinned', count: this.pins.cardIds.length },
+      { label: 'Pinned', count: this.pinnedCardIds.length },
     ]);
   }
 
   private get hasPins() {
-    return this.pins.cardIds.length > 0;
+    return this.pinnedCardIds.length > 0;
   }
 }
