@@ -1,6 +1,6 @@
 // Inspect AI assistant rooms via the Matrix client API. Locally this logs in
 // as the aibot user (a member of every assistant room); against staging /
-// production it reuses a boxel-cli profile's Matrix token (see Auth below).
+// production it signs in as a boxel-cli password profile's user (see Auth below).
 //
 //   node inspect-room.mjs rooms [N]          list the N most recent rooms (default 10)
 //   node inspect-room.mjs timeline <roomId>  decoded event timeline (edits, tools, results)
@@ -10,8 +10,10 @@
 //                                            only events whose JSON contains `filter`
 //
 // Auth (first match wins):
-//   --profile <id>   use a boxel-cli profile from ~/.boxel-cli/profiles.json
-//                    (its matrixUrl + matrixAccessToken); this is how staging /
+//   --profile <id>   sign in as a boxel-cli profile's user from
+//                    ~/.boxel-cli/profiles.json, at its matrixUrl, with the
+//                    password in BOXEL_PASSWORD (or MATRIX_PASSWORD), and sign
+//                    that session out when done; this is how staging /
 //                    production rooms are inspected — the profile's user must be
 //                    a member of the room. `--profile staging` matches any
 //                    profile whose matrixUrl contains "staging".
@@ -57,10 +59,10 @@ function loadProfile(idOrHint) {
       `no boxel-cli profile matching "${idOrHint}"; have: ${Object.keys(profiles).join(', ')}`,
     );
   }
-  if (!p.matrixAccessToken) {
+  if (!process.env.BOXEL_PASSWORD && !process.env.MATRIX_PASSWORD) {
     throw new Error(
-      `profile ${p.matrixUserId} has no stored Matrix token (a profile signed in with OAuth holds none); ` +
-        `sign it in with Matrix: \`BOXEL_PASSWORD=... boxel profile add -u ${p.matrixUserId}\``,
+      `signing in as ${p.matrixUserId} needs its password in BOXEL_PASSWORD or MATRIX_PASSWORD ` +
+        `(or pass a Matrix access token in MATRIX_TOKEN instead of --profile)`,
     );
   }
   return p;
@@ -71,20 +73,40 @@ const MATRIX_URL =
   profile?.matrixUrl || process.env.MATRIX_URL || 'http://localhost:8008';
 const PASSWORD = process.env.BOXEL_AIBOT_PASSWORD || 'pass';
 
-async function login() {
-  if (profile) return profile.matrixAccessToken;
-  if (process.env.MATRIX_TOKEN) return process.env.MATRIX_TOKEN;
+async function passwordLogin(user, password) {
   let res = await fetch(new URL('/_matrix/client/v3/login', MATRIX_URL), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       type: 'm.login.password',
-      identifier: { type: 'm.id.user', user: 'aibot' },
-      password: PASSWORD,
+      identifier: { type: 'm.id.user', user },
+      password,
     }),
   });
   if (!res.ok) throw new Error(`login: ${res.status} ${await res.text()}`);
   return (await res.json()).access_token;
+}
+
+async function login() {
+  if (profile) {
+    let token = await passwordLogin(
+      profile.matrixUserId.replace(/^@/, '').split(':')[0],
+      process.env.BOXEL_PASSWORD || process.env.MATRIX_PASSWORD,
+    );
+    // The session is this run's alone: sign it out when the script ends.
+    let signedOut = false;
+    process.on('beforeExit', async () => {
+      if (signedOut) return;
+      signedOut = true;
+      await fetch(new URL('/_matrix/client/v3/logout', MATRIX_URL), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    });
+    return token;
+  }
+  if (process.env.MATRIX_TOKEN) return process.env.MATRIX_TOKEN;
+  return await passwordLogin('aibot', PASSWORD);
 }
 
 async function api(token, path, params = {}) {

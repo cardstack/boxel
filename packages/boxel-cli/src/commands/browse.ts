@@ -7,11 +7,7 @@ import {
   type Profile,
   type ProfileManager,
 } from '../lib/profile-manager.ts';
-import {
-  requestLoginToken as defaultRequestLoginToken,
-  MatrixAuthError,
-  MatrixRateLimitError,
-} from '../lib/auth.ts';
+import { MatrixRateLimitError, type LoginToken } from '../lib/auth.ts';
 import { resolveAnonymousBrowseUrl as defaultResolveAnonymousBrowseUrl } from '../lib/published-realm.ts';
 import { openBrowser } from '../lib/open-browser.ts';
 import { FG_RED, RESET } from '../lib/colors.ts';
@@ -103,35 +99,6 @@ export function buildBrowseUrl(
   return url.href;
 }
 
-// A host given with `--host-url` may be a build that doesn't know
-// `signInAs` (a preview or a local build of another branch), and nothing here
-// can tell. Such a host ignores it and opens as whichever account the browser
-// holds.
-const HOST_URL_SIGN_IN_AS_NOTE =
-  "A host given with --host-url that doesn't support signInAs opens as " +
-  'whichever account the browser is signed in as. Check the account the app ' +
-  'shows.';
-
-/**
- * Build the host-app URL for a profile signed in with OAuth: the account to
- * sign in as, plus an optional `cardPath`. It carries no credential. The app
- * opens straight away when the browser is already that account, and
- * otherwise sends the user to sign in as it on the secure origin, which hands
- * a sign-in back only for that account. Exported for unit testing.
- */
-export function buildSignInAsUrl(
-  hostUrl: string,
-  matrixUserId: string,
-  cardPath?: string,
-): string {
-  let url = new URL(ensureTrailingSlash(hostUrl));
-  url.searchParams.set('signInAs', matrixUserId);
-  if (cardPath) {
-    url.searchParams.set('cardPath', cardPath);
-  }
-  return url.href;
-}
-
 export interface BrowseOptions {
   hostUrl?: string;
   printUrl?: boolean;
@@ -141,7 +108,9 @@ export interface BrowseOptions {
   wait?: boolean;
   // Injectable seams for testing.
   profileManager?: ProfileManager;
-  requestLoginToken?: typeof defaultRequestLoginToken;
+  // Mints the single-use login token for the profile; defaults to the
+  // profile manager's.
+  mintLoginToken?: (profileId: string) => Promise<LoginToken>;
   resolveAnonymousBrowseUrl?: typeof defaultResolveAnonymousBrowseUrl;
   openBrowserFn?: (url: string) => Promise<boolean>;
   log?: (message: string) => void;
@@ -154,7 +123,6 @@ export async function browse(
   options: BrowseOptions = {},
 ): Promise<void> {
   let pm = options.profileManager ?? getProfileManager();
-  let requestLoginToken = options.requestLoginToken ?? defaultRequestLoginToken;
   let resolveAnonymousBrowseUrl =
     options.resolveAnonymousBrowseUrl ?? defaultResolveAnonymousBrowseUrl;
   let openBrowserFn = options.openBrowserFn ?? openBrowser;
@@ -208,57 +176,19 @@ export async function browse(
   }
   let { id: profileId, profile } = resolved;
 
-  // A profile signed in with OAuth holds no Matrix token, and its OAuth token
-  // never becomes a browser's sign-in (ADR 021 §1.5). The app opens naming
-  // the account instead, and the browser signs in as it on the secure origin
-  // unless it already is that account (ADR 005 §1.7). The URL holds no
-  // credential, so it can be printed anywhere.
-  if (profile.oauth) {
-    let hostUrl = hostAppUrlForProfile(profile, options.hostUrl);
-    let url = buildSignInAsUrl(hostUrl, profile.matrixUserId, cardPath);
-    if (options.printUrl) {
-      if (options.hostUrl) {
-        cliLog.warn(HOST_URL_SIGN_IN_AS_NOTE);
-      }
-      cliLog.output(url);
-      return;
-    }
-    log(
-      `Opening ${hostUrl} as ${profile.matrixUserId}. If this browser isn't ` +
-        `signed in as ${profile.matrixUserId}, Boxel asks you to sign in.`,
-    );
-    if (options.hostUrl) {
-      cliLog.warn(HOST_URL_SIGN_IN_AS_NOTE);
-    }
-    let opened = await openBrowserFn(url);
-    if (!opened) {
-      cliLog.warn(
-        `Couldn't open a browser automatically. Open this URL:\n  ${url}`,
-      );
-    }
-    return;
-  }
+  // Mint the login token. An OAuth profile asks the realm server for one,
+  // which needs its connection to hold `boxel:sign-in-as-you`; a password
+  // profile mints it from a Matrix sign-in of its own (ADR 021 §1.6).
+  let mintToken = () =>
+    options.mintLoginToken
+      ? options.mintLoginToken(profileId)
+      : pm.mintLoginToken(profileId);
 
-  // Mint the login token, recovering once from a rejected access token via the
-  // profile manager's interactive re-auth (same pattern as the other commands).
-  let mintToken = async () => {
-    try {
-      return await requestLoginToken(pm.getStoredMatrixAuth(profileId));
-    } catch (err) {
-      if (!(err instanceof MatrixAuthError)) {
-        throw err;
-      }
-      let freshAuth = await pm.reAuthenticate(profileId);
-      return await requestLoginToken(freshAuth);
-    }
-  };
-
-  // A 429 rate limit is separate from the auth recovery above: re-auth wouldn't
-  // help (the limit is per account). Wait+retry once when the wait is short or
-  // `--wait` was given; otherwise surface a clear, actionable message. A Matrix
-  // profile never falls back to opening the app without a fresh token: the CLI
-  // can't tell which account the browser holds, so a tokenless open could land
-  // on the wrong one. (An OAuth profile's URL names its account instead, above.)
+  // A 429 rate limit is per account, so signing in again wouldn't help.
+  // Wait+retry once when the wait is short or `--wait` was given; otherwise
+  // surface a clear, actionable message. `browse` never falls back to opening
+  // the app without a fresh token: the CLI can't tell which account the
+  // browser holds, so a tokenless open could land on the wrong one.
   let token;
   try {
     token = await mintToken();
@@ -349,11 +279,9 @@ export function registerBrowseCommand(program: Command): void {
   program
     .command('browse')
     .description(
-      'Open the Boxel app in your browser as your active profile or the one ' +
-        '--profile names: already signed in on a profile signed in with ' +
-        'Matrix, and asking you to sign in, if the browser is not already, on ' +
-        'one signed in with OAuth (a published-realm card URL opens directly, ' +
-        'no sign-in needed)',
+      'Open the Boxel app in your browser already signed in as your active ' +
+        'profile or the one --profile names (a published-realm card URL opens ' +
+        'directly, no sign-in needed)',
     )
     .addHelpText('after', OAUTH_HELP_NOTES.browse)
     .argument(
@@ -363,13 +291,12 @@ export function registerBrowseCommand(program: Command): void {
     )
     .option(
       '--host-url <url>',
-      'Override the host app URL to open (where a Matrix profile’s login ' +
-        'token is redeemed)',
+      'Override the host app URL to open (where the login token is redeemed)',
     )
     .option(
       '--print-url',
       'Print the URL instead of opening a browser (for remote shells / ' +
-        'agents); for a Matrix profile it carries a single-use login token',
+        'agents); it carries a single-use login token',
     )
     .option(
       '--wait',

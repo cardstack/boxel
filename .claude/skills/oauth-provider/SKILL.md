@@ -192,8 +192,17 @@ which forward with a system key and charge the grant's user; no other scope
 reaches them, and it reaches nothing else. boxel-cli asks for it only with
 `--allow-ai-credits`. A command's tab token reaches those two routes too, when
 its grant holds the scope; a capture's never does. A call already upstream
-when the grant ends finishes and is charged. The `realm-auth` skill covers how
-those controllers judge the caller, tab tokens included.
+when the grant ends finishes and is charged. `boxel:sign-in-as-you` maps only
+`POST /_oauth-sign-in-token` (`handleOAuthSignInToken`), which answers an OAuth
+token alone, never a session or a tab token: `{"for": "browser"}` gets a
+single-use Matrix login token for the grant's user (one a minute per user, the
+Matrix server's limit, refused as 429 `rate-limited`), `{"for": "cli"}` a
+Matrix access token from Synapse's admin API that expires within 10 minutes.
+Either signs in as the user with everything the user can do, so consent marks
+the scope with caution, and a browser it signed in stays signed in after the
+grant ends (ADR 021 §1.6). boxel-cli asks for it on every sign-in where
+discovery lists it. The `realm-auth` skill covers how those controllers judge
+the caller, tab tokens included.
 
 Lifetimes (`provider.ts`, `grants.ts`): an interaction and the library's
 session last 10 minutes, a code 60 seconds. A grant lasts 30 days if the user

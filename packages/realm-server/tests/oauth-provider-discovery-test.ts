@@ -463,10 +463,17 @@ module(basename(import.meta.filename), function () {
         'boxel:read',
         'boxel:write',
         'boxel:spend-credit',
+        'boxel:sign-in-as-you',
       ]);
       assert.deepEqual(
         registryScopes(buildRegistry('https://a.test', [testResource])),
-        ['boxel:read', 'boxel:write', 'boxel:spend-credit', 'test:probe'],
+        [
+          'boxel:read',
+          'boxel:write',
+          'boxel:spend-credit',
+          'boxel:sign-in-as-you',
+          'test:probe',
+        ],
       );
     });
 
@@ -600,6 +607,7 @@ module(basename(import.meta.filename), function () {
           'boxel:read',
           'boxel:write',
           'boxel:spend-credit',
+          'boxel:sign-in-as-you',
           'test:probe',
         ],
         authorization_endpoint: 'http://127.0.0.1:0/_oauth-provider/auth',

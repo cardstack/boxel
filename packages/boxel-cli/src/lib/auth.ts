@@ -241,6 +241,122 @@ export async function requestLoginToken(
   );
 }
 
+// Thrown when a profile's OAuth connection doesn't hold `boxel:sign-in-as-you`,
+// so the realm server won't hand it a Matrix sign-in.
+export class SignInAsYouNotAllowedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SignInAsYouNotAllowedError';
+  }
+}
+
+export interface OAuthMatrixAccessToken {
+  accessToken: string;
+  userId: string;
+  // When the token stops working, in milliseconds since the epoch.
+  validUntilMs: number;
+}
+
+// Ask the realm server for a Matrix sign-in as an OAuth connection's user
+// (`POST /_oauth-sign-in-token`). `authedFetch` sends the connection's access
+// token. `browser` answers a single-use login token, `cli` a Matrix access
+// token that expires on its own after ten minutes. A connection without
+// `boxel:sign-in-as-you` throws `SignInAsYouNotAllowedError`; a login token
+// minted for the user within the minute throws `MatrixRateLimitError`.
+export async function requestOAuthMatrixSignIn(
+  realmServerUrl: string,
+  authedFetch: (url: string, init: RequestInit) => Promise<Response>,
+  purpose: 'browser',
+  signInAgain: string,
+): Promise<LoginToken>;
+export async function requestOAuthMatrixSignIn(
+  realmServerUrl: string,
+  authedFetch: (url: string, init: RequestInit) => Promise<Response>,
+  purpose: 'cli',
+  signInAgain: string,
+): Promise<OAuthMatrixAccessToken>;
+export async function requestOAuthMatrixSignIn(
+  realmServerUrl: string,
+  authedFetch: (url: string, init: RequestInit) => Promise<Response>,
+  purpose: 'browser' | 'cli',
+  signInAgain: string,
+): Promise<LoginToken | OAuthMatrixAccessToken> {
+  let response = await authedFetch(
+    `${ensureTrailingSlash(realmServerUrl)}_oauth-sign-in-token`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/vnd.api+json',
+        'Content-Type': 'application/vnd.api+json',
+      },
+      body: JSON.stringify({
+        data: { type: 'oauth-sign-in-token', attributes: { for: purpose } },
+      }),
+    },
+  );
+  let body: any = undefined;
+  try {
+    body = await response.json();
+  } catch {
+    // Judged by its status alone.
+  }
+  if (response.ok) {
+    let attributes = body?.data?.attributes ?? {};
+    if (purpose === 'browser') {
+      if (typeof attributes.loginToken !== 'string') {
+        throw new Error(
+          `The realm server at ${realmServerUrl} answered no login token`,
+        );
+      }
+      return {
+        loginToken: attributes.loginToken,
+        ...(typeof attributes.expiresInMs === 'number'
+          ? { expiresInMs: attributes.expiresInMs }
+          : {}),
+      };
+    }
+    if (
+      typeof attributes.accessToken !== 'string' ||
+      typeof attributes.userId !== 'string' ||
+      typeof attributes.validUntilMs !== 'number'
+    ) {
+      throw new Error(
+        `The realm server at ${realmServerUrl} answered no Matrix access token`,
+      );
+    }
+    return {
+      accessToken: attributes.accessToken,
+      userId: attributes.userId,
+      validUntilMs: attributes.validUntilMs,
+    };
+  }
+  // An older realm server has no such route, and a connection without the
+  // scope is refused for it; both mean signing in again (on an up-to-date
+  // server) is the way through.
+  if (response.status === 403 || response.status === 404) {
+    throw new SignInAsYouNotAllowedError(
+      `This profile's sign-in doesn't let the CLI sign in to Boxel as you. ` +
+        `Sign in again with \`${signInAgain}\`.`,
+    );
+  }
+  let error = body?.errors?.[0];
+  if (response.status === 429) {
+    let retryAfterMs =
+      typeof error?.meta?.retryAfterMs === 'number'
+        ? error.meta.retryAfterMs
+        : undefined;
+    throw new MatrixRateLimitError(
+      `The realm server rate-limited the login-token request: ${response.status}`,
+      retryAfterMs,
+    );
+  }
+  throw new Error(
+    `Signing in to Boxel as this profile's account failed: ${response.status} ${
+      error?.detail ?? ''
+    }`.trim(),
+  );
+}
+
 async function getOpenIdToken(
   matrixAuth: MatrixAuth,
 ): Promise<Record<string, unknown>> {

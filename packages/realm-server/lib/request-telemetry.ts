@@ -75,6 +75,9 @@ export const OAUTH_PATH = '/_oauth';
 // Boxel's own OAuth provider, whose requests carry authorization codes, PKCE
 // verifiers and refresh tokens in their query strings and bodies.
 export const OAUTH_PROVIDER_PATH = '/_oauth-provider';
+// A Matrix sign-in handed to an OAuth caller that may sign in as its user,
+// whose answers carry a Matrix login token or access token.
+export const OAUTH_SIGN_IN_TOKEN_PATH = '/_oauth-sign-in-token';
 
 const keyRoutePaths = [
   USER_KEYS_PATH,
@@ -91,6 +94,7 @@ const keyRoutePaths = [
   SECURE_WINDOW_PATH,
   OAUTH_PATH,
   OAUTH_PROVIDER_PATH,
+  OAUTH_SIGN_IN_TOKEN_PATH,
 ];
 
 // The operator routes that store a system key, and everything beneath them.

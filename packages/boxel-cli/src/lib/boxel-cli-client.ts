@@ -47,7 +47,7 @@ import { waitForReady as coreWaitForReady } from '../commands/realm/wait-for-rea
 import { getProfileManager, type ProfileManager } from './profile-manager.ts';
 import { resolveRealmNetwork } from './resolve-realm-identifier.ts';
 import { describeFetchError } from './describe-fetch-error.ts';
-import { OAUTH_REFUSALS, describeInsufficientScope } from './oauth-refusals.ts';
+import { describeInsufficientScope } from './oauth-refusals.ts';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 
 export type {
@@ -552,14 +552,12 @@ export class BoxelCLIClient {
    * the per-request 401 retries this getter cannot, and so keeps the shorter
    * lifetime.
    *
-   * Throws on a profile signed in with OAuth, which has no realm-server JWT
-   * to give. Such a profile reaches the realm server's routes, the ones that
-   * spend AI credits included, only through `authedServerFetch`.
+   * On a profile signed in with OAuth it is minted from a short-lived Matrix
+   * sign-in, which needs the profile's connection to hold
+   * `boxel:sign-in-as-you`. The token outlives that sign-in, and the OAuth
+   * connection too: disconnecting the CLI doesn't end it.
    */
   async getServerToken(): Promise<string> {
-    if (this.pm.getActiveProfile()?.profile.oauth) {
-      throw new Error(OAUTH_REFUSALS.serverToken);
-    }
     return this.pm.mintExtendedServerToken();
   }
 

@@ -95,7 +95,8 @@ const MCP: OAuthResourceDefinition = {
 // other route refuses its tokens, so a route added later refuses them until
 // it is mapped here (§1.3). None of key management, a secure-session route,
 // a route that mints a token or a signed URL, or a realm's permissions is
-// mapped, nor may ever be (§1.6): the realm's `_session`, `_permissions` and
+// mapped, nor may ever be (§1.6), but for `/_oauth-sign-in-token`, behind its
+// own scope (below): the realm's `_session`, `_permissions` and
 // `_sign-capture-urls`, and the realm server's `_server-session`,
 // `_realm-auth`, `_delegate-session`, key, secure-session, secure-window and
 // `_oauth` routes. `/_run-command` and `/_capture` run code the caller
@@ -255,13 +256,26 @@ const BOXEL_API_SPEND_CREDIT_ROUTES: readonly OAuthRoute[] = [
 // The scope that lets a token spend the user's AI credits.
 export const SPEND_CREDIT_SCOPE = 'boxel:spend-credit';
 
+// The route that hands a Matrix sign-in to the grant's user: a single-use
+// login token for a browser, or a Matrix access token that expires after ten
+// minutes (`handleOAuthSignInToken`). A Matrix sign-in does anything the user
+// can do in Boxel, so this is the one route that mints for an OAuth token
+// (ADR 021 §1.5, §1.6), behind a scope of its own that no other scope
+// implies, on an entry that accepts only pre-registered clients.
+const BOXEL_API_SIGN_IN_AS_YOU_ROUTES: readonly OAuthRoute[] = [
+  server('POST', '/_oauth-sign-in-token'),
+];
+
+// The scope that lets a token sign in to Boxel as its user.
+export const SIGN_IN_AS_YOU_SCOPE = 'boxel:sign-in-as-you';
+
 const BOXEL_API: OAuthResourceDefinition = {
   path: '',
   name: 'Boxel',
   description:
     'Lets the app work in your Boxel account as you do: read and change your workspaces and their files.',
   coverage:
-    'This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys, who can open a workspace, or your password.',
+    'This covers every workspace you can open, including shared ones and ones you create later. It never covers your API keys or your password, and covers who can open a workspace only if you let it sign in as you.',
   scopes: [
     {
       name: 'boxel:read',
@@ -288,6 +302,15 @@ const BOXEL_API: OAuthResourceDefinition = {
       label: 'Spend credits',
       caution: true,
       routes: BOXEL_API_SPEND_CREDIT_ROUTES,
+      // No realm permission: on its own, it admits nothing in a realm.
+    },
+    {
+      name: SIGN_IN_AS_YOU_SCOPE,
+      description:
+        'Sign in to Boxel as you, in a browser or in this app. While signed in this way it can do anything you can do in Boxel, beyond the permissions above.',
+      label: 'Sign in as you',
+      caution: true,
+      routes: BOXEL_API_SIGN_IN_AS_YOU_ROUTES,
       // No realm permission: on its own, it admits nothing in a realm.
     },
   ],

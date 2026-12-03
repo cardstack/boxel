@@ -259,17 +259,20 @@ describe('the workspace list on a profile signed in with OAuth', () => {
     });
   });
 
-  it('refuses --hidden and --all-accessible, which need a Matrix profile', async () => {
+  it('says to sign in again for --hidden and --all-accessible when the connection may not sign in as its user', async () => {
     let server = serve();
 
     for (let options of [{ hidden: true }, { allAccessible: true }]) {
       let result = await listRealms({ profileManager: pm, ...options });
       expect(result.realms).toEqual([]);
       expect(result.error).toMatch(
-        /signed in with OAuth, so it lists only your workspaces/,
+        /doesn't let the CLI sign in to Boxel as you\. Sign in again/,
       );
     }
-    expect(server.requests).toEqual([]);
+    expect(server.requests.map((r) => `${r.method} ${r.path}`)).toEqual([
+      'POST /_oauth-sign-in-token',
+      'POST /_oauth-sign-in-token',
+    ]);
   });
 
   it('creates a realm and leaves the list to the server, waiting for it with the access token', async () => {

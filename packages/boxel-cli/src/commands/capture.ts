@@ -7,11 +7,7 @@ import {
   RealmPaths,
 } from '@cardstack/runtime-common/paths';
 import { resolveRealmAuthenticator } from '../lib/auth-resolver.ts';
-import {
-  OAUTH_HELP_NOTES,
-  OAUTH_REFUSALS,
-  describeInsufficientScope,
-} from '../lib/oauth-refusals.ts';
+import { describeInsufficientScope } from '../lib/oauth-refusals.ts';
 import { cliLog } from '../lib/cli-log.ts';
 import { FG_CYAN, FG_GREEN, FG_RED, RESET } from '../lib/colors.ts';
 import { describeFetchError } from '../lib/describe-fetch-error.ts';
@@ -43,8 +39,8 @@ import {
  * only durable for captures the server persists (canonical captures) — a
  * capture returned inline-only has `url: null` and is reported as an error
  * in that mode. The server answers a capture made with an OAuth token with
- * its bytes and no URL, so a profile signed in with OAuth refuses
- * `--url-only` before making a request.
+ * its bytes and no URL, so on a profile signed in with OAuth `--url-only`
+ * captures with a session minted from a short-lived Matrix sign-in.
  */
 
 const DEFAULT_MAX_WAIT_SECONDS = 120;
@@ -165,17 +161,6 @@ export async function capture(
   cardUrl: string | undefined,
   options: CaptureOptions = {},
 ): Promise<CaptureResult> {
-  if (
-    options.urlOnly &&
-    !options.realmSecretSeed &&
-    !options.authenticator &&
-    !options.serverFetch &&
-    (options.profileManager ?? getProfileManager()).getActiveProfile()?.profile
-      .oauth
-  ) {
-    return topLevelError(OAUTH_REFUSALS.captureUrlOnly);
-  }
-
   // Assemble the jobs: one server request (one settle) per card.
   let jobs: CaptureJob[];
   if (options.specPath) {
@@ -300,6 +285,22 @@ export async function capture(
       let active = pm.getActiveProfile();
       if (active?.profile.oauth) {
         realmServerUrl ??= active.profile.realmServerUrl;
+        if (options.urlOnly) {
+          // The realm server answers an OAuth capture with its bytes and no
+          // served URL, so `--url-only` captures with a session minted from a
+          // short-lived Matrix sign-in instead (`boxel:sign-in-as-you`).
+          let session: string;
+          try {
+            session = await pm.getOrRefreshServerToken();
+          } catch (e) {
+            return topLevelError(e instanceof Error ? e.message : String(e));
+          }
+          serverFetch = async (url, init) => {
+            let headers = new Headers(init?.headers);
+            headers.set('Authorization', session);
+            return fetch(url, { ...init, headers });
+          };
+        }
       }
     }
   }
@@ -782,7 +783,6 @@ export function registerCaptureCommand(program: Command): void {
     .description(
       'Capture a card via the realm server: writes image or PDF files (or prints served URLs) plus a per-capture manifest',
     )
-    .addHelpText('after', OAUTH_HELP_NOTES.capture)
     .argument(
       '[card-url]',
       'Card instance URL or @cardstack/<realm>/<path> identifier (omit when using --spec)',

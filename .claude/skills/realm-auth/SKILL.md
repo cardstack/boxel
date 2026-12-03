@@ -343,10 +343,13 @@ Three layers, in decreasing proactivity:
   reactively on a 401 by clearing _all_ cached realm tokens plus the server token
   and re-fetching. Correct but blunt, and the thinnest of the three.
 
-Re-minting needs the stored **matrix** access token, not the realm token — and
-Synapse doesn't expire those by default, so recovery is silent. The interactive
-`reAuthenticate()` path only fires on a `MatrixAuthError`, meaning Synapse
-rejected the matrix token: device deleted, password changed, admin logout.
+Re-minting needs a Matrix sign-in, not the realm token, and the CLI keeps no
+Matrix token. A password profile signs in with `BOXEL_PASSWORD` (or
+`MATRIX_PASSWORD`) and signs out straight after; a profile signed in with
+OAuth gets a Matrix access token that expires within 10 minutes from
+`POST /_oauth-sign-in-token`, which needs `boxel:sign-in-as-you`, and signs it
+out after use (`ProfileManager.withMatrixAuth`). An OAuth profile's own calls
+send its access token and need no realm-server session at all.
 
 ## Client-side token storage
 

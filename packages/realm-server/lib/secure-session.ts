@@ -19,6 +19,8 @@ import {
   appendRealmToUserAccountData,
   fetchAccountData,
   getMatrixAdminToken,
+  impersonateAsMatrixAdmin,
+  MatrixAdminLoginError,
   resolveAdminCreds,
   withImpersonatedUser,
 } from '../synapse.ts';
@@ -1512,7 +1514,27 @@ export async function mintLoginToken(
       'this session is signed out',
     );
   }
-  let minted = await asUser(deps, token.user, async (accessToken) => {
+  let minted = await mintLoginTokenFor(deps, token.user);
+  if (!minted) {
+    throw new SecureSessionError(
+      401,
+      'signed-out',
+      'this session is signed out',
+    );
+  }
+  let deviceId = await bindAppDevice(deps.dbAdapter, token);
+  return deviceId ? { ...minted, deviceId } : minted;
+}
+
+// A single-use Matrix login token for `user`, as `mintLoginToken` describes,
+// with no check of who asked: the caller has already decided `user` may have
+// one. Undefined when the Matrix server has no such account. A 429 from the
+// Matrix server is thrown as `rate-limited`, with when to try again.
+export async function mintLoginTokenFor(
+  deps: SecureSessionDeps,
+  user: string,
+): Promise<LoginToken | undefined> {
+  return await asUser(deps, user, async (accessToken) => {
     let response = await fetch(
       new URL('_matrix/client/v1/login/get_token', deps.matrixClient.matrixURL),
       {
@@ -1559,15 +1581,41 @@ export async function mintLoginToken(
         : {}),
     };
   });
-  if (!minted) {
-    throw new SecureSessionError(
-      401,
-      'signed-out',
-      'this session is signed out',
-    );
+}
+
+// A Matrix access token for `user` that stops working on its own
+// `lifetimeMs` from now (Synapse's `valid_until_ms`), minted through the admin
+// API. It has no device, so logging it out ends only it. The caller has
+// already decided `user` may have one. Undefined when the Matrix server has no
+// such account.
+export async function mintExpiringAccessTokenFor(
+  deps: SecureSessionDeps,
+  user: string,
+  lifetimeMs: number,
+): Promise<ExpiringAccessToken | undefined> {
+  let validUntilMs = Date.now() + lifetimeMs;
+  try {
+    let accessToken = await impersonateAsMatrixAdmin({
+      ...adminCreds(deps),
+      userId: user,
+      validUntilMs,
+    });
+    return { accessToken, validUntilMs };
+  } catch (e: any) {
+    if (
+      !(e instanceof MatrixAdminLoginError) &&
+      (e?.status === 404 || e?.status === 400)
+    ) {
+      return undefined;
+    }
+    throw e;
   }
-  let deviceId = await bindAppDevice(deps.dbAdapter, token);
-  return deviceId ? { ...minted, deviceId } : minted;
+}
+
+export interface ExpiringAccessToken {
+  accessToken: string;
+  // When the token stops working, in milliseconds since the epoch.
+  validUntilMs: number;
 }
 
 // A window's session lasts as long as the app session it hands a sign-in to.

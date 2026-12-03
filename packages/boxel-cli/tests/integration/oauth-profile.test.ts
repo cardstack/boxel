@@ -233,6 +233,53 @@ describe('a profile signed in with OAuth (integration)', () => {
     expect(mode & 0o777).toBe(0o600);
   });
 
+  it('may sign in to Boxel as its user', () => {
+    expect(pm.getProfile(matrixId)!.oauth!.scope!.split(' ')).toContain(
+      'boxel:sign-in-as-you',
+    );
+  });
+
+  it('hands the browser a login token that signs in to Matrix as the user, once', async () => {
+    let { loginToken } = await pm.mintLoginToken();
+    let redeem = () =>
+      fetch(new URL('_matrix/client/v3/login', matrixURL).href, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'm.login.token', token: loginToken }),
+      });
+
+    let first = await redeem();
+    expect(first.status).toBe(200);
+    let signedIn = (await first.json()) as {
+      user_id: string;
+      access_token: string;
+    };
+    expect(signedIn.user_id).toBe(matrixId);
+    expect((await redeem()).status).toBe(403);
+    await fetch(new URL('_matrix/client/v3/logout', matrixURL).href, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${signedIn.access_token}` },
+    });
+  });
+
+  it('lists the hidden workspaces through a Matrix sign-in it keeps nowhere', async () => {
+    let listed = await runBoxel(
+      ['realm', 'list', '--all-accessible', '--json'],
+      {
+        home: home.home,
+      },
+    );
+    expect(listed.ok, listed.stderr).toBe(true);
+    expect(listed.stdout).toContain(PRIVATE_REALM);
+    let saved = fs.readFileSync(
+      join(home.home, '.boxel-cli', 'profiles.json'),
+      'utf8',
+    );
+    let profile = JSON.parse(saved).profiles[matrixId];
+    expect(profile.matrixAccessToken).toBeUndefined();
+    expect(profile.realmServerToken).toBeUndefined();
+  });
+
   it('reads a realm only its owner can, with the OAuth token', async () => {
     let response = await pm.authedRealmFetch(`${PRIVATE_REALM}hello.txt`, {
       headers: { Accept: 'application/vnd.card+source' },
@@ -558,15 +605,17 @@ describe('commands a profile signed in with OAuth runs on the realm server (inte
     expect(after.json<{ hostURLs: unknown[] }>().hostURLs).toEqual([]);
   });
 
-  it('refuses capture --url-only before making a request', async () => {
+  it('captures with --url-only as the user, through a Matrix sign-in', async () => {
     let run = await runBoxel(
-      ['capture', `${PRIVATE_REALM}capture-target`, '--url-only'],
+      ['capture', `${PRIVATE_REALM}capture-target`, '--url-only', '--json'],
       { home: home.home },
     );
-    expect(run.ok).toBe(false);
-    expect(`${run.stdout}${run.stderr}`).toContain(
-      "`boxel capture --url-only` doesn't work on a profile signed in with OAuth",
-    );
+    let output = `${run.stdout}${run.stderr}`;
+    expect(output).not.toContain('OAuth');
+    // A capture the server doesn't persist has no served URL, but it was
+    // made: the realm server answered it as the user.
+    expect(output).toMatch(/"status": "(ok|error)"/);
+    expect(output).not.toMatch(/401|403|Unauthorized|Forbidden/);
   });
 });
 

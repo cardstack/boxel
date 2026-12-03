@@ -22,6 +22,7 @@ import {
   ensureMatrixAdminUser,
   fixtureDir,
   insertProxyEndpoints,
+  matrixRegistrationSecret,
   matrixURL,
   realmConfigCardJSON,
   realmSecretSeed,
@@ -37,6 +38,11 @@ import {
 } from '@cardstack/billing/billing-queries';
 import { AllowedProxyDestinations } from '../lib/allowed-proxy-destinations.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
+import {
+  impersonateAsMatrixAdmin,
+  logoutMatrixAccessToken,
+  registerUser,
+} from '../synapse.ts';
 import {
   OAUTH_TEST_ISSUER,
   OAUTH_TEST_MCP,
@@ -1394,6 +1400,210 @@ module(basename(import.meta.filename), function (hooks) {
     });
   });
 
+  module('signing in as the grant’s user', function (hooks) {
+    const SIGN_IN = 'boxel:read boxel:write boxel:sign-in-as-you';
+    let matrixUser: string;
+
+    hooks.beforeEach(async function () {
+      await ensureMatrixAdminUser();
+      let username = `oauth-sign-in-${randomBytes(6).toString('hex')}`;
+      ({ userId: matrixUser } = await registerUser({
+        matrixURL,
+        displayname: username,
+        username,
+        password: `pw-${randomBytes(12).toString('hex')}`,
+        registrationSecret: matrixRegistrationSecret,
+      }));
+      let [{ id }] = (await dbAdapter.execute(
+        `INSERT INTO users (matrix_user_id) VALUES ($1) RETURNING id`,
+        { bind: [matrixUser] },
+      )) as { id: string }[];
+      userIds[matrixUser] = id;
+    });
+
+    function signInToken(authorization: string, purpose: unknown) {
+      return request()
+        .post('/_oauth-sign-in-token')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Content-Type', SupportedMimeType.JSONAPI)
+        .set('Authorization', authorization)
+        .send({
+          data: {
+            type: 'oauth-sign-in-token',
+            attributes: { for: purpose },
+          },
+        });
+    }
+
+    async function whoami(accessToken: string) {
+      let response = await fetch(
+        new URL('_matrix/client/v3/account/whoami', matrixURL),
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      return {
+        status: response.status,
+        body: (await response.json()) as Record<string, any>,
+      };
+    }
+
+    test('a token without boxel:sign-in-as-you is refused, naming the scope', async function (assert) {
+      let { token } = await oauthToken(matrixUser);
+      let response = await signInToken(`Bearer ${token}`, 'browser');
+      assert.strictEqual(response.status, 403, response.text);
+      assert.true(
+        /scope="boxel:sign-in-as-you"/.test(
+          response.headers['www-authenticate'] ?? '',
+        ),
+        'the challenge names boxel:sign-in-as-you',
+      );
+      assert.deepEqual(response.body, {
+        error: 'insufficient_scope',
+        scope: 'boxel:sign-in-as-you',
+      });
+    });
+
+    test('for a browser, it answers a single-use Matrix login token for the grant’s user', async function (assert) {
+      let { token } = await oauthToken(matrixUser, { scope: SIGN_IN });
+      let response = await signInToken(`Bearer ${token}`, 'browser');
+      assert.strictEqual(response.status, 201, response.text);
+      assert.strictEqual(response.body.data.type, 'login-token');
+      let { loginToken, expiresInMs } = response.body.data.attributes;
+      assert.strictEqual(typeof loginToken, 'string');
+      assert.true(expiresInMs > 0, 'it says when it expires');
+
+      let redeem = () =>
+        fetch(new URL('_matrix/client/v3/login', matrixURL), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: 'm.login.token', token: loginToken }),
+        });
+      let redeemed = await redeem();
+      assert.strictEqual(redeemed.status, 200, 'the token signs in');
+      let body = (await redeemed.json()) as Record<string, any>;
+      assert.strictEqual(body.user_id, matrixUser, 'as the grant’s user');
+      await logoutMatrixAccessToken({
+        matrixURL,
+        accessToken: body.access_token,
+      });
+      assert.strictEqual((await redeem()).status, 403, 'and only once');
+    });
+
+    test('a second login token within the minute says when to try again', async function (assert) {
+      let { token } = await oauthToken(matrixUser, { scope: SIGN_IN });
+      let first = await signInToken(`Bearer ${token}`, 'browser');
+      assert.strictEqual(first.status, 201, first.text);
+      let second = await signInToken(`Bearer ${token}`, 'browser');
+      assert.strictEqual(second.status, 429, second.text);
+      assert.strictEqual(second.body.errors[0].code, 'rate-limited');
+      let { retryAfterMs } = second.body.errors[0].meta;
+      assert.true(retryAfterMs > 0, 'a wait is named');
+      assert.true(retryAfterMs <= 60_000, 'within a minute');
+    });
+
+    test('for the CLI, it answers a Matrix access token that expires in ten minutes', async function (assert) {
+      let { token } = await oauthToken(matrixUser, { scope: SIGN_IN });
+      let before = Date.now();
+      let response = await signInToken(`Bearer ${token}`, 'cli');
+      assert.strictEqual(response.status, 201, response.text);
+      assert.strictEqual(response.body.data.type, 'matrix-access-token');
+      let { accessToken, userId, validUntilMs } = response.body.data.attributes;
+      assert.strictEqual(userId, matrixUser);
+      assert.true(
+        validUntilMs >= before + 10 * 60_000,
+        'it works for ten minutes',
+      );
+      assert.true(
+        validUntilMs <= Date.now() + 10 * 60_000,
+        'and stops working then',
+      );
+      let me = await whoami(accessToken);
+      assert.strictEqual(me.status, 200, 'the token works');
+      assert.strictEqual(me.body.user_id, matrixUser, 'as the grant’s user');
+      await logoutMatrixAccessToken({ matrixURL, accessToken });
+      assert.strictEqual(
+        (await whoami(accessToken)).status,
+        401,
+        'and ends when logged out',
+      );
+    });
+
+    test('a Matrix access token minted with an expiry stops working on its own', async function (assert) {
+      let accessToken = await impersonateAsMatrixAdmin({
+        matrixURL,
+        adminUsername: 'admin',
+        adminPassword: 'password',
+        userId: matrixUser,
+        validUntilMs: Date.now() + 1_000,
+      });
+      assert.strictEqual((await whoami(accessToken)).status, 200, 'it works');
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      assert.strictEqual(
+        (await whoami(accessToken)).status,
+        401,
+        'until its time is up',
+      );
+    });
+
+    test('it answers neither a session nor a tab token', async function (assert) {
+      let session = createRealmServerJWT(
+        { user: matrixUser, sessionRoom: 'a-room' },
+        realmSecretSeed,
+      );
+      let bySession = await signInToken(`Bearer ${session}`, 'cli');
+      assert.strictEqual(bySession.status, 403, bySession.text);
+      assert.strictEqual(bySession.body.errors[0].code, 'oauth-only');
+
+      let { token: tab } = await tabToken(matrixUser, { scope: SIGN_IN });
+      let byTab = await signInToken(`Bearer ${tab}`, 'cli');
+      assert.strictEqual(byTab.status, 401, `a tab token: ${byTab.text}`);
+    });
+
+    test('it refuses a purpose it doesn’t know', async function (assert) {
+      let { token } = await oauthToken(matrixUser, { scope: SIGN_IN });
+      let response = await signInToken(`Bearer ${token}`, 'everything');
+      assert.strictEqual(response.status, 400, response.text);
+    });
+
+    test('a token holding only boxel:sign-in-as-you reaches nothing else', async function (assert) {
+      let { token } = await oauthToken(matrixUser, {
+        scope: 'boxel:sign-in-as-you',
+      });
+      let read = await readCard(token);
+      assert.strictEqual(read.status, 403, `a realm read: ${read.text}`);
+      let list = await request()
+        .get('/_user-realms')
+        .set('Accept', SupportedMimeType.JSONAPI)
+        .set('Authorization', `Bearer ${token}`);
+      assert.strictEqual(list.status, 403, `a server read: ${list.text}`);
+    });
+
+    test('ending the grant refuses its next sign-in', async function (assert) {
+      let { token, grantId } = await oauthToken(matrixUser, {
+        scope: SIGN_IN,
+      });
+      await endGrant(dbAdapter, grantId, 'user');
+      let response = await signInToken(`Bearer ${token}`, 'cli');
+      assert.strictEqual(response.status, 401, response.text);
+    });
+
+    test('its answers never reach the request log', async function (assert) {
+      let { token } = await oauthToken(matrixUser, { scope: SIGN_IN });
+      let minted: string[] = [];
+      let telemetry = await telemetryDuring(async () => {
+        let cli = await signInToken(`Bearer ${token}`, 'cli');
+        minted.push(cli.body.data.attributes.accessToken);
+        let browser = await signInToken(`Bearer ${token}`, 'browser');
+        minted.push(browser.body.data.attributes.loginToken);
+      });
+      assertNoSecrets(assert, telemetry, {
+        'the OAuth token': token,
+        'the Matrix access token': minted[0],
+        'the Matrix login token': minted[1],
+      });
+      await logoutMatrixAccessToken({ matrixURL, accessToken: minted[0] });
+    });
+  });
+
   module('the Boxel API’s route map', function () {
     test('names only routes the routers register, and none it must never map', async function (assert) {
       let resource = boxelApiResource(
@@ -1431,6 +1641,14 @@ module(basename(import.meta.filename), function (hooks) {
         /^\/mcp$/,
       ];
       for (let scope of resource.scopes) {
+        assert.strictEqual(
+          scope.routes.some(
+            (route) =>
+              route.on === 'server' && route.path === '/_oauth-sign-in-token',
+          ),
+          scope.name === 'boxel:sign-in-as-you',
+          `${scope.name}: only boxel:sign-in-as-you maps the sign-in route`,
+        );
         for (let route of scope.routes) {
           let named =
             route.on === 'server'

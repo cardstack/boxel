@@ -79,13 +79,11 @@ boxel --version
 
 `boxel profile add` signs in with OAuth. Your browser opens on the realm server's secure origin (`secure.stack.cards` for staging), where you sign in with a password or Google and allow Boxel CLI; the terminal prints a confirmation code the page should show too. The profile keeps a token limited to the Boxel API, which ends within 30 days and shows on the Connected apps page, where you can end it. With `--no-browser`, over SSH, or when no browser opens, it signs in with a code you type on a page on any device instead. Add `--allow-ai-credits` to let it spend your AI credits, as the software factory needs.
 
-A realm server that doesn't offer OAuth sign-in fails it. These sign in with Matrix instead, and the profile then keeps your Matrix token, which never expires and can't be ended from Connected apps (the CLI says so):
+The sign-in also asks to let the CLI sign in to Boxel as you (`boxel:sign-in-as-you`), which the consent page says lets it do anything you can. With it, the realm server hands the CLI a short-lived Matrix sign-in when a command needs more than the Boxel API: `boxel browse` opens the app already signed in as the profile's account (so `--profile` switches the browser's account with no password), and `boxel capture --url-only` and `boxel realm list --hidden` / `--all-accessible` work. A profile signed in before the CLI asked for it is told to sign in again for those. A browser signed in this way stays signed in after the connection ends; sign it out in the app.
 
-- `-u` with `BOXEL_PASSWORD` (or `-p`) signs in without asking anything, for CI.
-- `--host-url` opens the host app's own `/cli-auth` page at that origin; with `--no-browser` it asks for a username and password in the terminal.
-- `boxel profile migrate` builds a profile from `MATRIX_URL`, `MATRIX_USERNAME`, `MATRIX_PASSWORD` and `REALM_SERVER_URL`.
+For unattended jobs such as CI, `-u <Matrix ID>` with the password in `BOXEL_PASSWORD` (or `MATRIX_PASSWORD`) saves a **password profile**. It stores no Matrix token and no password: every command that needs a Matrix sign-in signs in with the password from its environment and signs out again straight after, so keep the variable set for every command the profile runs. `boxel profile migrate` builds one from `MATRIX_URL`, `MATRIX_USERNAME`, `MATRIX_PASSWORD` and `REALM_SERVER_URL`. `-p` and `--host-url` are no longer accepted.
 
-`--oauth` is accepted and does nothing. Profiles you already have keep working. `boxel profile` suggests signing a Matrix profile in again with OAuth where its realm server offers it; signing in again as the same account signs the Matrix token out.
+A profile signed in with Matrix by an earlier CLI, which kept a Matrix token, is refused until you sign it in again; `boxel profile remove` signs its token out. `--oauth` is accepted and does nothing.
 
 ### Acting as another profile with `--profile`
 
@@ -130,7 +128,7 @@ Some services sign you in with OAuth instead of handing you a key. An **OAuth cl
 
 `boxel profile add` targets **production**. Whichever environment it lands on is resolved the same way for the interactive and non-interactive paths, in this order:
 
-1. `--matrix-url` / `--realm-server-url` / `--host-url` — a per-field override on top of whatever the following rules chose.
+1. `--matrix-url` / `--realm-server-url` — a per-field override on top of whatever the following rules chose.
 2. `--staging` or `--local` (`--production` is the default, accepted so a script can say so explicitly). Passing more than one exits with an error.
 3. The domain of the `-u` Matrix ID: `boxel.ai`, `stack.cards`, or `localhost`. Any other domain requires `--matrix-url` and `--realm-server-url`.
 4. `BOXEL_ENVIRONMENT` (see below).
@@ -142,7 +140,7 @@ A recognized `-u` domain deliberately outranks `BOXEL_ENVIRONMENT`: the mise tas
 
 These are read by `boxel profile add`:
 
-- `BOXEL_PASSWORD` — password for non-interactive profile creation. Preferred over `-p/--password`, which exposes the password in shell history and process listings.
+- `BOXEL_PASSWORD` (or `MATRIX_PASSWORD`) — the password a password profile (`-u`) signs in with. Read by `profile add` and by every later command that needs a Matrix sign-in; never stored.
 - `BOXEL_ENVIRONMENT` — env-mode slug (typically a branch name) for per-branch local dev. Interpreted like `scripts/env-slug.sh`: the value is slugified (lowercased, `/` → `-`, other chars stripped) and URLs are derived as `https://matrix.<slug>.localhost` and `https://realm-server.<slug>.localhost/`. Overridden per the precedence above. Values that slugify to empty (e.g. `!!!`) exit with an error — but only when the variable is actually consulted, so a fully-specified invocation is unaffected.
 
 Example — create a profile for a branch running in env mode:

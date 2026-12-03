@@ -23,8 +23,10 @@ node scripts/inspect-room.mjs raw <roomId> [str]  # full event JSON, filtered by
 
 The aibot password for deployed environments is not readable by the
 `boxel-claude-readonly` AWS role (checked; `ssm:GetParameter` on
-`BOXEL_AIBOT_PASSWORD` is denied by design). Instead the script reuses the
-Matrix token that boxel-cli stores in `~/.boxel-cli/profiles.json`:
+`BOXEL_AIBOT_PASSWORD` is denied by design). Instead the script signs in as
+the user of a boxel-cli profile in `~/.boxel-cli/profiles.json`, with that
+user's password in `BOXEL_PASSWORD` (or `MATRIX_PASSWORD`), and signs that
+session out when it finishes:
 
 ```sh
 node scripts/inspect-room.mjs --profile staging timeline '!abc:stack.cards'
@@ -40,12 +42,11 @@ quote them in the shell because of the `!`.
 
 Limits: the profile's user must be a member of the room (the user who ran the
 session — that is the normal case when the user tests on staging with the same
-account boxel-cli is logged in as). It reads the profile's Matrix token, so it
-needs a profile signed in with Matrix: a profile signed in with OAuth holds
-none. Sign one in, or again when its token was revoked, with
-`BOXEL_PASSWORD=... boxel profile add -u @<you>:stack.cards`. `MATRIX_URL` + `MATRIX_TOKEN` env vars are the raw
-fallback for a token from elsewhere (e.g. copied from the browser's
-`auth` localStorage entry).
+account boxel-cli is logged in as). The profile only names the user and the
+Matrix server; the password comes from the environment, so any profile works,
+a profile signed in with OAuth included. `MATRIX_URL` + `MATRIX_TOKEN` env
+vars are the raw fallback for a token from elsewhere (e.g. copied from the
+browser's `auth` localStorage entry).
 
 ## Analysis procedure for a "this session is full of errors" report
 

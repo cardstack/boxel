@@ -55,15 +55,6 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
     targetPassword,
   );
 
-  // CS-10725: profile manager now requires `matrixAccessToken` on
-  // the stored profile instead of `password`. Log in once here so we
-  // can write the post-swap shape into the temp profile below.
-  let matrixAuth = await loginToMatrix(
-    matrixURL,
-    targetUsername,
-    targetPassword,
-  );
-
   // Serve the brief from a local HTTP server since the harness source realm
   // uses a fixture that doesn't include Wiki cards
   let briefServer = createServer((request, response) => {
@@ -86,7 +77,6 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
 
   let tempProfileHome = createTempProfileHome(
     targetUsername,
-    matrixAuth,
     matrixURL,
     realmServerURL,
   );
@@ -122,6 +112,8 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
         env: {
           ...process.env,
           HOME: tempProfileHome,
+          // The profile signs in with the password in its environment.
+          BOXEL_PASSWORD: targetPassword,
           ...playwrightBrowsersEnv,
         },
         // The failing-agent path runs up to five inner iterations, each
@@ -182,43 +174,10 @@ test('factory:go creates a target realm and bootstraps project artifacts end-to-
   }
 });
 
-interface MatrixAuth {
-  accessToken: string;
-  userId: string;
-  deviceId: string;
-}
-
-async function loginToMatrix(
-  matrixURL: string,
-  username: string,
-  password: string,
-): Promise<MatrixAuth> {
-  let baseUrl = matrixURL.endsWith('/') ? matrixURL : `${matrixURL}/`;
-  let response = await fetch(`${baseUrl}_matrix/client/v3/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': SupportedMimeType.JSON },
-    body: JSON.stringify({
-      type: 'm.login.password',
-      identifier: { type: 'm.id.user', user: username },
-      password,
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(
-      `Failed to login to Matrix as ${username}: HTTP ${response.status} ${await response.text()}`,
-    );
-  }
-  let { access_token, user_id, device_id } = (await response.json()) as {
-    access_token: string;
-    user_id: string;
-    device_id: string;
-  };
-  return { accessToken: access_token, userId: user_id, deviceId: device_id };
-}
-
+// A password profile, as `boxel profile add -u` saves one: no Matrix token
+// is stored, and each command signs in with BOXEL_PASSWORD.
 function createTempProfileHome(
   username: string,
-  auth: MatrixAuth,
   matrixUrl: string,
   realmServerUrl: string,
 ): string {
@@ -234,9 +193,8 @@ function createTempProfileHome(
         [profileId]: {
           matrixUrl,
           realmServerUrl,
-          matrixAccessToken: auth.accessToken,
-          matrixUserId: auth.userId,
-          matrixDeviceId: auth.deviceId,
+          matrixUserId: profileId,
+          passwordFromEnv: true,
         },
       },
       activeProfile: profileId,
