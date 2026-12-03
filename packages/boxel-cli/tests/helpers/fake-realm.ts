@@ -14,6 +14,8 @@ export class FakeRealm {
   // How many of the next `/_atomic` requests apply their writes and then fail
   // with a network error, as when the response is lost on the way back.
   unansweredAtomicWrites = 0;
+  // Files whose body the realm answers with a 500.
+  readonly unreadable = new Set<string>();
   private clock = 1000;
 
   constructor(root: string, initial: Record<string, string> = {}) {
@@ -88,6 +90,9 @@ export class FakeRealm {
       return Response.json({ data: { relationships } });
     }
 
+    if (this.unreadable.has(relativePath)) {
+      return new Response('unavailable', { status: 500 });
+    }
     const content = this.files.get(relativePath);
     if (content === undefined) {
       return new Response('not found', { status: 404 });
