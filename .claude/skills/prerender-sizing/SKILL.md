@@ -349,17 +349,22 @@ An automation run is a run-command job at `automationInitiatedPriority` (5). It 
 
 ### What a run costs its tab
 
-The script runs in a QuickJS runtime on a Web Worker inside the tab, so its memory is the tab renderer's. The runtime's own heap is capped at 8 MB (`runtime.setMemoryLimit` in `packages/host/app/lib/realm-runner/worker.ts`). That cap doesn't bound the work the script asks the tab to do: card searches and reads, file reads and writes, captures and operation calls run on the tab's main thread through the host store (`RealmFsSession` in `packages/host/app/tools/run-realm-code.ts`). Count a run tab as one render tab on the strength of the measurement below, which covered scripts that search, count and write, with no captures or operation calls. A run that captures or invokes operations needs its own reading.
+The script runs in a QuickJS runtime on a Web Worker inside the tab, so its memory is the tab renderer's. The runtime's own heap is capped at 8 MB (`runtime.setMemoryLimit` in `packages/host/app/lib/realm-runner/worker.ts`). That cap doesn't bound the work the script asks the tab to do: card searches and reads, file reads and writes, captures and operation calls run on the tab's main thread through the host store (`RealmFsSession` in `packages/host/app/tools/run-realm-code.ts`). Count a run tab as one render tab on the strength of the readings below. The local runs searched, counted and wrote. The deployed runs called external APIs, made AI requests and wrote cards: about 12 API calls and 20 writes per staging run, and 9 API calls, 44–67 AI requests and 2–4 writes per long production run. A script dominated by captures or operation calls needs its own reading.
 
-| Reading                        | Where                       | Value                                                                                                                   |
-| ------------------------------ | --------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| One run's tab, first run on it | local dev stack, 2026-11-16 | 211 MB PSS / 342 MB RSS at its peak, settling to about 140 MB PSS                                                       |
-| Further runs on the same tab   | local dev stack, 2026-11-16 | no measurable growth (3 minimal runs, then 3 runs of the catalog's card-count example over 60 cards)                    |
-| Render tabs beside it          | local dev stack, 2026-11-16 | 151–464 MB PSS each                                                                                                     |
-| Render tabs                    | staging, 24 h to 2026-11-16 | task working set at 1 tab and at 8 tabs: p50 1.2 → 4.5 GB, about 470 MB per tab; p95 2.2 → 5.0 GB, about 400 MB per tab |
-| One run's tab                  | staging                     | take it with _Measuring a run's tab_ below, and compare it with render tabs from the same window                        |
+| Reading                         | Where                          | Value                                                                                                                   |
+| ------------------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| One run's tab, first run on it  | local dev stack, 2026-11-16    | 211 MB PSS / 342 MB RSS at its peak, settling to about 140 MB PSS                                                       |
+| Further runs on the same tab    | local dev stack, 2026-11-16    | no measurable growth (3 minimal runs, then 3 runs of the catalog's card-count example over 60 cards)                    |
+| Render tabs beside it           | local dev stack, 2026-11-16    | 151–464 MB PSS each                                                                                                     |
+| Render tabs                     | staging, 24 h to 2026-11-16    | task working set at 1 tab and at 8 tabs: p50 1.2 → 4.5 GB, about 470 MB per tab; p95 2.2 → 5.0 GB, about 400 MB per tab |
+| A run tab arriving on a task    | staging, 24 h to 2026-12-03    | renderers +181 to +205 MB (3 arrivals)                                                                                  |
+| A render tab arriving on a task | staging, 24 h to 2026-12-03    | renderers +238 MB median, p25 186, p95 428 (185 arrivals)                                                               |
+| One run on its warm run tab     | staging, 24 h to 2026-12-03    | renderers +10 MB median mid-run, +119 MB in the largest sample (14 runs of 15–30 s)                                     |
+| A run tab arriving on a task    | production, 40 h to 2026-12-03 | renderers +187 to +212 MB (4 arrivals)                                                                                  |
+| A render tab arriving on a task | production, 40 h to 2026-12-03 | renderers +289 MB median, p25 202, p95 767 (264 arrivals)                                                               |
+| One run on its warm run tab     | production, 40 h to 2026-12-03 | renderers +29 MB median mid-run, +45 MB in the largest sample (2 runs of 9–11 minutes, 40 samples)                      |
 
-The local readings and the staging readings are separate populations. Compare a run tab only with render tabs measured in the same place.
+Each place's readings are their own population: the local stack, staging and production differ in realms, load and fleet. Compare a run tab only with render tabs measured in the same place and window. In both deployed environments a run tab costs no more to bring up than a render tab, and a run adds a median of 10–30 MB to its warm tab.
 
 ### The counts
 
@@ -374,7 +379,7 @@ Why these values:
 
 1. **One automation worker per task** gives scheduled runs a lane that a system backlog, such as a full reindex, can't hold up. When no run is due, it serves user-initiated work, so it is never idle.
 2. **At most tasks × (automation + all-priority) runs hold tabs at once: 5 × 2 = 10 per environment.** The all-priority workers also claim runs, so the automation count alone doesn't bound it. Fewer is usual: runs of one automation go one at a time (its `automation:<id>` concurrency group), and on one prerender server, runs of one realm and identity share one tab. The manager prefers a warm, idle server to the one an affinity last used, so a second concurrent run of the same realm and identity can take a tab on another server.
-3. **No prerender resize.** A run is below `PRERENDER_HIGH_PRIORITY_THRESHOLD` (9), so it can't grow the pool past `PRERENDER_PAGE_POOL_MAX`. `HP_MAX` stays the memory invariant, and a measured run tab cost no more than the render tabs beside it (_What a run costs its tab_). Check that the deployed threshold is 9: at 5 or less, runs reach the high-priority headroom and `HP_MAX` has to cover them too.
+3. **No prerender resize.** A run is below `PRERENDER_HIGH_PRIORITY_THRESHOLD` (9), so it can't grow the pool past `PRERENDER_PAGE_POOL_MAX`. `HP_MAX` stays the memory invariant, and a run tab costs no more than the render tabs beside it, locally, on staging and in production (_What a run costs its tab_). Check that the deployed threshold is 9: at 5 or less, runs reach the high-priority headroom and `HP_MAX` has to cover them too.
 4. **The cost is tab occupancy, not memory.** With `MAX = 6` on 4 prerender tasks, the fleet has 24 ordinary tabs. A burst of due runs could hold 10 of them for up to 20 minutes, leaving 14 for index renders. Before raising the automation count, or adding worker tasks, project that split again, and add prerender tasks if index renders' `tabQueueMs` rises during run bursts. The infra boxel-prerender config's `recommended_prerender_ecs_count` output is not this bound: it divides every worker process by `PRERENDER_PAGE_POOL_MIN`, as though each held a steady `MIN`-sized share, and reads 13 for 5 tasks × 5 workers with `MIN = 2`.
 5. **System-tier work waits behind runs on the all-priority lane.** Only the all-priority workers serve system-tier jobs (deployed tasks run no system-index lane). While an all-priority worker holds a run, its task serves no system-tier work, including while the run only waits for its realm and identity's tab. When every all-priority worker holds one, system indexing waits up to a run's time limit.
 6. **Task memory keeps each worker's heap at least what four workers had.** The worker manager divides the task's memory across all its workers (`workerHeapLimitMb`). Five workers in a 4096 MiB task get 300 MB each. Staging's 5120 MiB gives each 454 MB, against 440 MB for four workers in 4096 MiB; production's 10240 MiB gives 1222 MB, against 1208 MB for four in 8192 MiB.
@@ -407,7 +412,7 @@ done
 
 Run the automation a few times, 20 seconds apart, noting each start. The run's tab is the renderer that appears or grows at the first run's start. Compare its peak with the other renderers' over the same window.
 
-**On staging.** `prerender-chrome-memory` and `prerender-queue-snapshot` are logged every 30 seconds (`PRERENDER_QUEUE_SNAPSHOT_INTERVAL_MS`), so a run of a few seconds can fall between two samples. Measure with a run that lasts at least two minutes, such as a script that repeats its searches until then:
+**On staging or production.** `prerender-chrome-memory` and `prerender-queue-snapshot` are logged every 30 seconds (`PRERENDER_QUEUE_SNAPSHOT_INTERVAL_MS`), so a run of a few seconds can fall between two samples. An automation that runs every few minutes gives enough samples over a day. Without one, measure with a run that lasts at least two minutes, such as a script that repeats its searches until then:
 
 ```js
 /* global realm */
@@ -420,11 +425,10 @@ while (Date.now() < until) {
 await realm.activity({ message: `${searches} searches`, current: 1, total: 1 });
 ```
 
-Give its card a `seconds` cap above the loop's length. Then:
+Give its card a `seconds` cap above the loop's length. Then pull both log lines from every task in the window (`filter-log-events` on `ecs-boxel-prerender-server-<env>`), pair each snapshot with the memory line its task logged in the same second, and take two readings:
 
-1. `automation_runs` gives the run's `started_at` and `finished_at` (read-only DB access, from the `aws-access` skill).
-2. The task that held the run's tab is the one whose `prerender-queue-snapshot` lines list the run's affinity, `realm:<realm>#run:<identity>`, inside that window. The snapshot lists every affinity holding a tab, so this works whatever the script logs.
-3. On that task's stream, take `chromeRenderers`, `chromeRendererSumMB` and `cgroupWorkingSetMB` before, during and after the run, and compare the growth with the per-tab cost derived in Step 2.
+1. **A run on its warm tab.** `automation_runs` gives each run's `started_at` and `finished_at` (read-only DB access, from the `aws-access` skill). The task running it is the one whose snapshot inside that window lists the run's affinity, `realm:<realm>#run:<identity>`, with `busy=…/command:1`. Another task can hold an idle tab of the same affinity, kept warm from an earlier run, so the `busy` count, not the affinity alone, picks the task. Keep only the mid-run samples whose task has the same affinities and tab counts, the same `chromeRenderers` and nothing else pending in its last sample before the run and its first after it. The change in `chromeRendererSumMB` from the sample before is what the run added to its tab. Don't read the sample after the run as the run's: the run's writes are indexed once it commits, and that indexing renders in other tabs.
+2. **A tab arriving.** Between two consecutive samples on one task, one affinity gains a tab, `chromeRenderers` rises by exactly one, every other affinity keeps its tab count and has nothing pending. The change in `chromeRendererSumMB` is what bringing up that tab cost, and the same rule applied to render affinities gives the render tabs to compare it with, from the same window. A run affinity's arrivals are few, because its tab stays warm between runs.
 
 ## Pitfalls
 
