@@ -119,24 +119,29 @@ module(basename(import.meta.filename), function (hooks) {
     let records = (diagnostics.unresolvedHostRouteLinks ??
       []) as UnresolvedHostRouteLinkRecord[];
     // Each format that renders the isolated template (the markdown format
-    // does too) records the link under its own name.
+    // does too) adds its name to the link's one entry.
     assert.deepEqual(
-      records.filter((record) => record.format === 'isolated'),
+      records.map(({ formats: _formats, ...link }) => link),
       [
         {
           form: 'type',
           target: 'Author (slug)',
           reason: 'no-route',
           realmURL: testRealm.href,
-          format: 'isolated',
         },
       ],
-      'the author link is stored for the isolated format, with its reason',
+      `only the author link is stored, with its reason (records: ${JSON.stringify(
+        records,
+      )})`,
     );
-    assert.deepEqual(
-      records.filter((record) => record.target !== 'Author (slug)'),
-      [],
-      `only the author link is stored (records: ${JSON.stringify(records)})`,
+    assert.ok(
+      records[0]?.formats.includes('isolated'),
+      'the isolated format is among the formats that had the link',
+    );
+    assert.strictEqual(
+      diagnostics.unresolvedHostRouteLinksDropped,
+      undefined,
+      'no link was left out',
     );
   });
 

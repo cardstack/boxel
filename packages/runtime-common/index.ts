@@ -585,10 +585,13 @@ export interface RenderResponse extends PrerenderMeta {
   // captures: the file rendering's land on FileRenderResponse the same way.
   captures?: DeclaredCaptureVisitResult;
   // The `hrefTo` links that didn't resolve in the card's format renders,
-  // which a prerender-html visit stores on the card's `prerendered_html` row.
-  // Absent when every link resolved, and from a prerenderer that doesn't
-  // read them (the in-browser twin).
+  // which a prerender-html visit stores on the card's `prerendered_html` row,
+  // also when a format render failed. Absent when every link resolved, and
+  // from a prerenderer that doesn't read them (the in-browser twin).
   unresolvedHostRouteLinks?: UnresolvedHostRouteLinkRecord[];
+  // How many distinct links that didn't resolve were left out of
+  // `unresolvedHostRouteLinks` because it was full. Absent when none were.
+  unresolvedHostRouteLinksDropped?: number;
 }
 
 // `ErrorEntry` lives in `./error.ts` alongside the `SerializedError` it wraps;
@@ -1065,14 +1068,17 @@ export interface IndexVisitClientTimings {
 // `PrerenderMetaDiagnostics` (computed-field counters plus `brokenLinks`).
 export interface Diagnostics
   extends RenderTimeoutDiagnostics, PrerenderMetaDiagnostics {
-  // On a `prerendered_html` instance row: the `hrefTo` links in the card's
-  // format renders that got no routed address, each with the reason from the
-  // reverse lookup (`HostRouteNoAddressReason`) and the format that had it.
-  // A link still waiting for a load, a link into another realm and a card
-  // link in a realm with no routes are not recorded. At most
-  // `MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS`, one per link, format and reason.
-  // Absent when every link resolved.
+  // On a `prerendered_html` instance row, an error row included: the
+  // `hrefTo` links in the card's format renders that got no routed address,
+  // one entry for each distinct link, with the reason from the reverse lookup
+  // (`HostRouteNoAddressReason`) and the formats that had it. A link still
+  // waiting for a load, a link into another realm, a card with no id and a
+  // card link in a realm with no routes are not recorded. At most
+  // `MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS` entries; the distinct links past
+  // them are counted in `unresolvedHostRouteLinksDropped`. Both are absent
+  // when every link resolved.
   unresolvedHostRouteLinks?: UnresolvedHostRouteLinkRecord[];
+  unresolvedHostRouteLinksDropped?: number;
   invalidationId?: string;
   passId?: string;
   indexedAt?: number;

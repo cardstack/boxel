@@ -12,7 +12,7 @@ import {
   hostRouteLink,
   isCardInstance,
   logger,
-  MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS,
+  recordUnresolvedHostRouteLink,
   registerHostRouteLinks,
   resolveHostRoute,
   runtimeNonQueryDependencyContext,
@@ -24,7 +24,7 @@ import {
   type HostRouteLinkRoutes,
   type HostRouteLinks,
   type UnresolvedHostRouteLink,
-  type UnresolvedHostRouteLinkRecord,
+  type UnresolvedHostRouteLinkRecords,
 } from '@cardstack/runtime-common';
 
 import { CardError } from '@cardstack/runtime-common/error';
@@ -149,6 +149,10 @@ export default class HostRouteLinksService
   // The format an HTML visit renders its card in, for the record of links
   // that don't resolve.
   private renderFormat: string | undefined;
+
+  // The links left out of the record of the card an HTML visit renders,
+  // because the record was full.
+  private droppedLinkKeys = new Set<string>();
 
   // The page config's routes as the lookup takes them, kept so that the
   // realm URL is parsed once.
@@ -820,9 +824,11 @@ export default class HostRouteLinksService
   // renders, before anything of it renders.
   startUnresolvedLinkRecord(): void {
     this.renderFormat = undefined;
+    this.droppedLinkKeys = new Set();
+    let record: UnresolvedHostRouteLinkRecords = { links: [], dropped: 0 };
     (globalThis as Record<string, unknown>)[
       UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL
-    ] = [];
+    ] = record;
   }
 
   // The format the HTML visit renders the card in from now on.
@@ -830,9 +836,9 @@ export default class HostRouteLinksService
     this.renderFormat = format;
   }
 
-  // The one place a link that got no routed address is reported. A link
-  // reports again each time it renders, so the record keeps one entry for
-  // each link, format and reason.
+  // The one place a link that got no routed address is reported. In an HTML
+  // visit it goes into the record of the card the visit renders (see
+  // `recordUnresolvedHostRouteLink`).
   private reportUnresolved = (link: UnresolvedHostRouteLink): void => {
     log.debug(
       `a link to ${link.target} (${link.form}) has no routed address in ${
@@ -844,28 +850,16 @@ export default class HostRouteLinksService
     }
     let record = (globalThis as Record<string, unknown>)[
       UNRESOLVED_HOST_ROUTE_LINKS_GLOBAL
-    ];
-    if (
-      !Array.isArray(record) ||
-      record.length >= MAX_UNRESOLVED_HOST_ROUTE_LINK_RECORDS
-    ) {
+    ] as UnresolvedHostRouteLinkRecords | undefined;
+    if (!record || !Array.isArray(record.links)) {
       return;
     }
-    let entry: UnresolvedHostRouteLinkRecord = {
-      ...link,
-      ...(this.renderFormat ? { format: this.renderFormat } : {}),
-    };
-    let known = (record as UnresolvedHostRouteLinkRecord[]).some(
-      (other) =>
-        other.format === entry.format &&
-        other.form === entry.form &&
-        other.target === entry.target &&
-        other.reason === entry.reason &&
-        other.routePath === entry.routePath,
+    recordUnresolvedHostRouteLink(
+      record,
+      this.droppedLinkKeys,
+      link,
+      this.renderFormat,
     );
-    if (!known) {
-      record.push(entry);
-    }
   };
 }
 
