@@ -562,8 +562,15 @@ class AutomationsFrame extends GlimmerComponent<AutomationsFrameSignature> {
       {{yield}}
     {{/if}}
     <style scoped>
+      /* The row lines up with the config card's other field rows, which
+         the edit scaffold draws: their content starts one outline width past
+         the label column, and their labels set in the body size. */
       .field {
         --pretui-field-label-offset: 0;
+        --pretui-field-column-gap: var(--boxel-outline-width);
+        --boxel-ui-label-font-size: var(--boxel-body-font-size);
+        --boxel-ui-label-line-height: 1.1;
+        --boxel-ui-label-letter-spacing: var(--boxel-lsp-xs);
       }
       .field-body {
         display: grid;
