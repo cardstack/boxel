@@ -2,8 +2,8 @@
 // MCP request over Streamable HTTP, statelessly: plain JSON responses, no
 // session and no event stream, so any replica can answer any request.
 //
-// It answers `initialize`, `ping` and `tools/list`. There are no tools yet, so
-// the list is empty and every tool call is refused.
+// It answers `initialize`, `ping` and `tools/list`. It serves no tools, so the
+// list is empty and every tool call is refused.
 //
 // The handler reads no credentials. Whoever mounts it verifies the caller first
 // and limits the size of the body it passes in.

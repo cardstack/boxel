@@ -109,7 +109,7 @@ jobs:
               - 'packages/boxel-ui/**'
               - 'packages/bxl/**'
               - 'packages/host/**'
-              # The realm server mounts this package at /mcp (ADR 053 §1.5).
+              # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
               # The realm server, the worker and realm-historian run this
               # package's code, and the deploy migrates its schema.
@@ -135,8 +135,8 @@ jobs:
               - *shared
               - 'packages/postgres/**'
               - 'packages/realm-historian/**'
-            # The package imports no workspace package yet. A change that adds
-            # an import updates this list (ADR 053 §1.5).
+            # The package imports no workspace package. A change that adds an
+            # import updates this list (ADR 053 §1.5).
             mcp-server:
               - *shared
               - 'packages/mcp-server/**'
@@ -206,7 +206,7 @@ jobs:
               - 'packages/boxel-ui/**'
               - 'packages/host/**'
               - 'packages/matrix/**'
-              # The realm server mounts this package at /mcp (ADR 053 §1.5).
+              # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
               - 'packages/realm-historian/**'
               - 'packages/realm-server/**'
@@ -226,7 +226,7 @@ jobs:
               - 'packages/eslint-plugin-boxel/**'
               # The suite's Synapse starts from a template here.
               - 'packages/matrix/support/synapse/**'
-              # The realm server mounts this package at /mcp (ADR 053 §1.5).
+              # The realm server is this package's consumer (ADR 053 §1.5).
               - 'packages/mcp-server/**'
               - 'packages/postgres/**'
               - 'packages/pretui/**'

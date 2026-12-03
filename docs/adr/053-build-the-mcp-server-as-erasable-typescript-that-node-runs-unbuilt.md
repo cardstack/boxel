@@ -13,9 +13,8 @@ scope:
 Boxel's MCP server answers MCP clients (claude.ai, ChatGPT, Claude Desktop) at
 `/mcp`. It lives in its own package, `packages/mcp-server`, which exports
 `createMcpHandler` and reaches Boxel only through the collaborators it is
-given. The realm server mounts it in-process, so a change to the package is a
-change to the realm server. This ADR fixes the package's conventions, after
-realm-historian's
+given. Its one consumer is the realm server, which runs it in-process. This
+ADR fixes the package's conventions, after realm-historian's
 ([ADR 018](018-build-realm-historian-as-erasable-typescript-node-runs-unbuilt.md)):
 TypeScript restricted to syntax Node can strip, so nothing is built; a lint
 that type-checks; its own test job; and CI change filters kept in step with
@@ -65,45 +64,37 @@ list, `packages/mcp-server/**`, and every other workspace package the package
 imports. Every suite that imports the package, or runs it in its test stack,
 MUST include `packages/mcp-server/**` in its own filter: today the `boxel`,
 `matrix` and `realm-server` filters in `ci.yaml` and the `paths` of
-`.github/workflows/ci-host.yaml`, since the realm server mounts the package. A
-change that adds an import to the package, or a consumer of it, MUST update
-the filters in the same change, and a review MUST check that it did.
+`.github/workflows/ci-host.yaml`, since the realm server is the package's
+consumer. A suite SHOULD list the package before the realm server mounts it,
+so the filter is in place when the mount lands. A change that adds an import
+to the package, or a consumer of it, MUST update the filters in the same
+change, and a review MUST check that it did.
 
 ## 2. Rationale
 
-The reasons are realm-historian's (ADR 018 §2). Node strips types and does not
-compile them, so a non-erasable construct, or a type-only import without
-`import type`, fails only when the file is loaded, which for the realm server
-is at deploy time. The ESLint rules move that failure to the lint step. Unlike
-the secure origin, the package doesn't set `erasableSyntaxOnly` and
-`verbatimModuleSyntax`: ADR 018 §2 explains why those flags break once a
-package's program reaches `@cardstack/runtime-common`, and this package will
-import its rate-limit store and logger.
+The reasons for erasable TypeScript, no build, and hand-kept filters are
+realm-historian's (ADR 018 §2). One differs: unlike the secure origin, the
+package doesn't set `erasableSyntaxOnly` and `verbatimModuleSyntax`, because
+those flags break once a package's program reaches `@cardstack/runtime-common`
+(ADR 018 §2), and this package will import its rate-limit store and logger.
 
 The package is separate from `packages/realm-server` so that it reaches Boxel
-only through `createMcpHandler`'s collaborators, which keeps a later
-standalone deployment possible. Its own filter lets its fast tests run without
-the realm-server suite, and the consumers' filters make a change to it run the
-suites that load it. A missed filter doesn't fail; it skips. The rule in §1.5
-and a reviewer who checks it are the only guard, at the one change where it is
-cheap: the one that adds the import.
+only through `createMcpHandler`'s collaborators, which keeps a standalone
+deployment possible. Its own filter lets its fast tests run without the
+realm-server suite.
 
 ## 3. Considered options
 
 - **Erasable TypeScript, enforced by ESLint and type-checked in lint
-  (chosen).** The same sources run in tests and in the realm server.
+  (chosen).**
 - **`erasableSyntaxOnly` and `verbatimModuleSyntax`, as the secure origin
-  sets.** They work while the package imports nothing from the workspace, and
-  would have to be removed when it first imports `@cardstack/runtime-common`
-  (ADR 018 §3).
+  sets.** They would have to be removed when the package first imports
+  `@cardstack/runtime-common`.
 - **A directory in `packages/realm-server`.** Every change would run the
   realm-server suite, and nothing would stop a tool from importing realm-server
   internals.
-- **Compiled TypeScript with a build step.** A second artifact that can
-  disagree with the sources, for features the package doesn't need.
-- **Deriving the change filters from imports.** Correct by construction, but
-  no tool in the repository does it. A superseding ADR replaces §1.5 when one
-  exists.
+- The other options ADR 018 §3 rejects (a build step, plain JavaScript,
+  derived filters) are rejected for the same reasons.
 
 ## 4. Sources
 

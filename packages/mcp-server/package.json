@@ -2,7 +2,7 @@
   "name": "@cardstack/mcp-server",
   "version": "0.0.0",
   "private": true,
-  "description": "Boxel's MCP server: the handler that answers MCP clients at /mcp.",
+  "description": "Boxel's MCP server: a handler that answers MCP clients' requests.",
   "license": "MIT",
   "type": "module",
   "exports": {
