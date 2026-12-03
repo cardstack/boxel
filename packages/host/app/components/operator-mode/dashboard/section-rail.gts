@@ -55,9 +55,16 @@ export default class SectionRail extends Component<Signature> {
   // it does a flyout a click or a key opened, until it is dismissed.
   private hoverOpened = false;
   private track = new PointerTrack();
+  // The entry the mouse is on, or in whose flyout it is. Escape that closes a
+  // flyout leaves this entry's tooltip hidden until the mouse leaves it, so
+  // one Escape doesn't trade one hover surface for another.
+  private pointerOnId: string | null = null;
+  @tracked private quietId: string | null = null;
 
   private flyoutId = (id: string) => `${guidFor(this)}-${id}-flyout`;
   private flyoutTitleId = (id: string) => `${guidFor(this)}-${id}-flyout-title`;
+  private tooltipHidden = (id: string) =>
+    Boolean(this.openId) || this.quietId === id;
 
   private get currentId() {
     return this.args.sections.currentId;
@@ -147,8 +154,12 @@ export default class SectionRail extends Component<Signature> {
   // With no flyout open, resting on an entry opens its flyout; with one hover
   // opened, moving to another entry switches to its flyout.
   @action private hoverEntry(section: DashboardSection, event: Event) {
+    if (!isMouse(event)) {
+      return;
+    }
+    this.pointerOnId = section.id;
     // A drag across the rail opens nothing.
-    if (!isMouse(event) || (event as PointerEvent).buttons !== 0) {
+    if ((event as PointerEvent).buttons !== 0) {
       return;
     }
     this.intentTask.cancelAll();
@@ -171,9 +182,18 @@ export default class SectionRail extends Component<Signature> {
     }
   }
 
+  // Escape quiets only the tooltip hover shows: focus still names the entry.
+  @action private focusEntry(id: string) {
+    if (this.quietId === id) {
+      this.quietId = null;
+    }
+  }
+
   @action private leaveEntry(event: Event) {
     if (isMouse(event)) {
       this.intentTask.cancelAll();
+      this.pointerOnId = null;
+      this.quietId = null;
     }
   }
 
@@ -241,6 +261,7 @@ export default class SectionRail extends Component<Signature> {
       return;
     }
     event.stopPropagation();
+    this.quietId = this.pointerOnId;
     this.closeFlyout();
   }
 
@@ -302,12 +323,13 @@ export default class SectionRail extends Component<Signature> {
             data-test-section-rail-item={{section.id}}
           >
             {{! Hidden while a flyout is open: the flyout names its section
-                and covers where the tooltips below it would show. }}
+                and covers where the tooltips below it would show. Hidden,
+                too, on the entry the mouse rests on as Escape closes one. }}
             <Tooltip
               @content={{section.label}}
               @side='right'
               @labels={{true}}
-              @disabled={{if this.openId true false}}
+              @disabled={{this.tooltipHidden section.id}}
             >
               <Button
                 class={{cn 'rail-button' is-current=isCurrent}}
@@ -319,6 +341,7 @@ export default class SectionRail extends Component<Signature> {
                 aria-controls={{if isOpen (this.flyoutId section.id)}}
                 data-section-rail-entry={{section.id}}
                 {{on 'click' (fn this.jumpTo section)}}
+                {{on 'focus' (fn this.focusEntry section.id)}}
                 data-test-section-rail-entry={{section.id}}
               />
             </Tooltip>
@@ -366,6 +389,7 @@ export default class SectionRail extends Component<Signature> {
         );
         --_rail-shadow: color-mix(in oklch, var(--boxel-dark) 45%, transparent);
         --_rail-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+        --_rail-flyout-fade: 120ms;
         /* Read by the flyout too, which must fit between them. */
         --_rail-gap: var(--boxel-sp-4xs);
         --_rail-top: calc(
@@ -449,7 +473,7 @@ export default class SectionRail extends Component<Signature> {
         top: calc(-1 * var(--_rail-pad));
         left: 100%;
         padding-left: var(--boxel-sp-sm);
-        animation: flyout-in 180ms var(--_rail-ease);
+        animation: flyout-in var(--_rail-flyout-fade) var(--_rail-ease);
       }
       .flyout-panel {
         /* The width a flyout's content lays out in; a row that must fill it
@@ -472,7 +496,6 @@ export default class SectionRail extends Component<Signature> {
       @keyframes flyout-in {
         from {
           opacity: 0;
-          transform: translateX(-0.375rem);
         }
       }
 

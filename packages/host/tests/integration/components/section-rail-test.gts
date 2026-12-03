@@ -202,7 +202,19 @@ module('Integration | section-rail', function (hooks) {
       .dom('[data-test-section-rail-entry="shelf"]')
       .isNotFocused('hover moves no focus');
 
+    // A press inside pins the flyout, so it stays as the mouse moves on.
+    await triggerEvent(
+      '[data-test-section-rail-flyout="shelf"]',
+      'pointerdown',
+      {
+        pointerType: 'mouse',
+      },
+    );
+    pointer(SHELF_ITEM, 'pointerleave');
+    await triggerEvent(SHELF_TIP, 'mouseleave');
+    pointer(NOTES_ITEM, 'pointerenter');
     await triggerEvent(NOTES_TIP, 'mouseenter');
+    assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
     assert
       .dom(`${NOTES_TIP} [role="tooltip"]`)
       .doesNotHaveAttribute(
@@ -211,16 +223,58 @@ module('Integration | section-rail', function (hooks) {
       );
 
     await triggerKeyEvent(document.body, 'keydown', 'Escape');
+    assert.dom('[data-test-section-rail-flyout]').doesNotExist();
     assert
       .dom(`${NOTES_TIP} [role="tooltip"]`)
-      .hasAttribute('data-open', 'true', 'tooltips come back once it closes');
+      .doesNotHaveAttribute(
+        'data-open',
+        'nor, after Escape, on the entry the mouse rests on',
+      );
+    await focus('[data-test-section-rail-entry="shelf"]');
+    assert
+      .dom(`${SHELF_TIP} [role="tooltip"]`)
+      .hasAttribute(
+        'data-open',
+        'true',
+        'other tooltips come back once it closes',
+      );
 
+    await click('[data-test-section-rail-entry="shelf"]');
+    assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
+    await triggerKeyEvent(document.body, 'keydown', 'Escape');
+    assert
+      .dom(`${NOTES_TIP} [role="tooltip"]`)
+      .doesNotHaveAttribute('data-open');
+    await focus('[data-test-section-rail-entry="notes"]');
+    assert
+      .dom(`${NOTES_TIP} [role="tooltip"]`)
+      .hasAttribute(
+        'data-open',
+        'true',
+        'keyboard focus names that entry all the same',
+      );
+    await focus('[data-test-section-rail-entry="shelf"]');
+
+    pointer(NOTES_ITEM, 'pointerleave');
+    await triggerEvent(NOTES_TIP, 'mouseleave');
+    pointer(NOTES_ITEM, 'pointerenter');
+    await triggerEvent(NOTES_TIP, 'mouseenter');
+    assert
+      .dom(`${NOTES_TIP} [role="tooltip"]`)
+      .hasAttribute(
+        'data-open',
+        'true',
+        'its tooltip shows again once the mouse leaves and comes back',
+      );
+
+    pointer(NOTES_ITEM, 'pointerleave');
+    await triggerEvent(NOTES_TIP, 'mouseleave');
     pointer(SHELF_ITEM, 'pointerenter');
     await settled();
     assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
     pointer(SHELF_ITEM, 'pointerleave');
     pointer(NOTES_ITEM, 'pointerenter');
-    await settled();
+    await triggerEvent(NOTES_TIP, 'mouseenter');
     assert
       .dom('[data-test-section-rail-flyout]')
       .doesNotExist('moving to an entry with no flyout closes it');
@@ -317,21 +371,23 @@ module('Integration | section-rail', function (hooks) {
     await settled();
     assert.dom('[data-test-section-rail-flyout="shelf"]').exists();
 
-    // The flyout's near edge is the base of the path the pointer aims along.
+    // A path straight at the middle of the flyout's near edge, which holds at
+    // any scale the test container is drawn at.
     let flyout = find(
       '[data-test-section-rail-flyout="shelf"]',
     )!.getBoundingClientRect();
-    let edge = flyout.left;
-    let top = flyout.top;
+    let middle = flyout.top + flyout.height / 2;
+    let aimFrom = (distance: number) =>
+      move(flyout.left - distance, middle - distance / 10);
 
     // In a browser's order: the entry is entered ahead of the move that
     // crossed into it.
-    move(edge - 50, top + 5);
-    move(edge - 40, top + 10);
+    aimFrom(50);
+    aimFrom(40);
     pointer(SHELF_ITEM, 'pointerleave');
     pointer(NOTES_ITEM, 'pointerenter');
-    move(edge - 20, top + 20);
-    move(edge - 10, top + 25);
+    aimFrom(20);
+    aimFrom(10);
     // Rendered without waiting out the switch's delay.
     await rerender();
     assert
@@ -347,11 +403,11 @@ module('Integration | section-rail', function (hooks) {
       .exists('crossing an entry on the way into the flyout keeps it');
     assert.dom('[data-test-section-rail-flyout="notes"]').doesNotExist();
 
-    move(edge - 50, top + 5);
-    move(edge - 40, top + 10);
+    aimFrom(50);
+    aimFrom(40);
     pointer(SHELF_ITEM, 'pointerleave');
     pointer(NOTES_ITEM, 'pointerenter');
-    move(edge - 20, top + 20);
+    aimFrom(20);
     await settled();
     assert
       .dom('[data-test-section-rail-flyout="notes"]')
