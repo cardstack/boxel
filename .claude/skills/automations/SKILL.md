@@ -2412,8 +2412,8 @@ service's session store and `restoreSessionsFromStorage`
 (`host/app/utils/realm-sessions.ts`), `RealmAuthClient.getJWT` in a render
 context, and the realm-server service's session read. No session is synced to
 the auth service worker, which would keep the token past the run, and the
-visit's start clears the worker's tokens (`clearServiceWorkerTokens`), since a
-tab taken from another affinity brings that affinity's worker with it. The
+visit's start clears the worker's tokens (`clearServiceWorkerTokens`), since the
+tab's earlier visits for the same affinity may have synced tokens to it. The
 `command-runner` route answers through `#answer`, which first calls
 `RealmService.dropInMemorySessions`: every realm holding a session is removed,
 along with its token and refresher, and the global is deleted, so nothing of
@@ -2422,8 +2422,8 @@ the run is left in the tab once the run answers. A run that doesn't answer
 script with the token, so `runCommandAttempt` evicts the run's affinity and
 the page never goes back to the pool. Every other prerender visit
 (render, module, capture, ordinary command) sets `boxel-session` and deletes
-the global, so a tab that served a run and is then handed to another affinity
-never reads the run's sessions in place of its own.
+the global, so a later visit to a tab that served a run never reads the run's
+sessions in place of its own. A tab never serves another affinity (ADR 051).
 
 To check a tab by hand after a run, read `localStorage` and
 `globalThis.__boxelInMemorySessions` in it: neither holds the run's token.

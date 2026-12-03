@@ -589,9 +589,9 @@ module(basename(import.meta.filename), function () {
       // graph without the pass having done anything to deserve it, which is
       // the case `loaderEpoch` describes wrongly by billing the pass for it.
       //
-      // Settles the refill for the same reason as the test above: a stolen
-      // tab arrives warm, so the warming visit would find nothing left to
-      // evaluate and the count assertion below would read zero.
+      // Settles the refill for the same reason as the test above, so the
+      // warming visit commandeers a fresh standby at once rather than parking
+      // for one.
       await prerenderer.warmStandbys();
       const cardURL = `${realmURL}1`;
       let base = {
