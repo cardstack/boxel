@@ -254,6 +254,11 @@ export class CatalogShelfStories {
       this.stories.length === 0
     );
   }
+
+  // Whether the shelf shows its stories, or holds their place.
+  get isShown() {
+    return this.stories.length > 0 || this.isPending;
+  }
 }
 
 interface Signature {
