@@ -23,6 +23,11 @@ import { AsyncSemaphore } from './async-semaphore.ts';
 import { attachRuntimeExceptionCapture } from './runtime-exception-capture.ts';
 import { attachNetworkInflightTracker } from './network-inflight-tracker.ts';
 import {
+  isRendererCrashed,
+  RendererCrashedTabError,
+  watchRendererCrash,
+} from './renderer-crash.ts';
+import {
   probePageResponsive,
   type ResponsivenessProbe,
 } from './page-responsiveness.ts';
@@ -2240,6 +2245,7 @@ export class PagePool {
       let browser = await this.#browserManager.getBrowser();
       context = await browser.createBrowserContext();
       let page = await context.newPage();
+      watchRendererCrash(page);
       if (page.browserContext() !== context) {
         throw new Error(
           'Expected each prerender page to use its own browser context for localStorage isolation',
@@ -2909,6 +2915,20 @@ export class PagePool {
     affinityKey: string,
     signal?: AbortSignal,
   ): Promise<ResponsivenessProbe | undefined> {
+    // A tab whose renderer has exited answers nothing: its probe would spend
+    // the whole budget, and with the probe off the visit's setup calls would
+    // wait out the protocol timeout. Its crash is already known, so it fails
+    // here without asking Chrome, whether or not the probe is on.
+    if (isRendererCrashed(entry.page)) {
+      log.warn(
+        `warm tab for ${affinityKey}: pageId=${entry.pageId} lost its renderer process; retiring it`,
+      );
+      return {
+        responsive: false,
+        elapsedMs: 0,
+        error: 'renderer process exited',
+      };
+    }
     if (this.#tabHealthProbeMs <= 0) {
       return undefined;
     }
@@ -3191,7 +3211,32 @@ export class PagePool {
             // from a visit by restarting the whole browser — so one realm's
             // wedged tab would cost every affinity on this server its warm
             // state.
-            if (
+            if (isRendererCrashed(result.entry.page)) {
+              // A tab whose renderer has exited is never worth handing back:
+              // it fails every call, and only after the protocol timeout. So
+              // it is retired whether or not the pool has a replacement, and
+              // when this is the last attempt the caller gets a typed error
+              // instead of the tab (`RendererCrashedTabError`).
+              this.#unresponsiveTabSwaps.set(
+                owningKey,
+                (this.#unresponsiveTabSwaps.get(owningKey) ?? 0) + 1,
+              );
+              await this.#retireWedgedTab(result.entry, owningKey);
+              if (
+                lastAttempt ||
+                !this.#canReplaceRetiredTab(owningKey, priority)
+              ) {
+                result.entry.transitioning = false;
+                try {
+                  result.releaseTab();
+                } catch (_e) {
+                  // best-effort — the retirement's own close cleans up.
+                }
+                throw new RendererCrashedTabError(
+                  `the tab selected for ${affinityKey} lost its renderer process and the pool had no other tab to give`,
+                );
+              }
+            } else if (
               !lastAttempt &&
               this.#canReplaceRetiredTab(owningKey, priority)
             ) {
@@ -3689,6 +3734,7 @@ export class PagePool {
     let page: Page | undefined;
     try {
       page = await shared.context.newPage();
+      watchRendererCrash(page);
       await this.#markPageAsInPrerender(page);
       let pageId = uuidv4();
       await this.#attachPageObservability(page, affinityKey, pageId);

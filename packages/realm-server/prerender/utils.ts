@@ -67,6 +67,7 @@ import {
 } from './artifact-sink.ts';
 import { PrerenderCancelledError, throwIfAborted } from './prerender-cancel.ts';
 import { raceNodeTimeout, TIMED_OUT } from './node-race.ts';
+import { rendererCrash } from './renderer-crash.ts';
 import { probePageResponsive } from './page-responsiveness.ts';
 import {
   browserPidOf,
@@ -3351,14 +3352,18 @@ export async function withTimeout<T>(
     renderFn = () =>
       runWithAffinityProfile(page, fn, timeoutMs, profileContext);
   }
-  let result!: T | { timeout: true };
+  let result!: T | { timeout: true } | { rendererCrashed: true };
+  let crashWatch = rendererCrash(page);
   // Capture the timeout timer so we can clear it once the race settles —
   // otherwise a render that finishes fast leaves a pending timer holding
   // the event loop for the full `timeoutMs`.
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   let abortListener: (() => void) | undefined;
   try {
-    let racers: Array<Promise<T | { timeout: true }>> = [
+    let racers: Array<
+      Promise<T | { timeout: true } | { rendererCrashed: true }>
+    > = [
+      crashWatch.crashed,
       renderFn().catch((err) => {
         // Puppeteer's own TimeoutError (from waitForFunction/waitForSelector)
         // should be treated the same as our outer timeout
@@ -3413,12 +3418,38 @@ export async function withTimeout<T>(
   } finally {
     activeRenderCount--;
     clearTimeout(timeoutTimer);
+    crashWatch.dispose();
     // The signal spans the whole request while this race is per-step:
     // detach so a multi-step visit doesn't stack one listener per step
     // on the shared signal.
     if (signal && abortListener) {
       signal.removeEventListener('abort', abortListener);
     }
+  }
+  if (
+    result &&
+    typeof result == 'object' &&
+    'rendererCrashed' in (result as { rendererCrashed?: boolean })
+  ) {
+    // No diagnostics: every one of them asks the renderer, which is gone.
+    log.warn(
+      `render of ${renderId} failed: the tab's renderer process exited during the render concurrentRenders=${concurrentRenders}`,
+    );
+    return {
+      type: 'instance-error',
+      error: {
+        id: renderId,
+        status: 500,
+        title: 'Renderer crashed',
+        message:
+          "The tab's renderer process exited before the render finished, usually because the render used more memory than the prerender server allows",
+        additionalErrors: null,
+        // The typed marker the index and prerendered-html writers classify
+        // a transient failure on (`isTransientRenderError`).
+        rendererCrashed: true,
+      },
+      evict: true,
+    };
   }
   if (
     result &&
