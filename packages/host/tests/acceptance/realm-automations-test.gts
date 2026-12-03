@@ -330,10 +330,14 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .dom('[data-test-realm-automations-notices]')
         .containsText('An automation needs attention');
       assert
-        .dom('[data-test-realm-automations-notice]')
+        .dom(
+          '[data-test-realm-automations-notices] [data-test-automation-notice]',
+        )
         .exists({ count: 1 }, 'only the notice for the viewer is listed');
       assert
-        .dom(`[data-test-realm-automations-notice="${NIGHTLY}"]`)
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
         .containsText(
           'Boxel has paused every run of Nightly import because the payer has no credits left.',
         );
@@ -348,7 +352,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
         )
         .doesNotExist('an automation with no notice for the viewer is not');
 
-      await click(`[data-test-realm-automations-notice-show="${NIGHTLY}"]`);
+      await click(
+        `[data-test-realm-automations-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
+      );
       await waitFor(`[data-test-automation-slot-focused="true"]`);
       assert
         .dom(`[data-test-automation-slot="${NIGHTLY}"]`)
@@ -429,12 +435,16 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .dom('[data-test-realm-config-automation-notices]')
         .containsText('An automation needs attention');
       assert
-        .dom(`[data-test-realm-config-automation-notice="${NIGHTLY}"]`)
+        .dom(
+          `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
         .containsText(
           'Boxel has paused every run of Nightly import because the payer has no credits left.',
         );
       assert
-        .dom('[data-test-realm-config-automation-notice]')
+        .dom(
+          '[data-test-realm-config-automation-notices] [data-test-automation-notice]',
+        )
         .exists({ count: 1 });
       assert
         .dom('[data-test-realm-automations-notices]')
@@ -448,7 +458,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .exists('the section marks the automation that needs the viewer');
 
       await click(
-        `[data-test-realm-config-automation-notice-show="${NIGHTLY}"]`,
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
       );
       await waitFor(
         `${section} [data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
@@ -480,7 +490,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         'the row has no focus before the second Show',
       );
       await click(
-        `[data-test-realm-config-automation-notice-show="${NIGHTLY}"]`,
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
       );
       await waitUntil(() =>
         document
@@ -542,11 +552,13 @@ module('Acceptance | realm config | Automations', function (hooks) {
         .dom(`${section} [data-test-realm-automations-empty]`)
         .doesNotExist('the error is not read as an empty realm');
       assert
-        .dom(`[data-test-realm-config-automation-notice="${NIGHTLY}"]`)
+        .dom(
+          `[data-test-realm-config-automation-notices] [data-test-automation-notice="${NIGHTLY}"]`,
+        )
         .exists('the notices keep the same read as the rows');
 
       await click(
-        `[data-test-realm-config-automation-notice-show="${NIGHTLY}"]`,
+        `[data-test-realm-config-automation-notices] [data-test-automation-notice-show="${NIGHTLY}"]`,
       );
       await waitFor(
         `${section} [data-test-automation-slot="${NIGHTLY}"][data-test-automation-slot-focused="true"]`,
@@ -585,7 +597,9 @@ module('Acceptance | realm config | Automations', function (hooks) {
       await visitConfig();
       await waitFor('[data-test-realm-automations-notices]');
       assert
-        .dom(`[data-test-realm-automations-notice="${WEEKLY}"]`)
+        .dom(
+          `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
+        )
         .containsText(
           `because someone archived ${calendar}, which the automation reads.`,
         );

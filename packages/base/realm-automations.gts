@@ -811,17 +811,10 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
     return !this.loadFailed && this.automations.length === 0;
   }
 
-  private noticeHappened = (automation: Automation) => {
-    let notice = automation.attributes.notice;
-    return notice
-      ? automationNoticeText(notice, automationTitle(automation)).happened
-      : undefined;
-  };
-
   // A notice's Show: scrolls the automation's row into view, moves the list's
   // focus to the row, and marks the row.
-  private showNoticed = (automation: Automation) => {
-    this.toReveal = automation.id;
+  private revealNoticed = (automation: string) => {
+    this.toReveal = automation;
   };
 
   // Takes each reveal request from the view around the section once, after
@@ -928,35 +921,11 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
               </Alert>
             {{/if}}
             {{#if this.listsNotices}}
-              <Alert
-                @tone='warning'
-                @title={{if
-                  (eq this.noticed.length 1)
-                  'An automation needs attention'
-                  (concat this.noticed.length ' automations need attention')
-                }}
+              <RealmAutomationNotices
+                @noticed={{this.noticed}}
+                @onShow={{this.revealNoticed}}
                 data-test-realm-automations-notices
-              >
-                <ul class='notices'>
-                  {{#each this.noticed as |automation|}}
-                    <li
-                      class='notice'
-                      data-test-realm-automations-notice={{automation.id}}
-                    >
-                      <span>{{this.noticeHappened automation}}</span>
-                      <Button
-                        @size='s'
-                        @appearance='link'
-                        {{on 'click' (fn this.showNoticed automation)}}
-                        data-test-realm-automations-notice-show={{automation.id}}
-                      >
-                        Show
-                        {{automationTitle automation}}
-                      </Button>
-                    </li>
-                  {{/each}}
-                </ul>
-              </Alert>
+              />
             {{/if}}
             {{#if this.loadFailed}}
               <Alert
@@ -1103,19 +1072,6 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
         color: var(--muted-foreground);
         font-size: var(--boxel-font-size-sm);
       }
-      .notices {
-        display: grid;
-        gap: var(--boxel-sp-4xs);
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-      .notice {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        column-gap: var(--boxel-sp-xs);
-      }
     </style>
   </template>
 }
@@ -1123,21 +1079,28 @@ export default class RealmAutomations extends GlimmerComponent<RealmAutomationsS
 interface RealmAutomationNoticesSignature {
   Args: {
     // The automations with a notice for the viewer, in the list's order, as
-    // the view's Automations section reads them (its `onNotices`).
+    // the Automations section reads them.
     noticed: Automation[];
     // Reveals the automation, by the automation card's id, in the
-    // Automations section of the view the notices lead.
+    // Automations section.
     onShow: (automation: string) => void;
+    // Whether the notices lead a view that holds the Automations section
+    // further down, rather than sitting in the section: Show then names the
+    // section it reveals the automation in, and the notices take the view's
+    // side margins.
+    leadsView?: boolean;
   };
+  Element: HTMLElement;
 }
 
-// The realm's automation notices for the viewer, leading the realm config's
-// edit view (the view the dashboard's Realm Settings opens): a call to action
-// listing each automation that needs the viewer, with Show, which brings that
-// automation into view and marks the automation in the view's own Automations
-// section. Renders nothing while no automation needs the viewer. The notices
-// come from the section's own read of the list, so the notices and the
-// section's rows always agree.
+// The realm's automation notices for the viewer: a call to action listing
+// each automation that needs the viewer, with Show, which brings that
+// automation into view and marks it in the Automations section. Renders
+// nothing while no automation needs the viewer. The Automations section lists
+// the notices itself, and the realm config's edit view (the view the
+// dashboard's Realm Settings opens) lists them at its top instead, from the
+// section's own read of the list, so the notices and the section's rows
+// always agree.
 export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoticesSignature> {
   private happened = (automation: Automation) => {
     let notice = automation.attributes.notice;
@@ -1151,43 +1114,38 @@ export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoti
   };
 
   <template>
-    <div>
-      {{#if @noticed.length}}
-        <Alert
-          class='realm-automation-notices'
-          @tone='warning'
-          @title={{if
-            (eq @noticed.length 1)
-            'An automation needs attention'
-            (concat @noticed.length ' automations need attention')
-          }}
-          data-test-realm-config-automation-notices
-        >
-          <ul class='notices'>
-            {{#each @noticed as |automation|}}
-              <li
-                class='notice'
-                data-test-realm-config-automation-notice={{automation.id}}
+    {{#if @noticed.length}}
+      <Alert
+        class={{if @leadsView 'leads-view'}}
+        @tone='warning'
+        @title={{if
+          (eq @noticed.length 1)
+          'An automation needs attention'
+          (concat @noticed.length ' automations need attention')
+        }}
+        ...attributes
+      >
+        <ul class='notices'>
+          {{#each @noticed as |automation|}}
+            <li class='notice' data-test-automation-notice={{automation.id}}>
+              <span>{{this.happened automation}}</span>
+              <Button
+                @size='s'
+                @appearance='link'
+                {{on 'click' (fn this.showAutomation automation)}}
+                data-test-automation-notice-show={{automation.id}}
               >
-                <span>{{this.happened automation}}</span>
-                <Button
-                  @size='s'
-                  @appearance='link'
-                  {{on 'click' (fn this.showAutomation automation)}}
-                  data-test-realm-config-automation-notice-show={{automation.id}}
-                >
-                  Show
-                  {{automationTitle automation}}
-                  in Automations
-                </Button>
-              </li>
-            {{/each}}
-          </ul>
-        </Alert>
-      {{/if}}
-    </div>
+                Show
+                {{automationTitle automation}}
+                {{#if @leadsView}}in Automations{{/if}}
+              </Button>
+            </li>
+          {{/each}}
+        </ul>
+      </Alert>
+    {{/if}}
     <style scoped>
-      .realm-automation-notices {
+      .leads-view {
         margin: var(--boxel-sp) var(--boxel-sp-lg) 0;
       }
       .notices {

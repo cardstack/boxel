@@ -1905,6 +1905,8 @@ class RealmConfigEdit extends Component<typeof RealmConfig> {
       <RealmAutomationNotices
         @noticed={{this.noticed}}
         @onShow={{this.revealAutomation}}
+        @leadsView={{true}}
+        data-test-realm-config-automation-notices
       />
       {{#if this.displayFields}}
         <section class='own-display-fields'>
