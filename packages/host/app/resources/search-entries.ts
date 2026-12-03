@@ -781,21 +781,30 @@ export class SearchEntriesResource extends Resource<Args> {
           }
           merged.push(...freshById.values());
           this._entries.splice(0, this._entries.length, ...merged);
-          // Unpaginated (a partial refresh precondition), so the standing
-          // entry count is the exact whole-set total; the response's total
-          // only speaks for the fetched realm subset.
+          // A refreshed realm the answer leaves out, having failed to mount
+          // or search, keeps no total. An `incomplete` mark, from this answer
+          // or an earlier one, holds until the next full run, so a realm
+          // left out reads as missing rather than empty.
           let refreshedTotals = this.realmTotalsFor(doc);
+          let realmTotals =
+            this._meta.realmTotals || refreshedTotals
+              ? {
+                  ...Object.fromEntries(
+                    Object.entries(this._meta.realmTotals ?? {}).filter(
+                      ([realm]) => !refreshedRealms.has(realm),
+                    ),
+                  ),
+                  ...refreshedTotals,
+                }
+              : undefined;
           this._meta = {
             ...this._meta,
+            // Unpaginated (a partial refresh precondition), so the standing
+            // entry count is the exact whole-set total; the response's total
+            // only speaks for the fetched realm subset.
             page: { total: this._entries.length },
-            ...(refreshedTotals
-              ? {
-                  realmTotals: {
-                    ...this._meta.realmTotals,
-                    ...refreshedTotals,
-                  },
-                }
-              : {}),
+            ...(realmTotals ? { realmTotals } : {}),
+            ...(doc.meta?.incomplete ? { incomplete: true } : {}),
           };
         } else {
           // Server order is authoritative on a full run, but an unchanged

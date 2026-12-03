@@ -111,7 +111,8 @@ export default class ArchivedWorkspace extends Component<Signature> {
         justify-content: center;
         width: calc(var(--dashboard-row-height) - 2 * var(--boxel-sp-xs));
         height: 100%;
-        border-radius: var(--boxel-border-radius-lg);
+        /* Concentric with the row: its radius less the row's padding. */
+        border-radius: calc(var(--dashboard-tile-radius) - var(--boxel-sp-xs));
         background-color: var(--dashboard-thumb-tint);
       }
       .realm-icon-wrapper {
