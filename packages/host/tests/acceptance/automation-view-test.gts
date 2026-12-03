@@ -39,6 +39,8 @@ import { stubWindowOpen } from '../helpers/window-open';
 const AUTOMATION = `${testRealmURL}automations/nightly`;
 const PLANNED = `${testRealmURL}automations/planned`;
 const DENVER = `${testRealmURL}automations/denver`;
+const TWO_ZONES = `${testRealmURL}automations/two-zones`;
+const AT_HOME = `${testRealmURL}automations/at-home`;
 const AUTOMATION_MODULE = rri('@cardstack/catalog/automation/automation');
 
 function trigger(kind: string, extra: Record<string, unknown> = {}) {
@@ -119,6 +121,66 @@ const denverJSON = {
     },
   },
 };
+
+// The same automation with a second schedule in Tokyo, whose next run,
+// 7:00 AM on Jan 3 there, comes after Denver's.
+const twoZonesJSON = {
+  data: {
+    ...denverJSON.data,
+    attributes: {
+      ...denverJSON.data.attributes,
+      cardInfo: { name: 'Two desks', summary: null },
+      triggers: [
+        ...denverJSON.data.attributes.triggers,
+        trigger('cron', {
+          label: 'evening',
+          expression: '0 7 * * *',
+          timeZone: 'Asia/Tokyo',
+        }),
+      ],
+    },
+  },
+};
+
+// The zone the test browser runs in: UTC in CI.
+const VIEWER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+// A daily schedule in the viewer's own zone.
+const atHomeJSON = {
+  data: {
+    ...denverJSON.data,
+    attributes: {
+      ...denverJSON.data.attributes,
+      cardInfo: { name: 'Home desk', summary: null },
+      triggers: [
+        trigger('cron', {
+          label: 'morning',
+          expression: '30 7 * * *',
+          timeZone: VIEWER_ZONE,
+        }),
+      ],
+    },
+  },
+};
+
+// How the viewer's own clock reads a moment, as the card words it beside a
+// time in another zone. The readings for the zones the tests run in are
+// spelled out; any other zone reads through Intl.
+function yourTime(
+  iso: string,
+  known: Record<string, string>,
+  withDay: boolean,
+): string {
+  return (
+    known[VIEWER_ZONE] ??
+    `(${new Intl.DateTimeFormat('en-US', {
+      timeZone: VIEWER_ZONE,
+      hour: 'numeric',
+      minute: '2-digit',
+      ...(withDay ? { month: 'short', day: 'numeric' } : {}),
+    }).format(new Date(iso))} your time)`
+  );
+}
 
 const ACTIVE = {
   switchedOn: true,
@@ -266,6 +328,8 @@ module('Acceptance | automation view', function (hooks) {
           },
         },
         'automations/denver.json': denverJSON,
+        'automations/two-zones.json': twoZonesJSON,
+        'automations/at-home.json': atHomeJSON,
         'automations/planned.json': {
           ...automationJSON,
           data: {
@@ -1859,39 +1923,29 @@ module('Acceptance | automation view', function (hooks) {
       );
   });
 
-  test("the schedule and the next run read in the trigger's zone, named, with the viewer's own time beside them when the viewer's zone reads them apart", async function (assert) {
+  test("the schedule and the next run read in the trigger's zone, named, with the viewer's own time beside them", async function (assert) {
     let nextRun = '2030-01-02T14:30:00.000Z';
+    let lastRun = '2030-01-01T14:31:00.000Z';
     answer = {
       status: 200,
       attributes: {
         ...ACTIVE,
         nextRun,
-        lastFinishedAt: '2030-01-01T14:31:00.000Z',
+        lastFinishedAt: lastRun,
         triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
       },
     };
-    // How the viewer's clock reads the next run, when the viewer's zone
-    // reads 7:30 AM in Denver as another time: the test runs in whatever
-    // zone the browser has.
-    let viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    let cycle = new Intl.DateTimeFormat(undefined, {
-      hour: 'numeric',
-    }).resolvedOptions().hourCycle;
-    let read = (timeZone: string, withDay: boolean) =>
-      new Intl.DateTimeFormat('en-US', {
-        timeZone,
-        hour: 'numeric',
-        minute: '2-digit',
-        hourCycle: cycle === 'h23' || cycle === 'h24' ? 'h23' : 'h12',
-        ...(withDay ? { month: 'short', day: 'numeric' } : {}),
-      }).format(new Date(nextRun));
-    let sameDay =
-      read(viewerZone, true).split(',')[0] ===
-      read('America/Denver', true).split(',')[0];
-    let viewerAside =
-      read(viewerZone, true) === read('America/Denver', true)
-        ? undefined
-        : `(${read(viewerZone, !sameDay)} your time)`;
+    let denverViewer = VIEWER_ZONE === 'America/Denver';
+    let nextAside = yourTime(
+      nextRun,
+      { UTC: '(2:30 PM your time)', 'America/New_York': '(9:30 AM your time)' },
+      false,
+    );
+    let lastAside = yourTime(
+      lastRun,
+      { UTC: '(2:31 PM your time)', 'America/New_York': '(9:31 AM your time)' },
+      false,
+    );
 
     await openFormat('embedded', DENVER);
     await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
@@ -1907,34 +1961,60 @@ module('Acceptance | automation view', function (hooks) {
         'Next run Jan 2, 7:30 AM MST',
         'the next run reads in the same zone as the schedule, named',
       );
-    if (viewerAside) {
+    if (!denverViewer) {
       assert
         .dom('[data-test-automation-embedded-next-local]')
-        .hasText(viewerAside, "the viewer's own clock follows");
-    } else {
-      assert.dom('[data-test-automation-embedded-next-local]').doesNotExist();
+        .hasText(nextAside, "the viewer's own clock follows");
     }
 
     await openFormat('fitted', DENVER);
     await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
+    let size = (width: number, height: number) =>
+      `.item-sizer[style="width: ${width}px; height: ${height}px"]`;
+    let tight = size(250, 275);
+    let roomy = size(400, 275);
+    let strip = size(720, 105);
     assert
-      .dom('[data-test-automation-fitted-when]')
+      .dom(`${tight} [data-test-automation-fitted-when]`)
       .includesText('Every day at 7:30 AM');
     assert
-      .dom('[data-test-automation-fitted-when] .af__zone-short')
-      .hasText('MST', 'a tight size names the zone by abbreviation');
+      .dom(
+        `${tight} [data-test-automation-fitted-when] [data-test-automation-zone="short"]`,
+      )
+      .isVisible('a tight size names the zone by abbreviation');
     assert
-      .dom('[data-test-automation-fitted-when] .af__zone-long')
-      .hasText('Denver time', 'a roomy size names the zone by city');
+      .dom(
+        `${tight} [data-test-automation-fitted-when] [data-test-automation-zone="long"]`,
+      )
+      .isNotVisible('a tight size leaves out the zone by city');
     assert
-      .dom('[data-test-automation-fitted-next]')
+      .dom(`${tight} [data-test-automation-fitted-next]`)
       .includesText('Next run Jan 2, 7:30 AM MST');
-    if (viewerAside) {
+    assert
+      .dom(`${tight} [data-test-automation-fitted-next-local]`)
+      .isNotVisible("a tight size leaves out the viewer's own time");
+    assert
+      .dom(
+        `${roomy} [data-test-automation-fitted-when] [data-test-automation-zone="long"]`,
+      )
+      .isVisible('a roomy size names the zone by city')
+      .hasText('Denver time');
+    assert
+      .dom(
+        `${roomy} [data-test-automation-fitted-when] [data-test-automation-zone="short"]`,
+      )
+      .isNotVisible();
+    assert
+      .dom(`${roomy} [data-test-automation-fitted-next]`)
+      .includesText('Next run Jan 2, 7:30 AM MST');
+    if (!denverViewer) {
       assert
-        .dom('[data-test-automation-fitted-next-local]')
-        .hasText(viewerAside);
-    } else {
-      assert.dom('[data-test-automation-fitted-next-local]').doesNotExist();
+        .dom(`${roomy} [data-test-automation-fitted-next-local]`)
+        .isVisible("a roomy size has room for the viewer's own time")
+        .hasText(nextAside);
+      assert
+        .dom(`${strip} [data-test-automation-fitted-next-local]`)
+        .isNotVisible("the wide strip's narrow column leaves it out");
     }
 
     await openIsolated(DENVER);
@@ -1948,13 +2028,123 @@ module('Acceptance | automation view', function (hooks) {
       status.includes('Last run: Completed Jan 1, 2030, 7:31 AM MST'),
       `the header's last run reads in the same zone: ${status}`,
     );
-    assert.strictEqual(
-      document.querySelectorAll(
-        '[data-test-automation-status] [data-test-automation-status-local]',
-      ).length,
-      viewerAside ? 2 : 0,
-      "the viewer's own clock follows each time the viewer's zone reads apart",
+    if (!denverViewer) {
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            '[data-test-automation-status] [data-test-automation-status-local]',
+          ),
+        ].map((el) => el.textContent?.trim()),
+        [nextAside, lastAside],
+        "the viewer's own clock follows the next and the last run",
+      );
+    }
+  });
+
+  test("the next run reads in the zone of the trigger that fires it, and the last run in the viewer's zone when the triggers' zones differ", async function (assert) {
+    let denverNext = '2030-01-02T14:30:00.000Z';
+    let tokyoNext = '2030-01-02T22:00:00.000Z';
+    let lastRun = '2030-01-01T14:31:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun: denverNext,
+        lastFinishedAt: lastRun,
+        triggers: [
+          { label: 'morning', runs: 4, nextRun: denverNext, spent: false },
+          { label: 'evening', runs: 4, nextRun: tokyoNext, spent: false },
+        ],
+      },
+    };
+
+    await openFormat('embedded', TWO_ZONES);
+    await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
+    assert.deepEqual(
+      [
+        ...document.querySelectorAll('[data-test-automation-embedded-trigger]'),
+      ].map((el) => el.textContent?.replace(/\s+/g, ' ').trim()),
+      ['Every day at 7:30 AM Denver time', 'Every day at 7:00 AM Tokyo time'],
+      "each schedule names its own trigger's zone",
     );
+    assert
+      .dom('[data-test-automation-embedded-next]')
+      .includesText(
+        'Next run Jan 2, 7:30 AM MST',
+        "the next run reads in the zone of the trigger that fires it, Denver's",
+      );
+
+    await openIsolated(TWO_ZONES);
+    await waitForStatus();
+    let status = text('[data-test-automation-status]') ?? '';
+    assert.true(
+      status.includes('Next run Jan 2, 2030, 7:30 AM MST'),
+      `the header's next run reads in Denver's zone: ${status}`,
+    );
+    let viewerLastRun =
+      {
+        UTC: 'Jan 1, 2030, 2:31 PM UTC',
+        'America/New_York': 'Jan 1, 2030, 9:31 AM EST',
+      }[VIEWER_ZONE] ??
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: VIEWER_ZONE,
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(new Date(lastRun));
+    assert.true(
+      status.includes(`Last run: Completed ${viewerLastRun}`),
+      `the header's last run reads in the viewer's zone, with no zone shared: ${status}`,
+    );
+    assert
+      .dom('[data-test-automation-trigger-progress="evening"]')
+      .includesText(
+        'Next run Jan 3, 2030, 7:00 AM GMT+9',
+        "Tokyo's schedule reads its next run in Tokyo",
+      );
+    assert
+      .dom(
+        '[data-test-automation-trigger-progress="evening"] [data-test-automation-status-local]',
+      )
+      .hasText(
+        yourTime(
+          tokyoNext,
+          {
+            UTC: '(Jan 2, 10:00 PM your time)',
+            'America/New_York': '(Jan 2, 5:00 PM your time)',
+          },
+          true,
+        ),
+        "the viewer's own time names the day when the viewer's day differs",
+      );
+  });
+
+  test("a schedule in the viewer's own zone adds no viewer's time", async function (assert) {
+    let nextRun = '2030-01-02T14:30:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun,
+        lastFinishedAt: '2030-01-01T14:31:00.000Z',
+        triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
+      },
+    };
+
+    await openFormat('embedded', AT_HOME);
+    await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
+    assert.dom('[data-test-automation-embedded-next-local]').doesNotExist();
+
+    await openFormat('fitted', AT_HOME);
+    await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
+    assert.dom('[data-test-automation-fitted-next-local]').doesNotExist();
+
+    await openIsolated(AT_HOME);
+    await waitForStatus();
+    assert.dom('[data-test-automation-status-local]').doesNotExist();
   });
 
   test('a paused automation shows no next run in the fitted and embedded views', async function (assert) {
