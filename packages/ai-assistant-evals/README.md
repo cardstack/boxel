@@ -63,7 +63,7 @@ endpoint is the URL.
 - **EvaluationReport**: one per session, with a query-backed `results` table
   and the total cost.
 
-Thirty-four evaluations ship. `hello-world` is the smallest build there is, one
+Thirty-three evaluations ship. `hello-world` is the smallest build there is, one
 definition and one instance shown on screen — the one to start from, and the
 one to reach for when checking that a change did not break the basics.
 `linkedin-profile-computed-edit-restyle` is the step up: one definition with a
@@ -170,10 +170,9 @@ first write, or never read, is not met; a group whose files the skills don't
 serve, or whose feature is off, is unchecked. The run's notes give one line per group, and the result
 JSON carries the outcome as `readBeforeWrite`. Unlike the routing check, it
 changes the verdict: a run that would pass but wrote before a group was met is a
-`model-failure`. `definition-single-card-skips-design` uses it: one card a
-person will look at, asked for with no feel and no follow-up questions, must
-read `boxel-design` or the design-playbook before its first write and ship on a
-linked Theme.
+`model-failure`. `linkedin-profile-computed-edit-restyle` uses it: its card is
+one a person will look at, asked for with no feel and no follow-up questions,
+so it must read `boxel-design` or the design-playbook before its first write.
 
 Add one by adding a JSON file under `eval-realm/Evaluation/` and running setup
 again. An evaluation that wants a card or a file already in the test workspace
