@@ -18,6 +18,7 @@ import {
   createPrerenderHttpServer,
 } from '../prerender/prerender-app.ts';
 import type { Prerenderer } from '../prerender/index.ts';
+import { Prerenderer as PrerendererClass } from '../prerender/prerenderer.ts';
 import {
   baseCardRef,
   MAX_STASHED_CARD_SOURCE_LENGTH,
@@ -982,6 +983,83 @@ module(basename(import.meta.filename), function () {
         prerenderer.getWarmAffinities().length >= beforeWarm.length,
         'warm affinity list does not shrink',
       );
+    });
+
+    test('a heartbeat reports page creation failing and starts recovery', async function (assert) {
+      let previousManagerURL = process.env.PRERENDER_MANAGER_URL;
+      let previousInterval = process.env.PRERENDER_HEARTBEAT_INTERVAL_MS;
+      let originalFetch = global.fetch;
+      process.env.PRERENDER_MANAGER_URL = 'http://127.0.0.1:4999';
+      process.env.PRERENDER_HEARTBEAT_INTERVAL_MS = '60000';
+      let failing = false;
+      let failingStub = sinon
+        .stub(PrerendererClass.prototype, 'pageCreationFailing')
+        .get(() => failing);
+      let retryStub = sinon
+        .stub(PrerendererClass.prototype, 'retryFailedPageCreation')
+        .resolves();
+
+      async function firstHeartbeat() {
+        let fetchStub = sinon
+          .stub(global, 'fetch')
+          .resolves(new Response(null, { status: 204 }));
+        let server = createPrerenderHttpServer({
+          maxPages: 1,
+          fatalExitOnUncaught: false,
+        });
+        try {
+          await new Promise<void>((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', () => resolve());
+          });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          let call = fetchStub.getCalls().find((c) => {
+            let raw = c.args[0];
+            let url = typeof raw === 'string' ? raw : raw.toString();
+            return url.endsWith('/prerender-servers');
+          });
+          assert.ok(call, 'heartbeat posted to the prerender manager');
+          return JSON.parse(String(call!.args[1]?.body)).data.attributes;
+        } finally {
+          await closeServer(server);
+          fetchStub.restore();
+          global.fetch = originalFetch;
+        }
+      }
+
+      try {
+        let attributes = await firstHeartbeat();
+        assert.false(
+          attributes.pageCreationFailing,
+          'a server making pages says so',
+        );
+        assert.strictEqual(retryStub.callCount, 0, 'and starts no recovery');
+
+        failing = true;
+        attributes = await firstHeartbeat();
+        assert.true(
+          attributes.pageCreationFailing,
+          'a server that cannot make pages says so',
+        );
+        assert.strictEqual(
+          retryStub.callCount,
+          1,
+          'and its heartbeat starts a recovery',
+        );
+      } finally {
+        failingStub.restore();
+        retryStub.restore();
+        if (previousManagerURL === undefined) {
+          delete process.env.PRERENDER_MANAGER_URL;
+        } else {
+          process.env.PRERENDER_MANAGER_URL = previousManagerURL;
+        }
+        if (previousInterval === undefined) {
+          delete process.env.PRERENDER_HEARTBEAT_INTERVAL_MS;
+        } else {
+          process.env.PRERENDER_HEARTBEAT_INTERVAL_MS = previousInterval;
+        }
+      }
     });
 
     test('heartbeat capacity tracks the live pool capacity', async function (assert) {

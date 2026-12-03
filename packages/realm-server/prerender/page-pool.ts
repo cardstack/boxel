@@ -1228,11 +1228,13 @@ export class PagePool {
   // Starts a refill when page creation is failing and none is running. A
   // server whose pool is failing gets no new work from the manager, so no
   // request arrives to kick the refill that would show it has recovered.
-  retryFailedPageCreation(): void {
+  // Returns whether it started one.
+  retryFailedPageCreation(): boolean {
     if (!this.pageCreationFailing || this.#ensuringStandbys) {
-      return;
+      return false;
     }
     this.#kickStandbyRefill('page creation failing');
+    return true;
   }
 
   async evictIdleAffinities(maxIdleMs: number): Promise<string[]> {
