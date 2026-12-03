@@ -5,6 +5,11 @@ scope:
   - packages/runtime-common/render-session.ts
   - packages/runtime-common/render-read-scope.ts
   - packages/runtime-common/realm.ts
+  - packages/runtime-common/definition-lookup.ts
+  - packages/runtime-common/tasks/index.ts
+  - packages/runtime-common/tasks/indexer.ts
+  - packages/runtime-common/tasks/prerender-html.ts
+  - packages/realm-server/handlers/handle-skill-validation.ts
   - packages/realm-server/prerender/auth.ts
   - packages/realm-server/prerender/page-pool.ts
   - packages/realm-server/prerender/affinity.ts
@@ -31,12 +36,11 @@ read what the next one is handed.
 
 A render whose output a realm keeps and serves to others MUST hold only render
 sessions (`runtime-common/render-session.ts`), one per realm in its read scope
-(§1.3). A
-render session MUST be signed under `renderSessionSecret`, which no verifier
-of any other session accepts. A realm MUST refuse a render session for
-anything that needs more than read, before any `X-Boxel-Assume-User`
-indirection and without the exact permission match, and the refusal MUST NOT
-be turned into an admission by a policy. A realm MUST judge a read presented
+(§1.3). A render session MUST be signed under `renderSessionSecret`, which no
+verifier of any other session accepts. A realm MUST refuse a render session
+for anything that needs more than read, before any `X-Boxel-Assume-User`
+indirection and without the exact permission match. That refusal MUST NOT be
+turned into an admission by a policy. A realm MUST judge a read presented
 with it as a read by the user it names, read fresh, except that the realm's own
 Matrix account reads the realm its session names. No verifier MAY read its
 `permissions` claim, which is only what the host reads to decide what it shows.
@@ -54,7 +58,8 @@ it as an invalid token.
 A prerender tab, its page and its BrowserContext MUST serve only the affinity
 they were first handed to. The page pool MUST NOT move a tab to another
 affinity, nor give a caller another affinity's tab, even when it has no fresh
-tab to give: the caller MUST wait for a fresh standby, or fail.
+tab to give: the caller MUST wait for a fresh standby, or fail. Render sessions
+scoped to different rendered realms MUST NOT share an affinity.
 
 ### 1.3. A render reads only what every writer could
 
@@ -62,11 +67,17 @@ A render session MUST name the realm it renders. Besides that realm, it MUST
 read only a realm that its user may read and that every writer of the rendered
 realm may read (`runtime-common/render-read-scope.ts`), where the writers are:
 
-- each person whose permission row on the rendered realm grants `write`, the
-  platform's service accounts left out;
+- each account whose permission row on the rendered realm grants `write`,
+  except an account no person can hold: a published realm's `@realm/…`
+  account, or one of the platform's own accounts named exactly. A name that
+  merely looks like a service account still counts as a writer;
+- for a published realm, the writers of the realm it was published from, whose
+  code it runs;
 - every signed-in user, when its `users` row grants `write`;
 - anyone, when its `*` row grants `write` or its `realm.json` names a policy,
-  since a policy can admit writers by a rule that names no one.
+  since a policy can admit writers by a rule that names no one;
+- anyone, when no writer can be named, as for a realm with no permission rows
+  on this server.
 
 A realm and `multiRealmAuthorization` MUST enforce this on each read. A realm
 MUST refuse a read outside the scope outright, before it asks whether the user
@@ -81,25 +92,31 @@ verifies under the bare realm seed lets code in the tab exchange it for an
 ordinary owner session at `/_realm-auth`, and a capture drawn as the owner
 renders on the owner's ordinary sessions, in a tab running the captured card's
 code. For a person signed in to Boxel that gains nothing, since they can mint
-such a session anyway; for an OAuth app it breaks ADR 021 §1.5 and §1.6. A render never legitimately writes (the host refuses writes from a
-render), and its reads travel as `GET` or `QUERY`, so a read-only session
-costs a render nothing.
+such a session anyway; for an OAuth app it breaks ADR 021 §1.5 and §1.6. A
+render never legitimately writes (the host refuses writes from a render), and
+its reads travel as `GET` or `QUERY`, so a read-only session costs a render
+nothing.
 
 A read-only session still reads, and code a writer put in the realm reads
 whatever the session does. Bounding the session by the rendered realm's
-writers means that code reads nothing its writer couldn't read already, so a
-person who may write a realm they don't own gains nothing from the owner's
-render. A realm one person writes, the common case, keeps every link it had. A
-policy's rules decide at request time who they admit, so a realm that names
-one is treated as written by anyone.
+writers means code a writer put in the realm reads nothing that writer
+couldn't read already, so a person who may write a realm they don't own gains
+nothing from the owner's render. A realm one person writes, the common case,
+keeps every link it had. A policy's rules decide at request time who they
+admit, so a realm that names one is treated as written by anyone, as is one
+whose writers can't be told, so that what can't be named fails closed.
+
+The bound covers the rendered realm's writers, not the writers of every realm
+whose modules its cards adopt from, though that code runs in the render too.
+Adopting from a realm is the owner's choice to run its code, the same trust
+they give it when it runs in their own browser on all their sessions.
 
 The session's key alone isn't enough if tabs move between affinities: a pool
 that hands an idle tab of one affinity to a caller of another when no standby
 is ready lets a timer an app's module left in the page read a person's
 sessions, or another realm owner's. ADR 021 §1.5 keeps an OAuth app's own tab
 out of that; every tab runs code some writer chose, so the rule holds for all
-of them. A fresh standby is
-ready in about a second, and a tab keeps serving renders of its own affinity,
+of them. A fresh standby is ready in about a second, and a tab keeps serving renders of its own affinity,
 so warm renders stay warm.
 
 ## 3. Considered options

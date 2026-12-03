@@ -9029,8 +9029,10 @@ export class Realm {
   // Whether a request is part of a render: one marked as a prerender's own
   // fetch, or one made on a realm-authority session, which only a render
   // session or a diagnostic session carries (`carriesRealmAuthorityOutOfPlace`).
-  // A render's `QUERY _operations` batches carry the session and not always
-  // the mark, and a `callApi` among them is refused for it.
+  // A render reaches no `callApi` today: one in a `QUERY` batch is refused as
+  // the wrong entry point, and a render session's `POST` batch as not a read.
+  // The session half is kept as a second line of defence, should either of
+  // those ever change.
   #duringRender(request: Request, requestContext: RequestContext): boolean {
     return (
       isDuringPrerenderRequest(request) ||
@@ -14185,7 +14187,8 @@ export class Realm {
       // of that realm could read (`render-read-scope.ts`), and any other realm
       // refuses it outright.
       if (token.renderSession) {
-        if (!acceptedRenderSessionClaim(token)) {
+        let renderClaim = acceptedRenderSessionClaim(token);
+        if (!renderClaim) {
           warnRefusal(
             `auth failed for ${request.method} ${maskLoggedURL(request.url)} (accept: ${request.headers.get('accept')}), render session for user ${user} is malformed`,
           );
@@ -14204,7 +14207,6 @@ export class Realm {
         // user's own read, and refused outright: a refusal the realm's policy
         // went on to judge would admit whatever the policy grants the user,
         // which those writers may not have.
-        let renderClaim = acceptedRenderSessionClaim(token)!;
         let scope = await renderReadScope(
           this.#dbAdapter,
           renderClaim.realm,

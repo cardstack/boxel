@@ -417,8 +417,9 @@ module(basename(import.meta.filename), function () {
     });
 
     // A render of another realm reads this one only where every writer of
-    // the realm it renders could read this one too. Each test renders a realm
-    // of its own, since a realm's read scope is cached for a few seconds.
+    // the realm it renders could read this one too. A test that changes
+    // permissions renders a fresh realm afterwards, since a realm's read scope
+    // is cached for a few seconds.
     module('what a render of another realm reads here', function () {
       const OTHER = '@other:localhost';
 
@@ -445,7 +446,7 @@ module(basename(import.meta.filename), function () {
         let session = sessionRendering(
           await renderedRealm('owner-only', {
             [OWNER]: ['read', 'write', 'realm-owner'],
-            [testRealmServerMatrixUserId]: ['read', 'write', 'realm-owner'],
+            '@realm_server:localhost': ['read', 'write', 'realm-owner'],
           }),
         );
         assert.strictEqual((await readCard(session)).status, 200, 'a card');
@@ -488,6 +489,75 @@ module(basename(import.meta.filename), function () {
           (await readCard(sharedReadable)).status,
           200,
           'until that person may read this realm too',
+        );
+      });
+
+      test('a writer whose name looks like a service account still counts as a writer', async function (assert) {
+        let session = sessionRendering(
+          await renderedRealm('bot-named-writer', {
+            [OWNER]: ['read', 'write', 'realm-owner'],
+            '@mallory_writer:localhost': ['read', 'write'],
+          }),
+        );
+        assert.strictEqual((await readCard(session)).status, 403);
+      });
+
+      test('a realm with no writer that can be named reads only what anyone may read', async function (assert) {
+        assert.strictEqual(
+          (await readCard(sessionRendering('https://remote.example/mods/')))
+            .status,
+          403,
+          'a realm with no permission rows here',
+        );
+        assert.strictEqual(
+          (
+            await readCard(
+              sessionRendering(
+                await renderedRealm('service-only', {
+                  '@realm/published_1:localhost': [
+                    'read',
+                    'write',
+                    'realm-owner',
+                  ],
+                }),
+              ),
+            )
+          ).status,
+          403,
+          'a realm only a service account writes',
+        );
+      });
+
+      test("a published realm's writers include those of the realm it was published from", async function (assert) {
+        let source = await renderedRealm('published-source', {
+          [OWNER]: ['read', 'write', 'realm-owner'],
+          [OTHER]: ['read', 'write'],
+        });
+        let published = `${SERVER_ORIGIN}/published-copy/`;
+        await insertPermissions(dbAdapter, new URL(published), {
+          '@realm/published_2:localhost': ['read', 'realm-owner'],
+          [OWNER]: ['read', 'realm-owner'],
+          '*': ['read'],
+        });
+        await dbAdapter.execute(
+          `INSERT INTO realm_registry (url, kind, disk_id, owner_username, source_url)
+           VALUES ($1, 'published', 'published-copy', $2, $3)`,
+          { bind: [published, OWNER, source] },
+        );
+        assert.deepEqual(
+          Object.keys(
+            await narrowToRenderReadScope(
+              dbAdapter,
+              published,
+              {
+                [REALM_URL]: ['read', 'write', 'realm-owner'],
+                [source]: ['read', 'write', 'realm-owner'],
+                [published]: ['read'],
+              },
+              'localhost',
+            ),
+          ).sort(),
+          [published, source].sort(),
         );
       });
 

@@ -20,9 +20,9 @@
  *
  * Its scope is the writers' read set (`writers-read-set`). It reads the realm
  * it renders, and any other realm only where both hold: the user it reads as
- * may read it, and so may everyone who can put code into the rendered realm's
- * renders (`render-read-scope.ts`). Code a writer put there then reads nothing
- * that writer couldn't read already. The claim names the rendered realm rather
+ * may read it, and so may every writer of the rendered realm
+ * (`render-read-scope.ts`, ADR 051 §1.3). Code a writer put there then reads
+ * nothing that writer couldn't read already. The claim names the rendered realm rather
  * than listing the realms it may read, so a session's size does not grow with
  * the read set, and each verifier works the scope out when the session is used.
  *

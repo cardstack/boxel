@@ -63,7 +63,8 @@ command, a capture). Such a session is a **render session** (ADR 051;
 `packages/runtime-common/render-session.ts`): the tab runs code anyone who may
 write the realm put there, an OAuth app with `boxel:write` among them, so it
 only reads. It is signed under `renderSessionSecret(seed)`; a realm judges its
-read as the named user's (the realm's own Matrix account reads everything),
+read as the named user's (the realm's own Matrix account reads the realm its
+session names, and is judged by its permissions elsewhere),
 refuses it for anything more before any assume-user indirection and without
 the permission match, and never reads its `permissions` claim, which is only
 what the host reads to decide what it shows. `multiRealmAuthorization` accepts
@@ -72,10 +73,10 @@ it can't be exchanged at `/_realm-auth`. `renderSession.scope` is
 `writers-read-set` and `renderSession.realm` names the realm being rendered:
 besides that realm, the session reads only a realm its user may read and every
 writer of the rendered realm may read too, worked out on each read by
-`renderReadScope` (`runtime-common/render-read-scope.ts`, ADR 051 §1.3). The
-writers are the people whose row grants `write` (service accounts left out),
-every signed-in user when the `users` row grants `write`, and anyone when the
-`*` row does or `realm.json` names a policy. A realm judges the scope before
+`renderReadScope` (`runtime-common/render-read-scope.ts`; ADR 051 §1.3 says
+who the writers are). Which accounts don't count as writers is decided by
+`isReservedServiceAccount`, never by `isBotAccount`'s name pattern, which a
+person can match. A realm judges the scope before
 its user's own read and refuses a read outside it with a plain 403, never a
 coarse refusal its policy would go on to judge as the user. The mint sites hand a render
 sessions only for that scope (`narrowToRenderReadScope`). It lasts as
@@ -207,7 +208,9 @@ and permissions route. A route that checks a session token itself
 lookup and refuses it as an invalid JWT. A `boxel:write` caller can write card
 and module code, which the indexer renders on read-only render sessions in a
 tab that never changes hands, reading no realm a writer of the rendered realm
-couldn't read (ADR 051). No render holds `realm-owner`. Its revocation is its grant's: see
+couldn't read (ADR 051). No render session is honoured for anything but a
+read, though its `permissions` claim still lists what the host shows. Its
+revocation is its grant's: see
 "Revoking a user's sessions" below.
 
 ## What verification enforces
@@ -301,7 +304,8 @@ whose unreadable realms are judged as for any of the owner's sessions. Every
 
 Permissions and revocation state are both read **fresh from Postgres on every
 request** — no memoization — because a change made against one replica has to
-take effect on the others immediately.
+take effect on the others immediately. The one exception is a render session's
+read scope, which `renderReadScope` caches per rendered realm for five seconds.
 
 ### The permission match is not a revocation mechanism
 

@@ -237,6 +237,23 @@ export function isBotAccount(
   );
 }
 
+// Whether `userId` is a service account no person can hold: a published
+// realm's `@realm/…` account (registration refuses that prefix) or one of the
+// platform's accounts listed above by exact name. Unlike `isBotAccount`, it
+// never matches by suffix, so a person who picks a bot-like name is still a
+// person here. Use it wherever treating a person as a service account would
+// widen what someone may do rather than narrow it.
+export function isReservedServiceAccount(
+  userId: string,
+  matrixServerName: string,
+): boolean {
+  let localpart = localpartOn(userId, matrixServerName);
+  if (localpart === undefined) {
+    return false;
+  }
+  return localpart.startsWith('realm/') || botLocalparts.has(localpart);
+}
+
 function isDirectWriterRow(
   username: string,
   write: boolean,

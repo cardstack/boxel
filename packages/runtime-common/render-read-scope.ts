@@ -1,37 +1,23 @@
 import type { DBAdapter } from './db.ts';
 import { param, query } from './expression.ts';
 import type { RealmPermissions } from './index.ts';
-import { isBotAccount } from './db-queries/realm-permission-queries.ts';
+import { isReservedServiceAccount } from './db-queries/realm-permission-queries.ts';
+import { ensureTrailingSlash } from './paths.ts';
 import {
   accountCheck,
   effectiveRealmPermissions,
 } from './realm-permission-checker.ts';
 
 /**
- * What a render session may read besides the realm it renders (ADR 051 §1.3).
+ * What a render session may read besides the realm it renders: only a realm
+ * every writer of the rendered realm could read themselves (ADR 051 §1.3,
+ * which says who the writers are). The user the session reads as must also be
+ * able to read the realm; that is the verifier's own check, not repeated here.
  *
- * A render runs whatever code is in the realm it renders, and anyone who may
- * put code there can make it read through the render's session. So a render
- * reads another realm only when every such writer could read that realm
- * themselves: the code then reads nothing its writer couldn't already. A realm
- * with a single owner loses nothing; a shared realm loses exactly the reads
- * one of its writers would gain.
- *
- * The writers are worked out from what the database holds:
- *
- * - Each person whose permission row on the rendered realm grants `write`.
- *   The platform's service accounts (`isBotAccount`) are left out: they are
- *   the platform itself, not someone who could plant code.
- * - Its `users` row granting `write`: any signed-in user, so the other realm
- *   must be readable by every signed-in user (its `*` or `users` row).
- * - Its `*` row granting `write`, or a policy named in its `realm.json`:
- *   anyone, since a policy can admit callers by a rule that names no one,
- *   writers who aren't signed in included, and an instance a policy lets a
- *   caller write chooses which module renders it. The other realm must then
- *   be readable by everyone (its `*` row).
- *
- * The user the session reads as must also be able to read the realm. That is
- * the verifier's own check, made before this one, and not repeated here.
+ * Wherever the writers can't be told exactly, they are taken to be anyone, so
+ * the render reads only what anyone may: a realm with no permission rows here
+ * (a remote module's realm), one whose only writers are service accounts, and
+ * one that names a policy.
  */
 
 export interface RenderReadScope {
@@ -55,8 +41,7 @@ const scopeCaches = new WeakMap<
 >();
 
 function sameRealm(a: string, b: string): boolean {
-  let slash = (s: string) => (s.endsWith('/') ? s : `${s}/`);
-  return slash(a) === slash(b);
+  return ensureTrailingSlash(a) === ensureTrailingSlash(b);
 }
 
 async function permissionsOf(
@@ -102,11 +87,42 @@ async function namesPolicy(
   return rows.length > 0;
 }
 
+// The realm a published realm was published from, whose writers put the code
+// the published copy runs.
+async function publishedFrom(
+  dbAdapter: DBAdapter,
+  realm: string,
+): Promise<string | undefined> {
+  let rows = (await query(dbAdapter, [
+    `SELECT source_url FROM realm_registry WHERE kind = 'published' AND url IN (`,
+    param(realm),
+    `,`,
+    param(realm.replace(/\/$/, '')),
+    `)`,
+  ])) as { source_url: string | null }[];
+  let source = rows[0]?.source_url;
+  return source ? ensureTrailingSlash(source) : undefined;
+}
+
+function unionOf(a: Writers, b: Writers): Writers {
+  if (a.kind === 'anyone' || b.kind === 'anyone') {
+    return { kind: 'anyone' };
+  }
+  if (a.kind === 'signed-in' || b.kind === 'signed-in') {
+    return { kind: 'signed-in' };
+  }
+  return { kind: 'listed', users: [...new Set([...a.users, ...b.users])] };
+}
+
+// `realm` is spelled with its trailing slash. A published realm's writers
+// include those of the realm it was published from, since its code is theirs.
 async function writersOf(
   dbAdapter: DBAdapter,
   realm: string,
   matrixServerName: string,
+  seen = new Set<string>(),
 ): Promise<Writers> {
+  seen.add(realm);
   let permissions = await permissionsOf(dbAdapter, realm);
   let writes = (username: string) =>
     (permissions[username] ?? []).some(
@@ -115,19 +131,33 @@ async function writersOf(
   if (writes('*') || (await namesPolicy(dbAdapter, realm))) {
     return { kind: 'anyone' };
   }
-  if (writes('users')) {
-    return { kind: 'signed-in' };
+  let own: Writers = writes('users')
+    ? { kind: 'signed-in' }
+    : {
+        kind: 'listed',
+        users: Object.keys(permissions).filter(
+          (username) =>
+            username !== '*' &&
+            username !== 'users' &&
+            writes(username) &&
+            !isReservedServiceAccount(username, matrixServerName),
+        ),
+      };
+  let source = await publishedFrom(dbAdapter, realm);
+  if (source) {
+    if (seen.has(source)) {
+      return { kind: 'anyone' };
+    }
+    own = unionOf(
+      own,
+      await writersOf(dbAdapter, source, matrixServerName, seen),
+    );
   }
-  return {
-    kind: 'listed',
-    users: Object.keys(permissions).filter(
-      (username) =>
-        username !== '*' &&
-        username !== 'users' &&
-        writes(username) &&
-        !isBotAccount(username, matrixServerName),
-    ),
-  };
+  // No writer that can be named: take it that anyone could have written it.
+  if (own.kind === 'listed' && own.users.length === 0) {
+    return { kind: 'anyone' };
+  }
+  return own;
 }
 
 /**
@@ -140,6 +170,7 @@ export async function renderReadScope(
   renderedRealm: string,
   matrixServerName: string,
 ): Promise<RenderReadScope> {
+  renderedRealm = ensureTrailingSlash(renderedRealm);
   let scopeCache = scopeCaches.get(dbAdapter);
   if (!scopeCache) {
     scopeCache = new Map();
@@ -154,6 +185,7 @@ export async function renderReadScope(
   let answers = new Map<string, Promise<boolean>>();
   let scope: RenderReadScope = {
     mayRead(realm: string) {
+      realm = ensureTrailingSlash(realm);
       if (sameRealm(realm, renderedRealm)) {
         return Promise.resolve(true);
       }
