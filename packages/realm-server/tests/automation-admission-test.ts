@@ -657,6 +657,18 @@ module(basename(import.meta.filename), function (hooks) {
       read.declaration.operations,
       'and the operations it read',
     );
+    assert.deepEqual(
+      row?.heldCaps,
+      {
+        callApiCalls: ROOMY_AUTOMATION_CAPS.callApiCalls,
+        responseBytes: ROOMY_AUTOMATION_CAPS.responseBytes,
+        resolveCalls: ROOMY_AUTOMATION_CAPS.resolveCalls,
+        aiCredits: ROOMY_AUTOMATION_CAPS.aiCredits,
+        writes: ROOMY_AUTOMATION_CAPS.writes,
+        seconds: 300,
+      },
+      'and the per-run caps it held the run to, which the automation’s view judges the run by',
+    );
     assert.strictEqual(calls.length, 1, 'the script ran');
     assert.deepEqual(await admissionLines(run.id), [
       {

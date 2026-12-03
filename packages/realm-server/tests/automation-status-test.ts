@@ -49,12 +49,14 @@ import {
   type AutomationCredentialNotice,
 } from '@cardstack/runtime-common/automation-notices';
 import {
+  addAutomationRunCounts,
   cancelAutomationRun,
   createAutomationRun,
   endAutomationRunAtCap,
   finishAutomationRun,
   getAutomationRun,
   recordAutomationRunAdmitted,
+  recordAutomationRunHeldCaps,
   startAutomationRunAttempt,
   waitAutomationRun,
 } from '@cardstack/runtime-common/automation-runs';
@@ -390,6 +392,7 @@ module(basename(import.meta.filename), function (hooks) {
             lastRun: null,
             currentRun: null,
             lastRunUsage: null,
+            lastRunLimits: null,
           },
         },
         meta: { directWriter: true },
@@ -480,6 +483,77 @@ module(basename(import.meta.filename), function (hooks) {
         reader.body,
         { data: null, meta: { directWriter: false } },
         'a reader never sees a run',
+      );
+    });
+
+    test('the last run reads with what it used and the limits it was held to, whatever the card sets after it', async function (assert) {
+      await writeAutomation();
+      // A run no attempt admitted records no limits.
+      await ranThrough(['Import'], ['Import'], { state: 'complete' });
+      let unrecorded = attributesOf(
+        (await statusOf(ADMIN, ['read', 'write'])).body,
+      );
+      assert.strictEqual(
+        unrecorded.lastRunLimits,
+        null,
+        'a run with no recorded limits reports none, so the view judges it by the card',
+      );
+
+      let run = await createAutomationRun(dbAdapter, {
+        automationId: rri(automationURL()),
+        realm: ri(testRealm.url),
+        trigger: 'nightly',
+        slot: 'slot-held',
+        actsAs: PAYER,
+      });
+      await startAutomationRunAttempt(dbAdapter, run.id, 1);
+      let held = {
+        callApiCalls: 0,
+        responseBytes: 0,
+        resolveCalls: 0,
+        aiCredits: 0,
+        writes: 5,
+        seconds: 300,
+      };
+      await recordAutomationRunHeldCaps(dbAdapter, run.id, 1, held);
+      await addAutomationRunCounts(dbAdapter, run.id, { writes: 5 });
+      await finishAutomationRun(dbAdapter, run.id, 1, { state: 'complete' });
+
+      // The card then allows 10 saves a run: later runs get the new limit,
+      // and the run that saved 5 still reads as held to 5.
+      await testRealm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          data: {
+            type: 'card',
+            attributes: {
+              ...attributes,
+              caps: { ...attributes.caps, writes: 10 },
+            },
+            relationships: {
+              script: { links: { self: '../scripts/nightly-import.js' } },
+            },
+            meta: { adoptsFrom: automationRef },
+          },
+        }),
+      );
+
+      let off = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
+      assert.strictEqual(off.lastRun?.runId, run.id);
+      assert.strictEqual(off.lastRunUsage?.writes, 5, 'what the run saved');
+      assert.deepEqual(
+        off.lastRunLimits,
+        held,
+        'the limits the run was held to, not the ones the card sets now',
+      );
+
+      await switchOn();
+      let on = attributesOf((await statusOf(ADMIN, ['read', 'write'])).body);
+      assert.true(on.switchedOn);
+      assert.deepEqual(
+        on.lastRunLimits,
+        held,
+        'a switched-on automation reports them the same',
       );
     });
 

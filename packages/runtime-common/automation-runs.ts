@@ -50,7 +50,10 @@ import {
   jobOfRun,
   msBetween,
 } from './automation-run-telemetry.ts';
-import type { AutomationOperationDeclaration } from './automation-declaration.ts';
+import type {
+  AutomationCaps,
+  AutomationOperationDeclaration,
+} from './automation-declaration.ts';
 import type { AutomationJobInput } from './automation-run-command.ts';
 import {
   saveRunJournal,
@@ -128,6 +131,9 @@ export interface AutomationRun extends AutomationRunCounts {
   // The operations the automation declared as that attempt read it, which
   // the realm's admission checks. Null until that attempt records them.
   versionOperations: AutomationOperationDeclaration[] | null;
+  // The per-run caps the attempt that admitted the run held it to; they stay
+  // once the run has ended. Null for a run no attempt admitted.
+  heldCaps: AutomationRunHeldCaps | null;
   state: AutomationRunState;
   // For an error, a code such as `script-error`. A run canceled by a pause no
   // person asked for carries that pause's reason here instead.
@@ -545,6 +551,39 @@ export async function recordAutomationRunVersion(
     param(version.callApiCalls),
     ', version_operations =',
     param(JSON.stringify(operations)),
+    '::jsonb',
+  ]);
+}
+
+// The per-run caps a run is held to: the card's, lowered to its automation's
+// caps snapshot, with `seconds` lowered to the longest run the platform
+// allows.
+export type AutomationRunHeldCaps = Pick<
+  AutomationCaps,
+  | 'callApiCalls'
+  | 'responseBytes'
+  | 'resolveCalls'
+  | 'aiCredits'
+  | 'writes'
+  | 'seconds'
+>;
+
+// Records the per-run caps `attempt` holds the run to, which outlast the
+// attempt: the automation's view reads them back for the run once it has
+// ended, so what the card sets later doesn't change what the run was held
+// to. Refused unless the run is running and `attempt` owns it.
+export async function recordAutomationRunHeldCaps(
+  dbAdapter: DBAdapter,
+  id: string,
+  attempt: number,
+  caps: AutomationRunHeldCaps,
+): Promise<AutomationRun | undefined> {
+  let held = Object.fromEntries(
+    HELD_CAP_NAMES.map((name) => [name, caps[name]]),
+  ) as AutomationRunHeldCaps;
+  return await updateOwned(dbAdapter, id, attempt, [
+    'held_caps =',
+    param(JSON.stringify(held)),
     '::jsonb',
   ]);
 }
@@ -1704,6 +1743,7 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     versionOperations: jsonColumn<AutomationOperationDeclaration[]>(
       row.version_operations,
     ),
+    heldCaps: heldCapsFromColumn(row.held_caps),
     state: row.state as AutomationRunState,
     errorReason: (row.error_reason as string | null) ?? null,
     errorMessage: (row.error_message as string | null) ?? null,
@@ -1735,6 +1775,35 @@ function runFromRow(row: Record<string, PgPrimitive>): AutomationRun {
     finishedAt: iso(row.finished_at),
   };
 }
+
+// A run's `held_caps` column as the caps it holds, or null when it is empty
+// or any cap in it isn't a number.
+export function heldCapsFromColumn(
+  value: PgPrimitive | undefined,
+): AutomationRunHeldCaps | null {
+  let caps = jsonColumn<unknown>(value);
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) {
+    return null;
+  }
+  let held = {} as AutomationRunHeldCaps;
+  for (let name of HELD_CAP_NAMES) {
+    let cap = (caps as Record<string, unknown>)[name];
+    if (typeof cap !== 'number' || !Number.isFinite(cap)) {
+      return null;
+    }
+    held[name] = cap;
+  }
+  return held;
+}
+
+const HELD_CAP_NAMES: readonly (keyof AutomationRunHeldCaps)[] = [
+  'callApiCalls',
+  'responseBytes',
+  'resolveCalls',
+  'aiCredits',
+  'writes',
+  'seconds',
+];
 
 // A jsonb column as the driver hands it back: parsed, or as its text.
 function jsonColumn<T>(value: PgPrimitive | undefined): T | null {
