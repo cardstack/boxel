@@ -78,8 +78,9 @@ const MCP: OAuthResourceDefinition = {
     },
     {
       name: 'boxel:write',
-      // Names what the connector's write tools do, and nothing more: no tool
-      // archives, publishes or deletes a workspace.
+      // A tool that names this scope may do only what this sentence tells
+      // the user, which leaves out archiving, publishing and deleting a
+      // workspace.
       description:
         'Create, change and delete cards and files, upload files, and create workspaces.',
       label: 'Change',

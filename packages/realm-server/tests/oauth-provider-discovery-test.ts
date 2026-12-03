@@ -472,7 +472,7 @@ module(basename(import.meta.filename), function () {
       );
     });
 
-    test('gives each /mcp scope a realm permission, which caps what a token holding it may do in a realm', function (assert) {
+    test('gives each /mcp scope a realm permission, and a ceiling from the scopes held', function (assert) {
       let mcp = buildRegistry('https://a.test').find(
         ({ id }) => id === `https://a.test${MCP_RESOURCE_PATH}`,
       );

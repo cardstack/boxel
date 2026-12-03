@@ -430,7 +430,7 @@ module(basename(import.meta.filename), function (hooks) {
           'See the cards and files in your workspaces.',
           'Create, change and delete cards and files, upload files, and create workspaces.',
         ],
-        "consent names what the connector's tools do",
+        "the /mcp scopes' consent sentences",
       );
     });
 
