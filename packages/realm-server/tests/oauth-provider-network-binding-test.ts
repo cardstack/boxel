@@ -312,7 +312,7 @@ module(basename(import.meta.filename), function (hooks) {
     );
   });
 
-  // The provider's routes keep only their method and path in Sentry
+  // `/_oauth-provider/*` keeps only its method and path in Sentry
   // (`lib/request-telemetry.ts`), so neither the network nor the address it is
   // worked out from reaches it, in a request's headers or a span's data.
   test('no network or address is logged or sent to Sentry', async function (assert) {
@@ -325,10 +325,16 @@ module(basename(import.meta.filename), function (hooks) {
       telemetry.logs.includes('network other'),
       'precondition: the comparison was logged',
     );
-    assert.true(
-      telemetry.transactions.length > 0,
-      'precondition: the requests were recorded as transactions',
-    );
+    let transactionNames = telemetry.transactions.map((t) => t.transaction);
+    for (let name of [
+      'GET /_oauth-provider/interaction/:uid/finish',
+      'POST /_oauth-provider/token',
+    ]) {
+      assert.true(
+        transactionNames.includes(name),
+        `precondition: ${name} was recorded as a transaction`,
+      );
+    }
     assertNoSecrets(assert, telemetry, {
       "browser's network": '203.0.113.0',
       "app's network": '198.51.100.0',

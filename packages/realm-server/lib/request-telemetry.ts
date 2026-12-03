@@ -8,10 +8,10 @@
 //   to a system-key route or to a key route keeps only the method and the
 //   URL's origin and path, and no address of the caller's (see the last
 //   bullet). The secure origin is where credentials are typed. A proxy route's
-//   body is the caller's own content (a forwarded request's URL,
-//   headers and body, or a whole prompt), and its query string can carry a
-//   token. A system-key route's body carries a key's value, and a key route's
-//   body can carry a key's value or the ticket that authorizes writing one.
+//   body is the caller's own content (a forwarded request's URL, headers and
+//   body, or a whole prompt), and its query string can carry a token. A
+//   system-key route's body carries a key's value, and a key route's body can
+//   carry a key's value or the ticket that authorizes writing one.
 // - An event raised during any other request keeps its request context, minus
 //   the credential headers (`Authorization`, `Proxy-Authorization`, `Cookie`,
 //   `Set-Cookie` and the request-signature headers) and the parsed cookies,
@@ -519,11 +519,10 @@ const fullURLAttributes = ['url', 'http.url', 'url.full'];
 const pathAndQueryAttributes = ['http.target'];
 const queryAttributes = ['http.query', 'url.query'];
 const fragmentAttributes = ['http.fragment', 'url.fragment'];
-// The span attributes that record the address of the request's peer: the
+// The span attributes that record a peer's address: on a server span the
 // caller's, as `X-Forwarded-For` names it (`http.client_ip`, `client.address`),
-// or the socket's (`net.peer.ip` and its successors). A network can be worked
-// out from an address, and the OAuth provider never sends a caller's network
-// to error reporting (ADR 021 §1.7).
+// and the socket peer's (`net.peer.ip` and its successors); on a child span,
+// the remote server's. ADR 021 §1.7.
 const addressAttributes = [
   'http.client_ip',
   'client.address',
@@ -572,7 +571,8 @@ function queryAttributeWithTokenMasked(query: unknown): unknown {
 
 // The URL attributes of a span or breadcrumb follow the incoming request's
 // rules. A URL attribute that names the secure origin, a proxy route or a key
-// route itself keeps only its origin and path whatever the request.
+// route itself keeps only its origin and path whatever the request. Where the
+// URLs keep only their origin and path, the peer's address is dropped too.
 function scrubURLAttributes(
   data: SpanData,
   methodAndPathOnly: boolean,
