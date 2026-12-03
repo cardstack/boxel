@@ -246,6 +246,20 @@ class StubHostURLHostModeService extends HostModeService {
   }
 }
 
+// Registers `Stub` as the host mode service. The link service is made again
+// too: the realm's index renders each card's head, whose og:url is a link,
+// so the link service may already hold the host mode service from before.
+function useHostModeService(context: object, Stub: typeof HostModeService) {
+  let owner = getOwner(context)!;
+  let ownerWithUnregister = owner as {
+    unregister?: (fullName: string) => void;
+  };
+  ownerWithUnregister.unregister?.('service:host-mode-service');
+  owner.register('service:host-mode-service', Stub);
+  ownerWithUnregister.unregister?.('service:host-route-links');
+  owner.lookup('service:host-route-links');
+}
+
 module('Acceptance | host mode tests', function (hooks) {
   // The `hrefTo` helper of the loader the app renders with, which the link
   // page's routed link calls. Set by the tests that use that page.
@@ -266,12 +280,7 @@ module('Acceptance | host mode tests', function (hooks) {
   let { setActiveRealms, setExpiresInSec, createAndJoinRoom } = mockMatrixUtils;
 
   hooks.beforeEach(function (this) {
-    let owner = getOwner(this)!;
-    let ownerWithUnregister = owner as {
-      unregister?: (fullName: string) => void;
-    };
-    ownerWithUnregister.unregister?.('service:host-mode-service');
-    owner.register('service:host-mode-service', StubHostModeService);
+    useHostModeService(this, StubHostModeService);
   });
 
   hooks.beforeEach(async function () {
@@ -1760,12 +1769,7 @@ module('Acceptance | host mode tests', function (hooks) {
     // capturing it out here would read the real page's origin instead.
 
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register('service:host-mode-service', StubRoutingHostModeService);
+      useHostModeService(this, StubRoutingHostModeService);
     });
 
     test('a serve rule still renders its target card', async function (assert) {
@@ -1825,15 +1829,7 @@ module('Acceptance | host mode tests', function (hooks) {
       // transitions (it is a declared query param), so resolving a
       // realm-relative target against `hostModeOrigin` would turn every
       // redirect rule into an open redirect to a visitor-chosen origin.
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubHijackedOriginHostModeService,
-      );
+      useHostModeService(this, StubHijackedOriginHostModeService);
 
       await visit('/test/tos');
 
@@ -1904,20 +1900,7 @@ module('Acceptance | host mode tests', function (hooks) {
     };
 
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubDynamicRoutingHostModeService,
-      );
-      // The realm's index rendered each card's head, whose og:url is a
-      // routed link, so the link service already holds the host mode
-      // service the outer stub gave it. A new link service takes this one.
-      ownerWithUnregister.unregister?.('service:host-route-links');
-      owner.lookup('service:host-route-links');
+      useHostModeService(this, StubDynamicRoutingHostModeService);
       lookups = [];
       searchGate = undefined;
       searchStarted = undefined;
@@ -2081,15 +2064,7 @@ module('Acceptance | host mode tests', function (hooks) {
     });
 
     test('a malformed dynamic routes config falls back to loading the path as a card URL', async function (assert) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubMalformedDynamicRoutingHostModeService,
-      );
+      useHostModeService(this, StubMalformedDynamicRoutingHostModeService);
 
       await visit('/test/Pet/mango');
 
@@ -2103,13 +2078,8 @@ module('Acceptance | host mode tests', function (hooks) {
       'after a full page load of a dynamically routed page',
       function (hooks) {
         hooks.beforeEach(function (this) {
-          let owner = getOwner(this)!;
-          let ownerWithUnregister = owner as {
-            unregister?: (fullName: string) => void;
-          };
-          ownerWithUnregister.unregister?.('service:host-mode-service');
-          owner.register(
-            'service:host-mode-service',
+          useHostModeService(
+            this,
             StubBootstrappedDynamicRoutingHostModeService,
           );
         });
@@ -2661,12 +2631,7 @@ module('Acceptance | host mode tests', function (hooks) {
     "on a host URL whose URL and path differ from the realm's",
     function (hooks) {
       hooks.beforeEach(function (this) {
-        let owner = getOwner(this)!;
-        let ownerWithUnregister = owner as {
-          unregister?: (fullName: string) => void;
-        };
-        ownerWithUnregister.unregister?.('service:host-mode-service');
-        owner.register('service:host-mode-service', StubHostURLHostModeService);
+        useHostModeService(this, StubHostURLHostModeService);
       });
 
       test('the site is the host URL, and its paths are taken under it', function (assert) {
@@ -2751,15 +2716,7 @@ module('Acceptance | host mode tests', function (hooks) {
 
   module('with a custom subdomain', function (hooks) {
     hooks.beforeEach(function (this) {
-      let owner = getOwner(this)!;
-      let ownerWithUnregister = owner as {
-        unregister?: (fullName: string) => void;
-      };
-      ownerWithUnregister.unregister?.('service:host-mode-service');
-      owner.register(
-        'service:host-mode-service',
-        StubCustomSubdomainHostModeService,
-      );
+      useHostModeService(this, StubCustomSubdomainHostModeService);
     });
 
     test('visiting a card in host mode', async function (assert) {
