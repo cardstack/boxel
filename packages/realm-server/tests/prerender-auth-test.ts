@@ -117,6 +117,7 @@ module(basename(import.meta.filename), function () {
 
     let authority = createPrerenderAuth(userId, permissions, {
       realmAuthority: true,
+      renders: 'http://localhost:4202/test/',
     });
     let authoritySessions = JSON.parse(authority) as Record<string, string>;
     for (let realm of Object.keys(permissions)) {
@@ -126,8 +127,8 @@ module(basename(import.meta.filename), function () {
       );
       assert.deepEqual(
         claimsFor(authority, realm).renderSession,
-        { scope: 'owner-read-set' },
-        `the token for ${realm} is a render session`,
+        { scope: 'writers-read-set', realm: 'http://localhost:4202/test/' },
+        `the token for ${realm} is a render session of the realm it renders`,
       );
       assert.throws(
         () => verifyJWT(authoritySessions[realm], secretSeed),
@@ -170,7 +171,10 @@ module(basename(import.meta.filename), function () {
     test('realm-authority sessions run as nobody', function (assert) {
       assert.strictEqual(
         renderActorFor(
-          createPrerenderAuth(userId, permissions, { realmAuthority: true }),
+          createPrerenderAuth(userId, permissions, {
+            realmAuthority: true,
+            renders: Object.keys(permissions)[0],
+          }),
         ),
         null,
       );

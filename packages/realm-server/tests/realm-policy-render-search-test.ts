@@ -298,7 +298,7 @@ module(basename(import.meta.filename), function (hooks) {
       testCreatePrerenderAuth(
         BOARD_OWNER,
         { [realmURL]: permissions } as RealmPermissions,
-        { realmAuthority: true },
+        { realmAuthority: true, renders: realmURL },
       ),
     ) as Record<string, string>;
     return sessions[realmURL];

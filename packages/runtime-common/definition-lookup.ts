@@ -35,6 +35,7 @@ function fmtKey(
 }
 import {
   fetchUserPermissions,
+  narrowToRenderReadScope,
   flattenPrerenderMeta,
   internalKeyFor,
   type Definition,
@@ -645,6 +646,10 @@ export class CachingDefinitionLookup implements DefinitionLookup {
   // Constructed only by the realm-server main when
   // PRERENDER_COALESCE_ACROSS_PROCESSES is enabled and the dbAdapter is pg.
   #populateCoordinator?: PopulateCoordinator;
+  // The paired homeserver's name, which the render read scope needs to tell
+  // the platform's service accounts from people. Without it (tests that
+  // construct a lookup directly), the server of the user the render reads as.
+  #matrixServerName: string | undefined;
 
   constructor(
     dbAdapter: DBAdapter,
@@ -652,7 +657,9 @@ export class CachingDefinitionLookup implements DefinitionLookup {
     virtualNetwork: VirtualNetwork,
     createPrerenderAuth: CreatePrerenderAuth,
     populateCoordinator?: PopulateCoordinator,
+    matrixServerName?: string,
   ) {
+    this.#matrixServerName = matrixServerName;
     this.#dbAdapter = dbAdapter;
     this.#prerenderer = prerenderer;
     this.#fetch = virtualNetwork.fetch;
@@ -1796,10 +1803,18 @@ export class CachingDefinitionLookup implements DefinitionLookup {
       includePublicRealms: true,
     });
     // A definition is cached and read by every realm that uses the module, so
-    // the render that produces one runs under realm authority.
-    let auth = this.#createPrerenderAuth(userId, permissions, {
-      realmAuthority: true,
-    });
+    // the render that produces one runs on a render session of the module's
+    // realm, which reads only what that realm's writers could.
+    let auth = this.#createPrerenderAuth(
+      userId,
+      await narrowToRenderReadScope(
+        this.#dbAdapter,
+        realmURL,
+        permissions,
+        this.#matrixServerName ?? userId.slice(userId.indexOf(':') + 1),
+      ),
+      { realmAuthority: true, renders: realmURL },
+    );
     // A populate exists because no usable row was found, which on the write
     // path is precisely because the module's bytes just changed — so the tab
     // this render lands on is the one most likely to be holding the module it

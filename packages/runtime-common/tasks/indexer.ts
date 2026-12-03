@@ -9,6 +9,7 @@ import {
   incrementalCompletionThatFits,
   userIdFromUsername,
   fetchUserPermissions,
+  narrowToRenderReadScope,
   type RealmPermissions,
 } from '../index.ts';
 import {
@@ -727,12 +728,15 @@ const fromScratchIndex: Task<FromScratchArgs, FromScratchResult> = ({
       userId,
       includePublicRealms: true,
     });
-    let prerenderPermissions = ensureRealmOwnerPermissions(
-      permissions,
+    let prerenderPermissions = await narrowToRenderReadScope(
+      dbAdapter,
       realmURL,
+      ensureRealmOwnerPermissions(permissions, realmURL),
+      matrixServerName,
     );
     let auth = createPrerenderAuth(userId, prerenderPermissions, {
       realmAuthority: true,
+      renders: realmURL,
     });
 
     let _fetch = await getAuthedFetch(args);
@@ -926,12 +930,15 @@ const incrementalIndex: Task<IncrementalArgs, IncrementalResult> = ({
       userId,
       includePublicRealms: true,
     });
-    let prerenderPermissions = ensureRealmOwnerPermissions(
-      permissions,
+    let prerenderPermissions = await narrowToRenderReadScope(
+      dbAdapter,
       realmURL,
+      ensureRealmOwnerPermissions(permissions, realmURL),
+      matrixServerName,
     );
     let auth = createPrerenderAuth(userId, prerenderPermissions, {
       realmAuthority: true,
+      renders: realmURL,
     });
 
     let deferPrerenderHtml = args.deferPrerenderHtml === true;

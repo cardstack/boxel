@@ -38,15 +38,18 @@ export * from './capture.ts';
 
 type LoggerInstance = ReturnType<typeof import('../index.ts').logger>;
 
-export interface PrerenderAuthOptions {
-  // Mints realm-authority sessions (see `TokenClaims.realmAuthority`). Set by
-  // every render whose result is kept and served to others: the ones a realm
-  // produces its own index, HTML and definitions with, and a capture that
-  // persists. Not set for one whose result goes back only to whoever asked —
-  // a command, or a capture answered to its requester — which runs as that
-  // user.
-  realmAuthority?: true;
-}
+// `realmAuthority` mints render sessions (see `TokenClaims.realmAuthority`
+// and `render-session.ts`). Set by every render whose result is kept and
+// served to others: the ones a realm produces its own index, HTML and
+// definitions with. Not set for one whose result goes back only to whoever
+// asked — a command, or a capture — which runs as that user. `renders` names
+// the realm being rendered, whose writers bound what the sessions read
+// (`render-read-scope.ts`); the permission map should already be narrowed to
+// that scope (`narrowToRenderReadScope`), so the tab holds no session a realm
+// would refuse.
+export type PrerenderAuthOptions =
+  | { realmAuthority?: undefined; renders?: undefined }
+  | { realmAuthority: true; renders: string };
 
 // The session a prerender tab authenticates as, one token per realm
 // `permissions` names, serialized the way the tab reads it.

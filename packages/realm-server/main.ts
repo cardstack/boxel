@@ -786,6 +786,7 @@ const reportHostShellToManager = async (dbAdapter: PgAdapter) => {
     virtualNetwork,
     createPrerenderAuth,
     moduleCacheCoordinator,
+    matrixServerNameFromEnv(),
   );
 
   // One store shared by every realm this server mounts; the `_capture/`

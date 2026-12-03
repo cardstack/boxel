@@ -389,7 +389,7 @@ module(`realm-endpoints/${basename(import.meta.filename)}`, function (hooks) {
       testCreatePrerenderAuth(
         OWNER,
         { [testRealm.href]: ['read', 'write', 'realm-owner'] },
-        { realmAuthority: true },
+        { realmAuthority: true, renders: testRealm.href },
       ),
     ) as Record<string, string>;
     let response = await anonymousPost(

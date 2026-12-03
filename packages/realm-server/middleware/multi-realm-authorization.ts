@@ -8,6 +8,7 @@ import type {
 import {
   acceptedDiagnosticClaim,
   acceptedRenderSessionClaim,
+  renderReadScope,
   archivedRealmURLs,
   DIAGNOSTIC_SESSION_LOG_CHANNEL,
   ensureTrailingSlash,
@@ -404,10 +405,14 @@ export function multiRealmAuthorization(
         );
       }
 
-      // A render session reads as its user in any realm that user may read,
-      // which is what is judged below; a malformed one authenticates no one.
-      // Every endpoint here only reads.
-      if (token.renderSession && !acceptedRenderSessionClaim(token)) {
+      // A render session reads as its user in any realm that user may read
+      // and every writer of the realm it renders may read too, which is what
+      // is judged below; a malformed one authenticates no one. Every endpoint
+      // here only reads.
+      let renderClaim = token.renderSession
+        ? acceptedRenderSessionClaim(token)
+        : undefined;
+      if (token.renderSession && !renderClaim) {
         await sendResponseForUnauthorizedRequest(
           ctxt,
           AuthenticationErrorMessages.TokenInvalid,
@@ -448,7 +453,25 @@ export function multiRealmAuthorization(
       )) {
         readableRealms.add(realmURL);
       }
-      unauthorizedRealms = unauthorizedRealms.filter(
+      // A render reads a realm outside the one it renders only where every
+      // writer of that realm could read it too (ADR 051 §1.3). Any other is
+      // unreadable to it, as a realm its user can't read is.
+      if (renderClaim) {
+        let scope = await renderReadScope(
+          dbAdapter,
+          renderClaim.realm,
+          matrixClient.serverName,
+        );
+        for (let realmURL of realmList) {
+          if (
+            readableRealms.has(realmURL) &&
+            !(await scope.mayRead(realmURL))
+          ) {
+            readableRealms.delete(realmURL);
+          }
+        }
+      }
+      unauthorizedRealms = realmList.filter(
         (realmURL) => !readableRealms.has(realmURL),
       );
       // A delegated session is never a policy's to admit. Its user reads the

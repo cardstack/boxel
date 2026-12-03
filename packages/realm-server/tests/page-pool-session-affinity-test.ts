@@ -37,11 +37,13 @@ const permissions = { [REALM]: ['read' as const] };
 
 const realmAuthorityAuth = createPrerenderAuth(OWNER, permissions, {
   realmAuthority: true,
+  renders: REALM,
 });
 // Realm authority minted for another realm's owner, as a definition lookup
 // from that realm renders this realm's modules under.
 const otherOwnerAuthorityAuth = createPrerenderAuth(OTHER_OWNER, permissions, {
   realmAuthority: true,
+  renders: REALM,
 });
 const user1Auth = createPrerenderAuth(USER_1, permissions);
 const user2Auth = createPrerenderAuth(USER_2, permissions);

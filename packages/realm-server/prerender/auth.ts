@@ -21,7 +21,8 @@ const log = logger('prerenderer');
 //
 // With `realmAuthority`, each token is a render session
 // (`runtime-common/render-session.ts`): read-only, signed under its own key,
-// and good for as long as the longest job that renders under it. Without it,
+// naming the realm `renders` names, and good for as long as the longest job
+// that renders under it. Without it,
 // each is an ordinary session for the user, as the realm's own sign-in would
 // hand them.
 //
@@ -88,7 +89,10 @@ export function buildCreatePrerenderAuth(
             {
               ...claims,
               realmAuthority: true,
-              renderSession: { scope: 'owner-read-set' },
+              renderSession: {
+                scope: 'writers-read-set',
+                realm: opts.renders,
+              },
             },
             lifetimeSeconds(),
             renderSessionSecret(secretSeed),

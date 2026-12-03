@@ -4,6 +4,7 @@ import {
   RealmPaths,
   SupportedMimeType,
   fetchUserPermissions,
+  narrowToRenderReadScope,
   logger,
   markdownDefRef,
   readRealmLoaderEpoch,
@@ -23,6 +24,7 @@ import {
 import type { CreateRoutesArgs } from '../routes.ts';
 import { isAuthorizedToViewMonitoring } from '../utils/monitoring.ts';
 import { buildCreatePrerenderAuth } from '../prerender/auth.ts';
+import { matrixServerNameFromEnv } from '../utils/matrix-server-name.ts';
 
 // Monitoring endpoint that validates every skill in a realm resolves. A skill
 // is either a legacy `Skill` card (tool refs on `commands`) or a markdown file
@@ -396,14 +398,22 @@ async function validateToolModules({
   // is guaranteed read access to the realm being validated even when the
   // permissions table has no row for it (e.g. bootstrap realms).
   let owner = await realm.getRealmOwnerUserId();
-  let permissions = ensureRealmOwnerPermissions(
-    await fetchUserPermissions(dbAdapter, {
-      userId: owner,
-      includePublicRealms: true,
-    }),
+  let permissions = await narrowToRenderReadScope(
+    dbAdapter,
     realm.url,
+    ensureRealmOwnerPermissions(
+      await fetchUserPermissions(dbAdapter, {
+        userId: owner,
+        includePublicRealms: true,
+      }),
+      realm.url,
+    ),
+    matrixServerNameFromEnv(),
   );
-  let auth = createPrerenderAuth(owner, permissions, { realmAuthority: true });
+  let auth = createPrerenderAuth(owner, permissions, {
+    realmAuthority: true,
+    renders: realm.url,
+  });
   // These renders land on the realm's authority tabs, which keep every module
   // they have already evaluated. Indexing resets a tab only when it next
   // renders there, so between a module write and that render a sweep would

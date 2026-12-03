@@ -1138,6 +1138,7 @@ module(basename(import.meta.filename), function () {
       // which run under realm authority.
       let auth = testCreatePrerenderAuth(testUserId, permissions, {
         realmAuthority: true,
+        renders: realmURL.href,
       });
       // Warm the affinity with a visit.
       await request
