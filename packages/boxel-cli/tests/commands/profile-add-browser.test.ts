@@ -478,6 +478,28 @@ describe('boxel profile add through the browser', () => {
     });
   });
 
+  it('offers -n as the display name in a terminal password sign-in', async () => {
+    let passwordManager = new ProfileManager(tmpDir, {
+      matrixLogin: vi.fn(async () => authFor(matrixId, 'password-token')),
+    });
+    let { deps: d } = deps({
+      tty: true,
+      answers: {
+        'Username: ': 'example-user',
+        'Display name [Work]: ': '',
+      },
+    });
+    await addProfile(
+      passwordManager,
+      environment,
+      false,
+      { ...d, promptPassword: async () => 'example-password' },
+      { name: 'Work' },
+    );
+
+    expect(passwordManager.getProfile(matrixId)!.displayName).toBe('Work');
+  });
+
   describe('for an account that already has a Matrix profile', () => {
     beforeEach(async () => {
       await manager.addProfileWithAuth(

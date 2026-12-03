@@ -110,7 +110,7 @@ export function buildBoxelProgram(version: string): Command {
     .option('-p, --password <password>', 'Password (for add command)')
     .option(
       '-n, --name <displayName>',
-      'Display name for the profile; defaults to "<username> · <domain>", or the name the profile already has (for add command, except the terminal password sign-in, which asks for it)',
+      'Display name for the profile; defaults to "<username> · <domain>", or the name the profile already has (for add command; the terminal password sign-in offers it as its answer)',
     )
     .option(
       '-m, --matrix-url <url>',
@@ -167,9 +167,11 @@ Sign-in (for 'add'):
 
   Once you sign in, in the browser, with a code, or on the --host-url page
   below, the profile is saved without further questions, replacing one
-  already saved for that account. It becomes the active profile only when
-  no profile is active; otherwise the terminal asks whether to switch to it,
-  and without a terminal it prints the 'boxel profile switch' command.
+  already saved for that account. The exception is an OAuth sign-in over a
+  profile signed in with Matrix: the terminal asks before replacing it. It
+  becomes the active profile only when no profile is active; otherwise the
+  terminal asks whether to switch to it, and without a terminal it prints
+  the 'boxel profile switch' command.
 
   -u with a password (or BOXEL_PASSWORD) and --host-url sign in with Matrix
   instead. The profile then keeps a Matrix token, which never expires and

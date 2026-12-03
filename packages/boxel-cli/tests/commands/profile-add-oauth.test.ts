@@ -280,6 +280,50 @@ describe('boxel profile add --oauth', () => {
     );
   });
 
+  it('asks in a terminal before replacing a Matrix profile, and keeps it when told no', async () => {
+    await manager.addProfileWithAuth(
+      matrixId,
+      matrixAuth(),
+      'Example Name',
+      environment.realmServerUrl,
+    );
+    let { prompt, deps: d } = deps({
+      tty: true,
+      answers: { 'Replace your Matrix profile? [Y/n]: ': 'n' },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(prompt).toHaveBeenCalledOnce();
+    let profile = new ProfileManager(tmpDir).getProfile(matrixId)!;
+    expect(profile.matrixAccessToken).toBe('matrix-token');
+    expect(profile.oauth).toBeUndefined();
+    expect(d.matrixLogout).not.toHaveBeenCalled();
+    expect(d.revokeConnection).toHaveBeenCalledOnce();
+  });
+
+  it('replaces a Matrix profile in a terminal when Enter answers', async () => {
+    await manager.addProfileWithAuth(
+      matrixId,
+      matrixAuth(),
+      'Example Name',
+      environment.realmServerUrl,
+    );
+    let { prompt, deps: d } = deps({
+      tty: true,
+      answers: { 'Replace your Matrix profile? [Y/n]: ': '' },
+    });
+
+    await addOAuthProfile(manager, environment, d);
+
+    expect(prompt).toHaveBeenCalledOnce();
+    let profile = manager.getProfile(matrixId)!;
+    expect(profile.oauth?.accessToken).toBe('access-token-placeholder');
+    expect(profile.matrixAccessToken).toBeUndefined();
+    expect(profile.displayName).toBe('Example Name');
+    expect(d.matrixLogout).toHaveBeenCalledOnce();
+  });
+
   it('asks nothing without a TTY', async () => {
     let { prompt, deps: d } = deps({ tty: false });
 

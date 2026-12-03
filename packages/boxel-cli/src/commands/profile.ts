@@ -623,11 +623,15 @@ async function confirmOverwrite(
   return true;
 }
 
+// `name` (from `-n`) is offered as the default, so Enter takes it.
 async function promptDisplayName(
   matrixId: string,
   ctx: AddProfileContext,
+  name: string | undefined,
 ): Promise<string> {
-  const defaultDisplayName = `${getUsernameFromMatrixId(matrixId)} \u00b7 ${getDomainFromMatrixId(matrixId)}`;
+  const defaultDisplayName =
+    name ||
+    `${getUsernameFromMatrixId(matrixId)} \u00b7 ${getDomainFromMatrixId(matrixId)}`;
   const displayNameInput = await ctx.prompt(
     `Display name [${defaultDisplayName}]: `,
   );
@@ -743,7 +747,8 @@ async function addProfileViaBrowser(
 // between only lets Enter throw the sign-in away. A profile already saved for
 // the account is replaced, since the browser has just proven it is that
 // account, and signing in again is how a profile whose sign-in ended is
-// renewed. The "Signed in as" line names the account before anything is
+// renewed. The one question is a terminal's before an OAuth sign-in replaces
+// a profile signed in with Matrix (see `addProfileViaOAuth`). The "Signed in as" line names the account before anything is
 // written, so an unexpected account is visible, and `announceAdded` leaves
 // which profile is active to the person.
 //
@@ -794,6 +799,7 @@ async function addProfileViaPassword(
   matrixUrl: string,
   realmServerUrl: string,
   ctx: AddProfileContext,
+  name: string | undefined,
 ): Promise<AddProfileOutcome> {
   console.log(`\nEnter your Boxel username (without @ or domain)`);
   console.log(`${DIM}Example: ctse, aallen90${RESET}`);
@@ -817,7 +823,7 @@ async function addProfileViaPassword(
     process.exit(1);
   }
 
-  const displayName = await promptDisplayName(matrixId, ctx);
+  const displayName = await promptDisplayName(matrixId, ctx, name);
 
   const previous = manager.getProfile(matrixId);
   await manager.addProfile(
@@ -994,6 +1000,7 @@ async function signInWithMatrix(
       environment.matrixUrl,
       environment.realmServerUrl,
       ctx,
+      name,
     );
   }
 
@@ -1085,13 +1092,30 @@ async function addProfileViaOAuth(
   };
 
   // As with the Matrix browser sign-in, the account is named before anything
-  // is written, and nothing is asked (see `displayNameAfterSignIn`): the
-  // browser may have been signed in as someone unexpected.
+  // is written, and nothing is asked (see `displayNameAfterSignIn`) unless it
+  // would replace a Matrix profile: the browser may have been signed in as
+  // someone unexpected.
   console.log(
     `\n${FG_GREEN}\u2713${RESET} Signed in as ${formatProfileBadge(user.userId)}`,
   );
   const displayName = displayNameAfterSignIn(manager, user.userId, name);
   const previous = manager.getProfile(user.userId);
+  // Replacing a Matrix profile is the one replacement another browser sign-in
+  // can't undo: its token is signed out, and getting it back takes a password.
+  // So a terminal asks first; Enter keeps the new sign-in.
+  if (previous && signInKind(previous) === 'matrix') {
+    console.log(`\n${FG_YELLOW}${OAUTH_REPLACES_MATRIX}${RESET}`);
+    if (ctx.interactive) {
+      const answer = await ctx.prompt('Replace your Matrix profile? [Y/n]: ');
+      if (answer.trim().toLowerCase().startsWith('n')) {
+        await endUnused();
+        console.log(
+          'Kept the profile signed in with Matrix. The new connection was ended.',
+        );
+        return { status: 'cancelled' };
+      }
+    }
+  }
   try {
     manager.addOAuthProfile(
       user.userId,
@@ -1118,10 +1142,6 @@ async function addProfileViaOAuth(
     process.exitCode = 1;
     return { status: 'cancelled' };
   }
-  if (previous && signInKind(previous) === 'matrix') {
-    console.log(`\n${FG_YELLOW}${OAUTH_REPLACES_MATRIX}${RESET}`);
-  }
-
   // What the profile held before is ended on the server that issued it,
   // rather than left live with nothing holding it: an earlier OAuth
   // connection, and a Matrix token and secure session, which an OAuth
