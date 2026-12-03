@@ -9,9 +9,12 @@ import type {
   SpendingRefusalReason,
 } from '@cardstack/runtime-common/automation-admission';
 import {
+  creditHoldOfRunsInFlight,
+  creditHoldOfUnsettledAIBatches,
   creditsHeldByRunsInFlight,
   creditsHeldByUnsettledAIBatches,
   holdAutomationRunCredits,
+  type CreditHold,
   dbAdapterQuerier,
   type AutomationRun,
   type DBAdapter,
@@ -21,6 +24,7 @@ import {
 import type { AutomationRow } from '@cardstack/runtime-common/automations';
 import {
   automationCreditsSince,
+  creditsText,
   utcDayStart,
   utcMonthStart,
 } from '@cardstack/runtime-common/automation-spend';
@@ -206,13 +210,14 @@ async function spendingRefusal(
       // writer of the realm reads, so it never says what the person holds.
       return refuse(
         'insufficient-credits',
-        `The credits available to ${who.name}, after ${who.possessive} other automation runs in flight and unsettled AI batches, are below ${run ? "this run's" : "one run's"} minimum balance of ${minimum} credits`,
+        `The credits available to ${who.name}, after ${who.possessive} other automation runs in flight and unsettled AI batches, are below ${run ? "this run's" : "one run's"} minimum balance of ${creditsText(minimum)}`,
       );
     }
     if (creditCaps) {
       let capRefusal = await checkCreditCaps(querier, creditCaps, {
         excludeRunId: run?.id,
         now,
+        ceiling,
       });
       if (capRefusal) {
         return capRefusal;
@@ -257,33 +262,39 @@ interface CreditCaps {
 async function checkCreditCaps(
   querier: Querier,
   { automationId, dailyCredits, monthlyCredits, firstRunAt }: CreditCaps,
-  { excludeRunId, now }: { excludeRunId: string | undefined; now: number },
+  {
+    excludeRunId,
+    now,
+    ceiling,
+  }: { excludeRunId: string | undefined; now: number; ceiling: number },
 ): Promise<AdmissionRefusal | undefined> {
   if (typeof dailyCredits !== 'number' && typeof monthlyCredits !== 'number') {
     return undefined;
   }
-  let held =
-    (await creditsHeldByRunsInFlight(querier, {
-      automationId,
-      excludeRunId,
-    })) + (await creditsHeldByUnsettledAIBatches(querier, { automationId }));
+  let runs = await creditHoldOfRunsInFlight(querier, {
+    automationId,
+    excludeRunId,
+  });
+  let batches = await creditHoldOfUnsettledAIBatches(querier, {
+    automationId,
+  });
   let caps: [
     SpendingRefusalReason,
-    string,
+    CapPeriod,
     number | null | undefined,
     number,
     number,
   ][] = [
     [
       'daily-credit-cap-reached',
-      'today (UTC)',
+      DAILY_CAP,
       dailyCredits,
       utcDayStart(now),
       utcDayStart(now) + 24 * 60 * 60,
     ],
     [
       'monthly-credit-cap-reached',
-      'this month (UTC)',
+      MONTHLY_CAP,
       monthlyCredits,
       utcMonthStart(now),
       nextUTCMonthStart(now),
@@ -300,14 +311,118 @@ async function checkCreditCaps(
       continue;
     }
     let spent = await automationCreditsSince(querier, automationId, since);
-    if (spent + held >= cap) {
+    if (spent + runs.credits + batches.credits >= cap) {
       return refuse(
         reason,
-        `The automation was charged ${spent} credits ${period}, and its other runs in flight and its unsettled AI batches hold ${held}, which reaches its cap of ${cap}`,
+        capRefusalMessage({ period, cap, spent, runs, batches, ceiling }),
       );
     }
   }
   return undefined;
+}
+
+// A credit cap's period, in the words its refusal uses. The caps count UTC
+// days and months, which the refusal says once.
+interface CapPeriod {
+  limit: string;
+  when: string;
+  next: string;
+}
+const DAILY_CAP: CapPeriod = {
+  limit: 'daily limit',
+  when: 'today (UTC)',
+  next: 'the next UTC day',
+};
+const MONTHLY_CAP: CapPeriod = {
+  limit: 'monthly limit',
+  when: 'this month (UTC)',
+  next: 'the next UTC month',
+};
+
+// A credit cap's refusal, in plain words for the Automation card's runs list
+// and the run's log: the limit, what the automation's runs spent in its
+// period, what holds credits against it and why, and what lets runs start
+// again. Every figure is whole credits.
+//
+// Holds are what stop a run while nothing has been spent, so the refusal
+// names them: runs in flight hold the most each can cost until Boxel charges
+// them, and runs waiting for batched AI reserve twice the most their batches
+// can cost until the batches are answered (`BATCHED_AI_RESERVE_FACTOR`). When the
+// batches' reservations alone reach the limit, waiting for the next day or
+// month doesn't help, since a batch holds across them, so the refusal says
+// the limit is below what batched AI reserves and suggests a limit that fits
+// what was spent, what is held, and one more run (`ceiling`, the most one
+// run can cost).
+function capRefusalMessage({
+  period,
+  cap,
+  spent,
+  runs,
+  batches,
+  ceiling,
+}: {
+  period: CapPeriod;
+  cap: number;
+  spent: number;
+  runs: CreditHold;
+  batches: CreditHold;
+  ceiling: number;
+}): string {
+  let sentences = [
+    `This automation’s runs ${period.when} would reach its ${period.limit} of ${creditsText(cap)}.`,
+  ];
+  let runsHold = runs.runs > 0 && runs.credits > 0;
+  let batchesHold = batches.runs > 0 && batches.credits > 0;
+  let holds: string[] = [];
+  if (runsHold) {
+    holds.push(
+      runs.runs === 1
+        ? `1 run in flight holds ${creditsText(runs.credits)}, the most it can cost, until Boxel charges it`
+        : `${runs.runs} runs in flight hold ${creditsText(runs.credits)}, the most they can cost, until Boxel charges them`,
+    );
+  }
+  if (batchesHold) {
+    holds.push(
+      `${
+        batches.runs === 1
+          ? `1 run waiting for batched AI reserves ${creditsText(batches.credits)} until its batches are answered`
+          : `${batches.runs} runs waiting for batched AI reserve ${creditsText(batches.credits)} until their batches are answered`
+      } (a batch reserves twice the most its requests could cost)`,
+    );
+  }
+  sentences.push(
+    holds.length > 0
+      ? `They have spent ${creditsText(spent)} so far, but ${holds.join(', and ')}.`
+      : `They have spent ${creditsText(spent)}.`,
+  );
+  if (batchesHold && batches.credits >= cap) {
+    let perRun = batches.credits / batches.runs;
+    // Rounded up to a hundred credits: a limit to type in, not an exact sum.
+    let fits =
+      Math.ceil((spent + runs.credits + batches.credits + ceiling) / 100) * 100;
+    sentences.push(
+      `${
+        perRun >= cap
+          ? `The ${period.limit} is below what one run’s batched AI reserves (about ${creditsText(perRun)})`
+          : `The ${period.limit} is below what the waiting batches reserve`
+      }, so no run starts until the batches settle. A ${period.limit} of about ${creditsText(fits)} fits them and one more run. A realm administrator raises the limit in the edit view and resumes the automation.`,
+    );
+  } else {
+    // What was spent clears only in a new period; holds clear once Boxel
+    // charges their runs and their batches settle.
+    let startsAgain =
+      spent >= cap || (!runsHold && !batchesHold)
+        ? `once ${period.next} begins`
+        : runsHold && batchesHold
+          ? 'once Boxel charges those runs and the batches settle'
+          : runsHold
+            ? `once Boxel charges ${runs.runs === 1 ? 'that run' : 'those runs'}`
+            : 'once the batches settle';
+    sentences.push(
+      `Runs start again ${startsAgain}, or once a realm administrator raises the limit in the edit view and resumes the automation.`,
+    );
+  }
+  return sentences.join(' ');
 }
 
 // Unix seconds: the start of the UTC month after the one `now` falls in.

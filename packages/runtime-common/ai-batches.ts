@@ -5,7 +5,7 @@
 // row, to the person its run acted as, by the settle job once it ends.
 
 import { MANUAL_RUN_TRIGGER } from './automation-declaration.ts';
-import { runCreditHoldCounts } from './automation-runs.ts';
+import { runCreditHoldCounts, type CreditHold } from './automation-runs.ts';
 import { CREDITS_PER_USD } from './constants.ts';
 import type { DBAdapter } from './db.ts';
 import {
@@ -226,10 +226,21 @@ export async function creditsHeldByUnsettledAIBatches(
     | { actsAs: string; automationId?: undefined }
     | { automationId: RealmResourceIdentifier; actsAs?: undefined },
 ): Promise<number> {
+  return (await creditHoldOfUnsettledAIBatches(querier, filter)).credits;
+}
+
+// What `creditsHeldByUnsettledAIBatches` counts, with how many runs
+// submitted the batches that hold, so a refusal can say what holds.
+export async function creditHoldOfUnsettledAIBatches(
+  querier: Querier,
+  filter:
+    | { actsAs: string; automationId?: undefined }
+    | { automationId: RealmResourceIdentifier; actsAs?: undefined },
+): Promise<CreditHold> {
   let [row] = await querier([
     'SELECT COALESCE(SUM(COALESCE(b.reserved_credits, CAST(r.ai_reservations ->> b.run_ai_reservation AS numeric), b.estimated_usd *',
     param(2 * CREDITS_PER_USD),
-    ')), 0) AS held FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
+    ')), 0) AS held, COUNT(DISTINCT b.run_id) AS runs FROM ai_batches b LEFT JOIN automation_runs r ON r.id = b.run_id',
     'WHERE b.settled_at IS NULL',
     'AND b.submitted_at > now() - make_interval(secs =>',
     param(AI_BATCH_HOLD_SECONDS),
@@ -245,7 +256,7 @@ export async function creditsHeldByUnsettledAIBatches(
     'AND NOT',
     ...runCreditHoldCounts('r'),
   ] as Expression);
-  return Number(row?.held ?? 0);
+  return { credits: Number(row?.held ?? 0), runs: Number(row?.runs ?? 0) };
 }
 
 export function isFinalAIBatchState(state: string): boolean {

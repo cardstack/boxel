@@ -118,6 +118,20 @@ export async function automationCreditsSinceFor(
   return spent;
 }
 
+// A credit figure in a message a person reads, with its unit: whole credits
+// with thousands separators ("3,828 credits"), as the Automation card shows
+// credits. Charges and holds carry fractions of a credit; `roundUp` states a
+// most-it-could-cost figure without understating it.
+export function creditsText(
+  credits: number,
+  { roundUp = false }: { roundUp?: boolean } = {},
+): string {
+  // The epsilon keeps a float sum such as 2.0000000000000004 from rounding
+  // up to the next credit.
+  let whole = roundUp ? Math.ceil(credits - 1e-9) : Math.round(credits);
+  return `${whole.toLocaleString('en-US')} ${whole === 1 ? 'credit' : 'credits'}`;
+}
+
 // Unix seconds: the start of the UTC day `now` (unix seconds) falls in, the
 // day a daily credit cap counts.
 export function utcDayStart(now: number): number {

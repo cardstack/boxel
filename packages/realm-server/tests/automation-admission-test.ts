@@ -2730,6 +2730,11 @@ module(basename(import.meta.filename), function (hooks) {
         'monthly-credit-cap-reached',
       );
       assert.strictEqual(
+        (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
+        'This automation’s runs this month (UTC) would reach its monthly limit of 2,000 credits. They have spent 1,700 credits so far, but 1 run in flight holds 505 credits, the most it can cost, until Boxel charges it. Runs start again once Boxel charges that run, or once a realm administrator raises the limit in the edit view and resumes the automation.',
+        'the refusal says what was spent and what holds the rest',
+      );
+      assert.strictEqual(
         (await getAutomation(dbAdapter, automationId(SPENDING)))?.state,
         'active',
         'a run refused only for a cap had balance enough, so the automation isn’t waiting for credits',
@@ -2765,6 +2770,10 @@ module(basename(import.meta.filename), function (hooks) {
       let capped = await newRun(DAILY, { trigger: 'nightly' });
       let result = await attempt(capped, { checks: spending({ now }) });
       assert.strictEqual(result.reason, 'daily-credit-cap-reached');
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, capped.id))?.errorMessage,
+        'This automation’s runs today (UTC) would reach its daily limit of 600 credits. They have spent 600 credits. Runs start again once the next UTC day begins, or once a realm administrator raises the limit in the edit view and resumes the automation.',
+      );
 
       let tomorrow = Date.UTC(2026, 10, 17, 0, 5) / 1000;
       let next = await newRun(DAILY, { trigger: 'nightly' });
@@ -3003,8 +3012,48 @@ module(basename(import.meta.filename), function (hooks) {
       );
       assert.true(
         (await getAutomationRun(dbAdapter, over.id))?.errorMessage?.includes(
-          'unsettled AI batches',
+          '1 run waiting for batched AI reserves 1,500 credits until its batches are answered',
         ),
+        (await getAutomationRun(dbAdapter, over.id))?.errorMessage ?? '',
+      );
+    });
+
+    test('a credit cap that only batches’ reservations reach says the limit is below what batched AI reserves, in whole credits', async function (assert) {
+      let now = Date.UTC(2026, 10, 16, 12) / 1000;
+      await switchOn(BATCHED);
+      await fund(OWNER, 10_000);
+      // Two waiting runs whose batches each reserve a fraction of a credit
+      // over 1,914: together past the 2,000 monthly cap, though nothing has
+      // been spent and neither alone reaches it.
+      let first = await newRun(BATCHED, { trigger: 'nightly' });
+      let firstBatch = await submittedBatch(first, 1_914.084);
+      let second = await newRun(BATCHED, { trigger: 'nightly' });
+      let secondBatch = await submittedBatch(second, 1_914.084);
+
+      let refused = await newRun(BATCHED, { trigger: 'nightly' });
+      let result = await attempt(refused, { checks: spending({ now }) });
+      assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, refused.id))?.errorMessage,
+        'This automation’s runs this month (UTC) would reach its monthly limit of 2,000 credits. They have spent 0 credits so far, but 2 runs waiting for batched AI reserve 3,828 credits until their batches are answered (a batch reserves twice the most its requests could cost). The monthly limit is below what the waiting batches reserve, so no run starts until the batches settle. A monthly limit of about 4,900 credits fits them and one more run. A realm administrator raises the limit in the edit view and resumes the automation.',
+        'whole credits, what reserves them and why, and a limit that fits: 3,828 reserved and one 1,005-credit run, rounded up to a hundred',
+      );
+
+      // One run's batches alone reserve more than the limit.
+      for (let batch of [firstBatch, secondBatch]) {
+        await recordAIBatchSettled(dbAdapter, batch.batchId, {
+          usd: 0,
+          estimated: false,
+        });
+      }
+      let big = await newRun(BATCHED, { trigger: 'nightly' });
+      await submittedBatch(big, 2_100.4);
+      let again = await newRun(BATCHED, { trigger: 'nightly' });
+      result = await attempt(again, { checks: spending({ now }) });
+      assert.strictEqual(result.reason, 'monthly-credit-cap-reached');
+      assert.strictEqual(
+        (await getAutomationRun(dbAdapter, again.id))?.errorMessage,
+        'This automation’s runs this month (UTC) would reach its monthly limit of 2,000 credits. They have spent 0 credits so far, but 1 run waiting for batched AI reserves 2,100 credits until its batches are answered (a batch reserves twice the most its requests could cost). The monthly limit is below what one run’s batched AI reserves (about 2,100 credits), so no run starts until the batches settle. A monthly limit of about 3,200 credits fits them and one more run. A realm administrator raises the limit in the edit view and resumes the automation.',
       );
     });
 
