@@ -32,9 +32,12 @@ import { setupCatalogTestSubset } from './helpers/catalog-test-subset.ts';
 //   cards under `Person/` at `/people/:id`. It is served at the root of its
 //   canonical host, and under a path prefix on another host.
 // - Governed: only its owner may read it, and its policy, in the Org realm,
-//   opens its Home cards to visitors who aren't signed in, and nothing else.
-//   Fixed routes serve a Home card at `/about` and a Secret card at
-//   `/secret`, and a card id template serves the cards under `docs/`.
+//   opens its Home cards to reads and searches by visitors who aren't signed
+//   in, and nothing else. Fixed routes serve a Home card at `/about` and a
+//   Secret card at `/secret`, and a card id template serves the cards under
+//   `docs/`.
+// - Org: only its owner may read it, and it has no policy, so it refuses a
+//   visitor's search. A card id template serves its policy cards.
 const SITE = 'http://127.0.0.1:4444/sitemap-site/';
 const GOVERNED = 'http://127.0.0.1:4444/sitemap-governed/';
 const ORG = 'http://127.0.0.1:4444/sitemap-org/';
@@ -45,6 +48,7 @@ const SITE_HOST = 'site.localhost';
 const OTHER_HOST = 'other.localhost';
 const OTHER_PREFIX = '/blog/';
 const GOVERNED_HOST = 'governed.localhost';
+const ORG_HOST = 'org.localhost';
 
 const REALM_POLICY = {
   module: rri('@cardstack/catalog/realm-policy/realm-policy'),
@@ -131,7 +135,14 @@ const GOVERNED_CONFIG = withRoutes(
   },
 );
 
-// Opens the governed realm's Home cards to visitors who aren't signed in.
+const ORG_CONFIG = withRoutes(
+  realmConfigCardJSON({ name: 'Org' }),
+  [{ path: '/policies/:id', card: './policies/:id' }],
+  {},
+);
+
+// Opens the governed realm's Home cards to reads and searches by visitors who
+// aren't signed in.
 const GOVERNED_POLICY_CARD = JSON.stringify({
   data: {
     type: 'card',
@@ -139,7 +150,10 @@ const GOVERNED_POLICY_CARD = JSON.stringify({
       rules: [
         {
           targetType: { module: `${GOVERNED}home`, name: 'Home' },
-          grants: [{ operation: 'read', where: 'actor() == "anonymous"' }],
+          grants: [
+            { operation: 'read', where: 'actor() == "anonymous"' },
+            { operation: 'query', where: 'actor() == "anonymous"' },
+          ],
         },
       ],
     },
@@ -214,7 +228,7 @@ module(basename(import.meta.filename), function (hooks) {
         {
           realmURL: new URL(ORG),
           fileSystem: {
-            'realm.json': realmConfigCardJSON({ name: 'Org' }),
+            'realm.json': ORG_CONFIG,
             'policies/governed.json': GOVERNED_POLICY_CARD,
           },
           permissions: { ...ownerOnly },
@@ -294,6 +308,7 @@ module(basename(import.meta.filename), function (hooks) {
       await addHostURL(SITE, SITE_HOST, '/', true);
       await addHostURL(SITE, OTHER_HOST, OTHER_PREFIX, false);
       await addHostURL(GOVERNED, GOVERNED_HOST, '/', true);
+      await addHostURL(ORG, ORG_HOST, '/', true);
     },
     afterEach: stop,
   });
@@ -350,6 +365,13 @@ module(basename(import.meta.filename), function (hooks) {
       /^private\b/.test(response.headers['cache-control']),
       'a realm without public read can list different cards to different visitors',
     );
+  });
+
+  test('a realm that refuses a visitor its search lists no cards it would find with one', async function (assert) {
+    let response = await get('/sitemap.xml', ORG_HOST);
+
+    assert.strictEqual(response.status, 200, response.text);
+    assert.deepEqual(locs(response.text), []);
   });
 
   test('the sitemap carries an ETag, and a request that names it gets a 304', async function (assert) {

@@ -20,15 +20,23 @@ import {
 // A host route lookup the realm refused or failed to answer. `status` is the
 // status the page answers with: 429 when the realm rate-limited the visitor or
 // the server's search ceiling shed the search, 503 for anything else. `retryAfter` is the realm's `Retry-After`, when it
-// sent one.
+// sent one. `refused` is set when the realm turned the visitor away (401,
+// 403).
 export class HostRouteLookupError extends Error {
   status: 429 | 503;
   retryAfter: string | undefined;
-  constructor(message: string, status: 429 | 503, retryAfter?: string) {
+  refused: boolean;
+  constructor(
+    message: string,
+    status: 429 | 503,
+    retryAfter?: string,
+    refused = false,
+  ) {
     super(message);
     this.name = 'HostRouteLookupError';
     this.status = status;
     this.retryAfter = retryAfter;
+    this.refused = refused;
   }
 }
 
@@ -105,6 +113,11 @@ export function visitorHostRouteLookups({
             429,
             response.headers.get('Retry-After') ?? undefined,
           )
-        : new HostRouteLookupError(message, 503),
+        : new HostRouteLookupError(
+            message,
+            503,
+            undefined,
+            response?.status === 401 || response?.status === 403,
+          ),
   });
 }

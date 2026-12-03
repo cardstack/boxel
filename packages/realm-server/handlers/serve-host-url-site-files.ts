@@ -32,7 +32,8 @@ const log = logger('realm-server:host-routes');
 //   visitor who isn't signed in can read, once, at its canonical address on
 //   the realm's canonical host URL, whichever host URL the request came in
 //   on (ADR 033 §1.4). The cards and their addresses come from the index,
-//   as that visitor (`hostRouteSitemap`).
+//   as that visitor (`hostRouteSitemap`). A card the realm lets the visitor
+//   read but not find with a search is listed only by a fixed route.
 // - `robots.txt` allows every crawler and names the sitemap on the
 //   canonical host URL, the one whose addresses are all on its own host.
 //
@@ -72,13 +73,28 @@ export function createServeHostURLSiteFiles(
     let entries: HostRouteSitemapEntry[];
     try {
       let { routes } = await realm.getHostRoutes();
+      let lookups = visitorHostRouteLookups({
+        realm,
+        visitorHeaders: ctxt.req.headers,
+      });
       let sitemap = await hostRouteSitemap({
         routes,
         realmURL: new URL(realm.url),
-        ...visitorHostRouteLookups({
-          realm,
-          visitorHeaders: ctxt.req.headers,
-        }),
+        ...lookups,
+        // A realm can let a visitor read cards and still refuse them a
+        // search. The visitor can't list those cards then, so neither does
+        // the sitemap: the refusal isn't an error that passes when tried
+        // again.
+        listCards: async (request) => {
+          try {
+            return await lookups.listCards(request);
+          } catch (error) {
+            if (error instanceof HostRouteLookupError && error.refused) {
+              return { cards: [], complete: true };
+            }
+            throw error;
+          }
+        },
       });
       if (!sitemap.complete) {
         log.warn(
