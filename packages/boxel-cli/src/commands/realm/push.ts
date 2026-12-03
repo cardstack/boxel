@@ -49,6 +49,23 @@ const REALM_CHANGE_DESCRIPTIONS: Record<RealmChange, string> = {
   created: 'created on the realm',
 };
 
+function pathsWith(
+  changes: Map<string, RealmChange>,
+  change: RealmChange,
+): string[] {
+  return Array.from(changes)
+    .filter(([, c]) => c === change)
+    .map(([relativePath]) => relativePath);
+}
+
+// The first few paths of a list, for a one-line message.
+function previewPaths(paths: string[]): string {
+  const preview = paths.slice(0, 5).join(', ');
+  return paths.length > 5
+    ? `${preview}, and ${paths.length - 5} more`
+    : preview;
+}
+
 // A file the manifest has no realm mtime for can't be shown to have changed
 // on the realm, so it reads as unchanged.
 function realmChangeSinceLastSync(
@@ -352,12 +369,16 @@ class RealmPusher extends RealmSyncBase {
         console.log(`Skipping ${skipped} unchanged files`);
       }
 
-      if (realmChangedOnly.size > 0) {
-        const list = Array.from(realmChangedOnly.keys());
-        const preview = list.slice(0, 5).join(', ');
-        const suffix = list.length > 5 ? `, and ${list.length - 5} more` : '';
+      const realmEdited = pathsWith(realmChangedOnly, 'changed');
+      if (realmEdited.length > 0) {
         console.warn(
-          `Warning: left ${realmChangedOnly.size} file(s) as they are on the realm, which changed them since your last pull or push while your copies stayed the same: ${preview}${suffix}. Run \`boxel realm sync ${this.options.localDir} ${this.options.realmUrl}\` to bring those changes here, or push with --force to replace them with your copies.`,
+          `Warning: left ${realmEdited.length} file(s) as they are on the realm, which changed them since your last pull or push while your copies stayed the same: ${previewPaths(realmEdited)}. Run \`boxel realm sync ${this.options.localDir} ${this.options.realmUrl}\` to bring those changes here, or push with --force to replace them with your copies.`,
+        );
+      }
+      const realmDeleted = pathsWith(realmChangedOnly, 'deleted');
+      if (realmDeleted.length > 0) {
+        console.warn(
+          `Warning: didn't re-create ${realmDeleted.length} file(s) deleted on the realm since your last pull or push, which you haven't changed: ${previewPaths(realmDeleted)}. Delete your copies to accept the deletions, or push with --force to re-create them.`,
         );
       }
     }

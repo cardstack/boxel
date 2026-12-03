@@ -114,6 +114,25 @@ describe('realm push → changes made on the realm', () => {
     expect(realm.files.get('a.gts')).toBe('a2\n');
   });
 
+  it('warns about a realm deletion until the local copy is deleted too', async () => {
+    realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n', 'b.gts': 'b1\n' });
+    await runPull();
+    realm.remove('a.gts');
+
+    const warned = await runPush();
+    expect(warned.exitCode, warned.stderr).toBe(0);
+    expect(warned.stderr).toContain(
+      "didn't re-create 1 file(s) deleted on the realm",
+    );
+    expect(warned.stderr).toContain('Delete your copies');
+    expect(realm.files.has('a.gts')).toBe(false);
+
+    fs.rmSync(path.join(localDir, 'a.gts'));
+    const accepted = await runPush();
+    expect(accepted.exitCode, accepted.stderr).toBe(0);
+    expect(accepted.stderr).not.toContain('a.gts');
+  });
+
   it('treats the same edit made on both sides as in sync', async () => {
     realm = new FakeRealm(ROOT, { 'a.gts': 'a1\n' });
     await runPull();

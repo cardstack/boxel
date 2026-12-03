@@ -50,7 +50,7 @@ A profile must be active. If `boxel profile list` shows none, the user has to ru
 - If the local copy is unchanged, push leaves the realm's version and warns.
 - If the local copy changed too, push uploads nothing, lists the files and exits 1.
 
-Reconcile with `boxel realm sync …`, or rerun the push with `--force` to replace the realm's copies. A directory with no manifest (never pulled, or populated by `git clone`) can't tell the two kinds of change apart, so push uploads every file there and replaces what the realm has.
+Reconcile with `boxel realm sync …`, or rerun the push with `--force` to replace the realm's copies. For a file the realm deleted, delete the local copy to accept the deletion. Push also stops with exit 1, uploading nothing, when it can't read the realm's modification times: retry, since without them it can't tell which files changed on the realm. A directory with no manifest (never pulled, or populated by `git clone`) can't tell the two kinds of change apart, so push uploads every file there and replaces what the realm has.
 
 ## Pushing without realm events (`--no-realm-events`)
 
