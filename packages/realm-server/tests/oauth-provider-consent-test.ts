@@ -422,6 +422,16 @@ module(basename(import.meta.filename), function (hooks) {
         ),
         'precondition: a scope is marked as a caution',
       );
+      assert.deepEqual(
+        response.body.resources[0].scopes.map(
+          ({ description }: { description: string }) => description,
+        ),
+        [
+          'See the cards and files in your workspaces.',
+          'Create, change and delete cards and files, upload files, and create workspaces.',
+        ],
+        "consent names what the connector's tools do",
+      );
     });
 
     test('only the scopes asked for are described', async function (assert) {
