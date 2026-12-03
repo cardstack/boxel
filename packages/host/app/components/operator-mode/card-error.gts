@@ -153,8 +153,8 @@ export default class CardErrorComponent extends Component<Signature> {
         box-shadow: 0 1px 0 0 rgba(0 0 0 / 15%);
       }
       /* The consumer sets --boxel-card-header-text-color from the realm's own
-         colour — white for a dark realm — which says nothing about the grey
-         painted above. Name a colour that belongs to this background, the way
+         color — white for a dark realm — which says nothing about the gray
+         painted above. Name a color that belongs to this background, the way
          the error state names its own. */
       .error-header.pending :deep(.card-type-display-name),
       .error-header.pending :deep(.boxel-loading-indicator) {
