@@ -2446,7 +2446,7 @@ module(basename(import.meta.filename), function (hooks) {
       await assertRefused(assert, short, result, calls, 'insufficient-credits');
       let message = (await getAutomationRun(dbAdapter, short.id))?.errorMessage;
       assert.true(
-        message?.includes('1000 credits'),
+        message?.includes('1,000 credits'),
         'the refusal names the minimum',
       );
       assert.false(
@@ -2828,7 +2828,7 @@ module(basename(import.meta.filename), function (hooks) {
       await assertRefused(assert, short, result, calls, 'insufficient-credits');
       assert.true(
         (await getAutomationRun(dbAdapter, short.id))?.errorMessage?.includes(
-          `${batchedCeiling} credits`,
+          `${batchedCeiling.toLocaleString('en-US')} credits`,
         ),
         'the refusal names the doubled minimum',
       );
