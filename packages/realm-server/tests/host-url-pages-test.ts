@@ -471,10 +471,13 @@ module(basename(import.meta.filename), function (hooks) {
       'a card no route fits is served at its own path',
     );
 
+    // A path a card id pattern fits that holds no card matches no route
+    // path, so it is served as it was before routes, with no redirect.
     let missing = await page('/team/missing', GOVERNED_HOST);
+    assert.strictEqual(missing.status, 200, missing.text.slice(0, 300));
     assert.strictEqual(
-      missing.status,
-      404,
+      missing.headers.location,
+      undefined,
       'a path the pattern fits that holds no card is not redirected',
     );
   });
