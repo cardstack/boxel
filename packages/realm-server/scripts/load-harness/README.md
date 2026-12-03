@@ -798,6 +798,51 @@ Staging and production realm servers have different memory limits, so compare
 **ratios** — searches per minute, heap per in-flight search — rather than
 absolute ceilings, whenever the two environments are being read together.
 
+## Host route requests
+
+`run-routes.ts` measures a different thing from `run-load.ts`: what a page
+request costs on a realm served at a host URL, per kind of host route. A
+fixed route serves its card with no lookup. A dynamic route runs a load by id
+(a card id template) or an indexed search (a field match) per level, plus one
+for each sibling route that missed before it, with no cache in front. The
+driver sends anonymous `Accept: text/html` requests, as a visitor's browser
+does, and reads each dynamic route against a fixed route that serves the same
+type of card, so the difference is the routing and not the render.
+
+```sh
+node blog-routes/generate-realm.ts --out ./blog-realm --posts 2000
+boxel realm create blog-route-bench "Blog route bench"
+boxel realm push ./blog-realm <realm url>
+node blog-routes/mount-site.ts --csv ./accounts.csv --realm <realm url>
+node run-routes.ts --site <host URL> --manifest ./blog-realm.manifest.json \
+  --psql "docker exec -i boxel-pg psql -U postgres -d boxel" \
+  --idle-window 30 --server-pid <realm server pid>
+node run-routes.ts … --mode concurrent --concurrency 1,8,32,64 --duration 30
+```
+
+`generate-realm.ts` writes a blog — posts with authors and tags, and a few
+pages — whose `realm.json` has one route of each form: a card id template, a
+field match, a field match nested in another, and three siblings that share
+`/:slug`, so a path can resolve on the first, after one miss, after two, or
+miss all three. It writes a manifest beside the realm that lists each
+scenario's paths, the status a correct answer has, and its baseline.
+`mount-site.ts` grants anyone read access, which an anonymous visitor needs
+for any route to resolve, and mounts the realm at its Boxel Space URL.
+
+`--mode serial` (the default) times one request at a time per scenario: the
+cost a route adds with no contention. `--mode concurrent` runs every scenario
+at once from a pool of clients, per concurrency level: how that cost grows as
+the rate rises. Each request picks a path at random, so a run spreads over the
+realm's cards.
+
+The database figures are counters for the whole database, so they include
+what every other client of it did in the window. `--idle-window` reads the
+rate the stack produces with no requests from the driver and takes it off
+each phase. On a shared development stack that background is large and
+changes, so read the per-request figures as approximate and repeat a run
+before trusting a small difference. `--server-pid` reads the realm server's
+CPU and memory, and works only when the driver runs on the server's machine.
+
 ## Safety
 
 The scripts **refuse to run against production** — any `boxel.ai` host is
@@ -809,6 +854,9 @@ purpose; doing that to production is an outage for real users.
 - `setup-realm.ts` — create the realm, push contents, wait for the index, grant the other accounts
 - `run-load.ts` — the driver
 - `dist/run-load.mjs` — the driver bundled for a box with no checkout (`pnpm load-harness:bundle`; not committed)
+- `run-routes.ts` — page requests per kind of host route
+- `blog-routes/generate-realm.ts` — a blog-sized realm with one host route of each form, and its request manifest
+- `blog-routes/mount-site.ts` — make a realm readable by anyone and mount it at a host URL
 - `workload.experiments.json` — the standard workload, for comparable numbers
 - `workload.example.json` — the shape of a workload file
 - `lib/derive-workload.ts` — ranking a realm's `_types` into a workload
