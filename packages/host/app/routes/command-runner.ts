@@ -154,11 +154,17 @@ export default class CommandRunnerRoute extends Route<CommandRunnerModel> {
   // loader epoch, which commands don't carry, and no realm events reach a
   // prerender tab. A loader kept from an earlier command answers with the
   // modules it evaluated then — one whose evaluation threw stays `broken`, and
-  // an edited one keeps its old code — so every command gets a fresh loader,
-  // and a store emptied of instances built from the old loader's classes.
+  // an edited one keeps its old code — so every command gets a fresh loader.
   // Clearing the fetch cache is what makes the reset unconditional:
   // `resetLoader` skips a reset that comes within 250 ms of the last one
   // unless it is asked to clear it.
+  //
+  // Every command also gets an empty store, and not only because the
+  // instances it held were built from the old loader's classes. The store
+  // answers a read from an instance it already holds without asking the
+  // realm, and nothing else empties it in this tab, so a card an earlier
+  // command loaded would hide every later write to it, even when no module
+  // changed.
   //
   // This relies on the pool leasing a tab to one command at a time. Running
   // several commands in one tab at once would replace the loader under the
