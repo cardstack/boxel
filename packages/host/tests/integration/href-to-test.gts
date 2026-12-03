@@ -162,7 +162,10 @@ module('Integration | hrefTo', function (hooks) {
       },
     }));
     // The app starts this service at boot; a rendering test has no boot.
-    getService('host-route-links');
+    // The index above rendered each card's head, whose og:url is a link, so
+    // the service read the realm's routes in visits with no job, as the
+    // tests' HTML visits are. Those tests read the routes themselves.
+    getService('host-route-links').resetState();
     ({ hrefTo } = await getService('loader-service').loader.import<
       typeof HrefToModule
     >('@cardstack/base/href-to'));

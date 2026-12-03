@@ -1913,6 +1913,11 @@ module('Acceptance | host mode tests', function (hooks) {
         'service:host-mode-service',
         StubDynamicRoutingHostModeService,
       );
+      // The realm's index rendered each card's head, whose og:url is a
+      // routed link, so the link service already holds the host mode
+      // service the outer stub gave it. A new link service takes this one.
+      ownerWithUnregister.unregister?.('service:host-route-links');
+      owner.lookup('service:host-route-links');
       lookups = [];
       searchGate = undefined;
       searchStarted = undefined;
