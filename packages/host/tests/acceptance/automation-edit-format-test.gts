@@ -1110,7 +1110,10 @@ module('Acceptance | automation edit format', function (hooks) {
     await waitFor('[data-test-automation-fitted-no-script]');
     assert
       .dom('[data-test-automation-fitted-when]')
-      .hasText('Once, at 9:00 AM on Jun 10, 2030');
+      .includesText('Once, at 9:00 AM on Jun 10, 2030');
+    assert
+      .dom('[data-test-automation-fitted-when] .af__zone-long')
+      .hasText('Chicago time', "a one-time run names the trigger's zone");
     assert
       .dom('[data-test-automation-fitted-more]')
       .doesNotExist('one trigger has nothing more to count');
