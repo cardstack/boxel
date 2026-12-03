@@ -532,8 +532,8 @@ interface RealmAutomationsSignature {
     // automation button.
     createCard?: CreateCardFn;
     // Whether the view around the section lists the automation notices for
-    // the viewer itself, above the section. The section then leaves its own
-    // list of those notices out, and still marks each such automation's row.
+    // the viewer itself, above the section. The section then leaves out its
+    // own list of those notices, and marks each such automation's row.
     noticesListedAbove?: boolean;
     // A request from the view around the section to reveal an automation:
     // the section scrolls the automation's row into view, moves the list's
@@ -1048,9 +1048,8 @@ interface RealmAutomationNoticesSignature {
 // edit view (the view the dashboard's Realm Settings opens): a call to action
 // listing each automation that needs the viewer, with Show, which brings that
 // automation into view and marks the automation in the view's own Automations
-// console.
-// Renders nothing while no automation needs the viewer. It reads the same
-// route the console reads, again on each realm event that can change a
+// console. Renders nothing while no automation needs the viewer. It reads the
+// same route the console reads, again on each realm event that can change a
 // notice.
 export class RealmAutomationNotices extends GlimmerComponent<RealmAutomationNoticesSignature> {
   @tracked private noticed: Automation[] = [];
