@@ -19,7 +19,6 @@ import {
   endRuntimeDependencyTrackingSession,
   activeRuntimeDependencyTrackingSessionKey,
   formattedError,
-  hostRouteReadsRecordedURL,
   loadCardDef,
   snapshotRuntimeDependencies,
   capturesMetaFromRoster,
@@ -1411,9 +1410,8 @@ export default class RenderRoute extends Route<Model> {
     // isolated render so the HTML rendering still reports the dependencies
     // it pulled in. Cleared at the top of #buildModel so a later card in the
     // same tab can never read a predecessor's snapshot.
-    (globalThis as any).__boxelRenderCapturedDeps = this.#reportedDeps(
-      model.capturedDeps,
-    );
+    (globalThis as any).__boxelRenderCapturedDeps =
+      this.network.virtualNetwork.unresolveURLs(model.capturedDeps);
     // The dependency tracker keeps accumulating for this card's session after
     // settle — child-route renders (a declared capture's capture-only
     // component, ancestor format renders) load through the same tracker but
@@ -1422,7 +1420,7 @@ export default class RenderRoute extends Route<Model> {
     // component's loads still fan into the row's deps. Cleared alongside the
     // snapshot at the top of #buildModel.
     (globalThis as any).__boxelRenderRefreshCapturedDeps = () => {
-      let deps = this.#reportedDeps(
+      let deps = this.network.virtualNetwork.unresolveURLs(
         snapshotRuntimeDependencies({ excludeQueryOnly: true }).deps,
       );
       (globalThis as any).__boxelRenderCapturedDeps = deps;
@@ -1597,32 +1595,6 @@ export default class RenderRoute extends Route<Model> {
       (globalThis as any).__waitForRenderLoadStability = undefined;
       (globalThis as any).__boxelLastAttemptedRenderCardId = undefined;
     });
-  }
-
-  // The dependencies an HTML visit reports for the row it renders
-  // (unresolved/prefix form): what the render read, and the entry that says
-  // this render records a read of the realm's routes when a link makes one
-  // (`hostRouteReadsRecordedURL`). The entry is there for a render with no
-  // link too, so that a change to the realm's routes can tell a card with no
-  // link from one whose HTML was stored by a render that records no read.
-  // Only the report carries it, not the model's own dependencies, which an
-  // index visit stores as the row's.
-  #reportedDeps(deps: string[]): string[] {
-    let recorded: string[] = [];
-    let realm = (globalThis as unknown as { __boxelConsumingRealm?: string })
-      .__boxelConsumingRealm;
-    if (realm) {
-      try {
-        recorded = [
-          hostRouteReadsRecordedURL(
-            this.network.virtualNetwork.toURL(realm).href,
-          ),
-        ];
-      } catch {
-        // No realm to name: links keep card URLs, and no read is recorded.
-      }
-    }
-    return this.network.virtualNetwork.unresolveURLs([...deps, ...recorded]);
   }
 
   #setupTransitionHelper(id: string, nonce: string, options: string) {

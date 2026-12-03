@@ -178,11 +178,9 @@ a host URL MUST NOT change the routed path of an address. The server MUST NOT wo
 out a routed address when a response leaves it. Translating between the
 realm's URL and a host URL at that boundary is ADR 033 §1.5: it changes the
 URL an address is on, never its routed path. A render that works out an
-address MUST record that its card read the realm's routes, and every HTML
-visit of a card MUST record that its render makes that record. A change to
-the realm's routes MUST run again the HTML visit of each card that holds the
-record of a read, and of each card whose stored HTML doesn't say that its
-render makes one. A link into another realm MUST keep that card's own URL.
+address MUST record that its card read the realm's routes. A change to the
+realm's routes MUST run again the HTML visit of each card that holds that
+record. A link into another realm MUST keep that card's own URL.
 
 ### 1.8. Links are portable across realms
 
@@ -271,10 +269,9 @@ whether a host URL exists [17]. Only the cards that read the routes have a
 visit run again, because only their stored HTML can hold a routed address,
 and a realm of thousands of cards has few with links [19]. The record is
 made for a link that gets no routed address too, because a route added later
-can give it one. A card's stored HTML says that its render makes the record,
-so a card with no link is told from one stored by a render that made none,
-card by card: a realm with no link runs each visit once and then none
-[20]. A change to a realm's host URLs that changes
+can give it one. HTML stored by a render that made no record keeps its
+addresses until its card next renders: when renders began to make the
+record, only test cards had links [20]. A change to a realm's host URLs that changes
 the URL its stored HTML is on runs the HTML visits again too (ADR 033 §1.8),
 but it changes only that URL, never a path.
 
@@ -316,9 +313,10 @@ A hand-written redirect is explicit [10].
 - **Every HTML visit of the realm runs again on a route change.** It needs
   no record of which cards read the routes, but it renders every card of
   the realm for a change that reaches the few with links [19].
-- **A flag on the realm says that its stored HTML holds the records, set
-  once a card holds one.** A realm with no link never sets it, so each
-  change to its routes would run every visit [20].
+- **A way to find stored HTML that holds a link and no record** (a flag on
+  the realm, set once a card holds the record, or a second record that every
+  HTML visit makes). It would run again the visits of HTML stored before
+  renders made the record, and only test cards had links then [20].
 - **A realm with no host URL keeps card URLs [16].** The realm's URL serves
   its routes when the realm is publicly readable, so this would take the
   `href` from links to pages that work. A realm gaining its first host URL
@@ -364,8 +362,8 @@ A hand-written redirect is explicit [10].
     keeps its route, validated with the definition the stored tree holds.
 19. Matic Jurglic, 2026-12-02: chose that a route change renders again only
     the cards that read the routes, not the whole realm.
-20. Matic Jurglic, 2026-12-03: asked that a realm with no link not render
-    in full on each route change.
+20. Matic Jurglic, 2026-12-03: chose not to find HTML stored before renders
+    recorded their reads of the routes, because only test cards had links.
 
 ## 5. Remediation
 

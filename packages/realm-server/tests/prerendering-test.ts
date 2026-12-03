@@ -10761,22 +10761,9 @@ module(basename(import.meta.filename), function () {
           `file extract deps match the fused visit as a set: only in the index visit ${JSON.stringify(onlyIndex)}, only in the fused visit ${JSON.stringify(onlyFused)}`,
         );
       }
-      // Only the prerender-html visit reports that its render records a read
-      // of the realm's routes (`hostRouteReadsRecordedURL`): the entry is for
-      // the stored HTML's row, and a fused visit's deps are the index row's.
-      let recordsRouteReads = (dep: string) =>
-        dep.endsWith('_host-routes/recorded');
-      assert.strictEqual(
-        (html.card?.deps ?? []).filter(recordsRouteReads).length,
-        1,
-        `the prerender-html visit reports that its render records route reads: ${JSON.stringify(html.card?.deps ?? null)}`,
-      );
       assert.deepEqual(
         [
-          ...new Set([
-            ...(index.card?.deps ?? []),
-            ...(html.card?.deps ?? []).filter((dep) => !recordsRouteReads(dep)),
-          ]),
+          ...new Set([...(index.card?.deps ?? []), ...(html.card?.deps ?? [])]),
         ].sort(),
         [...new Set(fused.card?.deps ?? [])].sort(),
         'union of the two visits card deps matches the fused deps as a set',

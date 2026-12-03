@@ -162,9 +162,8 @@ module(basename(import.meta.filename), function (hooks) {
       )})`,
     );
 
-    // The stored HTML of each card says that its render records a read of
-    // the routes: the shelf made one, the post did not. So the change renders
-    // only the shelf.
+    // The shelf's stored HTML holds the record of its read of the routes.
+    // The post's holds none, so the change renders only the shelf.
     let postBefore = await prerenderedHtmlRowFor(testDbAdapter, postURL);
     let indexBaseline = (await newestIndexJob())?.id ?? 0;
     await realm.write(

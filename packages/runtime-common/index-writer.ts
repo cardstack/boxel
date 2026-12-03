@@ -48,7 +48,6 @@ import type { DBAdapter } from './db.ts';
 import type { CaptureManifest } from './capture-spec.ts';
 import type { RealmMetaTable } from './index-structure.ts';
 import {
-  hostRouteReadsRecordedURL,
   hostRouteTypeRefs,
   hostRoutesReadURL,
   readRawHostRoutingRules,
@@ -3699,21 +3698,14 @@ export class Batch {
   //
   // A render that gives a link its address records its read of the routes as
   // a dependency of its row (`hostRoutesReadURL`), so the rows to render are
-  // the ones that hold it. Two more kinds of row are rendered:
+  // the ones that hold it. A row whose stored HTML is behind its index row
+  // is rendered too: an HTML job is still to render it, and may have read the
+  // routes before this commit. Its dependencies are not stored yet, so
+  // nothing says whether it has a link.
   //
-  //  - a card whose stored HTML doesn't say that its render records such a
-  //    read (`hostRouteReadsRecordedURL`). The HTML may hold an address with
-  //    no record of the read behind it. The render this commit hands it to
-  //    stores the record, so each such card is rendered for this reason once.
-  //  - a row whose stored HTML is behind its index row. An HTML job is still
-  //    to render it, and may have read the routes before this commit. Its
-  //    dependencies are not stored yet, so nothing says whether it has a
-  //    link.
-  //
-  // A file's stored HTML holds no address from the routes: no file template
-  // makes a link with `hrefTo`, and a file row's dependencies are those of
-  // its extract, not of its render. So a file is rendered only with the card
-  // at its URL, or when its HTML is behind.
+  // Stored HTML that holds a link and no record is not found: HTML stored by
+  // a render that recorded no read keeps its addresses until its card next
+  // renders.
   //
   // Only the split path renders again. A fused pass renders in its visits,
   // which are over when the commit compares the routes.
@@ -3729,7 +3721,7 @@ export class Batch {
     // Read before the dependencies: an HTML job that stores a row between
     // the two reads is then found by one of them.
     let rows = (await this.#query([
-      `SELECT i.url, i.type, (ph.url IS NULL OR ph.generation < i.generation) AS html_behind`,
+      `SELECT i.url, (ph.url IS NULL OR ph.generation < i.generation) AS html_behind`,
       'FROM boxel_index AS i LEFT JOIN prerendered_html AS ph',
       'ON ph.url = i.url AND ph.realm_url = i.realm_url AND ph.type = i.type',
       'WHERE',
@@ -3741,25 +3733,19 @@ export class Batch {
         ]),
         any([['i.is_deleted = false'], ['i.is_deleted IS NULL']]),
       ]),
-    ] as Expression)) as (Pick<BoxelIndexTable, 'url' | 'type'> & {
+    ] as Expression)) as (Pick<BoxelIndexTable, 'url'> & {
       html_behind: boolean | number | null;
     })[];
-    let urlsThatHold = async (dependency: string) =>
-      new Set(
-        (await this.itemsThatReference(dependency)).map(({ url }) => url),
-      );
-    let readers = await urlsThatHold(hostRoutesReadURL(this.realmURL));
-    let recording = await urlsThatHold(
-      hostRouteReadsRecordedURL(this.realmURL),
+    let readers = new Set(
+      (await this.itemsThatReference(hostRoutesReadURL(this.realmURL))).map(
+        ({ url }) => url,
+      ),
     );
     let urls = [
       ...new Set(
         rows
           .filter(
-            ({ url, type, html_behind }) =>
-              Boolean(html_behind) ||
-              (type === 'instance' &&
-                (readers.has(url) || !recording.has(url))),
+            ({ url, html_behind }) => Boolean(html_behind) || readers.has(url),
           )
           .map(({ url }) => url),
       ),
