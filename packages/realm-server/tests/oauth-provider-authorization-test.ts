@@ -631,6 +631,14 @@ module(basename(import.meta.filename), function () {
           'client-not-allowed',
         ],
         [
+          // Signing in as the user is the Boxel API's alone, so a client that
+          // registered itself never gets it (ADR 021 §1.6).
+          'boxel:sign-in-as-you, for a client that registered itself',
+          { resource: ISSUER, scope: 'boxel:sign-in-as-you' },
+          'invalid_target',
+          'client-not-allowed',
+        ],
+        [
           'a scope the named resource does not offer',
           { scope: 'boxel:read test:a' },
           'invalid_scope',

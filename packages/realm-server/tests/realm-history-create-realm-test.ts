@@ -15,6 +15,7 @@ import {
   testRealmURLFor,
 } from './helpers/index.ts';
 import { FailableChangeJournal } from './helpers/failable-change-journal.ts';
+import { recordNewRealms } from './helpers/realm-history.ts';
 import { createJWT as createRealmServerJWT } from '../utils/jwt.ts';
 
 // Creating a realm writes its seed files straight to disk, outside the realm,
@@ -67,22 +68,6 @@ module(basename(import.meta.filename), function (hooks) {
       paths,
       partial,
     }));
-  }
-
-  // Turns recording on for every realm registered from here on, as the
-  // rollout does for new realms once it reaches an environment. Each test
-  // starts from its own copy of the database, so the trigger ends with it.
-  async function recordNewRealms() {
-    await dbAdapter.execute(`
-      CREATE FUNCTION record_new_realm() RETURNS trigger AS $$
-      BEGIN
-        INSERT INTO realm_history_state (realm_id, enabled) VALUES (NEW.id, true);
-        RETURN NEW;
-      END
-      $$ LANGUAGE plpgsql`);
-    await dbAdapter.execute(`
-      CREATE TRIGGER record_new_realm AFTER INSERT ON realm_registry
-      FOR EACH ROW EXECUTE FUNCTION record_new_realm()`);
   }
 
   async function createRealm(ownerUserId: string): Promise<string> {
@@ -138,7 +123,7 @@ module(basename(import.meta.filename), function (hooks) {
   }
 
   test('a new realm leaves one scan event, by its creator', async function (assert) {
-    await recordNewRealms();
+    await recordNewRealms(dbAdapter);
     let creator = `@user-${uuidv4()}:localhost`;
 
     let realmURL = await createRealm(creator);
@@ -165,7 +150,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a journal failure leaves no event and still creates the realm', async function (assert) {
-    await recordNewRealms();
+    await recordNewRealms(dbAdapter);
     journal.failNext = true;
 
     let realmURL = await createRealm(`@user-${uuidv4()}:localhost`);
@@ -178,7 +163,7 @@ module(basename(import.meta.filename), function (hooks) {
   });
 
   test('a new realm whose registration fails to commit after the append reports no written event', async function (assert) {
-    await recordNewRealms();
+    await recordNewRealms(dbAdapter);
     journal.failCommitNext = true;
 
     await assert.rejects(

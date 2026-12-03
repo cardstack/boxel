@@ -14,8 +14,10 @@ import type { ReportRunChange } from '@cardstack/runtime-common/automation-run-e
 import { readRequestBytes } from '../middleware/index.ts';
 import { readPlatformSecret } from '../lib/platform-secrets.ts';
 import {
+  AI_BATCH_WEBHOOK_LOG,
   AI_BATCH_WEBHOOK_SECRET_NAME,
   callOpenRouterBatchAPI,
+  describeSignatureRefusal,
   openRouterBatchURL,
   readOpenRouterBatch,
   verifyOpenRouterSignature,
@@ -90,26 +92,32 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
     } catch (error) {
       log.error(`could not read the batch webhook signing secret:`, error);
     }
+    // What the delivery says about itself, for the log lines below: its
+    // length and the batch its body names. Neither is trusted until the
+    // signature verifies.
+    let about = `body ${rawBody.length} bytes, naming batch ${namedBatchId(rawBody) ?? '(none)'}`;
     if (!secret) {
       let report = reportedMissingSecret ? log.warn : log.error;
       reportedMissingSecret = true;
       report(
-        `a batch webhook arrived and the platform secret ${AI_BATCH_WEBHOOK_SECRET_NAME} isn't set, so it can't be verified; the minute tick reads the batch's status instead`,
+        `${AI_BATCH_WEBHOOK_LOG.noSecret}, so it can't be verified; the minute tick reads the batch's status instead (${about})`,
       );
       send(ctxt, 503, { error: 'The webhook signing secret is not set' });
       return;
     }
-    if (
-      !verifyOpenRouterSignature({
-        header: ctxt.get('X-OpenRouter-Signature') || undefined,
-        rawBody,
-        secret,
-      })
-    ) {
-      log.warn(`refused a batch webhook whose signature doesn't verify`);
+    let check = verifyOpenRouterSignature({
+      header: ctxt.get('X-OpenRouter-Signature') || undefined,
+      rawBody,
+      secret,
+    });
+    if (!check.verified) {
+      log.warn(
+        `${AI_BATCH_WEBHOOK_LOG.refused}: ${describeSignatureRefusal(check)} (${about})`,
+      );
       send(ctxt, 401, { error: 'Invalid webhook signature' });
       return;
     }
+    log.info(`${AI_BATCH_WEBHOOK_LOG.verified} (${about})`);
 
     let event:
       | { id?: unknown; type?: unknown; data?: { id?: unknown } }
@@ -151,7 +159,9 @@ export function handleAIBatchCallback(args: AIBatchCallbackArgs) {
     let batch = await getAIBatch(dbAdapter, batchId);
     if (!batch) {
       // The submit may not have recorded it yet; a redelivery finds it.
-      log.warn(`a ${type} webhook named batch ${batchId}, which has no record`);
+      log.warn(
+        `a ${type} webhook named batch ${batchId}${AI_BATCH_WEBHOOK_LOG.noRecord}`,
+      );
       send(ctxt, 404, { error: `No batch ${batchId}` });
       return;
     }
@@ -256,6 +266,19 @@ async function readFinalState(
     }
     await new Promise((wake) => setTimeout(wake, retryMs[retry]));
   }
+}
+
+// The batch id a delivery's body names, when it has one shaped like an id,
+// for a log line. The body isn't trusted here, so anything else, including
+// text that could forge a log line, gives undefined.
+function namedBatchId(rawBody: Buffer): string | undefined {
+  let id: unknown;
+  try {
+    id = JSON.parse(rawBody.toString('utf8'))?.data?.id;
+  } catch {
+    return undefined;
+  }
+  return typeof id === 'string' && /^[\w.-]{1,128}$/.test(id) ? id : undefined;
 }
 
 function send(ctxt: Koa.Context, status: number, body: unknown) {

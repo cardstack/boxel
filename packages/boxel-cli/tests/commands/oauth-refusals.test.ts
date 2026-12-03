@@ -9,7 +9,6 @@ import { browse, registerBrowseCommand } from '../../src/commands/browse.ts';
 import { capture, registerCaptureCommand } from '../../src/commands/capture.ts';
 import { runCommand } from '../../src/commands/run-command.ts';
 import { BoxelCLIClient } from '../../src/lib/boxel-cli-client.ts';
-import { OAUTH_REFUSALS } from '../../src/lib/oauth-refusals.ts';
 import { ProfileManager } from '../../src/lib/profile-manager.ts';
 import {
   RealmSyncBase,
@@ -20,14 +19,16 @@ const REALM_SERVER_URL = 'https://realms.example.test/';
 const REALM_URL = `${REALM_SERVER_URL}example-user/example-realm/`;
 const USER_ID = '@example-user:example.test';
 
-describe('commands an OAuth profile refuses', () => {
+const MATRIX_URL = 'https://matrix.example.test/';
+
+describe('commands an OAuth profile runs by signing in as its user', () => {
   let dir: string;
   let pm: ProfileManager;
-  let fetchSpy: ReturnType<typeof vi.fn>;
+  let requests: { method: string; url: string; authorization: string | null }[];
+  let signInAsYou: () => Response;
+  let signInBodies: unknown[];
 
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-oauth-refusals-'));
-    pm = new ProfileManager(dir);
+  function addProfile(scope: string) {
     pm.addOAuthProfile(
       USER_ID,
       {
@@ -37,16 +38,99 @@ describe('commands an OAuth profile refuses', () => {
         refreshToken: 'refresh-token-placeholder',
         accessExpiresAt: new Date(Date.now() + 600_000).toISOString(),
         connectionEndsAt: new Date(Date.now() + 86_400_000).toISOString(),
+        scope,
       },
-      {
-        matrixUrl: 'https://matrix.example.test/',
-        realmServerUrl: REALM_SERVER_URL,
-      },
+      { matrixUrl: MATRIX_URL, realmServerUrl: REALM_SERVER_URL },
     );
-    fetchSpy = vi.fn(async () => {
-      throw new Error('no request should be made');
+  }
+
+  function jsonApi(status: number, body: unknown): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/vnd.api+json' },
     });
-    vi.stubGlobal('fetch', fetchSpy);
+  }
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxel-oauth-sign-in-as-'));
+    pm = new ProfileManager(dir);
+    addProfile('boxel:read boxel:write boxel:sign-in-as-you');
+    requests = [];
+    signInBodies = [];
+    signInAsYou = () =>
+      jsonApi(201, {
+        data: {
+          type: 'realm-server-session',
+          attributes: {
+            token: 'server-session',
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          },
+        },
+      });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        let url = input instanceof Request ? input.url : String(input);
+        let method = init?.method ?? 'GET';
+        requests.push({
+          method,
+          url,
+          authorization: new Headers(init?.headers).get('Authorization'),
+        });
+        if (url === `${REALM_SERVER_URL}_oauth-sign-in-token`) {
+          let body = JSON.parse(String(init?.body));
+          signInBodies.push(body);
+          let purpose = body.data.attributes.for;
+          if (purpose === 'browser') {
+            let refused = signInAsYou();
+            return refused.ok
+              ? jsonApi(201, {
+                  data: {
+                    type: 'login-token',
+                    attributes: {
+                      loginToken: 'login-token',
+                      expiresInMs: 120_000,
+                    },
+                  },
+                })
+              : refused;
+          }
+          return signInAsYou();
+        }
+        if (url === `${REALM_SERVER_URL}_oauth-provider/token`) {
+          return new Response(
+            JSON.stringify({
+              access_token: 'renewed-access-token',
+              refresh_token: 'renewed-refresh-token',
+              expires_in: 600,
+              token_type: 'Bearer',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url === `${REALM_SERVER_URL}_capture`) {
+          return jsonApi(201, {
+            data: {
+              type: 'capture-result',
+              attributes: {
+                status: 'ready',
+                contentType: 'image/png',
+                captures: [
+                  {
+                    name: null,
+                    url: `${REALM_URL}captures/Card-1.png`,
+                    width: 800,
+                    height: 600,
+                    deviceScaleFactor: 1,
+                  },
+                ],
+              },
+            },
+          });
+        }
+        return new Response('unexpected request', { status: 500 });
+      }),
+    );
   });
 
   afterEach(() => {
@@ -54,49 +138,130 @@ describe('commands an OAuth profile refuses', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('refuses boxel capture --url-only', async () => {
+  it('asks the realm server for a session for getServerToken, and keeps none', async () => {
+    let token = await new BoxelCLIClient(pm).getServerToken();
+
+    expect(token).toBe('server-session');
+    expect(requests).toEqual([
+      {
+        method: 'POST',
+        url: `${REALM_SERVER_URL}_oauth-sign-in-token`,
+        authorization: 'Bearer access-token-placeholder',
+      },
+    ]);
+    expect(signInBodies).toEqual([
+      { data: { type: 'oauth-sign-in-token', attributes: { for: 'session' } } },
+    ]);
+    // Nothing it minted is kept in the profiles file.
+    let saved = fs.readFileSync(path.join(dir, 'profiles.json'), 'utf8');
+    expect(saved).not.toContain('server-session');
+  });
+
+  it('captures with --url-only using that session', async () => {
     let result = await capture(`${REALM_URL}Card/1`, {
       profileManager: pm,
+      realm: REALM_URL,
       urlOnly: true,
     });
 
-    expect(result).toEqual({
-      ok: false,
-      captures: [],
-      error: OAUTH_REFUSALS.captureUrlOnly,
+    expect(result.ok).toBe(true);
+    expect(result.captures[0]).toMatchObject({
+      status: 'ok',
+      url: `${REALM_URL}captures/Card-1.png`,
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    let captureRequest = requests.find(
+      (r) => r.url === `${REALM_SERVER_URL}_capture`,
+    );
+    expect(captureRequest?.authorization).toBe('server-session');
   });
 
-  it('opens boxel browse naming the account, with no login token', async () => {
-    let requestLoginToken = vi.fn();
+  it('opens boxel browse signed in, with a login token', async () => {
     let openBrowserFn = vi.fn().mockResolvedValue(true);
 
     await browse(undefined, {
       profileManager: pm,
-      requestLoginToken,
       openBrowserFn,
       log: () => {},
     });
 
-    expect(requestLoginToken).not.toHaveBeenCalled();
     expect(openBrowserFn).toHaveBeenCalledTimes(1);
     let opened = new URL(openBrowserFn.mock.calls[0][0]);
-    expect(opened.searchParams.get('signInAs')).toBe(USER_ID);
-    expect(opened.searchParams.has('loginToken')).toBe(false);
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(opened.searchParams.get('loginToken')).toBe('login-token');
+    expect(opened.searchParams.has('signInAs')).toBe(false);
+    expect(requests).toEqual([
+      {
+        method: 'POST',
+        url: `${REALM_SERVER_URL}_oauth-sign-in-token`,
+        authorization: 'Bearer access-token-placeholder',
+      },
+    ]);
   });
 
-  it('refuses getServerToken', async () => {
+  it('says to sign in again when the connection may not sign in as its user', async () => {
+    signInAsYou = () =>
+      new Response(JSON.stringify({ error: 'insufficient_scope' }), {
+        status: 403,
+        headers: {
+          'WWW-Authenticate':
+            'Bearer error="insufficient_scope", scope="boxel:sign-in-as-you"',
+        },
+      });
+    let signInAgain =
+      'Sign in again with `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/`.';
+
     await expect(new BoxelCLIClient(pm).getServerToken()).rejects.toThrow(
-      OAUTH_REFUSALS.serverToken,
+      signInAgain,
     );
-    expect(fetchSpy).not.toHaveBeenCalled();
+    let result = await capture(`${REALM_URL}Card/1`, {
+      profileManager: pm,
+      realm: REALM_URL,
+      urlOnly: true,
+    });
+    expect(result).toMatchObject({ ok: false });
+    expect(JSON.stringify(result)).toContain(signInAgain);
+    expect(
+      requests.filter(
+        (r) => r.url !== `${REALM_SERVER_URL}_oauth-sign-in-token`,
+      ),
+    ).toEqual([]);
   });
 
-  it('says to save the capture when capture --url-only refuses', () => {
-    expect(OAUTH_REFUSALS.captureUrlOnly).toContain(
-      'Run it without --url-only to save the capture.',
+  it("says the realm server may be older than the CLI when it doesn't serve the route", async () => {
+    signInAsYou = () => new Response('Not Found', { status: 404 });
+
+    let error = await new BoxelCLIClient(pm).getServerToken().catch((e) => e);
+    expect(error.message).toContain(
+      `The realm server at ${REALM_SERVER_URL} doesn't let the CLI sign in to Boxel as you: it may be older than this CLI.`,
+    );
+    expect(error.message).not.toContain('Sign in again');
+  });
+
+  it("says to sign in again when the profile's account no longer exists", async () => {
+    signInAsYou = () =>
+      jsonApi(401, {
+        errors: [
+          {
+            status: '401',
+            code: 'signed-out',
+            detail: 'this account no longer exists',
+          },
+        ],
+      });
+
+    let error = await new BoxelCLIClient(pm).getServerToken().catch((e) => e);
+    // The 401 could have been an expired access token, so the CLI renews it
+    // and asks once more before it says so.
+    expect(
+      requests
+        .filter((r) => r.url === `${REALM_SERVER_URL}_oauth-sign-in-token`)
+        .map((r) => r.authorization),
+    ).toEqual([
+      'Bearer access-token-placeholder',
+      'Bearer renewed-access-token',
+    ]);
+    expect(error.message).toBe(
+      `The account this profile signed in as no longer exists on ${REALM_SERVER_URL}. ` +
+        'Sign in again with `boxel profile add --realm-server-url https://realms.example.test/ --matrix-url https://matrix.example.test/`.',
     );
   });
 });
@@ -442,12 +607,8 @@ describe('the help of a command whose use an OAuth profile limits', () => {
     return out;
   }
 
-  it('says, before anyone runs it, what a profile signed in with OAuth lacks', () => {
-    expect(helpOf('capture')).toContain(
-      "--url-only doesn't work on a profile signed in with OAuth",
-    );
-    expect(helpOf('browse')).toContain(
-      'On a profile signed in with OAuth, the app opens as the profile',
-    );
+  it('says, before anyone runs it, what a profile signed in with OAuth needs', () => {
+    expect(helpOf('capture')).not.toContain('OAuth');
+    expect(helpOf('browse')).toContain('boxel:sign-in-as-you');
   });
 });

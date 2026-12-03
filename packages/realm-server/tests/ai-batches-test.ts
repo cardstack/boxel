@@ -16,6 +16,7 @@ import {
   getAutomationRun,
   insertPermissions,
   listAIBatchesForRun,
+  logger,
   recordAIBatch,
   ri,
   rri,
@@ -70,6 +71,7 @@ import {
   AI_BATCH_CALLBACK_PATH,
   AI_BATCH_WEBHOOK_SECRET_NAME,
   aiBatchCallbackURL,
+  describeSignatureRefusal,
   openRouterBatchSubmitBody,
   verifyOpenRouterSignature,
 } from '../lib/openrouter-batches.ts';
@@ -1879,6 +1881,140 @@ module(basename(import.meta.filename), function () {
         );
       });
 
+      test("a delivery byte for byte as OpenRouter sends it verifies through the server's whole middleware stack", async function (assert) {
+        // The headers and body of a real OpenRouter delivery, re-signed with
+        // the test secret at the current time. The body goes over the socket
+        // as these exact bytes (supertest sends a string body as it is), so anything ahead of the route that reads or
+        // rewrites the body makes the signature fail here.
+        let at = Math.floor(Date.now() / 1000);
+        let body = `{"id":"evt_1c296bf6c4f1d967982273bad5e87b17","object":"event","type":"batch.failed","created_at":${at},"data":{"id":"batch-1796185493-YQv7ptsYcW6yIxgcb4kB"}}`;
+        let callbackLog = logger('ai-batch-callback');
+        let logged: string[] = [];
+        let record = (...args: unknown[]) => {
+          logged.push(args.map(String).join(' '));
+        };
+        let info = sinon.stub(callbackLog, 'info').callsFake(record);
+        let warn = sinon.stub(callbackLog, 'warn').callsFake(record);
+        try {
+          let response = await request
+            .post(AI_BATCH_CALLBACK_PATH)
+            .set('Content-Type', 'application/json')
+            .set('User-Agent', 'Convoy/v26.2.1')
+            .set(
+              'X-OpenRouter-Idempotency-Key',
+              'batch-1796185493-YQv7ptsYcW6yIxgcb4kB-failed',
+            )
+            .set(
+              'X-Convoy-Idempotency-Key',
+              'batch-1796185493-YQv7ptsYcW6yIxgcb4kB-failed',
+            )
+            .set('X-OpenRouter-Signature', signature(body, { at: at * 1000 }))
+            .send(body);
+          assert.strictEqual(
+            response.status,
+            404,
+            `the signature verifies, and the batch has no record: ${response.text}`,
+          );
+
+          let refused = await request
+            .post(AI_BATCH_CALLBACK_PATH)
+            .set('Content-Type', 'application/json')
+            .set(
+              'X-OpenRouter-Signature',
+              signature(body, { secret: 'whsec-other-0000', at: at * 1000 }),
+            )
+            .send(body);
+          assert.strictEqual(refused.status, 401, refused.text);
+        } finally {
+          info.restore();
+          warn.restore();
+        }
+
+        let bytes = Buffer.byteLength(body);
+        assert.true(
+          logged.includes(
+            `a batch webhook's signature verified (body ${bytes} bytes, naming batch batch-1796185493-YQv7ptsYcW6yIxgcb4kB)`,
+          ),
+          logged.join('\n'),
+        );
+        assert.true(
+          logged.includes(
+            'a batch.failed webhook named batch batch-1796185493-YQv7ptsYcW6yIxgcb4kB, which has no record',
+          ),
+          logged.join('\n'),
+        );
+        let refusal = logged.find((line) =>
+          line.startsWith(
+            "refused a batch webhook whose signature doesn't verify: no v1 signature matches",
+          ),
+        );
+        assert.ok(refusal, logged.join('\n'));
+        assert.true(
+          refusal?.endsWith(
+            `(body ${bytes} bytes, naming batch batch-1796185493-YQv7ptsYcW6yIxgcb4kB)`,
+          ),
+          refusal,
+        );
+        assert.false(
+          logged.some((line) => line.includes(WEBHOOK_SECRET)),
+          'no line names the secret',
+        );
+      });
+
+      test('a refused delivery logs which check failed, and a body that names no id-shaped batch names none', async function (assert) {
+        let callbackLog = logger('ai-batch-callback');
+        let logged: string[] = [];
+        let warn = sinon
+          .stub(callbackLog, 'warn')
+          .callsFake((...args: unknown[]) => {
+            logged.push(args.map(String).join(' '));
+          });
+        try {
+          await deliver({}, () => '');
+          await deliver({}, () => `t=${Math.floor(Date.now() / 1000)}`);
+          await deliver({}, (body) =>
+            signature(body, { at: Date.now() - 10 * 60 * 1000 }),
+          );
+          await deliver(
+            { batchId: 'batch_1\nforged line', key: 'batch_1-completed' },
+            () => '',
+          );
+        } finally {
+          warn.restore();
+        }
+        let reasons = logged.map((line) =>
+          line.replace(
+            /^refused a batch webhook whose signature doesn't verify: /,
+            '',
+          ),
+        );
+        assert.strictEqual(reasons.length, 4, logged.join('\n'));
+        assert.true(
+          /^the delivery has no X-OpenRouter-Signature header \(body \d+ bytes, naming batch batch_123\)$/.test(
+            reasons[0],
+          ),
+          reasons[0],
+        );
+        assert.true(
+          /^its X-OpenRouter-Signature header lacks a numeric t= or a 64-hex-digit v1= \(body \d+ bytes, naming batch batch_123\)$/.test(
+            reasons[1],
+          ),
+          reasons[1],
+        );
+        assert.true(
+          /^it was signed 60\d s ago, past the 300 s tolerance \(body \d+ bytes, naming batch batch_123\)$/.test(
+            reasons[2],
+          ),
+          reasons[2],
+        );
+        assert.true(
+          /^the delivery has no X-OpenRouter-Signature header \(body \d+ bytes, naming batch \(none\)\)$/.test(
+            reasons[3],
+          ),
+          `a batch id that could forge a log line isn't logged: ${reasons[3]}`,
+        );
+      });
+
       test('a repeat delivery is dropped by its idempotency key', async function (assert) {
         let run = await waiting();
         statusAnswer = completed();
@@ -2295,44 +2431,101 @@ module(basename(import.meta.filename), function () {
       let v1 = createHmac('sha256', secret)
         .update(Buffer.concat([Buffer.from(`${t},`), rawBody]))
         .digest('hex');
-      assert.true(
+      assert.deepEqual(
         verifyOpenRouterSignature({
           header: `t=${t},v1=${v1}`,
           rawBody,
           secret,
           now,
         }),
+        { verified: true },
       );
-      assert.true(
+      assert.deepEqual(
         verifyOpenRouterSignature({
           header: `t=${t},v1=${'0'.repeat(64)},v1=${v1}`,
           rawBody,
           secret,
           now,
         }),
+        { verified: true },
         'any one of several v1 signatures is enough',
       );
-      assert.false(
+      assert.deepEqual(
         verifyOpenRouterSignature({
-          header: `t=${t},v1=${v1}`,
-          rawBody,
-          secret,
-          now: now + 6 * 60 * 1000,
-        }),
-        'a signature over five minutes old is refused',
-      );
-      assert.false(
-        verifyOpenRouterSignature({
-          header: `t=${t},v1=${v1.slice(2)}`,
+          header: `t=${t},v1=${v1.slice(2)},v1=${v1}`,
           rawBody,
           secret,
           now,
         }),
-        'a malformed signature is refused',
+        { verified: true },
+        'a malformed v1 beside a good one is passed over',
       );
-      assert.false(
-        verifyOpenRouterSignature({ header: undefined, rawBody, secret, now }),
+    });
+
+    test('a refused signature names the check that failed', function (assert) {
+      let secret = 'whsec-or-batches-5d1e8a7c42b9f063';
+      let rawBody = Buffer.from(
+        '{"type":"batch.completed","data":{"id":"b1"}}',
       );
+      let now = 1_790_000_000_000;
+      let t = String(now / 1000);
+      let v1 = createHmac('sha256', secret)
+        .update(Buffer.concat([Buffer.from(`${t},`), rawBody]))
+        .digest('hex');
+      let check = (header: string | undefined, body = rawBody, at = now) =>
+        verifyOpenRouterSignature({ header, rawBody: body, secret, now: at });
+
+      assert.deepEqual(check(`t=${t},v1=${v1}`, Buffer.alloc(0)), {
+        verified: false,
+        reason: 'empty-body',
+      });
+      assert.deepEqual(check(undefined), {
+        verified: false,
+        reason: 'no-header',
+      });
+      assert.deepEqual(
+        check(`t=${t},v1=${v1.slice(2)}`),
+        { verified: false, reason: 'malformed-header' },
+        'a v1 that is not 64 hex digits',
+      );
+      assert.deepEqual(
+        check(`v1=${v1}`),
+        { verified: false, reason: 'malformed-header' },
+        'no timestamp',
+      );
+      assert.deepEqual(
+        check(`t=${t}`),
+        { verified: false, reason: 'malformed-header' },
+        'no v1',
+      );
+      assert.deepEqual(
+        check(`t=${t},v1=${v1}`, rawBody, now + 6 * 60 * 1000),
+        { verified: false, reason: 'stale', skewSeconds: 360 },
+        'a signature over five minutes old',
+      );
+      assert.deepEqual(
+        check(`t=${t},v1=${v1}`, rawBody, now - 7 * 60 * 1000),
+        { verified: false, reason: 'stale', skewSeconds: -420 },
+        'a signature over five minutes in the future',
+      );
+      assert.deepEqual(
+        check(`t=${t},v1=${v1}`, Buffer.from(`${rawBody.toString()} `)),
+        { verified: false, reason: 'mismatch' },
+        'a body one byte longer than the one signed',
+      );
+
+      let stale = describeSignatureRefusal({
+        verified: false,
+        reason: 'stale',
+        skewSeconds: 360,
+      });
+      assert.true(/signed 360 s ago/.test(stale), stale);
+      let mismatch = describeSignatureRefusal({
+        verified: false,
+        reason: 'mismatch',
+      });
+      assert.false(mismatch.includes(secret), 'the secret is never described');
+      assert.false(mismatch.includes(v1), 'nor the HMAC');
     });
   });
 });

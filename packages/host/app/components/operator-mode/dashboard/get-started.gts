@@ -1,4 +1,4 @@
-import { concat, fn } from '@ember/helper';
+import { concat } from '@ember/helper';
 import { on } from '@ember/modifier';
 import { action } from '@ember/object';
 import { guidFor } from '@ember/object/internals';
@@ -13,7 +13,6 @@ import ChevronDown from '@cardstack/boxel-icons/chevron-down';
 import ChevronUp from '@cardstack/boxel-icons/chevron-up';
 import { Button } from '@cardstack/pretui/components/button';
 import { IconButton } from '@cardstack/pretui/components/icon-button';
-import { Menu } from '@cardstack/pretui/components/menu';
 import { ProgressBar } from '@cardstack/pretui/components/progress-bar';
 import { VisuallyHidden } from '@cardstack/pretui/components/visually-hidden';
 import { eq } from '@cardstack/pretui/helpers';
@@ -22,13 +21,10 @@ import { modifier } from 'ember-modifier';
 
 import { cn } from '@cardstack/boxel-ui/helpers';
 
-import { logger, type RealmIdentifier } from '@cardstack/runtime-common';
+import { logger } from '@cardstack/runtime-common';
 
-import { realmIdentifierSegments } from '@cardstack/host/lib/realm-utils';
-import { isHostedRealm } from '@cardstack/host/lib/workspace-list';
 import { NEW_SESSION_NAME } from '@cardstack/host/services/ai-assistant-panel-service';
 import type AiAssistantPanelService from '@cardstack/host/services/ai-assistant-panel-service';
-import type HostModeService from '@cardstack/host/services/host-mode-service';
 import type MatrixService from '@cardstack/host/services/matrix-service';
 import type OperatorModeStateService from '@cardstack/host/services/operator-mode-state-service';
 import type RealmService from '@cardstack/host/services/realm';
@@ -37,9 +33,6 @@ import type RecentCardsService from '@cardstack/host/services/recent-cards-servi
 
 import { AGENT_KINDS, usesCodingAgent } from './agent-kinds';
 import { aiStarterPrompt } from './ai-starter-prompt';
-import { sortByUpdatedAtDesc } from './workspace-layout';
-
-import type { MenuEntry } from '@cardstack/pretui/internal/menu';
 
 const log = logger('component:dashboard/get-started');
 
@@ -48,7 +41,7 @@ const ERROR_MESSAGES = {
   undo: 'Couldn’t undo. Try again.',
 };
 
-type StepId = 'open-card' | 'ask-ai' | 'publish' | 'agent';
+type StepId = 'open-card' | 'ask-ai' | 'agent';
 
 interface Step {
   id: StepId;
@@ -101,10 +94,6 @@ interface Signature {
   };
 }
 
-function countOf<T>(values: T[], value: T) {
-  return values.filter((other) => other === value).length;
-}
-
 // Whether the steps show once Get started has loaded: the user left them
 // open and hasn't dismissed them.
 export function showsStepsOnLoad(matrixService: MatrixService) {
@@ -125,7 +114,6 @@ export default class GetStarted extends Component<Signature> {
   @service declare private operatorModeStateService: OperatorModeStateService;
   @service declare private realm: RealmService;
   @service declare private realmServer: RealmServerService;
-  @service declare private hostModeService: HostModeService;
   @service declare private recentCardsService: RecentCardsService;
 
   // The open list and the dismissed note each hold only for the dismissal
@@ -165,10 +153,9 @@ export default class GetStarted extends Component<Signature> {
   // Shown only once every tick can be read, so a done step never flashes as
   // undone. Recent cards are read from local storage when their service is
   // made, so they need no wait. The rest have no loaded state of their own:
-  // login reads the dashboard state, the realm list and its info before it
-  // starts the sync, and the AI sessions are listed once the sync's first
-  // pass is processed. The list is restored with them, so it shows as the
-  // user left it from its first paint.
+  // login reads the dashboard state before it starts the sync, and the AI
+  // sessions are listed once the sync's first pass is processed. The list is
+  // restored with them, so it shows as the user left it from its first paint.
   private loadTask = task(async () => {
     try {
       await this.aiAssistantPanelService.waitForSessionRooms();
@@ -233,14 +220,6 @@ export default class GetStarted extends Component<Signature> {
           Boolean(this.matrixService.dashboardState.openedCard),
       },
       this.buildStep,
-      {
-        id: 'publish',
-        title: 'Put a workspace on the web',
-        hint: 'Publish one from its menu to share it at its own address.',
-        done: this.realmServer.userRealmIdentifiers.some((url) =>
-          isHostedRealm(this.realm.info(url)),
-        ),
-      },
     ];
   }
 
@@ -428,77 +407,13 @@ export default class GetStarted extends Component<Signature> {
     }
   }
 
-  // The workspaces the user can publish, most recently updated first.
-  // Read several times a render.
-  @cached
-  private get workspacesToPublish() {
-    return sortByUpdatedAtDesc(
-      this.realmServer.userRealmIdentifiers.filter((url) =>
-        this.realm.canPublish(url),
-      ),
-      this.realm.info,
-    );
-  }
-
-  // Why there's nothing to publish. A workspace made before workspaces were
-  // marked publishable isn't, so being able to edit one isn't enough.
-  private get publishUnavailableNote() {
-    return this.realmServer.userRealmIdentifiers.some((url) =>
-      this.realm.canAdminister(url),
-    )
-      ? 'None of your workspaces can be published. Create a new one to publish it.'
-      : 'Publishing needs a workspace you can edit. Create one to publish it.';
-  }
-
-  // The note waits for the info of every workspace the user administers: until a
-  // workspace's info loads, it may yet turn out publishable.
-  private get showsPublishUnavailableNote() {
-    return (
-      this.workspacesToPublish.length === 0 &&
-      this.realmServer.userRealmIdentifiers
-        .filter((url) => this.realm.canAdminister(url))
-        .every((url) => this.realm.isInfoLoaded(url))
-    );
-  }
-
-  // With one workspace to publish the button opens it in host mode to
-  // publish; with more, a menu asks which.
-  private get onlyWorkspaceToPublish() {
-    let [only, ...rest] = this.workspacesToPublish;
-    return rest.length === 0 ? only : undefined;
-  }
-
-  // Workspaces that share a name are told apart by the last segment of
-  // their address, or by the whole address when that segment is shared too.
-  private get publishMenuItems(): MenuEntry[] {
-    let workspaces = this.workspacesToPublish;
-    let names = workspaces.map((url) => this.realm.info(url).name);
-    let withSegment = workspaces.map((url, index) => {
-      let segment = realmIdentifierSegments(url).at(-1);
-      return segment ? `${names[index]} (${segment})` : undefined;
-    });
-    return workspaces.map((url, index) => {
-      let label = names[index];
-      if (countOf(names, label) > 1) {
-        let short = withSegment[index];
-        label =
-          short && countOf(withSegment, short) === 1
-            ? short
-            : `${label} (${this.realm.realmURLTextOf(url) ?? url})`;
-      }
-      return { label, onSelect: () => this.openToPublish(url) };
-    });
-  }
-
-  // Publishing happens in host mode, which shows the site it publishes.
-  @action private openToPublish(workspace: RealmIdentifier) {
-    this.hostModeService.openToPublishTask.perform(workspace);
-  }
-
   @action private async askBoxelAi() {
-    await this.aiAssistantPanelService.openNewSessionWithPrompt(
-      aiStarterPrompt(this.realm, this.operatorModeStateService),
+    let prompt = await aiStarterPrompt(
+      this.realm,
+      this.realmServer,
+      this.operatorModeStateService,
     );
+    await this.aiAssistantPanelService.openNewSessionWithPrompt(prompt);
   }
 
   <template>
@@ -609,64 +524,8 @@ export default class GetStarted extends Component<Signature> {
                         {{/if}}
                       </span>
                       <span class='step-hint'>{{step.hint}}</span>
-                      {{#if (eq step.id 'publish')}}
-                        {{#unless step.done}}
-                          {{#if this.showsPublishUnavailableNote}}
-                            <span
-                              class='step-note'
-                              data-test-get-started-publish-unavailable
-                            >{{this.publishUnavailableNote}}</span>
-                          {{/if}}
-                        {{/unless}}
-                      {{/if}}
                     </span>
-                    {{#if (eq step.id 'publish')}}
-                      {{#if this.onlyWorkspaceToPublish}}
-                        <Button
-                          class='step-action'
-                          @appearance={{actionAppearance}}
-                          @size='s'
-                          {{on
-                            'click'
-                            (fn this.openToPublish this.onlyWorkspaceToPublish)
-                          }}
-                          data-test-get-started-action={{step.id}}
-                        >Publish a workspace</Button>
-                      {{else if this.workspacesToPublish.length}}
-                        <Menu
-                          class='step-action'
-                          @items={{this.publishMenuItems}}
-                          @label='Workspaces to publish'
-                          @align='end'
-                        >
-                          <:trigger as |isMenuOpen toggle|>
-                            <Button
-                              @appearance={{actionAppearance}}
-                              @size='s'
-                              {{on 'click' toggle}}
-                              data-test-get-started-action={{step.id}}
-                            >Publish a workspace
-                              {{#if isMenuOpen}}
-                                <ChevronUp
-                                  width='14'
-                                  height='14'
-                                  class='publish-chevron'
-                                  aria-hidden='true'
-                                  data-test-get-started-publish-chevron='up'
-                                />
-                              {{else}}
-                                <ChevronDown
-                                  width='14'
-                                  height='14'
-                                  class='publish-chevron'
-                                  aria-hidden='true'
-                                  data-test-get-started-publish-chevron='down'
-                                />
-                              {{/if}}</Button>
-                          </:trigger>
-                        </Menu>
-                      {{/if}}
-                    {{else if (eq step.id 'open-card')}}
+                    {{#if (eq step.id 'open-card')}}
                       {{#if this.realmServer.userRealmIdentifiers.length}}
                         <Button
                           class='step-action'
@@ -829,8 +688,7 @@ export default class GetStarted extends Component<Signature> {
         color: var(--muted-foreground);
         font-weight: 500;
       }
-      .step-hint,
-      .step-note {
+      .step-hint {
         font-size: var(--boxel-font-size-xs);
         color: var(--muted-foreground);
       }
@@ -840,10 +698,6 @@ export default class GetStarted extends Component<Signature> {
         margin: 0;
         font-size: var(--boxel-font-size-sm);
         color: var(--destructive-ink);
-      }
-      /* Keeps its size when the label runs short of room. */
-      .publish-chevron {
-        flex: none;
       }
       .get-started-dismissed {
         display: flex;

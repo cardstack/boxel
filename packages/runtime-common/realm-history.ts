@@ -329,8 +329,10 @@ export interface ChangeEvent extends ChangeEventInput {
 
 // The change journal. `append` runs on the write's own transaction, through
 // its `Querier`, so the event commits with the write's file meta or not at
-// all. It writes nothing for a realm whose recording is off, or that is
-// published, and says whether it wrote.
+// all. It writes nothing for a realm that is published, or whose recording is
+// off, and says whether it wrote. A `delete-realm` event is the one event a
+// realm whose recording is off still gets, when it has history state, so that
+// realm-historian removes the history it kept.
 //
 // A writer never calls `append` itself. It appends through `withChangeEvent`,
 // or through `appendStandaloneChangeEvent` when it has no transaction of its

@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import { ensureTrailingSlash } from '@cardstack/runtime-common/paths';
 import {
+  fetchWithSession,
   getProfileManager,
   NO_ACTIVE_PROFILE_ERROR,
   type ProfileManager,
@@ -75,13 +76,33 @@ export async function listRealms(
   // The workspace list: a realm outside it is hidden.
   let userRealmsSet: Set<string>;
   let archivedUrls: string[] | undefined;
-  if (pm.serverKeepsWorkspaceList()) {
-    // An OAuth profile sees only its workspace list: the realms it can reach
-    // beyond that come from minting a token for each, which an OAuth token
-    // can't do.
-    if (options.allAccessible || options.hidden) {
-      return { realms: [], error: OAUTH_LISTS_WORKSPACES_ONLY };
+  if (
+    pm.serverKeepsWorkspaceList() &&
+    (options.allAccessible || options.hidden)
+  ) {
+    // The realms an OAuth profile can reach beyond its workspace list come
+    // from minting a token for each, which only a session can do: one the
+    // realm server mints for the profile (`boxel:sign-in-as-you`).
+    let serverToken: string;
+    try {
+      serverToken = await pm.getOrRefreshServerToken();
+    } catch (err) {
+      return {
+        realms: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
     }
+    let accessible = await listAccessibleRealms(
+      pm,
+      realmServerUrl,
+      fetchWithSession(serverToken),
+    );
+    if ('error' in accessible) {
+      return { realms: [], error: accessible.error };
+    }
+    summaries = accessible.summaries;
+    userRealmsSet = accessible.userRealmsSet;
+  } else if (pm.serverKeepsWorkspaceList()) {
     // The realm server leaves out the realms on the list the profile can no
     // longer open, and marks the archived ones, which archiving leaves on
     // the list.
@@ -104,7 +125,11 @@ export async function listRealms(
       .filter(({ archived }) => !archived)
       .map(({ url }) => ({ url, hidden: false, archived: false }));
   } else {
-    let accessible = await listAccessibleRealms(pm, realmServerUrl);
+    let accessible = await listAccessibleRealms(
+      pm,
+      realmServerUrl,
+      (url, init) => pm.authedRealmServerFetch(url, init),
+    );
     if ('error' in accessible) {
       return { realms: [], error: accessible.error };
     }
@@ -226,18 +251,16 @@ async function fetchArchivedRealms(
   };
 }
 
-const OAUTH_LISTS_WORKSPACES_ONLY =
-  'This profile is signed in with OAuth, so it lists only your workspaces: --hidden and --all-accessible need a profile signed in with Matrix (`BOXEL_PASSWORD=... boxel profile add -u <your Matrix ID>`).';
-
 // Every realm the profile can reach, from the tokens `_realm-auth` mints for
 // them, marked hidden where the workspace list doesn't name it.
 async function listAccessibleRealms(
   pm: ProfileManager,
   realmServerUrl: string,
+  serverFetch: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<
   { summaries: RealmSummary[]; userRealmsSet: Set<string> } | { error: string }
 > {
-  let response = await pm.authedRealmServerFetch(
+  let response = await serverFetch(
     `${realmServerUrl}/_realm-auth?include-public=true`,
     {
       method: 'POST',

@@ -53,7 +53,6 @@ import ArrowDownIcon from '@cardstack/boxel-icons/arrow-down';
 import type { CardErrorJSONAPI } from '@cardstack/runtime-common';
 import {
   chooseCard,
-  codeRef,
   specRef,
   baseCardRef,
   baseFileRef,
@@ -72,6 +71,8 @@ import {
   type Query,
   type Filter,
   type CodeRef,
+  type RealmResourceIdentifier,
+  type ResolvedCodeRef,
 } from '@cardstack/runtime-common';
 
 import { IconButton as PretIconButton } from './components/icon-button';
@@ -117,13 +118,6 @@ import { MarkdownPreview } from './file-formats/markdown-preview';
 import type { RealmEventContent } from './matrix-event';
 import type { Spec } from './spec';
 import { now as clockNow, nowDate } from './helpers/clock';
-
-// This file is always loaded through the Boxel loader, which supplies
-// `import.meta`. When type-checking, tsc sees the file as CommonJS output and
-// rejects the meta-property, so suppress it — the same pattern used elsewhere
-// in packages/base.
-// @ts-ignore
-const here: string = (import.meta as any).url;
 
 // Below this Library pane width in px (40rem at the default root size) the
 // filter rail folds away on its own, and at or above it the rail opens again.
@@ -251,7 +245,7 @@ export function classifyActivityVerb(
 
 // RemixCard's displayName. The feed recognizes a remix structurally (by
 // displayName, like SYSTEM_TYPE_NAMES) so this module keeps compiling without a
-// static RemixCard import — matching how loadJobs references it via codeRef.
+// static RemixCard import — matching how loadJobs references it by code ref.
 const REMIX_TYPE_NAME = 'Remix';
 // The subset of RemixCard the feed reads: the source it was cloned from.
 type RemixCardLike = CardDef & { remixedFrom?: CardDef };
@@ -3617,7 +3611,8 @@ class Isolated extends Component<typeof Workspace> {
     if (!realm) {
       return;
     }
-    let response = await fetch(`${realm}_types`, {
+    // @ts-expect-error TS1470: tsc checks base as CommonJS, which has no `import.meta`
+    let response = await import.meta.loader.fetch(`${realm}_types`, {
       headers: {
         Accept: SupportedMimeType.CardTypeSummary,
       },
@@ -3701,8 +3696,14 @@ class Isolated extends Component<typeof Workspace> {
     if (!this.args.context?.store) {
       return;
     }
-    let processRef = codeRef(here, './process-card', 'ProcessCard');
-    let remixRef = codeRef(here, './remix-card', 'RemixCard');
+    let processRef: ResolvedCodeRef = {
+      module: `${baseRealmRRI}process-card` as RealmResourceIdentifier,
+      name: 'ProcessCard',
+    };
+    let remixRef: ResolvedCodeRef = {
+      module: `${baseRealmRRI}remix-card` as RealmResourceIdentifier,
+      name: 'RemixCard',
+    };
     let instances = await this.searchRealm({
       // Keep job discovery inside this realm.
       filter: {

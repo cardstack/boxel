@@ -880,6 +880,9 @@ export default class RealmService extends Service {
   // Each realm's last sign-in, which its sign-in cooldown is measured from.
   private lastSignIns = new Map<string, LastSignIn>();
   private bulkInfoPromise: Promise<void> | undefined;
+  // The `findRealmURLOf` lookups in flight, by lookup URL, so callers asking
+  // for the same URL at once share one request.
+  private realmLookups = new Map<string, Promise<string | undefined>>();
   // Lazily-loaded tile counts, keyed by trailing-slashed realm URL. A
   // TrackedMap so a tile re-renders when its counts land. `inFlightIndexCounts`
   // dedupes concurrent requests for the same realm — the dashboard can ask on
@@ -926,6 +929,7 @@ export default class RealmService extends Service {
     this.reauthentications.clear();
     this.lastSignIns.clear();
     this.bulkInfoPromise = undefined;
+    this.realmLookups.clear();
     this.identifyRealmTracker++;
     this.realmPathsCache.clear();
     this.realmOfCache.clear();
@@ -1393,15 +1397,8 @@ export default class RealmService extends Service {
     return this.knownRealm(url)?.canAdminister ?? false;
   };
 
-  // Whether the user can publish the realm: they administer it, and it's
-  // marked publishable (a published copy isn't).
-  canPublish = (url: string): boolean => {
-    return this.canAdminister(url) && this.info(url).publishable === true;
-  };
-
   // Whether the realm's info has loaded. Until it has, `info()` answers a
-  // placeholder whose `publishable: null` reads the same as a realm that
-  // isn't marked publishable.
+  // placeholder whose name and flags aren't the realm's.
   isInfoLoaded = (realm: RealmIdentifier): boolean => {
     return this.knownRealm(this.toLookupURL(realm))?.info !== undefined;
   };
@@ -1486,11 +1483,43 @@ export default class RealmService extends Service {
 
   // The realm a card, file or module URL belongs to: the one `info()` answers
   // for, so a realm's URL always matches the name and icon shown beside it.
-  // This doesn't look an unknown realm up itself: the `info()` call for the
-  // same URL does, and the answer updates when that lookup finds it.
+  // This doesn't look an unknown realm up itself: `info()` or
+  // `findRealmURLOf()` for the same URL does, and the answer updates when
+  // that lookup finds it.
   realmURLOf(urlInRealm: string): string | undefined {
     void this.identifyRealmTracker;
     return this.knownRealmKey(this.toLookupURL(urlInRealm));
+  }
+
+  // The realm a URL belongs to, looking it up when it isn't known yet:
+  // undefined when no realm answers for it. A lookup already in flight for
+  // the URL is shared rather than sent again.
+  findRealmURLOf(url: string): Promise<string | undefined> {
+    let lookupURL = this.toLookupURL(url);
+    let known = this.knownRealmKey(lookupURL);
+    if (known !== undefined) {
+      return Promise.resolve(known);
+    }
+    let inFlight = this.realmLookups.get(lookupURL);
+    if (inFlight) {
+      return inFlight;
+    }
+    let lookup = this.lookUpRealmURL(lookupURL).finally(() => {
+      if (this.realmLookups.get(lookupURL) === lookup) {
+        this.realmLookups.delete(lookupURL);
+      }
+    });
+    this.realmLookups.set(lookupURL, lookup);
+    return lookup;
+  }
+
+  private async lookUpRealmURL(lookupURL: string): Promise<string | undefined> {
+    try {
+      await this.identifyRealm.perform(lookupURL);
+    } catch (error) {
+      this.swallowBackgroundInfoError(lookupURL, 'identify', error);
+    }
+    return this.knownRealmKey(lookupURL);
   }
 
   // That realm's URL as shown beside its name.

@@ -293,7 +293,11 @@ module('Acceptance | automation edit format', function (hooks) {
         'automations/batched.json': (() => {
           let json = automationJSON('Batched', { script: null });
           let attributes = json.data.attributes as Record<string, any>;
-          attributes.triggers = [attributes.triggers[1]];
+          // A winter date, so the run's zone reads CST while the test
+          // clock's September reads CDT.
+          attributes.triggers = [
+            { ...attributes.triggers[1], date: '2030-01-10' },
+          ];
           attributes.caps = {
             ...attributes.caps,
             resolveCalls: 5,
@@ -1110,7 +1114,17 @@ module('Acceptance | automation edit format', function (hooks) {
     await waitFor('[data-test-automation-fitted-no-script]');
     assert
       .dom('[data-test-automation-fitted-when]')
-      .hasText('Once, at 9:00 AM on Jun 10, 2030');
+      .includesText('Once, at 9:00 AM on Jan 10, 2030');
+    assert
+      .dom(
+        '[data-test-automation-fitted-when] [data-test-automation-zone="long"]',
+      )
+      .hasText('Chicago time', "a one-time run names the trigger's zone");
+    assert
+      .dom(
+        '[data-test-automation-fitted-when] [data-test-automation-zone="short"]',
+      )
+      .hasText('CST', "the abbreviation is the one the run's own date goes by");
     assert
       .dom('[data-test-automation-fitted-more]')
       .doesNotExist('one trigger has nothing more to count');

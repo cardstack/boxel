@@ -117,6 +117,53 @@ module(basename(import.meta.filename), function () {
         'no envelope carries the cookie',
       );
     });
+
+    for (let path of [
+      '/mcp',
+      '/.well-known/oauth-authorization-server',
+      '/.well-known/oauth-protected-resource/mcp',
+    ]) {
+      test(`drops the caller's address headers on ${path}`, async function (assert) {
+        sentry = startSentryCapture({ tracing: false, incomingRequests: true });
+        let origin = await startFailingServer();
+        await fetch(`${origin}${path}`, {
+          method: 'POST',
+          headers: {
+            'x-forwarded-for': '203.0.113.29, 198.51.100.61',
+            'x-real-ip': '198.51.100.61',
+            'x-boxel-client-ip': '192.0.2.44',
+            'x-boxel-client-request-id': 'request-id-kept-5d70a3',
+          },
+          body: '{}',
+        });
+        let sent = await sentry.flushed();
+        let events = await sentry.flushedEvents();
+
+        assert.strictEqual(events.length, 1, 'the error reached Sentry');
+        let headers = (events[0].request?.headers ?? {}) as Record<
+          string,
+          string
+        >;
+        assert.strictEqual(
+          headers['x-boxel-client-request-id'],
+          'request-id-kept-5d70a3',
+          'other headers are kept',
+        );
+        for (let name of [
+          'x-forwarded-for',
+          'x-real-ip',
+          'x-boxel-client-ip',
+        ]) {
+          assert.false(name in headers, `${name} is dropped`);
+        }
+        for (let address of ['203.0.113.29', '198.51.100.61', '192.0.2.44']) {
+          assert.false(
+            sent.includes(address),
+            `no envelope carries ${address}`,
+          );
+        }
+      });
+    }
   });
 
   module(
@@ -445,6 +492,97 @@ module(basename(import.meta.filename), function () {
             `no log line carries ${value}`,
           );
           assert.false(sent.includes(value), `no envelope carries ${value}`);
+        }
+      });
+    }
+
+    // A network can be worked out from an address, so nothing sent to Sentry
+    // about a request to an OAuth route carries the caller's: not its request
+    // context, not the debug header line kept as a breadcrumb, and not its
+    // transaction. The log line itself keeps what the caller sent.
+    const addressHeaders = {
+      'x-forwarded-for': '203.0.113.41, 198.51.100.73',
+      'x-real-ip': '198.51.100.73',
+      'x-boxel-client-ip': '192.0.2.58',
+    };
+    const addresses = ['203.0.113.41', '198.51.100.73', '192.0.2.58'];
+
+    for (let path of [
+      '/mcp',
+      '/.well-known/oauth-authorization-server',
+      '/.well-known/oauth-protected-resource/mcp',
+    ]) {
+      test(`keeps the caller's address out of the debug line's breadcrumb on ${path}`, async function (assert) {
+        sentry = startSentryCapture({ tracing: false, incomingRequests: true });
+        let origin = await startLoggedServer();
+        let response: Response | undefined;
+        let lines = await withLogDefinition('realm:requests', 'debug', () =>
+          logLinesDuring(['realm:requests'], async () => {
+            response = await fetch(`${origin}${path}`, {
+              headers: {
+                ...addressHeaders,
+                'x-boxel-client-request-id': 'request-id-kept-0e4b19',
+              },
+            });
+            await response.text();
+          }),
+        );
+        let sent = await sentry.flushed();
+        let events = await sentry.flushedEvents();
+
+        assert.strictEqual(response!.status, 200);
+        let headerLine = lines.find(
+          (line) =>
+            line.level === 'debug' &&
+            line.message.includes('request-id-kept-0e4b19'),
+        );
+        assert.ok(headerLine, 'the debug line lists the request headers');
+        assert.strictEqual(
+          (JSON.parse(headerLine!.message) as Record<string, string>)[
+            'x-real-ip'
+          ],
+          '198.51.100.73',
+          'the debug line keeps the address the caller sent',
+        );
+
+        assert.strictEqual(events.length, 1, 'the error reached Sentry');
+        let breadcrumbs = (events[0].breadcrumbs ?? []) as {
+          message?: string;
+        }[];
+        assert.true(
+          breadcrumbs.some((crumb) =>
+            crumb.message?.includes('"x-real-ip":"REDACTED"'),
+          ),
+          'the debug line kept as a breadcrumb has the address masked',
+        );
+        for (let address of addresses) {
+          assert.false(
+            sent.includes(address),
+            `no envelope carries ${address}`,
+          );
+        }
+      });
+
+      test(`keeps the caller's address out of a transaction on ${path}`, async function (assert) {
+        sentry = startSentryCapture({ tracing: true, incomingRequests: true });
+        let origin = await startLoggedServer();
+        let response = await fetch(`${origin}${path}`, {
+          headers: addressHeaders,
+        });
+        await response.text();
+        let transactions = await sentry.flushedTransactions();
+
+        assert.strictEqual(response.status, 200);
+        assert.true(
+          transactions.length > 0,
+          'precondition: the request was recorded as a transaction',
+        );
+        let recorded = JSON.stringify(transactions);
+        for (let address of addresses) {
+          assert.false(
+            recorded.includes(address),
+            `no transaction carries ${address}`,
+          );
         }
       });
     }
@@ -869,6 +1007,202 @@ module(basename(import.meta.filename), function () {
       assert.deepEqual(event.spans[0].data as unknown, {
         'http.url': 'https://app.telemetry.test/_KEY-WRITE-TICKETS',
       });
+    });
+
+    test("a transaction for an OAuth provider route keeps no address of the caller's in its spans", function (assert) {
+      let addresses = {
+        'http.client_ip': '203.0.113.7',
+        'client.address': '203.0.113.7',
+        'net.peer.ip': '198.51.100.9',
+        'net.sock.peer.addr': '198.51.100.9',
+        'network.peer.address': '198.51.100.9',
+      };
+      let event = scrubRequestTelemetry({
+        type: 'transaction',
+        transaction: 'POST /_oauth-provider/token',
+        contexts: {
+          trace: {
+            data: {
+              'sentry.op': 'http.server',
+              'http.method': 'POST',
+              'http.host': 'app.telemetry.test',
+              'http.url': 'https://app.telemetry.test/_oauth-provider/token',
+              'http.status_code': 200,
+              ...addresses,
+            },
+          },
+        },
+        spans: [{ data: { 'sentry.op': 'db', ...addresses } }],
+      });
+      assert.deepEqual(event.contexts.trace.data as unknown, {
+        'sentry.op': 'http.server',
+        'http.method': 'POST',
+        'http.host': 'app.telemetry.test',
+        'http.url': 'https://app.telemetry.test/_oauth-provider/token',
+        'http.status_code': 200,
+      });
+      assert.deepEqual(event.spans[0].data as unknown, { 'sentry.op': 'db' });
+    });
+
+    test('an OAuth route drops the address headers whatever its case, and keeps the rest of its request context', function (assert) {
+      for (let path of [
+        '/mcp',
+        '/MCP/',
+        '/.well-known/oauth-authorization-server',
+        '/.well-known/OAuth-Protected-Resource/mcp',
+      ]) {
+        let event = scrubRequestTelemetry({
+          request: {
+            method: 'POST',
+            url: `https://app.telemetry.test${path}?cursor=kept`,
+            headers: {
+              'X-Forwarded-For': '203.0.113.7',
+              Forwarded: 'for=203.0.113.7',
+              'cf-connecting-ip': '203.0.113.7',
+              'x-boxel-client-ip': '203.0.113.7',
+              'user-agent': 'agent-kept',
+            },
+          },
+        });
+        assert.deepEqual(
+          event.request as unknown,
+          {
+            method: 'POST',
+            url: `https://app.telemetry.test${path}?cursor=kept`,
+            headers: { 'user-agent': 'agent-kept' },
+          },
+          path,
+        );
+      }
+    });
+
+    test('a route that only starts with an OAuth route keeps the address headers', function (assert) {
+      for (let path of [
+        '/mcp-tools',
+        '/.well-known/oauth-other',
+        '/test/card',
+      ]) {
+        let event = scrubRequestTelemetry({
+          request: {
+            url: `https://app.telemetry.test${path}`,
+            headers: { 'x-forwarded-for': '203.0.113.7' },
+          },
+        });
+        assert.deepEqual(
+          event.request?.headers,
+          { 'x-forwarded-for': '203.0.113.7' },
+          path,
+        );
+      }
+    });
+
+    test("a transaction for an OAuth route keeps no address in its spans, and keeps its URLs' query", function (assert) {
+      let event = scrubRequestTelemetry({
+        contexts: {
+          trace: {
+            data: {
+              'http.url': 'https://app.telemetry.test/mcp?session=kept',
+              'http.target': '/mcp?session=kept',
+              'http.client_ip': '203.0.113.7',
+              'net.peer.ip': '198.51.100.9',
+            },
+          },
+        },
+        spans: [{ data: { 'sentry.op': 'db', 'net.peer.ip': '198.51.100.9' } }],
+      });
+      assert.deepEqual(event.contexts.trace.data as unknown, {
+        'http.url': 'https://app.telemetry.test/mcp?session=kept',
+        'http.target': '/mcp?session=kept',
+      });
+      assert.deepEqual(event.spans[0].data as unknown, { 'sentry.op': 'db' });
+    });
+
+    test("a breadcrumb of a request to an OAuth route has the address headers' values masked", function (assert) {
+      let headerLine = JSON.stringify({
+        host: 'app.telemetry.test',
+        'x-forwarded-for': '203.0.113.7, 198.51.100.9',
+        'x-real-ip': ['198.51.100.9'],
+        'x-boxel-client-ip': '203.0.113.7',
+        'user-agent': 'agent-kept',
+      });
+      let event = scrubRequestTelemetry({
+        request: { url: 'https://app.telemetry.test/mcp' },
+        breadcrumbs: [
+          { message: headerLine, data: { arguments: [headerLine] } },
+        ],
+      });
+      let expected = JSON.stringify({
+        host: 'app.telemetry.test',
+        'x-forwarded-for': 'REDACTED',
+        'x-real-ip': 'REDACTED',
+        'x-boxel-client-ip': 'REDACTED',
+        'user-agent': 'agent-kept',
+      });
+      assert.deepEqual(event.breadcrumbs, [
+        { message: expected, data: { arguments: [expected] } },
+      ]);
+    });
+
+    test('an event with no request context masks the address headers after a request log line that names an OAuth route', function (assert) {
+      let headerLine = JSON.stringify({
+        'x-forwarded-for': '203.0.113.7',
+        'user-agent': 'agent-kept',
+      });
+      let masked = JSON.stringify({
+        'x-forwarded-for': 'REDACTED',
+        'user-agent': 'agent-kept',
+      });
+      let event = scrubRequestTelemetry({
+        breadcrumbs: [
+          {
+            message:
+              '--> GET */* https://app.telemetry.test/test/card: 200 dur=2ms',
+          },
+          { message: headerLine },
+          {
+            message:
+              '--> POST application/json, text/event-stream https://app.telemetry.test/mcp: 200 dur=3ms',
+          },
+          { message: headerLine },
+        ],
+      });
+      assert.deepEqual(
+        event.breadcrumbs?.map((crumb) => crumb.message),
+        [
+          '--> GET */* https://app.telemetry.test/test/card: 200 dur=2ms',
+          headerLine,
+          '--> POST application/json, text/event-stream https://app.telemetry.test/mcp: 200 dur=3ms',
+          masked,
+        ],
+      );
+    });
+
+    test("the request log line names the request's own URL, not one the caller put in its Accept header or query string", function (assert) {
+      let headerLine = JSON.stringify({ 'x-forwarded-for': '203.0.113.7' });
+      let masked = JSON.stringify({ 'x-forwarded-for': 'REDACTED' });
+      for (let [line, expected] of [
+        [
+          '--> POST https://elsewhere.telemetry.test/y https://app.telemetry.test/mcp: 200 dur=1ms',
+          masked,
+        ],
+        [
+          '<-- POST https://elsewhere.telemetry.test/y https://app.telemetry.test:4201/mcp [job: 12.3] corr=abc-1',
+          masked,
+        ],
+        [
+          '--> GET https://elsewhere.telemetry.test/y https://app.telemetry.test/_oauth-provider/auth: 302 corr=abc-1 dur=1ms',
+          masked,
+        ],
+        [
+          '--> GET */* https://app.telemetry.test/test/card?next=https://app.telemetry.test/mcp: 200 dur=1ms',
+          headerLine,
+        ],
+      ]) {
+        let event = scrubRequestTelemetry({
+          breadcrumbs: [{ message: line }, { message: headerLine }],
+        });
+        assert.strictEqual(event.breadcrumbs?.[1]?.message, expected, line);
+      }
     });
 
     test("a transaction for a proxy route keeps only the origin and path of its spans' URLs", function (assert) {

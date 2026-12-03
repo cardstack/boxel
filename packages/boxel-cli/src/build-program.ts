@@ -106,9 +106,18 @@ export function buildBoxelProgram(version: string): Command {
     .description('Manage saved profiles for different users/environments')
     .argument('[subcommand]', 'list | add | switch | remove | migrate')
     .argument('[arg]', 'Profile ID (for switch/remove)')
-    .option('-u, --user <matrixId>', 'Matrix user ID (e.g., @user:boxel.ai)')
-    .option('-p, --password <password>', 'Password (for add command)')
-    .option('-n, --name <displayName>', 'Display name (for add command)')
+    .option(
+      '-u, --user <matrixId>',
+      'Matrix user ID (e.g., @user:boxel.ai): sign in with the password in BOXEL_PASSWORD, for a job with nobody to sign in (for add command)',
+    )
+    .option(
+      '-p, --password <password>',
+      'No longer accepted: set BOXEL_PASSWORD',
+    )
+    .option(
+      '-n, --name <displayName>',
+      'Display name for the profile; defaults to "<username> · <domain>", or the name the profile already has (for add command)',
+    )
     .option(
       '-m, --matrix-url <url>',
       'Matrix server URL (for add command with non-standard domains)',
@@ -119,11 +128,11 @@ export function buildBoxelProgram(version: string): Command {
     )
     .option(
       '--no-browser',
-      'Sign in without opening a browser here: with OAuth, with a code on any device; with Matrix, with a username and password in the terminal (for add command)',
+      'Sign in without opening a browser here, with a code on any device (for add command)',
     )
     .option(
       '--oauth',
-      'Accepted and does nothing: `profile add` signs in with OAuth unless -u, -p or --host-url ask for Matrix (for add command)',
+      'Accepted and does nothing: `profile add` signs in with OAuth unless -u asks for a password (for add command)',
     )
     .option(
       '--allow-ai-credits',
@@ -131,7 +140,7 @@ export function buildBoxelProgram(version: string): Command {
     )
     .option(
       '--host-url <url>',
-      "Sign in on this origin's /cli-auth page instead of the realm server's secure origin (for add command)",
+      'No longer accepted: `profile add` signs in with OAuth',
     )
     .option('--production', 'Target production — the default (for add command)')
     .option(
@@ -162,25 +171,38 @@ Sign-in (for 'add'):
   of its own. Without it, those calls are refused until you sign in again
   with it. A realm server that doesn't offer OAuth sign-in fails it.
 
-  -u with a password (or BOXEL_PASSWORD) and --host-url sign in with Matrix
-  instead. The profile then keeps a Matrix token, which never expires and
-  can't be ended from Connected apps. -u with a password never opens a
-  browser and asks nothing, which is the path to use in CI. --host-url opens
-  the sign-in page of the host app at that origin; with it, --no-browser
-  asks for a username and password in the terminal. --oauth is accepted and
-  does nothing.
+  Once you sign in, in the browser or with a code, the profile is saved
+  without further questions, replacing one already saved for that account.
+  The exception is a profile signed in with Matrix: the terminal asks before
+  replacing it. It becomes the active profile only when no profile is
+  active; otherwise the terminal asks whether to switch to it, and without a
+  terminal it prints the 'boxel profile switch' command.
+
+  The connection also lets the CLI sign in to Boxel as you
+  (boxel:sign-in-as-you), and consent says so on a line of its own: 'boxel
+  browse' opens the app already signed in, and the commands an OAuth token
+  can't do on its own get a realm-server session that lasts a day. The CLI
+  never gets a Matrix token.
+
+  -u with BOXEL_PASSWORD (or MATRIX_PASSWORD) set saves a password profile,
+  for a job with nobody to sign in, such as CI. It never opens a browser and
+  asks nothing. The password is checked, never stored: each later command
+  that needs a new sign-in reads it from the environment again, so keep it
+  set for every 'boxel' command the job runs. -p and --host-url are no longer
+  accepted. --oauth is accepted and does nothing.
 
 Environment (for 'add'):
   Defaults to production. Pass --staging or --local for another environment
   (at most one of --production / --staging / --local), or point at your own
-  URLs with --matrix-url / --realm-server-url / --host-url, which override
+  URLs with --matrix-url / --realm-server-url, which override
   the chosen environment field by field. With -u, the Matrix ID's own domain
   picks the environment — boxel.ai, stack.cards, and localhost are
   recognized, and any other domain requires --matrix-url and
   --realm-server-url.
 
 Environment variables (for 'add'):
-  BOXEL_PASSWORD       Password; preferred over -p to avoid shell history.
+  BOXEL_PASSWORD       A password profile's password (MATRIX_PASSWORD
+                       is read too), read at every sign-in.
   BOXEL_ENVIRONMENT    An env-mode slug (e.g. a branch name), interpreted
                        like scripts/env-slug.sh: URLs are derived as
                        https://matrix.<slug>.localhost and
@@ -208,12 +230,6 @@ Environment variables (for 'add'):
           json?: boolean;
         },
       ) => {
-        if (options?.password) {
-          console.warn(
-            'Warning: Supplying a password via -p/--password may expose it in shell history and process listings. ' +
-              'For non-interactive usage, prefer the BOXEL_PASSWORD environment variable or use "boxel profile add" interactively.',
-          );
-        }
         await profileCommand(subcommand, arg, options);
       },
     );

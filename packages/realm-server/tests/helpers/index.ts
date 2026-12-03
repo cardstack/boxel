@@ -590,6 +590,10 @@ export function makeTestReconciler(
     serverURL: URL;
     definitionLookup: CachingDefinitionLookup;
     enableFileWatcher?: boolean;
+    // The change journal a realm mounted from its registry row appends its
+    // writes to, as the production server's realms do; absent, they record
+    // no history.
+    history?: RealmHistory;
   },
 ): RealmRegistryReconciler {
   let reconciler = new RealmRegistryReconciler({
@@ -629,6 +633,9 @@ export function makeTestReconciler(
               ? { publishedFrom: publishedMount.publishedFrom }
               : {}),
           }),
+          ...(dynamicMountDeps.history
+            ? { history: dynamicMountDeps.history }
+            : {}),
         },
         // Mounted as the server mounts a realm from its registry row.
         publishedMount.realm,
@@ -1906,6 +1913,7 @@ export async function runTestRealmServer({
   oauthAuthorizationLimit,
   oauthTokenLimit,
   oauthDeviceCodeLimit,
+  oauthLoopbackNetworkCheck,
   secureOriginAppOrigins,
   clientAddress,
   cardDocumentCache,
@@ -1976,6 +1984,11 @@ export async function runTestRealmServer({
   oauthDeviceCodeLimit?: ConstructorParameters<
     typeof RealmServer
   >[0]['oauthDeviceCodeLimit'];
+  // Whether a boxel-cli code exchange from another network is refused; omit
+  // for the production default, `log`.
+  oauthLoopbackNetworkCheck?: ConstructorParameters<
+    typeof RealmServer
+  >[0]['oauthLoopbackNetworkCheck'];
   // App origins listed for the secure origin, as `--secureOriginAppOrigin`.
   secureOriginAppOrigins?: string[];
   // How the server works out a caller's address. Omit for none in front of
@@ -2091,6 +2104,7 @@ export async function runTestRealmServer({
     serverURL: new URL(realmURL.origin),
     definitionLookup,
     enableFileWatcher,
+    ...(history ? { history } : {}),
   });
   let testRealmServer = new RealmServer({
     realms,
@@ -2114,7 +2128,7 @@ export async function runTestRealmServer({
     prerenderer,
     // The server shares the realm's journal, as the production server shares
     // one with every realm it mounts, so a realm it creates appends its
-    // `scan` event there.
+    // `scan` event there, and its writes once it is mounted.
     ...(history ? { changeJournal: history.journal } : {}),
     ...(linkShapePolicy ? { linkShapePolicy } : {}),
     ...(secureOriginURL ? { secureOriginURL } : {}),
@@ -2131,6 +2145,7 @@ export async function runTestRealmServer({
     ...(oauthAuthorizationLimit ? { oauthAuthorizationLimit } : {}),
     ...(oauthTokenLimit ? { oauthTokenLimit } : {}),
     ...(oauthDeviceCodeLimit ? { oauthDeviceCodeLimit } : {}),
+    ...(oauthLoopbackNetworkCheck ? { oauthLoopbackNetworkCheck } : {}),
     ...(secureOriginAppOrigins ? { secureOriginAppOrigins } : {}),
     ...(clientAddress ? { clientAddress } : {}),
     ...(matrixAdmin

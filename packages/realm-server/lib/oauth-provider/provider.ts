@@ -12,7 +12,10 @@ import {
   type DBAdapter,
   type RateLimitStore,
 } from '@cardstack/runtime-common';
-import { OAUTH_PROVIDER_PATH } from '../request-telemetry.ts';
+import {
+  OAUTH_DISCOVERY_PATH,
+  OAUTH_PROVIDER_PATH,
+} from '../request-telemetry.ts';
 import { oauthProviderAdapter } from './adapter.ts';
 import { newDynamicClientId } from './dynamic-client-id.ts';
 import type { CallerLimit } from './caller-limit.ts';
@@ -42,7 +45,11 @@ import {
 } from './consent.ts';
 import { openRegistration, type OAuthProviderConfig } from './config.ts';
 import { finishHandler, resumeHandler, userExists } from './finish.ts';
-import { networkMatchOf } from './network-binding.ts';
+import {
+  DEFAULT_LOOPBACK_NETWORK_CHECK,
+  networkMatchOf,
+  type LoopbackNetworkCheck,
+} from './network-binding.ts';
 import {
   NON_RENEWING_GRANT_TTL_SECONDS,
   readGrantTerms,
@@ -101,7 +108,7 @@ export const log = logger('boxel:oauth-provider');
 // Every endpoint of the provider is beneath this prefix, which request telemetry
 // strips of its query strings and bodies.
 export const OAUTH_PROVIDER_PATH_PREFIX = OAUTH_PROVIDER_PATH;
-export const OAUTH_DISCOVERY_PATH = '/.well-known/oauth-authorization-server';
+export { OAUTH_DISCOVERY_PATH };
 export const OAUTH_REGISTRATION_PATH = `${OAUTH_PROVIDER_PATH_PREFIX}/reg`;
 export const OAUTH_TOKEN_PATH = `${OAUTH_PROVIDER_PATH_PREFIX}/token`;
 export const OAUTH_REVOCATION_PATH = `${OAUTH_TOKEN_PATH}/revocation`;
@@ -256,6 +263,7 @@ export function startOAuthProvider({
   authorizationLimit = DEFAULT_AUTHORIZATION_LIMIT,
   tokenLimit = DEFAULT_TOKEN_LIMIT,
   deviceCodeLimit = DEFAULT_DEVICE_CODE_LIMIT,
+  loopbackNetworkCheck = DEFAULT_LOOPBACK_NETWORK_CHECK,
   rateLimitStore = new DBRateLimitStore(dbAdapter),
   testOnlyResources,
   testOnlyDocumentOrigins,
@@ -273,6 +281,7 @@ export function startOAuthProvider({
   authorizationLimit?: CallerLimit;
   tokenLimit?: TokenLimit;
   deviceCodeLimit?: DeviceCodeLimit;
+  loopbackNetworkCheck?: LoopbackNetworkCheck;
   rateLimitStore?: RateLimitStore;
   testOnlyResources?: readonly OAuthResourceDefinition[];
   // See `clientMetadataDocuments`.
@@ -370,6 +379,7 @@ export function startOAuthProvider({
       limit: tokenLimit,
       alert: tokenFailureAlert,
       preRegistered,
+      networkCheck: loopbackNetworkCheck,
     }),
     handleRevocation: revocationHandler({
       provider,
