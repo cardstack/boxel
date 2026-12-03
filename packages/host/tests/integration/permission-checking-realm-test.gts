@@ -1034,7 +1034,7 @@ return { title: card.attributes.title, source, exists };`,
     assert.strictEqual(title, 'Room 204', 'the read grant serves the card');
     assert.strictEqual(
       source,
-      `File not found: ${ROOM_204}.json`,
+      `realm.fs.readText("classrooms/room-204.json") failed: File not found: ${ROOM_204}.json`,
       'and the realm answers its stored source as not found, since the policy grants no readSource',
     );
     assert.strictEqual(

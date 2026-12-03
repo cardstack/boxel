@@ -876,6 +876,40 @@ module(basename(import.meta.filename), function (hooks) {
     }
   });
 
+  test('a refill that gives up reports page creation failing until a standby is made', async function (assert) {
+    let gate = makeManualGate();
+    let browserManager = makeBrowserStub({ gate: gate.gate });
+    let pool = makePool({
+      maxPages: 1,
+      browserManager,
+      standbyCreationTimeoutMs: 100,
+    });
+    gate.block();
+
+    assert.false(pool.pageCreationFailing, 'a new pool reports no failure');
+    await pool.warmStandbys();
+    assert.true(
+      pool.pageCreationFailing,
+      'reports failing once the refill gives up on its standby',
+    );
+
+    // A further failed refill leaves it failing.
+    pool.retryFailedPageCreation();
+    await pool.warmStandbys();
+    assert.true(pool.pageCreationFailing, 'still failing while none is made');
+
+    gate.unblockAll();
+    pool.retryFailedPageCreation();
+    await waitUntil(
+      () => !pool.pageCreationFailing,
+      'the retried refill to make a standby',
+    );
+    assert.false(
+      pool.pageCreationFailing,
+      'recovers as soon as a standby joins the pool',
+    );
+  });
+
   test('a standby creation that finishes after its deadline is closed and never joins the pool', async function (assert) {
     let gate = makeManualGate();
     let contexts: unknown[] = [];

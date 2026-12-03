@@ -160,7 +160,24 @@ export async function removeRealmDatabaseArtifacts(args: {
   await q([`DELETE FROM automation_runs WHERE realm =`, param(realmURL)]);
   // And its switched-on automations, so a realm later made at the same URL
   // starts with none on, paid for by no one.
-  await q([`DELETE FROM automations WHERE realm =`, param(realmURL)]);
+  let removedAutomations = (await q([
+    `DELETE FROM automations WHERE realm =`,
+    param(realmURL),
+    `RETURNING automation_id`,
+  ])) as { automation_id: string }[];
+  // And their history of changes, which outlives an automation switched off
+  // (see the `automation_changes` migration), so a realm later made at the
+  // same URL doesn't chart the deleted realm's pauses and payers.
+  if (removedAutomations.length > 0) {
+    await q([
+      `DELETE FROM automation_changes WHERE automation_id IN`,
+      ...(addExplicitParens(
+        separatedByCommas(
+          removedAutomations.map(({ automation_id }) => [param(automation_id)]),
+        ),
+      ) as Expression),
+    ]);
+  }
   // And the record of the files its automations created, whose files went
   // with the realm.
   await q([`DELETE FROM automation_files WHERE realm_url =`, param(realmURL)]);

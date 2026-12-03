@@ -44,6 +44,7 @@ import {
   PRERENDER_REQUEST_ID_HEADER,
   PRERENDER_SERVER_DRAINING_STATUS_CODE,
   PRERENDER_SERVER_STATUS_DRAINING,
+  PRERENDER_SERVER_STATUS_HEALTHY,
   PRERENDER_SERVER_STATUS_HEADER,
   commandTimeoutMs,
   sanitizePrerenderJobId,
@@ -1109,6 +1110,17 @@ export function buildPrerenderApp(options: {
           );
           return;
         }
+        // A transient failure of the prerender path, not a verdict on the
+        // card (see `RendererCrashedTabError`).
+        if ((err as { name?: string })?.name === 'RendererCrashedTabError') {
+          ctxt.status = 503;
+          ctxt.set(
+            PRERENDER_SERVER_STATUS_HEADER,
+            PRERENDER_SERVER_STATUS_HEALTHY,
+          );
+          ctxt.body = { errors: [{ status: 503, message: err.message }] };
+          return;
+        }
         Sentry.captureException(err);
         log.error(`Unhandled error in ${options.errorContext}:`, err);
         ctxt.status = 500;
@@ -1157,7 +1169,9 @@ export function buildPrerenderApp(options: {
       infoLabel: 'command-runner',
       warnTimeoutMessage: (target) => `command run of ${target} timed out`,
       errorContext: '/run-command',
-      errorMessage: 'Error running command',
+      // The caller's run reports this text, so it carries what failed.
+      errorMessage: (err) =>
+        `Error running command: ${err?.message ?? 'Unknown error'}`,
       parseAttributes: parseRunCommandAttributes,
       execute: (args, { signal }) =>
         prerenderer.runCommand({
@@ -1699,6 +1713,17 @@ export function buildPrerenderApp(options: {
         );
         return;
       }
+      // A transient failure of the prerender path, not a verdict on the
+      // card (see `RendererCrashedTabError`).
+      if ((err as { name?: string })?.name === 'RendererCrashedTabError') {
+        ctxt.status = 503;
+        ctxt.set(
+          PRERENDER_SERVER_STATUS_HEADER,
+          PRERENDER_SERVER_STATUS_HEALTHY,
+        );
+        ctxt.body = { errors: [{ status: 503, message: err.message }] };
+        return;
+      }
       Sentry.captureException(err);
       log.error('Unhandled error in /prerender-visit:', err);
       ctxt.status = 500;
@@ -1944,6 +1969,14 @@ export function createPrerenderHttpServer(options?: {
     try {
       const managerURL = resolvePrerenderManagerURL();
       const capacity = prerenderer.currentPoolCapacity;
+      const pageCreationFailing = prerenderer.pageCreationFailing;
+      if (pageCreationFailing) {
+        // Not awaited: a restart can take a while, and the heartbeat must
+        // keep reporting meanwhile.
+        void prerenderer.retryFailedPageCreation().catch((e) => {
+          log.error('Failed to recover page creation:', e);
+        });
+      }
       let body = {
         data: {
           type: 'prerender-server',
@@ -1956,6 +1989,9 @@ export function createPrerenderHttpServer(options?: {
             // manager's warm-vacancy-first routing (CS-10758). Additive to
             // warmedAffinities for rolling-deploy back-compat.
             affinityVacancy: prerenderer.getVacancySnapshot(),
+            // The manager sends new work to another server while this is
+            // true. A manager that doesn't read it routes as before.
+            pageCreationFailing,
           },
         },
       };

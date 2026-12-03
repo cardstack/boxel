@@ -6,6 +6,7 @@ import {
   assertQuery,
   clearReplacedArrayFieldMeta,
   coerceErrorMessage,
+  describeError,
   ensureTrailingSlash,
   isAbsoluteIdentifier,
   isBinaryContentType,
@@ -24,6 +25,7 @@ import {
   SKILLS_REALM_PREFIX,
   SupportedMimeType,
   validateWriteSize,
+  writeSizeTypeOf,
   type CapabilityAnswer,
   type CapabilityCheck,
   type CardResource,
@@ -132,6 +134,8 @@ import {
   type WebReadResult,
   type WebSearchRequest,
   type WebSearchResult,
+  countText,
+  sizeText,
 } from '../lib/realm-runner/research';
 import {
   RoomActions,
@@ -253,17 +257,21 @@ const MAX_OPERATIONS = 200;
 // Operations realm.operations.capabilities asks about in one run, each check
 // counted on its own. Each check reads index rows on the realm.
 const MAX_CAPABILITY_CHECKS = 500;
-// The longest text file a script reads or writes, in characters: as long as
-// the longest automation script, so the assistant can write any script an
-// automation runs, building it across calls with `realm.fs.replace`.
+// The longest text file an interactive script reads or writes, in
+// characters: as long as the longest automation script, so the assistant can
+// write any script an automation runs, building it across calls with
+// `realm.fs.replace`. An automation run's files are bounded by the realm's
+// own file and card limits instead (`RealmFsSession#checkWriteSize`).
 const MAX_FILE_SIZE = MAX_AUTOMATION_SCRIPT_CHARS;
-// A UTF-8 character is at most 4 bytes, so a larger body is always too large.
+// A UTF-8 character is at most 4 bytes, so a larger body is always too large
+// for the interactive surface. A read is also never refused below the
+// realm's file limit, the most a file the realm holds can be.
 const MAX_READ_BYTES = MAX_FILE_SIZE * 4;
 // A script that loops by mistake must not fill the user's workspace list.
 const MAX_WORKSPACES = 5;
 // realm.fs.writeBytes limits, in decoded bytes. These are the limits that
-// apply: the 8 MB sandbox memory alone lets a script pass about twice the
-// per-file size.
+// apply on both surfaces: the interactive sandbox's memory alone lets a
+// script pass about twice the per-file size.
 const MAX_BINARY_FILE_SIZE = 2_000_000;
 const MAX_BINARY_BYTES_PER_RUN = 5_000_000;
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -1042,6 +1050,8 @@ class RealmFsSession {
     private access: { mayRead: boolean; mayWrite: boolean },
     // The most bytes a card file may hold, as the realm enforces it.
     private cardSizeLimitBytes: number,
+    // The most bytes any other file may hold, as the realm enforces it.
+    private fileSizeLimitBytes: number,
     readonly room: RoomActions,
     private research: Research,
     private recordEntriesSearch: RecordEntriesSearch,
@@ -1488,6 +1498,50 @@ class RealmFsSession {
     this.webCalls += 1;
   }
 
+  // The longest text file the session reads, in characters. An automation
+  // run reads any file the realm holds, bounded by the bytes a read takes
+  // and the run's `heldChars`.
+  private get maxTextChars(): number {
+    return this.surface.name === 'interactive' ? MAX_FILE_SIZE : Infinity;
+  }
+
+  // Refuses a write of `content` to `url` that is past the session's limit
+  // for one file, before anything is sent, naming the call, the limit and
+  // the content's size. The interactive surface keeps a file within
+  // MAX_FILE_SIZE characters, and its save goes through the card service,
+  // which holds it to the realm's limits and records a refusal for the
+  // correctness check. An automation run is held here to the realm's limits:
+  // a card document to the card limit, and every other file to the file
+  // limit.
+  private checkWriteSize(
+    method: RealmRunnerCallMethod,
+    url: string,
+    content: string,
+  ) {
+    let call = `realm.${method}`;
+    if (this.surface.name === 'interactive') {
+      if (content.length > MAX_FILE_SIZE) {
+        throw new Error(
+          `${call} can write at most ${countText(MAX_FILE_SIZE)} characters in one file; the content for ${this.relative(url)} is ${countText(content.length)} characters`,
+        );
+      }
+      return;
+    }
+    let card = writeSizeTypeOf(url, content) === 'card';
+    let limit = card ? this.cardSizeLimitBytes : this.fileSizeLimitBytes;
+    // A UTF-8 character is 1 to 4 bytes, so the length alone settles most
+    // contents without encoding them.
+    if (content.length * 3 <= limit) {
+      return;
+    }
+    let size = UTF8_ENCODER.encode(content).byteLength;
+    if (size > limit) {
+      throw new Error(
+        `${call} can write at most ${sizeText(limit)} in one ${card ? "card's file" : 'file'}; the content for ${this.relative(url)} is ${countText(size)} bytes`,
+      );
+    }
+  }
+
   // Sets what one file holds in `known` and `edits`, counting only the change
   // from what it held, so a file rewritten many times counts as two versions.
   private holdFile(url: string, chars: number, what: string) {
@@ -1657,6 +1711,7 @@ class RealmFsSession {
           throw new Error(`Search string matched more than once in ${url}`);
         }
         await this.save(
+          method,
           url,
           current.slice(0, first) +
             replacement +
@@ -1673,6 +1728,7 @@ class RealmFsSession {
             'realm.fs.writeText expects a path and a content string',
           );
         }
+        this.checkWriteSize(method, url, content);
         // On the interactive surface it only creates: an edit to an existing
         // file goes through realm.fs.replace. On the automation surface it
         // writes the file whole, whether or not it exists.
@@ -1684,7 +1740,7 @@ class RealmFsSession {
             `File already exists; use realm.fs.replace to edit it: ${url}`,
           );
         }
-        await this.save(url, content, existing as string | undefined);
+        await this.save(method, url, content, existing as string | undefined);
         return { path: this.relative(url), saved: true };
       }
       // Copies the content as it is, the same as a readText then a writeText.
@@ -1702,7 +1758,7 @@ class RealmFsSession {
         if ((await this.lookup(to)) !== undefined) {
           throw new Error(`File already exists: ${to}`);
         }
-        await this.save(to, content, undefined, { lint: false });
+        await this.save(method, to, content, undefined, { lint: false });
         let copied = this.edits.get(to);
         if (copied) {
           copied.copiedFrom = from;
@@ -1718,7 +1774,7 @@ class RealmFsSession {
         let size = decodedSize(base64);
         if (size > MAX_BINARY_FILE_SIZE) {
           throw new Error(
-            `realm.fs.writeBytes accepts at most ${MAX_BINARY_FILE_SIZE} bytes per file: ${url} is ${size} bytes`,
+            `realm.fs.writeBytes can write at most ${sizeText(MAX_BINARY_FILE_SIZE)} in one file; the content for ${this.relative(url)} is ${countText(size)} bytes`,
           );
         }
         if (this.binaryBytes + size > MAX_BINARY_BYTES_PER_RUN) {
@@ -2386,7 +2442,7 @@ class RealmFsSession {
     if (source.status !== 200) {
       throw new Error(`Unable to read ${url}: ${source.status}`);
     }
-    if (source.tooLarge || source.content.length > MAX_FILE_SIZE) {
+    if (source.tooLarge || source.content.length > this.maxTextChars) {
       throw new Error(`File is too large: ${url}`);
     }
     return source.content;
@@ -3319,7 +3375,7 @@ class RealmFsSession {
     if (source.status !== 200) {
       throw new Error(`Unable to read ${url}: ${source.status}`);
     }
-    if (source.tooLarge || source.content.length > MAX_FILE_SIZE) {
+    if (source.tooLarge || source.content.length > this.maxTextChars) {
       throw new Error(`File is too large: ${url}`);
     }
     if (!this.readUrls.has(url)) {
@@ -3395,7 +3451,7 @@ class RealmFsSession {
       throw new Error(`File is too large: ${url}`);
     }
     let content = source.status === 404 ? undefined : source.content;
-    if (content !== undefined && content.length > MAX_FILE_SIZE) {
+    if (content !== undefined && content.length > this.maxTextChars) {
       throw new Error(`File is too large: ${url}`);
     }
     this.holdFile(url, content?.length ?? 0, `reading ${url}`);
@@ -3404,14 +3460,13 @@ class RealmFsSession {
   }
 
   private async save(
+    method: RealmRunnerCallMethod,
     url: string,
     content: string,
     expected: string | undefined,
     options?: { lint?: boolean },
   ) {
-    if (content.length > MAX_FILE_SIZE) {
-      throw new Error(`File is too large after editing: ${url}`);
-    }
+    this.checkWriteSize(method, url, content);
     if (this.closed) {
       this.refused += 1;
       throw new Error(`The run has ended; ${url} was not saved`);
@@ -3640,6 +3695,8 @@ export interface AutomationRealmIO {
   searchEntries: SearchEntriesFn;
   // The most bytes a card file may hold, as the realm enforces it.
   cardSizeLimitBytes: number;
+  // The most bytes any other file may hold, as the realm enforces it.
+  fileSizeLimitBytes: number;
   // The other realms the run's token lets it read, and how it reads them.
   otherRealms?: OtherRealmReads;
   // realm.resolve's model call, billed to the run's identity and counted
@@ -3812,6 +3869,7 @@ async function runAutomationPass(
     // checks that on every call the run's token carries.
     { mayRead: true, mayWrite: true },
     io.cardSizeLimitBytes,
+    io.fileSizeLimitBytes,
     new RoomActions({
       checkSkill: refused('room.enableSkills'),
       knownModels: refused('room.setModel'),
@@ -3957,9 +4015,7 @@ async function runAutomationPass(
     // `realm.cards.update` call failing, after the script let go of it.
     await withinTimeLimit(
       session.saveCardUpdates().catch((error: unknown) => {
-        throw new RealmCallFailure(
-          error instanceof Error ? error.message : String(error),
-        );
+        throw new RealmCallFailure(describeError(error));
       }),
       endsAt,
       signal,
@@ -3981,7 +4037,7 @@ async function runAutomationPass(
     record({
       kind: 'error',
       at: Date.now(),
-      message: failure instanceof Error ? failure.message : String(failure),
+      message: describeError(failure),
       ...(line !== undefined ? { line } : {}),
       ...(location?.stack ? { stack: location.stack } : {}),
     });
@@ -4103,13 +4159,13 @@ function redactedError(error: unknown, secrets: readonly string[]): unknown {
   if (error instanceof Error) {
     return new Error(redactSecrets(error.message, secrets));
   }
-  return new Error(redactSecrets(String(error), secrets));
+  return new Error(redactSecrets(describeError(error), secrets));
 }
 
 // A run past its time limit says which limit it reached, whichever of
 // QuickJS's interrupt and the runner's own timer stopped it.
 function automationRunError(error: unknown, timeoutMs: number): unknown {
-  let message = error instanceof Error ? error.message : String(error);
+  let message = describeError(error);
   if (
     error instanceof RealmScriptError ||
     !/interrupted|exceeded the \d+ms time limit/.test(message)
@@ -4223,7 +4279,7 @@ function fileDiff(session: RealmFsSession, url: string): string | undefined {
 function failureReport(session: RealmFsSession, error: unknown): string {
   // Writes are saved as they happen, so a failed run can have saved some
   // files already. Name them, so the model knows what state it left.
-  let message = error instanceof Error ? error.message : String(error);
+  let message = describeError(error);
   let saved = [...session.saved];
   // A call the script did not await either finished before the session
   // closed, and is named as saved, or was refused after it closed. Which
@@ -4295,6 +4351,7 @@ function failureReport(session: RealmFsSession, error: unknown): string {
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
 
 async function sha256(bytes: Uint8Array): Promise<string> {
   let digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
@@ -4487,7 +4544,13 @@ export default class RunRealmCodeTool extends HostBaseTool<
     'paths in its own workspace), committedRealms? ([{ realm, paths }] ' +
     'saved in other workspaces), pendingRealms? (workspaces a run still ' +
     'saving, errorReason commit-pending, has yet to reach: read the run ' +
-    'again later, and never rerun it for that), logLines: [{ level, message, scriptLine? ' +
+    'again later, and never rerun it for that), unbatchedAI? ({ reason, ' +
+    'message }: why Boxel did not let a run whose card turns batched AI on ' +
+    'batch, reason not-switched-on, switched-on-without-batched-ai, ' +
+    'automation-not-active, no-batches-left or preview; its absence does ' +
+    'not mean every request was batched, since requests a run sends at the ' +
+    'normal price for other reasons are named only in logLines), ' +
+    'logLines: [{ level, message, scriptLine? ' +
     '}], logLinesMore }, and realm.automations.readPreviewFile(run, path, ' +
     'realm?) answers { path, bytes, text?, truncated? } for one file a ' +
     'Preview staged, passing the realm stagedFiles names for a file in ' +
@@ -4960,6 +5023,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
           mayWrite: this.realm.canWrite(realmURL),
         },
         this.environmentService.cardSizeLimitBytes,
+        this.environmentService.fileSizeLimitBytes,
         new RoomActions({
           checkSkill: (id) => this.checkSkill(id),
           knownModels: () => this.matrixService.pickableModelIds(roomId),
@@ -5346,7 +5410,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       }
       await new ShowCardTool(this.toolContext).execute({ cardId });
     } catch (error) {
-      let message = error instanceof Error ? error.message : String(error);
+      let message = describeError(error);
       return { showError: `The card was not shown. ${message}` };
     }
     return { shownCard: cardId };
@@ -5405,7 +5469,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
       }
       return { action: action.action, target, status: 'done' };
     } catch (error) {
-      let detail = error instanceof Error ? error.message : String(error);
+      let detail = describeError(error);
       log.debug(`realm.ui.${action.action} failed: ${detail}`);
       return { action: action.action, target, status: 'failed', detail };
     }
@@ -5589,7 +5653,10 @@ export default class RunRealmCodeTool extends HostBaseTool<
       headers: { Accept: SupportedMimeType.CardSource },
       cache: 'no-store',
     });
-    return await sourceRead(response);
+    return await sourceRead(
+      response,
+      this.environmentService.fileSizeLimitBytes,
+    );
   }
 
   // Checks the file still does not exist, and saves the bytes as they are.
@@ -6020,6 +6087,7 @@ export default class RunRealmCodeTool extends HostBaseTool<
         return mergeEntryDocuments(docs);
       },
       cardSizeLimitBytes: this.environmentService.cardSizeLimitBytes,
+      fileSizeLimitBytes: this.environmentService.fileSizeLimitBytes,
       resolve: (request, signal) => resolveJSON(request, send, signal),
     };
   }
@@ -6053,7 +6121,10 @@ export default class RunRealmCodeTool extends HostBaseTool<
             cache: 'no-store',
           }),
         );
-        return await sourceRead(response);
+        return await sourceRead(
+          response,
+          this.environmentService.fileSizeLimitBytes,
+        );
       },
       listDirectory: async (url) =>
         directoryListing(
@@ -6163,12 +6234,13 @@ export default class RunRealmCodeTool extends HostBaseTool<
         ) {
           throw new Error(`File changed while the script ran: ${url}`);
         }
+        let sizeType = writeSizeTypeOf(url, content);
         validateWriteSize(
           content,
-          url.endsWith('.json')
+          sizeType === 'card'
             ? this.environmentService.cardSizeLimitBytes
             : this.environmentService.fileSizeLimitBytes,
-          url.endsWith('.json') ? 'card' : 'file',
+          sizeType,
         );
         let response = await this.network.authedFetch(url, {
           method: 'POST',
@@ -6436,14 +6508,21 @@ export default class RunRealmCodeTool extends HostBaseTool<
 
 export { RunRealmCodeTool as RunRealmCodeCommand };
 
-// A file as a source read answers it. A body past MAX_READ_BYTES isn't read.
-async function sourceRead(response: Response): ReturnType<ReadSource> {
+// A file as a source read answers it. A body past both MAX_READ_BYTES and
+// the realm's file limit isn't read.
+async function sourceRead(
+  response: Response,
+  fileSizeLimitBytes: number,
+): ReturnType<ReadSource> {
   let { status } = response;
   if (status !== 200) {
     await response.body?.cancel();
     return { status, content: '', binary: false };
   }
-  if (Number(response.headers.get('content-length')) > MAX_READ_BYTES) {
+  if (
+    Number(response.headers.get('content-length')) >
+    Math.max(MAX_READ_BYTES, fileSizeLimitBytes)
+  ) {
     await response.body?.cancel();
     let contentType = response.headers.get('content-type');
     let binary = !!contentType && isBinaryContentType(contentType);

@@ -1431,11 +1431,14 @@ export class IndexQueryEngine {
       // descriptor. The error columns report the index channel alone, so an
       // instance row whose render alone failed reads as healthy here; a file
       // row passed the effective check, so both channels are clear for it.
+      // `deps` is file-gated like the file-only columns: it is a toasted jsonb
+      // of a few hundred dependency URLs per row, and nothing in the item-only
+      // assembly of an instance row reads it.
       let dataOnly = `SELECT i.url AS url, ANY_VALUE(i.type) as type, ANY_VALUE(${INDEX_HAS_ERROR}) as has_error, ANY_VALUE(i.pristine_doc) as pristine_doc, ANY_VALUE(i.error_doc) as error_doc, ANY_VALUE(i.generation) as generation`;
       selectClauseExpression =
         entryType !== 'instance'
           ? [
-              `${dataOnly}, ANY_VALUE(i.types) as types, ANY_VALUE(i.display_names) as display_names, ANY_VALUE(ph.deps) as deps, ANY_VALUE(i.icon_html) as icon_html${fileColumns}`,
+              `${dataOnly}, ANY_VALUE(i.types) as types, ANY_VALUE(i.display_names) as display_names, ${fileOnly('ph.deps')} as deps, ANY_VALUE(i.icon_html) as icon_html${fileColumns}`,
             ]
           : [dataOnly];
     } else {

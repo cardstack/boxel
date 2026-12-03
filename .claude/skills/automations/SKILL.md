@@ -1271,10 +1271,21 @@ passes, the run's next pass runs the script again from its start, answering
 every call the run already made from its journal, so the script picks up
 where it stopped. The console shows one run.
 
-- **Which passes batch.** The worker passes `batching` in the script input:
-  on for a run (not a Preview) whose card turns on `batchedAI`, whose caps
-  snapshot has it on, and that has submitted fewer than `MAX_RUN_BATCHES` (5)
-  batches. With it off, `realm.resolve` goes at the normal price as it comes.
+- **Which passes batch.** The worker passes `batching` in the script input,
+  from `runBatchingOf` in `ai-batches.ts`: on for a run (not a Preview) whose
+  card turns on `batchedAI`, of a switched-on automation whose caps snapshot
+  has it on and that isn't paused or waiting for a key approval, and that
+  has submitted fewer than `MAX_RUN_BATCHES` (5) batches. A Run now follows
+  the same rule, so a Run now before the switch-on never batches. With it
+  off, `realm.resolve` goes at the normal price as it comes. When the card
+  turns `batchedAI` on and the pass can't batch, the worker writes one
+  platform `trigger` line (`unbatchedAILogLine`) whose `data.unbatchedReason`
+  is the `UnbatchedAIReason`: `preview`, `not-switched-on`,
+  `switched-on-without-batched-ai`, `automation-not-active` or
+  `no-batches-left`. The run report answers it as `unbatchedAI`. Requests a
+  pass allowed to batch still sends at the normal price (several models, a
+  full journal, a refused submit, a late batch) are named only by the tab's
+  own log lines.
 - **Holding requests** (`runReplay` in `lib/realm-runner/run-batching.ts`,
   `RunReplay` in `lib/realm-runner/runner.ts`): the runner holds each
   `resolve` call the journal doesn't answer instead of sending it (a request
@@ -2734,7 +2745,10 @@ returning the lines. The attributes:
   `stagedReplacedBy` for a complete Preview, `committed` for a run whose
   commit landed, and `committedRealms` for the other realms a run's commit
   saved files in, as `stagedFiles`, `stagedFilesReplacedBy`,
-  `committedPaths` and `committedRealms` in _The run's report_.
+  `committedPaths` and `committedRealms` in _The run's report_;
+- `unbatchedAI`: `{ reason, message }` from the run's latest `trigger` line
+  with `data.unbatchedReason` (_Which passes batch_), absent when the run has
+  none. `realm.automations.readRun` passes it through.
 
 **`/_automation-preview-file`** serves `readAutomationPreviewFile`: 404 when
 the Preview kept no file at `path`, 400 without a `path`. A file staged in

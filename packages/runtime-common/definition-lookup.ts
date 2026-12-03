@@ -334,7 +334,8 @@ export function isTransientModuleError(error: ErrorEntry | undefined): boolean {
 
 // A module error that records the prerender failing to finish, however many
 // times in a row: a render timeout (its `renderTimeout` marker, or the title a
-// row stored before the marker existed), or a 502/503/504 from the prerender
+// row stored before the marker existed), a renderer that exited mid-render
+// (its `rendererCrashed` marker), or a 502/503/504 from the prerender
 // path. Those statuses are read bare because nothing stamps a marker for them
 // on a module row. A module whose own load answers one of them is read the
 // same way, and the limit keeps that to a few quick re-renders.
@@ -342,6 +343,7 @@ function isTransientModuleFailure(error: ErrorEntry | undefined): boolean {
   let status = Number(error?.error?.status);
   return (
     error?.error?.renderTimeout === true ||
+    error?.error?.rendererCrashed === true ||
     error?.error?.title === RENDER_TIMEOUT_TITLE ||
     status === 502 ||
     status === 503 ||

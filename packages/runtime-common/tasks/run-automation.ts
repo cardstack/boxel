@@ -8,7 +8,12 @@ import {
   type AdmittedRunKind,
   type AutomationAdmissionChecks,
 } from '../automation-admission.ts';
-import { listAIBatchesForRun, recordAIBatchUnreadable } from '../ai-batches.ts';
+import {
+  listAIBatchesForRun,
+  recordAIBatchUnreadable,
+  runBatchingOf,
+  unbatchedAILogLine,
+} from '../ai-batches.ts';
 import { MAX_RUN_BATCHES, getRunJournal } from '../automation-run-journal.ts';
 import { MAX_RUN_SECONDS } from '../automation-declaration.ts';
 import { automationVersion, versionKeyOf } from '../automation-key-approval.ts';
@@ -735,6 +740,24 @@ async function attemptRun(
     return { state: 'left', reason: 'superseded' };
   }
 
+  let batching = runBatchingOf({
+    cardBatchedAI: declaration.declaration.batchedAI,
+    dryRun,
+    automation: identity.automation,
+    batchesSent: (await listAIBatchesForRun(dbAdapter, runId)).length,
+    maxBatches: MAX_RUN_BATCHES,
+  });
+  if (!batching.batching && batching.unbatched) {
+    // A card that turns batched AI on and a pass that can't batch: the log
+    // says why its AI requests go at the normal price, and the run's report
+    // reads the reason from this line.
+    await logRunPlatformLine(
+      dbAdapter,
+      runId,
+      unbatchedAILogLine(batching.unbatched),
+    );
+  }
+
   let scriptInput: AutomationScriptInput = {
     code,
     realmURL,
@@ -755,13 +778,7 @@ async function attemptRun(
     secondsCap: remainingMs / 1000,
     endsAt: new Date(deadline).toISOString(),
     batchDeadlineMinutes: declaration.declaration.batchDeadlineMinutes,
-    // A pass batches only for a run whose card and automation turn batched
-    // AI on, and only while the run has batches left (ADR 030 §1.1, §1.7).
-    batching:
-      !dryRun &&
-      declaration.declaration.batchedAI &&
-      identity.automation?.capsSnapshot.batchedAI === true &&
-      (await listAIBatchesForRun(dbAdapter, runId)).length < MAX_RUN_BATCHES,
+    batching: batching.batching,
     replayFrom: waited ? run.startedAt : null,
   };
 

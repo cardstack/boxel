@@ -1,7 +1,9 @@
 import {
   click,
   fillIn,
+  focus,
   settled,
+  triggerKeyEvent,
   waitFor,
   waitUntil,
 } from '@ember/test-helpers';
@@ -36,6 +38,9 @@ import { stubWindowOpen } from '../helpers/window-open';
 
 const AUTOMATION = `${testRealmURL}automations/nightly`;
 const PLANNED = `${testRealmURL}automations/planned`;
+const DENVER = `${testRealmURL}automations/denver`;
+const TWO_ZONES = `${testRealmURL}automations/two-zones`;
+const AT_HOME = `${testRealmURL}automations/at-home`;
 const AUTOMATION_MODULE = rri('@cardstack/catalog/automation/automation');
 
 function trigger(kind: string, extra: Record<string, unknown> = {}) {
@@ -98,6 +103,84 @@ const automationJSON = {
     meta: { adoptsFrom: { module: AUTOMATION_MODULE, name: 'Automation' } },
   },
 };
+
+// One daily schedule in Denver, where 7:30 AM in January is 14:30 UTC.
+const denverJSON = {
+  data: {
+    ...automationJSON.data,
+    attributes: {
+      ...automationJSON.data.attributes,
+      cardInfo: { name: 'Vail forecast', summary: null },
+      triggers: [
+        trigger('cron', {
+          label: 'morning',
+          expression: '30 7 * * *',
+          timeZone: 'America/Denver',
+        }),
+      ],
+    },
+  },
+};
+
+// The same automation with a second schedule in Tokyo, whose next run,
+// 7:00 AM on Jan 3 there, comes after Denver's.
+const twoZonesJSON = {
+  data: {
+    ...denverJSON.data,
+    attributes: {
+      ...denverJSON.data.attributes,
+      cardInfo: { name: 'Two desks', summary: null },
+      triggers: [
+        ...denverJSON.data.attributes.triggers,
+        trigger('cron', {
+          label: 'evening',
+          expression: '0 7 * * *',
+          timeZone: 'Asia/Tokyo',
+        }),
+      ],
+    },
+  },
+};
+
+// The zone the test browser runs in: UTC in CI.
+const VIEWER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+// A daily schedule in the viewer's own zone.
+const atHomeJSON = {
+  data: {
+    ...denverJSON.data,
+    attributes: {
+      ...denverJSON.data.attributes,
+      cardInfo: { name: 'Home desk', summary: null },
+      triggers: [
+        trigger('cron', {
+          label: 'morning',
+          expression: '30 7 * * *',
+          timeZone: VIEWER_ZONE,
+        }),
+      ],
+    },
+  },
+};
+
+// How the viewer's own clock reads a moment, as the card words it beside a
+// time in another zone. The readings for the zones the tests run in are
+// spelled out; any other zone reads through Intl.
+function yourTime(
+  iso: string,
+  known: Record<string, string>,
+  withDay: boolean,
+): string {
+  return (
+    known[VIEWER_ZONE] ??
+    `(${new Intl.DateTimeFormat('en-US', {
+      timeZone: VIEWER_ZONE,
+      hour: 'numeric',
+      minute: '2-digit',
+      ...(withDay ? { month: 'short', day: 'numeric' } : {}),
+    }).format(new Date(iso))} your time)`
+  );
+}
 
 const ACTIVE = {
   switchedOn: true,
@@ -244,6 +327,9 @@ module('Acceptance | automation view', function (hooks) {
             },
           },
         },
+        'automations/denver.json': denverJSON,
+        'automations/two-zones.json': twoZonesJSON,
+        'automations/at-home.json': atHomeJSON,
         'automations/planned.json': {
           ...automationJSON,
           data: {
@@ -263,15 +349,18 @@ module('Acceptance | automation view', function (hooks) {
     asked = [];
     askedKeyApprovals = [];
     holdKeyedReads = undefined;
-    // An in-browser test realm has no storage route either. A test that
-    // reads the storage mounts its own answer ahead of this one; every other
+    // An in-browser test realm has no storage or cost route either. A test
+    // that reads either mounts its own answer ahead of this one; every other
     // test answers as the route answers a viewer it refuses, so the view
-    // stops asking and leaves the Storage section out.
+    // stops asking and leaves the Storage and Cost sections out.
     getService('network').virtualNetwork.mount(
-      async (request: Request) =>
-        new URL(request.url).pathname.endsWith('/_automation-storage')
+      async (request: Request) => {
+        let { pathname } = new URL(request.url);
+        return pathname.endsWith('/_automation-storage') ||
+          pathname.endsWith('/_automation-cost')
           ? new Response(JSON.stringify({ errors: [] }), { status: 403 })
-          : null,
+          : null;
+      },
       { prepend: true },
     );
     getService('network').virtualNetwork.mount(
@@ -355,11 +444,17 @@ module('Acceptance | automation view', function (hooks) {
     assert.dom('[data-test-automation-header-state]').doesNotExist();
     assert.dom('[data-test-automation-trigger-progress]').doesNotExist();
     assert
-      .dom('[data-test-automation]')
+      .dom('[data-test-automation-trigger-schedule]')
       .includesText(
-        'This trigger stops after 30 runs or at the end of Jan 15, 2030, whichever comes first.',
-        "the card's own bounds still read",
+        '30 runs in all or until the end of Jan 15, 2030, whichever comes first.',
+        "the card's own bounds still read, in the schedule's sentence",
       );
+    assert
+      .dom('[data-test-automation-trigger-schedule]')
+      .exists({ count: 2 }, 'each schedule reads as a sentence');
+    assert
+      .dom('[data-test-automation-trigger-schedule]')
+      .includesText('Every day at 2:30 AM', 'the sentence says when it fires');
 
     await openFormat('embedded');
     assert.dom('[data-test-automation-embedded-state]').doesNotExist();
@@ -485,6 +580,31 @@ module('Acceptance | automation view', function (hooks) {
     assert.dom('[data-test-automation-trigger-progress]').doesNotExist();
   });
 
+  test("a schedule with few runs left lists them in the schedule's sentence", async function (assert) {
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        triggers: ACTIVE.triggers.map((t) =>
+          t.label === 'nightly' ? { ...t, runs: 28, runsLeft: 2 } : t,
+        ),
+      },
+    };
+    await openIsolated();
+    await waitForStatus();
+    await waitUntil(
+      () =>
+        text('[data-test-automation-trigger-schedule]')?.includes('the last 2'),
+      { timeout: 10000 },
+    );
+    assert
+      .dom('[data-test-automation-trigger-schedule]')
+      .includesText(
+        '30 runs in all or until the end of Jan 15, 2030, whichever comes first, the last 2 at 2:30 AM on Jan 2, 2030 and Jan 3, 2030.',
+        'the runs left read from the next run on, in the trigger’s zone',
+      );
+  });
+
   test("an active automation shows its payer, next run and each trigger's progress", async function (assert) {
     answer = { status: 200, attributes: ACTIVE };
     await openIsolated();
@@ -509,6 +629,12 @@ module('Acceptance | automation view', function (hooks) {
 
     let kickoff = text('[data-test-automation-trigger-progress="kickoff"]');
     assert.ok(kickoff?.includes('Runs left 1'), kickoff);
+    assert
+      .dom('[data-test-automation-trigger-schedule]')
+      .doesNotIncludeText(
+        'the last',
+        'a schedule with many runs left lists none of them',
+      );
 
     let push = text('[data-test-automation-trigger-progress="push"]');
     assert.ok(push?.includes('Runs so far 3'), push);
@@ -957,6 +1083,121 @@ module('Acceptance | automation view', function (hooks) {
       'Not started',
     ]) {
       assert.true(milestones.includes(expected), `shows "${expected}"`);
+    }
+  });
+
+  test("a running milestone's time counts up on the clock between the run's reports, and reads as the run reports once the milestone ends", async function (assert) {
+    let clock = globalThis as { __boxelNow?: number };
+    let pinned = clock.__boxelNow!;
+    function liveRun(
+      state: 'running' | 'complete',
+      writing: { endedAt: string | null; ms: number },
+    ) {
+      return {
+        runId: 'run-live',
+        state,
+        current: state === 'running' ? 'Write the digest' : null,
+        startedAt: '2030-01-01T08:59:00.000Z',
+        finishedAt: state === 'running' ? null : '2030-01-01T09:01:12.000Z',
+        plan: ['Fetch issues', 'Write the digest'],
+        milestones: [
+          {
+            name: 'Fetch issues',
+            planned: true,
+            startedAt: '2030-01-01T08:59:00.000Z',
+            endedAt: '2030-01-01T08:59:04.000Z',
+            ms: 4_000,
+          },
+          {
+            name: 'Write the digest',
+            planned: true,
+            startedAt: '2030-01-01T08:59:04.000Z',
+            ...writing,
+          },
+        ],
+        ahead: [],
+        failedIn: null,
+        dropped: 0,
+      };
+    }
+    function milestonesText() {
+      return text('[data-test-automation-milestones]') ?? '';
+    }
+    try {
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          lastRun: null,
+          currentRun: liveRun('running', { endedAt: null, ms: 1_000 }),
+        },
+      };
+      await openIsolated();
+      await waitForStatus();
+      assert.true(
+        milestonesText().includes('Running for 1 s'),
+        'the running milestone starts at the time the run reported',
+      );
+
+      // No new answer from the server: the clock alone moves the time on.
+      clock.__boxelNow = pinned + 1_000;
+      await waitUntil(() => milestonesText().includes('Running for 2 s'), {
+        timeout: 5000,
+        timeoutMessage: 'the running milestone counts up a second',
+      });
+      clock.__boxelNow = pinned + 65_000;
+      await waitUntil(
+        () => milestonesText().includes('Running for 1 min 6 s'),
+        {
+          timeout: 5000,
+          timeoutMessage: 'the running milestone counts on into minutes',
+        },
+      );
+      assert.true(
+        milestonesText().includes('Took 4 s'),
+        'a milestone the run finished keeps its time',
+      );
+
+      // The run reports the milestone done: its time reads as the run's
+      // figure.
+      answer = {
+        status: 200,
+        attributes: {
+          ...ACTIVE,
+          currentRun: null,
+          lastRun: liveRun('complete', {
+            endedAt: '2030-01-01T09:01:12.000Z',
+            ms: 128_000,
+          }),
+        },
+      };
+      mockMatrixUtils.simulateRemoteMessage(
+        mockMatrixUtils.getRoomIdForRealmAndUser(
+          testRealmURL,
+          '@testuser:localhost',
+        ),
+        testRealmInfo.realmUserId!,
+        {
+          eventName: 'job',
+          runId: 'run-live',
+          automation: AUTOMATION,
+          state: 'complete',
+          step: 'commit',
+          milestone: null,
+          realmURL: testRealmURL,
+        },
+        { type: APP_BOXEL_REALM_EVENT_TYPE },
+      );
+      await waitUntil(() => milestonesText().includes('Took 2 min 8 s'), {
+        timeout: 5000,
+        timeoutMessage: "the ended milestone reads as the run's figure",
+      });
+      assert.false(
+        milestonesText().includes('Running for'),
+        'no milestone reads as running once the run ends',
+      );
+    } finally {
+      clock.__boxelNow = pinned;
     }
   });
 
@@ -1680,6 +1921,230 @@ module('Acceptance | automation view', function (hooks) {
         'Waiting for the run to go on after batched AI',
         'a deadline already past says the run is about to go on, not when the batch was due',
       );
+  });
+
+  test("the schedule and the next run read in the trigger's zone, named, with the viewer's own time beside them", async function (assert) {
+    let nextRun = '2030-01-02T14:30:00.000Z';
+    let lastRun = '2030-01-01T14:31:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun,
+        lastFinishedAt: lastRun,
+        triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
+      },
+    };
+    let denverViewer = VIEWER_ZONE === 'America/Denver';
+    let nextAside = yourTime(
+      nextRun,
+      { UTC: '(2:30 PM your time)', 'America/New_York': '(9:30 AM your time)' },
+      false,
+    );
+    let lastAside = yourTime(
+      lastRun,
+      { UTC: '(2:31 PM your time)', 'America/New_York': '(9:31 AM your time)' },
+      false,
+    );
+
+    await openFormat('embedded', DENVER);
+    await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
+    assert
+      .dom('[data-test-automation-embedded-trigger]')
+      .includesText(
+        'Every day at 7:30 AM Denver time',
+        "the schedule names the trigger's zone",
+      );
+    assert
+      .dom('[data-test-automation-embedded-next]')
+      .includesText(
+        'Next run Jan 2, 7:30 AM MST',
+        'the next run reads in the same zone as the schedule, named',
+      );
+    if (!denverViewer) {
+      assert
+        .dom('[data-test-automation-embedded-next-local]')
+        .hasText(nextAside, "the viewer's own clock follows");
+    }
+
+    await openFormat('fitted', DENVER);
+    await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
+    let size = (width: number, height: number) =>
+      `.item-sizer[style="width: ${width}px; height: ${height}px"]`;
+    let tight = size(250, 275);
+    let roomy = size(400, 275);
+    let strip = size(720, 105);
+    assert
+      .dom(`${tight} [data-test-automation-fitted-when]`)
+      .includesText('Every day at 7:30 AM');
+    assert
+      .dom(
+        `${tight} [data-test-automation-fitted-when] [data-test-automation-zone="short"]`,
+      )
+      .isVisible('a tight size names the zone by abbreviation');
+    assert
+      .dom(
+        `${tight} [data-test-automation-fitted-when] [data-test-automation-zone="long"]`,
+      )
+      .isNotVisible('a tight size leaves out the zone by city');
+    assert
+      .dom(`${tight} [data-test-automation-fitted-next]`)
+      .includesText('Next run Jan 2, 7:30 AM MST');
+    assert
+      .dom(`${tight} [data-test-automation-fitted-next-local]`)
+      .isNotVisible("a tight size leaves out the viewer's own time");
+    assert
+      .dom(
+        `${roomy} [data-test-automation-fitted-when] [data-test-automation-zone="long"]`,
+      )
+      .isVisible('a roomy size names the zone by city')
+      .hasText('Denver time');
+    assert
+      .dom(
+        `${roomy} [data-test-automation-fitted-when] [data-test-automation-zone="short"]`,
+      )
+      .isNotVisible();
+    assert
+      .dom(`${roomy} [data-test-automation-fitted-next]`)
+      .includesText('Next run Jan 2, 7:30 AM MST');
+    if (!denverViewer) {
+      assert
+        .dom(`${roomy} [data-test-automation-fitted-next-local]`)
+        .isVisible("a roomy size has room for the viewer's own time")
+        .hasText(nextAside);
+      assert
+        .dom(`${strip} [data-test-automation-fitted-next-local]`)
+        .isNotVisible("the wide strip's narrow column leaves it out");
+    }
+
+    await openIsolated(DENVER);
+    await waitForStatus();
+    let status = text('[data-test-automation-status]') ?? '';
+    assert.true(
+      status.includes('Next run Jan 2, 2030, 7:30 AM MST'),
+      `the header's next run reads in the trigger's zone: ${status}`,
+    );
+    assert.true(
+      status.includes('Last run: Completed Jan 1, 2030, 7:31 AM MST'),
+      `the header's last run reads in the same zone: ${status}`,
+    );
+    if (!denverViewer) {
+      assert.deepEqual(
+        [
+          ...document.querySelectorAll(
+            '[data-test-automation-status] [data-test-automation-status-local]',
+          ),
+        ].map((el) => el.textContent?.trim()),
+        [nextAside, lastAside],
+        "the viewer's own clock follows the next and the last run",
+      );
+    }
+  });
+
+  test("the next run reads in the zone of the trigger that fires it, and the last run in the viewer's zone when the triggers' zones differ", async function (assert) {
+    let denverNext = '2030-01-02T14:30:00.000Z';
+    let tokyoNext = '2030-01-02T22:00:00.000Z';
+    let lastRun = '2030-01-01T14:31:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun: denverNext,
+        lastFinishedAt: lastRun,
+        triggers: [
+          { label: 'morning', runs: 4, nextRun: denverNext, spent: false },
+          { label: 'evening', runs: 4, nextRun: tokyoNext, spent: false },
+        ],
+      },
+    };
+
+    await openFormat('embedded', TWO_ZONES);
+    await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
+    assert.deepEqual(
+      [
+        ...document.querySelectorAll('[data-test-automation-embedded-trigger]'),
+      ].map((el) => el.textContent?.replace(/\s+/g, ' ').trim()),
+      ['Every day at 7:30 AM Denver time', 'Every day at 7:00 AM Tokyo time'],
+      "each schedule names its own trigger's zone",
+    );
+    assert
+      .dom('[data-test-automation-embedded-next]')
+      .includesText(
+        'Next run Jan 2, 7:30 AM MST',
+        "the next run reads in the zone of the trigger that fires it, Denver's",
+      );
+
+    await openIsolated(TWO_ZONES);
+    await waitForStatus();
+    let status = text('[data-test-automation-status]') ?? '';
+    assert.true(
+      status.includes('Next run Jan 2, 2030, 7:30 AM MST'),
+      `the header's next run reads in Denver's zone: ${status}`,
+    );
+    let viewerLastRun =
+      {
+        UTC: 'Jan 1, 2030, 2:31 PM UTC',
+        'America/New_York': 'Jan 1, 2030, 9:31 AM EST',
+      }[VIEWER_ZONE] ??
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: VIEWER_ZONE,
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+      }).format(new Date(lastRun));
+    assert.true(
+      status.includes(`Last run: Completed ${viewerLastRun}`),
+      `the header's last run reads in the viewer's zone, with no zone shared: ${status}`,
+    );
+    assert
+      .dom('[data-test-automation-trigger-progress="evening"]')
+      .includesText(
+        'Next run Jan 3, 2030, 7:00 AM GMT+9',
+        "Tokyo's schedule reads its next run in Tokyo",
+      );
+    assert
+      .dom(
+        '[data-test-automation-trigger-progress="evening"] [data-test-automation-status-local]',
+      )
+      .hasText(
+        yourTime(
+          tokyoNext,
+          {
+            UTC: '(Jan 2, 10:00 PM your time)',
+            'America/New_York': '(Jan 2, 5:00 PM your time)',
+          },
+          true,
+        ),
+        "the viewer's own time names the day when the viewer's day differs",
+      );
+  });
+
+  test("a schedule in the viewer's own zone adds no viewer's time", async function (assert) {
+    let nextRun = '2030-01-02T14:30:00.000Z';
+    answer = {
+      status: 200,
+      attributes: {
+        ...ACTIVE,
+        nextRun,
+        lastFinishedAt: '2030-01-01T14:31:00.000Z',
+        triggers: [{ label: 'morning', runs: 4, nextRun, spent: false }],
+      },
+    };
+
+    await openFormat('embedded', AT_HOME);
+    await waitFor('[data-test-automation-embedded-next]', { timeout: 10000 });
+    assert.dom('[data-test-automation-embedded-next-local]').doesNotExist();
+
+    await openFormat('fitted', AT_HOME);
+    await waitFor('[data-test-automation-fitted-next]', { timeout: 10000 });
+    assert.dom('[data-test-automation-fitted-next-local]').doesNotExist();
+
+    await openIsolated(AT_HOME);
+    await waitForStatus();
+    assert.dom('[data-test-automation-status-local]').doesNotExist();
   });
 
   test('a paused automation shows no next run in the fitted and embedded views', async function (assert) {
@@ -3225,6 +3690,68 @@ module('Acceptance | automation view', function (hooks) {
         );
       });
 
+      test("an open run's timeline counts the milestone the run is in up on the clock, and reads the run's figure once the run reaches its commit", async function (assert) {
+        let clock = globalThis as { __boxelNow?: number };
+        let pinned = clock.__boxelNow!;
+        let runningMilestones = milestones(
+          'live',
+          'running',
+          [
+            { name: 'Fetch open issues', ms: 3000 },
+            { name: 'Group by label', ms: 4000, ended: false },
+          ],
+          { current: 'Group by label' },
+        );
+        let liveRun = (step: string) =>
+          run('live', {
+            state: 'running',
+            step,
+            finishedAt: null,
+            milestones: runningMilestones,
+          });
+        list([liveRun('script')]);
+        reports.set(
+          'live',
+          report({ state: 'running', milestones: runningMilestones }),
+        );
+        logs.set('live', { state: 'running', lines: [] });
+        function milestonesText() {
+          return text('[data-test-automation-run-milestones]') ?? '';
+        }
+        try {
+          await openRun('live', 'Running');
+          assert.true(
+            milestonesText().includes('Running for 4 s'),
+            'the milestone starts at the time the run list read',
+          );
+
+          // No new read of the run list: the clock alone moves the time on.
+          clock.__boxelNow = pinned + 63_000;
+          await waitUntil(
+            () => milestonesText().includes('Running for 1 min 7 s'),
+            {
+              timeout: 5000,
+              timeoutMessage: 'the running milestone never counted up',
+            },
+          );
+
+          // Once the run reaches its commit the script is over: the
+          // milestone reads as done, with the run's own figure.
+          list([liveRun('commit')]);
+          sendJobEvent('live', 'running');
+          await waitUntil(() => milestonesText().includes('Took 4 s'), {
+            timeout: 5000,
+            timeoutMessage: "the milestone never read the run's figure",
+          });
+          assert.false(
+            milestonesText().includes('Running for'),
+            'no milestone reads as running once the run reaches its commit',
+          );
+        } finally {
+          clock.__boxelNow = pinned;
+        }
+      });
+
       test("a finished run shows every step done, the run's calls, the files the run saved, and the run's cost", async function (assert) {
         let done = milestones('done', 'complete', [
           { name: 'Fetch open issues', ms: 3000 },
@@ -3441,6 +3968,132 @@ module('Acceptance | automation view', function (hooks) {
             `[data-test-automation-run-committed-realm="${roster}"] [data-test-automation-run-saved="Student/ada.json"]`,
           )
           .exists();
+      });
+
+      test('each file a run saved opens from the Writes tab: a card as the card, any other file in code mode', async function (assert) {
+        // The viewer's session knows no such workspace, so the viewer can't
+        // read the workspace.
+        let roster = 'http://test-realm/roster/';
+        await realm.write('note.gts', NOTE_MODULE);
+        await realm.write(
+          'notes/ada.json',
+          JSON.stringify({
+            data: {
+              type: 'card',
+              attributes: { body: 'Saved by the run' },
+              meta: { adoptsFrom: { module: '../note', name: 'Note' } },
+            },
+          }),
+        );
+        await realm.write('digests/data.json', JSON.stringify({ rows: 2 }));
+        let saved = milestones('saved', 'complete', [
+          { name: 'Fetch open issues', ms: 3000 },
+        ]);
+        list([run('saved', { milestones: saved })]);
+        reports.set(
+          'saved',
+          report({
+            milestones: saved,
+            writes: {
+              count: 5,
+              committed: [
+                'notes/ada.json',
+                'digests/data.json',
+                'scripts/nightly.js',
+                'digests/gone.md',
+              ],
+              committedRealms: [{ realm: roster, paths: ['Student/ada.json'] }],
+            },
+          }),
+        );
+        await openRun('saved', 'Complete');
+        await showTab('Writes');
+
+        let row = (path: string, realmKey = 'own') =>
+          `[data-test-automation-run-committed-realm="${realmKey}"] [data-test-automation-run-saved="${path}"]`;
+        await waitUntil(
+          () =>
+            document.querySelectorAll(
+              '[data-test-automation-run-saved-state="checking"]',
+            ).length === 0,
+          { timeout: 10000, timeoutMessage: 'the saved files never checked' },
+        );
+        for (let path of [
+          'notes/ada.json',
+          'digests/data.json',
+          'scripts/nightly.js',
+        ]) {
+          assert
+            .dom(row(path))
+            .hasAttribute('data-test-automation-run-saved-state', 'found');
+        }
+        assert
+          .dom(`${row('notes/ada.json')} [data-test-automation-run-saved-open]`)
+          .hasAria('label', 'Open notes/ada.json');
+
+        assert
+          .dom(row('digests/gone.md'))
+          .hasAttribute('data-test-automation-run-saved-state', 'gone');
+        assert
+          .dom(
+            `${row('digests/gone.md')} [data-test-automation-run-saved-gone]`,
+          )
+          .hasText('digests/gone.md', 'a file no longer there keeps its path');
+        assert
+          .dom(row('digests/gone.md'))
+          .includesText('The workspace no longer has the file.');
+        assert
+          .dom(
+            `${row('digests/gone.md')} [data-test-automation-run-saved-open]`,
+          )
+          .doesNotExist('a file no longer there opens nothing');
+
+        assert
+          .dom(row('Student/ada.json', roster))
+          .hasAttribute(
+            'data-test-automation-run-saved-state',
+            'unknown',
+            'a workspace the session doesn’t know is never asked about the file',
+          );
+        assert
+          .dom(row('Student/ada.json', roster))
+          .hasText('Student/ada.json', 'the row shows only the path');
+        assert
+          .dom(
+            `${row('Student/ada.json', roster)} [data-test-automation-run-saved-open]`,
+          )
+          .doesNotExist('a file the row can’t ask about opens nothing');
+
+        let operatorModeStateService = getService(
+          'operator-mode-state-service',
+        );
+        await click(
+          `${row('digests/data.json')} [data-test-automation-run-saved-open]`,
+        );
+        await waitUntil(
+          () => operatorModeStateService.state.submode === 'code',
+          { timeout: 10000, timeoutMessage: 'code mode never opened' },
+        );
+        assert.strictEqual(
+          operatorModeStateService.state.codePath,
+          `${testRealmURL}digests/data.json`,
+          'a JSON file that holds no card instance opens in code mode at the file',
+        );
+
+        await openRun('saved', 'Complete');
+        await showTab('Writes');
+        await waitFor(
+          `${row('notes/ada.json')} [data-test-automation-run-saved-open]`,
+          { timeout: 10000 },
+        );
+        await click(
+          `${row('notes/ada.json')} [data-test-automation-run-saved-open]`,
+        );
+        let openedCard = `[data-test-stack-card="${testRealmURL}notes/ada"] [data-test-note]`;
+        await waitFor(openedCard, { timeout: 10000 });
+        assert
+          .dom(openedCard)
+          .hasText('Saved by the run', 'a card instance opens as the card');
       });
 
       test('a failed run names the milestone the run failed in', async function (assert) {
@@ -3783,6 +4436,80 @@ module('Acceptance | automation view', function (hooks) {
             .hasText(
               'The cost of the batch of 4 batched AI requests the run submitted is pending. Boxel charges for a batch once the AI provider reports what the batch cost, and the charge then shows on the receipt.',
             );
+        });
+
+        test('while a run waits for batched AI, its milestone counts up and the batch’s time left counts down on the clock between the run’s reports', async function (assert) {
+          let clock = globalThis as { __boxelNow?: number };
+          let pinned = clock.__boxelNow!;
+          listWaiting();
+          reports.set(
+            'digest',
+            report({
+              state: 'waiting',
+              timings: WAITING_TIMINGS,
+              milestones: WAITING,
+              batches: [
+                {
+                  ...BATCH,
+                  deadline: new Date(pinned + 60 * 60_000).toISOString(),
+                },
+              ],
+            }),
+          );
+          function timeLeft() {
+            return text('[data-test-automation-run-batch-left]') ?? '';
+          }
+          function milestonesText() {
+            return (
+              text(
+                '[data-test-automation-run-timeline="digest"] [data-test-automation-milestone-list]',
+              ) ?? ''
+            );
+          }
+          try {
+            await openRun('digest', 'Waiting for batched AI');
+            await waitFor(
+              '[data-test-automation-run-timeline="digest"] [data-test-automation-run-batch]',
+              { timeout: 10000 },
+            );
+            assert.true(
+              milestonesText().includes('In this milestone for 4 s'),
+              'the waiting milestone starts at the time the run list read',
+            );
+            assert.strictEqual(
+              timeLeft(),
+              'in 1 hour',
+              'the time left starts at the deadline less the run list’s read',
+            );
+
+            // No new read of the run list: the clock alone moves the times
+            // on.
+            clock.__boxelNow = pinned + 63_000;
+            await waitUntil(
+              () =>
+                milestonesText().includes('In this milestone for 1 min 7 s'),
+              {
+                timeout: 5000,
+                timeoutMessage: 'the waiting milestone never counted up',
+              },
+            );
+            assert.strictEqual(
+              timeLeft(),
+              'in 59 minutes',
+              'the time left counts down',
+            );
+            clock.__boxelNow = pinned + 30 * 60_000;
+            await waitUntil(() => timeLeft() === 'in 30 minutes', {
+              timeout: 5000,
+              timeoutMessage: 'the time left never counted down',
+            });
+            assert.true(
+              milestonesText().includes('Took 3 s'),
+              'the milestone the run finished keeps its own figure',
+            );
+          } finally {
+            clock.__boxelNow = pinned;
+          }
         });
 
         test('a waiting run that Boxel holds says why the run waits on more than the batch', async function (assert) {
@@ -5494,6 +6221,26 @@ module('Acceptance | automation view', function (hooks) {
       await waitFor('[data-test-automation-controls]', { timeout: 10000 });
     }
 
+    // The automation's card with no monthly limit.
+    async function writeWithoutMonthlyLimit() {
+      await realm.write(
+        'automations/nightly.json',
+        JSON.stringify({
+          ...automationJSON,
+          data: {
+            ...automationJSON.data,
+            attributes: {
+              ...automationJSON.data.attributes,
+              caps: {
+                ...automationJSON.data.attributes.caps,
+                monthlyCredits: null,
+              },
+            },
+          },
+        }),
+      );
+    }
+
     // The realm tells its direct writers that the automation's row changed.
     function changed() {
       mockMatrixUtils.simulateRemoteMessage(
@@ -5888,22 +6635,7 @@ module('Acceptance | automation view', function (hooks) {
     });
 
     test('a paused automation whose card has no monthly limit offers no Resume, and says to set one', async function (assert) {
-      await realm.write(
-        'automations/nightly.json',
-        JSON.stringify({
-          ...automationJSON,
-          data: {
-            ...automationJSON.data,
-            attributes: {
-              ...automationJSON.data.attributes,
-              caps: {
-                ...automationJSON.data.attributes.caps,
-                monthlyCredits: null,
-              },
-            },
-          },
-        }),
-      );
+      await writeWithoutMonthlyLimit();
       await openControls(PAUSED);
       assert.deepEqual(controls(), ['preview', 'run-now', 'turn-off']);
       assert
@@ -5916,6 +6648,48 @@ module('Acceptance | automation view', function (hooks) {
       assert
         .dom('[data-test-card-format="edit"]')
         .exists('Set the monthly limit opens the automation’s editor');
+    });
+
+    test('where the view can’t open the editor, Set the monthly limit scrolls to the card’s own Limits section and moves focus there', async function (assert) {
+      await writeWithoutMonthlyLimit();
+      answer = { status: 200, attributes: PAUSED };
+      // Code mode's preview offers no editor to open.
+      await visitOperatorMode({
+        submode: 'code',
+        codePath: `${AUTOMATION}.json`,
+      });
+      await click('[data-test-format-chooser="isolated"]');
+      await waitFor('[data-test-automation-set-limit]', { timeout: 10000 });
+      let ownLimits = document.querySelector(
+        '[data-test-automation] [data-test-automation-limits]',
+      );
+      assert.ok(ownLimits, 'the card shows its Limits section');
+      // Another Automation card's Limits section, earlier on the page than
+      // the previewed card's. A copy of the card's own section carries every
+      // attribute and class the real one does, so a search of the page by
+      // any of them finds this copy first.
+      let otherLimits = ownLimits!.cloneNode(true) as HTMLElement;
+      document.body.prepend(otherLimits);
+      let scrolled: Element[] = [];
+      let scrollIntoView = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this);
+      };
+      try {
+        await click('[data-test-automation-set-limit]');
+      } finally {
+        Element.prototype.scrollIntoView = scrollIntoView;
+        otherLimits.remove();
+      }
+      assert.deepEqual(
+        scrolled,
+        [ownLimits!],
+        'Set the monthly limit scrolls to the card’s own Limits section',
+      );
+      assert
+        .dom(ownLimits!)
+        .isFocused('Set the monthly limit moves focus to the Limits section');
+      assert.dom('[data-test-card-format="edit"]').doesNotExist();
     });
 
     test('a run a person’s pause canceled says the pause canceled it', async function (assert) {
@@ -7335,6 +8109,440 @@ module('Acceptance | automation view', function (hooks) {
       await settled();
       assert.dom('[data-test-automation-storage]').doesNotExist();
       assert.strictEqual(storageAsked, 0, 'the view never reads the storage');
+    });
+  });
+
+  module('cost', function (hooks) {
+    // What the cost route answers, the reads the view made, and the last
+    // URL it asked.
+    let cost: Record<string, unknown> | undefined;
+    let costAsked: number;
+    let costURL: URL | undefined;
+
+    // The day the route answers as today, mid-month, so the month in
+    // progress has a pace.
+    const TODAY = '2030-01-15';
+
+    hooks.beforeEach(function () {
+      cost = undefined;
+      costAsked = 0;
+      costURL = undefined;
+      getService('network').virtualNetwork.mount(
+        async (request: Request) => {
+          let url = new URL(request.url);
+          if (!url.pathname.endsWith('/_automation-cost')) {
+            return null;
+          }
+          costAsked++;
+          costURL = url;
+          return cost
+            ? new Response(
+                JSON.stringify({
+                  data: {
+                    type: 'automation-cost',
+                    id: AUTOMATION,
+                    attributes: cost,
+                  },
+                }),
+                {
+                  status: 200,
+                  headers: { 'content-type': 'application/json' },
+                },
+              )
+            : new Response(JSON.stringify({ errors: [] }), { status: 403 });
+        },
+        { prepend: true },
+      );
+    });
+
+    type Span = {
+      credits: Record<string, number>;
+      total: number;
+      runs: number;
+    };
+    function span(credits: Record<string, number> = {}, runs = 0): Span {
+      return {
+        credits,
+        total: Object.values(credits).reduce((sum, n) => sum + n, 0),
+        runs,
+      };
+    }
+
+    // The route's answer: the 30 days up to TODAY and the 12 months up to
+    // its month, each with no charge unless listed.
+    function answerCost({
+      days = {},
+      months = {},
+      changes = [],
+      dailyCredits = 500,
+      monthlyCredits = 10000,
+    }: {
+      days?: Record<string, Span>;
+      months?: Record<string, Span>;
+      changes?: Record<string, unknown>[];
+      dailyCredits?: number | null;
+      monthlyCredits?: number | null;
+    }) {
+      let today = Date.parse(`${TODAY}T00:00:00Z`);
+      cost = {
+        today: TODAY,
+        switchedOn: true,
+        dailyCredits,
+        monthlyCredits,
+        days: Array.from({ length: 30 }, (_, i) => {
+          let day = new Date(today - (29 - i) * 86_400_000)
+            .toISOString()
+            .slice(0, 10);
+          return { day, ...(days[day] ?? span()) };
+        }),
+        months: Array.from({ length: 12 }, (_, i) => {
+          let month = new Date(Date.UTC(2030, i - 11, 1))
+            .toISOString()
+            .slice(0, 7);
+          return { month, ...(months[month] ?? span()) };
+        }),
+        changes,
+      };
+    }
+
+    function answerCharged() {
+      answerCost({
+        days: {
+          '2030-01-10': span({ storage: 2 }),
+          '2030-01-14': span({ ai: 6, runTime: 3, outsideCalls: 1 }, 2),
+          '2030-01-15': span({ ai: 4 }, 1),
+        },
+        months: {
+          '2029-12': span({ ai: 300 }, 30),
+          '2030-01': span(
+            { ai: 10, runTime: 3, outsideCalls: 1, storage: 2 },
+            3,
+          ),
+        },
+        changes: [
+          {
+            at: '2030-01-10T12:00:00.000Z',
+            day: '2030-01-10',
+            kinds: ['state'],
+            state: 'paused',
+            pauseReason: 'requested',
+            dailyCredits: 500,
+            monthlyCredits: 10000,
+          },
+        ],
+      });
+    }
+
+    async function openCost() {
+      await openIsolated();
+      await waitFor('[data-test-automation-cost-summary]', { timeout: 10000 });
+    }
+
+    const DAYS = '[data-test-automation-cost-chart="Day"]';
+    const MONTHS = '[data-test-automation-cost-chart="Month"]';
+
+    // A chart's y axis ticks, top first.
+    function ticks(chart: string) {
+      return Array.from(
+        document.querySelectorAll(`${chart} [data-test-automation-cost-tick]`),
+      ).map((tick) => tick.textContent?.trim());
+    }
+
+    test('a direct writer sees the month so far, yesterday and the average day, and a bar a day and a month on an axis the bars fill', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCharged();
+      await openCost();
+
+      assert.strictEqual(costURL?.searchParams.get('automation'), AUTOMATION);
+      assert.strictEqual(costURL?.searchParams.get('realm'), testRealmURL);
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText(
+          'This month: 16 credits of 10,000 · Yesterday: 10 · Average day: 2',
+          'the average counts the whole days since the first charge',
+        );
+      assert.dom('[data-test-automation-cost-empty]').doesNotExist();
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-bar]`)
+        .exists({ count: 30 });
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-bar]`)
+        .exists({ count: 12 });
+      assert.deepEqual(
+        ticks(DAYS),
+        ['15', '10', '5', '0'],
+        'the day axis reaches just past the tallest day, not up to the daily limit',
+      );
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['400', '300', '200', '100', '0'],
+        'the month axis reaches just past the tallest month',
+      );
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .doesNotExist('a limit far above the bars draws no line');
+      assert.dom(`${MONTHS} [data-test-automation-cost-limit]`).doesNotExist();
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit-above]`)
+        .hasText('Daily limit 500, above the top of the chart');
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit-above]`)
+        .hasText('Monthly limit 10,000, above the top of the chart');
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01-14"]')
+        .hasAttribute(
+          'aria-label',
+          'Monday, January 14: 10 credits, AI 6, Run time 3, Outside calls 1, 2 runs',
+        );
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01-15"]')
+        .hasAttribute('aria-label', /^Today, Tuesday, January 15: 4 credits/);
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01"]')
+        .hasAttribute(
+          'aria-label',
+          /^January 2030 so far: 16 credits, .*on pace for 33 credits/,
+          'the month in progress keeps its pace a day to the month’s end',
+        );
+      assert
+        .dom(
+          '[data-test-automation-cost-bar="2030-01"] [data-test-automation-cost-pace]',
+        )
+        .exists();
+      assert
+        .dom(
+          '[data-test-automation-cost-bar="2029-12"] [data-test-automation-cost-pace]',
+        )
+        .doesNotExist('a month that has ended has no pace');
+      assert
+        .dom('[data-test-automation-cost-change="2030-01-10"]')
+        .exists('the day the automation paused is marked');
+      assert
+        .dom('[data-test-automation-cost-change="2030-01"]')
+        .exists('so is the month');
+      assert
+        .dom('[data-test-automation-cost-bar="2030-01-10"]')
+        .hasAttribute('aria-label', /Paused by a realm administrator/);
+      assert
+        .dom('[data-test-automation-cost-change="2030-01-14"]')
+        .doesNotExist();
+      assert.ok(
+        (text(MONTHS) ?? '').includes('Jan 2030'),
+        'January’s tick names its year in full, so it never reads as a day',
+      );
+      assert.strictEqual(
+        costURL?.searchParams.get('span'),
+        null,
+        'the isolated view reads the months too',
+      );
+    });
+
+    test('a limit the bars come near or pass shows as a line, and the axis takes in the limit and the tallest bar', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        days: {
+          '2030-01-14': span({ ai: 420 }, 3),
+          '2030-01-15': span({ ai: 600 }, 2),
+        },
+        months: {
+          '2030-01': span({ ai: 1020 }, 5),
+        },
+        dailyCredits: 500,
+        monthlyCredits: 3000,
+      });
+      await openCost();
+
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .hasText('Daily limit 500', 'a day past the daily limit draws it');
+      assert.deepEqual(
+        ticks(DAYS),
+        ['800', '600', '400', '200', '0'],
+        'the axis covers the day past the limit',
+      );
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .hasText(
+          'Monthly limit 3,000',
+          'a month on pace to come near the monthly limit draws it',
+        );
+      assert.deepEqual(
+        ticks(MONTHS),
+        ['4,000', '3,000', '2,000', '1,000', '0'],
+        'the axis takes in the limit, with room for the limit’s label',
+      );
+      assert.dom('[data-test-automation-cost-limit-above]').doesNotExist();
+    });
+
+    test('a limit the bars stay under two thirds of draws no line', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({
+        days: { '2030-01-14': span({ ai: 300 }, 3) },
+        dailyCredits: 500,
+      });
+      await openCost();
+
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .doesNotExist('a day at 60% of the daily limit draws no line');
+      assert.deepEqual(
+        ticks(DAYS),
+        ['400', '300', '200', '100', '0'],
+        'the axis follows the tallest day',
+      );
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit-above]`)
+        .hasText('Daily limit 500, above the top of the chart');
+    });
+
+    test('a chart with no charges shows the limit on a round axis', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({});
+      await openCost();
+
+      assert
+        .dom(`${DAYS} [data-test-automation-cost-limit]`)
+        .hasText('Daily limit 500');
+      assert.deepEqual(ticks(DAYS), ['600', '400', '200', '0']);
+      assert
+        .dom(`${MONTHS} [data-test-automation-cost-limit]`)
+        .hasText('Monthly limit 10,000');
+      assert.deepEqual(ticks(MONTHS), [
+        '12.5K',
+        '10K',
+        '7.5K',
+        '5K',
+        '2.5K',
+        '0',
+      ]);
+    });
+
+    test('focusing a bar shows the total, each kind’s credits and share, and the runs, and a tap keeps the tip', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCharged();
+      await openCost();
+
+      let bar = '[data-test-automation-cost-bar="2030-01-14"]';
+      let tip = `${DAYS} [data-test-automation-cost-tip]`;
+      await focus(bar);
+      let words = text(tip) ?? '';
+      for (let expected of [
+        'Monday, January 14',
+        '10 credits',
+        'AI 6 60%',
+        'Run time 3 30%',
+        'Outside calls 1 10%',
+        '2 runs',
+      ]) {
+        assert.ok(words.includes(expected), `${expected} in ${words}`);
+      }
+      assert
+        .dom(bar)
+        .hasAttribute('aria-pressed', 'false', 'focus alone keeps nothing');
+      assert
+        .dom(tip)
+        .hasAttribute(
+          'aria-hidden',
+          'true',
+          'the bar’s name already says what the tip shows',
+        );
+
+      await click(bar);
+      assert
+        .dom(bar)
+        .hasAttribute('aria-pressed', 'true', 'a tap keeps the tip');
+      await click(bar);
+      assert.dom(tip).doesNotExist('a second tap lets go');
+
+      await click(bar);
+      await triggerKeyEvent(bar, 'keydown', 'Escape');
+      assert.dom(tip).doesNotExist('Escape lets go of a kept tip');
+      assert.dom(bar).hasAttribute('aria-pressed', 'false');
+      assert
+        .dom('[data-test-automation]')
+        .exists('Escape on a bar leaves the card open');
+    });
+
+    test('an automation Boxel hasn’t charged says so, and limits the payer didn’t set draw no line', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({ dailyCredits: null, monthlyCredits: null });
+      await openCost();
+
+      assert
+        .dom('[data-test-automation-cost-empty]')
+        .hasText(
+          'Boxel hasn’t charged anything for the automation in the last 12 months.',
+        );
+      assert
+        .dom('[data-test-automation-cost-summary]')
+        .hasText('This month: 0 credits · Yesterday: 0');
+      assert.dom('[data-test-automation-cost-limit]').doesNotExist();
+      assert.dom('[data-test-automation-cost-limit-above]').doesNotExist();
+      assert.dom('[data-test-automation-cost-pace]').doesNotExist();
+      assert.deepEqual(
+        ticks(DAYS),
+        ['10', '5', '0'],
+        'an axis with nothing to reach goes from 0 to 10',
+      );
+    });
+
+    test('a cost read the realm server fails says so, and Boxel reads again', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      let failing = true;
+      getService('network').virtualNetwork.mount(
+        async (request: Request) =>
+          failing && new URL(request.url).pathname.endsWith('/_automation-cost')
+            ? new Response(JSON.stringify({ errors: [] }), { status: 500 })
+            : null,
+        { prepend: true },
+      );
+      answerCharged();
+      await openIsolated();
+      await waitFor('[data-test-automation-cost-unreachable]', {
+        timeout: 10000,
+      });
+      assert
+        .dom('[data-test-automation-cost-unreachable]')
+        .includesText('Boxel couldn’t read the cost')
+        .includesText('Boxel tries again every few seconds.');
+
+      failing = false;
+      await waitFor('[data-test-automation-cost-summary]', { timeout: 10000 });
+      assert.dom('[data-test-automation-cost-unreachable]').doesNotExist();
+    });
+
+    test("a viewer who isn't a direct writer sees no cost", async function (assert) {
+      answerCharged();
+      await openIsolated();
+      await waitUntil(() => asked.length > 0, { timeout: 10000 });
+      await settled();
+      assert.dom('[data-test-automation-cost]').doesNotExist();
+      assert.strictEqual(costAsked, 0, 'the view never reads the cost');
+    });
+
+    test('the embedded view shows a spark of the last 30 days and what today cost', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCharged();
+      await openFormat('embedded');
+      await waitFor('[data-test-automation-embedded-cost]', { timeout: 10000 });
+      assert
+        .dom('[data-test-automation-embedded-cost]')
+        .includesText('Cost, last 30 days')
+        .includesText('4 credits today');
+      assert.strictEqual(
+        costURL?.searchParams.get('span'),
+        'days',
+        'the spark reads the days alone',
+      );
+    });
+
+    test('the embedded view shows no spark for an automation Boxel hasn’t charged in 30 days', async function (assert) {
+      answer = { status: 200, attributes: ACTIVE };
+      answerCost({});
+      await openFormat('embedded');
+      await waitUntil(() => costAsked > 0, { timeout: 10000 });
+      await settled();
+      assert.dom('[data-test-automation-embedded-cost]').doesNotExist();
     });
   });
 });

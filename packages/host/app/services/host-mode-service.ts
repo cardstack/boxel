@@ -2,7 +2,6 @@ import type Owner from '@ember/owner';
 import Service, { service } from '@ember/service';
 import { tracked } from '@glimmer/tracking';
 
-import { dropTask } from 'ember-concurrency';
 import window from 'ember-window-mock';
 
 import {
@@ -11,7 +10,6 @@ import {
   isRedirectRoutingRule,
   hostRoutingMapFromRoutes,
   logger,
-  type RealmIdentifier,
   normalizeRoutingPath,
   resolveHostRoute,
   resolveRedirectTarget,
@@ -20,8 +18,6 @@ import {
   type HostRoute,
   type HostRoutingRule,
 } from '@cardstack/runtime-common';
-
-import { Submodes } from '@cardstack/host/components/submode-switcher';
 
 import config from '@cardstack/host/config/environment';
 import { visitorHostRouteLookups } from '@cardstack/host/lib/host-route-lookups';
@@ -141,9 +137,8 @@ export default class HostModeService extends Service {
   // tracks whether the current head template contains a title tag
   @tracked headTemplateContainsTitle = false;
 
-  // The workspace host mode's publish dialog is open for. Kept here rather
-  // than in host mode itself, so the dashboard can open host mode with it
-  // already open; host mode shows it only for that workspace.
+  // The workspace host mode's publish dialog is open for. Host mode shows it
+  // only for that workspace.
   @tracked publishDialogRealm: string | undefined;
 
   constructor(owner: Owner) {
@@ -158,30 +153,7 @@ export default class HostModeService extends Service {
     this.currentDynamicRoutedPath = undefined;
     this.followedLink = undefined;
     this.routingDecisions = 0;
-    // A Publish still opening its workspace doesn't carry into the next
-    // session.
-    this.openToPublishTask.cancelAll();
   }
-
-  // Opens the workspace in host mode, on its index card, with the publish
-  // dialog open: where the dashboard's Publish actions lead. A second click
-  // while the first is still opening the workspace is ignored.
-  openToPublishTask = dropTask(async (realm: RealmIdentifier) => {
-    let realmURL = this.network.virtualNetwork.toURL(realm).href;
-    let operatorModeState = this.operatorModeStateService;
-    try {
-      await operatorModeState.openWorkspace(realmURL);
-    } catch (error) {
-      log.error(`opening ${realmURL} to publish failed`, error);
-      return;
-    }
-    operatorModeState.setHostModePrimaryCard(
-      `${ensureTrailingSlash(realmURL)}index`,
-    );
-    operatorModeState.updateSubmode(Submodes.Host);
-    // Host mode's own realm URL, which is what it compares this to.
-    this.publishDialogRealm = ensureTrailingSlash(this.realmURL);
-  });
 
   // `index.html`'s boot script makes the same decision before the app loads,
   // to paint the app's boot and leave a published realm's page plain. A change
@@ -296,18 +268,16 @@ export default class HostModeService extends Service {
   }
 
   // The URL of the site this page belongs to, ending with `/`: every page
-  // of the site has a URL under it. A site is one published realm, served
-  // at the realm's own URL, so this is the realm's URL: the one the server
-  // put in the page's config with the dynamic routes, or else the URL of
-  // the realm the page's card is in. `undefined` outside host mode and
-  // while neither is known.
+  // of the site has a URL under it. A site is one realm, so this is the URL
+  // the server put in the page's config with the dynamic routes, or else
+  // the URL of the realm the page's card is in. On a page served on a host
+  // URL, both are that host URL: the server translates the realm's URL to
+  // the host URL in every response there (ADR 033 §1.5), so the realm's own
+  // URL never reaches the page. `undefined` outside host mode and while
+  // neither is known.
   //
   // This getter and `sitePath` are the only code that says which URLs are
   // inside the site.
-  //
-  // When Host Mode v2 lands, return the host URL the page is served on, in
-  // both branches below. Until then a site is served at its realm's URL, so
-  // this returns the realm's URL.
   get siteURL(): string | undefined {
     if (!this.isActive) {
       return undefined;
@@ -331,11 +301,8 @@ export default class HostModeService extends Service {
   // The path the index route takes (`resolveRoutedPath`'s `path`, with no
   // leading slash) for a URL inside this site, or `undefined` for a URL
   // outside it. The query string and the fragment are not part of it.
-  //
-  // When Host Mode v2 lands, check that the link is under the host URL the
-  // page is served on, and take its path relative to that host URL. Until
-  // then a site is served at its realm's URL, so this checks the link
-  // against the realm's URL.
+  // On a page served on a host URL, `siteURL` is that host URL, so a link
+  // to the realm's own URL is outside the site.
   sitePath(url: URL): string | undefined {
     let siteURL = this.siteURL;
     let origin = this.hostModeOrigin;
@@ -434,11 +401,10 @@ export default class HostModeService extends Service {
   // The dynamic routes with the realm's mount pathname as the app sees it:
   // the realm URL's pathname taken relative to `hostModeOrigin`, the base
   // the index route resolves a card URL against. Undefined when there are
-  // no dynamic routes, or the realm is not under that origin.
-  //
-  // When Host Mode v2 lands, take the mount pathname from the host URL the
-  // page is served on. Until then a site is served at its realm's URL, so
-  // the mount pathname comes from the realm's URL.
+  // no dynamic routes, or the realm is not under that origin. On a page
+  // served on a host URL, the config's realm URL is that host URL, so the
+  // mount pathname is the host URL's: `/` for a site name, the site's path
+  // for a Boxel Space URL.
   private get dynamicRoutesMount():
     | {
         dynamicRoutes: HostDynamicRoutes;

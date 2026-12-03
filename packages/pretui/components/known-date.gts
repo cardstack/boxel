@@ -672,9 +672,9 @@ export class KnownDate extends Component<KnownDateSignature> {
               <Input
                 @controlId={{slot.id}}
                 @value={{slot.value}}
-                @placeholder={{slot.placeholder}}
+                placeholder={{slot.placeholder}}
                 @invalid={{this.invalid}}
-                @disabled={{@disabled}}
+                disabled={{@disabled}}
                 @onInput={{this.handlerFor slot.part}}
                 inputmode={{slot.inputmode}}
                 autocomplete={{slot.autocomplete}}
@@ -755,7 +755,7 @@ export class KnownDate extends Component<KnownDateSignature> {
           color: var(--muted-foreground);
         }
         .pretui-knowndate[data-invalid='true'] .pretui-knowndate-verdict {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           font-weight: var(--weight-medium, 500);
         }
         /* A card knows its pane, not the viewport. In a narrow pane the three

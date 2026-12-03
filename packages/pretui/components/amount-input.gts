@@ -583,7 +583,7 @@ export class AmountInput extends Component<AmountInputSignature> {
           color: var(--muted-foreground);
         }
         .pretui-amount[data-invalid='true'] .pretui-amount-readout {
-          color: var(--pretui-destructive-ink, var(--boxel-danger));
+          color: var(--destructive-ink);
           font-weight: var(--weight-medium, 500);
         }
         /* A card knows its pane, not the viewport. Below the fold the unit
