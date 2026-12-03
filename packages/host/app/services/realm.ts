@@ -1486,11 +1486,26 @@ export default class RealmService extends Service {
 
   // The realm a card, file or module URL belongs to: the one `info()` answers
   // for, so a realm's URL always matches the name and icon shown beside it.
-  // This doesn't look an unknown realm up itself: the `info()` call for the
-  // same URL does, and the answer updates when that lookup finds it.
+  // This doesn't look an unknown realm up itself: `info()` or
+  // `findRealmURLOf()` for the same URL does, and the answer updates when
+  // that lookup finds it.
   realmURLOf(urlInRealm: string): string | undefined {
     void this.identifyRealmTracker;
     return this.knownRealmKey(this.toLookupURL(urlInRealm));
+  }
+
+  // The realm a URL belongs to, looking it up when it isn't known yet:
+  // undefined when no realm answers for it.
+  async findRealmURLOf(url: string): Promise<string | undefined> {
+    let lookupURL = this.toLookupURL(url);
+    if (this.knownRealmKey(lookupURL) === undefined) {
+      try {
+        await this.identifyRealm.perform(lookupURL);
+      } catch (error) {
+        this.swallowBackgroundInfoError(lookupURL, 'identify', error);
+      }
+    }
+    return this.knownRealmKey(lookupURL);
   }
 
   // That realm's URL as shown beside its name.
