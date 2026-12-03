@@ -26,6 +26,7 @@ import {
   now,
   RealmPaths,
   resolveRRIReference,
+  ri,
   rri,
   SKILLS_REALM_PREFIX,
   SupportedMimeType,
@@ -508,8 +509,18 @@ export class WorkspaceActions {
     );
   }
 
-  private async leaveRemovedWorkspace(wasActive: boolean) {
-    if (wasActive) {
+  // Checked before the workspace is forgotten: while nothing else is open,
+  // it is the current realm only as the workspace last opened. Published
+  // copies removed along with it are forgotten too.
+  private async leaveRemovedWorkspace(
+    realmIdentifier: RealmIdentifier,
+    removedCopies: string[] = [],
+  ) {
+    let wasOnScreen = this.isOnScreen(realmIdentifier);
+    for (let removed of [realmIdentifier, ...removedCopies.map(ri)]) {
+      this.operatorModeStateService.forgetRemovedWorkspace(removed);
+    }
+    if (wasOnScreen) {
       await this.operatorModeStateService.leaveRemovedWorkspace();
     }
   }
@@ -525,7 +536,7 @@ export class WorkspaceActions {
     // Archiving seals the realm; its session goes so background requests
     // don't loop on 403. Restoring creates a new one.
     this.realm.removeRealm(realmIdentifier);
-    await this.leaveRemovedWorkspace(this.isOnScreen(realmIdentifier));
+    await this.leaveRemovedWorkspace(realmIdentifier);
   }
 
   archiveWorkspaceTask = dropTask(async () => {
@@ -606,7 +617,7 @@ export class WorkspaceActions {
       this.recentFilesService.removeRecentFilesForRealmURL(publishedRealmURL);
     }
     this.realm.removeRealm(realmIdentifier);
-    await this.leaveRemovedWorkspace(this.isOnScreen(realmIdentifier));
+    await this.leaveRemovedWorkspace(realmIdentifier, publishedRealmURLs);
   }
 
   deleteWorkspaceTask = dropTask(async () => {

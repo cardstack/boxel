@@ -15,6 +15,7 @@ import { TrackedArray, TrackedMap, TrackedObject } from 'tracked-built-ins';
 
 import type {
   CodeRef,
+  RealmIdentifier,
   RealmResourceIdentifier,
 } from '@cardstack/runtime-common';
 import {
@@ -30,6 +31,7 @@ import {
   isLocalId,
   localId as localIdSymbol,
   Deferred,
+  ensureTrailingSlash,
   SupportedMimeType,
   internalKeyFor,
   realmURL as realmURLSymbol,
@@ -1706,6 +1708,19 @@ export default class OperatorModeStateService extends Service {
     await this.updateCodePath(null);
     this.updateSubmode(Submodes.Interact);
     this.openWorkspaceChooser();
+  }
+
+  // Forgets a removed workspace as the one last opened, whether or not it was
+  // on screen, so the current realm can't fall back to it once nothing else
+  // is open. Off screen, `openRealmURL` reads another source and reads this
+  // again on its next recompute.
+  forgetRemovedWorkspace(realmIdentifier: RealmIdentifier) {
+    let removedHref = ensureTrailingSlash(
+      this.network.virtualNetwork.toURL(realmIdentifier).href,
+    );
+    if (this.cachedRealmURL?.href === removedHref) {
+      this.cachedRealmURL = null;
+    }
   }
 
   closeWorkspaceChooser() {
