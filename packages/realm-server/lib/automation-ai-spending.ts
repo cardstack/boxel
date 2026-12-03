@@ -10,7 +10,10 @@ import {
   type AIRequestCostCeiling,
   type AIRequestCostRefusal,
 } from '@cardstack/runtime-common/automation-ai-cost';
-import { creditsText } from '@cardstack/runtime-common/automation-spend';
+import {
+  boxelCreditsText,
+  creditsText,
+} from '@cardstack/runtime-common/automation-spend';
 
 // A run's AI spending cap, enforced before each AI request is sent
 // (ADR 029 §1.5). The server prices the request's worst case (its input and
@@ -105,10 +108,9 @@ export async function admitAutomationRunAIRequest(
         kind: 'refused',
         reason: 'over-cap',
         message:
-          `This AI request could cost up to ${creditsText(credits, { roundUp: true })}${batched ? ' (twice its most, since it is batched)' : ''}. ` +
-          `With what the run has spent on AI and holds for requests in flight, ` +
-          `that could bring its AI spending to ${creditsText(aiCreditsSpent + aiCreditsReserved + credits, { roundUp: true })}, ` +
-          `over its AI spending cap of ${creditsText(aiCreditsCap)}`,
+          `This run will reach its AI spending limit of ${boxelCreditsText(aiCreditsCap)}. ` +
+          `This AI request could cost up to ${creditsText(credits, { roundUp: true })}${batched ? ' (twice its most, since it is batched)' : ''}, ` +
+          `which would bring the run’s AI spending to ${creditsText(aiCreditsSpent + aiCreditsReserved + credits, { roundUp: true })}.`,
       };
     }
     case 'not-running':

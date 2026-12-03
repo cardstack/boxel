@@ -122,6 +122,11 @@ export async function automationCreditsSinceFor(
 // with thousands separators ("3,828 credits"), as the Automation card shows
 // credits. Charges and holds carry fractions of a credit; `roundUp` states a
 // most-it-could-cost figure without understating it.
+// The figure with its unit as a limit is named: "3,000 Boxel credits".
+export function boxelCreditsText(credits: number): string {
+  return creditsText(credits).replace(/credits?$/, 'Boxel $&');
+}
+
 export function creditsText(
   credits: number,
   { roundUp = false }: { roundUp?: boolean } = {},

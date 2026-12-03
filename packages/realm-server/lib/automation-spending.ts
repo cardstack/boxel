@@ -25,6 +25,7 @@ import {
 import type { AutomationRow } from '@cardstack/runtime-common/automations';
 import {
   automationCreditsSince,
+  boxelCreditsText,
   creditsText,
   utcDayStart,
   utcMonthStart,
@@ -379,7 +380,7 @@ function capRefusalMessage({
     return `This automation’s ${period.limit} is 0 Boxel credits, so no run starts. ${raise}`;
   }
   let sentences = [
-    `This automation will reach its ${period.limit} of ${creditsText(cap).replace(/credits?$/, 'Boxel $&')}.`,
+    `This automation will reach its ${period.limit} of ${boxelCreditsText(cap)}.`,
   ];
   let runsHold = runs.runs > 0 && runs.credits > 0;
   let batchesHold = batches.runs > 0 && batches.credits > 0;

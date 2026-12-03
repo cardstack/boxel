@@ -201,9 +201,9 @@ module(basename(import.meta.filename), function () {
       let thirdMessage = third.kind === 'refused' ? third.message : '';
       assert.true(
         thirdMessage.includes(
-          `that could bring its AI spending to ${Math.ceil(each * 3).toLocaleString('en-US')} credits, over its AI spending cap of ${cap.toLocaleString('en-US')} credits`,
+          `This run will reach its AI spending limit of ${cap.toLocaleString('en-US')} Boxel credits. This AI request could cost up to ${Math.ceil(each).toLocaleString('en-US')} credits, which would bring the run’s AI spending to ${Math.ceil(each * 3).toLocaleString('en-US')} credits.`,
         ),
-        `the refusal compares the total the request would bring the run to with the cap, in whole credits: ${thirdMessage}`,
+        `the refusal names the limit and the total the request would bring the run to, in whole credits: ${thirdMessage}`,
       );
 
       // The first request cost a tenth of its worst case.
