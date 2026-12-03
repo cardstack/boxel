@@ -41,6 +41,7 @@ import {
 
 module('Acceptance | dashboard pinned cards', function (hooks) {
   let mainRealm: DashboardRealm;
+  let pinnedRealm: DashboardRealm;
   let mockMatrixUtils = setupDashboardTest(hooks, {
     onRealm: (realm) => (mainRealm = realm),
   });
@@ -82,7 +83,7 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     catalogRealmURL = (
       getService('network') as NetworkService
     ).virtualNetwork.toURL('@cardstack/catalog/').href;
-    await setupAcceptanceTestRealm({
+    ({ realm: pinnedRealm } = await setupAcceptanceTestRealm({
       realmURL: pinnedRealmURL,
       mockMatrixUtils,
       permissions: {
@@ -107,7 +108,7 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
           'entryPoints.5': { links: { self: './roadmap' } },
         }),
       },
-    });
+    }));
     await setupAcceptanceTestRealm({
       realmURL: unpinnedRealmURL,
       mockMatrixUtils,
@@ -824,6 +825,100 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     } finally {
       stopRecording();
       virtualNetwork.unmount(leaveOutPinnedRealm);
+    }
+  });
+
+  test('a workspace a refresh leaves out after its Workspace card changes is read on its own', async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write('plans.json', JSON.stringify(cardJSON('Plans')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    await visitWithFavorites([realmURL, pinnedRealmURL]);
+    await waitUntil(
+      () =>
+        findAll(DESK_PINS).length === 4 &&
+        findAll(WORKSPACE_A_PINS).length === 1,
+    );
+
+    // As the server answers a search of one realm that fails to mount or
+    // search: a success with no rows, no per-realm totals, marked incomplete.
+    let { virtualNetwork } = getService('network');
+    let leftOut = false;
+    let leaveOutRealmOnce = async (request: Request) => {
+      if (leftOut || !request.url.endsWith('/_federated-search')) {
+        return null;
+      }
+      let body = await request.clone().json();
+      let realms: string[] = body.realms ?? [];
+      if (
+        !JSON.stringify(body).includes('item.entryPoints') ||
+        realms.length !== 1 ||
+        realms[0] !== realmURL
+      ) {
+        return null;
+      }
+      leftOut = true;
+      return new Response(
+        JSON.stringify({
+          data: [],
+          meta: { page: { total: 0 }, incomplete: true },
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': SupportedMimeType.CardJson },
+        },
+      );
+    };
+    virtualNetwork.mount(leaveOutRealmOnce, { prepend: true });
+    let { searches, stopRecording } = recordPinSearches();
+    try {
+      await mainRealm.write(
+        'index.json',
+        JSON.stringify(
+          workspaceIndexJSON({
+            'entryPoints.0': { links: { self: './notes' } },
+            'entryPoints.1': { links: { self: './plans' } },
+          }),
+        ),
+      );
+      await waitUntil(() => findAll(WORKSPACE_A_PINS).length === 2);
+      await settled();
+
+      assert.true(leftOut, 'the refresh left the workspace out');
+      assert.true(
+        searches.filter(
+          (realms) => realms.length === 1 && realms[0] === realmURL,
+        ).length >= 2,
+        'the workspace left out is then read on its own',
+      );
+      assert.dom(WORKSPACE_A_PINS).exists({ count: 2 });
+      assert.dom(DESK_PINS).exists({ count: 4 });
+
+      // A refresh of the other workspace that answers in full leaves this
+      // one still marked missing, so its desk keeps the pins it read alone.
+      await pinnedRealm.write(
+        'index.json',
+        JSON.stringify(
+          workspaceIndexJSON({
+            'entryPoints.0': { links: { self: './roadmap' } },
+          }),
+        ),
+      );
+      await waitUntil(() => findAll(DESK_PINS).length === 1);
+      await settled();
+
+      assert
+        .dom(WORKSPACE_A_PINS)
+        .exists({ count: 2 }, 'the workspace left out keeps its pins');
+    } finally {
+      stopRecording();
+      virtualNetwork.unmount(leaveOutRealmOnce);
     }
   });
 
