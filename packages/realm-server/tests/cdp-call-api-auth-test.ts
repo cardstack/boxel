@@ -1,6 +1,7 @@
 import QUnit from 'qunit';
 const { module, test } = QUnit;
 
+import { basename } from 'path';
 import { generateKeyPairSync, verify, type KeyObject } from 'node:crypto';
 import {
   createServer as createHttpServer,
@@ -136,7 +137,7 @@ async function startCaptureServer(
   };
 }
 
-module('cdp-call-api-auth', function (hooks) {
+module(basename(import.meta.filename), function (hooks) {
   hooks.afterEach(function () {
     resetOutbound();
   });
