@@ -14,6 +14,7 @@ import { module, test } from 'qunit';
 import {
   param,
   query,
+  ri,
   rri,
   SupportedMimeType,
 } from '@cardstack/runtime-common';
@@ -570,6 +571,391 @@ module('Acceptance | dashboard pinned cards', function (hooks) {
     await click('[data-test-workspace-chooser-toggle]');
     await waitFor('[data-test-dashboard]');
   }
+
+  // Records the realms each pins search names, until `stopRecording` is called.
+  function recordPinSearches() {
+    let searches: string[][] = [];
+    let { virtualNetwork } = getService('network');
+    let record = async (request: Request) => {
+      if (request.url.endsWith('/_federated-search')) {
+        let body = await request.clone().json();
+        if (JSON.stringify(body).includes('item.entryPoints')) {
+          searches.push([...(body.realms ?? [])].sort());
+        }
+      }
+      return null;
+    };
+    virtualNetwork.mount(record, { prepend: true });
+    return {
+      searches,
+      stopRecording: () => virtualNetwork.unmount(record),
+    };
+  }
+
+  test("two desks' pins are read with one search", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    let { searches, stopRecording } = recordPinSearches();
+    try {
+      await visitWithFavorites([realmURL, pinnedRealmURL]);
+      await waitUntil(
+        () =>
+          findAll(DESK_PINS).length === 4 &&
+          findAll(WORKSPACE_A_PINS).length === 1,
+      );
+
+      assert.deepEqual(
+        searches.filter((realms) => realms.length !== 2),
+        [],
+        'no search reads one desk alone',
+      );
+      assert.deepEqual(
+        searches[0],
+        [pinnedRealmURL, realmURL].sort(),
+        'one search reads both desks',
+      );
+    } finally {
+      stopRecording();
+    }
+  });
+
+  test('a deleted workspace is left out of the pins search, so the other desks keep their pins', async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    await visitWithFavorites([realmURL, pinnedRealmURL]);
+    await waitUntil(
+      () =>
+        findAll(DESK_PINS).length === 4 &&
+        findAll(WORKSPACE_A_PINS).length === 1,
+    );
+
+    // The server refuses a whole search that names a deleted realm. A realm
+    // deleted elsewhere leaves the list but keeps its session in this tab.
+    let { virtualNetwork } = getService('network');
+    let refuseDeletedRealm = async (request: Request) => {
+      if (!request.url.endsWith('/_federated-search')) {
+        return null;
+      }
+      let body = await request.clone().json();
+      return (body.realms ?? []).includes(pinnedRealmURL)
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: 404, title: 'Realms not found' }],
+            }),
+            { status: 404 },
+          )
+        : null;
+    };
+    virtualNetwork.mount(refuseDeletedRealm, { prepend: true });
+    let { searches, stopRecording } = recordPinSearches();
+    try {
+      let realmServer = getService('realm-server');
+      await realmServer.setAvailableRealmIdentifiers(
+        realmServer.userRealmIdentifiers.filter(
+          (realm) => realm !== ri(pinnedRealmURL),
+        ),
+      );
+      (getService('matrix-service') as MatrixService).workspaceFavorites = [
+        realmURL,
+        unpinnedRealmURL,
+      ];
+      await waitUntil(() =>
+        searches.some((realms) => realms.includes(unpinnedRealmURL)),
+      );
+      await settled();
+
+      assert.deepEqual(
+        searches.filter((realms) => realms.includes(pinnedRealmURL)),
+        [],
+        'the deleted workspace is not searched',
+      );
+      assert
+        .dom(WORKSPACE_A_PINS)
+        .exists({ count: 1 }, "the other workspace's desk keeps its pin");
+    } finally {
+      stopRecording();
+      virtualNetwork.unmount(refuseDeletedRealm);
+    }
+  });
+
+  test('a workspace whose pins search fails leaves the other desks their pins, and one search reads them all once it answers again', async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    let { virtualNetwork } = getService('network');
+    let failPinnedRealm = async (request: Request) => {
+      if (!request.url.endsWith('/_federated-search')) {
+        return null;
+      }
+      let body = await request.clone().json();
+      return JSON.stringify(body).includes('item.entryPoints') &&
+        (body.realms ?? []).includes(pinnedRealmURL)
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: 500, title: 'Internal Server Error' }],
+            }),
+            { status: 500 },
+          )
+        : null;
+    };
+    virtualNetwork.mount(failPinnedRealm, { prepend: true });
+    let { searches, stopRecording } = recordPinSearches();
+    try {
+      await visitWithFavorites([realmURL, pinnedRealmURL]);
+      await waitUntil(() => findAll(WORKSPACE_A_PINS).length === 1);
+      await settled();
+
+      assert.true(
+        searches.some((realms) => realms.length === 2),
+        'both desks were read with one search first',
+      );
+      assert
+        .dom(WORKSPACE_A_PINS)
+        .exists({ count: 1 }, "the healthy workspace's desk keeps its pin");
+      assert.dom(DESK_PINS).doesNotExist('the failing workspace has no pins');
+
+      virtualNetwork.unmount(failPinnedRealm);
+      (getService('matrix-service') as MatrixService).workspaceFavorites = [
+        realmURL,
+        pinnedRealmURL,
+        unpinnedRealmURL,
+      ];
+      await waitUntil(() => findAll(DESK_PINS).length === 4);
+      await settled();
+
+      assert.true(
+        searches.some((realms) => realms.length === 3),
+        'once it answers, one search reads every desk again',
+      );
+      assert.dom(WORKSPACE_A_PINS).exists({ count: 1 });
+    } finally {
+      stopRecording();
+      virtualNetwork.unmount(failPinnedRealm);
+    }
+  });
+
+  test("a workspace added once the desks' pins are read whose search fails never takes the other desks' pins", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    await visitWithFavorites([realmURL, pinnedRealmURL]);
+    await waitUntil(
+      () =>
+        findAll(DESK_PINS).length === 4 &&
+        findAll(WORKSPACE_A_PINS).length === 1,
+    );
+
+    let { virtualNetwork } = getService('network');
+    let failUnpinnedRealm = async (request: Request) => {
+      if (!request.url.endsWith('/_federated-search')) {
+        return null;
+      }
+      let body = await request.clone().json();
+      return JSON.stringify(body).includes('item.entryPoints') &&
+        (body.realms ?? []).includes(unpinnedRealmURL)
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: 500, title: 'Internal Server Error' }],
+            }),
+            { status: 500 },
+          )
+        : null;
+    };
+    virtualNetwork.mount(failUnpinnedRealm, { prepend: true });
+    // Notes whether either desk ever loses its pins, however briefly.
+    let pinsLost = false;
+    let observer = new MutationObserver(() => {
+      if (
+        findAll(DESK_PINS).length !== 4 ||
+        findAll(WORKSPACE_A_PINS).length !== 1
+      ) {
+        pinsLost = true;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    let { searches, stopRecording } = recordPinSearches();
+    try {
+      (getService('matrix-service') as MatrixService).workspaceFavorites = [
+        realmURL,
+        pinnedRealmURL,
+        unpinnedRealmURL,
+      ];
+      await waitUntil(() =>
+        searches.some((realms) => realms.includes(unpinnedRealmURL)),
+      );
+      await settled();
+
+      assert.false(pinsLost, 'the other desks keep their pins throughout');
+      assert.strictEqual(
+        searches.filter((realms) => realms.length === 3).length,
+        1,
+        'the failed search of every desk is not tried again right away',
+      );
+      assert.dom(DESK_PINS).exists({ count: 4 });
+      assert.dom(WORKSPACE_A_PINS).exists({ count: 1 });
+    } finally {
+      observer.disconnect();
+      stopRecording();
+      virtualNetwork.unmount(failUnpinnedRealm);
+    }
+  });
+
+  test('when the search that adds a workspace to the one search fails, the desks keep their pins while each workspace is read on its own', async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    await visitWithFavorites([realmURL, pinnedRealmURL]);
+    await waitUntil(
+      () =>
+        findAll(DESK_PINS).length === 4 &&
+        findAll(WORKSPACE_A_PINS).length === 1,
+    );
+
+    // Each workspace's own search answers, and only the search reading all
+    // three fails.
+    let { virtualNetwork } = getService('network');
+    let failSearchOfThree = async (request: Request) => {
+      if (!request.url.endsWith('/_federated-search')) {
+        return null;
+      }
+      let body = await request.clone().json();
+      return JSON.stringify(body).includes('item.entryPoints') &&
+        (body.realms ?? []).length === 3
+        ? new Response(
+            JSON.stringify({
+              errors: [{ status: 500, title: 'Internal Server Error' }],
+            }),
+            { status: 500 },
+          )
+        : null;
+    };
+    virtualNetwork.mount(failSearchOfThree, { prepend: true });
+    // Notes whether either desk ever loses its pins, however briefly.
+    let pinsLost = false;
+    let observer = new MutationObserver(() => {
+      if (
+        findAll(DESK_PINS).length !== 4 ||
+        findAll(WORKSPACE_A_PINS).length !== 1
+      ) {
+        pinsLost = true;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    let { searches, stopRecording } = recordPinSearches();
+    try {
+      (getService('matrix-service') as MatrixService).workspaceFavorites = [
+        realmURL,
+        pinnedRealmURL,
+        unpinnedRealmURL,
+      ];
+      await waitUntil(() => searches.some((realms) => realms.length === 3));
+      await settled();
+
+      assert.false(pinsLost, 'the other desks keep their pins throughout');
+      assert.true(
+        searches.some(
+          (realms) => realms.length === 1 && realms[0] === unpinnedRealmURL,
+        ),
+        'the new workspace is read on its own once the search of every desk fails',
+      );
+      assert.dom(DESK_PINS).exists({ count: 4 });
+      assert.dom(WORKSPACE_A_PINS).exists({ count: 1 });
+    } finally {
+      observer.disconnect();
+      stopRecording();
+      virtualNetwork.unmount(failSearchOfThree);
+    }
+  });
+
+  test("a card's menu offers its pin in a workspace the user can write to but doesn't list", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    mockMatrixUtils.setActiveRealms([
+      pinnedRealmURL,
+      unpinnedRealmURL,
+      catalogRealmURL,
+    ]);
+    await visitOperatorMode({
+      stacks: [[{ id: `${realmURL}notes`, format: 'isolated' }]],
+    });
+
+    await openCardMenu(`${realmURL}notes`);
+    await waitFor(UNPIN);
+    assert.dom(UNPIN).exists();
+  });
+
+  test("a desk reads its pins from the search its workspace's card menus made", async function (assert) {
+    await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
+    await mainRealm.write(
+      'index.json',
+      JSON.stringify(
+        workspaceIndexJSON({
+          'entryPoints.0': { links: { self: './notes' } },
+        }),
+      ),
+    );
+    let { searches, stopRecording } = recordPinSearches();
+    try {
+      await visitOperatorMode({
+        stacks: [[{ id: `${realmURL}notes`, format: 'isolated' }]],
+      });
+      await openCardMenu(`${realmURL}notes`);
+      await waitFor(UNPIN);
+      await settled();
+      let menuSearches = searches.length;
+
+      await openDashboard([realmURL]);
+      await waitUntil(() => findAll(WORKSPACE_A_PINS).length === 1);
+
+      assert.true(menuSearches > 0, "the menu searched for the card's pins");
+      assert.deepEqual(
+        searches.slice(menuSearches),
+        [],
+        "the desk doesn't search again",
+      );
+    } finally {
+      stopRecording();
+    }
+  });
 
   test("a card's menu pins it to its workspace, and its desk shows it without a reload", async function (assert) {
     await mainRealm.write('notes.json', JSON.stringify(cardJSON('Notes')));
