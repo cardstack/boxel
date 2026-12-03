@@ -14,8 +14,8 @@ Each tool names the OAuth scope it needs (`McpTool.scope`, ADR 021 §1.3).
 that calls any other tool, even inside a batch, is refused whole: the handler
 returns an `McpScopeRefusal` instead of a `Response`, and whoever mounts it
 answers that (the realm server answers `403 insufficient_scope`). A tool that
-names no scope is never served. The server has no tools of its own yet
-(`src/tools.ts`).
+names no scope is never served. The server's own tools are listed in
+`src/tools.ts`.
 
 The handler reaches Boxel only through the collaborators in its options
 (`src/types.ts`). It reads no credentials: whoever mounts it verifies the

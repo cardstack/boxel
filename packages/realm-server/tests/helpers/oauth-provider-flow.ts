@@ -150,14 +150,12 @@ export async function mintOAuthToken(
     userId,
     resource,
     scope = 'boxel:read boxel:write',
-    clientId = 'boxel-cli',
     expiresInSeconds = 600,
   }: {
     // The user's internal ID (`users.id`).
     userId: string;
     resource: string;
     scope?: string;
-    clientId?: string;
     expiresInSeconds?: number;
   },
 ): Promise<{ token: string; grantId: string }> {
@@ -166,14 +164,10 @@ export async function mintOAuthToken(
   await dbAdapter.execute(
     `INSERT INTO oauth_provider_grants
        (id, user_id, client_id, resources, renewing, expires_at)
-       VALUES ($1, $2::uuid, $3, $4::jsonb, false, now() + interval '1 hour')`,
+       VALUES ($1, $2::uuid, 'boxel-cli', $3::jsonb, false,
+               now() + interval '1 hour')`,
     {
-      bind: [
-        grantId,
-        userId,
-        clientId,
-        JSON.stringify({ [resource]: scope.split(' ') }),
-      ],
+      bind: [grantId, userId, JSON.stringify({ [resource]: scope.split(' ') })],
     },
   );
   await dbAdapter.execute(

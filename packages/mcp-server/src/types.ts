@@ -3,8 +3,8 @@
 // it can run in the realm server's process or as a service of its own (ADR 053
 // §1.2).
 //
-// Each collaborator declares only the calls the server's tools make. The
-// server has no tools of its own yet, so each is empty.
+// Each collaborator declares only the calls the server's tools make. No tool
+// of the server's own makes any, so each is empty.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 
@@ -51,8 +51,8 @@ export interface McpHandlerOptions {
   limits: Limits;
   telemetry: Telemetry;
   docs: Docs;
-  // The tools served, which are the server's own (`MCP_TOOLS`) unless a test
-  // names others.
+  // The tools served: exactly these when given, else the server's own
+  // (`MCP_TOOLS`). The realm server passes its own plus any a test adds.
   tools?: readonly McpTool[];
 }
 

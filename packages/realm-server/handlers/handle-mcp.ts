@@ -53,7 +53,11 @@ export function mcpHandler({
     tools,
   });
   return async (ctxt) => {
-    let caller = ctxt.state.oauthCaller as OAuthCaller;
+    // The controller, mounted ahead of this handler, sets it.
+    let caller = ctxt.state.oauthCaller as OAuthCaller | undefined;
+    if (!caller) {
+      throw new Error('/mcp was reached without its OAuth controller');
+    }
     try {
       setRequestText(ctxt, await readBody(ctxt));
     } catch (error) {

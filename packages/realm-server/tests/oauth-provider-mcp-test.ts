@@ -338,19 +338,28 @@ module(basename(import.meta.filename), function (hooks) {
   test("an unknown, expired, or other resource's token is answered 401 with the challenge", async function (assert) {
     let expired = await mintedToken({ expiresInSeconds: -60 });
     let otherResource = await mintedToken({ resource: OAUTH_TEST_ISSUER });
-    for (let [what, token] of [
-      ['an unknown token', randomBytes(32).toString('base64url')],
-      ['an expired token', expired.token],
-      ["the Boxel API's token", otherResource.token],
-    ]) {
-      let response = await rpc(token, 'tools/list');
-      assert.strictEqual(response.status, 401, what);
-      assert.strictEqual(
-        response.headers['www-authenticate'],
-        `Bearer error="invalid_token", resource_metadata="${METADATA}", scope="boxel:read boxel:write"`,
-        what,
-      );
-    }
+    let lines = await logLinesDuring(['boxel:oauth-provider'], async () => {
+      for (let [what, token] of [
+        ['an unknown token', randomBytes(32).toString('base64url')],
+        ['an expired token', expired.token],
+        ["the Boxel API's token", otherResource.token],
+      ]) {
+        let response = await rpc(token, 'tools/list');
+        assert.strictEqual(response.status, 401, what);
+        assert.strictEqual(
+          response.headers['www-authenticate'],
+          `Bearer error="invalid_token", resource_metadata="${METADATA}", scope="boxel:read boxel:write"`,
+          what,
+        );
+      }
+    });
+    assert.deepEqual(
+      oauthEvents(lines)
+        .filter(({ event }) => event === 'resource-refused')
+        .map(({ reason }) => reason),
+      ['unknown', 'expired', 'wrong-resource'],
+      'each refused for its own reason',
+    );
   });
 
   test('a tool whose scope the token holds runs', async function (assert) {
@@ -442,7 +451,7 @@ module(basename(import.meta.filename), function (hooks) {
     assert.strictEqual(small.status, 200, 'a body under it is served');
   });
 
-  test('a body sent with no declared length is answered 413 once it passes the limit', async function (assert) {
+  test('a body sent with no declared length is answered 413 once it passes the limit, before it ends', async function (assert) {
     let { token } = await accessToken();
     let { port } = server!.address() as AddressInfo;
     let chunk = 'a'.repeat(4 * 1024);
@@ -469,7 +478,10 @@ module(basename(import.meta.filename), function (hooks) {
           let body = '';
           res.setEncoding('utf8');
           res.on('data', (data: string) => (body += data));
-          res.on('end', () => resolve({ status: res.statusCode!, body }));
+          res.on('end', () => {
+            request.destroy();
+            resolve({ status: res.statusCode!, body });
+          });
         });
         // The server may stop reading before the last chunk is written.
         request.on('error', (error) => {
@@ -483,7 +495,8 @@ module(basename(import.meta.filename), function (hooks) {
         for (let i = 0; i < chunks; i++) {
           request.write(chunk);
         }
-        request.end('"}}');
+        // The body never ends, so only a server that stops reading past the
+        // limit answers at all.
       },
     );
     assert.strictEqual(response.status, 413);
