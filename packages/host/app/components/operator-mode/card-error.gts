@@ -8,7 +8,11 @@ import { CardHeader, LoadingIndicator } from '@cardstack/boxel-ui/components';
 import type { MenuItem } from '@cardstack/boxel-ui/helpers';
 import { FileAlert, ExclamationCircle } from '@cardstack/boxel-ui/icons';
 
-import { stringifyErrorForLog } from '@cardstack/runtime-common';
+import {
+  importScopedCSS,
+  scopedCSSLoadWarnings,
+  stringifyErrorForLog,
+} from '@cardstack/runtime-common';
 
 import type LoaderService from '@cardstack/host/services/loader-service';
 import type { CardErrorJSONAPI } from '@cardstack/host/services/store';
@@ -252,22 +256,22 @@ export default class CardErrorComponent extends Component<Signature> {
 
   // A hashed-form URL is a network fetch that can fail (a post-sweep orphan,
   // an unreachable realm) — a missing stylesheet renders the last-known-good
-  // markup unstyled rather than suppressing it.
+  // markup unstyled rather than suppressing it. A hashed stylesheet that
+  // already loaded from another realm, for a search say, is reused instead of
+  // being fetched from this card's realm.
   private loadScopedCSS = restartableTask(async () => {
     let scopedCssUrls = this.args.error?.meta?.scopedCssUrls;
     if (scopedCssUrls) {
-      let results = await Promise.allSettled(
-        scopedCssUrls.map((cssModuleUrl) =>
-          this.loaderService.loader.import(cssModuleUrl),
-        ),
+      let { loader } = this.loaderService;
+      let results = await importScopedCSS(scopedCssUrls, (href) =>
+        loader.import(href),
       );
-      for (let [i, result] of results.entries()) {
-        if (result.status === 'rejected') {
-          console.warn(
-            `could not load scoped stylesheet ${scopedCssUrls[i]}; last known ` +
-              `good HTML renders unstyled: ${stringifyErrorForLog(result.reason)}`,
-          );
-        }
+      for (let warning of scopedCSSLoadWarnings(
+        results,
+        'last known good HTML renders unstyled',
+        stringifyErrorForLog,
+      )) {
+        console.warn(warning);
       }
     }
   });
