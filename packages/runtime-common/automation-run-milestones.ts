@@ -99,8 +99,8 @@ export interface RunMilestones {
   ahead: string[];
   // For a run that ended with an error, the milestone it was in. A run that
   // claimed its commit and failed there failed in no milestone. A commit
-  // refused before the claim, or whose claim was released, leaves no mark
-  // here, so that failure lands on the last milestone.
+  // refused before the claim, or whose claim was released, leaves
+  // `commit_started_at` null, so that failure lands on the last milestone.
   failedIn: string | null;
   // Milestones marked past `RUN_MAX_MILESTONES`, not recorded.
   dropped: number;
