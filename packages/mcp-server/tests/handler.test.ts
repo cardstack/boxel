@@ -66,6 +66,22 @@ test('tools/list lists no tools', async () => {
   assert.deepEqual(body.result, { tools: [] });
 });
 
+for (let method of ['GET', 'DELETE']) {
+  test(`${method} is answered 405, since there is no stream or session`, async () => {
+    let response = await buildHandler()(
+      new Request('http://localhost/mcp', {
+        method,
+        headers: { accept: 'application/json, text/event-stream' },
+      }),
+    );
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get('allow'), 'POST');
+    let body = (await response.json()) as { jsonrpc: string; id: unknown };
+    assert.equal(body.jsonrpc, '2.0');
+    assert.equal(body.id, null);
+  });
+}
+
 test('a tool call is refused, since there are no tools', async () => {
   let { body } = await rpc(buildHandler(), 'tools/call', {
     name: 'boxel_anything',

@@ -6,8 +6,8 @@ call its tools on a user's behalf.
 `createMcpHandler(options)` (`src/handler.ts`) returns a function that answers
 one MCP request over Streamable HTTP: it takes a web-standard `Request` and
 returns a `Response`. It is stateless, with plain JSON responses, no session
-and no event stream. It answers `initialize`, `ping` and `tools/list`, and
-lists no tools.
+and no event stream, so it answers every method but `POST` with `405`. It
+answers `initialize`, `ping` and `tools/list`, and lists no tools.
 
 The handler reaches Boxel only through the collaborators in its options
 (`src/types.ts`). It reads no credentials: whoever mounts it verifies the

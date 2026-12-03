@@ -6,6 +6,7 @@ scope:
   - .github/workflows/ci.yaml
   - .github/workflows/ci-lint.yaml
   - .github/workflows/ci-host.yaml
+  - .github/workflows/ci-software-factory.yaml
 ---
 
 # 053. Build the MCP server as erasable TypeScript that Node runs unbuilt
@@ -61,14 +62,14 @@ The package's tests MUST run in `.github/workflows/ci.yaml`'s
 `.github/workflows/ci.yaml` MUST define an `mcp-server` change filter, and the
 `mcp-server-test` job MUST be gated on it. The filter MUST include the shared
 list, `packages/mcp-server/**`, and every other workspace package the package
-imports. Every suite that imports the package, or runs it in its test stack,
-MUST include `packages/mcp-server/**` in its own filter: today the `boxel`,
-`matrix` and `realm-server` filters in `ci.yaml` and the `paths` of
-`.github/workflows/ci-host.yaml`, since the realm server is the package's
-consumer. A suite SHOULD list the package before the realm server mounts it,
-so the filter is in place when the mount lands. A change that adds an import
-to the package, or a consumer of it, MUST update the filters in the same
-change, and a review MUST check that it did.
+imports. The realm server is the package's consumer, so every change filter in
+`ci.yaml`, and every workflow's `paths`, that includes
+`packages/realm-server/**` MUST also include `packages/mcp-server/**`. A suite
+SHOULD list the package before the realm server mounts it, so the filter is in
+place when the mount lands. Any other suite that imports the package, or runs
+it in its test stack, MUST include it too. A change that adds an import to the
+package, or a consumer of it, MUST update the filters in the same change, and a
+review MUST check that it did.
 
 ## 2. Rationale
 
@@ -93,6 +94,10 @@ realm-server suite.
 - **A directory in `packages/realm-server`.** Every change would run the
   realm-server suite, and nothing would stop a tool from importing realm-server
   internals.
+- **Widening ADR 018 to cover every Node package that runs unbuilt.** The two
+  packages differ in what a reviewer checks: their dependencies, their
+  consumers and so their filters, and their test jobs. One ADR per package
+  keeps each package's rules where `scripts/adr-for.mts` shows them.
 - The other options ADR 018 §3 rejects (a build step, plain JavaScript,
   derived filters) are rejected for the same reasons.
 

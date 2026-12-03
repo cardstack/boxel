@@ -295,6 +295,8 @@ jobs:
               - 'packages/host/**'
               - 'packages/postgres/**'
               - 'packages/realm-server/**'
+              # The realm server is this package's consumer (ADR 053 §1.5).
+              - 'packages/mcp-server/**'
               - 'packages/realm-test-harness/**'
       - name: Force run all jobs on ci-bisect branches
         id: force-run-all

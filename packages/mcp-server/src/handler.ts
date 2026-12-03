@@ -24,6 +24,13 @@ export const MCP_SERVER_VERSION = '0.0.0';
 
 export function createMcpHandler(_options: McpHandlerOptions): McpHandler {
   return async function handleMcpRequest(request: Request): Promise<Response> {
+    // A stateless server opens no event stream and has no session to end, so
+    // only `POST` is served. The SDK's transport would answer `GET` with an
+    // empty stream, which a client reopens again and again, and `DELETE` with
+    // `200`; MCP's Streamable HTTP transport allows `405` for both.
+    if (request.method !== 'POST') {
+      return methodNotAllowed();
+    }
     // A new server and transport answer each request, since nothing is kept
     // between requests.
     let server = buildServer();
@@ -39,6 +46,19 @@ export function createMcpHandler(_options: McpHandlerOptions): McpHandler {
       await server.close();
     }
   };
+}
+
+// Shaped as the SDK's transport shapes the errors it answers before reading a
+// JSON-RPC request.
+function methodNotAllowed(): Response {
+  return Response.json(
+    {
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Method not allowed.' },
+      id: null,
+    },
+    { status: 405, headers: { Allow: 'POST' } },
+  );
 }
 
 function buildServer(): Server {
