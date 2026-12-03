@@ -572,7 +572,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
         );
     });
 
-    test('a notice about a workspace the automation reads or writes names that workspace', async function (assert) {
+    test('a notice about a workspace the automation reads names that workspace', async function (assert) {
       let calendar = 'http://localhost:4202/test/calendar/';
       answer = {
         status: 200,
@@ -601,7 +601,7 @@ module('Acceptance | realm config | Automations', function (hooks) {
           `[data-test-realm-automations-notices] [data-test-automation-notice="${WEEKLY}"]`,
         )
         .containsText(
-          `because someone archived ${calendar}, which the automation reads or writes.`,
+          `because someone archived ${calendar}, which the automation reads.`,
         );
     });
 
